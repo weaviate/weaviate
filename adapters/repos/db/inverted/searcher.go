@@ -97,10 +97,8 @@ func (s *Searcher) WithTokenizationResolver(r TokenizationResolver) *Searcher {
 }
 
 // WithBatchedContainsEnabled attaches the runtime-overridable gate for the
-// batched flat ContainsAny/ContainsAll/ContainsNone resolution.
-//
-// A nil gate reads as on, so passing one that holds true matters only for a
-// later SetValue.
+// batched flat ContainsAny/ContainsAll/ContainsNone resolution. Nil reads as on;
+// false sends every Contains filter down the desugared path, key/doc column included.
 func (s *Searcher) WithBatchedContainsEnabled(v *runtime.DynamicValue[bool]) *Searcher {
 	s.batchedContainsEnabled = v
 	return s
