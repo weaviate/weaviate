@@ -43,6 +43,9 @@ func TestShardSearchSlowLogRecord(t *testing.T) {
 			_, _, _ = s.ObjectVectorSearch(ctx, []models.Vector{[]float32{1, 2}}, []string{""}, 0, 10,
 				filter, nil, nil, additional.Properties{}, nil, nil)
 		},
+		"FindUUIDs": func(ctx context.Context, s ShardLike) {
+			_, _ = s.FindUUIDs(ctx, filter, 10)
+		},
 	}
 	for name, search := range tests {
 		t.Run(name, func(t *testing.T) {

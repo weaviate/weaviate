@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -75,9 +76,7 @@ type Searcher struct {
 	// in-flight migration).
 	tokResolver TokenizationResolver
 	// batchedContainsEnabled gates the batched flat Contains resolution.
-	// Runtime-overridable; nil (the default) means disabled, so the
-	// feature is opt-in and callers that don't wire it keep the
-	// desugared per-value path.
+	// Read it through batchedContainsEnabledOrDefault, because a nil gate means on.
 	batchedContainsEnabled *runtime.DynamicValue[bool]
 }
 
@@ -98,14 +97,19 @@ func (s *Searcher) WithTokenizationResolver(r TokenizationResolver) *Searcher {
 }
 
 // WithBatchedContainsEnabled attaches the runtime-overridable gate for the
-// batched flat ContainsAny/ContainsAll/ContainsNone resolution. Returns the
-// receiver for fluent chaining at construction sites.
+// batched flat ContainsAny/ContainsAll/ContainsNone resolution.
 //
-// Nil (the default) means disabled: every Contains filter takes the
-// desugared per-value path, so the batched fast path is strictly opt-in.
+// A nil gate reads as on, so passing one that holds true matters only for a
+// later SetValue.
 func (s *Searcher) WithBatchedContainsEnabled(v *runtime.DynamicValue[bool]) *Searcher {
 	s.batchedContainsEnabled = v
 	return s
+}
+
+// batchedContainsEnabledOrDefault reads a nil gate as on, where Get would answer
+// false and leave a searcher built without the option on the slower path.
+func (s *Searcher) batchedContainsEnabledOrDefault() bool {
+	return s.batchedContainsEnabled == nil || s.batchedContainsEnabled.Get()
 }
 
 // hasUsableRangeableIndex combines the schema-level [HasRangeableIndex] check
@@ -1033,11 +1037,20 @@ const (
 	containsDeclineGeoProperty          = "geo-property"
 	containsDeclineNoFilterableIndex    = "no-filterable-index"
 	containsDeclineNoRoaringSetBucket   = "no-roaringset-bucket"
+	containsDeclineLengthNotIndexed     = "length-not-indexed"
 	containsDeclineValueTypeMismatch    = "value-type-mismatch"
 	containsDeclineTokenizationNotField = "tokenization-not-field"
 	containsDeclineFallbackToSearchable = "fallback-to-searchable"
 	containsDeclineFewerThanTwoValues   = "fewer-than-two-values"
 )
+
+// classIndexesPropertyLength reports whether the class indexes property
+// lengths. readFromBucket dereferences InvertedIndexConfig unchecked, so a nil
+// config has to read as "not indexed" at every site that guards it.
+func classIndexesPropertyLength(class *models.Class) bool {
+	cfg := class.InvertedIndexConfig
+	return cfg != nil && cfg.IndexPropertyLength
+}
 
 // classifyContainsBatch runs every shape check for the batched flat
 // ContainsAny/ContainsAll/ContainsNone fast path and reconciles the property
@@ -1066,7 +1079,7 @@ func (s *Searcher) classifyContainsBatch(path *filters.Path, value *filters.Valu
 	if !operator.IsContains() {
 		return nil, containsNotBatchable, containsDeclineNonContainsOperator
 	}
-	if !s.batchedContainsEnabled.Get() {
+	if !s.batchedContainsEnabledOrDefault() {
 		return nil, containsNotBatchable, containsDeclineNotEnabled
 	}
 
@@ -1100,6 +1113,12 @@ func (s *Searcher) classifyContainsBatch(path *filters.Path, value *filters.Valu
 	}
 	if !HasFilterableIndex(property) {
 		return nil, containsNotBatchable, containsDeclineNoFilterableIndex
+	}
+	// readFromBucket takes any name ending in the length suffix for a len()
+	// filter, so this property fails there the way an unindexed length does.
+	if strings.HasSuffix(property.Name, filters.InternalPropertyLength) &&
+		!classIndexesPropertyLength(class) {
+		return nil, containsNotBatchable, containsDeclineLengthNotIndexed
 	}
 
 	b := s.store.Bucket(helpers.BucketFromPropNameLSM(property.Name))
