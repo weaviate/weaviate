@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -45,6 +46,9 @@ func TestShardSearchSlowLogRecord(t *testing.T) {
 		},
 		"FindUUIDs": func(ctx context.Context, s ShardLike) {
 			_, _ = s.FindUUIDs(ctx, filter, 10)
+		},
+		"Aggregate": func(ctx context.Context, s ShardLike) {
+			_, _ = s.Aggregate(ctx, aggregation.Params{Filters: filter}, nil)
 		},
 	}
 	for name, search := range tests {
