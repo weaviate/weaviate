@@ -29,7 +29,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/indexcounter"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
-	"github.com/weaviate/weaviate/adapters/repos/db/propertyspecific"
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
@@ -150,7 +149,6 @@ type ShardLike interface {
 	AcquireVectorIndexQueue(targetVector string) (queue *VectorIndexQueue, release func(), ok bool)
 	ForEachVectorIndex(f func(targetVector string, index VectorIndex) error) error
 	ForEachVectorQueue(f func(targetVector string, queue *VectorIndexQueue) error) error
-	ForEachGeoQueue(f func(propName string, queue *VectorIndexQueue) error) error
 	// TODO tests only
 	Versioner() *shardVersioner // Get the shard versioner
 
@@ -249,15 +247,12 @@ type Shard struct {
 	metrics           *Metrics
 	promMetrics       *monitoring.PrometheusMetrics
 	slowQueryReporter helpers.SlowQueryReporter
-	propertyIndices   propertyspecific.Indices
 	propLenTracker    *inverted.JsonShardMetaData
 	versioner         *shardVersioner
 
 	// vectors owns the vector indexes and their queues, one slot per logical
 	// vector; see shard_vector_slots.go
 	vectors vectorIndexSlots
-
-	geoQueues map[string]*VectorIndexQueue
 
 	// async replication
 	asyncReplicationRWMux  sync.RWMutex
@@ -348,13 +343,7 @@ type Shard struct {
 	// if uncounted. Separate from status.Status so a failed update cannot make
 	// release decrement a bucket never entered. Guarded by statusLock.
 	countedStatus string
-	// manualReadOnly mirrors a user-set READONLY in status, so an unload reads it without statusLock.
-	manualReadOnly      atomic.Bool
-	statusLock          sync.RWMutex
-	propertyIndicesLock sync.RWMutex
-	// geoInitLock serializes initGeoProp so a prop never has two indexes under
-	// construction at once, see initGeoProp.
-	geoInitLock sync.Mutex
+	statusLock    sync.RWMutex
 
 	centralJobQueue chan job // reference to queue used by all shards
 

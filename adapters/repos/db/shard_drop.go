@@ -132,15 +132,13 @@ func (s *Shard) drop() (err error) {
 		}
 		return nil
 	})
-	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
-		}
-		return nil
-	})
-	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		if err := index.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
+	if err != nil {
+		return err
+	}
+
+	err = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		if err = index.Drop(ctx); err != nil {
+			return fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err)
 		}
 		return nil
 	})
@@ -157,7 +155,6 @@ func (s *Shard) drop() (err error) {
 		s.cycleCallbacks.compactionAuxCallbacksCtrl,
 		s.cycleCallbacks.flushCallbacksCtrl,
 		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
-		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
 	).Unregister(ctx); err != nil {
 		return err
 	}
@@ -191,13 +188,6 @@ func (s *Shard) drop() (err error) {
 	err = s.GetPropertyLengthTracker().Drop()
 	if err != nil {
 		return errors.Wrapf(err, "remove prop length tracker at %s", s.path())
-	}
-
-	s.propertyIndicesLock.Lock()
-	err = s.propertyIndices.DropAll(ctx)
-	s.propertyIndicesLock.Unlock()
-	if err != nil {
-		return errors.Wrapf(err, "remove property specific indices at %s", s.path())
 	}
 
 	// rename sync (must complete even if ctx is expired); RemoveAll async
