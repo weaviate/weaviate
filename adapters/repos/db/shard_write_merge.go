@@ -144,10 +144,6 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		}
 	}
 
-	if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
-	}
-
 	if err := s.store.WriteWALs(); err != nil {
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
@@ -248,12 +244,9 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return errors.Wrap(err, "object merge in hashtree")
 		}
 
-		// see shard_write_put.go::putObjectLSM
-		asyncReplLocked = false
-		s.asyncReplicationRWMux.RUnlock()
-
-		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-			return errors.Wrap(err, "update inverted indices")
+		// under the lock, for the reason given in putObjectLSM
+		if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
+			return errors.Wrap(err, "update property-specific indices")
 		}
 
 		return nil

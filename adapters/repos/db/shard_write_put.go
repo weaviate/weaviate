@@ -86,10 +86,6 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 		}
 	}
 
-	if err := s.updatePropertySpecificIndices(ctx, object, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
-	}
-
 	if err := s.store.WriteWALs(); err != nil {
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
@@ -457,16 +453,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "object creation in hashtree")
 		}
 
-		// The index update needs only the object lock. Under the read lock it would
-		// hold up a pending write lock, and every write queued behind that.
-		asyncReplLocked = false
-		s.asyncReplicationRWMux.RUnlock()
-
-		before = time.Now()
-		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-			return errors.Wrap(err, "update inverted indices")
+		// under the lock: a delete or update of this object running in between
+		// would retire the doc ID this write is about to index
+		if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
+			return errors.Wrap(err, "update property-specific indices")
 		}
-		s.metrics.PutObjectUpdateInverted(before)
 
 		return nil
 	}(); err != nil {
