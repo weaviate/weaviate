@@ -215,6 +215,7 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 				st.lastAppliedIndex.Store(snapIndex)
 			}
 		}()
+		st.restoredIndex.Store(snapIndex)
 
 		if st.cfg.MetadataOnlyVoters {
 			return nil
