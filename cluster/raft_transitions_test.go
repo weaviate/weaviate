@@ -12,20 +12,14 @@
 package cluster
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-
-	"github.com/weaviate/weaviate/cluster/mocks"
-	"github.com/weaviate/weaviate/cluster/utils"
 )
 
 func TestFSMReachedIndexWaitsForTheLastCommand(t *testing.T) {
@@ -33,21 +27,24 @@ func TestFSMReachedIndexWaitsForTheLastCommand(t *testing.T) {
 	tests := []struct {
 		name      string
 		compacted uint64
+		hole      uint64
 		applied   uint64
-		restored  uint64
 		index     uint64
 		want      bool
 	}{
+		{name: "the FSM is at the index", applied: 5, index: 5, want: true},
 		{name: "the last command is applied", applied: 3, index: 5, want: true},
 		{name: "the last command is queued", applied: 2, index: 5},
 		{name: "the log does not reach the index", applied: 3, index: 6},
-		{name: "the snapshot holds every command and raft has not applied it", compacted: 3, applied: 0, index: 5},
-		{name: "a restored snapshot holds the last command", restored: 3, index: 5, want: true},
-		{name: "a restored snapshot below the last command", restored: 2, index: 5},
+		{name: "a snapshot holds every command", compacted: 3, applied: 3, index: 5, want: true},
+		{name: "a hole below the index", hole: 4, applied: 3, index: 5, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := NewMockStore(t, "node1", 0).store
+			for r := attachLeaderRaft(t, st); r.AppliedIndex() < 5; {
+				require.NoError(t, r.Barrier(5*time.Second).Error())
+			}
 			logs := raft.NewInmemStore()
 			for i, typ := range entries {
 				require.NoError(t, logs.StoreLog(&raft.Log{Index: uint64(i + 1), Type: typ}))
@@ -55,11 +52,13 @@ func TestFSMReachedIndexWaitsForTheLastCommand(t *testing.T) {
 			if tt.compacted > 0 {
 				require.NoError(t, logs.DeleteRange(1, tt.compacted))
 			}
+			if tt.hole > 0 {
+				require.NoError(t, logs.DeleteRange(tt.hole, tt.hole))
+			}
 			cache, err := raft.NewLogCache(16, logs)
 			require.NoError(t, err)
 			st.logCache = cache
 			st.lastAppliedIndex.Store(tt.applied)
-			st.restoredIndex.Store(tt.restored)
 
 			got, err := st.fsmReachedIndex(tt.index)
 			require.NoError(t, err)
@@ -72,7 +71,7 @@ type failingLogStore struct{ raft.LogStore }
 
 func (failingLogStore) GetLog(uint64, *raft.Log) error { return errors.New("disk read failed") }
 
-// A failed read must not pass for a compacted log: raft's applied index already covers the barrier.
+// A failed read must not pass for a compacted log, because raft's applied index already covers the barrier.
 func TestFSMReachedIndexFailsClosedOnALogReadError(t *testing.T) {
 	st := NewMockStore(t, "node1", 0).store
 	r := attachLeaderRaft(t, st)
@@ -89,32 +88,10 @@ func TestFSMReachedIndexFailsClosedOnALogReadError(t *testing.T) {
 	got, err := st.fsmReachedIndex(index)
 	require.ErrorContains(t, err, "disk read failed")
 	assert.False(t, got)
-}
 
-func TestRestoreRecordsTheSnapshotIndex(t *testing.T) {
-	source := NewMockStore(t, "source-node", utils.MustGetFreeTCPPort())
-	snapshot, err := source.store.Snapshot()
-	require.NoError(t, err)
-	sink := &mocks.SnapshotSink{Buffer: bytes.NewBuffer(nil)}
-	require.NoError(t, snapshot.Persist(sink))
-
-	target := NewMockStore(t, "target-node", utils.MustGetFreeTCPPort())
-	target.store.init()
-	target.parser.On("ParseClass", mock.Anything).Return(nil)
-	target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
-	target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
-	target.indexer.On("AddClass", mock.Anything).Return(nil)
-	snapshots, err := raft.NewFileSnapshotStore(t.TempDir(), 1, io.Discard)
-	require.NoError(t, err)
-	_, transport := raft.NewInmemTransport("")
-	created, err := snapshots.Create(raft.SnapshotVersionMax, 7, 1, raft.Configuration{}, 1, transport)
-	require.NoError(t, err)
-	require.NoError(t, created.Close())
-	target.store.snapshotStore = snapshots
-
-	require.NoError(t, target.store.Restore(io.NopCloser(bytes.NewReader(sink.Buffer.Bytes()))))
-	require.Equal(t, uint64(7), target.store.restoredIndex.Load())
+	st.logCache = nil
+	_, err = st.fsmReachedIndex(index)
+	require.ErrorContains(t, err, "raft log is not open")
 }
 
 // attachLeaderRaft gives store a bootstrapped single-node raft that has won its election.

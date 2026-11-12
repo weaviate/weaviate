@@ -210,12 +210,12 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 		snapIndex := lastSnapshotIndex(st.snapshotStore)
 		// Only Apply moves lastAppliedIndex otherwise, so a version wait for a
 		// restored class would block until the next log entry.
+		// Deferred past the reload, so versioned reads find the reloaded indexes.
 		defer func() {
 			if snapIndex > st.lastAppliedIndex.Load() {
 				st.lastAppliedIndex.Store(snapIndex)
 			}
 		}()
-		st.restoredIndex.Store(snapIndex)
 
 		if st.cfg.MetadataOnlyVoters {
 			return nil
