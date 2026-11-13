@@ -435,6 +435,10 @@ func New(logger logrus.FieldLogger, localNodeName string, config Config,
 		}
 	}
 
+	if config.ShardUnloader != nil {
+		startAccessClock(db.shutdown, db.logger)
+	}
+
 	schedulerOK = true
 	return db, nil
 }
@@ -525,7 +529,14 @@ type Config struct {
 	OperationalMode *configRuntime.DynamicValue[string]
 
 	DisableDimensionMetrics *configRuntime.DynamicValue[bool]
+
+	// ShardUnloader is the licensed unloading policy; nil (the default) keeps
+	// every shard path exactly as without unloading.
+	ShardUnloader ShardUnloader
 }
+
+// ShardUnloader returns the configured unloading policy, nil when unloading is off.
+func (db *DB) ShardUnloader() ShardUnloader { return db.config.ShardUnloader }
 
 // GetIndex returns className's index, or nil. On a miss for a class the local
 // schema holds, it first waits until this node has applied that class version
@@ -886,6 +897,12 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	if db.selfRecoveryOrchestrator != nil {
 		if err := db.selfRecoveryOrchestrator.Close(ctx); err != nil {
 			db.logger.Warnf("self-recovery: Close did not drain in time; workers may still be running: %v", err)
+		}
+	}
+	// Stop the unloader before any index shuts down so no unload races an index teardown.
+	if u := db.config.ShardUnloader; u != nil {
+		if err := u.Close(ctx); err != nil {
+			db.logger.Warnf("idle shard collector: Close did not drain in time; workers may still be running: %v", err)
 		}
 	}
 	db.bitmapBufPoolClose()
