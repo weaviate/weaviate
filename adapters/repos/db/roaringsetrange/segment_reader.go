@@ -334,6 +334,10 @@ func (r *SegmentReader) mergeBetween(ctx context.Context, valueMinInc, valueMaxE
 		}
 	}
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	resultMin.AndNotConc(resultMax, conc)
 
 	return resultMin, nil
