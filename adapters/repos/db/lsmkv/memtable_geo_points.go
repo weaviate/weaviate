@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/geopoints"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
@@ -93,6 +94,10 @@ func (m *Memtable) geoPointsAddCommitLog(docID uint64, additions, deletions []ui
 
 func (m *Memtable) newGeoPointsReader() geopoints.InnerReader {
 	return m.geoPoints
+}
+
+func (m *Memtable) newGeoPointsNearestReader(deleted *sroar.Bitmap) *geopoints.MemtableNearest {
+	return m.geoPoints.NearestReader(deleted)
 }
 
 // flushDataGeoPoints writes the tree as the whole data section and leaves the

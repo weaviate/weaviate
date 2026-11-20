@@ -298,20 +298,40 @@ func (m *Memtable) WithinBox(ctx context.Context, q *BoxQuery, out, deleted *sro
 	return nil
 }
 
-func (m *Memtable) CollectDeletions(deleted *sroar.Bitmap) error {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
+// MemtableNearest reads a memtable for a nearest search, which asks a layer
+// for its removals and then for its points. On a live memtable an update
+// between the two would show the point of the doc ID it retires next to the
+// one that replaces it. So Nearest adds the removals made since to the bitmap
+// the search excludes by, under the lock it reads the points with: the points
+// and the removals it leaves behind are the memtable at one instant. The
+// quadtree is rewritten as it grows, so there is no cheap copy to read instead.
+type MemtableNearest struct {
+	m       *Memtable
+	deleted *sroar.Bitmap
+}
 
-	deleted.Or(m.deleted)
+// NearestReader reads m for a search that keeps a doc ID only while deleted
+// does not hold it.
+func (m *Memtable) NearestReader(deleted *sroar.Bitmap) *MemtableNearest {
+	return &MemtableNearest{m: m, deleted: deleted}
+}
+
+func (r *MemtableNearest) CollectDeletions(deleted *sroar.Bitmap) error {
+	r.m.lock.RLock()
+	defer r.m.lock.RUnlock()
+
+	deleted.Or(r.m.deleted)
 	return nil
 }
 
-// Nearest offers n the points of this memtable that can still enter its
-// result, nearer cells first so the bound tightens early.
-func (m *Memtable) Nearest(ctx context.Context, n *Nearest) error {
+// Nearest offers n the points that can still enter its result, nearer cells
+// first so the bound tightens early.
+func (r *MemtableNearest) Nearest(ctx context.Context, n *Nearest) error {
+	m := r.m
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
+	r.deleted.Or(m.deleted)
 	for i := range m.outliers {
 		p := &m.outliers[i]
 		n.offer(p.DocID, p.Lat, p.Lon)

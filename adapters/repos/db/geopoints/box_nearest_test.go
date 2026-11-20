@@ -279,7 +279,7 @@ func TestNearestMatchesBruteForce(t *testing.T) {
 			for _, p := range original[cutB:] {
 				memtable.Add(p.DocID, p.Lat, p.Lon)
 			}
-			layers := []InnerReader{memtable, segA, segB}
+			layers := []NearestReader{memtable.NearestReader(sroar.NewBitmap()), segA, segB}
 
 			for q := 0; q < 150; q++ {
 				lat, lon := float32(r.Float64()*180-90), float32(r.Float64()*360-180)
@@ -382,18 +382,59 @@ func TestMemtableBoxAndNearest(t *testing.T) {
 	assert.Equal(t, []uint64{1, 2}, out.ToArray())
 	assert.Equal(t, []uint64{2, 99}, deleted.ToArray())
 
-	collected := sroar.NewBitmap()
-	require.NoError(t, m.CollectDeletions(collected))
-	assert.Equal(t, []uint64{2, 99}, collected.ToArray())
+	// a search as the bucket runs it: the deletions of every layer, then the
+	// points, with between the two whatever the test lets happen
+	search := func(between func()) []uint64 {
+		deleted := sroar.NewBitmap()
+		reader := m.NearestReader(deleted)
+		require.NoError(t, reader.CollectDeletions(deleted))
+		nearest, err := NewNearest(10, 10, 5, func(id uint64) bool { return !deleted.Contains(id) })
+		require.NoError(t, err)
+		between()
+		require.NoError(t, reader.Nearest(context.Background(), nearest))
+		var ids []uint64
+		for _, n := range nearest.Results() {
+			ids = append(ids, n.DocID)
+		}
+		return ids
+	}
 
-	nearest, err := NewNearest(10, 10, 5, func(id uint64) bool { return !collected.Contains(id) })
+	assert.Equal(t, []uint64{1, 3}, search(func() {}))
+
+	// an update between the two reads retires doc 1 for doc 4 at the same
+	// place, and enough writes follow to split the leaf they are in
+	got := search(func() {
+		m.Remove(1)
+		m.Add(4, 10, 10)
+		for id := uint64(100); id < 5000; id++ {
+			m.Add(id, 10, 10)
+			m.Remove(id)
+		}
+	})
+	assert.Equal(t, []uint64{4, 3}, got, "the search sees the update whole, not doc 1 next to doc 4")
+}
+
+func TestMemtableNearestEdges(t *testing.T) {
+	m := NewMemtable()
+	deleted := sroar.NewBitmap()
+	nearest, err := NewNearest(1, 1, 3, nil)
 	require.NoError(t, err)
-	require.NoError(t, m.Nearest(context.Background(), nearest))
-	got := nearest.Results()
-	require.Len(t, got, 2)
-	assert.Equal(t, uint64(1), got[0].DocID)
-	assert.Zero(t, got[0].Distance)
-	assert.Equal(t, uint64(3), got[1].DocID)
+	require.NoError(t, m.NearestReader(deleted).Nearest(context.Background(), nearest))
+	assert.Empty(t, nearest.Results())
+
+	m.Add(1, 1, 1)
+	require.NoError(t, m.NearestReader(deleted).CollectDeletions(deleted))
+	assert.True(t, deleted.IsEmpty())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for id := uint64(2); id < 100_000; id++ {
+		m.Add(id, float32(id%170)-85, float32(id%350)-175)
+	}
+	// more than the search can hold, so it cannot prune its way past the check
+	nearest, err = NewNearest(1, 1, 100_000, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, m.NearestReader(deleted).Nearest(ctx, nearest), context.Canceled)
 }
 
 // BenchmarkNearest searches one segment of a million clustered points.
