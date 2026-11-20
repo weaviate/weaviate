@@ -40,7 +40,9 @@ type propValuePair struct {
 
 	// only set if operator=OperatorWithinGeoRange, as that cannot be served by a
 	// byte value from an inverted index
-	valueGeoRange      *filters.GeoRange
+	valueGeoRange *filters.GeoRange
+	// only set if operator=OperatorWithinGeoBox
+	valueGeoBox        *filters.GeoBox
 	children           []*propValuePair
 	hasFilterableIndex bool
 	hasSearchableIndex bool

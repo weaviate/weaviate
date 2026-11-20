@@ -12,7 +12,9 @@
 package geopoints
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/weaviate/sroar"
@@ -177,13 +179,46 @@ func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sro
 	}
 	matches.endRun()
 
+	err := m.descend(ctx,
+		func(b Box) bool { return !c.IntersectsBox(b) || c.rejectsBox(b) },
+		nil,
+		func(box Box, points []Point) {
+			if c.ContainsBox(box) {
+				for i := range points {
+					matches.add(points[i].DocID)
+				}
+			} else {
+				for i := range points {
+					if p := &points[i]; c.containsFast(p.Lat, p.Lon) {
+						matches.add(p.DocID)
+					}
+				}
+			}
+			// a leaf's doc IDs are in arrival order, which is nearly always
+			// sorted; the collector sorts a run that is not
+			matches.endRun()
+		})
+	if err != nil {
+		return err
+	}
+	matches.flush(out)
+	return nil
+}
+
+// descend walks the quadtree under the caller's lock: prune drops a cell by
+// its box, leaf handles the points of each leaf that was not dropped. With
+// order, the cells it ranks lower are visited first; without, in any order.
+func (m *Memtable) descend(ctx context.Context, prune func(Box) bool,
+	order func(Box) float32, leaf func(box Box, points []Point),
+) error {
 	type frame struct {
-		idx uint32
-		box Box
+		idx  uint32
+		box  Box
+		rank float32
 	}
 	// a pop pushes at most four frames, so the stack stays under 3 per level
 	stack := make([]frame, 0, 3*memtableMaxDepth+4)
-	stack = append(stack, frame{0, memRoot})
+	stack = append(stack, frame{idx: 0, box: memRoot})
 	for visited := 1; len(stack) > 0; visited++ {
 		if visited%64 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -192,38 +227,101 @@ func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sro
 		}
 		f := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		// a cell pushed before the search tightened may be prunable by now
+		if order != nil && prune(f.box) {
+			continue
+		}
 		n := &m.nodes[f.idx]
 
-		if n.children != 0 {
-			midLat, midLon := boxMid(f.box)
-			for q := uint32(0); q < 4; q++ {
-				box := childBox(f.box, midLat, midLon, q)
-				if c.IntersectsBox(box) && !c.rejectsBox(box) {
-					stack = append(stack, frame{n.children + q, box})
-				}
+		if n.children == 0 {
+			if len(n.points) > 0 {
+				leaf(f.box, n.points)
 			}
 			continue
 		}
-		if len(n.points) == 0 {
-			continue
-		}
-		if c.ContainsBox(f.box) {
-			for i := range n.points {
-				matches.add(n.points[i].DocID)
+		midLat, midLon := boxMid(f.box)
+		first := len(stack)
+		for q := uint32(0); q < 4; q++ {
+			box := childBox(f.box, midLat, midLon, q)
+			if prune(box) {
+				continue
 			}
-		} else {
-			for i := range n.points {
-				if p := &n.points[i]; c.containsFast(p.Lat, p.Lon) {
+			child := frame{idx: n.children + q, box: box}
+			if order != nil {
+				child.rank = order(box)
+			}
+			stack = append(stack, child)
+		}
+		if order != nil {
+			// the lowest rank on top of the stack
+			slices.SortFunc(stack[first:], func(a, b frame) int { return cmp.Compare(b.rank, a.rank) })
+		}
+	}
+	return nil
+}
+
+func (m *Memtable) WithinBox(ctx context.Context, q *BoxQuery, out, deleted *sroar.Bitmap) error {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+
+	deleted.Or(m.deleted)
+	if m.count == 0 {
+		return nil
+	}
+
+	matches := collectorPool.Get().(*collector)
+	defer matches.release()
+
+	for i := range m.outliers {
+		if p := &m.outliers[i]; q.Contains(p.Lat, p.Lon) {
+			matches.add(p.DocID)
+		}
+	}
+	matches.endRun()
+
+	err := m.descend(ctx,
+		func(b Box) bool { return !q.IntersectsBox(b) },
+		nil,
+		func(box Box, points []Point) {
+			inside := q.ContainsBox(box)
+			for i := range points {
+				if p := &points[i]; inside || q.Contains(p.Lat, p.Lon) {
 					matches.add(p.DocID)
 				}
 			}
-		}
-		// a leaf's doc IDs are in arrival order, which is nearly always sorted;
-		// the collector sorts a run that is not
-		matches.endRun()
+			matches.endRun()
+		})
+	if err != nil {
+		return err
 	}
 	matches.flush(out)
 	return nil
+}
+
+func (m *Memtable) CollectDeletions(deleted *sroar.Bitmap) error {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+
+	deleted.Or(m.deleted)
+	return nil
+}
+
+// Nearest offers n the points of this memtable that can still enter its
+// result, nearer cells first so the bound tightens early.
+func (m *Memtable) Nearest(ctx context.Context, n *Nearest) error {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+
+	for i := range m.outliers {
+		p := &m.outliers[i]
+		n.offer(p.DocID, p.Lat, p.Lon)
+	}
+	return m.descend(ctx, n.prunes, n.approach, func(_ Box, points []Point) {
+		for i := range points {
+			p := &points[i]
+			n.offer(p.DocID, p.Lat, p.Lon)
+		}
+	})
 }
 
 // Body is the segment content for a flush. A point this memtable also removes
