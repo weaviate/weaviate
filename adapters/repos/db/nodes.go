@@ -338,48 +338,8 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 			continue
 		}
 
-		// Don't force load a lazy shard to get nodes status
-		if lazy, ok := shard.(*LazyLoadShard); ok && !lazy.isLoaded() {
-			shardStatus := &models.NodeShardStatus{
-				Name:                 name,
-				Class:                className,
-				VectorIndexingStatus: shard.GetStatus().String(),
-				Loaded:               false,
-				ReplicationFactor:    replicationFactor,
-				NumberOfReplicas:     replicaCountOf(name),
-				// don't add compression status as this would trigger loading the shard
-			}
-			*status = append(*status, shardStatus)
-			shardCount++
-			continue
-		}
-
-		objectCount, err := shard.ObjectCountAsync(ctx)
-		if err != nil {
-			i.logger.Warnf("error while getting object count for shard %s: %v", shard.Name(), err)
-		}
-
-		totalCount += int64(objectCount)
-
-		// FIXME stats of target vectors
-		var queueLen int64
-		_ = shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
-			queueLen += queue.Size()
-			return nil
-		})
-
-		shardStatus := &models.NodeShardStatus{
-			Name:                   name,
-			Class:                  className,
-			ObjectCount:            objectCount,
-			VectorIndexingStatus:   shard.GetStatus().String(),
-			VectorQueueLength:      queueLen,
-			Compressed:             isAnyVectorIndexCompressed(shard),
-			Loaded:                 true,
-			AsyncReplicationStatus: shard.getAsyncReplicationStats(ctx),
-			ReplicationFactor:      replicationFactor,
-			NumberOfReplicas:       replicaCountOf(name),
-		}
+		shardStatus, objectCount := i.shardNodeStatus(ctx, name, shard, replicationFactor, replicaCountOf(name))
+		totalCount += objectCount
 		*status = append(*status, shardStatus)
 		shardCount++
 	}
