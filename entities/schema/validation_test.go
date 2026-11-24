@@ -501,3 +501,82 @@ func TestValidateQualifiedClassName(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateTargetVectorName(t *testing.T) {
+	tests := []struct {
+		name         string
+		targetVector string
+		valid        bool
+	}{
+		{name: "path traversal", targetVector: "../../../../../../tmp/x"},
+		{name: "slash", targetVector: "a/b"},
+		{name: "backslash", targetVector: `a\b`},
+		{name: "dot dot", targetVector: ".."},
+		{name: "dot", targetVector: "a.b"},
+		{name: "NUL", targetVector: "a\x00b"},
+		{name: "trailing newline", targetVector: "abc\n"},
+		{name: "leading digit", targetVector: "1vec"},
+		{name: "dash", targetVector: "my-vec"},
+		{name: "space", targetVector: "my vec"},
+		{name: "non-ASCII letter", targetVector: "vék"},
+		{name: "empty", targetVector: ""},
+		{name: "over max length", targetVector: "a" + strings.Repeat("b", TargetVectorNameMaxLength)},
+		{name: "single underscore", targetVector: "_", valid: true},
+		{name: "single letter", targetVector: "a", valid: true},
+		{name: "mixed", targetVector: "Vec_2", valid: true},
+		{name: "max length", targetVector: "a" + strings.Repeat("b", TargetVectorNameMaxLength-1), valid: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateTargetVectorName(tt.targetVector)
+			if tt.valid {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, "target vector name")
+		})
+	}
+}
+
+func TestValidateTargetVectorNameMessages(t *testing.T) {
+	tooLong := strings.Repeat("a", TargetVectorNameMaxLength+1)
+	err := ValidateTargetVectorName(tooLong)
+	assert.EqualError(t, err, "class.VectorConfig target vector name \""+tooLong+"\" is not valid. "+
+		"Target vector name should not be longer than 230 characters.")
+
+	err = ValidateTargetVectorName("my-vec")
+	assert.EqualError(t, err, "class.VectorConfig target vector name \"my-vec\" is not valid, "+
+		"in Weaviate target vector names are restricted to valid GraphQL names, "+
+		"which must be “/[_A-Za-z][_0-9A-Za-z]{0,229}/”.")
+}
+
+func TestTargetVectorNameForLog(t *testing.T) {
+	assert.Equal(t, "vec", TargetVectorNameForLog("vec"))
+	long := strings.Repeat("a", 10_000)
+	got := TargetVectorNameForLog(long)
+	assert.Equal(t, long[:maxLoggedTargetVectorNameLen]+"...", got)
+}
+
+func TestValidateTargetVectorVectorizer(t *testing.T) {
+	tests := []struct {
+		name       string
+		vectorizer any
+		wantErr    string
+	}{
+		{name: "one module", vectorizer: map[string]interface{}{"text2vec-openai": map[string]interface{}{}}},
+		{name: "two modules", vectorizer: map[string]interface{}{"text2vec-openai": map[string]interface{}{}, "none": map[string]interface{}{}}, wantErr: "must consist only 1 configuration"},
+		{name: "no module", vectorizer: map[string]interface{}{}, wantErr: "must consist only 1 configuration"},
+		{name: "not an object", vectorizer: "text2vec-openai", wantErr: "must be an object"},
+		{name: "nil", vectorizer: nil, wantErr: "must be an object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateTargetVectorVectorizer(tt.vectorizer)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
