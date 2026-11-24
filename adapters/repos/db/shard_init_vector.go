@@ -437,6 +437,12 @@ func dropOneVectorIndex(ctx context.Context, index VectorIndex) error {
 // unit instead, and a shard that was inactive throughout clears them when it
 // next loads.
 func (s *Shard) DropVectorIndex(ctx context.Context, targetVector string) error {
+	// A named vector called "" would address the legacy vector's index,
+	// files, checkpoint and dynamic state.
+	if targetVector == "" {
+		return nil
+	}
+
 	s.vectorIndexMu.Lock()
 	defer s.vectorIndexMu.Unlock()
 

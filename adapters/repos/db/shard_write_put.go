@@ -903,6 +903,9 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 ) error {
 	queue, ok := shard.GetVectorIndexQueue(targetVector)
 	if !ok {
+		if shard.leavesMissingVectorIndexUnindexed(targetVector) {
+			return nil
+		}
 		return fmt.Errorf("vector index not found for %s", targetVector)
 	}
 
