@@ -35,6 +35,9 @@ func (s *Shard) MergeObject(ctx context.Context, merge objects.MergeDocument) er
 		// validation needs to happen before any changes are done. Otherwise, insertion is aborted somewhere in-between.
 		vectorIndex, ok := s.GetVectorIndex(targetVector)
 		if !ok {
+			if s.leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			return errors.Errorf("validate vector index for update of %v for target vector %s: vector index not found", merge.ID, targetVector)
 		}
 		switch v := vector.(type) {
