@@ -227,8 +227,8 @@ func TestMigratorDropOrphanedClassSkipsCloudForALiveClassOfDifferentCase(t *test
 	require.NoError(t, m.DropOrphanedClass(context.Background(), orphan, true))
 }
 
-// GetIndex retries a miss for ~150ms, which every real orphan hits: one lookup
-// per orphan, or a sweep over thousands of them stalls startup.
+// Every real orphan misses the index lookup: one lookup per orphan, and none that
+// waits, or a sweep over thousands of them stalls startup.
 func TestMigratorDropOrphanedClassLooksUpTheIndexOnce(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	db := &DB{config: Config{RootPath: t.TempDir()}, logger: logger, indices: map[string]*Index{}}
