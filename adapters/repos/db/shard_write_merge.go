@@ -248,9 +248,17 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return errors.Wrap(err, "object merge in hashtree")
 		}
 
-		// under the lock, for the reason given in putObjectLSM
+		// see shard_write_put.go::putObjectLSM
+		asyncReplLocked = false
+		s.asyncReplicationRWMux.RUnlock()
+
+		// under the object lock, for the reason given in putObjectLSM
 		if err := s.updateGeoBuckets(ctx, obj, status); err != nil {
 			return errors.Wrap(err, "update geo buckets")
+		}
+
+		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
+			return errors.Wrap(err, "update inverted indices")
 		}
 
 		return nil
