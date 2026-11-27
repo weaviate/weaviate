@@ -145,6 +145,7 @@ func TestValidateExistence(t *testing.T) {
 
 func TestValidateExistenceInProbesEveryTarget(t *testing.T) {
 	replicasErr := replicaerrors.NewNotEnoughReplicasError(errors.New("2 of 3 replicas down"))
+	lookupErr := errors.New("shard unreachable")
 
 	tests := []struct {
 		name     string
@@ -174,6 +175,17 @@ func TestValidateExistenceInProbesEveryTarget(t *testing.T) {
 			classes:  []string{"Alpha", "Beta"},
 			answers:  map[string]error{},
 			notFound: true,
+		},
+		{
+			name:    "failed lookup before the holding class",
+			classes: []string{"Alpha", "Beta"},
+			answers: map[string]error{"Alpha": lookupErr, "Beta": nil},
+		},
+		{
+			name:    "failed lookup and no holding class",
+			classes: []string{"Alpha", "Beta"},
+			answers: map[string]error{"Alpha": lookupErr},
+			wantErr: lookupErr,
 		},
 	}
 	for _, tt := range tests {

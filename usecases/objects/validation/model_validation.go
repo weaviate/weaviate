@@ -192,15 +192,25 @@ func (v *Validator) ValidateSingleRef(cref *models.SingleRef) (*crossref.Ref, er
 }
 
 func (v *Validator) ValidateExistence(ctx context.Context, ref *crossref.Ref, errorVal string, tenant string) error {
-	// locally check for object existence
+	ok, err := v.targetExists(ctx, ref, tenant)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf(ErrorNotFoundInDatabase, errorVal, ref.TargetID)
+	}
+	return nil
+}
+
+func (v *Validator) targetExists(ctx context.Context, ref *crossref.Ref, tenant string) (bool, error) {
 	ok, err := v.exists(ctx, ref.Class, ref.TargetID, v.replicationProps, tenant)
 	if err != nil {
 		if tenant == "" || !errors.Is(err, enterrors.ErrTenantForNonMultiTenantClass) {
-			return err
+			return false, err
 		}
 		if authErr := v.authorizer.Authorize(ctx, v.principal, authorization.READ,
 			authorization.ShardsData(ref.Class, "")...); authErr != nil {
-			return wrapReferenceAuthorizationError(authErr)
+			return false, wrapReferenceAuthorizationError(authErr)
 		}
 		ok2, err2 := v.exists(ctx, ref.Class, ref.TargetID, v.replicationProps, "")
 		if err2 != nil {
@@ -208,43 +218,44 @@ func (v *Validator) ValidateExistence(ctx context.Context, ref *crossref.Ref, er
 			// tenant error. Only this retry reaches the target shard, so only it
 			// can report a replica shortage.
 			if errors.Is(err2, replicaerrors.ErrReplicas) {
-				return err2
+				return false, err2
 			}
 			// return orig error
-			return err
+			return false, err
 		}
 		ok = ok2
 	}
-	if !ok {
-		return fmt.Errorf(ErrorNotFoundInDatabase, errorVal, ref.TargetID)
-	}
-
-	return nil
+	return ok, nil
 }
 
 // ValidateExistenceIn succeeds when ref's target exists in one of classes, so
-// that a beacon without a class never probes other collections. A replica
-// shortage in one class does not stop the others from answering; it is
-// returned only when none of them holds the target.
+// that a beacon without a class never probes other collections. A failed lookup
+// in one class does not stop the others from answering; the failures are
+// returned only when none of them holds the target, because then absence is
+// unconfirmed.
 func (v *Validator) ValidateExistenceIn(ctx context.Context, ref *crossref.Ref,
 	classes []string, errorVal, tenant string,
 ) error {
-	var err, replicasErr error
+	var lookupErrs []error
 	for _, class := range classes {
 		target := *ref
 		target.Class = class
-		err = v.ValidateExistence(ctx, &target, errorVal, tenant)
-		if err == nil || IsReferenceAuthorizationError(err) {
+		ok, err := v.targetExists(ctx, &target, tenant)
+		if IsReferenceAuthorizationError(err) {
 			return err
 		}
-		if errors.Is(err, replicaerrors.ErrReplicas) {
-			replicasErr = err
+		if err != nil {
+			lookupErrs = append(lookupErrs, err)
+			continue
+		}
+		if ok {
+			return nil
 		}
 	}
-	if replicasErr != nil {
-		return replicasErr
+	if len(lookupErrs) > 0 {
+		return errors.Join(lookupErrs...)
 	}
-	return err
+	return fmt.Errorf(ErrorNotFoundInDatabase, errorVal, ref.TargetID)
 }
 
 func (v *Validator) ValidateMultipleRef(refs models.MultipleRef) ([]*crossref.Ref, error) {
