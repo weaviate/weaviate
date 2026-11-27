@@ -12,6 +12,7 @@
 package db
 
 import (
+	"encoding/json"
 	"maps"
 	"reflect"
 	"slices"
@@ -57,6 +58,8 @@ func TestTaskPayloadFieldsAreClassifiedForTasksList(t *testing.T) {
 		UnitToShard: map[string]string{"u": "s"}, DropEpochID: "e", CleanedShards: []string{"s"},
 		DeferredShards: []string{"s"}, VerifyOnly: true,
 	}
+	dropRaw, err := json.Marshal(drop)
+	require.NoError(t, err)
 	tests := []struct {
 		payload any
 		shown   map[string]any
@@ -65,13 +68,13 @@ func TestTaskPayloadFieldsAreClassifiedForTasksList(t *testing.T) {
 	}{
 		{
 			payload: ReindexTaskPayload{},
-			shown:   ReindexTaskHeader{reindex}.VisiblePayload(),
+			shown:   ReindexTaskHeader{reindex}.VisiblePayload(nil),
 			visible: ReindexTaskVisiblePayloadFields,
 			hidden:  []string{"properties", "tenants"},
 		},
 		{
 			payload: DropVectorIndexTaskPayload{},
-			shown:   dropVectorIndexTaskHeader{&drop}.VisiblePayload(),
+			shown:   dropVectorIndexTaskHeader("C").VisiblePayload(dropRaw),
 			visible: DropVectorIndexTaskVisiblePayloadFields,
 			hidden:  []string{"targets", "unitToNode", "unitToShard", "cleanedShards", "deferredShards"},
 		},
