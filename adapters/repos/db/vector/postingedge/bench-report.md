@@ -4115,6 +4115,41 @@ Datos: `testdata/bench/plan-b-levers/d/`.
 
 **`feat/posting-edge-next` está creada y subida** (`be7cd462ff`): la base congelada más dos commits, las tres primeras palancas y la D, todas apagadas por defecto. El paquete entero pasa con el detector de carreras y los dos linters quedan limpios. Sus medidas corren desde las 23:51 con las cuatro encendidas; para hacerles sitio borré la caché de Go (quedan 89 GiB libres).
 
+#### `next` a 1M con 8 llamadores, apagadas y encendidas: más inserts, y una condición de la regla que falla por cuatro centésimas (29 de noviembre a las 00:44; sesión de las 23:51 a las 00:40)
+
+**Con las cuatro palancas encendidas `next` mete un 6.4 % más de inserts a 1M (709.7 frente a 666.9 por segundo), con el mismo heap y las mismas cargas a 0.95. A 0.99 las cargas salen un 3.04 % por encima: mi regla pedía un 3 %, así que no se cumple por cuatro centésimas. A igual ef los dos índices cargan lo mismo, dentro de un 0.9 %. He parado el 10M, que llevaba dos minutos, y sigo la regla: las palancas de una en una.**
+
+| 990 000 vectores, 8 llamadores, mismo binario | apagadas | encendidas | cambio |
+| --- | --- | --- | --- |
+| inserts por segundo | 666.9 (1 484 s) | 709.7 (1 395 s) | **+6.4 %** |
+| 0.95: ef, recall, cargas | 21, 0.9506, 18.78 | 20, 0.9514, 18.42 | −1.9 % |
+| 0.99: ef, recall, cargas | 152, 0.9900, 68.98 | 158, 0.9900, 71.08 | **+3.04 %** |
+| heap en uso | 166.9 MB | 167.0 MB | |
+| en disco | 6.92 GB | 6.95 GB | |
+
+**La regla** (pre-registrada): no perder más de un 3 % de inserts, y las cargas a 0.95 y a 0.99 dentro de un 3 %. Los inserts y el 0.95 cumplen. El 0.99, no.
+
+**Qué hay detrás de ese 3.04 %.** A igual ef, los dos índices:
+
+| ef | recall, apagadas | recall, encendidas | cargas, apagadas | cargas, encendidas |
+| --- | --- | --- | --- | --- |
+| 20 | 0.9475 | 0.9514 | 18.25 | 18.42 |
+| 40 | 0.9702 | 0.9719 | 28.44 | 28.53 |
+| 80 | 0.9824 | 0.9839 | 44.55 | 44.46 |
+| 140 | 0.9894 | 0.9895 | 65.40 | 65.52 |
+| 150 | 0.9899 | 0.9896 | 68.41 | 68.54 |
+| 160 | 0.9901 | 0.9900 | 71.59 | 71.80 |
+
+Entre ef 150 y 160 el recall de los dos se mueve una diezmilésima cada cinco pasos. El de apagadas cruza 0.9900 en 152 y el de encendidas en 158: tres vecinos de diez mil mueven el punto seis pasos, que son ese 3 %. No lo doy por ruido sin medirlo: la regla dice lo que hay que hacer.
+
+**Las palancas de una en una** (*mío*, escrito antes de correrlas). Cuatro crecimientos de 1M con 8 llamadores y el mismo binario, cada uno con una sola palanca, y sus puntos.
+- **Dos de ellas no pueden cambiar el índice a 1M:** la cuota no llega a actuar (ninguna fila escrita por presupuesto en las dos pasadas de arriba) y la marca por posting solo cambia qué se lee, sin borrados. Sus dos crecimientos sirven de medida de cuánto se apartan dos índices crecidos igual.
+- **Responsable** es la palanca que, sola, deja las cargas a 0.99 más de un 3 % por encima de apagadas y por encima de esas dos. Esa se queda apagada y el 10M crece sin ella.
+- **Si ninguna lo es,** `next` vale con las cuatro, y el 10M crece con las cuatro.
+- **Espero** que ninguna lo sea, y que las cuatro pasadas queden a 0.99 entre 67 y 72 cargas.
+
+**Lo que cuesta:** hora y media más antes de empezar el 10M, que acabará hacia las 11:30 en vez de las 09:30.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
