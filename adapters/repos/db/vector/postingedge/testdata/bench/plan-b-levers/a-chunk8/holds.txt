@@ -1,0 +1,50 @@
+1 query threads, 8 callers, 182 s: 59977 queries, 44800 inserted (246.7/s)
+the wait of a query for the index: p50 0.000 ms, p99 1.066, p99.9 16.728, max 352.6; 118 over 10 ms
+
+kind | holds | a second | p50 ms | p90 | p99 | max | held in all, %% of the pass
+batch   |  5976 |  32.91 |    0.86 |    1.06 |   16.72 |    352.6 |     8.9 s, 4.9 %
+
+the 15 longest holds:
+  at  117.41 s |   352.6 ms | batch  |   8 plans | write 0.3 inverse 0.5 split 0.0 row 102.7 journal 45.9 hand 200.7 sync 1.5 | rest 1.0 | rows 2154 (2154 by budget, 0 by share, 30.9 MB) | 0 splits | journal 67.5 MB | 102 dist reads
+  at   40.81 s |   328.7 ms | batch  |   8 plans | write 0.3 inverse 0.4 split 0.0 row 113.1 journal 61.1 hand 151.5 sync 1.4 | rest 1.0 | rows 2145 (2145 by budget, 0 by share, 31.0 MB) | 0 splits | journal 67.7 MB | 80 dist reads
+  at   79.68 s |   292.6 ms | batch  |   8 plans | write 0.3 inverse 0.4 split 0.0 row 119.4 journal 24.2 hand 145.8 sync 1.5 | rest 1.0 | rows 2148 (2148 by budget, 0 by share, 31.2 MB) | 0 splits | journal 68.2 MB | 83 dist reads
+  at  151.68 s |   278.8 ms | batch  |   4 plans | write 0.1 inverse 0.2 split 0.0 row 99.7 journal 24.1 hand 152.3 sync 1.3 | rest 1.0 | rows 2154 (2154 by budget, 0 by share, 30.9 MB) | 0 splits | journal 67.5 MB | 37 dist reads
+  at   99.85 s |    97.6 ms | batch  |   8 plans | write 0.3 inverse 0.5 split 95.9 row 0.0 journal 0.1 hand 0.8 sync 0.0 | rest 0.1 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 71 dist reads
+  at    0.61 s |    55.1 ms | batch  |   8 plans | write 0.2 inverse 0.3 split 39.1 row 0.0 journal 0.1 hand 15.3 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 52 dist reads
+  at   10.38 s |    36.7 ms | batch  |   8 plans | write 0.2 inverse 0.5 split 35.4 row 0.0 journal 0.0 hand 0.5 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 83 dist reads
+  at   11.87 s |    35.9 ms | batch  |   8 plans | write 0.2 inverse 0.5 split 34.6 row 0.0 journal 0.0 hand 0.6 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 89 dist reads
+  at    3.60 s |    34.2 ms | batch  |   8 plans | write 0.2 inverse 0.5 split 33.0 row 0.0 journal 0.0 hand 0.4 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 97 dist reads
+  at    6.65 s |    33.9 ms | batch  |   8 plans | write 0.2 inverse 0.4 split 32.8 row 0.0 journal 0.1 hand 0.4 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 91 dist reads
+  at   17.99 s |    33.6 ms | batch  |   8 plans | write 0.2 inverse 0.5 split 32.3 row 0.0 journal 0.0 hand 0.5 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 89 dist reads
+  at  132.59 s |    33.5 ms | batch  |   8 plans | write 0.2 inverse 0.4 split 31.9 row 0.0 journal 0.1 hand 0.8 sync 0.0 | rest 0.1 | rows 4 (0 by budget, 0 by share, 0.0 MB) | 2 splits | journal 0.2 MB | 70 dist reads
+  at   11.24 s |    33.1 ms | batch  |   8 plans | write 0.2 inverse 0.4 split 31.9 row 0.0 journal 0.0 hand 0.5 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 68 dist reads
+  at    5.56 s |    32.4 ms | batch  |   8 plans | write 0.2 inverse 0.4 split 31.3 row 0.0 journal 0.0 hand 0.4 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 91 dist reads
+  at   14.99 s |    31.6 ms | batch  |   8 plans | write 0.2 inverse 0.5 split 30.3 row 0.0 journal 0.0 hand 0.5 sync 0.0 | rest 0.0 | rows 2 (0 by budget, 0 by share, 0.0 MB) | 1 splits | journal 0.1 MB | 85 dist reads
+
+holds with rows written by budget: 4
+  at   40.81 s |   328.7 ms | batch  |   8 plans | write 0.3 inverse 0.4 split 0.0 row 113.1 journal 61.1 hand 151.5 sync 1.4 | rest 1.0 | rows 2145 (2145 by budget, 0 by share, 31.0 MB) | 0 splits | journal 67.7 MB | 80 dist reads
+  at   79.68 s |   292.6 ms | batch  |   8 plans | write 0.3 inverse 0.4 split 0.0 row 119.4 journal 24.2 hand 145.8 sync 1.5 | rest 1.0 | rows 2148 (2148 by budget, 0 by share, 31.2 MB) | 0 splits | journal 68.2 MB | 83 dist reads
+  at  117.41 s |   352.6 ms | batch  |   8 plans | write 0.3 inverse 0.5 split 0.0 row 102.7 journal 45.9 hand 200.7 sync 1.5 | rest 1.0 | rows 2154 (2154 by budget, 0 by share, 30.9 MB) | 0 splits | journal 67.5 MB | 102 dist reads
+  at  151.68 s |   278.8 ms | batch  |   4 plans | write 0.1 inverse 0.2 split 0.0 row 99.7 journal 24.1 hand 152.3 sync 1.3 | rest 1.0 | rows 2154 (2154 by budget, 0 by share, 30.9 MB) | 0 splits | journal 67.5 MB | 37 dist reads
+  seconds between them: 38.9 37.7 34.3
+
+the batches without rows by budget: 5972, 1.28 ms each; by part, % of their time: write 17.5, inverse 31.6, split 32.2, row 0.1, journal 1.1, hand 14.0, sync 0.0; rest 3.6 %
+  with no split   : 5788, p50 0.85 ms, p99 1.22, max 21.4
+  with one split  :  182, p50 11.53 ms, p99 55.09, max 97.6
+  with two or more:    2, p50 33.46 ms, p99 33.46, max 33.5
+
+splits: 186, one every 0.98 s; 13.30 ms each (p50 10.51, p99 39.08, max 95.9), 361 members; by part, ms: rows 0.06, vectors 10.13, means 2.04, writes 0.22, graph 0.84, rest 0.00
+  the longest: rows 0.1, vectors 92.4, means 2.3, writes 0.2, graph 0.9, rest 0.0
+
+queries that waited over 5 ms: 192; the 10 longest, and the hold each fell in:
+  asked at  117.41 s, waited   352.6 ms: batch of 352.6 ms taken at 117.41 s (2154 rows by budget, 0 splits)
+  asked at   40.81 s, waited   328.7 ms: batch of 328.7 ms taken at 40.81 s (2145 rows by budget, 0 splits)
+  asked at   79.68 s, waited   292.6 ms: batch of 292.6 ms taken at 79.68 s (2148 rows by budget, 0 splits)
+  asked at  151.68 s, waited   278.8 ms: batch of 278.8 ms taken at 151.68 s (2154 rows by budget, 0 splits)
+  asked at   99.85 s, waited    97.6 ms: batch of 97.6 ms taken at 99.85 s (0 rows by budget, 1 splits)
+  asked at    0.61 s, waited    55.1 ms: batch of 55.1 ms taken at 0.61 s (0 rows by budget, 1 splits)
+  asked at   10.38 s, waited    36.7 ms: batch of 36.7 ms taken at 10.38 s (0 rows by budget, 1 splits)
+  asked at   11.87 s, waited    35.9 ms: batch of 35.9 ms taken at 11.87 s (0 rows by budget, 1 splits)
+  asked at    3.60 s, waited    34.2 ms: batch of 34.2 ms taken at 3.60 s (0 rows by budget, 1 splits)
+  asked at    6.65 s, waited    33.9 ms: batch of 33.9 ms taken at 6.65 s (0 rows by budget, 1 splits)
+waits over 100 ms: 4, of them over a hold with rows by budget: 4

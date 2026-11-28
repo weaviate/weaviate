@@ -3938,7 +3938,7 @@ Datos: `testdata/bench/joint-search/`.
 | hasta el último insert | 2 247 s: **4 450 inserts/s** | 31 785 s: **315 inserts/s** (619 al empezar, 233 al acabar) |
 | hasta dejar el trabajo de fondo hecho | 3 293 s: **3 036 inserts/s** | lo mismo: no deja nada detrás |
 | los vectores exactos | escritos antes, fuera del reloj: 207 s | dentro del reloj |
-| contando esos 207 s | 4 075 y 2 857 inserts/s | |
+| contando esos 207 s | 4 074 y 2 857 inserts/s | |
 | en disco | 52.1 GB (32.1 de objetos, 19.1 de postings) | 38.1 GB |
 | recall con lo que deja | 0.9503 con 256 postings y rescore 350 | 0.9514 con ef 24, 19.5 cargas |
 
@@ -4007,6 +4007,42 @@ Datos: `testdata/bench/lock-holds/h100kb/`.
 - El lote es el prototipo de v4.0, con su formato y su camino de lectura, cronometrado con su propio arnés.
 
 Datos: `testdata/bench/search-1m-grown/`.
+
+#### Plan B: las palancas A y B, medidas a 10M (28 de noviembre a las 23:24; sesión de las 20:47 a las 21:21)
+
+**Las dos valen por sus reglas. Con el lote aplicado en trozos de 8 y una cuota de 2 filas por presupuesto, la espera máxima de una query por el índice baja de 348.5 a 39.3 ms y su p99 de 5.46 a 1.40, y los inserts solos no pierden (+3.8 %). Con la marca de borrado por posting, el recorrido de la búsqueda de un insert baja un 15.6 % y los inserts con 8 llamadores suben un 7.6 %.**
+
+**A. El cerrojo entre inserts** (1 hilo de queries a 0.95 junto a 8 llamadores, 180 s, sobre un clon del 10M; el mismo binario en todas).
+
+| | espera de una query: p99 | p99.9 | máxima | más de 10 ms | retención: p50 | p99 | inserts/s junto a las queries | inserts/s solos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| hoy | 5.46 ms | 22.44 | 348.5 | 179 | 5.85 ms | 50.98 | 268.6 | 248.3 |
+| trozos de 8 | 1.07 | 16.73 | 352.6 | 118 | 0.86 | 16.72 | 246.7 | |
+| **trozos de 8 y cuota de 2** | **1.40** | **16.05** | **39.3** | 125 | 1.16 | 16.16 | 247.7 | 257.7 |
+| cuota de 16, sin trozos | 7.39 | 23.50 | 54.8 | 189 | 8.13 | 37.68 | 268.4 | |
+| trozos de 1 y cuota de 1 | 0.42 | 14.92 | 59.9 | 116 | 0.17 | 0.46 | 158.4 | 254.6 |
+
+- **Los trozos solos** bajan el p99 pero dejan la retención de 350 ms del presupuesto. **La cuota sola** la quita pero no baja el p99, que sube. Hacen falta las dos.
+- **Trozos de 8 y cuota de 2 cumple las tres condiciones:** máxima por debajo de 60 ms, p99 a la cuarta parte, inserts solos sin pérdida. Junto a un hilo de queries los inserts bajan un 7.8 %, porque las queries entran entre trozo y trozo.
+- **Trozos de 1** cumple también la regla, pero junto a las queries los inserts caen un 41 % (158 por segundo). No es la configuración que propongo.
+- **Lo que queda en el p99.9 y en la máxima es el split:** 12 a 13 ms cada uno en estas pasadas, 9 a 10 de ellos en leer sus vectores, y la retención más larga con trozos y cuota (39.3 ms) es un lote con split. Es lo que toca la palanca D, que se está midiendo.
+- **Esperaba** la retención corriente en unos 4 ms: queda en 1.2 de p50. La espera de hoy no era de 15 ms de p99 como escribí, sino de 5.5.
+
+**B. La marca de borrado por posting** (la búsqueda de un insert con 1 hilo, 8 000 planes, dos pasadas de cada una alternadas).
+
+| | búsqueda | filas | recorrido | rescore | inserts/s con 8 llamadores |
+| --- | --- | --- | --- | --- | --- |
+| la marca por miembro (hoy) | 15.19 y 15.21 ms | 2.72 y 2.73 | 9.82 y 9.83 | 2.17 y 2.17 | 243.4 |
+| la marca por posting | 13.61 y 13.64 ms | 2.69 y 2.70 | 8.28 y 8.30 | 2.16 y 2.15 | 261.8 |
+| cambio | −10.4 % | | **−15.6 %** | | +7.6 % |
+
+Los mismos 28 409 miembros por plan en las cuatro. Esperaba el recorrido de 9.7 a 8.3 ms: sale 9.8 a 8.3. A 1M, medido en la sesión de la búsqueda conjunta, la búsqueda baja un 7.9 % (de 5.93 a 5.46 ms) y el recorrido un 12.8 %.
+
+**Lo que propongo para `next`:** trozos de 8, cuota de 2 y la marca por posting. La cuota no va a la base.
+
+**No comparable:** clones recién abiertos, sin mantenimiento; las cifras se comparan dentro de la sesión.
+
+Datos: `testdata/bench/plan-b-levers/`.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
