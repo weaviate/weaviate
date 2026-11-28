@@ -4070,6 +4070,51 @@ Datos: `testdata/bench/plan-b-levers/`.
 
 **Orden:** detrás de la sesión de la palanca D. Primero 1M con 8 llamadores, que sirve además de ensayo antes de gastar nueve horas; después el 10M; después 1M con 1 llamador. Cada guion pasa antes por su humo.
 
+#### Plan B, palanca D medida, y las cuatro palancas juntas (28 de noviembre a las 23:52; sesión de las 23:20 a las 23:47)
+
+**La palanca D vale por su regla: con el split leyendo sus vectores antes de tomar el índice, un split retiene 3.2 ms en vez de 20, y el p99 de las retenciones sin filas por presupuesto baja de 54.9 y 46.7 ms a 18.5 y 14.9. Los inserts solos no pierden (+1.0 %). Con las cuatro palancas juntas, a 10M, la espera de una query por el índice queda en 1.60 ms de p99 y 19.9 de máximo, frente a 5.7 y 345 de hoy, con un 11 % más de inserts.**
+
+**D, apagada y encendida** (1 hilo de queries junto a 8 llamadores, 180 s, clones del 10M, dos pasadas de cada una alternadas; las demás palancas apagadas).
+
+| | apagada | encendida |
+| --- | --- | --- |
+| un split, con el índice tomado | 20.69 y 19.48 ms | **3.16 y 3.15 ms** |
+| de ellos, leer los vectores | 17.54 y 16.33 ms | 0.01 y 0.01 |
+| retenciones sin filas por presupuesto: p99 | 54.91 y 46.70 ms | **18.54 y 14.87 ms** |
+| su media | 11.66 y 11.23 ms | 7.16 y 6.57 |
+| tiempo con el índice tomado | 10.5 y 10.3 s de 180 | 7.3 y 7.3 s |
+| espera de una query: p99 | 5.73 y 5.77 ms | 5.66 y 5.64 |
+| espera de una query: p99.9 | 30.61 y 31.50 ms | 12.53 y 11.24 |
+| queries que esperaron más de 10 ms | 225 y 233 | 139 y 113 |
+| inserts/s junto a las queries | 236.6 y 242.1 | 246.8 y 260.1 |
+| inserts/s solos | 257.6 | 260.3 |
+
+- **La regla:** el p99 de las retenciones sin filas por presupuesto, a la mitad o menos: queda en el 34 y el 32 %. Los inserts solos, sin perder más de un 5 %: +1.0 %. **Se cumple.**
+- **Esperaba** el split en 3 o 4 ms y ese p99 por debajo de 30: se cumple. Esperaba también que el p99 de la espera bajara de 5.9 a unos 4 ms y **no baja:** ese p99 lo hacen los lotes corrientes, no los splits. Lo que baja es el p99.9, a algo más de un tercio.
+- **La predicción no falla:** con la palanca, el split casi no lee vectores con el índice tomado (0.01 ms).
+- **La retención de 340 a 377 ms sigue ahí** en estas pasadas, porque la cuota está apagada: es la del presupuesto.
+
+**Las cuatro palancas juntas** (trozos de 8, cuota de 2, marca por posting y D), que es como se mide `next`:
+
+| junto a 8 llamadores | 10M, hoy | 10M, las cuatro | 1M, hoy | 1M, las cuatro |
+| --- | --- | --- | --- | --- |
+| espera de una query: p99 | 5.73 y 5.77 ms | **1.60 ms** | 8.05 ms | **1.73 ms** |
+| p99.9 | 30.61 y 31.50 ms | 5.33 | 17.00 | 7.58 |
+| máxima | 345.0 y 344.4 ms | **19.9** | 34.1 | 11.7 |
+| queries que esperaron más de 10 ms | 225 y 233 | 4 | 117 | 2 |
+| retención: p50 y p99 | 6.5 y 50 a 77 ms | 1.20 y 5.32 | 7.49 y 23.12 | 0.98 y 6.96 |
+| inserts/s junto a las queries | 236.6 y 242.1 | 266.5 | 564.4 | 528.3 |
+| inserts/s solos | 257.6 | 285.7 | | |
+
+- **A 10M,** todo mejora a la vez: las esperas, y los inserts un 11 % solos y un 11 % junto a las queries.
+- **A 1M,** las esperas mejoran igual, y los inserts junto a un hilo de queries bajan un 6.4 %: las queries entran entre trozo y trozo. Los inserts solos a 1M se están midiendo ahora.
+
+**No comparable:** clones recién abiertos y sin mantenimiento; se compara dentro de la sesión. Las pasadas con las cuatro palancas son una de cada una.
+
+Datos: `testdata/bench/plan-b-levers/d/`.
+
+**`feat/posting-edge-next` está creada y subida** (`be7cd462ff`): la base congelada más dos commits, las tres primeras palancas y la D, todas apagadas por defecto. El paquete entero pasa con el detector de carreras y los dos linters quedan limpios. Sus medidas corren desde las 23:51 con las cuatro encendidas; para hacerles sitio borré la caché de Go (quedan 89 GiB libres).
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**

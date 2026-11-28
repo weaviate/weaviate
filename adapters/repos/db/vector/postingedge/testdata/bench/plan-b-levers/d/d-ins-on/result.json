@@ -1,0 +1,2521 @@
+{
+  "dir": "/Volumes/v40bench/grow10m/clones/d-ins-on/index",
+  "dataset": "/Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin",
+  "kind": "repeated",
+  "rows": 10000000,
+  "seed": 7,
+  "n": 16000,
+  "callers": 8,
+  "every": 2000,
+  "diagnosticBranch": true,
+  "clocksOn": true,
+  "planWork": false,
+  "compaction": true,
+  "cacheMode": "routing",
+  "gomaxprocs": 10,
+  "pid": 43390,
+  "openSeconds": 5.812601333,
+  "metaAtStart": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "generation": 5,
+  "noMaintenance": true,
+  "settleSeconds": 26.105562458,
+  "stretches": [
+    {
+      "at": "23:37:52",
+      "inserted": 0,
+      "seconds": 0.000396125,
+      "addSeconds": 0,
+      "flushSeconds": 0,
+      "clocks": {
+        "admitNs": 0,
+        "admitWaitNs": 0,
+        "appliedWaitNs": 0,
+        "applyAfterNs": 0,
+        "applyLockWaitNs": 0,
+        "applyNs": 0,
+        "batchPlans": 0,
+        "batches": 0,
+        "calls": 0,
+        "drainWaitNs": 0,
+        "enterWaitNs": 0,
+        "leaveWaitNs": 0,
+        "plans": 0,
+        "plansNs": 0,
+        "readWaitNs": 0,
+        "totalNs": 0,
+        "windows": 0
+      },
+      "stats": {
+        "inserted": 0,
+        "splits": 0,
+        "splitsFailed": 0,
+        "inverseChecks": 0,
+        "inverseEdges": 0,
+        "inversePostings": 0,
+        "inverseListReads": 0,
+        "searchLoads": 0,
+        "searchRounds": 0,
+        "searchRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "searchVectors": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitVectorsPrefetched": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitPrefetchVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "memberRow": {
+          "n": 0,
+          "bytes": 0
+        },
+        "memberMap": {
+          "n": 0,
+          "bytes": 0
+        },
+        "memberRouting": {
+          "n": 0,
+          "bytes": 0
+        },
+        "memberVector": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitMapWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitCentroidWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 0,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 0,
+        "rowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDeletes": 0,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 571285,
+        "pendingPeakBytes": 52119488,
+        "pendingPeakPostings": 37542,
+        "pendingLogWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 0,
+        "searchNs": 0,
+        "writeNs": 0,
+        "inverseNs": 0,
+        "splitNs": 0,
+        "cycleNs": 0,
+        "rowNs": 0,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "searchFetchNs": 0,
+        "searchVisitNs": 0,
+        "searchRescoreNs": 0,
+        "searchMemberReadNs": 0,
+        "searchEdgeReadNs": 0,
+        "searchMembers": 0,
+        "searchRescored": 0,
+        "journalNs": 0,
+        "handNs": 0,
+        "syncs": 0,
+        "syncGraphNs": 0,
+        "syncWalNs": 0,
+        "syncMetaNs": 0,
+        "syncJournalNs": 0
+      },
+      "rusage": {
+        "userNs": 12858413166,
+        "systemNs": 1678700291,
+        "runnableNs": 14722528541,
+        "pageins": 5,
+        "physFootprint": 4294260160,
+        "diskBytesRead": 148406272,
+        "diskBytesWritten": 3206479872,
+        "logicalWrites": 3214651512,
+        "instructions": 174139364560,
+        "cycles": 45138416259,
+        "majorFaults": 5,
+        "minorFaults": 605367,
+        "voluntarySwitches": 752,
+        "involuntarySwitches": 16888
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.068526701,
+        "/cpu/classes/gc/total:cpu-seconds": 1.046785823,
+        "/cpu/classes/idle:cpu-seconds": 66.609691546,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.000554124,
+        "/cpu/classes/total:cpu-seconds": 78.54299125,
+        "/cpu/classes/user:cpu-seconds": 10.885959757,
+        "/gc/cycles/total:gc-cycles": 26,
+        "/gc/heap/allocs:bytes": 5767612128,
+        "/gc/heap/allocs:objects": 5763699,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 574,
+        "/sched/latencies:seconds:over100us": 10,
+        "/sched/latencies:seconds:over10ms": 0,
+        "/sched/latencies:seconds:over1ms": 1,
+        "/sched/latencies:seconds:sum": 0.005676864000000001,
+        "/sched/pauses/total/gc:seconds:count": 52,
+        "/sched/pauses/total/gc:seconds:over100us": 2,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 0,
+        "/sched/pauses/total/gc:seconds:sum": 0.001861376,
+        "/sync/mutex/wait/total:seconds": 0.009412672
+      },
+      "store": {
+        "bloomFalse": 0,
+        "reads": 0,
+        "segmentsFound": 0,
+        "segmentsHeld": 0
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {},
+      "journal": {
+        "n": 0,
+        "bytes": 0
+      },
+      "live": 10000000,
+      "postings": 80525,
+      "heapInuse": 2925191168,
+      "heapAlloc": 2844881464,
+      "numGC": 26
+    },
+    {
+      "at": "23:38:02",
+      "inserted": 2400,
+      "seconds": 10.335331584,
+      "addSeconds": 10.332319541,
+      "flushSeconds": 0.001595999,
+      "clocks": {
+        "admitNs": 476791,
+        "admitWaitNs": 2968335,
+        "appliedWaitNs": 1372261085,
+        "applyAfterNs": 45880,
+        "applyLockWaitNs": 56454710,
+        "applyNs": 256392581,
+        "batchPlans": 2400,
+        "batches": 43,
+        "calls": 24,
+        "drainWaitNs": 3253888169,
+        "enterWaitNs": 11672654967,
+        "leaveWaitNs": 99291,
+        "plans": 2400,
+        "plansNs": 62346511398,
+        "readWaitNs": 200315,
+        "totalNs": 78963603377,
+        "windows": 600
+      },
+      "stats": {
+        "inserted": 2400,
+        "splits": 11,
+        "splitsFailed": 0,
+        "inverseChecks": 26749,
+        "inverseEdges": 14904,
+        "inversePostings": 11183,
+        "inverseListReads": 69,
+        "searchLoads": 260328,
+        "searchRounds": 64482,
+        "searchRows": {
+          "n": 520656,
+          "bytes": 11226801956
+        },
+        "searchVectors": {
+          "n": 359907,
+          "bytes": 1105634304
+        },
+        "inverseDistReads": {
+          "n": 24837,
+          "bytes": 1172184
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 22,
+          "bytes": 629741
+        },
+        "splitVectorReads": {
+          "n": 11,
+          "bytes": 33792
+        },
+        "splitVectorsPrefetched": {
+          "n": 3960,
+          "bytes": 12165120
+        },
+        "splitPrefetchVectorReads": {
+          "n": 3960,
+          "bytes": 12165120
+        },
+        "memberRow": {
+          "n": 2400,
+          "bytes": 268800
+        },
+        "memberMap": {
+          "n": 2400,
+          "bytes": 9600
+        },
+        "memberRouting": {
+          "n": 2400,
+          "bytes": 172800
+        },
+        "memberVector": {
+          "n": 2400,
+          "bytes": 7372800
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 3971,
+          "bytes": 444752
+        },
+        "splitMapWrites": {
+          "n": 3971,
+          "bytes": 15884
+        },
+        "splitCentroidWrites": {
+          "n": 22,
+          "bytes": 67584
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 22,
+          "bytes": 186279
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 22,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 0,
+        "rowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDistWrites": {
+          "n": 148,
+          "bytes": 6724
+        },
+        "rowDeletes": 11,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 587432,
+        "pendingPeakBytes": 53718504,
+        "pendingPeakPostings": 38321,
+        "pendingLogWrites": {
+          "n": 17304,
+          "bytes": 1731512
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 237490355,
+        "searchNs": 62099538132,
+        "writeNs": 75736958,
+        "inverseNs": 108027836,
+        "splitNs": 33785876,
+        "cycleNs": 333,
+        "rowNs": 223676,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 69,
+        "searchFetchNs": 10691574571,
+        "searchVisitNs": 26822985285,
+        "searchRescoreNs": 23069393371,
+        "searchMemberReadNs": 4399447497,
+        "searchEdgeReadNs": 6588338126,
+        "searchMembers": 67660653,
+        "searchRescored": 359907,
+        "journalNs": 2281626,
+        "handNs": 33114001,
+        "syncs": 3,
+        "syncGraphNs": 71750,
+        "syncWalNs": 62833,
+        "syncMetaNs": 1182124,
+        "syncJournalNs": 274000
+      },
+      "rusage": {
+        "userNs": 53870622416,
+        "systemNs": 6661463875,
+        "runnableNs": 62252225666,
+        "pageins": 5,
+        "physFootprint": 7040639296,
+        "diskBytesRead": 5964480512,
+        "diskBytesWritten": 3206500352,
+        "logicalWrites": 3233665912,
+        "instructions": 492160305255,
+        "cycles": 184476837739,
+        "majorFaults": 5,
+        "minorFaults": 947885,
+        "voluntarySwitches": 320273,
+        "involuntarySwitches": 220478
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.137024192,
+        "/cpu/classes/gc/total:cpu-seconds": 2.077488639,
+        "/cpu/classes/idle:cpu-seconds": 318.89048732,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.036316512,
+        "/cpu/classes/total:cpu-seconds": 416.8719075,
+        "/cpu/classes/user:cpu-seconds": 95.867615029,
+        "/gc/cycles/total:gc-cycles": 39,
+        "/gc/heap/allocs:bytes": 41400902856,
+        "/gc/heap/allocs:objects": 15215020,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 215741,
+        "/sched/latencies:seconds:over100us": 18016,
+        "/sched/latencies:seconds:over10ms": 963,
+        "/sched/latencies:seconds:over1ms": 9159,
+        "/sched/latencies:seconds:sum": 59.793417696,
+        "/sched/pauses/total/gc:seconds:count": 78,
+        "/sched/pauses/total/gc:seconds:over100us": 16,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 0,
+        "/sched/pauses/total/gc:seconds:sum": 0.0048391680000000005,
+        "/sync/mutex/wait/total:seconds": 0.505906512
+      },
+      "store": {
+        "bloomFalse": 664,
+        "reads": 520827,
+        "segmentsFound": 878007,
+        "segmentsHeld": 1562481
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 3510,
+        "exact vectors of the inserts": 7127040,
+        "journal": 3421982,
+        "lsmkv WAL": 3497914,
+        "other: centroids.f32": 61440
+      },
+      "journal": {
+        "n": 43,
+        "bytes": 3882521
+      },
+      "live": 10002400,
+      "postings": 80547,
+      "heapInuse": 5481062400,
+      "heapAlloc": 5286646568,
+      "numGC": 39
+    },
+    {
+      "at": "23:38:09",
+      "inserted": 4000,
+      "seconds": 16.829387709,
+      "addSeconds": 16.824564708,
+      "flushSeconds": 0.002700249,
+      "clocks": {
+        "admitNs": 698291,
+        "admitWaitNs": 4563791,
+        "appliedWaitNs": 2043097254,
+        "applyAfterNs": 76212,
+        "applyLockWaitNs": 79355250,
+        "applyNs": 410942542,
+        "batchPlans": 4000,
+        "batches": 72,
+        "calls": 40,
+        "drainWaitNs": 5431849840,
+        "enterWaitNs": 19911083678,
+        "leaveWaitNs": 162789,
+        "plans": 4000,
+        "plansNs": 101354567901,
+        "readWaitNs": 327937,
+        "totalNs": 129239507208,
+        "windows": 1000
+      },
+      "stats": {
+        "inserted": 4000,
+        "splits": 16,
+        "splitsFailed": 0,
+        "inverseChecks": 44694,
+        "inverseEdges": 24796,
+        "inversePostings": 18599,
+        "inverseListReads": 115,
+        "searchLoads": 431984,
+        "searchRounds": 106996,
+        "searchRows": {
+          "n": 863968,
+          "bytes": 18632846120
+        },
+        "searchVectors": {
+          "n": 599907,
+          "bytes": 1842914304
+        },
+        "inverseDistReads": {
+          "n": 41533,
+          "bytes": 1957932
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 32,
+          "bytes": 921456
+        },
+        "splitVectorReads": {
+          "n": 16,
+          "bytes": 49152
+        },
+        "splitVectorsPrefetched": {
+          "n": 5760,
+          "bytes": 17694720
+        },
+        "splitPrefetchVectorReads": {
+          "n": 5760,
+          "bytes": 17694720
+        },
+        "memberRow": {
+          "n": 4000,
+          "bytes": 448000
+        },
+        "memberMap": {
+          "n": 4000,
+          "bytes": 16000
+        },
+        "memberRouting": {
+          "n": 4000,
+          "bytes": 288000
+        },
+        "memberVector": {
+          "n": 4000,
+          "bytes": 12288000
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 5776,
+          "bytes": 646912
+        },
+        "splitMapWrites": {
+          "n": 5776,
+          "bytes": 23104
+        },
+        "splitCentroidWrites": {
+          "n": 32,
+          "bytes": 98304
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 32,
+          "bytes": 276608
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 32,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 0,
+        "rowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDistWrites": {
+          "n": 234,
+          "bytes": 10748
+        },
+        "rowDeletes": 16,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 598181,
+        "pendingPeakBytes": 54781264,
+        "pendingPeakPostings": 38705,
+        "pendingLogWrites": {
+          "n": 28796,
+          "bytes": 2879716
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 397042595,
+        "searchNs": 100940854971,
+        "writeNs": 114333944,
+        "inverseNs": 178897674,
+        "splitNs": 50384709,
+        "cycleNs": 667,
+        "rowNs": 365281,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 115,
+        "searchFetchNs": 17755709898,
+        "searchVisitNs": 44900644656,
+        "searchRescoreNs": 35747177517,
+        "searchMemberReadNs": 7313157487,
+        "searchEdgeReadNs": 11029473185,
+        "searchMembers": 112293115,
+        "searchRescored": 599907,
+        "journalNs": 3689167,
+        "handNs": 57941714,
+        "syncs": 5,
+        "syncGraphNs": 98333,
+        "syncWalNs": 114250,
+        "syncMetaNs": 2035750,
+        "syncJournalNs": 443668
+      },
+      "rusage": {
+        "userNs": 81597858083,
+        "systemNs": 9482024208,
+        "runnableNs": 94012344708,
+        "pageins": 5,
+        "physFootprint": 7657153792,
+        "diskBytesRead": 9144696832,
+        "diskBytesWritten": 3206524928,
+        "logicalWrites": 3244000632,
+        "instructions": 700443912397,
+        "cycles": 276933130545,
+        "majorFaults": 5,
+        "minorFaults": 985854,
+        "voluntarySwitches": 497720,
+        "involuntarySwitches": 375306
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.157570027,
+        "/cpu/classes/gc/total:cpu-seconds": 2.772098347,
+        "/cpu/classes/idle:cpu-seconds": 331.475684676,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.055536177,
+        "/cpu/classes/total:cpu-seconds": 485.90536666,
+        "/cpu/classes/user:cpu-seconds": 151.60204746,
+        "/gc/cycles/total:gc-cycles": 46,
+        "/gc/heap/allocs:bytes": 64666240344,
+        "/gc/heap/allocs:objects": 21402686,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 349843,
+        "/sched/latencies:seconds:over100us": 29758,
+        "/sched/latencies:seconds:over10ms": 1209,
+        "/sched/latencies:seconds:over1ms": 15142,
+        "/sched/latencies:seconds:sum": 93.00526928000002,
+        "/sched/pauses/total/gc:seconds:count": 92,
+        "/sched/pauses/total/gc:seconds:over100us": 24,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 0,
+        "/sched/pauses/total/gc:seconds:sum": 0.006456064000000001,
+        "/sync/mutex/wait/total:seconds": 0.936391928
+      },
+      "store": {
+        "bloomFalse": 1117,
+        "reads": 864246,
+        "segmentsFound": 1456430,
+        "segmentsHeld": 2592738
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 7941,
+        "exact vectors of the inserts": 12042240,
+        "journal": 5624448,
+        "lsmkv WAL": 5871227,
+        "other: centroids.f32": 98304
+      },
+      "journal": {
+        "n": 72,
+        "bytes": 6291176
+      },
+      "live": 10004000,
+      "postings": 80557,
+      "heapInuse": 5036867584,
+      "heapAlloc": 4381131984,
+      "numGC": 46
+    },
+    {
+      "at": "23:38:18",
+      "inserted": 6400,
+      "seconds": 26.404334875,
+      "addSeconds": 26.396926042,
+      "flushSeconds": 0.004260873,
+      "clocks": {
+        "admitNs": 1090791,
+        "admitWaitNs": 6947998,
+        "appliedWaitNs": 3614827546,
+        "applyAfterNs": 117461,
+        "applyLockWaitNs": 121447545,
+        "applyNs": 655751876,
+        "batchPlans": 6400,
+        "batches": 115,
+        "calls": 64,
+        "drainWaitNs": 8760717051,
+        "enterWaitNs": 31961324787,
+        "leaveWaitNs": 259330,
+        "plans": 6400,
+        "plansNs": 157579724080,
+        "readWaitNs": 524960,
+        "totalNs": 202707210041,
+        "windows": 1600
+      },
+      "stats": {
+        "inserted": 6400,
+        "splits": 27,
+        "splitsFailed": 0,
+        "inverseChecks": 71730,
+        "inverseEdges": 39588,
+        "inversePostings": 29744,
+        "inverseListReads": 215,
+        "searchLoads": 699992,
+        "searchRounds": 173398,
+        "searchRows": {
+          "n": 1399984,
+          "bytes": 30192179476
+        },
+        "searchVectors": {
+          "n": 959907,
+          "bytes": 2948834304
+        },
+        "inverseDistReads": {
+          "n": 66687,
+          "bytes": 3147856
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 54,
+          "bytes": 1558698
+        },
+        "splitVectorReads": {
+          "n": 27,
+          "bytes": 82944
+        },
+        "splitVectorsPrefetched": {
+          "n": 9720,
+          "bytes": 29859840
+        },
+        "splitPrefetchVectorReads": {
+          "n": 9720,
+          "bytes": 29859840
+        },
+        "memberRow": {
+          "n": 6400,
+          "bytes": 716800
+        },
+        "memberMap": {
+          "n": 6400,
+          "bytes": 25600
+        },
+        "memberRouting": {
+          "n": 6400,
+          "bytes": 460800
+        },
+        "memberVector": {
+          "n": 6400,
+          "bytes": 19660800
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 9747,
+          "bytes": 1091664
+        },
+        "splitMapWrites": {
+          "n": 9747,
+          "bytes": 38988
+        },
+        "splitCentroidWrites": {
+          "n": 54,
+          "bytes": 165888
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 54,
+          "bytes": 470775
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 54,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 0,
+        "rowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDistWrites": {
+          "n": 403,
+          "bytes": 18088
+        },
+        "rowDeletes": 27,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 614267,
+        "pendingPeakBytes": 56379088,
+        "pendingPeakPostings": 39164,
+        "pendingLogWrites": {
+          "n": 45988,
+          "bytes": 4604756
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 653876977,
+        "searchNs": 156897479057,
+        "writeNs": 173483137,
+        "inverseNs": 285536840,
+        "splitNs": 82404291,
+        "cycleNs": 959,
+        "rowNs": 583907,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 214,
+        "searchFetchNs": 28864233233,
+        "searchVisitNs": 73265850619,
+        "searchRescoreNs": 50569601246,
+        "searchMemberReadNs": 12046736675,
+        "searchEdgeReadNs": 18189372114,
+        "searchMembers": 181940031,
+        "searchRescored": 959907,
+        "journalNs": 5940251,
+        "handNs": 99138212,
+        "syncs": 8,
+        "syncGraphNs": 123083,
+        "syncWalNs": 179208,
+        "syncMetaNs": 3223374,
+        "syncJournalNs": 721709
+      },
+      "rusage": {
+        "userNs": 125231635916,
+        "systemNs": 13547005208,
+        "runnableNs": 143635788166,
+        "pageins": 5,
+        "physFootprint": 9257807424,
+        "diskBytesRead": 13100273664,
+        "diskBytesWritten": 3214950400,
+        "logicalWrites": 3259709560,
+        "instructions": 1021933643111,
+        "cycles": 421153860485,
+        "majorFaults": 5,
+        "minorFaults": 1070028,
+        "voluntarySwitches": 721328,
+        "involuntarySwitches": 627388
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.210942784,
+        "/cpu/classes/gc/total:cpu-seconds": 3.663826697,
+        "/cpu/classes/idle:cpu-seconds": 348.508048953,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.05641848,
+        "/cpu/classes/total:cpu-seconds": 573.37415375,
+        "/cpu/classes/user:cpu-seconds": 221.14585962,
+        "/gc/cycles/total:gc-cycles": 54,
+        "/gc/heap/allocs:bytes": 100488729512,
+        "/gc/heap/allocs:objects": 30933848,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 554666,
+        "/sched/latencies:seconds:over100us": 48236,
+        "/sched/latencies:seconds:over10ms": 1304,
+        "/sched/latencies:seconds:over1ms": 23570,
+        "/sched/latencies:seconds:sum": 133.07554371199998,
+        "/sched/pauses/total/gc:seconds:count": 108,
+        "/sched/pauses/total/gc:seconds:over100us": 32,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 0,
+        "/sched/pauses/total/gc:seconds:sum": 0.008274688,
+        "/sync/mutex/wait/total:seconds": 1.730415792
+      },
+      "store": {
+        "bloomFalse": 1845,
+        "reads": 1400495,
+        "segmentsFound": 2359909,
+        "segmentsHeld": 4201485
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 12826,
+        "exact vectors of the inserts": 19230720,
+        "journal": 9063369,
+        "lsmkv WAL": 9488429,
+        "other: centroids.f32": 165888
+      },
+      "journal": {
+        "n": 115,
+        "bytes": 10173825
+      },
+      "live": 10006400,
+      "postings": 80579,
+      "heapInuse": 7816396800,
+      "heapAlloc": 7655291568,
+      "numGC": 54
+    },
+    {
+      "at": "23:38:24",
+      "inserted": 8000,
+      "seconds": 32.374901,
+      "addSeconds": 32.365642085,
+      "flushSeconds": 0.00532679,
+      "clocks": {
+        "admitNs": 1314209,
+        "admitWaitNs": 8101872,
+        "appliedWaitNs": 4539245671,
+        "applyAfterNs": 150170,
+        "applyLockWaitNs": 136335672,
+        "applyNs": 809233332,
+        "batchPlans": 8000,
+        "batches": 143,
+        "calls": 80,
+        "drainWaitNs": 10864222634,
+        "enterWaitNs": 39366646888,
+        "leaveWaitNs": 324985,
+        "plans": 8000,
+        "plansNs": 192779970377,
+        "readWaitNs": 648877,
+        "totalNs": 248511834582,
+        "windows": 2000
+      },
+      "stats": {
+        "inserted": 8000,
+        "splits": 31,
+        "splitsFailed": 0,
+        "inverseChecks": 89778,
+        "inverseEdges": 49470,
+        "inversePostings": 37193,
+        "inverseListReads": 262,
+        "searchLoads": 874316,
+        "searchRounds": 216579,
+        "searchRows": {
+          "n": 1748632,
+          "bytes": 37706851121
+        },
+        "searchVectors": {
+          "n": 1199907,
+          "bytes": 3686114304
+        },
+        "inverseDistReads": {
+          "n": 83384,
+          "bytes": 3937664
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 62,
+          "bytes": 1800632
+        },
+        "splitVectorReads": {
+          "n": 31,
+          "bytes": 95232
+        },
+        "splitVectorsPrefetched": {
+          "n": 11160,
+          "bytes": 34283520
+        },
+        "splitPrefetchVectorReads": {
+          "n": 11160,
+          "bytes": 34283520
+        },
+        "memberRow": {
+          "n": 8000,
+          "bytes": 896000
+        },
+        "memberMap": {
+          "n": 8000,
+          "bytes": 32000
+        },
+        "memberRouting": {
+          "n": 8000,
+          "bytes": 576000
+        },
+        "memberVector": {
+          "n": 8000,
+          "bytes": 24576000
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 11191,
+          "bytes": 1253392
+        },
+        "splitMapWrites": {
+          "n": 11191,
+          "bytes": 44764
+        },
+        "splitCentroidWrites": {
+          "n": 62,
+          "bytes": 190464
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 62,
+          "bytes": 551507
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 62,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 0,
+        "rowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowDistWrites": {
+          "n": 472,
+          "bytes": 21508
+        },
+        "rowDeletes": 31,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 624961,
+        "pendingPeakBytes": 57443504,
+        "pendingPeakPostings": 39375,
+        "pendingLogWrites": {
+          "n": 57470,
+          "bytes": 5760606
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 814292782,
+        "searchNs": 191930147252,
+        "writeNs": 212910242,
+        "inverseNs": 354225707,
+        "splitNs": 95528418,
+        "cycleNs": 1250,
+        "rowNs": 728032,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 261,
+        "searchFetchNs": 36103487067,
+        "searchVisitNs": 91667001849,
+        "searchRescoreNs": 58886441148,
+        "searchMemberReadNs": 15201622596,
+        "searchEdgeReadNs": 22901539221,
+        "searchMembers": 227258379,
+        "searchRescored": 1199907,
+        "journalNs": 7410128,
+        "handNs": 127464880,
+        "syncs": 10,
+        "syncGraphNs": 149916,
+        "syncWalNs": 230041,
+        "syncMetaNs": 4046415,
+        "syncJournalNs": 883959
+      },
+      "rusage": {
+        "userNs": 154163283666,
+        "systemNs": 15973555208,
+        "runnableNs": 176245775375,
+        "pageins": 5,
+        "physFootprint": 8584375872,
+        "diskBytesRead": 15299923968,
+        "diskBytesWritten": 3223379968,
+        "logicalWrites": 3269728888,
+        "instructions": 1231661762038,
+        "cycles": 515813493386,
+        "majorFaults": 5,
+        "minorFaults": 1073007,
+        "voluntarySwitches": 847336,
+        "involuntarySwitches": 794490
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.250359329,
+        "/cpu/classes/gc/total:cpu-seconds": 4.493341323,
+        "/cpu/classes/idle:cpu-seconds": 362.734776135,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.116149636,
+        "/cpu/classes/total:cpu-seconds": 642.56190166,
+        "/cpu/classes/user:cpu-seconds": 275.217634566,
+        "/gc/cycles/total:gc-cycles": 61,
+        "/gc/heap/allocs:bytes": 123899293632,
+        "/gc/heap/allocs:objects": 37181278,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 695089,
+        "/sched/latencies:seconds:over100us": 60110,
+        "/sched/latencies:seconds:over10ms": 1315,
+        "/sched/latencies:seconds:over1ms": 28847,
+        "/sched/latencies:seconds:sum": 155.964023744,
+        "/sched/pauses/total/gc:seconds:count": 122,
+        "/sched/pauses/total/gc:seconds:over100us": 41,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 0,
+        "/sched/pauses/total/gc:seconds:sum": 0.009892608,
+        "/sync/mutex/wait/total:seconds": 2.4010182
+      },
+      "store": {
+        "bloomFalse": 2255,
+        "reads": 1749249,
+        "segmentsFound": 2946551,
+        "segmentsHeld": 5247747
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 18506,
+        "exact vectors of the inserts": 24330240,
+        "journal": 10962321,
+        "lsmkv WAL": 11783682,
+        "other: centroids.f32": 190464
+      },
+      "journal": {
+        "n": 143,
+        "bytes": 12519535
+      },
+      "live": 10008000,
+      "postings": 80587,
+      "heapInuse": 5396627456,
+      "heapAlloc": 4437055064,
+      "numGC": 61
+    },
+    {
+      "at": "23:38:33",
+      "inserted": 10400,
+      "seconds": 41.447423459,
+      "addSeconds": 41.435841295,
+      "flushSeconds": 0.006845041,
+      "clocks": {
+        "admitNs": 1659710,
+        "admitWaitNs": 18218496,
+        "appliedWaitNs": 5532694711,
+        "applyAfterNs": 211335,
+        "applyLockWaitNs": 157519004,
+        "applyNs": 1421766877,
+        "batchPlans": 10400,
+        "batches": 187,
+        "calls": 104,
+        "drainWaitNs": 13992244593,
+        "enterWaitNs": 54465300048,
+        "leaveWaitNs": 420243,
+        "plans": 10400,
+        "plansNs": 242988052453,
+        "readWaitNs": 850176,
+        "totalNs": 318586246166,
+        "windows": 2600
+      },
+      "stats": {
+        "inserted": 10400,
+        "splits": 37,
+        "splitsFailed": 0,
+        "inverseChecks": 116145,
+        "inverseEdges": 64272,
+        "inversePostings": 48317,
+        "inverseListReads": 325,
+        "searchLoads": 1127604,
+        "searchRounds": 279301,
+        "searchRows": {
+          "n": 2255208,
+          "bytes": 48623449614
+        },
+        "searchVectors": {
+          "n": 1559895,
+          "bytes": 4791997440
+        },
+        "inverseDistReads": {
+          "n": 107874,
+          "bytes": 5097984
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 74,
+          "bytes": 2150441
+        },
+        "splitVectorReads": {
+          "n": 37,
+          "bytes": 113664
+        },
+        "splitVectorsPrefetched": {
+          "n": 13320,
+          "bytes": 40919040
+        },
+        "splitPrefetchVectorReads": {
+          "n": 13320,
+          "bytes": 40919040
+        },
+        "memberRow": {
+          "n": 10400,
+          "bytes": 1164800
+        },
+        "memberMap": {
+          "n": 10400,
+          "bytes": 41600
+        },
+        "memberRouting": {
+          "n": 10400,
+          "bytes": 748800
+        },
+        "memberVector": {
+          "n": 10400,
+          "bytes": 31948800
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 13357,
+          "bytes": 1495984
+        },
+        "splitMapWrites": {
+          "n": 13357,
+          "bytes": 53428
+        },
+        "splitCentroidWrites": {
+          "n": 74,
+          "bytes": 227328
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 2218,
+          "bytes": 31636618
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 74,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 2144,
+        "rowReads": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowTombstones": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowDistWrites": {
+          "n": 62673,
+          "bytes": 3103412
+        },
+        "rowDeletes": 37,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 629049,
+        "pendingPeakBytes": 57847912,
+        "pendingPeakPostings": 39444,
+        "pendingLogWrites": {
+          "n": 74672,
+          "bytes": 7482728
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 1055411734,
+        "searchNs": 241886646982,
+        "writeNs": 277861822,
+        "inverseNs": 473288355,
+        "splitNs": 116099376,
+        "cycleNs": 1667,
+        "rowNs": 113287359,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 324,
+        "searchFetchNs": 46945567920,
+        "searchVisitNs": 118428753188,
+        "searchRescoreNs": 69672735369,
+        "searchMemberReadNs": 19986416837,
+        "searchEdgeReadNs": 30116229102,
+        "searchMembers": 293093441,
+        "searchRescored": 1559895,
+        "journalNs": 91338213,
+        "handNs": 329714340,
+        "syncs": 14,
+        "syncGraphNs": 184417,
+        "syncWalNs": 318583,
+        "syncMetaNs": 5713332,
+        "syncJournalNs": 2209875
+      },
+      "rusage": {
+        "userNs": 197019061875,
+        "systemNs": 19762312458,
+        "runnableNs": 224967606541,
+        "pageins": 5,
+        "physFootprint": 7769485888,
+        "diskBytesRead": 18044231680,
+        "diskBytesWritten": 3557408768,
+        "logicalWrites": 3618303368,
+        "instructions": 1540474840178,
+        "cycles": 656468020026,
+        "majorFaults": 5,
+        "minorFaults": 1111662,
+        "voluntarySwitches": 1005628,
+        "involuntarySwitches": 1053016
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.271391242,
+        "/cpu/classes/gc/total:cpu-seconds": 5.960593411,
+        "/cpu/classes/idle:cpu-seconds": 383.555197194,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.247458705,
+        "/cpu/classes/total:cpu-seconds": 732.01627958,
+        "/cpu/classes/user:cpu-seconds": 342.25303027,
+        "/gc/cycles/total:gc-cycles": 71,
+        "/gc/heap/allocs:bytes": 159767209960,
+        "/gc/heap/allocs:objects": 47153293,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 907727,
+        "/sched/latencies:seconds:over100us": 78997,
+        "/sched/latencies:seconds:over10ms": 1342,
+        "/sched/latencies:seconds:over1ms": 36063,
+        "/sched/latencies:seconds:sum": 185.686565632,
+        "/sched/pauses/total/gc:seconds:count": 142,
+        "/sched/pauses/total/gc:seconds:over100us": 53,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 1,
+        "/sched/pauses/total/gc:seconds:sum": 0.021544704,
+        "/sync/mutex/wait/total:seconds": 3.652420512
+      },
+      "store": {
+        "bloomFalse": 2975,
+        "reads": 2258113,
+        "segmentsFound": 3825102,
+        "segmentsHeld": 6821257
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 3,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 22153,
+        "exact vectors of the inserts": 31518720,
+        "journal": 81435806,
+        "lsmkv WAL": 83076168,
+        "lsmkv compaction (level 1 and up)": 129791866,
+        "lsmkv flush (level 0 segments)": 65452791,
+        "other: centroids.f32": 227328
+      },
+      "journal": {
+        "n": 187,
+        "bytes": 83676968
+      },
+      "live": 10010400,
+      "postings": 80599,
+      "heapInuse": 5186682880,
+      "heapAlloc": 4511275984,
+      "numGC": 71
+    },
+    {
+      "at": "23:38:39",
+      "inserted": 12000,
+      "seconds": 47.199143125,
+      "addSeconds": 47.185617628,
+      "flushSeconds": 0.007928041,
+      "clocks": {
+        "admitNs": 1882753,
+        "admitWaitNs": 19475910,
+        "appliedWaitNs": 6706305417,
+        "applyAfterNs": 243337,
+        "applyLockWaitNs": 193933461,
+        "applyNs": 1627329501,
+        "batchPlans": 12000,
+        "batches": 216,
+        "calls": 120,
+        "drainWaitNs": 15991565717,
+        "enterWaitNs": 62463226427,
+        "leaveWaitNs": 483279,
+        "plans": 12000,
+        "plansNs": 275607943385,
+        "readWaitNs": 976669,
+        "totalNs": 362621833622,
+        "windows": 3000
+      },
+      "stats": {
+        "inserted": 12000,
+        "splits": 49,
+        "splitsFailed": 0,
+        "inverseChecks": 133849,
+        "inverseEdges": 74244,
+        "inversePostings": 55818,
+        "inverseListReads": 367,
+        "searchLoads": 1295820,
+        "searchRounds": 320955,
+        "searchRows": {
+          "n": 2591640,
+          "bytes": 55872228336
+        },
+        "searchVectors": {
+          "n": 1799803,
+          "bytes": 5528994816
+        },
+        "inverseDistReads": {
+          "n": 124334,
+          "bytes": 5870992
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 98,
+          "bytes": 2861442
+        },
+        "splitVectorReads": {
+          "n": 49,
+          "bytes": 150528
+        },
+        "splitVectorsPrefetched": {
+          "n": 17640,
+          "bytes": 54190080
+        },
+        "splitPrefetchVectorReads": {
+          "n": 17640,
+          "bytes": 54190080
+        },
+        "memberRow": {
+          "n": 12000,
+          "bytes": 1344000
+        },
+        "memberMap": {
+          "n": 12000,
+          "bytes": 48000
+        },
+        "memberRouting": {
+          "n": 12000,
+          "bytes": 864000
+        },
+        "memberVector": {
+          "n": 12000,
+          "bytes": 36864000
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 17689,
+          "bytes": 1981168
+        },
+        "splitMapWrites": {
+          "n": 17689,
+          "bytes": 70756
+        },
+        "splitCentroidWrites": {
+          "n": 98,
+          "bytes": 301056
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 2242,
+          "bytes": 31864034
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 98,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 2144,
+        "rowReads": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowTombstones": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowDistWrites": {
+          "n": 62850,
+          "bytes": 3112016
+        },
+        "rowDeletes": 49,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 629049,
+        "pendingPeakBytes": 57847912,
+        "pendingPeakPostings": 39444,
+        "pendingLogWrites": {
+          "n": 86244,
+          "bytes": 8632772
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 1214485110,
+        "searchNs": 274339363319,
+        "writeNs": 319979648,
+        "inverseNs": 556104294,
+        "splitNs": 151518376,
+        "cycleNs": 1958,
+        "rowNs": 113443315,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 366,
+        "searchFetchNs": 53988702697,
+        "searchVisitNs": 136257742372,
+        "searchRescoreNs": 76181052228,
+        "searchMemberReadNs": 23119731805,
+        "searchEdgeReadNs": 35041665237,
+        "searchMembers": 336828773,
+        "searchRescored": 1799803,
+        "journalNs": 93309840,
+        "handNs": 367421795,
+        "syncs": 16,
+        "syncGraphNs": 230751,
+        "syncWalNs": 366583,
+        "syncMetaNs": 6533790,
+        "syncJournalNs": 2375000
+      },
+      "rusage": {
+        "userNs": 225084292708,
+        "systemNs": 22403411666,
+        "runnableNs": 257257537583,
+        "pageins": 5,
+        "physFootprint": 8943497856,
+        "diskBytesRead": 19596107776,
+        "diskBytesWritten": 4071170048,
+        "logicalWrites": 4145299352,
+        "instructions": 1740330867442,
+        "cycles": 749005333056,
+        "majorFaults": 5,
+        "minorFaults": 1144737,
+        "voluntarySwitches": 1095750,
+        "involuntarySwitches": 1242274
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.296692446,
+        "/cpu/classes/gc/total:cpu-seconds": 6.777634154,
+        "/cpu/classes/idle:cpu-seconds": 394.289680997,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.247458705,
+        "/cpu/classes/total:cpu-seconds": 782.03892041,
+        "/cpu/classes/user:cpu-seconds": 380.724146554,
+        "/gc/cycles/total:gc-cycles": 76,
+        "/gc/heap/allocs:bytes": 182994197688,
+        "/gc/heap/allocs:objects": 53263415,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 1026045,
+        "/sched/latencies:seconds:over100us": 90858,
+        "/sched/latencies:seconds:over10ms": 1392,
+        "/sched/latencies:seconds:over1ms": 40231,
+        "/sched/latencies:seconds:sum": 202.379501696,
+        "/sched/pauses/total/gc:seconds:count": 152,
+        "/sched/pauses/total/gc:seconds:over100us": 59,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 1,
+        "/sched/pauses/total/gc:seconds:sum": 0.022669056,
+        "/sync/mutex/wait/total:seconds": 4.467803656
+      },
+      "store": {
+        "bloomFalse": 3087,
+        "reads": 2594665,
+        "segmentsFound": 4386852,
+        "segmentsHeld": 7530929
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 2,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 26671,
+        "exact vectors of the inserts": 36765696,
+        "journal": 84105646,
+        "lsmkv WAL": 86042416,
+        "lsmkv compaction (level 1 and up)": 1117171335,
+        "lsmkv flush (level 0 segments)": 65452791,
+        "other: centroids.f32": 301056
+      },
+      "journal": {
+        "n": 216,
+        "bytes": 86648382
+      },
+      "live": 10012000,
+      "postings": 80623,
+      "heapInuse": 7770030080,
+      "heapAlloc": 7660268480,
+      "numGC": 76
+    },
+    {
+      "at": "23:38:48",
+      "inserted": 14400,
+      "seconds": 55.9189105,
+      "addSeconds": 55.902517294,
+      "flushSeconds": 0.009551375,
+      "clocks": {
+        "admitNs": 2214541,
+        "admitWaitNs": 21706329,
+        "appliedWaitNs": 8059356247,
+        "applyAfterNs": 297005,
+        "applyLockWaitNs": 211651874,
+        "applyNs": 1897098921,
+        "batchPlans": 14400,
+        "batches": 259,
+        "calls": 144,
+        "drainWaitNs": 19251296588,
+        "enterWaitNs": 75032758169,
+        "leaveWaitNs": 579122,
+        "plans": 14400,
+        "plansNs": 324516632654,
+        "readWaitNs": 1166437,
+        "totalNs": 429005005791,
+        "windows": 3600
+      },
+      "stats": {
+        "inserted": 14400,
+        "splits": 56,
+        "splitsFailed": 0,
+        "inverseChecks": 160756,
+        "inverseEdges": 89110,
+        "inversePostings": 67076,
+        "inverseListReads": 426,
+        "searchLoads": 1564668,
+        "searchRounds": 387567,
+        "searchRows": {
+          "n": 3129336,
+          "bytes": 67481645488
+        },
+        "searchVectors": {
+          "n": 2159803,
+          "bytes": 6634914816
+        },
+        "inverseDistReads": {
+          "n": 149325,
+          "bytes": 7059548
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 112,
+          "bytes": 3290088
+        },
+        "splitVectorReads": {
+          "n": 56,
+          "bytes": 172032
+        },
+        "splitVectorsPrefetched": {
+          "n": 20160,
+          "bytes": 61931520
+        },
+        "splitPrefetchVectorReads": {
+          "n": 20160,
+          "bytes": 61931520
+        },
+        "memberRow": {
+          "n": 14400,
+          "bytes": 1612800
+        },
+        "memberMap": {
+          "n": 14400,
+          "bytes": 57600
+        },
+        "memberRouting": {
+          "n": 14400,
+          "bytes": 1036800
+        },
+        "memberVector": {
+          "n": 14400,
+          "bytes": 44236800
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 20216,
+          "bytes": 2264192
+        },
+        "splitMapWrites": {
+          "n": 20216,
+          "bytes": 80864
+        },
+        "splitCentroidWrites": {
+          "n": 112,
+          "bytes": 344064
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 2256,
+          "bytes": 32010641
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 112,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 2144,
+        "rowReads": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowTombstones": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowDistWrites": {
+          "n": 62975,
+          "bytes": 3118544
+        },
+        "rowDeletes": 56,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 629049,
+        "pendingPeakBytes": 57847912,
+        "pendingPeakPostings": 39444,
+        "pendingLogWrites": {
+          "n": 103510,
+          "bytes": 10367662
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 1457087197,
+        "searchNs": 322993482971,
+        "writeNs": 380928057,
+        "inverseNs": 682929040,
+        "splitNs": 173789501,
+        "cycleNs": 2292,
+        "rowNs": 113663890,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 425,
+        "searchFetchNs": 65253036837,
+        "searchVisitNs": 165153124214,
+        "searchRescoreNs": 82945347302,
+        "searchMemberReadNs": 28364534531,
+        "searchEdgeReadNs": 43152015888,
+        "searchMembers": 406786596,
+        "searchRescored": 2159803,
+        "journalNs": 95583551,
+        "handNs": 416969085,
+        "syncs": 19,
+        "syncGraphNs": 274001,
+        "syncWalNs": 447874,
+        "syncMetaNs": 7766914,
+        "syncJournalNs": 2636251
+      },
+      "rusage": {
+        "userNs": 270966446916,
+        "systemNs": 25883039416,
+        "runnableNs": 309254606583,
+        "pageins": 5,
+        "physFootprint": 9517380224,
+        "diskBytesRead": 21516435456,
+        "diskBytesWritten": 4079624192,
+        "logicalWrites": 4160565912,
+        "instructions": 2062288805124,
+        "cycles": 897563103003,
+        "majorFaults": 5,
+        "minorFaults": 1146644,
+        "voluntarySwitches": 1207863,
+        "involuntarySwitches": 1536506
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.345705692,
+        "/cpu/classes/gc/total:cpu-seconds": 8.349705281,
+        "/cpu/classes/idle:cpu-seconds": 416.332915656,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.298081022,
+        "/cpu/classes/total:cpu-seconds": 869.52167708,
+        "/cpu/classes/user:cpu-seconds": 444.540975121,
+        "/gc/cycles/total:gc-cycles": 85,
+        "/gc/heap/allocs:bytes": 220382354656,
+        "/gc/heap/allocs:objects": 62853000,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 1225884,
+        "/sched/latencies:seconds:over100us": 108665,
+        "/sched/latencies:seconds:over10ms": 1392,
+        "/sched/latencies:seconds:over1ms": 45578,
+        "/sched/latencies:seconds:sum": 222.41875872,
+        "/sched/pauses/total/gc:seconds:count": 170,
+        "/sched/pauses/total/gc:seconds:over100us": 68,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 1,
+        "/sched/pauses/total/gc:seconds:sum": 0.024668928,
+        "/sync/mutex/wait/total:seconds": 6.073881784
+      },
+      "store": {
+        "bloomFalse": 3213,
+        "reads": 3132500,
+        "segmentsFound": 5277774,
+        "segmentsHeld": 8606599
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 4,
+        "postingedge_postings_main": 2,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 32814,
+        "exact vectors of the inserts": 43806720,
+        "journal": 86998275,
+        "lsmkv WAL": 89190478,
+        "lsmkv compaction (level 1 and up)": 1117171335,
+        "lsmkv flush (level 0 segments)": 65452791,
+        "other: centroids.f32": 331776
+      },
+      "journal": {
+        "n": 259,
+        "bytes": 90256433
+      },
+      "live": 10014400,
+      "postings": 80637,
+      "heapInuse": 8100200448,
+      "heapAlloc": 7942231992,
+      "numGC": 85
+    },
+    {
+      "at": "23:38:53",
+      "inserted": 16000,
+      "seconds": 61.474883917,
+      "addSeconds": 61.456465503,
+      "flushSeconds": 0.010627041,
+      "clocks": {
+        "admitNs": 2454333,
+        "admitWaitNs": 23168038,
+        "appliedWaitNs": 8572533748,
+        "applyAfterNs": 334085,
+        "applyLockWaitNs": 225639126,
+        "applyNs": 2073264633,
+        "batchPlans": 16000,
+        "batches": 290,
+        "calls": 160,
+        "drainWaitNs": 21216243626,
+        "enterWaitNs": 83180211126,
+        "leaveWaitNs": 642076,
+        "plans": 16000,
+        "plansNs": 356255017441,
+        "readWaitNs": 1289153,
+        "totalNs": 471562224081,
+        "windows": 4000
+      },
+      "stats": {
+        "inserted": 16000,
+        "splits": 62,
+        "splitsFailed": 0,
+        "inverseChecks": 178471,
+        "inverseEdges": 98901,
+        "inversePostings": 74479,
+        "inverseListReads": 468,
+        "searchLoads": 1739376,
+        "searchRounds": 430844,
+        "searchRows": {
+          "n": 3478752,
+          "bytes": 75018828135
+        },
+        "searchVectors": {
+          "n": 2399597,
+          "bytes": 7371561984
+        },
+        "inverseDistReads": {
+          "n": 165727,
+          "bytes": 7834928
+        },
+        "inverseVectorReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowReads": {
+          "n": 124,
+          "bytes": 3646242
+        },
+        "splitVectorReads": {
+          "n": 62,
+          "bytes": 190464
+        },
+        "splitVectorsPrefetched": {
+          "n": 22320,
+          "bytes": 68567040
+        },
+        "splitPrefetchVectorReads": {
+          "n": 22320,
+          "bytes": 68567040
+        },
+        "memberRow": {
+          "n": 16000,
+          "bytes": 1792000
+        },
+        "memberMap": {
+          "n": 16000,
+          "bytes": 64000
+        },
+        "memberRouting": {
+          "n": 16000,
+          "bytes": 1152000
+        },
+        "memberVector": {
+          "n": 16000,
+          "bytes": 49152000
+        },
+        "ownEdges": {
+          "n": 0,
+          "bytes": 0
+        },
+        "ownDists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseLists": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseTombstones": {
+          "n": 0,
+          "bytes": 0
+        },
+        "inverseDistWrites": {
+          "n": 0,
+          "bytes": 0
+        },
+        "splitRowWrites": {
+          "n": 22382,
+          "bytes": 2506784
+        },
+        "splitMapWrites": {
+          "n": 22382,
+          "bytes": 89528
+        },
+        "splitCentroidWrites": {
+          "n": 124,
+          "bytes": 380928
+        },
+        "storeSearchReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeInverseReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "storeSplitReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "rowWrites": {
+          "n": 2268,
+          "bytes": 32125055
+        },
+        "rowWritesFull": 0,
+        "rowWritesSplit": 124,
+        "rowWritesClose": 0,
+        "rowWritesBudget": 2144,
+        "rowReads": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowTombstones": {
+          "n": 2144,
+          "bytes": 30513140
+        },
+        "rowDistWrites": {
+          "n": 63059,
+          "bytes": 3122536
+        },
+        "rowDeletes": 62,
+        "storeRowReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "pendingPeakMembers": 629049,
+        "pendingPeakBytes": 57847912,
+        "pendingPeakPostings": 39444,
+        "pendingLogWrites": {
+          "n": 114901,
+          "bytes": 11503333
+        },
+        "haloAdded": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloRows": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "routingReads": {
+          "n": 0,
+          "bytes": 0
+        },
+        "haloTrims": 0,
+        "haloTrimmed": {
+          "n": 0,
+          "bytes": 0
+        },
+        "assignNs": 1615857921,
+        "searchNs": 354566171667,
+        "writeNs": 420998100,
+        "inverseNs": 766950046,
+        "splitNs": 192454958,
+        "cycleNs": 2583,
+        "rowNs": 113810012,
+        "searchPhaseNs": 0,
+        "applyPhaseNs": 0,
+        "staleLists": 467,
+        "searchFetchNs": 72785537264,
+        "searchVisitNs": 183893783283,
+        "searchRescoreNs": 87108667445,
+        "searchMemberReadNs": 31801461417,
+        "searchEdgeReadNs": 48440617974,
+        "searchMembers": 452225506,
+        "searchRescored": 2399597,
+        "journalNs": 97148176,
+        "handNs": 443446461,
+        "syncs": 21,
+        "syncGraphNs": 293084,
+        "syncWalNs": 503708,
+        "syncMetaNs": 8600998,
+        "syncJournalNs": 2799792
+      },
+      "rusage": {
+        "userNs": 301065028375,
+        "systemNs": 28121355541,
+        "runnableNs": 343230177625,
+        "pageins": 5,
+        "physFootprint": 8144384640,
+        "diskBytesRead": 22593265664,
+        "diskBytesWritten": 4111712256,
+        "logicalWrites": 4195337368,
+        "instructions": 2271241213071,
+        "cycles": 994503899339,
+        "majorFaults": 5,
+        "minorFaults": 1147790,
+        "voluntarySwitches": 1271171,
+        "involuntarySwitches": 1741590
+      },
+      "runtime": {
+        "/cpu/classes/gc/mark/assist:cpu-seconds": 0.380520316,
+        "/cpu/classes/gc/total:cpu-seconds": 9.353390731,
+        "/cpu/classes/idle:cpu-seconds": 430.555062983,
+        "/cpu/classes/scavenge/total:cpu-seconds": 0.395228652,
+        "/cpu/classes/total:cpu-seconds": 929.43736125,
+        "/cpu/classes/user:cpu-seconds": 489.133678884,
+        "/gc/cycles/total:gc-cycles": 92,
+        "/gc/heap/allocs:bytes": 244899378176,
+        "/gc/heap/allocs:objects": 69338383,
+        "/sched/goroutines:goroutines": 23,
+        "/sched/latencies:seconds:count": 1360906,
+        "/sched/latencies:seconds:over100us": 120468,
+        "/sched/latencies:seconds:over10ms": 1394,
+        "/sched/latencies:seconds:over1ms": 48924,
+        "/sched/latencies:seconds:sum": 235.171013152,
+        "/sched/pauses/total/gc:seconds:count": 184,
+        "/sched/pauses/total/gc:seconds:over100us": 78,
+        "/sched/pauses/total/gc:seconds:over10ms": 0,
+        "/sched/pauses/total/gc:seconds:over1ms": 1,
+        "/sched/pauses/total/gc:seconds:sum": 0.026553088000000002,
+        "/sync/mutex/wait/total:seconds": 7.000675928
+      },
+      "store": {
+        "bloomFalse": 3290,
+        "reads": 3482018,
+        "segmentsFound": 5855324,
+        "segmentsHeld": 9305635
+      },
+      "segments": {
+        "postingedge_edgedists_main": 2,
+        "postingedge_map_main": 2,
+        "postingedge_pending_main": 5,
+        "postingedge_postings_main": 2,
+        "postingedge_routing_main": 2,
+        "vectors_compressed_postingedge_centroids_main": 7
+      },
+      "filesGrownByClass": {
+        "centroid graph commit log": 39152,
+        "exact vectors of the inserts": 48721920,
+        "journal": 89118562,
+        "lsmkv WAL": 91586632,
+        "lsmkv compaction (level 1 and up)": 1117171335,
+        "lsmkv flush (level 0 segments)": 84837379,
+        "other: centroids.f32": 380928
+      },
+      "journal": {
+        "n": 290,
+        "bytes": 92733542
+      },
+      "live": 10016000,
+      "postings": 80649,
+      "heapInuse": 6001057792,
+      "heapAlloc": 5686451944,
+      "numGC": 92
+    }
+  ],
+  "done": true
+}
