@@ -12,6 +12,8 @@
 package api
 
 import (
+	"encoding/json"
+
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/sharding"
@@ -20,6 +22,9 @@ import (
 type AddClassRequest struct {
 	Class *models.Class
 	State *sharding.State
+	// DistributedTasks and Live carry a restored class's ended reindex tasks and live index generations.
+	DistributedTasks json.RawMessage              `json:",omitempty"`
+	Live             map[string]map[string]uint64 `json:",omitempty"`
 }
 
 type UpdateClassRequest struct {
