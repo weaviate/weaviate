@@ -242,6 +242,13 @@ type growStats struct {
 	InverseVectors growIO `json:"inverseVectorReads"`
 	SplitRows      growIO `json:"splitRowReads"`
 	SplitVectors   growIO `json:"splitVectorReads"`
+	// With the vectors of the splits read ahead of them
+	// (growOpen.splitPrefetch): SplitPrefetched counts the vectors the splits
+	// took from those read ahead, which they did not read and SplitVectors
+	// does not count, and SplitPrefetchReads the vectors read ahead, taken by
+	// a split or not.
+	SplitPrefetched    growIO `json:"splitVectorsPrefetched"`
+	SplitPrefetchReads growIO `json:"splitPrefetchVectorReads"`
 
 	MemberRow     growIO `json:"memberRow"`
 	MemberMap     growIO `json:"memberMap"`
@@ -516,6 +523,15 @@ type growIndex struct {
 	// lost has the doc ids whose exact vector the file does not hold as it
 	// was written (loseVector): marked deleted, and never read.
 	lost map[uint64]struct{}
+	// splitPrefetch has a batch of inserts read the exact vectors of the
+	// postings its inserts will split before it takes the index
+	// (growOpen.splitPrefetch, prefetchSplits). prefetched has those vectors
+	// by doc id while the batch is applied, nil otherwise: a split takes the
+	// vector of a member from there if it is there, and reads it as ever if
+	// it is not. A doc id that is given a vector, or taken out of the index,
+	// leaves it: what is there is always the vector the file holds.
+	splitPrefetch bool
+	prefetched    map[uint64][]float32
 	// vectorReads counts the exact vectors read from the file.
 	vectorReads atomic.Int64
 	// fanouts counts the rounds whose rows were read by goroutines of their
@@ -796,6 +812,12 @@ type growOpen struct {
 	// posting asks before it reads the mark of any of its members. Only an
 	// index opened with deletes has marks to keep them of.
 	postingMarks bool
+	// splitPrefetch has a batch of inserts read, before it takes the index,
+	// the exact vectors of the postings its inserts will split
+	// (growIndex.prefetchSplits), several at once: the split then finds them
+	// read. Without it a split reads the vectors of its posting one after
+	// another with the index taken, as ever.
+	splitPrefetch bool
 	// dropBuilt has the index keep no table in memory of when the edges of
 	// its vectors were built: only a refresh of the edges reads it. The file
 	// is written as ever, so that an index opened to refresh reads it whole.
@@ -1255,7 +1277,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
-		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows,
+		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
 		return nil, errors.Wrap(err, "parse the meta")
@@ -2422,6 +2444,9 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	if g.meta.VectorGen > 0 {
 		at = uint64(g.nextSlot)
 	}
+	// Whatever a batch read ahead under this doc id (prefetchSplits) was the
+	// vector of whoever had the doc id before: a split reads this one.
+	delete(g.prefetched, docID)
 	if err := g.writeVector(raw, int64(at)*int64(len(raw))); err != nil {
 		return errors.Wrapf(err, "write the vector of doc %d", docID)
 	}
@@ -2759,11 +2784,117 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 	return nil
 }
 
+// splitPrefetchReads is how many exact vectors a batch reads at once ahead of
+// its splits.
+const splitPrefetchReads = 8
+
+// prefetchSplits reads the exact vectors the splits of a batch of inserts
+// will want, before the batch takes the index. A split reads the vector of
+// every member of its posting, one after another, with the index taken: at
+// 10M vectors that was 14 of the 17 ms a split held it. entries has the
+// posting every plan of the batch chose. A posting that passes its threshold
+// with the plans that chose it has the vectors of its members read, several
+// at once, and they come back by doc id: nil if no posting will split, or if
+// the index was not opened to read ahead (growOpen.splitPrefetch).
+//
+// It is a head start and nothing else. A split takes from it the vectors
+// that are there and reads the others (split), so a posting it did not
+// foresee, a member it could not read, one that came with the batch, or a
+// plan that ends in another posting cost what they cost without it, and what
+// a split leaves is the same. It writes nothing and changes nothing of the
+// index. The caller holds what a search holds, and is the one writer: no
+// vector changes until it writes.
+func (g *growIndex) prefetchSplits(entries []uint64) map[uint64][]float32 {
+	if !g.splitPrefetch || len(entries) == 0 {
+		return nil
+	}
+	// The postings the plans chose, in the order they first come, with how
+	// many chose each.
+	chosen := make([]uint64, 0, len(entries))
+	plans := make(map[uint64]int, len(entries))
+	for _, p := range entries {
+		if plans[p]++; plans[p] == 1 {
+			chosen = append(chosen, p)
+		}
+	}
+	var docIDs []uint64
+	var dp diskPosting
+	for _, p := range chosen {
+		if p >= uint64(len(g.size)) || p >= uint64(len(g.retired)) || g.retired[p] ||
+			int(g.size[p])+plans[p] <= g.meta.Threshold {
+			continue
+		}
+		if err := g.fetchMembers(uint32(p), &dp); err != nil {
+			// Left to the split, which reads the row again and says what
+			// failed.
+			continue
+		}
+		for _, docID := range dp.docIDs {
+			if _, lost := g.lost[docID]; !lost {
+				docIDs = append(docIDs, docID)
+			}
+		}
+	}
+	if len(docIDs) == 0 {
+		return nil
+	}
+	// As the rescore of a search reads its vectors: every reader takes one
+	// vector of every so many, into a place of its own.
+	vectors := make([][]float32, len(docIDs))
+	readers := min(splitPrefetchReads, len(docIDs))
+	eg := enterrors.NewErrorGroupWrapper(g.logger)
+	for reader := range readers {
+		eg.Go(func() error {
+			var raw []byte
+			for i := reader; i < len(docIDs); i += readers {
+				var err error
+				if raw, vectors[i], err = g.exact(docIDs[i], raw, nil); err != nil {
+					// Left to the split, which reads it again and says what
+					// failed.
+					vectors[i] = nil
+				}
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		// A reader that did not end as it should: nothing of what they read
+		// is used, and the splits read as ever.
+		g.logger.WithField("action", "postingedge_split_prefetch").
+			Warnf("the vectors read ahead of the splits of a batch are left aside: %v", err)
+		return nil
+	}
+	ahead := make(map[uint64][]float32, len(docIDs))
+	for i, docID := range docIDs {
+		if vectors[i] != nil {
+			ahead[docID] = vectors[i]
+		}
+	}
+	return ahead
+}
+
+// takePrefetched gives the splits of the batch that is about to be applied
+// the vectors it read ahead of them (prefetchSplits), nil for none. The
+// caller holds the index for writing, and lets go of them once the batch is
+// applied (dropPrefetched).
+func (g *growIndex) takePrefetched(vectors map[uint64][]float32) {
+	g.prefetched = vectors
+	g.stats.SplitPrefetchReads.add(len(vectors), len(vectors)*4*g.meta.Dims)
+}
+
+// dropPrefetched lets go of the vectors a batch read ahead of its splits.
+func (g *growIndex) dropPrefetched() {
+	g.prefetched = nil
+}
+
 // split parts posting p in two, as the streaming index does
 // (streamIndex.split): the 2-means of the batch partition over the exact
 // vectors of its members, two new postings with their centroids, and p
 // retired. Its two rows are read whole and written again as the rows of the
 // two halves. No edge changes: only the posting map does.
+//
+// The vectors a batch read ahead of its splits (prefetchSplits) are taken as
+// read: each is the vector the file holds under its doc id.
 func (g *growIndex) split(ctx context.Context, p uint32) error {
 	st := g.st
 	var dp diskPosting
@@ -2789,6 +2920,9 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	members := make([]uint32, n)
 	var raw []byte
 	members = members[:0]
+	// ahead counts the vectors the batch that is being applied read before it
+	// took the index (prefetchSplits), which are not read again.
+	ahead := 0
 	for i, docID := range dp.docIDs {
 		if _, lost := g.lost[docID]; lost {
 			// Its vector is not read: it takes no part in the 2-means, and
@@ -2796,13 +2930,20 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 			// vectors takes it out.
 			continue
 		}
-		var err error
-		if raw, vectors[i], err = g.exact(docID, raw, nil); err != nil {
-			return err
+		if vector, found := g.prefetched[docID]; found {
+			vectors[i] = vector
+			ahead++
+		} else {
+			var err error
+			if raw, vectors[i], err = g.exact(docID, raw, nil); err != nil {
+				return err
+			}
 		}
 		members = append(members, uint32(i))
 	}
-	g.stats.SplitVectors.add(len(members), len(members)*4*g.meta.Dims)
+	read := len(members) - ahead
+	g.stats.SplitVectors.add(read, read*4*g.meta.Dims)
+	g.stats.SplitPrefetched.add(ahead, ahead*4*g.meta.Dims)
 
 	failed := func() error {
 		// A 2-means that leaves one side empty is counted, not fatal: the

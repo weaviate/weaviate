@@ -65,6 +65,10 @@ type insertBatches struct {
 	size    int
 	joined  func()
 	onApply func(batch []*batchEntry)
+	// onPrefetch, if set, runs with the vectors a batch read ahead of its
+	// splits (Persistent.prefetchSplits), nil for none, before the batch takes
+	// the index: for the tests, which may take vectors out of them.
+	onPrefetch func(vectors map[uint64][]float32)
 }
 
 // batchEntry is an insert in a batch: its plan, and once it is applied, its
@@ -229,12 +233,22 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 // Every hold is one of the index's (growIndex.beginHold): the rows it writes
 // because what waits is past its budget have a quota, where the index was
 // given one.
+//
+// With splitPrefetch the vectors the splits of the batch will read are read
+// before the index is taken, once for the whole batch, however many holds it
+// is applied in (prefetchSplits): a split, with the index taken, takes those
+// that are there and reads the others. What the batch writes is the same.
 func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	ahead := p.prefetchSplits(batch)
+	if hook := p.batches.onPrefetch; hook != nil {
+		hook(ahead)
+	}
 	p.mu.Lock()
 	g := p.g
+	g.takePrefetched(ahead)
 	chunk := p.cfg.applyChunk
 	for at := 0; at < len(batch); {
 		from, owes := at, false
@@ -276,8 +290,40 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			p.mu.Lock()
 		}
 	}
+	g.dropPrefetched()
 	p.mu.Unlock()
 	p.wakeIfDue()
+}
+
+// prefetchSplits reads, for a batch that is about to be applied, the exact
+// vectors its splits will read (growIndex.prefetchSplits): next to the
+// searches, before the index is taken for writing, where a split read them
+// with everybody else kept out. It returns them by doc id, nil unless the
+// index was opened to read ahead (splitPrefetch) and a posting will split.
+//
+// The caller holds writeMu and not mu. Holding writeMu, it is the one writer:
+// every vector it reads is the one its split would read, until the batch
+// itself gives the doc id another vector or takes it out, and whoever does
+// that takes the vector out of those read ahead (growIndex.prefetched). What
+// takes mu for writing without writeMu changes no vector and no member of a
+// posting (mergeRows).
+func (p *Persistent) prefetchSplits(batch []*batchEntry) map[uint64][]float32 {
+	g := p.g
+	if g == nil || !g.splitPrefetch {
+		return nil
+	}
+	entries := make([]uint64, 0, len(batch))
+	for _, e := range batch {
+		if e.plan != nil && len(e.plan.entry) > 0 {
+			entries = append(entries, e.plan.entry[0])
+		}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.usable() != nil {
+		return nil
+	}
+	return g.prefetchSplits(entries)
 }
 
 // owesInLine tells whether an insert has a share to pay in line

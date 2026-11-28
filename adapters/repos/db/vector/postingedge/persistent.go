@@ -279,6 +279,12 @@ type PersistentConfig struct {
 	// that holds none reads no mark. Without it a scan reads the mark of every
 	// member, as ever. Off by default, as applyChunk is.
 	postingMarks bool
+	// splitPrefetch has a batch of inserts read the exact vectors of the
+	// postings its inserts will split before it takes the index, several at
+	// once (growOpen.splitPrefetch): the split, with the index taken, finds
+	// them read. Without it a split reads them one after another with the
+	// index taken, as ever. Off by default, as applyChunk is.
+	splitPrefetch bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what
@@ -468,6 +474,7 @@ func (p *Persistent) growOpen() growOpen {
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  p.cfg.postingMarks,
+		splitPrefetch: p.cfg.splitPrefetch,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,

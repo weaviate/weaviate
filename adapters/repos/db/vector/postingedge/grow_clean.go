@@ -673,6 +673,9 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 		return errors.Wrapf(err, "take out the mark of doc %d", docID)
 	}
 	delete(g.lost, uint64(docID))
+	// And what a batch read ahead of its splits under the doc id
+	// (prefetchSplits): it is the vector of nobody now.
+	delete(g.prefetched, docID)
 	if g.slots != nil {
 		var none [4]byte
 		if err := g.writeFile(growTargetSlots, none[:], int64(docID)*4); err != nil {
