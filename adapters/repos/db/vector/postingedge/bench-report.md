@@ -4044,6 +4044,32 @@ Los mismos 28 409 miembros por plan en las cuatro. Esperaba el recorrido de 9.7 
 
 Datos: `testdata/bench/plan-b-levers/`.
 
+#### La base queda congelada, y las medidas de `next` (pre-registro, 28 de noviembre a las 23:26, antes de correr ninguna)
+
+**La base queda congelada en `8ed921ed59`** (`feat/posting-edge-integration-m2`). Sus medidas largas están hechas y publicadas: los inserts definitivos a 1M, el crecimiento de 10M, las retenciones del cerrojo a 10M y a 100k, HFresh a 10M, la reorganización del 10M con su búsqueda en frío y en caliente, los inserts por un shard y la búsqueda a 1M. Desde ahora solo recibe arreglos.
+
+**Qué es `next`.** La base más las cuatro palancas del plan B, todas apagadas por defecto en el código: el lote aplicado en trozos, la cuota de filas por presupuesto, la marca de borrado por posting y el split que lee sus vectores antes de tomar el índice. El insert en dos tiempos no está: quedó descartado por sus dos puertas. El posting en la arista sigue siendo solo un diseño.
+
+**Con qué palancas se mide** (*mío*): trozos de 8, cuota de 2 y marca por posting, que valieron por sus reglas; y la del split si la suya se cumple en la sesión que está corriendo. Encenderlas por defecto en el código es una línea por palanca; lo dejo para cuando el usuario vea estas medidas.
+
+**Las medidas.**
+1. **A 1M con 8 llamadores:** el protocolo de los inserts definitivos de la base (dbpedia, 990 000 vectores), con las palancas apagadas y encendidas, el mismo binario y la misma sesión. Después de cada una, su heap y su recall y cargas a 0.95 y 0.99.
+2. **El p99 de las queries junto a la ingesta,** a 10M y a 1M, con todo encendido frente a la base: son las pasadas que ya corren en la sesión de la palanca D.
+3. **10M crecido con `next`,** con 8 llamadores y la misma invocación que el crecimiento de la base: inserts por segundo por tramos y de media, y sus puntos al acabar.
+4. **A 1M con 1 llamador,** encendidas, frente a los 185 inserts por segundo de la base.
+
+**Lo que espero** (*mío*).
+- **A 1M,** los inserts con las palancas encendidas dentro de un 3 % de apagadas, hacia arriba o hacia abajo: la marca da un par de puntos y los trozos quitan otro tanto. El mismo recall y las mismas cargas, dentro de un 1 %.
+- **A 10M,** entre un 5 y un 8 % más de inserts de media en el crecimiento, porque la marca pesa desde pocos millones de vectores; los puntos del índice crecido, dentro de un 3 % de los de la base.
+
+**Regla** (*mía*): `next` vale como está si a 1M no pierde más de un 3 % de inserts frente a apagadas y sus cargas a 0.95 y 0.99 quedan dentro de un 3 %. Si no, busco la palanca responsable encendiéndolas de una en una, y esa se queda apagada.
+
+**Lo que no será comparable, dicho antes.**
+- El crecimiento de 10M de la base fue otra noche, con un binario anterior de la misma serie, y con la caché de Go borrada en marcha.
+- La cifra de 1 llamador de la base es de otra sesión y de otro binario.
+
+**Orden:** detrás de la sesión de la palanca D. Primero 1M con 8 llamadores, que sirve además de ensayo antes de gastar nueve horas; después el 10M; después 1M con 1 llamador. Cada guion pasa antes por su humo.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
