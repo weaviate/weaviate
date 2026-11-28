@@ -1,0 +1,651 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin",
+  "dense": false,
+  "dir": "/Volumes/v40bench/grow10m/clones/sim2b/index",
+  "gomaxprocs": 10,
+  "k": 10,
+  "livePostings": 40284,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "queries": 1000,
+  "rescore": 150,
+  "scenarios": [
+    {
+      "name": "base",
+      "edges": 114809099,
+      "vectorsWithNoEdge": 134133,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8905,
+            "loads": 11.384
+          },
+          {
+            "ef": 20,
+            "recall": 0.9409,
+            "loads": 17.208
+          },
+          {
+            "ef": 40,
+            "recall": 0.9717,
+            "loads": 28.48
+          },
+          {
+            "ef": 80,
+            "recall": 0.9858,
+            "loads": 49.508
+          },
+          {
+            "ef": 160,
+            "recall": 0.9928,
+            "loads": 87.924
+          },
+          {
+            "ef": 320,
+            "recall": 0.9957,
+            "loads": 154.164
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 24,
+            "recall": 0.9514,
+            "loads": 19.528
+          },
+          {
+            "target": 0.99,
+            "ef": 106,
+            "recall": 0.9901,
+            "loads": 62.896
+          }
+        ]
+      },
+      "seconds": 12.018820083
+    },
+    {
+      "name": "proto:10:16:a:64:0",
+      "pendingShare": 1,
+      "groupBy": "a",
+      "groupSize": 64,
+      "ownEdgesTakenAway": 114809099,
+      "edges": 117009025,
+      "vectorsWithNoEdge": 70711,
+      "provisional": {
+        "companions": 16,
+        "vectors": 10000000,
+        "companionsScoredByCode": 1310766143,
+        "endpointsScoredByCode": 1271556964,
+        "edges": 143660636,
+        "vectorsLeftWithNone": 1003261,
+        "seconds": 40.925447209,
+        "cpuSeconds": 393.920918583
+      },
+      "waves": 10,
+      "events": {
+        "events": 402819,
+        "vectorsConnected": 10000000,
+        "postingsLoaded": 26183235,
+        "candidatesScoredByCode": 93058319547,
+        "exactDistances": 1522489440,
+        "exactVectorsDistinctPerEvent": 115299841,
+        "ownEdges": 117009025,
+        "inverseChecks": 102190976,
+        "inverseEdges": 53320185,
+        "seconds": 641.3094455410001,
+        "cpuSeconds": 4498.892430874,
+        "groupPostingsMean": 64,
+        "connectedPerEvent": 24.825045491895864
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8159,
+            "loads": 11.688
+          },
+          {
+            "ef": 20,
+            "recall": 0.8703,
+            "loads": 17.408
+          },
+          {
+            "ef": 40,
+            "recall": 0.9056,
+            "loads": 27.544
+          },
+          {
+            "ef": 80,
+            "recall": 0.9384,
+            "loads": 46.212
+          },
+          {
+            "ef": 160,
+            "recall": 0.956,
+            "loads": 79.136
+          },
+          {
+            "ef": 320,
+            "recall": 0.9713,
+            "loads": 137.812
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 128,
+            "recall": 0.9503,
+            "loads": 66.516
+          },
+          {
+            "target": 0.99,
+            "ef": 1896,
+            "recall": 0.99,
+            "loads": 560.552
+          }
+        ]
+      },
+      "seconds": 770.121358875
+    },
+    {
+      "name": "protop:10:16:a:64:0",
+      "pendingShare": 0.1,
+      "groupBy": "a",
+      "groupSize": 64,
+      "ownEdgesTakenAway": 114809099,
+      "edges": 122134329,
+      "vectorsWithNoEdge": 59631,
+      "provisional": {
+        "companions": 16,
+        "vectors": 10000000,
+        "companionsScoredByCode": 1310766143,
+        "endpointsScoredByCode": 1271556964,
+        "edges": 143660636,
+        "vectorsLeftWithNone": 1003261,
+        "seconds": 41.241637833999995,
+        "cpuSeconds": 395.1702699570001
+      },
+      "waves": 10,
+      "events": {
+        "events": 362535,
+        "vectorsConnected": 9000000,
+        "postingsLoaded": 23564775,
+        "candidatesScoredByCode": 76460762431,
+        "exactDistances": 1369631552,
+        "exactVectorsDistinctPerEvent": 102611334,
+        "ownEdges": 106192931,
+        "inverseChecks": 91636449,
+        "inverseEdges": 47690861,
+        "seconds": 541.479760085,
+        "cpuSeconds": 3769.102046,
+        "groupPostingsMean": 64,
+        "connectedPerEvent": 24.82518929206835
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.7995,
+            "loads": 11.428
+          },
+          {
+            "ef": 20,
+            "recall": 0.8498,
+            "loads": 16.796
+          },
+          {
+            "ef": 40,
+            "recall": 0.8902,
+            "loads": 26.656
+          },
+          {
+            "ef": 80,
+            "recall": 0.9256,
+            "loads": 44.452
+          },
+          {
+            "ef": 160,
+            "recall": 0.9449,
+            "loads": 75.828
+          },
+          {
+            "ef": 320,
+            "recall": 0.9627,
+            "loads": 131.268
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 182,
+            "recall": 0.9506,
+            "loads": 83.912
+          },
+          {
+            "target": 0.99,
+            "ef": 2363,
+            "recall": 0.99,
+            "loads": 635.196
+          }
+        ]
+      },
+      "seconds": 681.044067
+    },
+    {
+      "name": "proto:10:16:a:128:64",
+      "pendingShare": 1,
+      "groupBy": "a",
+      "groupSize": 128,
+      "ownEdgesTakenAway": 114809099,
+      "edges": 119866379,
+      "vectorsWithNoEdge": 67270,
+      "provisional": {
+        "companions": 16,
+        "vectors": 10000000,
+        "companionsScoredByCode": 1310766143,
+        "endpointsScoredByCode": 1318524818,
+        "edges": 143665135,
+        "vectorsLeftWithNone": 1003252,
+        "seconds": 41.326662999999996,
+        "cpuSeconds": 399.09053670799995
+      },
+      "postingsScoredPerVector": 64,
+      "waves": 10,
+      "events": {
+        "events": 402819,
+        "vectorsConnected": 10000000,
+        "postingsLoaded": 51963651,
+        "candidatesScoredByCode": 93036513551,
+        "exactDistances": 1528463136,
+        "exactVectorsDistinctPerEvent": 119299410,
+        "ownEdges": 119866379,
+        "inverseChecks": 104624473,
+        "inverseEdges": 55572953,
+        "seconds": 751.8290405409999,
+        "cpuSeconds": 5009.113265166,
+        "groupPostingsMean": 128,
+        "connectedPerEvent": 24.825045491895864,
+        "centroidDistances": 1280000000
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8438,
+            "loads": 11.632
+          },
+          {
+            "ef": 20,
+            "recall": 0.8949,
+            "loads": 17.204
+          },
+          {
+            "ef": 40,
+            "recall": 0.9314,
+            "loads": 27.808
+          },
+          {
+            "ef": 80,
+            "recall": 0.9547,
+            "loads": 47.424
+          },
+          {
+            "ef": 160,
+            "recall": 0.9703,
+            "loads": 82.432
+          },
+          {
+            "ef": 320,
+            "recall": 0.9783,
+            "loads": 142.96
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 68,
+            "recall": 0.9505,
+            "loads": 41.804
+          },
+          {
+            "target": 0.99,
+            "ef": 1042,
+            "recall": 0.99,
+            "loads": 362.732
+          }
+        ]
+      },
+      "seconds": 847.555355291
+    },
+    {
+      "name": "provi:10:16",
+      "pendingShare": 0.1,
+      "ownEdgesTakenAway": 11760295,
+      "inverseEdgesTakenAway": 5984159,
+      "edges": 112927751,
+      "vectorsWithNoEdge": 137137,
+      "provisional": {
+        "companions": 16,
+        "vectors": 1000000,
+        "companionsScoredByCode": 244819791,
+        "endpointsScoredByCode": 134520600,
+        "edges": 15863106,
+        "vectorsLeftWithNone": 6162,
+        "inverseChecks": 15733060,
+        "inverseEdges": 4369037,
+        "seconds": 64.260941333,
+        "cpuSeconds": 64.694856667
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.881,
+            "loads": 11.508
+          },
+          {
+            "ef": 20,
+            "recall": 0.9259,
+            "loads": 17.228
+          },
+          {
+            "ef": 40,
+            "recall": 0.9602,
+            "loads": 28.072
+          },
+          {
+            "ef": 80,
+            "recall": 0.9786,
+            "loads": 48.496
+          },
+          {
+            "ef": 160,
+            "recall": 0.9872,
+            "loads": 85.708
+          },
+          {
+            "ef": 320,
+            "recall": 0.9918,
+            "loads": 150.464
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 31,
+            "recall": 0.9512,
+            "loads": 23.3
+          },
+          {
+            "target": 0.99,
+            "ef": 243,
+            "recall": 0.9903,
+            "loads": 120.492
+          }
+        ]
+      },
+      "seconds": 81.463030375
+    },
+    {
+      "name": "provi:25:16",
+      "pendingShare": 0.25,
+      "ownEdgesTakenAway": 29364191,
+      "inverseEdgesTakenAway": 13156089,
+      "edges": 111972816,
+      "vectorsWithNoEdge": 145262,
+      "provisional": {
+        "companions": 16,
+        "vectors": 2500000,
+        "companionsScoredByCode": 568027908,
+        "endpointsScoredByCode": 309259190,
+        "edges": 39683997,
+        "vectorsLeftWithNone": 15062,
+        "inverseChecks": 39255661,
+        "inverseEdges": 9454980,
+        "seconds": 152.991964583,
+        "cpuSeconds": 154.271405624
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8561,
+            "loads": 11.544
+          },
+          {
+            "ef": 20,
+            "recall": 0.908,
+            "loads": 16.984
+          },
+          {
+            "ef": 40,
+            "recall": 0.9422,
+            "loads": 27.412
+          },
+          {
+            "ef": 80,
+            "recall": 0.9645,
+            "loads": 46.856
+          },
+          {
+            "ef": 160,
+            "recall": 0.9751,
+            "loads": 82.092
+          },
+          {
+            "ef": 320,
+            "recall": 0.9838,
+            "loads": 143.556
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 49,
+            "recall": 0.9505,
+            "loads": 32.1
+          },
+          {
+            "target": 0.99,
+            "ef": 960,
+            "recall": 0.99,
+            "loads": 343.968
+          }
+        ]
+      },
+      "seconds": 206.322471875
+    },
+    {
+      "name": "protoi:10:16:a:64:0",
+      "pendingShare": 1,
+      "groupBy": "a",
+      "groupSize": 64,
+      "ownEdgesTakenAway": 114809099,
+      "edges": 117039954,
+      "vectorsWithNoEdge": 70698,
+      "provisional": {
+        "companions": 16,
+        "vectors": 10000000,
+        "companionsScoredByCode": 1310766143,
+        "endpointsScoredByCode": 1310694283,
+        "edges": 143676782,
+        "vectorsLeftWithNone": 1003261,
+        "inverseChecks": 143449109,
+        "inverseEdges": 46629342,
+        "seconds": 562.5741533750002,
+        "cpuSeconds": 565.806471123
+      },
+      "waves": 10,
+      "events": {
+        "events": 402819,
+        "vectorsConnected": 10000000,
+        "postingsLoaded": 26183235,
+        "candidatesScoredByCode": 93058319547,
+        "exactDistances": 1522081498,
+        "exactVectorsDistinctPerEvent": 115333179,
+        "ownEdges": 117039954,
+        "inverseChecks": 81196778,
+        "inverseEdges": 30384348,
+        "seconds": 641.997495669,
+        "cpuSeconds": 4535.582628544,
+        "groupPostingsMean": 64,
+        "connectedPerEvent": 24.825045491895864
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8152,
+            "loads": 11.596
+          },
+          {
+            "ef": 20,
+            "recall": 0.8689,
+            "loads": 17.472
+          },
+          {
+            "ef": 40,
+            "recall": 0.9066,
+            "loads": 27.464
+          },
+          {
+            "ef": 80,
+            "recall": 0.9372,
+            "loads": 46.36
+          },
+          {
+            "ef": 160,
+            "recall": 0.9568,
+            "loads": 79.708
+          },
+          {
+            "ef": 320,
+            "recall": 0.9704,
+            "loads": 138.204
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 123,
+            "recall": 0.95,
+            "loads": 64.52
+          },
+          {
+            "target": 0.99,
+            "ef": 1801,
+            "recall": 0.99,
+            "loads": 541.32
+          }
+        ]
+      },
+      "seconds": 1291.624508541
+    },
+    {
+      "name": "protoip:10:16:a:64:0",
+      "pendingShare": 0.1,
+      "groupBy": "a",
+      "groupSize": 64,
+      "ownEdgesTakenAway": 114809099,
+      "edges": 122164722,
+      "vectorsWithNoEdge": 59621,
+      "provisional": {
+        "companions": 16,
+        "vectors": 10000000,
+        "companionsScoredByCode": 1310766143,
+        "endpointsScoredByCode": 1310694283,
+        "edges": 143676782,
+        "vectorsLeftWithNone": 1003261,
+        "inverseChecks": 143449109,
+        "inverseEdges": 46629342,
+        "seconds": 561.149086666,
+        "cpuSeconds": 565.974654332
+      },
+      "waves": 10,
+      "events": {
+        "events": 362535,
+        "vectorsConnected": 9000000,
+        "postingsLoaded": 23564775,
+        "candidatesScoredByCode": 76460762431,
+        "exactDistances": 1369214741,
+        "exactVectorsDistinctPerEvent": 102642596,
+        "ownEdges": 106221269,
+        "inverseChecks": 73101144,
+        "inverseEdges": 27333520,
+        "seconds": 542.7211003770001,
+        "cpuSeconds": 3794.574966543,
+        "groupPostingsMean": 64,
+        "connectedPerEvent": 24.82518929206835
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8125,
+            "loads": 11.636
+          },
+          {
+            "ef": 20,
+            "recall": 0.8597,
+            "loads": 17.292
+          },
+          {
+            "ef": 40,
+            "recall": 0.901,
+            "loads": 27.572
+          },
+          {
+            "ef": 80,
+            "recall": 0.9337,
+            "loads": 46.124
+          },
+          {
+            "ef": 160,
+            "recall": 0.9517,
+            "loads": 78.504
+          },
+          {
+            "ef": 320,
+            "recall": 0.968,
+            "loads": 136.196
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 154,
+            "recall": 0.9505,
+            "loads": 76.152
+          },
+          {
+            "target": 0.99,
+            "ef": 2018,
+            "recall": 0.99,
+            "loads": 582.788
+          }
+        ]
+      },
+      "seconds": 1196.579527542
+    }
+  ]
+}

@@ -3850,6 +3850,85 @@ Datos: `testdata/bench/shard-e2e-1m/`.
 
 **La segunda cadena, desde las 18:55,** en este orden: HFresh a 10M, el cerrojo a 100k, la búsqueda a 1M, la búsqueda conjunta con su enmienda, los avisos, las palancas y la pasada de 10M del prototipo.
 
+#### La puerta del evento por búsqueda conjunta: no pasa (28 de noviembre a las 23:21; sesiones de las 20:14 y de las 20:34, y la de las palancas para la segunda referencia)
+
+**No pasa: ni por cargas ni por CPU, a ninguno de los dos tamaños, con ninguna de las dos estimaciones y contra ninguna de las dos referencias. Con 16 y con 32 pendientes, las cargas por vector quedan en 0.35 y 0.25 de las de hoy a 1M y en 0.46 y 0.34 a 10M; la puerta pedía 0.20. La CPU estimada con la enmienda queda en 0.74 y 0.70 a 1M y en 0.81 y 0.76 a 10M; la puerta pedía 0.33. El prototipo de dos tiempos queda descartado y seguimos solo con el plan B.**
+
+**1. Lo que comparten las búsquedas de los pendientes de un posting** (200 postings, la búsqueda del insert de hoy para cada pendiente). Fracción de lo que queda al juntarlas:
+
+| | pendientes | cargas | miembros puntuados | extremos puntuados | vectores exactos | cargas por vector |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1M | 8 | 0.488 | 0.485 | 0.414 | 0.798 | 72.4 → 35.3 |
+| 1M | 16 | 0.352 | 0.349 | 0.285 | 0.693 | 72.0 → 25.4 |
+| 1M | 32 | 0.247 | 0.244 | 0.190 | 0.580 | 71.6 → 17.7 |
+| 10M | 8 | 0.584 | 0.582 | 0.501 | 0.826 | 111.5 → 65.2 |
+| 10M | 16 | 0.456 | 0.453 | 0.369 | 0.735 | 111.3 → 50.7 |
+| 10M | 32 | 0.339 | 0.337 | 0.259 | 0.633 | 109.1 → 37.0 |
+
+Se comparte menos cuanto mayor es el índice: en el humo a 100k eran 3.7 y 5.8 veces menos cargas con 16 y 32; a 1M son 2.8 y 4.0; a 10M, 2.2 y 2.9. Esperaba entre 3 y 6.
+
+**2. Los micro-benchmarks:** puntuar para m consultas en conjunto frente a hacerlo por separado.
+
+| | m = 1 | 8 | 16 | 32 |
+| --- | --- | --- | --- | --- |
+| extremos, tabla de 1M | 1.32 | 0.98 | 0.95 | 0.93 |
+| extremos, tabla de 10M | 1.32 | 0.98 | 0.95 | 0.93 |
+| miembros con su marca, tabla de 1M | 1.00 | 1.00 | 1.00 | 1.00 |
+| miembros con su marca, tabla de 10M | 0.51 | 0.60 | 0.60 | 0.59 |
+| miembros sin la marca, las dos tablas | 1.01 | 1.01 | 1.01 | 1.01 |
+
+- **Los extremos casi no se comparten:** traer los códigos una vez ahorra entre un 2 y un 7 %. El cálculo se repite por consulta, y la búsqueda de hoy ya adelanta esas lecturas.
+- **Los miembros** (la enmienda): a 10M, 33.4 ns por miembro por separado y 20.0 en conjunto. Todo lo que se comparte es la marca: sin ella la razón es 1.01. A 1M la tabla de marcas cabe en la caché y no hay nada que compartir.
+- **Un dato de paso:** con m = 1 ya baja a la mitad (de 42 a 21.5 ns). Leer las marcas de un posting en un bucle propio antes de puntuar basta, sin compartir nada. La palanca B quita esa lectura del todo.
+- **Esperaba** 0.35 a 0.45 a 10M y 0.6 a 0.8 a 1M: sale 0.60 y 1.00. El micro-benchmark mide la marca más barata que el índice (14 ns frente a los 51.5 del pase de verdad), así que en el índice se compartiría algo más; abajo digo cuánto pesa eso.
+
+**3. La CPU estimada,** en ms por vector y como fracción de la referencia.
+
+| | hoy | evento, miembros sin compartir | evento, enmendada | enmendada / hoy | enmendada / hoy con la marca por posting |
+| --- | --- | --- | --- | --- | --- |
+| 1M, 16 pendientes | 6.114 | 4.544 | 4.543 | 0.743 | 0.804 |
+| 1M, 32 pendientes | 6.114 | 4.260 | 4.258 | 0.696 | 0.753 |
+| 10M, 16 pendientes | 15.160 | 12.676 | 12.265 | 0.809 | 0.881 |
+| 10M, 32 pendientes | 15.160 | 12.001 | 11.589 | 0.764 | 0.833 |
+| 10M, 16, con el reparto del censo | 15.160 | 12.732 | 11.895 | 0.785 | 0.854 |
+| 10M, 32, con el reparto del censo | 15.160 | 12.076 | 11.236 | 0.741 | 0.807 |
+
+- **Dónde se queda la CPU:** en los extremos. Son 3.19 de los 6.11 ms de un insert a 1M y entre 7.6 y 8.7 de los 15.16 a 10M, y el evento los deja en el 93 al 98 %.
+- **La enmienda mueve poco:** nada a 1M y entre 3 y 6 puntos a 10M.
+- **Los dos repartos** del recorrido a 10M difieren en más del 15 % (1.01 ms de miembros según el micro-benchmark, 2.07 según el censo), así que van los dos, como estaba dicho.
+- **Aunque puntuar miembros saliera gratis,** a 10M con 16 pendientes quedaría en 0.70.
+- **La segunda referencia,** medida con el binario de las palancas: con la marca por posting la búsqueda de un insert baja de 5.929 a 5.463 ms a 1M (−7.9 %) y de 15.201 a 13.624 a 10M (−10.4 %). Contra ella el evento ahorra menos todavía: entre un 12 y un 25 %. Ese binario, con la marca por miembro, queda a +0.1 % y +2.3 % del de diagnóstico: dentro del 3 %.
+
+**4. La tolerancia con avisos** (dentro del 5 % a 0.95 y del 10 % a 0.99):
+
+| pendiente | 1M | 10M |
+| --- | --- | --- |
+| 5 % | +3.5 % y −0.1 %: dentro | +2.9 % y +9.2 %: dentro |
+| 10 % | +4.3 % y +5.9 %: dentro | +7.9 % y +14.3 %: fuera |
+| 25 % | +10.2 % y +31.9 %: fuera | +14.3 % y +78.2 %: fuera |
+
+A 1M aguanta el 10 %, 24 pendientes por posting. A 10M solo el 5 %, 12 por posting: no da para los 16 que pedía la lectura de la puerta, así que a 10M tampoco pasaría por ahí.
+
+**5. Qué hace el lote que no hacen los eventos.** Mira alrededor de cada vector, y mira lejos. La regla del lote dentro del simulador, a 1M, frente al índice de hoy (18.51 y 69.60 cargas):
+
+| cada vector mira los miembros de | 0.95 | 0.99 | CPU por vector |
+| --- | --- | --- | --- |
+| los 64 postings más cercanos a él | +15.1 % | +49.2 % | 1.02 ms |
+| los 128 | +10.4 % | +23.4 % | 1.90 ms |
+| los 256 | +4.9 % | −3.7 % | 3.71 ms |
+| el índice construido en lote | +0.4 % | +9.6 % | 1.88 ms |
+| los eventos, 256 alrededor del centroide de su posting | +16.3 % | +44.2 % | 3.15 ms |
+
+Con 256 postings alrededor del vector, y sin aristas inversas, las cargas son las del lote. Con 256 alrededor del centroide no. Y con 64 o 128 alrededor del vector tampoco: a 1M hacen falta los 256. En el humo a 100k bastaban 64 porque allí son el 16 % de los postings; a 1M son el 1.6 %. Era lo que esperaba.
+
+**6. La pasada de 10M del prototipo que quedaba** no cambia nada: con grupos de 64, +240.6 % y +791.2 %; de 64 en 128, +114.1 % y +476.7 %; con las inversas por código, +230.4 % y +760.7 %.
+
+**Lo que toqué del lector después de ver datos,** para que conste: leía el tiempo de aplicar los lotes de un campo que la pasada de inserts no escribe (lo da por tramos); y le añadí el segundo reparto, el del censo, que el pre-registro pedía si los dos diferían. La fórmula no cambió.
+
+**Lo que sigue.** El insert en dos tiempos queda descartado en sus dos formas, por eventos y por búsqueda conjunta. A `next` van las palancas del plan B.
+
+Datos: `testdata/bench/joint-search/`.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**

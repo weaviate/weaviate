@@ -1,0 +1,297 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin",
+  "dense": false,
+  "dir": "/Volumes/v40bench/grow10m/clones/sim3/index",
+  "gomaxprocs": 10,
+  "k": 10,
+  "livePostings": 40284,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "queries": 1000,
+  "rescore": 150,
+  "scenarios": [
+    {
+      "name": "base",
+      "edges": 114809099,
+      "vectorsWithNoEdge": 134133,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8905,
+            "loads": 11.384
+          },
+          {
+            "ef": 20,
+            "recall": 0.9409,
+            "loads": 17.208
+          },
+          {
+            "ef": 40,
+            "recall": 0.9717,
+            "loads": 28.48
+          },
+          {
+            "ef": 80,
+            "recall": 0.9858,
+            "loads": 49.508
+          },
+          {
+            "ef": 160,
+            "recall": 0.9928,
+            "loads": 87.924
+          },
+          {
+            "ef": 320,
+            "recall": 0.9957,
+            "loads": 154.164
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 24,
+            "recall": 0.9514,
+            "loads": 19.528
+          },
+          {
+            "target": 0.99,
+            "ef": 106,
+            "recall": 0.9901,
+            "loads": 62.896
+          }
+        ]
+      },
+      "seconds": 11.236490958
+    },
+    {
+      "name": "provn:5:16",
+      "pendingShare": 0.05,
+      "ownEdgesTakenAway": 5883169,
+      "inverseEdgesTakenAway": 3106578,
+      "edges": 113747952,
+      "vectorsWithNoEdge": 135369,
+      "provisional": {
+        "companions": 16,
+        "vectors": 500000,
+        "companionsScoredByCode": 125225548,
+        "endpointsScoredByCode": 68972127,
+        "edges": 7928600,
+        "vectorsLeftWithNone": 3089,
+        "notices": 7928600,
+        "vectorsWithNotices": 3985868,
+        "mostNoticesOnAVector": 95,
+        "seconds": 33.603980792,
+        "cpuSeconds": 33.645513375
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8883,
+            "loads": 11.38
+          },
+          {
+            "ef": 20,
+            "recall": 0.9403,
+            "loads": 17.292
+          },
+          {
+            "ef": 40,
+            "recall": 0.9689,
+            "loads": 28.46
+          },
+          {
+            "ef": 80,
+            "recall": 0.985,
+            "loads": 49.524
+          },
+          {
+            "ef": 160,
+            "recall": 0.9922,
+            "loads": 87.7
+          },
+          {
+            "ef": 320,
+            "recall": 0.9954,
+            "loads": 154.108
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 25,
+            "recall": 0.9513,
+            "loads": 20.088
+          },
+          {
+            "target": 0.99,
+            "ef": 119,
+            "recall": 0.99,
+            "loads": 68.704
+          }
+        ]
+      },
+      "seconds": 50.446168583
+    },
+    {
+      "name": "provn:10:16",
+      "pendingShare": 0.1,
+      "ownEdgesTakenAway": 11760295,
+      "inverseEdgesTakenAway": 5984159,
+      "edges": 112927080,
+      "vectorsWithNoEdge": 137137,
+      "provisional": {
+        "companions": 16,
+        "vectors": 1000000,
+        "companionsScoredByCode": 244819791,
+        "endpointsScoredByCode": 134005347,
+        "edges": 15862435,
+        "vectorsLeftWithNone": 6162,
+        "notices": 15862435,
+        "vectorsWithNotices": 5292164,
+        "mostNoticesOnAVector": 215,
+        "seconds": 65.381332667,
+        "cpuSeconds": 66.240603208
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8868,
+            "loads": 11.58
+          },
+          {
+            "ef": 20,
+            "recall": 0.9369,
+            "loads": 17.432
+          },
+          {
+            "ef": 40,
+            "recall": 0.9668,
+            "loads": 28.44
+          },
+          {
+            "ef": 80,
+            "recall": 0.9838,
+            "loads": 49.512
+          },
+          {
+            "ef": 160,
+            "recall": 0.9909,
+            "loads": 87.344
+          },
+          {
+            "ef": 320,
+            "recall": 0.995,
+            "loads": 153.604
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 27,
+            "recall": 0.9501,
+            "loads": 21.08
+          },
+          {
+            "target": 0.99,
+            "ef": 126,
+            "recall": 0.9901,
+            "loads": 71.892
+          }
+        ]
+      },
+      "seconds": 82.455388833
+    },
+    {
+      "name": "provn:25:16",
+      "pendingShare": 0.25,
+      "ownEdgesTakenAway": 29364191,
+      "inverseEdgesTakenAway": 13156089,
+      "edges": 111968754,
+      "vectorsWithNoEdge": 145262,
+      "provisional": {
+        "companions": 16,
+        "vectors": 2500000,
+        "companionsScoredByCode": 568027908,
+        "endpointsScoredByCode": 305139578,
+        "edges": 39679935,
+        "vectorsLeftWithNone": 15062,
+        "notices": 39679935,
+        "vectorsWithNotices": 5856814,
+        "mostNoticesOnAVector": 580,
+        "seconds": 155.018084916,
+        "cpuSeconds": 156.736977166
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.8806,
+            "loads": 11.712
+          },
+          {
+            "ef": 20,
+            "recall": 0.9314,
+            "loads": 17.352
+          },
+          {
+            "ef": 40,
+            "recall": 0.9611,
+            "loads": 28.172
+          },
+          {
+            "ef": 80,
+            "recall": 0.9794,
+            "loads": 48.82
+          },
+          {
+            "ef": 160,
+            "recall": 0.9881,
+            "loads": 86.62
+          },
+          {
+            "ef": 320,
+            "recall": 0.9929,
+            "loads": 152.096
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 29,
+            "recall": 0.9503,
+            "loads": 22.324
+          },
+          {
+            "target": 0.99,
+            "ef": 220,
+            "recall": 0.9902,
+            "loads": 112.076
+          }
+        ]
+      },
+      "seconds": 182.878322166
+    }
+  ]
+}

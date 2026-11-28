@@ -1,0 +1,32 @@
+index of 1000000 keys | today, ms a vector (1 passes): assign 0.054, rows 2.068, traversal 3.554, rescore 0.203, rest 0.098, write 0.138 | 71.6 loads, 18156 members, 143 rows read, 64 exact vectors
+the lever binary: marks by member, search 5.929 ms (traversal 3.556); by posting, 5.463 (traversal 3.102): -7.9 % | by member against the diagnostic binary: +0.1 % of the search
+
+8 pending a posting (200 postings, 1600 searches)
+  loads a vector: 72.40 today, 35.31 the event: 0.488 (the gate: 0.200 or less) | members scored 0.485 distinct, endpoints 0.414, exact vectors 0.798
+  reads a vector (rows and exact vectors): 208.8 today, 121.7 the event: 0.583
+  the traversal of today: members 0.366 ms, endpoints 3.188 (the member micro-benchmark, 20.1 ns a member apart)
+  the event, ms a vector: rows 1.008, endpoints 3.114 (x 0.98), rescore 0.162, assign, rest and write 0.290
+  CPU, members not shared (as it was): 4.940 ms against 6.114 today: 0.808 (the gate: 0.333 or less)
+  CPU, amended (members x 1.00): 4.941 ms against 6.114 today: 0.808 (the gate: 0.333 or less)
+  against today with the marks by posting (5.654 ms): as it was 0.874, amended 0.874
+  the event with the marks by posting too (does not decide): 4.498 ms: 0.796 of today with them
+
+16 pending a posting (200 postings, 3200 searches)
+  loads a vector: 72.02 today, 25.38 the event: 0.352 (the gate: 0.200 or less) | members scored 0.349 distinct, endpoints 0.285, exact vectors 0.693
+  reads a vector (rows and exact vectors): 208.0 today, 95.1 the event: 0.457
+  the traversal of today: members 0.366 ms, endpoints 3.188 (the member micro-benchmark, 20.1 ns a member apart)
+  the event, ms a vector: rows 0.729, endpoints 3.020 (x 0.95), rescore 0.140, assign, rest and write 0.290
+  CPU, members not shared (as it was): 4.544 ms against 6.114 today: 0.743 (the gate: 0.333 or less)
+  CPU, amended (members x 1.00): 4.543 ms against 6.114 today: 0.743 (the gate: 0.333 or less)
+  against today with the marks by posting (5.654 ms): as it was 0.804, amended 0.804
+  the event with the marks by posting too (does not decide): 4.116 ms: 0.728 of today with them
+
+32 pending a posting (200 postings, 6400 searches)
+  loads a vector: 71.62 today, 17.71 the event: 0.247 (the gate: 0.200 or less) | members scored 0.244 distinct, endpoints 0.190, exact vectors 0.580
+  reads a vector (rows and exact vectors): 207.2 today, 72.5 the event: 0.350
+  the traversal of today: members 0.366 ms, endpoints 3.188 (the member micro-benchmark, 20.1 ns a member apart)
+  the event, ms a vector: rows 0.511, endpoints 2.975 (x 0.93), rescore 0.117, assign, rest and write 0.290
+  CPU, members not shared (as it was): 4.260 ms against 6.114 today: 0.697 (the gate: 0.333 or less)
+  CPU, amended (members x 1.00): 4.258 ms against 6.114 today: 0.696 (the gate: 0.333 or less)
+  against today with the marks by posting (5.654 ms): as it was 0.753, amended 0.753
+  the event with the marks by posting too (does not decide): 3.838 ms: 0.679 of today with them

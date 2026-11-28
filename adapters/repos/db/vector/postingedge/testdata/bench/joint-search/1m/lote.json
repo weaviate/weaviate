@@ -1,0 +1,303 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "dense": true,
+  "dir": "/Volumes/v40bench/sim1m/clone/index",
+  "gomaxprocs": 10,
+  "k": 10,
+  "livePostings": 4107,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1099499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8171,
+    "splits": 4064,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 4,
+    "vectorsLaidOut": 640320,
+    "refreshedAt": 10000
+  },
+  "queries": 1000,
+  "rescore": 64,
+  "scenarios": [
+    {
+      "name": "base",
+      "edges": 8873952,
+      "vectorsWithNoEdge": 47508,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9185,
+            "loads": 12.578
+          },
+          {
+            "ef": 20,
+            "recall": 0.9503,
+            "loads": 18.514
+          },
+          {
+            "ef": 40,
+            "recall": 0.9711,
+            "loads": 28.552
+          },
+          {
+            "ef": 80,
+            "recall": 0.9812,
+            "loads": 44.472
+          },
+          {
+            "ef": 160,
+            "recall": 0.9901,
+            "loads": 71.46
+          },
+          {
+            "ef": 320,
+            "recall": 0.9941,
+            "loads": 115.876
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 20,
+            "recall": 0.9503,
+            "loads": 18.514
+          },
+          {
+            "target": 0.99,
+            "ef": 154,
+            "recall": 0.99,
+            "loads": 69.604
+          }
+        ]
+      },
+      "seconds": 7.323044875
+    },
+    {
+      "name": "lote:64",
+      "pendingShare": 1,
+      "groupSize": 64,
+      "ownEdgesTakenAway": 8873952,
+      "edges": 9544904,
+      "vectorsWithNoEdge": 38300,
+      "events": {
+        "events": 990000,
+        "vectorsConnected": 990000,
+        "postingsLoaded": 63360000,
+        "candidatesScoredByCode": 15724694976,
+        "exactDistances": 63360000,
+        "exactVectorsDistinctPerEvent": 0,
+        "ownEdges": 9544904,
+        "inverseChecks": 0,
+        "inverseEdges": 0,
+        "seconds": 110.026062917,
+        "cpuSeconds": 1005.521982208,
+        "groupPostingsMean": 64,
+        "connectedPerEvent": 1
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9114,
+            "loads": 12.543
+          },
+          {
+            "ef": 20,
+            "recall": 0.9402,
+            "loads": 18.324
+          },
+          {
+            "ef": 40,
+            "recall": 0.9626,
+            "loads": 27.861
+          },
+          {
+            "ef": 80,
+            "recall": 0.975,
+            "loads": 43.517
+          },
+          {
+            "ef": 160,
+            "recall": 0.9848,
+            "loads": 69.81
+          },
+          {
+            "ef": 320,
+            "recall": 0.9909,
+            "loads": 112.99
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 26,
+            "recall": 0.9507,
+            "loads": 21.307
+          },
+          {
+            "target": 0.99,
+            "ef": 285,
+            "recall": 0.99,
+            "loads": 103.818
+          }
+        ]
+      },
+      "seconds": 119.934000875
+    },
+    {
+      "name": "lote:128",
+      "pendingShare": 1,
+      "groupSize": 128,
+      "ownEdgesTakenAway": 8873952,
+      "edges": 9661996,
+      "vectorsWithNoEdge": 37389,
+      "events": {
+        "events": 990000,
+        "vectorsConnected": 990000,
+        "postingsLoaded": 126720000,
+        "candidatesScoredByCode": 31416172964,
+        "exactDistances": 63360000,
+        "exactVectorsDistinctPerEvent": 0,
+        "ownEdges": 9661996,
+        "inverseChecks": 0,
+        "inverseEdges": 0,
+        "seconds": 206.656848458,
+        "cpuSeconds": 1885.030683416,
+        "groupPostingsMean": 128,
+        "connectedPerEvent": 1
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9143,
+            "loads": 12.563
+          },
+          {
+            "ef": 20,
+            "recall": 0.943,
+            "loads": 18.252
+          },
+          {
+            "ef": 40,
+            "recall": 0.9662,
+            "loads": 28.101
+          },
+          {
+            "ef": 80,
+            "recall": 0.9776,
+            "loads": 44.141
+          },
+          {
+            "ef": 160,
+            "recall": 0.9871,
+            "loads": 70.53
+          },
+          {
+            "ef": 320,
+            "recall": 0.9926,
+            "loads": 114.438
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 24,
+            "recall": 0.9507,
+            "loads": 20.438
+          },
+          {
+            "target": 0.99,
+            "ef": 213,
+            "recall": 0.9905,
+            "loads": 85.914
+          }
+        ]
+      },
+      "seconds": 215.445720333
+    },
+    {
+      "name": "lote:256",
+      "pendingShare": 1,
+      "groupSize": 256,
+      "ownEdgesTakenAway": 8873952,
+      "edges": 9727671,
+      "vectorsWithNoEdge": 36846,
+      "events": {
+        "events": 990000,
+        "vectorsConnected": 990000,
+        "postingsLoaded": 253440000,
+        "candidatesScoredByCode": 62787316306,
+        "exactDistances": 63360000,
+        "exactVectorsDistinctPerEvent": 0,
+        "ownEdges": 9727671,
+        "inverseChecks": 0,
+        "inverseEdges": 0,
+        "seconds": 403.466535792,
+        "cpuSeconds": 3673.117062042,
+        "groupPostingsMean": 256,
+        "connectedPerEvent": 1
+      },
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9179,
+            "loads": 12.591
+          },
+          {
+            "ef": 20,
+            "recall": 0.9482,
+            "loads": 18.392
+          },
+          {
+            "ef": 40,
+            "recall": 0.9699,
+            "loads": 28.217
+          },
+          {
+            "ef": 80,
+            "recall": 0.9813,
+            "loads": 44.341
+          },
+          {
+            "ef": 160,
+            "recall": 0.9907,
+            "loads": 71.118
+          },
+          {
+            "ef": 320,
+            "recall": 0.9946,
+            "loads": 115.426
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 22,
+            "recall": 0.9515,
+            "loads": 19.412
+          },
+          {
+            "target": 0.99,
+            "ef": 146,
+            "recall": 0.9901,
+            "loads": 67.01
+          }
+        ]
+      },
+      "seconds": 410.165973833
+    }
+  ]
+}

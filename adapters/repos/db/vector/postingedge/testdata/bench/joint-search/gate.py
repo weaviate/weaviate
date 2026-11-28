@@ -34,6 +34,9 @@ ap.add_argument("--bmember")
 ap.add_argument("--bposting")
 ap.add_argument("--write", required=True)
 ap.add_argument("--census-member-ms", type=float)
+# The second split the pre-registration asks for when the micro-benchmark and
+# the census differ by more than 15 %: the member part is the census's.
+ap.add_argument("--split", choices=["micro", "census"], default="micro")
 a = ap.parse_args()
 
 
@@ -68,9 +71,15 @@ def micro(path, size_key, ratio, apart):
     return {m: (sum(r for r, _ in v) / len(v), sum(x for _, x in v) / len(v), len(v)) for m, v in by.items()}
 
 
+# The time of applying the batches over the inserts applied. TestDiagQueries
+# writes the clocks before and after; TestDiagInserts, which is the pass the
+# measure ran, writes them by stretch, cumulative.
 w = json.load(open(a.write))
-plans = w["clocksAfter"]["plans"] - w["clocksBefore"]["plans"]
-write = (w["clocksAfter"]["applyNs"] - w["clocksBefore"]["applyNs"]) / plans / 1e6
+if "stretches" in w:
+    first, last = w["stretches"][0]["clocks"], w["stretches"][-1]["clocks"]
+else:
+    first, last = w["clocksBefore"], w["clocksAfter"]
+write = (last["applyNs"] - first["applyNs"]) / (last["plans"] - first["plans"]) / 1e6
 
 today = parts(a.today)
 ends = micro(a.endpoints, "endpoints", "togetherOverApart", "apartNsAScore")
@@ -127,6 +136,9 @@ for cell in joint["cells"]:
         # The ns apart do not depend on m: the mean over every m steadies it.
         ns_member = sum(v[1] for v in mem.values()) / len(mem)
         origin = "the member micro-benchmark, %.1f ns a member apart" % ns_member
+        if a.split == "census":
+            ns_member = 1e6 * a.census_member_ms / today["members"]
+            origin = "the census, %.2f ms a plan, %.1f ns a member" % (a.census_member_ms, ns_member)
     elif a.census_member_ms:
         ns_member, r_mem = 1e6 * a.census_member_ms / today["members"], None
         origin = "the census, %.2f ms a plan" % a.census_member_ms
@@ -156,6 +168,10 @@ for cell in joint["cells"]:
         continue
     ns_bare = sum(v[1] for v in bare.values()) / len(bare)
     members_b, endpoints_b = split(refb, ns_bare)
+    if a.split == "census":
+        # What the traversal loses with the marks by posting is of the members.
+        members_b = max(members - (bm["visit"] - refb["visit"]), 0)
+        endpoints_b = refb["visit"] - members_b
     t_b = total(refb, members_b, endpoints_b)
     print("  against today with the marks by posting (%.3f ms): as it was %.3f, amended %.3f" % (
         t_b, as_it_was / t_b, amended / t_b))

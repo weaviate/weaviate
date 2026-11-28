@@ -1,0 +1,80 @@
+{
+  "cells": [
+    {
+      "pending": 8,
+      "postings": 200,
+      "searches": 1600,
+      "loadsTotal": 178356,
+      "loadsDistinct": 104238,
+      "membersTotal": 46369267,
+      "membersDistinct": 26995363,
+      "endpointsTotal": 120827216,
+      "endpointsDistinct": 60521546,
+      "exactTotal": 240000,
+      "exactDistinct": 198178
+    },
+    {
+      "pending": 16,
+      "postings": 200,
+      "searches": 3200,
+      "loadsTotal": 356068,
+      "loadsDistinct": 162231,
+      "membersTotal": 92504988,
+      "membersDistinct": 41894790,
+      "endpointsTotal": 241816453,
+      "endpointsDistinct": 89210896,
+      "exactTotal": 480000,
+      "exactDistinct": 352907
+    },
+    {
+      "pending": 32,
+      "postings": 200,
+      "searches": 6400,
+      "loadsTotal": 698172,
+      "loadsDistinct": 236932,
+      "membersTotal": 181340341,
+      "membersDistinct": 61074590,
+      "endpointsTotal": 474377638,
+      "endpointsDistinct": 122914171,
+      "exactTotal": 960000,
+      "exactDistinct": 607484
+    }
+  ],
+  "counts": [
+    8,
+    16,
+    32
+  ],
+  "dir": "/Volumes/v40bench/grow10m/clones/sim4/index",
+  "entryPostings": 1,
+  "gomaxprocs": 10,
+  "insertEF": 160,
+  "inverseEdgesTakenAway": 71496,
+  "livePostings": 40284,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "neighbors": 16,
+  "ownEdgesTakenAway": 72215,
+  "postingsSampled": 200,
+  "rescore": 150,
+  "searchSeconds": 9.92871775
+}
