@@ -1,0 +1,218 @@
+{
+  "dir": "/Volumes/v40bench/def1m/routing-dense/index",
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "cacheMode": "routing",
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1099499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8171,
+    "splits": 4064,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 990000,
+    "refreshedAt": 10000
+  },
+  "livePostings": 4107,
+  "deleted": 0,
+  "queries": 5000,
+  "k": 10,
+  "threads": 8,
+  "points": [
+    {
+      "target": 0.95,
+      "ef": 21,
+      "recall": 0.95076,
+      "loads": 19.8502,
+      "rounds": 4.713,
+      "members": 5056.8904,
+      "rescored": 64,
+      "blockBytes": 1274663.4498
+    },
+    {
+      "target": 0.99,
+      "ef": 152,
+      "recall": 0.99004,
+      "loads": 71.0542,
+      "rounds": 17.5136,
+      "members": 18018.2662,
+      "rescored": 64,
+      "blockBytes": 4545971.0626
+    }
+  ],
+  "tried": [
+    {
+      "ef": 10,
+      "recall": 0.91528,
+      "loads": 13.0826,
+      "rounds": 3.0212,
+      "members": 3338.779,
+      "rescored": 64,
+      "blockBytes": 840416.2374
+    },
+    {
+      "ef": 20,
+      "recall": 0.94924,
+      "loads": 19.3014,
+      "rounds": 4.5758,
+      "members": 4918.3518,
+      "rescored": 64,
+      "blockBytes": 1239751.016
+    },
+    {
+      "ef": 40,
+      "recall": 0.97088,
+      "loads": 29.4054,
+      "rounds": 7.1016,
+      "members": 7482.954,
+      "rescored": 64,
+      "blockBytes": 1887980.049
+    },
+    {
+      "ef": 30,
+      "recall": 0.9624,
+      "loads": 24.5566,
+      "rounds": 5.8896,
+      "members": 6252.4992,
+      "rescored": 64,
+      "blockBytes": 1576863.7026
+    },
+    {
+      "ef": 25,
+      "recall": 0.95726,
+      "loads": 22.0206,
+      "rounds": 5.2556,
+      "members": 5610.828,
+      "rescored": 64,
+      "blockBytes": 1414629.2856
+    },
+    {
+      "ef": 22,
+      "recall": 0.95274,
+      "loads": 20.403,
+      "rounds": 4.8512,
+      "members": 5198.3592,
+      "rescored": 64,
+      "blockBytes": 1310399.4984
+    },
+    {
+      "ef": 21,
+      "recall": 0.95076,
+      "loads": 19.8502,
+      "rounds": 4.713,
+      "members": 5056.8904,
+      "rescored": 64,
+      "blockBytes": 1274663.4498
+    },
+    {
+      "ef": 10,
+      "recall": 0.91528,
+      "loads": 13.0826,
+      "rounds": 3.0212,
+      "members": 3338.779,
+      "rescored": 64,
+      "blockBytes": 840416.2374
+    },
+    {
+      "ef": 20,
+      "recall": 0.94924,
+      "loads": 19.3014,
+      "rounds": 4.5758,
+      "members": 4918.3518,
+      "rescored": 64,
+      "blockBytes": 1239751.016
+    },
+    {
+      "ef": 40,
+      "recall": 0.97088,
+      "loads": 29.4054,
+      "rounds": 7.1016,
+      "members": 7482.954,
+      "rescored": 64,
+      "blockBytes": 1887980.049
+    },
+    {
+      "ef": 80,
+      "recall": 0.98314,
+      "loads": 46.1382,
+      "rounds": 11.2848,
+      "members": 11719.9754,
+      "rescored": 64,
+      "blockBytes": 2957594.3274
+    },
+    {
+      "ef": 160,
+      "recall": 0.99048,
+      "loads": 73.6278,
+      "rounds": 18.157,
+      "members": 18667.8284,
+      "rescored": 64,
+      "blockBytes": 4709770.6648
+    },
+    {
+      "ef": 120,
+      "recall": 0.98824,
+      "loads": 60.4606,
+      "rounds": 14.8652,
+      "members": 15338.8132,
+      "rescored": 64,
+      "blockBytes": 3870442.4708
+    },
+    {
+      "ef": 140,
+      "recall": 0.98938,
+      "loads": 67.255,
+      "rounds": 16.5638,
+      "members": 17056.5696,
+      "rescored": 64,
+      "blockBytes": 4303450.651
+    },
+    {
+      "ef": 150,
+      "recall": 0.98988,
+      "loads": 70.3814,
+      "rounds": 17.3454,
+      "members": 17847.5098,
+      "rescored": 64,
+      "blockBytes": 4502878.0528
+    },
+    {
+      "ef": 155,
+      "recall": 0.99022,
+      "loads": 72.0374,
+      "rounds": 17.7594,
+      "members": 18267.5114,
+      "rescored": 64,
+      "blockBytes": 4608888.9946
+    },
+    {
+      "ef": 152,
+      "recall": 0.99004,
+      "loads": 71.0542,
+      "rounds": 17.5136,
+      "members": 18018.2662,
+      "rescored": 64,
+      "blockBytes": 4545971.0626
+    },
+    {
+      "ef": 151,
+      "recall": 0.98994,
+      "loads": 70.7006,
+      "rounds": 17.4252,
+      "members": 17928.7798,
+      "rescored": 64,
+      "blockBytes": 4523399.1188
+    }
+  ],
+  "denseIDs": true
+}

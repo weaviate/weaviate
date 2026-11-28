@@ -1,0 +1,30 @@
+{
+  "dir": "/Volumes/v40bench/def1m/routing-dense/index",
+  "cacheMode": "routing",
+  "vectorsLaidOutBefore": 640320,
+  "vectorsLaidOutAfter": 990000,
+  "live": 990000,
+  "layoutSeconds": 28.405739583,
+  "waitSeconds": 60.053537833,
+  "segmentsStoodStill": true,
+  "segmentsBefore": {
+    "postingedge_deleted_main": 0,
+    "postingedge_edgedists_main": 3,
+    "postingedge_map_main": 3,
+    "postingedge_pending_main": 3,
+    "postingedge_postings_main": 2,
+    "postingedge_routing_main": 3,
+    "vectors_compressed_postingedge_centroids_main": 5
+  },
+  "segmentsAfter": {
+    "postingedge_deleted_main": 0,
+    "postingedge_edgedists_main": 3,
+    "postingedge_map_main": 3,
+    "postingedge_pending_main": 3,
+    "postingedge_postings_main": 1,
+    "postingedge_routing_main": 3,
+    "vectors_compressed_postingedge_centroids_main": 2
+  },
+  "dirBytesBefore": 6864198610,
+  "dirBytesAfter": 6841228591
+}

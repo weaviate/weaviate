@@ -3929,6 +3929,85 @@ Con 256 postings alrededor del vector, y sin aristas inversas, las cargas son la
 
 Datos: `testdata/bench/joint-search/`.
 
+#### HFresh a 10M en el arnés de inserts: 4 450 inserts por segundo hasta el último y 3 036 hasta vaciar colas (28 de noviembre a las 23:23; sesión de las 18:55 a las 19:55)
+
+**HFresh mete los 10M de wiki-dpr en 37 min 27 s con 8 escritores, 4 450 inserts por segundo, y tarda 54 min 53 s en dejar sus colas vacías, 3 036 por segundo. Nuestro crecimiento de 10M tardó 8 h 49 min 45 s, 315 por segundo de media: 14.1 y 9.7 veces. Las dos cifras de HFresh quedan por encima de lo que esperaba.**
+
+| | HFresh, 8 escritores | el nuestro, 8 llamadores |
+| --- | --- | --- |
+| hasta el último insert | 2 247 s: **4 450 inserts/s** | 31 785 s: **315 inserts/s** (619 al empezar, 233 al acabar) |
+| hasta dejar el trabajo de fondo hecho | 3 293 s: **3 036 inserts/s** | lo mismo: no deja nada detrás |
+| los vectores exactos | escritos antes, fuera del reloj: 207 s | dentro del reloj |
+| contando esos 207 s | 4 075 y 2 857 inserts/s | |
+| en disco | 52.1 GB (32.1 de objetos, 19.1 de postings) | 38.1 GB |
+| recall con lo que deja | 0.9503 con 256 postings y rescore 350 | 0.9514 con ef 24, 19.5 cargas |
+
+- **Lo que deja detrás del último insert:** 7 399 148 reasignaciones, 273 378 análisis y 458 splits esperando; los vacía en 17 min 26 s.
+- **Lo que queda:** 146 016 postings y 49.8M de entradas, 4.98 por vector. El grafo de centroides acaba con 292 031 nodos, la mitad marcados como borrados: este arnés no corre su limpieza.
+- **Esperaba** entre 3 000 y 4 000 hasta el último insert y unos 2 000 hasta vaciar colas: sale 4 450 y 3 036.
+
+**No comparable,** como estaba dicho: HFresh escribe sus vectores exactos antes del reloj y nosotros dentro; van las dos cuentas. El arnés tiene los 10M de vectores en memoria (30.7 GB), de donde HFresh lee los que piden sus splits y reasignaciones; nuestro índice los lee de su fichero. El binario es el de 1M con el lector del dataset en su sitio: mismo commit del producto.
+
+Datos: `testdata/bench/hfresh-10m-inserts/`.
+
+#### El cerrojo a 100k, la pasada que faltaba (28 de noviembre a las 23:23; sesión de las 19:55)
+
+**A 100k no hay ninguna retención por presupuesto y el split retiene 3.5 ms, no 17: leer sus 361 vectores cuesta 0.84 ms allí y 14.0 a 10M. Lo que hace largas las retenciones a 10M son esas lecturas y el volcado por presupuesto, las dos cosas que tocan las palancas.**
+
+45 600 inserts en 40 s (1 139 por segundo), 21 137 queries. 833 retenciones, 20.8 por segundo, 5.8 s en total: el 14.5 % de la pasada.
+
+| retenciones | 100k | 10M |
+| --- | --- | --- |
+| p50 | 6.31 ms | 6.42 |
+| p99 | 15.61 ms | 64.03 |
+| máxima | 187.6 ms | 369.2 |
+| con filas por presupuesto | ninguna | 5, de 300 a 369 ms |
+| un split | 3.49 ms (vectores 0.84) | 17.17 ms (vectores 14.01) |
+| parte del tiempo retenido | 14.5 % | 5.7 % |
+| espera de una query: p99 y p99.9 | 7.77 y 14.32 ms | 5.91 y 27.18 |
+
+- **La máxima de 100k, 187.6 ms,** es un lote sin split ni filas por presupuesto, el primero tras abrir el clon. Es la única espera de más de 100 ms.
+- **La composición a 100k:** inversas 38 %, escribir el miembro 23 %, entrega al almacén 21 %, split 11 %.
+- **Lo que cambió respecto al pre-registro:** 50 000 vectores y 40 s en vez de 90 000 y 60 s, porque el índice no deja reinsertar más.
+
+Datos: `testdata/bench/lock-holds/h100kb/`.
+
+#### Medidas definitivas a 1M, segunda parte (a): la búsqueda en frío y en caliente sobre el índice crecido (28 de noviembre a las 23:23; sesiones de las 18:45 y de las 19:56)
+
+**El índice crecido a 1M contesta en frío a 0.95 con 1 hilo en 4.52 ms tal como lo deja la ingesta y en 4.17 reorganizado: 1.25 y 1.15 veces la celda del lote de v4.0 medida en la misma tarde (3.63 ms). En caliente, 1.44 y 1.39 veces. En frío queda dentro de lo que esperaba y de la referencia de v5.x (1.20 reorganizado); en caliente, fuera de la referencia (1.25) y, como queda, justo por encima de lo que esperaba.**
+
+**Los puntos,** sobre 5 000 queries, iguales antes y después de reorganizar: a 0.95, ef 21, recall 0.9508, 19.85 cargas; a 0.99, ef 152, recall 0.9900, 71.05 cargas. El lote: 18.59 y 76.30.
+
+**p50 en ms:**
+
+| | como lo deja la ingesta | reorganizado | lote `r512` de v4.0 | reorganizado / lote |
+| --- | --- | --- | --- | --- |
+| 0.95, 1 hilo, en caliente | 1.303 (569 QPS) | 1.258 (589) | 0.906 (834) | 1.39 |
+| 0.95, 1 hilo, en frío | 4.519 | 4.170 | 3.626 | 1.15 |
+| 0.95, 8 hilos, en caliente | 1.964 (2 992 QPS) | 1.799 (3 281) | 1.302 (4 655) | 1.38 |
+| 0.95, 8 hilos, en frío | 14.585 | 12.785 | 11.985 | 1.07 |
+| 0.99, 1 hilo, en caliente | 4.457 (170 QPS) | 4.267 (176) | 3.251 (231) | 1.31 |
+| 0.99, 1 hilo, en frío | 11.136 | 9.866 | 8.906 | 1.11 |
+| 0.99, 8 hilos, en caliente | 6.620 (925 QPS) | 5.843 (1 038) | 4.335 (1 400) | 1.35 |
+| 0.99, 8 hilos, en frío | 28.330 | 25.203 | 22.482 | 1.12 |
+
+- **En caliente la diferencia con el lote está en leer las filas y en el recorrido:** a 0.95 con 1 hilo, 0.51 ms de filas y 0.96 de recorrido frente a 0.29 y 0.68 del lote.
+- **La reorganización** tarda 28 s y deja el almacén de postings en 1 segmento, de 2.
+
+**Lo esperado y lo medido** (0.95, 1 hilo).
+- Como queda, en frío entre 1.2 y 1.6 veces el lote: **1.25, se cumple.**
+- Reorganizado, en frío entre 1.05 y 1.25: **1.15, se cumple.**
+- En caliente entre 1.15 y 1.4 en los dos estados: **1.44 como queda, no se cumple por poco; 1.39 reorganizado, se cumple.**
+- Los puntos: ef 21 y 152, dentro de lo esperado.
+
+**Lo que no se hizo de lo pre-registrado, y lo que no es igual.**
+- **El índice es el de la simulación,** crecido con doc ids densos con el mismo binario y los mismos 8 llamadores, no el de doc ids repartidos de la primera parte.
+- **Solo `routing` y la celda `r512`.** El modo `none` y la celda `halo512` no se midieron.
+- **La primera pasada de esta sesión no valió** (un binario anterior a los doc ids densos; dicho arriba); la celda del lote es de esa primera sesión, a las 18:45, y lo demás de la repetición, a las 19:56.
+- El lote es el prototipo de v4.0, con su formato y su camino de lectura, cronometrado con su propio arnés.
+
+Datos: `testdata/bench/search-1m-grown/`.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
