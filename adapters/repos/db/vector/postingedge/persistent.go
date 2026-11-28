@@ -263,6 +263,22 @@ type PersistentConfig struct {
 	// pendingBudget is the cap of growOpen.pendingBudget: DefaultPendingBudget
 	// when zero, none when negative.
 	pendingBudget int64
+	// applyChunk, when positive, is how many inserts of a batch are applied in
+	// one hold of the index (Persistent.applyBatch): after so many, the step of
+	// the journal ends and the index is let go, for whoever waits to search
+	// it, before the batch goes on. Zero applies a batch in one hold, as ever.
+	// It is off by default: a lever the experiments measure with and without.
+	applyChunk int
+	// budgetRows, when positive, is how many rows of edges a hold of the index
+	// by a batch of inserts writes at most because what waits is past its
+	// budget (growOpen.budgetRows). Zero has the insert that passes the budget
+	// write them all, as ever. Off by default, as applyChunk is.
+	budgetRows int
+	// postingMarks has the index keep, by posting, whether it holds a vector
+	// that is marked deleted (growOpen.postingMarks): the scan of a posting
+	// that holds none reads no mark. Without it a scan reads the mark of every
+	// member, as ever. Off by default, as applyChunk is.
+	postingMarks bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what
@@ -450,6 +466,8 @@ func (p *Persistent) growOpen() growOpen {
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
 		pendingBudget: max(p.cfg.pendingBudget, 0),
+		budgetRows:    max(p.cfg.budgetRows, 0),
+		postingMarks:  p.cfg.postingMarks,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,

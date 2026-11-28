@@ -407,6 +407,14 @@ type growIndex struct {
 	// ones a search reads (state.deleted).
 	marks   *growBucket
 	deleted []bool
+	// markedPostings tells, by posting, whether it holds a vector that is
+	// marked deleted, in an index opened to keep it (growOpen.postingMarks):
+	// nil otherwise. It is the table a search asks before it reads the mark of
+	// any member of a posting (state.markedPostings). Whatever marks a vector
+	// tells of its posting (markPosting), and whatever takes vectors out of a
+	// posting or moves them to another tells again of those it leaves them in
+	// (remarkPosting): a posting that holds a marked vector is always told of.
+	markedPostings []bool
 	// edgeStore keeps the edges of the postings (growEdges): every list as a
 	// value of the bucket of postings (growLists), unless the meta asks for
 	// consolidated edges (growRows).
@@ -421,6 +429,20 @@ type growIndex struct {
 	pending        map[uint32]*growPending
 	pendingMembers int64
 	pendingBytes   int64
+	// budgetRows is how many rows a hold of the index writes at most because
+	// what waits is past its budget (growOpen.budgetRows), 0 for no limit.
+	// budgetHeld tells that the write that runs is of such a hold (beginHold),
+	// and budgetLeft how many of those rows the hold may still write. capping
+	// tells that what waits passed its budget in a hold and is not down to
+	// nine tenths of it yet; capOrder has the postings that had changes
+	// waiting when the order was last taken, the one with the most first, and
+	// capAt how many of them the holds have looked at (capPendingInHold).
+	budgetRows int
+	budgetHeld bool
+	budgetLeft int
+	capping    bool
+	capOrder   []uint32
+	capAt      int
 	// pendingBudget caps the heap of what waits (growOpen.pendingBudget).
 	pendingBudget int64
 	flush         cyclemanager.CycleCallbackGroup
@@ -763,6 +785,17 @@ type growOpen struct {
 	// it, the rows of the postings with the most waiting are written before
 	// their share of changes, down to nine tenths of it. Zero leaves no cap.
 	pendingBudget int64
+	// budgetRows, when positive, is how many of those rows a hold of the index
+	// by a batch of inserts writes at most (growIndex.beginHold): the holds
+	// that follow write the rest, each up to as many, until what waits is down
+	// to nine tenths of the budget. Zero has the insert that passes the budget
+	// write them all, as ever.
+	budgetRows int
+	// postingMarks has the index keep, by posting, whether it holds a vector
+	// that is marked deleted (growIndex.markedPostings), which the scan of a
+	// posting asks before it reads the mark of any of its members. Only an
+	// index opened with deletes has marks to keep them of.
+	postingMarks bool
 	// dropBuilt has the index keep no table in memory of when the edges of
 	// its vectors were built: only a refresh of the edges reads it. The file
 	// is written as ever, so that an index opened to refresh reads it whole.
@@ -1222,7 +1255,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
-		pendingBudget: opts.pendingBudget,
+		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
 		return nil, errors.Wrap(err, "parse the meta")
@@ -1443,6 +1476,18 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	// out of the index, before anything reads them.
 	if err := g.loseVectors(missing); err != nil {
 		return nil, err
+	}
+	if opts.postingMarks && g.deleted != nil {
+		// Which postings hold a vector that is marked, from the marks and the
+		// map as they are now, with the vectors that were just left out: the
+		// table is nowhere on disk.
+		g.markedPostings = make([]bool, meta.Postings)
+		for docID, gone := range g.deleted {
+			if p := side.postingOf[docID]; gone && p != unplaced {
+				g.markedPostings[p] = true
+			}
+		}
+		g.st.markedPostings = g.markedPostings
 	}
 
 	// Every split adds two postings, and there is at most one per insert.
@@ -2050,10 +2095,39 @@ func (g *growIndex) restate(side *sidecar) {
 		deleted:              g.deleted,
 		skipDeletedEndpoints: old.skipDeletedEndpoints,
 		deletedAsSources:     old.deletedAsSources,
+		markedPostings:       g.markedPostings,
 	}
 	capacity := g.scratchPostings
 	st.scratch.New = func() any { return newSearchScratch(capacity) }
 	g.st = st
+}
+
+// markPosting notes that posting p holds a vector that is marked deleted, in
+// an index that keeps which postings do (markedPostings).
+func (g *growIndex) markPosting(p uint32) {
+	if int(p) < len(g.markedPostings) {
+		g.markedPostings[p] = true
+	}
+}
+
+// remarkPosting tells again whether posting p holds a vector that is marked
+// deleted, from the members it is left with: after some of its members were
+// taken out, or others were moved into it. A posting left with no member holds
+// none.
+func (g *growIndex) remarkPosting(p uint32, members []uint64) {
+	if int(p) < len(g.markedPostings) {
+		g.markedPostings[p] = g.anyMarked(members)
+	}
+}
+
+// anyMarked tells whether one of the given vectors is marked deleted.
+func (g *growIndex) anyMarked(docIDs []uint64) bool {
+	for _, docID := range docIDs {
+		if g.deleted[docID] {
+			return true
+		}
+	}
+	return false
 }
 
 // remove marks a vector deleted, on disk and in memory. It keeps its place
@@ -2078,6 +2152,7 @@ func (g *growIndex) remove(docID uint64) (bool, error) {
 	}
 	g.deleted[docID] = true
 	g.deletedCount++
+	g.markPosting(g.st.side.postingOf[docID])
 	return true, nil
 }
 
@@ -2855,6 +2930,14 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	g.size = append(g.size, uint32(sizes[0]), uint32(sizes[1]))
 	g.size[p] = 0
 	g.haloAdded, g.haloWholeSeq = append(g.haloAdded, 0, 0), append(g.haloWholeSeq, 0, 0)
+	if g.markedPostings != nil {
+		// The marked members of the posting went to one half, to the other or
+		// to both: each half is told of by its own, and the posting holds
+		// none. The table grew, and the state a search reads has it as it is.
+		g.markedPostings = append(g.markedPostings, g.anyMarked(halfIDs[0]), g.anyMarked(halfIDs[1]))
+		g.markedPostings[p] = false
+		st.markedPostings = g.markedPostings
+	}
 	g.meta.Postings += 2
 	g.meta.Splits++
 	g.stats.Splits++

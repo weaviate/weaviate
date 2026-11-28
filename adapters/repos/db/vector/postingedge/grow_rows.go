@@ -217,20 +217,20 @@ func (g *growIndex) pendingHeap() int64 {
 // changes, until it takes nine tenths of the budget: each of those rows is
 // written whole a few changes earlier than it would have been, and the
 // budget is met again only after a tenth of it has come back.
+//
+// A write of a hold with a quota of rows (beginHold) goes by the same rule, a
+// few rows a hold (capPendingInHold).
 func (g *growIndex) capPending() error {
-	if g.pendingBudget <= 0 || g.pendingHeap() <= g.pendingBudget {
+	if g.pendingBudget <= 0 {
 		return nil
 	}
-	postings := make([]uint32, 0, len(g.pending))
-	for p := range g.pending {
-		postings = append(postings, p)
+	if g.budgetHeld {
+		return g.capPendingInHold()
 	}
-	slices.SortFunc(postings, func(a, b uint32) int {
-		if c := cmp.Compare(g.pending[b].bytes, g.pending[a].bytes); c != 0 {
-			return c
-		}
-		return cmp.Compare(a, b)
-	})
+	if g.pendingHeap() <= g.pendingBudget {
+		return nil
+	}
+	postings := g.pendingByBytes(make([]uint32, 0, len(g.pending)))
 	low := g.pendingBudget / 10 * 9
 	for _, p := range postings {
 		if g.pendingHeap() <= low {
@@ -240,6 +240,82 @@ func (g *growIndex) capPending() error {
 			return err
 		}
 	}
+	// Whatever the holds had left to write is written.
+	g.capping, g.capOrder, g.capAt = false, g.capOrder[:0], 0
+	return nil
+}
+
+// pendingByBytes adds to postings the postings that have changes waiting,
+// the one with the most bytes of them first, and returns them.
+func (g *growIndex) pendingByBytes(postings []uint32) []uint32 {
+	for p := range g.pending {
+		postings = append(postings, p)
+	}
+	slices.SortFunc(postings, func(a, b uint32) int {
+		if c := cmp.Compare(g.pending[b].bytes, g.pending[a].bytes); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	return postings
+}
+
+// beginHold starts a hold of the index by a batch of inserts
+// (Persistent.applyBatch): the writes that run until endHold write between
+// them at most budgetRows rows because what waits is past its budget, and
+// leave the rest to the holds that follow. A write of a row is what a hold
+// costs whoever waits for the index: at 10M vectors the insert that passed the
+// budget wrote some two thousand of them at once. Without budgetRows it
+// changes nothing, and whoever writes outside a hold goes by the budget as
+// ever. The caller writes alone, as for a step.
+func (g *growIndex) beginHold() {
+	g.budgetHeld, g.budgetLeft = g.budgetRows > 0, g.budgetRows
+}
+
+// endHold ends the hold beginHold started.
+func (g *growIndex) endHold() {
+	g.budgetHeld = false
+}
+
+// capPendingInHold is capPending for a write of a hold with a quota of rows:
+// once what waits takes more heap than its budget, this hold and the ones
+// that follow write the rows of the postings with the most waiting, each hold
+// up to its quota, until what waits takes nine tenths of the budget. The
+// postings are taken in the order they had when the budget was passed, which
+// is not taken again for every hold: one whose row was written since, by its
+// share of changes or by a split, is passed over, and the order is taken again
+// if it runs out before what waits is down.
+func (g *growIndex) capPendingInHold() error {
+	if !g.capping {
+		if g.pendingHeap() <= g.pendingBudget {
+			return nil
+		}
+		g.capping, g.capOrder, g.capAt = true, g.pendingByBytes(g.capOrder[:0]), 0
+	}
+	low := g.pendingBudget / 10 * 9
+	for g.pendingHeap() > low {
+		if g.budgetLeft <= 0 {
+			// The holds that follow go on from here.
+			return nil
+		}
+		if g.capAt >= len(g.capOrder) {
+			g.capOrder, g.capAt = g.pendingByBytes(g.capOrder[:0]), 0
+			if len(g.capOrder) == 0 {
+				// Nothing waits: there is no row left to write.
+				break
+			}
+		}
+		p := g.capOrder[g.capAt]
+		g.capAt++
+		if g.pending[p] == nil {
+			continue
+		}
+		if err := g.writeRow(p, &g.stats.RowWritesBudget); err != nil {
+			return err
+		}
+		g.budgetLeft--
+	}
+	g.capping, g.capOrder, g.capAt = false, g.capOrder[:0], 0
 	return nil
 }
 

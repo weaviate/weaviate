@@ -119,6 +119,15 @@ type state struct {
 	// followed. It is still no candidate: it is not rescored, not returned,
 	// and does not count towards the stop threshold.
 	deletedAsSources bool
+	// markedPostings, when set, tells by posting whether it may hold a member
+	// that is marked in deleted: the scan of a posting it does not tell of
+	// reads no mark. It may tell of a posting that holds none, and never
+	// misses one that does. The marks are a table by doc id, far larger than
+	// the caches of the CPU, and a scan that reads one for every member it
+	// scores waits for memory once a member: at 10M vectors, a tenth of the
+	// search of an insert. Only the index that grows on disk sets it, where
+	// it is asked to (growOpen.postingMarks).
+	markedPostings []bool
 }
 
 // New creates an empty index.

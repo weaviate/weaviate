@@ -238,7 +238,48 @@ func (g *growIndex) checkCoverage() error {
 	if err := g.checkBuilt(); err != nil {
 		return err
 	}
+	if err := g.checkMarkedPostings(); err != nil {
+		return err
+	}
 	return g.checkSlots()
+}
+
+// checkMarkedPostings checks, in an index that keeps which postings hold a
+// vector marked deleted (growOpen.postingMarks), that the table has an entry
+// for every posting, tells of every posting that holds a marked vector, and is
+// the one the searches read. A posting it tells of that holds none is not an
+// error: the scan of it reads the marks of its members, as every scan does
+// without the table. An index that does not keep the table gives the searches
+// none.
+func (g *growIndex) checkMarkedPostings() error {
+	read := g.st.markedPostings
+	if g.markedPostings == nil {
+		if read != nil {
+			return errors.Errorf("the index keeps no table of the postings that hold a marked vector, and its searches read one of %d", len(read))
+		}
+		return nil
+	}
+	if len(g.markedPostings) != g.meta.Postings {
+		return errors.Errorf("the table of the postings that hold a marked vector has %d entries, for %d postings",
+			len(g.markedPostings), g.meta.Postings)
+	}
+	if len(read) != len(g.markedPostings) || (len(read) > 0 && &read[0] != &g.markedPostings[0]) {
+		return errors.Errorf("the searches read a table of %d postings that hold a marked vector, and not the one of %d the index keeps",
+			len(read), len(g.markedPostings))
+	}
+	for docID, gone := range g.deleted {
+		if !gone {
+			continue
+		}
+		p := g.st.side.postingOf[docID]
+		if p == unplaced || int(p) >= len(g.markedPostings) {
+			return errors.Errorf("doc %d is marked deleted, and the map puts it in posting %d", docID, p)
+		}
+		if !g.markedPostings[p] {
+			return errors.Errorf("doc %d, in posting %d, is marked deleted, and the table does not tell of its posting", docID, p)
+		}
+	}
+	return nil
 }
 
 // checkBuilt checks that the index knows when the edges of every vector it

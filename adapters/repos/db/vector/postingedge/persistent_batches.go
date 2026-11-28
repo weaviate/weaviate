@@ -215,16 +215,32 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 // that owes, the index is let go for it to pay (payInLine), and the rest of
 // the batch is another step. Nothing of that runs by default but with
 // deletes, or with vectors that came while the base was built.
+//
+// With applyChunk the index is held for writing for so many inserts at most:
+// the step ends after them, as it does with an insert that owes, the index is
+// let go and taken again, so that whoever was waiting to search it gets in,
+// and the rest of the batch is another step. A process that dies then leaves
+// the first so many holds of the batch, whole, and none of the rest; a hold
+// that fails fails the inserts of it and those of the holds after it, and
+// leaves those of the holds before it in. Nobody else writes meanwhile: the
+// writer is the same all along, and no caller searches for an insert until
+// the batch is applied (insertBatches.applying).
+//
+// Every hold is one of the index's (growIndex.beginHold): the rows it writes
+// because what waits is past its budget have a quota, where the index was
+// given one.
 func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	p.mu.Lock()
 	g := p.g
+	chunk := p.cfg.applyChunk
 	for at := 0; at < len(batch); {
 		from, owes := at, false
+		g.beginHold()
 		err := g.step(func() error {
-			for ; at < len(batch) && !owes; at++ {
+			for ; at < len(batch) && !owes && (chunk <= 0 || at-from < chunk); at++ {
 				e := batch[at]
 				e.err = p.write(applyCtx, g, e.plan)
 				if p.failed != nil {
@@ -234,6 +250,7 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			}
 			return nil
 		})
+		g.endHold()
 		if err != nil {
 			if p.failed == nil {
 				p.failed = err
@@ -245,10 +262,17 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			}
 			break
 		}
-		if owes {
+		switch {
+		case owes:
 			e := batch[at-1]
 			p.mu.Unlock()
 			e.err = p.payInLine(applyCtx, e.id)
+			p.mu.Lock()
+		case at < len(batch):
+			// The hold had its inserts (applyChunk). Letting the index go
+			// wakes every search that was waiting for it, and taking it again
+			// waits for them.
+			p.mu.Unlock()
 			p.mu.Lock()
 		}
 	}

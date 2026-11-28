@@ -177,6 +177,8 @@ func (g *growIndex) retirePosting(p uint32) error {
 	g.retired[p] = true
 	g.retiredMu.Unlock()
 	g.size[p] = 0
+	// It holds no vector, marked or not.
+	g.remarkPosting(p, nil)
 	return nil
 }
 
@@ -636,6 +638,9 @@ func (c *growClean) remove() (bool, error) {
 	if c.leaving[c.next] {
 		return false, errors.Errorf("doc %d is not in the row of posting %d, where the map has it", c.next, p)
 	}
+	// Of the vectors the posting is left with, those marked since the pass
+	// started are still marked.
+	g.remarkPosting(p, stayIDs)
 	if g.size[p] == 0 {
 		if err := g.retirePosting(p); err != nil {
 			return false, err
@@ -805,6 +810,8 @@ func (c *growClean) join(p, target uint32) error {
 		g.st.side.postingOf[docID] = target
 	}
 	g.size[target] += uint32(len(c.dp.docIDs))
+	// The vectors that came may be marked, as its own may.
+	g.remarkPosting(target, intoIDs)
 	g.meta.Merges++
 	c.received[target] = true
 	c.stats.Merges++
