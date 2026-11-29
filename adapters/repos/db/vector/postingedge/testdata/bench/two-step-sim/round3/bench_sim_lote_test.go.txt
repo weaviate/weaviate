@@ -1,0 +1,733 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"cmp"
+	"context"
+	"math"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// The insert in two steps, a last simulation (bench-report.md of
+// feat/posting-edge-index, "Insert en dos tiempos, última simulación: eventos
+// con la regla del lote, y su puerta", pre-registered on 2026-11-29 by the
+// user's order). The pending vectors are connected by events with the rule of
+// the batch builder: each looks at the members that have come of the postings
+// nearest to itself, as nearestNeighbors of edges.go does for a vector of a
+// build, and then enters the lists of its neighbors that are connected
+// already, as an insert does. Nothing of the index is written.
+
+// simNoPosting ends the postings a vector looks at when they are fewer than
+// the most.
+const simNoPosting = math.MaxUint32
+
+// simArrival is the copy laid out by the order the vectors came in.
+type simArrival struct {
+	// order is the doc ids of the vectors as they came, and rank, by doc id,
+	// the place of each in it.
+	order []uint32
+	rank  []uint32
+	// ids, ranks and codes are, by posting, its members as they came, the
+	// rank of each and their scan codes in that order: the members that had
+	// come by a moment are a prefix of them.
+	ids   [][]uint32
+	ranks [][]uint32
+	codes [][]uint64
+}
+
+// arrival lays the members of the copy out by their order of arrival. A doc
+// id counts in the posting the index has it in, once.
+func (s *simIndex) arrival(t *testing.T) *simArrival {
+	t.Helper()
+	begin := time.Now()
+	postingOf := s.g.st.side.postingOf
+	a := &simArrival{
+		rank: make([]uint32, s.keys), ids: make([][]uint32, len(s.members)),
+		ranks: make([][]uint32, len(s.members)), codes: make([][]uint64, len(s.members)),
+	}
+	listed := 0
+	for _, q := range s.live {
+		for _, id := range s.members[q] {
+			listed++
+			if postingOf[id] == q {
+				a.order = append(a.order, uint32(id))
+			}
+		}
+	}
+	slices.SortFunc(a.order, func(x, y uint32) int { return cmp.Compare(s.place[x], s.place[y]) })
+	for at, id := range a.order {
+		a.rank[id] = uint32(at)
+	}
+	s.parallelBy(len(s.live), 16, func(_, from, to int) {
+		for i := from; i < to; i++ {
+			q := s.live[i]
+			members := s.members[q]
+			at := make([]int, 0, len(members))
+			for m, id := range members {
+				if postingOf[id] == q {
+					at = append(at, m)
+				}
+			}
+			slices.SortFunc(at, func(x, y int) int { return cmp.Compare(a.rank[members[x]], a.rank[members[y]]) })
+			ids, ranks := make([]uint32, len(at)), make([]uint32, len(at))
+			codes := make([]uint64, len(at)*s.words)
+			for j, m := range at {
+				ids[j], ranks[j] = uint32(members[m]), a.rank[members[m]]
+				copy(codes[j*s.words:(j+1)*s.words], s.codes[q][m*s.words:(m+1)*s.words])
+			}
+			a.ids[q], a.ranks[q], a.codes[q] = ids, ranks, codes
+		}
+	})
+	t.Logf("the copy by order of arrival: %d vectors (%d listed in the postings, %d live in the index) in %s",
+		len(a.order), listed, s.count, time.Since(begin).Round(time.Millisecond))
+	return a
+}
+
+// parallelBy runs f over [0, n) in chunks of chunk, on every processor.
+func (s *simIndex) parallelBy(n, chunk int, f func(worker, from, to int)) {
+	workers := runtime.GOMAXPROCS(0)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			for {
+				from := int(next.Add(int64(chunk))) - chunk
+				if from >= n {
+					return
+				}
+				f(w, from, min(from+chunk, n))
+			}
+		}, s.logger)
+	}
+	wg.Wait()
+}
+
+// simLoteUnit is the vectors of one posting that are connected together: an
+// event, or the whole of what a wave brought to the posting.
+type simLoteUnit struct {
+	q uint32
+	// targets are its vectors, as they came.
+	targets []uint32
+	// upTo is the moment of the unit: the vectors of a rank under it have
+	// come, and no other is a candidate.
+	upTo uint32
+	// tenth is the tenth of the order of arrival its cost goes to.
+	tenth int
+	// first is where its first target is among those of its tenth.
+	first int
+}
+
+// byTrigger are the events of an index that connects by the number of
+// pending vectors: a posting has an event every time it has gathered pending
+// of them, which sees what has come by then; at the end, an event a posting
+// connects those left.
+func (a *simArrival) byTrigger(postingOf []uint32, postings, pending, tenths int) []simLoteUnit {
+	waiting := make([][]uint32, postings)
+	n := len(a.order)
+	var units []simLoteUnit
+	for at, id := range a.order {
+		q := postingOf[id]
+		waiting[q] = append(waiting[q], id)
+		if len(waiting[q]) == pending {
+			units = append(units, simLoteUnit{q: q, targets: waiting[q], upTo: uint32(at + 1), tenth: at * tenths / n})
+			waiting[q] = nil
+		}
+	}
+	for q, left := range waiting {
+		if len(left) > 0 {
+			units = append(units, simLoteUnit{q: uint32(q), targets: left, upTo: uint32(n), tenth: tenths - 1})
+		}
+	}
+	return units
+}
+
+// byWaves are the units of an index whose vectors come in waves: a wave comes
+// whole, and then every posting connects what the wave brought it, seeing
+// the whole wave.
+func (a *simArrival) byWaves(live []uint32, waves int) []simLoteUnit {
+	n := len(a.order)
+	var units []simLoteUnit
+	for w := range waves {
+		from, to := uint32(int64(n)*int64(w)/int64(waves)), uint32(int64(n)*int64(w+1)/int64(waves))
+		for _, q := range live {
+			lo, _ := slices.BinarySearch(a.ranks[q], from)
+			hi, _ := slices.BinarySearch(a.ranks[q], to)
+			if hi > lo {
+				units = append(units, simLoteUnit{q: q, targets: a.ids[q][lo:hi], upTo: to, tenth: w})
+			}
+		}
+	}
+	return units
+}
+
+// bySample are the units of the cost of the rule with everything there:
+// every member of one posting of every so many, with all the vectors come.
+func (a *simArrival) bySample(live []uint32, every int) []simLoteUnit {
+	var units []simLoteUnit
+	for i := 0; i < len(live); i += every {
+		q := live[i]
+		if len(a.ids[q]) > 0 {
+			units = append(units, simLoteUnit{q: q, targets: a.ids[q], upTo: uint32(len(a.order))})
+		}
+	}
+	return units
+}
+
+// simLoteAcct is what the events of one size took between the vectors they
+// connected: the units are cut in events of that many vectors, as they came.
+type simLoteAcct struct {
+	Pending int   `json:"pendingAnEvent"`
+	Events  int64 `json:"events"`
+	// Loads is the postings an event loads: those its vectors look at, each
+	// once. Exact is the vectors it compares exactly, each once (the vector
+	// of each pending is one more). Rows is the postings with a list one of
+	// its vectors entered.
+	Loads int64 `json:"postingsLoaded"`
+	Exact int64 `json:"exactVectorsDistinct"`
+	Rows  int64 `json:"postingsWithAListEntered"`
+}
+
+// simLoteTenth is what connecting the vectors of one tenth of the order of
+// arrival took.
+type simLoteTenth struct {
+	Tenth     int   `json:"tenth"`
+	Units     int   `json:"units"`
+	Connected int   `json:"vectorsConnected"`
+	Probed    int64 `json:"postingsLookedAt"`
+	Scored    int64 `json:"candidatesScoredByCode"`
+	Exact     int64 `json:"exactDistances"`
+	Edges     int64 `json:"ownEdges"`
+	// InverseChecks is the lists of connected neighbors a vector was compared
+	// with, and InverseEdges those it entered.
+	InverseChecks int64   `json:"inverseChecks"`
+	InverseEdges  int64   `json:"inverseEdges"`
+	Seconds       float64 `json:"seconds"`
+	// The CPU of the process, user and system, in each of the three parts:
+	// finding the nearest centroids of every vector, ranking its candidates
+	// by code and comparing the best exactly, and writing its list and
+	// entering those of its neighbors.
+	CentroidCPU [2]float64    `json:"centroidSearchCpuSeconds"`
+	ScanCPU     [2]float64    `json:"scanCpuSeconds"`
+	WriteCPU    [2]float64    `json:"writeCpuSeconds"`
+	Acct        []simLoteAcct `json:"byEventSize"`
+}
+
+// simLoteRun is one pass of events with the rule of the batch builder.
+type simLoteRun struct {
+	// Mode is how the vectors come and are connected: "trigger", "waves" or
+	// "reference" (everything there, nothing changed).
+	Mode    string         `json:"mode"`
+	Group   int            `json:"postingsAVectorLooksAt"`
+	Rescue  int            `json:"comparedExactlyAVector"`
+	Pending int            `json:"pendingAnEvent,omitempty"`
+	Every   int            `json:"onePostingOfEvery,omitempty"`
+	Vectors int            `json:"vectors"`
+	Tenths  []simLoteTenth `json:"tenths"`
+	// Left is the index it built searched with its most recent vectors left
+	// pending on notices.
+	Left []simLoteLeft `json:"mostRecentLeftPending,omitempty"`
+}
+
+// simLoteLeft is the index the events built with its most recent vectors
+// left pending (the user's amendment of 2026-11-29): they have no edge, out
+// or in, but the provisional ones, which leave notices in their neighbors.
+type simLoteLeft struct {
+	Share   float64  `json:"pendingShare"`
+	OwnGone int      `json:"ownEdgesTakenAway"`
+	InvGone int      `json:"inverseEdgesTakenAway"`
+	Edges   int64    `json:"edges"`
+	NoEdge  int      `json:"vectorsWithNoEdge"`
+	Prov    simProv  `json:"provisional"`
+	Curve   simCurve `json:"search"`
+}
+
+// simLoteFound is the neighbors of one vector, nearest first.
+type simLoteFound struct {
+	ids   [simNeighbors]uint32
+	dists [simNeighbors]float32
+	n     int
+}
+
+// simLoteScratch is the working memory of one worker, and what it counted in
+// the tenth at hand.
+type simLoteScratch struct {
+	byCode, nearest topK
+	// rescued is the vectors the targets of the unit at hand compared
+	// exactly, one after another, and rescuedAt where those of each begin.
+	rescued   []uint32
+	rescuedAt []int
+	// stampP and stampV tell, by size of event, the postings and the vectors
+	// the event at hand has counted: those that hold its gen.
+	stampP, stampV [][]uint32
+	gen            []uint32
+	probed, scored int64
+	exact          int64
+	acct           []simLoteAcct
+}
+
+// loteEvents connects the vectors of the units, tenth by tenth, with the rule
+// of the batch builder: the candidates of a vector are the members that had
+// come by the moment of its unit of the group postings nearest to itself,
+// ranked by code; the best rescue of them are compared exactly, and of the
+// simNeighbors nearest those outside its posting are its edges. With write,
+// the vector then enters the lists of its neighbors that are connected
+// already, as an insert does; without, nothing of the copy changes. The
+// neighbors of a vector do not depend on any list, so those of a tenth are
+// found at once, on every processor, and written unit after unit. acct is
+// the sizes of event the cost is given for.
+func (s *simIndex) loteEvents(t *testing.T, a *simArrival, units []simLoteUnit, tenths, group, rescue int, acct []int,
+	write bool,
+) []simLoteTenth {
+	t.Helper()
+	ctx := context.Background()
+	postingOf := s.g.st.side.postingOf
+	quantizer := s.g.st.scanQuantizer
+	if quantizer == nil {
+		quantizer = s.g.st.quantizer
+	}
+	workers := runtime.GOMAXPROCS(0)
+	scratches := make([]simLoteScratch, workers)
+	for w := range scratches {
+		sc := &scratches[w]
+		sc.gen, sc.acct = make([]uint32, len(acct)), make([]simLoteAcct, len(acct))
+		sc.stampP, sc.stampV = make([][]uint32, len(acct)), make([][]uint32, len(acct))
+		for k := range acct {
+			sc.stampP[k], sc.stampV[k] = make([]uint32, len(s.members)), make([]uint32, s.keys)
+		}
+	}
+	// What the writes count, by size of event: the postings with a list
+	// entered by the event at hand.
+	connected := make([]bool, s.keys)
+	wgen := make([]uint32, len(acct))
+	wstamp := make([][]uint32, len(acct))
+	for k := range acct {
+		wstamp[k] = make([]uint32, len(s.members))
+	}
+	cpu := func() [2]float64 {
+		usage, err := readDiagRusage()
+		require.NoError(t, err)
+		return [2]float64{float64(usage.UserNs) / 1e9, float64(usage.SystemNs) / 1e9}
+	}
+	since := func(from [2]float64) [2]float64 {
+		now := cpu()
+		return [2]float64{now[0] - from[0], now[1] - from[1]}
+	}
+	stride := group + 1
+	var out []simLoteTenth
+	var failed atomic.Pointer[error]
+
+	next := 0
+	for tenth := 0; tenth < tenths; tenth++ {
+		first := next
+		for next < len(units) && units[next].tenth == tenth {
+			next++
+		}
+		batch := units[first:next]
+		if len(batch) == 0 {
+			continue
+		}
+		begin := time.Now()
+		total := 0
+		for b := range batch {
+			batch[b].first = total
+			total += len(batch[b].targets)
+		}
+		flat, owner := make([]uint32, 0, total), make([]uint32, 0, total)
+		for b := range batch {
+			for _, v := range batch[b].targets {
+				flat, owner = append(flat, v), append(owner, batch[b].q)
+			}
+		}
+		for w := range scratches {
+			sc := &scratches[w]
+			sc.probed, sc.scored, sc.exact = 0, 0, 0
+			for k := range sc.acct {
+				sc.acct[k] = simLoteAcct{}
+			}
+		}
+		ten := simLoteTenth{Tenth: tenth, Units: len(batch), Connected: total}
+
+		// The postings every vector looks at: those of its nearest centroids,
+		// from the graph of the centroids of the index, and its own.
+		from := cpu()
+		probes := make([]uint32, total*stride)
+		s.parallelBy(total, 64, func(_, lo, hi int) {
+			for i := lo; i < hi; i++ {
+				if failed.Load() != nil {
+					return
+				}
+				near, err := s.g.st.centroids.nearest(ctx, s.vec(flat[i]), group)
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				row := probes[i*stride : (i+1)*stride]
+				n, own := 0, false
+				for _, p := range near {
+					if n == group || int(p) >= len(a.ids) || a.ids[p] == nil {
+						continue
+					}
+					row[n] = uint32(p)
+					n++
+					own = own || uint32(p) == owner[i]
+				}
+				if !own {
+					row[n] = owner[i]
+					n++
+				}
+				for ; n < stride; n++ {
+					row[n] = simNoPosting
+				}
+			}
+		})
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		ten.CentroidCPU = since(from)
+
+		// The neighbors of every vector, as nearestNeighbors of the batch
+		// builder finds them, a unit a worker: its vectors share most of
+		// their postings, as consecutive vectors of a build do.
+		from = cpu()
+		found := make([]simLoteFound, total)
+		s.parallelBy(len(batch), 1, func(w, lo, hi int) {
+			sc := &scratches[w]
+			for b := lo; b < hi; b++ {
+				if failed.Load() != nil {
+					return
+				}
+				u := &batch[b]
+				sc.rescued, sc.rescuedAt = sc.rescued[:0], sc.rescuedAt[:0]
+				for i, v := range u.targets {
+					at := u.first + i
+					vector := s.vec(v)
+					estimator := quantizer.NewEstimator(vector)
+					sc.byCode.reset(rescue)
+					for _, p := range probes[at*stride : (at+1)*stride] {
+						if p == simNoPosting {
+							break
+						}
+						n, _ := slices.BinarySearch(a.ranks[p], u.upTo)
+						if n == 0 {
+							continue
+						}
+						ids, codes := a.ids[p], a.codes[p]
+						for m := 0; m < n; m++ {
+							if ids[m] == v {
+								continue
+							}
+							d, err := estimator.Distance(codes[m*s.words : (m+1)*s.words])
+							if err != nil {
+								failed.Store(&err)
+								return
+							}
+							sc.byCode.push(uint64(ids[m]), d)
+						}
+						sc.probed++
+						sc.scored += int64(n)
+					}
+					sc.nearest.reset(simNeighbors)
+					sc.rescuedAt = append(sc.rescuedAt, len(sc.rescued))
+					for _, cand := range sc.byCode.items {
+						d, _ := s.g.provider.SingleDist(vector, s.vec(uint32(cand.id)))
+						sc.nearest.push(cand.id, d)
+						sc.rescued = append(sc.rescued, uint32(cand.id))
+					}
+					sc.exact += int64(len(sc.byCode.items))
+					r := &found[at]
+					r.n = 0
+					for _, nb := range sc.nearest.sorted() {
+						r.ids[r.n], r.dists[r.n] = uint32(nb.id), nb.dist
+						r.n++
+					}
+				}
+				sc.rescuedAt = append(sc.rescuedAt, len(sc.rescued))
+
+				// What its events load and read, each thing once an event.
+				for k, size := range acct {
+					for c := 0; c < len(u.targets); c += size {
+						sc.gen[k]++
+						gen := sc.gen[k]
+						sc.acct[k].Events++
+						for i := c; i < min(c+size, len(u.targets)); i++ {
+							at := u.first + i
+							for _, p := range probes[at*stride : (at+1)*stride] {
+								if p == simNoPosting {
+									break
+								}
+								if len(a.ranks[p]) == 0 || a.ranks[p][0] >= u.upTo {
+									continue
+								}
+								if sc.stampP[k][p] != gen {
+									sc.stampP[k][p] = gen
+									sc.acct[k].Loads++
+								}
+							}
+							for _, id := range sc.rescued[sc.rescuedAt[i]:sc.rescuedAt[i+1]] {
+								if sc.stampV[k][id] != gen {
+									sc.stampV[k][id] = gen
+									sc.acct[k].Exact++
+								}
+							}
+						}
+					}
+				}
+			}
+		})
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		ten.ScanCPU = since(from)
+
+		// What the events write, a unit after another: the list of each of
+		// its vectors, and its place in the lists of its neighbors outside
+		// its posting that are connected, as an insert takes it.
+		from = cpu()
+		rows := make([]int64, len(acct))
+		if write {
+			for b := range batch {
+				u := &batch[b]
+				for i, v := range u.targets {
+					for k, size := range acct {
+						if i%size == 0 {
+							wgen[k]++
+						}
+					}
+					r := &found[u.first+i]
+					n := 0
+					for j := 0; j < r.n; j++ {
+						if postingOf[r.ids[j]] == u.q {
+							continue
+						}
+						s.to[int(v)*simNeighbors+n], s.dist[int(v)*simNeighbors+n] = r.ids[j], r.dists[j]
+						n++
+					}
+					s.deg[v] = uint8(n)
+					ten.Edges += int64(n)
+					for j := 0; j < r.n; j++ {
+						x, d := r.ids[j], r.dists[j]
+						if postingOf[x] == u.q || !connected[x] {
+							continue
+						}
+						list := s.edges(x)
+						if len(list) == 0 || slices.Contains(list, v) {
+							continue
+						}
+						ten.InverseChecks++
+						dists := s.dist[int(x)*simNeighbors : int(x)*simNeighbors+len(list)]
+						if d >= dists[len(list)-1] {
+							continue
+						}
+						at := len(list) - 1
+						for at > 0 && dists[at-1] > d {
+							at--
+						}
+						copy(list[at+1:], list[at:len(list)-1])
+						copy(dists[at+1:], dists[at:len(dists)-1])
+						list[at], dists[at] = v, d
+						ten.InverseEdges++
+						p := postingOf[x]
+						for k := range acct {
+							if wstamp[k][p] != wgen[k] {
+								wstamp[k][p] = wgen[k]
+								rows[k]++
+							}
+						}
+					}
+				}
+				for _, v := range u.targets {
+					connected[v] = true
+				}
+			}
+		} else {
+			for i := range found {
+				ten.Edges += int64(found[i].n)
+			}
+		}
+		ten.WriteCPU = since(from)
+		ten.Seconds = time.Since(begin).Seconds()
+
+		ten.Acct = make([]simLoteAcct, len(acct))
+		for k, size := range acct {
+			ten.Acct[k] = simLoteAcct{Pending: size, Rows: rows[k]}
+		}
+		for w := range scratches {
+			sc := &scratches[w]
+			ten.Probed += sc.probed
+			ten.Scored += sc.scored
+			ten.Exact += sc.exact
+			for k := range acct {
+				ten.Acct[k].Events += sc.acct[k].Events
+				ten.Acct[k].Loads += sc.acct[k].Loads
+				ten.Acct[k].Exact += sc.acct[k].Exact
+			}
+		}
+		out = append(out, ten)
+		n := float64(total)
+		line := ""
+		for _, c := range ten.Acct {
+			line += " | events of " + strconv.Itoa(c.Pending) + ": " + strconv.FormatInt(c.Events, 10) + ", " +
+				strconv.FormatFloat(float64(c.Loads)/n, 'f', 2, 64) + " loads, " +
+				strconv.FormatFloat(float64(c.Exact)/n, 'f', 1, 64) + " exact vectors and " +
+				strconv.FormatFloat(float64(c.Rows)/n, 'f', 2, 64) + " postings with a list entered a vector"
+		}
+		t.Logf("tenth %d: %d vectors in %d units, %.0f postings and %.0f candidates by code and %.0f exact a vector, "+
+			"%.2f edges and %.2f lists entered | CPU a vector: centroids %.3f ms, scan %.3f, write %.3f (system %.3f of "+
+			"all)%s (%s)", tenth, total, len(batch), float64(ten.Probed)/n, float64(ten.Scored)/n, float64(ten.Exact)/n,
+			float64(ten.Edges)/n, float64(ten.InverseEdges)/n, 1e3*(ten.CentroidCPU[0]+ten.CentroidCPU[1])/n,
+			1e3*(ten.ScanCPU[0]+ten.ScanCPU[1])/n, 1e3*(ten.WriteCPU[0]+ten.WriteCPU[1])/n,
+			1e3*(ten.CentroidCPU[1]+ten.ScanCPU[1]+ten.WriteCPU[1])/n, line, time.Since(begin).Round(time.Second))
+	}
+	return out
+}
+
+// simLote runs one scenario of events with the rule of the batch builder
+// over the copy as it is (its edges taken away before, but for the
+// reference):
+//
+//	lev:M:G:R      by trigger: a posting has an event every M pending, and
+//	               each looks at the G postings nearest to itself and
+//	               compares R candidates exactly
+//	lew:N:G:R:A+B  in N whole waves, the cost given for events of A and of
+//	               B pending
+//	leb:G:R:S      the reference: the cost of the rule with every vector
+//	               there, over one posting of every S; nothing changes
+func (s *simIndex) simLote(t *testing.T, name string, parts []string) simLoteRun {
+	t.Helper()
+	number := func(i int) int {
+		require.Greater(t, len(parts), i, "scenario %s", name)
+		v, err := strconv.Atoi(parts[i])
+		require.NoError(t, err, "scenario %s", name)
+		require.Positive(t, v, "scenario %s", name)
+		return v
+	}
+	const tenths = 10
+	a := s.arrival(t)
+	run := simLoteRun{Vectors: len(a.order)}
+	switch parts[0] {
+	case "lev":
+		require.Len(t, parts, 4, "scenario %s", name)
+		run.Mode, run.Pending, run.Group, run.Rescue = "trigger", number(1), number(2), number(3)
+		units := a.byTrigger(s.g.st.side.postingOf, len(s.members), run.Pending, tenths)
+		run.Tenths = s.loteEvents(t, a, units, tenths, run.Group, run.Rescue, []int{run.Pending}, true)
+	case "lew":
+		require.Len(t, parts, 5, "scenario %s", name)
+		run.Mode, run.Group, run.Rescue = "waves", number(2), number(3)
+		var acct []int
+		for _, size := range strings.Split(parts[4], "+") {
+			v, err := strconv.Atoi(size)
+			require.NoError(t, err, "scenario %s", name)
+			require.Positive(t, v, "scenario %s", name)
+			acct = append(acct, v)
+		}
+		waves := number(1)
+		run.Tenths = s.loteEvents(t, a, a.byWaves(s.live, waves), waves, run.Group, run.Rescue, acct, true)
+	case "leb":
+		require.Len(t, parts, 4, "scenario %s", name)
+		run.Mode, run.Group, run.Rescue, run.Every = "reference", number(1), number(2), number(3)
+		run.Tenths = s.loteEvents(t, a, a.bySample(s.live, run.Every), 1, run.Group, run.Rescue, []int{1 << 30}, false)
+	default:
+		t.Fatalf("scenario %s: not one of lev, lew, leb", name)
+	}
+	return run
+}
+
+// TestSimBatchIndex builds the index of the first PE_ROWS rows of the dataset
+// (all without it) at PE_DIR as one base, with the batch builder: the index
+// gathers every vector before it builds its first postings. The doc id of a
+// vector is its row. It writes to PE_OUT what it took and what it built.
+func TestSimBatchIndex(t *testing.T) {
+	datasetDir, dir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if datasetDir == "" || dir == "" || out == "" || os.Getenv("PE_BATCHINDEX") == "" {
+		t.Skip("no PE_DATASET, PE_DIR, PE_OUT and PE_BATCHINDEX given")
+	}
+	ctx := context.Background()
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+	nightRows(t, train)
+	n := train.rows
+
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "%s is not empty", dir)
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = ent.CacheModeRouting
+	st := openNightStore(t, dir, logger, true)
+	cfg := st.config(dir, logger, 0)
+	cfg.BaseSize = n
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+
+	const batch = 10000
+	begin := time.Now()
+	var buf []byte
+	for from := 0; from < n; from += batch {
+		ids := make([]uint64, min(batch, n-from))
+		for i := range ids {
+			ids[i] = uint64(from + i)
+		}
+		vectors, read, err := train.read(ids, buf)
+		require.NoError(t, err)
+		buf = read
+		require.NoError(t, p.AddBatch(ctx, ids, vectors))
+	}
+	added := time.Since(begin)
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	begin = time.Now()
+	require.NoError(t, p.settleBase(ctx))
+	require.NoError(t, p.Flush())
+	built := time.Since(begin)
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	require.NotNil(t, p.g, "the base was built")
+	p.mu.RLock()
+	meta := p.g.meta
+	p.mu.RUnlock()
+	require.Equal(t, n, meta.Live, "every vector is in the base")
+
+	require.NoError(t, p.Flush())
+	require.NoError(t, p.Shutdown(ctx))
+	st.stopCycles(ctx)
+	require.NoError(t, st.store.Shutdown(ctx))
+	writeNightJSON(t, out, map[string]any{
+		"dataset": datasetDir, "dir": dir, "rows": n, "meta": meta, "gomaxprocs": runtime.GOMAXPROCS(0),
+		"addSeconds": added.Seconds(), "buildSeconds": built.Seconds(),
+		"buildCpuSeconds": float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9,
+	})
+	t.Logf("%d vectors in %d postings (%d splits), built in batch in %s after %s of adding them", meta.Live,
+		meta.Postings, meta.Splits, built.Round(time.Second), added.Round(time.Second))
+}

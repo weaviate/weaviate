@@ -1,0 +1,87 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "dense": false,
+  "dir": "/Volumes/v40bench/sim1m/batch5/index",
+  "gomaxprocs": 10,
+  "k": 10,
+  "livePostings": 4195,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1237499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 4195,
+    "splits": 0,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 1,
+    "vectorsLaidOut": 990000,
+    "refreshedAt": 990000
+  },
+  "queries": 1000,
+  "rescore": 64,
+  "scenarios": [
+    {
+      "name": "base",
+      "edges": 8858665,
+      "vectorsWithNoEdge": 61523,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9155,
+            "loads": 11.62
+          },
+          {
+            "ef": 20,
+            "recall": 0.9505,
+            "loads": 17.323
+          },
+          {
+            "ef": 40,
+            "recall": 0.9688,
+            "loads": 26.256
+          },
+          {
+            "ef": 80,
+            "recall": 0.9791,
+            "loads": 41.272
+          },
+          {
+            "ef": 160,
+            "recall": 0.988,
+            "loads": 66.219
+          },
+          {
+            "ef": 320,
+            "recall": 0.9925,
+            "loads": 108.065
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 20,
+            "recall": 0.9505,
+            "loads": 17.323
+          },
+          {
+            "target": 0.99,
+            "ef": 191,
+            "recall": 0.99,
+            "loads": 75.253
+          }
+        ]
+      },
+      "seconds": 7.781208834
+    }
+  ]
+}

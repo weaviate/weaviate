@@ -1,0 +1,105 @@
+index: /Volumes/v40bench/sim1m/clone5/index | 4107 live postings, rescore 64, 1000 queries
+today, the grown index: 0.95 ef 20, 18.51 loads | 0.99 ef 154, 69.60 loads
+the batch index of the same size (/Volumes/v40bench/sim1m/batch5/index, 4195 live postings): 0.95 ef 20, 17.32 loads | 0.99 ef 191, 75.25 loads | against today -6.4 % and +8.1 %
+
+the rule with the routine of the event, every vector there, one posting of every 20: 48736 vectors, 256 postings and 63455 candidates by code and 64 exact a vector | CPU a vector: scan 3.184 ms (system 0.043), the centroids apart 0.629 ms
+  against the stage of edges of the batch builder, 1.88 ms: +69.4 % (said if over 15 %)
+
+provn:5:16: 8940575 edges, 47667 vectors with none
+  0.95 ef 22, 19.16 loads | 0.99 ef 154, 69.53 loads
+  against the batch index: +10.6 % and -7.6 % (the gate: +5 % or less, both): OUT
+  against today: +3.5 % and -0.1 %
+  ef 20: recall 0.9479 with 18.34 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9901 with 71.42 loads (today 0.9901 with 71.46)
+
+provn:10:16: 9028756 edges, 47864 vectors with none
+  0.95 ef 22, 19.30 loads | 0.99 ef 168, 73.71 loads
+  against the batch index: +11.4 % and -2.1 % (the gate: +5 % or less, both): OUT
+  against today: +4.3 % and +5.9 %
+  ef 20: recall 0.9474 with 18.34 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9899 with 71.38 loads (today 0.9901 with 71.46)
+
+lev:16:256:64: 10362459 edges, 23960 vectors with none
+  0.95 ef 19, 18.10 loads | 0.99 ef 127, 61.72 loads
+  against the batch index: +4.5 % and -18.0 % (the gate: +5 % or less, both): inside
+  against today: -2.2 % and -11.3 %
+  ef 20: recall 0.9528 with 18.66 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9923 with 72.20 loads (today 0.9901 with 71.46)
+  trigger, 256 postings and 64 exact a vector, an event every 16 pending
+  tenth  vectors  postings  by code  exact  edges  entered | CPU a vector, ms: centroids  scan  write  all  (system)
+      0    67952       255     4739     64  12.50     1.69 |                       0.623  0.333  0.001  0.957  (0.005)
+      1    99376       256    10383     64  11.59     4.09 |                       0.626  0.616  0.001  1.242  (0.008)
+      2    98768       256    16761     64  10.96     4.90 |                       0.625  0.928  0.001  1.554  (0.012)
+      3    99280       256    23091     64  10.66     5.11 |                       0.624  1.248  0.001  1.874  (0.014)
+      4    99024       256    29351     64  10.37     5.15 |                       0.624  1.545  0.001  2.171  (0.020)
+      5    98576       256    35552     64  10.18     5.15 |                       0.636  1.863  0.001  2.500  (0.022)
+      6    99056       256    41761     64  10.00     5.15 |                       0.621  2.152  0.001  2.774  (0.029)
+      7    99296       256    47976     64   9.89     5.10 |                       0.631  2.453  0.001  3.086  (0.033)
+      8    98720       256    54161     64   9.79     5.08 |                       0.632  2.760  0.001  3.394  (0.036)
+      9   129952       256    61055     64   9.64     5.03 |                       0.631  3.103  0.001  3.735  (0.042)
+  CPU of the last tenth: 3.735 ms a vector, 1.99 times the stage of edges (1.880 ms; the gate: 1.5 or less): OUT
+  the gate, quality and CPU: does not pass
+  events of 16 pending, over the ten tenths: 63811 events of 15.5 vectors, a vector: 49.06 postings loaded, 39.6 exact vectors read, 2.09 postings with a list entered
+  events of 16 pending, the last tenth: 10058 events of 12.9 vectors, a vector: 53.38 postings loaded, 44.5 exact vectors read, 2.25 postings with a list entered
+  the 5 % most recent left pending on notices: 0.95 ef 20, 18.59 loads | 0.99 ef 128, 61.86 loads | against this index connected +2.7 % and +0.2 % (5 and 10 %): holds | over the index of today: +3.5 % and -0.1 %
+  the 10 % most recent left pending on notices: 0.95 ef 20, 18.47 loads | 0.99 ef 135, 63.98 loads | against this index connected +2.0 % and +3.7 % (5 and 10 %): holds | over the index of today: +4.3 % and +5.9 %
+
+lev:32:256:64: 10254636 edges, 25302 vectors with none
+  0.95 ef 19, 18.04 loads | 0.99 ef 127, 61.63 loads
+  against the batch index: +4.1 % and -18.1 % (the gate: +5 % or less, both): inside
+  against today: -2.6 % and -11.5 %
+  ef 20: recall 0.9519 with 18.60 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9922 with 71.99 loads (today 0.9901 with 71.46)
+  trigger, 256 postings and 64 exact a vector, an event every 32 pending
+  tenth  vectors  postings  by code  exact  edges  entered | CPU a vector, ms: centroids  scan  write  all  (system)
+      0    30208       255     5577     64  12.11     0.37 |                       0.622  0.377  0.000  0.999  (0.006)
+      1   104032       256    10323     64  11.53     1.55 |                       0.623  0.608  0.000  1.232  (0.006)
+      2    98720       256    16745     64  10.99     3.27 |                       0.620  0.919  0.001  1.540  (0.011)
+      3    99200       256    23071     64  10.64     4.03 |                       0.624  1.224  0.001  1.849  (0.014)
+      4    99808       256    29342     64  10.42     4.42 |                       0.619  1.529  0.001  2.149  (0.016)
+      5    98592       256    35596     64  10.16     4.56 |                       0.628  1.835  0.001  2.464  (0.021)
+      6    98528       256    41783     64  10.00     4.67 |                       0.632  2.148  0.001  2.781  (0.027)
+      7    99008       256    47963     64   9.94     4.73 |                       0.639  2.450  0.001  3.090  (0.033)
+      8    98368       256    54116     64   9.74     4.71 |                       0.631  2.752  0.001  3.384  (0.038)
+      9   163536       256    61518     64   9.66     4.75 |                       0.632  3.126  0.001  3.759  (0.039)
+  CPU of the last tenth: 3.759 ms a vector, 2.00 times the stage of edges (1.880 ms; the gate: 1.5 or less): OUT
+  the gate, quality and CPU: does not pass
+  events of 32 pending, over the ten tenths: 32932 events of 30.1 vectors, a vector: 31.02 postings loaded, 33.1 exact vectors read, 1.47 postings with a list entered
+  events of 32 pending, the last tenth: 7105 events of 23.0 vectors, a vector: 35.58 postings loaded, 38.1 exact vectors read, 1.78 postings with a list entered
+  the 5 % most recent left pending on notices: 0.95 ef 20, 18.51 loads | 0.99 ef 127, 61.59 loads | against this index connected +2.6 % and -0.1 % (5 and 10 %): holds | over the index of today: +3.5 % and -0.1 %
+  the 10 % most recent left pending on notices: 0.95 ef 20, 18.45 loads | 0.99 ef 135, 63.82 loads | against this index connected +2.3 % and +3.5 % (5 and 10 %): holds | over the index of today: +4.3 % and +5.9 %
+
+lew:10:256:64:16+32: 10305375 edges, 24846 vectors with none
+  0.95 ef 19, 18.13 loads | 0.99 ef 128, 61.90 loads
+  against the batch index: +4.7 % and -17.7 % (the gate: +5 % or less, both): inside
+  against today: -2.1 % and -11.1 %
+  ef 20: recall 0.9517 with 18.65 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9921 with 72.14 loads (today 0.9901 with 71.46)
+  waves, 256 postings and 64 exact a vector
+  tenth  vectors  postings  by code  exact  edges  entered | CPU a vector, ms: centroids  scan  write  all  (system)
+      0    99000       256     7104     64  12.18     0.09 |                       0.630  0.448  0.000  1.078  (0.006)
+      1    99000       256    13597     64  11.22     3.68 |                       0.631  0.769  0.001  1.401  (0.009)
+      2    99000       256    19931     64  10.79     4.44 |                       0.629  1.077  0.001  1.707  (0.012)
+      3    99000       256    26216     64  10.48     4.71 |                       0.620  1.379  0.001  1.999  (0.014)
+      4    99000       256    32448     64  10.25     4.81 |                       0.627  1.685  0.001  2.313  (0.022)
+      5    99000       256    38665     64  10.11     4.88 |                       0.630  1.987  0.001  2.618  (0.025)
+      6    99000       256    44867     64   9.94     4.90 |                       0.635  2.288  0.001  2.925  (0.030)
+      7    99000       256    51066     64   9.82     4.90 |                       0.638  2.596  0.001  3.234  (0.032)
+      8    99000       256    57249     64   9.70     4.88 |                       0.633  2.900  0.001  3.534  (0.038)
+      9    99000       256    63424     64   9.60     4.87 |                       0.634  3.203  0.001  3.838  (0.041)
+  CPU of the last tenth: 3.838 ms a vector, 2.04 times the stage of edges (1.880 ms; the gate: 1.5 or less): OUT
+  the gate, quality and CPU: does not pass
+  events of 16 pending, over the ten tenths: 81091 events of 12.2 vectors, a vector: 55.70 postings loaded, 41.5 exact vectors read, 1.98 postings with a list entered
+  events of 32 pending, over the ten tenths: 48269 events of 20.5 vectors, a vector: 39.10 postings loaded, 35.9 exact vectors read, 1.67 postings with a list entered
+  events of 16 pending, the last tenth: 8124 events of 12.2 vectors, a vector: 55.17 postings loaded, 45.2 exact vectors read, 2.24 postings with a list entered
+  events of 32 pending, the last tenth: 4720 events of 21.0 vectors, a vector: 38.18 postings loaded, 39.5 exact vectors read, 1.89 postings with a list entered
+  the 5 % most recent left pending on notices: 0.95 ef 19, 18.06 loads | 0.99 ef 132, 63.04 loads | against this index connected -0.4 % and +1.8 % (5 and 10 %): holds | over the index of today: +3.5 % and -0.1 %
+  the 10 % most recent left pending on notices: 0.95 ef 20, 18.43 loads | 0.99 ef 137, 64.57 loads | against this index connected +1.6 % and +4.3 % (5 and 10 %): holds | over the index of today: +4.3 % and +5.9 %
+
+lote:256: 9727671 edges, 36846 vectors with none
+  0.95 ef 22, 19.41 loads | 0.99 ef 146, 67.01 loads
+  against the batch index: +12.1 % and -11.0 % (the gate: +5 % or less, both): OUT
+  against today: +4.9 % and -3.7 %
+  ef 20: recall 0.9482 with 18.39 loads (today 0.9503 with 18.51)
+  ef 160: recall 0.9907 with 71.12 loads (today 0.9901 with 71.46)
+  3.687 ms of CPU a vector, 63422 candidates by code and 64 exact (the pass of the simulator, not the routine of the event)

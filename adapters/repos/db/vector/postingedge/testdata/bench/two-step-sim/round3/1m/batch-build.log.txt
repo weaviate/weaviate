@@ -1,0 +1,4 @@
+=== RUN   TestSimBatchIndex
+    bench_sim_lote_test.go:731: 990000 vectors in 4195 postings (0 splits), built in batch in 6m24s after 17s of adding them
+--- PASS: TestSimBatchIndex (400.82s)
+PASS

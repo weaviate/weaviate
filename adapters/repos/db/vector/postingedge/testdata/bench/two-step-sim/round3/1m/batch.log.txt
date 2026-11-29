@@ -1,0 +1,7 @@
+=== RUN   TestSimTwoStep
+    bench_sim_test.go:1558: 4195 postings loaded in 792ms
+    bench_sim_test.go:1558: the distances of the edges in 1.124s
+    bench_sim_test.go:1558: the nearest postings of every posting in 825ms
+    bench_sim_test.go:1855: base: 8858665 edges, 61523 vectors with none | 0.95: ef 20, 17.32 loads | 0.99: ef 191, 75.25 loads | ef 20: 0.9505, 17.32 | ef 160: 0.9880, 66.22 (8s)
+--- PASS: TestSimTwoStep (10.71s)
+PASS

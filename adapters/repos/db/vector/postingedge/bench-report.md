@@ -4365,6 +4365,7 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **Cuándo vale el par:** si el compresor ocupa menos de 3 GB y la caché de ficheros pasa de 30 GB durante la corrida, como esta noche. Si no, lo digo y comparo solo los millones en que las dos leen menos de 50 KB por insert.
 - **Espero** entre 330 y 345 inserts por segundo, es decir, `next` entre un 10 y un 15 % por encima.
 - **No retrasa** la simulación ni el resumen del lunes: acaba hacia la 01:30, y el resumen lleva la cifra de hoy hasta entonces.
+- **Lanzada el 29 a las 15:57,** al acabar la simulación (15:42) y con la caché de Go borrada antes. Su humo con 20 000 filas pasó: el crecimiento entra con las palancas apagadas (ninguna fila por presupuesto) y el paso de los puntos para en su propia guarda, que pide el índice entero, igual que en el humo de anoche. Acaba hacia la 01:00.
 
 **Lo que no hago:** reorganizar el índice de `next` y medir su búsqueda en frío. Las tres palancas no tocan el formato del índice ni su búsqueda, y sus puntos son los de la base.
 
@@ -4458,7 +4459,118 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **El recrecimiento de la base a 10M de esta noche** usa el binario del arnés ya compilado, con las palancas apagadas por variable de entorno. No se recompila.
 - **El arnés de medida** vive en otra rama y fija las palancas por variable. Si se rebasa sobre `b50c8362af`, «sin variable» pasará a ser «por defecto», y apagar pedirá un negativo.
 
-**La simulación de los eventos con la regla del lote** compiló, pasó su humo a 100k con cada invocación de la corrida, y corre cronometrada desde las 13:07: 1M primero y 10M después, hasta las 16:30 más o menos.
+**La simulación de los eventos con la regla del lote** compiló, pasó su humo a 100k con cada invocación de la corrida, y corre cronometrada desde las 13:07: 1M primero y 10M después, hasta las 16:30 más o menos. Acabó a las 15:42; su resultado está en la sección siguiente.
+
+#### Insert en dos tiempos, eventos con la regla del lote: la puerta no pasa, por la CPU; la calidad pasa en los dos tamaños (29 de noviembre a las 16:02; sesión de las 13:07 a las 15:42)
+
+**La puerta no pasa. Los eventos que conectan con la regla del lote dejan un índice dentro del 5 % de cargas del lote en los dos tamaños y en las dos lecturas, y a 0.99 muy por debajo de él. Pero conectar un vector cuesta a 1M de 3.74 a 3.84 ms de CPU, 2.0 veces la fase de aristas del lote, y el límite era 1.5. A 10M sale 1.23 a 1.25 veces, dentro, contra una referencia que no es el constructor sino la propia rutina del evento, que a 1M resultó un 69 % más cara que él: no lo doy por pasado. Por la orden, sin puerta no hay diseño ni estimación. La fila de la enmienda sí da respuesta: el umbral de pendientes de ayer vale para un índice hecho así.**
+
+**La puerta, como está escrita** (pasa si pasa a 10M con 12 pendientes y a 1M con 16 o con 32, en las dos lecturas).
+
+| | cargas a 0.95, y frente al lote | cargas a 0.99, y frente al lote | calidad | CPU del último décimo, ms por vector | veces la fase de aristas | CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1M, por disparador, 16 pendientes | 18.10, +4.5 % | 61.72, −18.0 % | dentro | 3.735 | 1.99 | **fuera** |
+| 1M, por disparador, 32 | 18.04, +4.1 % | 61.63, −18.1 % | dentro | 3.759 | 2.00 | **fuera** |
+| 1M, por oleadas enteras | 18.13, +4.7 % | 61.90, −17.7 % | dentro | 3.838 | 2.04 | **fuera** |
+| 10M, por disparador, 12 | 20.00, −3.4 % | 68.14, −23.3 % | dentro | 4.558 | 1.23 de una referencia estimada | dentro, y no lo cuento |
+| 10M, por oleadas enteras | 19.48, −5.9 % | 65.70, −26.1 % | dentro | 4.627 | 1.25 de una referencia estimada | dentro, y no lo cuento |
+
+- **Las dos lecturas dan el mismo veredicto,** y a 1M los dos tamaños de evento también.
+- **La calidad a 0.95 pasa a 1M por menos de un punto** (de +4.1 a +4.7 % con el límite en +5 %), con una tirada por celda.
+- **Las referencias de calidad.** A 1M, el lote construido en esta corrida con los mismos 990 000 vectores (4 195 postings): 17.32 cargas a 0.95 y 75.25 a 0.99. A 10M, la celda de v4.0: 20.70 y 88.87.
+- **Las referencias de CPU.** A 1M, 1.88 ms, medida en el constructor: el límite son 2.82 ms. A 10M, 3.711 ms, medida aquí con la rutina del evento sobre uno de cada veinte postings.
+
+**La CPU: por qué no pasa a 1M, y por qué el «dentro» de 10M no vale.**
+- **La pasada de referencia a 1M se aparta un 69.4 % del constructor** (3.184 ms contra 1.88), muy por encima del 15 % que dije que avisaría. Es la regla del lote con todos los vectores presentes y los centroides fuera del reloj: lo mismo que hace el constructor, con la rutina del evento.
+- **De dónde sale ese 69 %:** son dos cosas que se multiplican.
+  - **Un 23 % más de candidatos:** 63 455 por vector contra los 51 479 del constructor. Los 256 postings más cercanos de la partición crecida tienen más miembros que los que el constructor recorre en la suya.
+  - **Un 37 % más por candidato:** 50.2 ns contra 36.5. El bucle es el mismo que el del constructor (lo he leído en `nearestNeighbors`): un estimador por vector, los códigos de cada posting seguidos, y el top R. No sé de dónde sale: los códigos van aquí en un trozo de memoria por posting y los vectores exactos se leen de un fichero mapeado; no lo he medido.
+- **Por eso la referencia de 10M no es la fase de aristas del lote.** Dos estimaciones de lo que costaría el constructor a 10M, y contra las dos los eventos quedan fuera:
+  - **3.0 ms,** sus 66 060 candidatos al precio por candidato de esta rutina: los eventos quedan a 1.51 y 1.53 veces.
+  - **2.2 ms,** si además el constructor es por candidato tan barato como a 1M: a 2.1 veces.
+- **Los eventos no añaden coste a la regla:** conectar por eventos cuesta entre 0.95 y 1.01 veces lo que conectar todo de una vez con la misma rutina, contando en los dos la búsqueda de los centroides. Lo que sobra frente al constructor es de la regla sobre este índice y de la rutina, no de trocear en eventos.
+- **Ni con el precio por candidato del constructor pasaría a 1M** (*mío*, una cuenta, no una medida): los candidatos del último décimo a 36.5 ns, más los 0.63 ms de buscar los centroides, son de 2.86 a 2.95 ms, de 1.52 a 1.57 veces. Fuera por poco. Para pasar haría falta mirar menos postings por pendiente o buscar los centroides más barato, y ninguna de las dos cosas está medida.
+- **La búsqueda de los centroides pesa:** 0.63 ms por vector a 1M y 1.08 a 10M. La fase de aristas del lote no la cuenta porque es de su asignación, y la puerta la cuenta en el evento, como dije.
+- **La CPU crece con el décimo** (de 0.96 a 3.74 ms a 1M), como avisé: en la simulación los postings se van llenando, y en el último tienen su tamaño. Las tablas enteras están en los archivos.
+
+**Frente a hoy** (aparte, no decide).
+
+| | cargas a 0.95 | cargas a 0.99 | a ef 20: recall, cargas | a ef 80 | a ef 160 | a ef 320 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1M, el índice crecido de hoy | 18.51 | 69.60 | 0.9503, 18.51 | 0.9812, 44.47 | 0.9901, 71.46 | 0.9941, 115.88 |
+| 1M, el lote | 17.32 | 75.25 | 0.9505, 17.32 | 0.9791, 41.27 | 0.9880, 66.22 | 0.9925, 108.07 |
+| 1M, disparador con 16 | 18.10 (−2.2 %) | 61.72 (−11.3 %) | 0.9528, 18.66 | 0.9847, 44.89 | 0.9923, 72.20 | 0.9951, 116.70 |
+| 1M, disparador con 32 | 18.04 (−2.6 %) | 61.63 (−11.5 %) | 0.9519, 18.60 | 0.9843, 44.85 | 0.9922, 71.99 | 0.9950, 116.65 |
+| 1M, oleadas | 18.13 (−2.1 %) | 61.90 (−11.1 %) | 0.9517, 18.65 | 0.9840, 44.76 | 0.9921, 72.14 | 0.9948, 116.70 |
+| 10M, el índice crecido de hoy | 19.53 | 62.90 | 0.9409, 17.21 | 0.9858, 49.51 | 0.9928, 87.92 | 0.9957, 154.16 |
+| 10M, disparador con 12 | 20.00 (+2.4 %) | 68.14 (+8.3 %) | 0.9421, 17.24 | 0.9848, 49.70 | 0.9924, 87.95 | 0.9954, 154.76 |
+| 10M, oleadas | 19.48 (−0.2 %) | 65.70 (+4.5 %) | 0.9423, 17.30 | 0.9851, 49.64 | 0.9923, 87.88 | 0.9952, 154.75 |
+
+- **A 1M el índice de los eventos es mejor que el de hoy:** a cada ef de la malla, de 0.0007 a 0.0035 más de recall con un 1 % más de cargas como mucho, en los tres índices finales. A 0.99 son 8 cargas menos, un 11 %.
+- **A 10M es el de hoy:** a igual ef, las mismas cargas y entre 0.0014 más y 0.0010 menos de recall, que es lo que se mueve una tirada (el 10M de `next` quedó de 0.0011 a 0.0021 por encima de la base con el mismo código de índice). El +8.3 % a 0.99 del disparador es el umbral en un tramo llano, no el índice.
+- **El lote carga menos a cada ef y acierta menos arriba:** a 1M necesita ef 191 para 0.99 donde los eventos necesitan 127. Tiene menos aristas (8.86 millones contra 10.3) y más vectores sin ninguna (61 523 contra 24 000 a 25 300).
+- **Son una tirada por celda.** Lo que sostiene la lectura a 1M es que los tres índices finales coinciden y que la diferencia está en toda la malla de ef, no solo en el punto.
+
+**El coste de los eventos junto al insert de hoy,** por vector. Último décimo, y entre paréntesis los diez.
+
+| | CPU, ms | postings cargados | vectores exactos leídos | postings en los que entra en una lista |
+| --- | --- | --- | --- | --- |
+| 1M, el insert de hoy | 9.4 con 8 llamadores, 7.7 con 1 | 62 | 64 | 4.6 aristas inversas |
+| 1M, disparador, eventos de 16 | 3.74 | 53.4 (49.1) | 44.5 (39.6) | 2.25 (2.09) |
+| 1M, disparador, eventos de 32 | 3.76 | 35.6 (31.0) | 38.1 (33.1) | 1.78 (1.47) |
+| 1M, oleadas, eventos de 16 | 3.84 | 55.2 (55.7) | 45.2 (41.5) | 2.24 (1.98) |
+| 1M, oleadas, eventos de 32 | 3.84 | 38.2 (39.1) | 39.5 (35.9) | 1.89 (1.67) |
+| 10M, el insert de hoy | 19.3 en el último millón, 17.3 de media | 109 | 150 | |
+| 10M, disparador, eventos de 12 | 4.56 | 106.5 (101.9) | 192.4 (178.3) | 3.59 (3.52) |
+| 10M, oleadas, eventos de 12 | 4.63 | 108.0 (109.2) | 193.8 (184.5) | 3.50 (3.12) |
+
+- **Las cargas casi no bajan.** A 1M con eventos de 16, un 11 a 14 % menos que un insert de hoy; con 32, un 38 a 43 %. A 10M, ninguna: de 106 a 108 contra 109. Los pendientes de un evento comparten pocos postings: un evento de 12 a 10M carga unos 1 200 distintos, casi cuatro veces los 320 de uno solo.
+- **A 10M lee más vectores exactos que hoy,** 192 contra 150: compara 256 por pendiente y los comparte poco.
+- **La CPU no es comparable con la de hoy** sin más: la del insert lleva las escrituras, el diario, los splits y la concurrencia, y la del evento no. A la del evento hay que sumarle la llegada (61 µs por vector a 1M y 47 a 10M, medidos ayer).
+- **Los eventos reales tienen menos pendientes que el disparador:** 15.5 de media con 16 y 30.1 con 32 a 1M, y 11.7 con 12 a 10M (10.2 en el último décimo), porque el último evento de cada posting conecta los que queden.
+
+**Lo esperado y lo medido** (pre-registro de las 09:23).
+- **A 0.99 pasa con holgura:** sí, un 18 % por debajo del lote a 1M y de un 23 a un 26 % a 10M.
+- **A 0.95 entre un 2 y un 7 % por encima del lote:** a 1M sí, de +4.1 a +4.7 %: por debajo del 5 % por menos de un punto, con una tirada por celda. No lo daría por firme. A 10M queda por debajo del lote, que no esperaba.
+- **Frente a hoy, entre +3 y +7 % a 0.95 y entre −4 y +5 % a 0.99:** no. A 1M sale mejor en los dos puntos (−2 % y −11 %). A 10M, de −0.2 a +2.4 % y de +4.5 a +8.3 %.
+- **CPU del último décimo entre 1.1 y 1.4 veces, de 2.1 a 2.6 ms a 1M:** no, 2.0 veces y 3.7 a 3.8 ms. Me equivoqué en lo que decide la puerta: conté con que la rutina costaría lo que el constructor.
+- **Cargas por vector, de 20 a 30 con 16 pendientes a 1M y de 35 a 50 a 10M:** no, el doble: de 49 a 56 y de 102 a 109.
+- **Lecturas exactas, de 30 a 45 a 1M y de 120 a 180 a 10M:** a 1M sí (40 a 45); a 10M, por encima (178 a 194).
+- **Las dos lecturas dan el mismo veredicto:** sí. Las oleadas no quedan mejor a 1M; a 10M, 2.5 puntos mejor.
+
+**La fila de la enmienda: los más recientes pendientes sobre avisos** (no decide la puerta). Cargas frente al mismo índice con todos conectados; aguanta si queda dentro del 5 % a 0.95 y del 10 % a 0.99.
+
+| índice | el 5 % más reciente pendiente: a 0.95 y a 0.99 | | el 10 %: a 0.95 y a 0.99 | |
+| --- | --- | --- | --- | --- |
+| 1M, el de hoy | +3.5 % y −0.1 % | aguanta | +4.3 % y +5.9 % | aguanta |
+| 1M, disparador con 16 | +2.7 % y +0.2 % | aguanta | +2.0 % y +3.7 % | aguanta |
+| 1M, disparador con 32 | +2.6 % y −0.1 % | aguanta | +2.3 % y +3.5 % | aguanta |
+| 1M, oleadas | −0.4 % y +1.8 % | aguanta | +1.6 % y +4.3 % | aguanta |
+| 10M, el de hoy | +2.9 % y +9.2 % | aguanta | +7.9 % y +14.3 % | no |
+| 10M, disparador con 12 | −0.1 % y +1.9 % | aguanta | +2.8 % y +14.1 % | no |
+| 10M, oleadas | +2.8 % y +4.1 % | aguanta | +5.3 % y +13.3 % | no |
+
+- **El umbral de ayer vale para un índice hecho así:** a 1M aguanta el 10 % pendiente, y a 10M aguanta el 5 % y el 10 % no. Es lo que esperaba.
+- **A 10M con el 5 % queda mejor que sobre el índice de hoy** a 0.99 (+1.9 y +4.1 % contra +9.2 %). Es una tirada por celda y no lo leo más allá del veredicto.
+- **Las filas del índice de hoy repiten las de ayer** al decimal, como debe: es el mismo índice y el mismo método.
+
+**Al lado, sin decidir: la regla del lote de una vez sobre la partición de hoy,** sin oleadas ni inversas, a 1M.
+- **Cargas:** 19.41 a 0.95 y 67.01 a 0.99: +12.1 % y −11.0 % frente al lote, y +4.9 % y −3.7 % frente a hoy, como ayer. Fuera de la puerta a 0.95.
+- **Los eventos quedan mejor que la regla de una vez** en los dos puntos (18.1 contra 19.4, y 61.7 contra 67.0). La diferencia son las aristas inversas hacia los ya conectados: 10.3 millones de aristas contra 9.7, y 24 000 vectores sin ninguna contra 36 800.
+- **A 10M no la he corrido:** es otra hora, y con la puerta fuera por la CPU no cambia nada. Queda sin hacer.
+
+**Qué hago con esto** (*mío*).
+- **No escribo el diseño ni la estimación de inserts por segundo:** la orden los pedía si la puerta pasaba, y no pasa.
+- **Lo que queda para decidir el lunes,** sin diseño: la calidad no es el problema (a 1M mejora al índice de hoy y a 10M lo iguala, y los pendientes aguantan como ayer). El problema es el coste: 2.0 veces la fase de aristas en CPU, y casi las mismas cargas que un insert de hoy, sobre todo a 10M.
+- **Si el usuario quiere el diseño de todos modos,** es una página y la escribo; la estimación saldría de las dos tablas de arriba, con lo que no miden dicho.
+
+**Lo que no es comparable,** además de lo dicho en el pre-registro.
+- **La referencia de CPU de 10M** es la rutina del evento, no el constructor. Las dos estimaciones del constructor de arriba son cuentas mías.
+- **El lote de 10M** es la celda de v4.0, con su arnés y otra sesión.
+- **Una tirada por celda:** las cargas en el punto de 0.99 de un índice crecido saltan de una tirada a otra; por eso doy la malla a ef fijo.
+- **No mide** escrituras, concurrencia, lecturas en frío, splits, ni la búsqueda con pendientes sobre un índice que nunca tuvo esas aristas.
+
+**Archivos:** `testdata/bench/two-step-sim/round3/`, con el código de la simulación, el guion, el lector, y de cada tamaño los resultados y el veredicto que imprime el lector (`gate.txt`). El código vive en la rama local de diagnóstico, `ca7a4006e1`, sin subir.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

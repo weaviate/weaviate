@@ -1,0 +1,128 @@
+#!/bin/bash
+# The last simulation of the insert in two steps: events that connect with
+# the rule of the batch builder (bench-report.md of feat/posting-edge-index,
+# "Insert en dos tiempos, última simulación: eventos con la regla del lote, y
+# su puerta", pre-registered on 2026-11-29 by the user's order).
+# Usage: sim5.sh <step> [...]
+#   build    gofmt, vet and build the diagnostic branch (sim5/sim5.test); not
+#            timed, refused while a timed measure is on
+#   smoke    every invocation of the run in small: the scenarios over the
+#            index of 100k, and a batch index of 20 000 rows with its base
+#            searched; not timed, refused while a timed measure is on
+#   run      the timed chain: at 1M, the batch index of the same 990 000
+#            vectors and its search, and the scenarios over a clone of the
+#            grown index; at 10M, the scenarios over a clone of the grown
+#            index. Marker, idle wait; run it under caffeinate
+#   lote10m  aside, timed: the rule of the batch builder at once over the
+#            10M index, with no waves and no inverse edges (an hour more)
+# Over clones, removed at the end; no index is opened itself but the batch
+# index this builds.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/sim5
+B=$W/sim5.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+quiet() {
+  if [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+marker() { # what
+  printf '%s (sim5/sim5.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+sim() { # dir-of-results name dataset index scenarios [env...]
+  local out=$1 name=$2 data=$3 index=$4 scenarios=$5
+  shift 5
+  date "+== %Y-%m-%d %H:%M:%S $name: $scenarios (idle $(hid_idle) s)"
+  (cd $P && env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_QUERIES=1000 PE_SIM="$scenarios" "$@" \
+    $B -test.run '^TestSimTwoStep$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ && \
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/build.log) lines in $W/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke/clone $W/smoke/batch
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim5/smoke -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/clone/index || exit 3
+    sim $W/smoke events $D10 $W/smoke/clone/index "base,provn:5:16,provn:10:16,leb:64:64:20,lev:12:64:150,lev:24:64:150,lew:4:64:150:12+24,lote:64" PE_EXACT=1 PE_QUERIES=300
+    date "+== %H:%M:%S smoke: a batch index of 20 000 rows"
+    (cd $P && env PE_ROWS=20000 PE_DATASET=$D1 PE_DIR=$W/smoke/batch/index PE_OUT=$W/smoke/batch-build.json PE_BATCHINDEX=1 \
+      $B -test.run '^TestSimBatchIndex$' -test.v -test.timeout 0 > $W/smoke/batch-build.log 2>&1)
+    echo "batch-build exit $?"
+    sim $W/smoke batch $D1 $W/smoke/batch/index "base" PE_ROWS=20000 PE_EXACT=1 PE_QUERIES=300
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim5/smoke -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/1m $W/10m
+    marker "the last simulation of the insert in two steps, events with the rule of the batch builder, at 1M and at 10M"
+
+    # 1M: the batch index of the same vectors, and the grown one.
+    mkdir -p /Volumes/v40bench/sim1m/batch5 /Volumes/v40bench/sim1m/clone5
+    find /Volumes/v40bench/sim1m/batch5 /Volumes/v40bench/sim1m/clone5 -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M: the batch index of the same 990 000 vectors (idle $(hid_idle) s)"
+    (cd $P && env PE_DATASET=$D1 PE_DIR=/Volumes/v40bench/sim1m/batch5/index PE_OUT=$W/1m/batch-build.json PE_BATCHINDEX=1 \
+      $B -test.run '^TestSimBatchIndex$' -test.v -test.timeout 0 > $W/1m/batch-build.log 2>&1)
+    echo "1M batch-build exit $?"
+    sim $W/1m batch $D1 /Volumes/v40bench/sim1m/batch5/index "base"
+    cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clone5/index || exit 3
+    find /Volumes/v40bench/sim1m/clone5/index -type f -exec cat {} + > /dev/null
+    sim $W/1m events $D1 /Volumes/v40bench/sim1m/clone5/index \
+      "base,provn:5:16,provn:10:16,leb:256:64:20,lev:16:256:64,lev:32:256:64,lew:10:256:64:16+32,lote:256" PE_DENSE=1
+    find /Volumes/v40bench/sim1m/batch5 /Volumes/v40bench/sim1m/clone5 -type d -name index -prune -exec rm -rf {} +
+    python3 -I -B $W/sim5.py --batch $W/1m/batch.json --events $W/1m/events.json --edge-ms 1.88 > $W/1m/gate.txt 2>&1
+    cat $W/1m/gate.txt
+
+    # 10M: the grown index.
+    mkdir -p /Volumes/v40bench/grow10m/clones/sim5
+    find /Volumes/v40bench/grow10m/clones/sim5 -type d -name index -prune -exec rm -rf {} +
+    cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/sim5/index || exit 3
+    find /Volumes/v40bench/grow10m/clones/sim5/index -type f -exec cat {} + > /dev/null
+    sim $W/10m events $D10 /Volumes/v40bench/grow10m/clones/sim5/index \
+      "base,provn:5:16,provn:10:16,leb:320:256:20,lev:12:320:256,lew:10:320:256:12"
+    find /Volumes/v40bench/grow10m/clones/sim5 -type d -name index -prune -exec rm -rf {} +
+    python3 -I -B $W/sim5.py --batch-loads 20.70,88.87 --events $W/10m/events.json > $W/10m/gate.txt 2>&1
+    cat $W/10m/gate.txt
+    date "+== %Y-%m-%d %H:%M:%S done (idle $(hid_idle) s)" | tee $W/end.txt
+    unmark
+    ;;
+  lote10m)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/10m
+    marker "the rule of the batch builder at once over the 10M index, a simulation"
+    mkdir -p /Volumes/v40bench/grow10m/clones/sim5
+    find /Volumes/v40bench/grow10m/clones/sim5 -type d -name index -prune -exec rm -rf {} +
+    cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/sim5/index || exit 3
+    find /Volumes/v40bench/grow10m/clones/sim5/index -type f -exec cat {} + > /dev/null
+    sim $W/10m lote $D10 /Volumes/v40bench/grow10m/clones/sim5/index "base,lote:320"
+    find /Volumes/v40bench/grow10m/clones/sim5 -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S lote10m done (idle $(hid_idle) s)" | tee $W/end-lote10m.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

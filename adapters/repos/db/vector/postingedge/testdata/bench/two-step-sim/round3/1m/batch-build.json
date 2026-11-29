@@ -1,0 +1,30 @@
+{
+  "addSeconds": 16.71078775,
+  "buildCpuSeconds": 3306.809594167,
+  "buildSeconds": 384.074110334,
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "dir": "/Volumes/v40bench/sim1m/batch5/index",
+  "gomaxprocs": 10,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1237499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 4195,
+    "splits": 0,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 1,
+    "vectorsLaidOut": 990000,
+    "refreshedAt": 990000
+  },
+  "rows": 990000
+}
