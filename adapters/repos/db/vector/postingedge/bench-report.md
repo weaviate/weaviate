@@ -4299,6 +4299,7 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **Qué es:** a 10M, con 8 llamadores insertando, una query espera hasta 345 a 355 ms por el cerrojo del índice. Lo retiene un lote que escribe de una vez unas 2 150 filas de aristas por presupuesto, cada 34 a 38 s. El p99 de esa espera es de 5.5 a 5.7 ms.
 - **Arreglado en `next`** por las palancas A: el lote aplicado en trozos de 8 y una cuota de 2 filas por presupuesto por retención. Medido sobre clones del 10M: máximo 39.3 ms y p99 1.40. Con la palanca D además, máximo 19.9 y p99 1.60.
 - **Ojo:** en el código de `next` las palancas están apagadas por defecto. El arreglo existe y está medido, pero no actúa hasta encenderlas, que es una línea por palanca y decisión del usuario.
+- **Desde el 29 a las 13:07 ya no:** el usuario ordenó encenderlas y `next` las trae encendidas por defecto desde `b50c8362af` (abajo, «Las cuatro palancas, encendidas por defecto en `next`»).
 
 #### `next` a 10M, crecido con tres palancas: 380 inserts por segundo, y por qué el 20.7 % sobre la base no es todo de las palancas (29 de noviembre a las 09:57; sesión de las 02:29 a las 09:54)
 
@@ -4437,6 +4438,27 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 **Lo que no es comparable.**
 - La celda de 1 llamador de la base y la de `next`: otra sesión, otro binario, y el dataset en caché en una y no en la otra.
 - Las tiradas de anoche y las de hoy son del mismo binario, con doce horas entre unas y otras.
+
+#### Las cuatro palancas, encendidas por defecto en `next` (29 de noviembre a las 13:07, por orden del usuario)
+
+**Por orden del usuario, `feat/posting-edge-next` abre el índice con las cuatro palancas encendidas: el lote en trozos de 8 inserts, la cuota de 2 filas por presupuesto, la marca de borrados por posting y el split que lee antes. Commit `b50c8362af`, subido. La base queda como está, congelada en `8ed921ed59`.**
+
+- **Qué cambia en el código:** `applyChunk` y `budgetRows` toman su valor por defecto (8 y 2) cuando valen cero y se apagan con un negativo, como ya hacía el presupuesto. La marca y la lectura anticipada se apagan con `noPostingMarks` y `noSplitPrefetch`. Solo los tests y los experimentos apagan alguna.
+- **El defecto conocido de la base,** la parada de 345 ms a 10M: la nota de arriba decía que en `next` el arreglo existía pero no actuaba hasta encender las palancas. Desde `b50c8362af` actúa sin tocar nada.
+- **Comprobado:** el paquete entero (48 s), el mismo con el detector de carreras (56 s), los tests del índice a través de un shard con el detector (`TestPostingEdge_`, 173 s), y los dos linters limpios.
+- **Los tests de las palancas:** los que comparaban «con palanca» contra «sin» ahora apagan donde antes encendían, y cada uno lleva una fila con el índice como abre por defecto. El de lo que deja una caída corre con los trozos por defecto y, aparte, con el lote en una sola retención. Uno nuevo fija qué trae encendido el índice que abre un shard, que cada palanca se apaga solo por configuración, y que sigue igual al reabrir.
+- **Un test que no probaba lo que decía** (*mío*, encontrado al adaptarlos): la fila «dos llamadores dan el mismo doc id» del test de los lotes nunca activó la opción que se lo da, desde que se escribió (`0b6700476f`, en la serie de la base). Ahora la activa, con el lote en trozos y en una retención, y pasa: el recorrido funcionaba y nadie lo comprobaba. La base congelada lleva la fila sin activar.
+
+**Lo medido con las cuatro juntas, y lo que no.**
+- **Medido:** 1M con 8 llamadores (+6.4 % de inserts, el mismo heap y las mismas cargas a igual ef), y la espera de las queries sobre clones del 10M (máximo 19.9 ms y p99 1.60, donde la base da de 345 a 355 y de 5.5 a 5.7).
+- **No medido:** un crecimiento entero a 10M con las cuatro. El de anoche fue con tres, sin D. D sola sobre clones del 10M no cambió los inserts (+1.0 %).
+- **Lo que queda abierto de D** está en la sección anterior: la regla la deja limpia por una tirada de tres, y no distingo la palanca de la tirada. Se apaga con una línea.
+
+**Lo que este cambio no toca.**
+- **El recrecimiento de la base a 10M de esta noche** usa el binario del arnés ya compilado, con las palancas apagadas por variable de entorno. No se recompila.
+- **El arnés de medida** vive en otra rama y fija las palancas por variable. Si se rebasa sobre `b50c8362af`, «sin variable» pasará a ser «por defecto», y apagar pedirá un negativo.
+
+**La simulación de los eventos con la regla del lote** compiló, pasó su humo a 100k con cada invocación de la corrida, y corre cronometrada desde las 13:07: 1M primero y 10M después, hasta las 16:30 más o menos.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
