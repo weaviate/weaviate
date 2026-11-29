@@ -92,7 +92,7 @@ func newSearchEFIndex(t *testing.T, cfg ent.UserConfig) *hnsw {
 	}, cfg, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, index.Drop(context.Background(), false))
+		require.NoError(t, index.Drop(context.Background()))
 	})
 	return index
 }
@@ -163,7 +163,7 @@ func TestMultiVectorSearchRefillsUntilKDocuments(t *testing.T) {
 	}, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStore(t))
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, index.Drop(context.Background(), false))
+		require.NoError(t, index.Drop(context.Background()))
 	})
 
 	ctx := context.Background()
