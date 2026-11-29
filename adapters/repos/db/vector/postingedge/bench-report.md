@@ -4150,6 +4150,65 @@ Entre ef 150 y 160 el recall de los dos se mueve una diezmilésima cada cinco pa
 
 **Lo que cuesta:** hora y media más antes de empezar el 10M, que acabará hacia las 11:30 en vez de las 09:30.
 
+#### `next` a 1M, las palancas de una en una: la regla señala al split que lee antes, y los dos controles se apartan un 8.9 % (29 de noviembre a las 02:28; sesión de las 00:44 a las 02:23)
+
+**Por la regla escrita la responsable es la palanca D, el split que lee sus vectores antes de tomar el índice: sola deja las cargas a 0.99 en 79.49, un 15.2 % sobre apagadas y por encima de los dos controles. Se queda apagada y el 10M crece con las otras tres. Pero los dos controles, que no pueden cambiar el índice a 1M, quedaron un 8.9 % sobre apagadas: dos índices crecidos igual se apartan a 0.99 tres veces lo que mi regla toleraba. Con una tirada por celda la regla no distingue una palanca de una tirada; lo digo y no la ajusto. Las repeticiones que lo dirían quedan pre-registradas abajo.**
+
+| 990 000 vectores, 8 llamadores, mismo binario | inserts por segundo | | 0.95: ef, recall, cargas | | 0.99: ef, recall, cargas | |
+| --- | --- | --- | --- | --- | --- | --- |
+| apagadas | 666.9 | | 21, 0.9506, 18.78 | | 152, 0.9900, 68.98 | |
+| las cuatro | 709.7 | +6.4 % | 20, 0.9514, 18.42 | −1.9 % | 158, 0.9900, 71.08 | +3.0 % |
+| solo el lote en trozos de 8 | 672.7 | +0.9 % | 21, 0.9517, 18.86 | +0.4 % | 149, 0.9900, 68.25 | −1.1 % |
+| solo la cuota de 2 filas (control) | 678.1 | +1.7 % | 20, 0.9504, 18.26 | −2.8 % | 171, 0.9901, 75.09 | **+8.9 %** |
+| solo la marca por posting (control) | 712.9 | +6.9 % | 18, 0.9500, 17.32 | −7.8 % | 171, 0.9900, 75.13 | **+8.9 %** |
+| solo el split que lee antes | 669.5 | +0.4 % | 21, 0.9504, 18.92 | +0.7 % | 185, 0.9900, 79.49 | **+15.2 %** |
+
+Las dos primeras filas son las de la sección anterior. Ninguno de los seis crecimientos escribió una fila por presupuesto: la cuota no actuó en ninguno. Los seis índices acaban con entre 4 087 y 4 107 postings vivos y 166.9 a 167.8 MB de heap.
+
+**Por la regla.**
+- **Los controles:** la cuota y la marca por posting, 75.09 y 75.13 cargas.
+- **El lote en trozos:** 68.25, por debajo de apagadas. No es responsable.
+- **El split que lee antes:** 79.49, más de un 3 % sobre apagadas y por encima de los dos controles. Responsable por la letra.
+- **Lo que esperaba no se cumplió:** las cuatro pasadas entre 67 y 72 cargas. Solo cayó dentro la de los trozos.
+
+**Lo que dicen los controles.** A igual ef los seis índices cargan lo mismo, dentro de un 1.2 %, y lo que cambia es el recall:
+
+| ef | apagadas | las cuatro | trozos | cuota | marca | split | cargas, de menos a más |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 | 0.9475 | 0.9514 | 0.9497 | 0.9504 | 0.9538 | 0.9482 | 18.25 a 18.42 |
+| 40 | 0.9702 | 0.9719 | 0.9716 | 0.9733 | 0.9734 | 0.9710 | 28.19 a 28.53 |
+| 80 | 0.9824 | 0.9839 | 0.9826 | 0.9836 | 0.9840 | 0.9822 | 44.40 a 44.66 |
+| 160 | 0.9901 | 0.9900 | 0.9908 | 0.9893 | 0.9899 | 0.9888 | 71.58 a 72.04 |
+
+- **Una milésima de recall son entre 6 y 10 cargas a 0.99.** Entre ef 160 y 200 el recall de los dos índices de control sube 0.0020 y 0.0012, con 11.8 cargas más. Una milésima son 10 vecinos de los 10 000 de las 1 000 queries, y a 0.99 vale entre un 8 y un 13 % de cargas.
+- **Los seis índices difieren en dos milésimas** a ef 160 (0.9888 a 0.9908), y no siempre en el mismo sentido: los dos controles quedan por encima de apagadas a ef 20, 40 y 80 y por debajo a 160.
+- **La regla del 3 % a 0.99 pedía** que dos crecimientos coincidieran en dos o tres diezmilésimas de recall. Los dos controles no lo hacen con apagadas, y son el mismo código sobre el mismo índice.
+- **A 0.95 pasa lo mismo, en pequeño:** la marca por posting sale un 7.8 % por debajo de apagadas en cargas, y tampoco puede cambiar el índice.
+
+**Por qué creo que el split que lee antes no es la causa** (*mío*; la regla se sigue igual).
+- **El test de la rama lo fija:** con los mismos lotes en el mismo orden, el índice crecido con la palanca es el mismo hasta la última lista de aristas y el último centroide, con las mismas respuestas, entero o en trozos (`TestPersistentReadsAheadOfItsSplits`). Con 8 llamadores el orden de los lotes cambia de un crecimiento a otro: cada crecimiento es una tirada.
+- **Las cuatro juntas, con ella encendida,** quedaron en 71.08, por debajo de los dos controles.
+- **Su distancia a los controles** (4.4 cargas) es menor que la de los controles a apagadas (6.1).
+- **No lo sé:** es una tirada por celda, y su recall queda por debajo del de los controles desde ef 160 hasta 320 (0.9933 frente a 0.9944 y 0.9941). Es un solo índice, así que esos puntos no son independientes.
+
+**Los inserts.** Lo que `next` gana a 1M es de la marca por posting: sola da un 6.9 %, y las cuatro juntas un 6.4 %. La cuota, que no actuó, sale un 1.7 % por encima: eso es lo que se mueve la cifra entre dos crecimientos iguales. Los trozos (+0.9 %) y el split (+0.4 %) quedan dentro.
+
+**Lo que se hace.**
+- **El 10M crece con tres palancas:** trozos de 8, cuota de 2 y marca por posting. Después, 1M con 1 llamador con las mismas tres.
+- **Lo que el 10M deja sin medir** es poco: la palanca D sola no cambió los inserts a 10M (+1.0 %), y su efecto sobre las retenciones y la espera de las queries ya está medido sobre clones del 10M, con las cuatro encendidas.
+- **La palanca D sigue en `next`,** apagada por defecto como las otras.
+
+**Las repeticiones** (*mío*, pre-registro; corren detrás del 10M y de 1M con 1 llamador). Dos crecimientos más con las palancas apagadas y dos más con el split que lee antes solo, alternados, con el mismo binario y el mismo protocolo. Con los de esta noche son tres tiradas de cada.
+- **La palanca D queda señalada** si sus tres tiradas quedan, las tres, por encima de las tres de apagadas en cargas a 0.99. Sin diferencia real eso pasa una vez de cada veinte.
+- **Si se solapan, queda limpia:** lo de esta noche fue la tirada, y encenderla vuelve a ser decisión del usuario junto con las otras tres.
+- **En los dos casos** el 10M ya habrá crecido sin ella, y no se repite.
+- **Doy también** el recall de cada tirada a ef 160 y a ef 320, que no depende de dónde cae el umbral. No decide.
+- **Espero** que se solapen, y que las seis tiradas queden entre 68 y 80 cargas.
+
+**Para la próxima regla** (*mío*): las cargas a 0.99 de un índice crecido con 8 llamadores no se comparan con una tirada por celda. O tres tiradas, o el recall a ef fijo.
+
+**Horas:** el 10M acaba hacia las 11:15, 1M con 1 llamador hacia las 12:50 y las repeticiones hacia las 14:40.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**

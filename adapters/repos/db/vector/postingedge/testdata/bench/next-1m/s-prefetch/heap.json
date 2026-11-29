@@ -1,0 +1,50 @@
+{
+  "builtAtLen": 0,
+  "cacheMode": "routing",
+  "centroidGraph": {
+    "cacheSize": 10153,
+    "compressed": true,
+    "layers": {
+      "0": 4589,
+      "1": 154,
+      "2": 6
+    },
+    "tombstones": 651,
+    "type": "rq"
+  },
+  "deleted": 0,
+  "deletedLen": 1237381,
+  "heapAlloc": 150409880,
+  "heapInuse": 167763968,
+  "heapSys": 188088320,
+  "livePostings": 4098,
+  "liveSlots": 1237381,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1237381,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8153,
+    "splits": 4055,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 4,
+    "vectorsLaidOut": 640360,
+    "refreshedAt": 10000
+  },
+  "noCodes": false,
+  "openSeconds": 2.142837167,
+  "pendingBytes": 9143264,
+  "pendingHeap": 22598368,
+  "pendingMembers": 114767,
+  "pendingPostings": 4008,
+  "sys": 215775544
+}

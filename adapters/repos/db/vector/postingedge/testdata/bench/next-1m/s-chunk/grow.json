@@ -1,0 +1,1282 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "rows": 990000,
+  "dims": 1536,
+  "callers": 8,
+  "cacheMode": "routing",
+  "pendingBudget": 134217728,
+  "procs": 10,
+  "base": 10000,
+  "baseSeconds": 1.025486541,
+  "inserted": 990000,
+  "seconds": 1471.675286725,
+  "settleSeconds": 0.000001375,
+  "shutSeconds": 0.241599875,
+  "stretches": [
+    {
+      "at": "00:45:37",
+      "inserted": 59600,
+      "seconds": 61.697068083,
+      "perSecond": 820.5500925449596,
+      "postingsGivenOut": 455,
+      "livePostings": 249,
+      "splits": 206,
+      "rowWrites": {
+        "n": 4161,
+        "bytes": 39517813
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 219381,
+        "bytes": 8018140
+      },
+      "pendingLogWrites": {
+        "n": 256037,
+        "bytes": 19243885
+      },
+      "pendingHeap": 1240258,
+      "pendingPostings": 243,
+      "pendingMembers": 6609,
+      "journalRecords": 6621,
+      "journalBytes": 164314928,
+      "rusage": {
+        "diskBytesRead": 790528,
+        "diskBytesWritten": 945967104,
+        "pageins": 1,
+        "physFootprint": 1928451776,
+        "userNs": 353628434833,
+        "systemNs": 31213493875
+      },
+      "writeAmplification": 3.1041532258064515,
+      "dirBytes": 458955258,
+      "freeBytes": 100464369664,
+      "heapInuse": 1543741440,
+      "heapAlloc": 1472848648,
+      "numGC": 914
+    },
+    {
+      "at": "00:46:37",
+      "inserted": 108400,
+      "seconds": 122.056440125,
+      "perSecond": 808.4908498723842,
+      "postingsGivenOut": 863,
+      "livePostings": 453,
+      "splits": 410,
+      "rowWrites": {
+        "n": 8392,
+        "bytes": 81478794
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 443345,
+        "bytes": 16485932
+      },
+      "pendingLogWrites": {
+        "n": 515063,
+        "bytes": 39352527
+      },
+      "pendingHeap": 2196524,
+      "pendingPostings": 442,
+      "pendingMembers": 11614,
+      "journalRecords": 13129,
+      "journalBytes": 334450717,
+      "rusage": {
+        "diskBytesRead": 1101824,
+        "diskBytesWritten": 1557815296,
+        "pageins": 1,
+        "physFootprint": 2220562624,
+        "userNs": 714110269250,
+        "systemNs": 61801285208
+      },
+      "writeAmplification": 2.0406693989071036,
+      "dirBytes": 792244408,
+      "freeBytes": 100122107904,
+      "heapInuse": 1676140544,
+      "heapAlloc": 1611995800,
+      "numGC": 1555
+    },
+    {
+      "at": "00:47:38",
+      "inserted": 154800,
+      "seconds": 182.729231708,
+      "perSecond": 764.7579547501963,
+      "postingsGivenOut": 1211,
+      "livePostings": 627,
+      "splits": 584,
+      "rowWrites": {
+        "n": 12416,
+        "bytes": 121894192
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 657133,
+        "bytes": 24718940
+      },
+      "pendingLogWrites": {
+        "n": 764139,
+        "bytes": 59038659
+      },
+      "pendingHeap": 3315800,
+      "pendingPostings": 616,
+      "pendingMembers": 17394,
+      "journalRecords": 19333,
+      "journalBytes": 496283091,
+      "rusage": {
+        "diskBytesRead": 1441792,
+        "diskBytesWritten": 2188271616,
+        "pageins": 1,
+        "physFootprint": 2231540288,
+        "userNs": 1080793399958,
+        "systemNs": 92255767708
+      },
+      "writeAmplification": 2.211494252873563,
+      "dirBytes": 1103146993,
+      "freeBytes": 99812728832,
+      "heapInuse": 1512071168,
+      "heapAlloc": 1380082560,
+      "numGC": 2168
+    },
+    {
+      "at": "00:48:38",
+      "inserted": 198800,
+      "seconds": 242.755466167,
+      "perSecond": 733.012830082712,
+      "postingsGivenOut": 1583,
+      "livePostings": 813,
+      "splits": 770,
+      "rowWrites": {
+        "n": 16289,
+        "bytes": 161996430
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 861865,
+        "bytes": 32684540
+      },
+      "pendingLogWrites": {
+        "n": 1001870,
+        "bytes": 77979934
+      },
+      "pendingHeap": 4355676,
+      "pendingPostings": 798,
+      "pendingMembers": 22822,
+      "journalRecords": 25210,
+      "journalBytes": 655714579,
+      "rusage": {
+        "diskBytesRead": 2506752,
+        "diskBytesWritten": 3907248128,
+        "pageins": 1,
+        "physFootprint": 2391153472,
+        "userNs": 1441018279333,
+        "systemNs": 122882528291
+      },
+      "writeAmplification": 6.358666666666666,
+      "dirBytes": 1407707782,
+      "freeBytes": 99504410624,
+      "heapInuse": 2246729728,
+      "heapAlloc": 2224826752,
+      "numGC": 2722
+    },
+    {
+      "at": "00:49:38",
+      "inserted": 243600,
+      "seconds": 303.097698125,
+      "perSecond": 742.4319344233429,
+      "postingsGivenOut": 1987,
+      "livePostings": 1015,
+      "splits": 972,
+      "rowWrites": {
+        "n": 20299,
+        "bytes": 203475907
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 1072235,
+        "bytes": 40943388
+      },
+      "pendingLogWrites": {
+        "n": 1246258,
+        "bytes": 97622706
+      },
+      "pendingHeap": 5381960,
+      "pendingPostings": 992,
+      "pendingMembers": 28129,
+      "journalRecords": 31183,
+      "journalBytes": 820954171,
+      "rusage": {
+        "diskBytesRead": 2641920,
+        "diskBytesWritten": 4636811264,
+        "pageins": 1,
+        "physFootprint": 2401311744,
+        "userNs": 1803480899750,
+        "systemNs": 152609770833
+      },
+      "writeAmplification": 2.650535714285714,
+      "dirBytes": 1716702277,
+      "freeBytes": 99185958912,
+      "heapInuse": 2005401600,
+      "heapAlloc": 1967526024,
+      "numGC": 3223
+    },
+    {
+      "at": "00:50:39",
+      "inserted": 287600,
+      "seconds": 363.727229708,
+      "perSecond": 725.7189500097874,
+      "postingsGivenOut": 2309,
+      "livePostings": 1176,
+      "splits": 1133,
+      "rowWrites": {
+        "n": 24242,
+        "bytes": 244644243
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 1282649,
+        "bytes": 49280892
+      },
+      "pendingLogWrites": {
+        "n": 1490248,
+        "bytes": 117417800
+      },
+      "pendingHeap": 6338188,
+      "pendingPostings": 1150,
+      "pendingMembers": 33012,
+      "journalRecords": 37058,
+      "journalBytes": 981879583,
+      "rusage": {
+        "diskBytesRead": 2752512,
+        "diskBytesWritten": 5424218112,
+        "pageins": 1,
+        "physFootprint": 2507709824,
+        "userNs": 2168989368041,
+        "systemNs": 182287260916
+      },
+      "writeAmplification": 2.91269696969697,
+      "dirBytes": 2014188882,
+      "freeBytes": 98896171008,
+      "heapInuse": 1667964928,
+      "heapAlloc": 1488093632,
+      "numGC": 3701
+    },
+    {
+      "at": "00:51:40",
+      "inserted": 330800,
+      "seconds": 424.664035875,
+      "perSecond": 708.9311487971407,
+      "postingsGivenOut": 2671,
+      "livePostings": 1357,
+      "splits": 1314,
+      "rowWrites": {
+        "n": 28161,
+        "bytes": 286248287
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 1490459,
+        "bytes": 57571164
+      },
+      "pendingLogWrites": {
+        "n": 1730251,
+        "bytes": 137009275
+      },
+      "pendingHeap": 7182510,
+      "pendingPostings": 1325,
+      "pendingMembers": 37234,
+      "journalRecords": 42826,
+      "journalBytes": 1144451738,
+      "rusage": {
+        "diskBytesRead": 2953216,
+        "diskBytesWritten": 6210277376,
+        "pageins": 1,
+        "physFootprint": 2504990208,
+        "userNs": 2532160974208,
+        "systemNs": 211335361791
+      },
+      "writeAmplification": 2.9615586419753086,
+      "dirBytes": 2325763394,
+      "freeBytes": 98594525184,
+      "heapInuse": 1662074880,
+      "heapAlloc": 1524581664,
+      "numGC": 4150
+    },
+    {
+      "at": "00:52:40",
+      "inserted": 374000,
+      "seconds": 485.470811458,
+      "perSecond": 710.4471431976012,
+      "postingsGivenOut": 3031,
+      "livePostings": 1537,
+      "splits": 1494,
+      "rowWrites": {
+        "n": 32100,
+        "bytes": 328002409
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 1699170,
+        "bytes": 65939316
+      },
+      "pendingLogWrites": {
+        "n": 1971310,
+        "bytes": 156785206
+      },
+      "pendingHeap": 8053200,
+      "pendingPostings": 1500,
+      "pendingMembers": 41608,
+      "journalRecords": 48591,
+      "journalBytes": 1307551308,
+      "rusage": {
+        "diskBytesRead": 3182592,
+        "diskBytesWritten": 7229104128,
+        "pageins": 1,
+        "physFootprint": 2599788416,
+        "userNs": 2896739174625,
+        "systemNs": 239946402625
+      },
+      "writeAmplification": 3.838533950617284,
+      "dirBytes": 2605944781,
+      "freeBytes": 98310361088,
+      "heapInuse": 2104066048,
+      "heapAlloc": 2030182384,
+      "numGC": 4560
+    },
+    {
+      "at": "00:53:41",
+      "inserted": 415600,
+      "seconds": 546.279415708,
+      "perSecond": 684.1137124110195,
+      "postingsGivenOut": 3373,
+      "livePostings": 1708,
+      "splits": 1665,
+      "rowWrites": {
+        "n": 35890,
+        "bytes": 368685505
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 1899944,
+        "bytes": 74038852
+      },
+      "pendingLogWrites": {
+        "n": 2205137,
+        "bytes": 176038689
+      },
+      "pendingHeap": 9170382,
+      "pendingPostings": 1673,
+      "pendingMembers": 47444,
+      "journalRecords": 54136,
+      "journalBytes": 1465646971,
+      "rusage": {
+        "diskBytesRead": 3522560,
+        "diskBytesWritten": 7969951744,
+        "pageins": 1,
+        "physFootprint": 2561810432,
+        "userNs": 3261097596833,
+        "systemNs": 268604288458
+      },
+      "writeAmplification": 2.898573717948718,
+      "dirBytes": 2943766807,
+      "freeBytes": 97965768704,
+      "heapInuse": 2114035712,
+      "heapAlloc": 2030879256,
+      "numGC": 4985
+    },
+    {
+      "at": "00:54:41",
+      "inserted": 456400,
+      "seconds": 606.344043625,
+      "perSecond": 679.2683383701182,
+      "postingsGivenOut": 3713,
+      "livePostings": 1878,
+      "splits": 1835,
+      "rowWrites": {
+        "n": 39660,
+        "bytes": 409317033
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 2099845,
+        "bytes": 82144904
+      },
+      "pendingLogWrites": {
+        "n": 2435799,
+        "bytes": 195149703
+      },
+      "pendingHeap": 9896420,
+      "pendingPostings": 1846,
+      "pendingMembers": 51142,
+      "journalRecords": 59577,
+      "journalBytes": 1622884850,
+      "rusage": {
+        "diskBytesRead": 3768320,
+        "diskBytesWritten": 8930865152,
+        "pageins": 1,
+        "physFootprint": 2486247552,
+        "userNs": 3622456025958,
+        "systemNs": 296823205208
+      },
+      "writeAmplification": 3.833300653594771,
+      "dirBytes": 3188183979,
+      "freeBytes": 97730289664,
+      "heapInuse": 2010038272,
+      "heapAlloc": 1932297544,
+      "numGC": 5389
+    },
+    {
+      "at": "00:55:42",
+      "inserted": 497200,
+      "seconds": 666.981096083,
+      "perSecond": 672.855924655308,
+      "postingsGivenOut": 4069,
+      "livePostings": 2056,
+      "splits": 2013,
+      "rowWrites": {
+        "n": 43382,
+        "bytes": 449652334
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 2296241,
+        "bytes": 90134180
+      },
+      "pendingLogWrites": {
+        "n": 2667241,
+        "bytes": 214373193
+      },
+      "pendingHeap": 11459788,
+      "pendingPostings": 1998,
+      "pendingMembers": 59200,
+      "journalRecords": 65017,
+      "journalBytes": 1780139542,
+      "rusage": {
+        "diskBytesRead": 4018176,
+        "diskBytesWritten": 9823068160,
+        "pageins": 1,
+        "physFootprint": 2572837312,
+        "userNs": 3985524964416,
+        "systemNs": 325453036166
+      },
+      "writeAmplification": 3.559199346405229,
+      "dirBytes": 3487935679,
+      "freeBytes": 97430794240,
+      "heapInuse": 2479759360,
+      "heapAlloc": 2446895752,
+      "numGC": 5779
+    },
+    {
+      "at": "00:56:42",
+      "inserted": 537200,
+      "seconds": 727.152968042,
+      "perSecond": 664.7624329729223,
+      "postingsGivenOut": 4389,
+      "livePostings": 2216,
+      "splits": 2173,
+      "rowWrites": {
+        "n": 47110,
+        "bytes": 490383024
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 2494685,
+        "bytes": 98248816
+      },
+      "pendingLogWrites": {
+        "n": 2895641,
+        "bytes": 233472601
+      },
+      "pendingHeap": 12125354,
+      "pendingPostings": 2175,
+      "pendingMembers": 62425,
+      "journalRecords": 70361,
+      "journalBytes": 1936136104,
+      "rusage": {
+        "diskBytesRead": 4272128,
+        "diskBytesWritten": 10891956224,
+        "pageins": 1,
+        "physFootprint": 2696716864,
+        "userNs": 4342368867958,
+        "systemNs": 352613454250
+      },
+      "writeAmplification": 4.349316666666667,
+      "dirBytes": 3762028070,
+      "freeBytes": 97155989504,
+      "heapInuse": 1811947520,
+      "heapAlloc": 1646754872,
+      "numGC": 6144
+    },
+    {
+      "at": "00:57:43",
+      "inserted": 578000,
+      "seconds": 788.13212175,
+      "perSecond": 669.0811124629851,
+      "postingsGivenOut": 4753,
+      "livePostings": 2398,
+      "splits": 2355,
+      "rowWrites": {
+        "n": 50940,
+        "bytes": 531954995
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 2696740,
+        "bytes": 106506868
+      },
+      "pendingLogWrites": {
+        "n": 3129265,
+        "bytes": 253064489
+      },
+      "pendingHeap": 13014904,
+      "pendingPostings": 2356,
+      "pendingMembers": 66559,
+      "journalRecords": 75795,
+      "journalBytes": 2097060488,
+      "rusage": {
+        "diskBytesRead": 4468736,
+        "diskBytesWritten": 11862765568,
+        "pageins": 1,
+        "physFootprint": 3008504576,
+        "userNs": 4706064001375,
+        "systemNs": 380680725291
+      },
+      "writeAmplification": 3.872777777777778,
+      "dirBytes": 4068651045,
+      "freeBytes": 96838643712,
+      "heapInuse": 2001453056,
+      "heapAlloc": 1837787944,
+      "numGC": 6493
+    },
+    {
+      "at": "00:58:44",
+      "inserted": 617200,
+      "seconds": 848.831033417,
+      "perSecond": 645.8105907245081,
+      "postingsGivenOut": 5063,
+      "livePostings": 2553,
+      "splits": 2510,
+      "rowWrites": {
+        "n": 54597,
+        "bytes": 572156770
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 2891684,
+        "bytes": 114542884
+      },
+      "pendingLogWrites": {
+        "n": 3355350,
+        "bytes": 272072078
+      },
+      "pendingHeap": 13911196,
+      "pendingPostings": 2502,
+      "pendingMembers": 71206,
+      "journalRecords": 81023,
+      "journalBytes": 2250787942,
+      "rusage": {
+        "diskBytesRead": 4759552,
+        "diskBytesWritten": 12930449408,
+        "pageins": 1,
+        "physFootprint": 2683380672,
+        "userNs": 5064311554708,
+        "systemNs": 408332654041
+      },
+      "writeAmplification": 4.433078231292517,
+      "dirBytes": 4321639142,
+      "freeBytes": 96600645632,
+      "heapInuse": 2326847488,
+      "heapAlloc": 2290477784,
+      "numGC": 6847
+    },
+    {
+      "at": "00:59:45",
+      "inserted": 656400,
+      "seconds": 909.840059458,
+      "perSecond": 642.5278773284523,
+      "postingsGivenOut": 5415,
+      "livePostings": 2729,
+      "splits": 2686,
+      "rowWrites": {
+        "n": 58278,
+        "bytes": 612180136
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 3085983,
+        "bytes": 122567624
+      },
+      "pendingLogWrites": {
+        "n": 3581907,
+        "bytes": 291160835
+      },
+      "pendingHeap": 14966002,
+      "pendingPostings": 2671,
+      "pendingMembers": 76647,
+      "journalRecords": 86256,
+      "journalBytes": 2406128511,
+      "rusage": {
+        "diskBytesRead": 21118976,
+        "diskBytesWritten": 17925394432,
+        "pageins": 1,
+        "physFootprint": 2911233728,
+        "userNs": 5420096736750,
+        "systemNs": 438876483000
+      },
+      "writeAmplification": 20.739268707482992,
+      "dirBytes": 4811240768,
+      "freeBytes": 96113197056,
+      "heapInuse": 1738416128,
+      "heapAlloc": 1507995392,
+      "numGC": 7179
+    },
+    {
+      "at": "01:00:45",
+      "inserted": 695600,
+      "seconds": 970.172872875,
+      "perSecond": 649.729355882393,
+      "postingsGivenOut": 5759,
+      "livePostings": 2901,
+      "splits": 2858,
+      "rowWrites": {
+        "n": 62002,
+        "bytes": 653002856
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 3282688,
+        "bytes": 130698196
+      },
+      "pendingLogWrites": {
+        "n": 3808194,
+        "bytes": 310299946
+      },
+      "pendingHeap": 15557014,
+      "pendingPostings": 2845,
+      "pendingMembers": 79457,
+      "journalRecords": 91482,
+      "journalBytes": 2562830155,
+      "rusage": {
+        "diskBytesRead": 21118976,
+        "diskBytesWritten": 19276914688,
+        "pageins": 1,
+        "physFootprint": 2748409280,
+        "userNs": 5777258639791,
+        "systemNs": 466051319750
+      },
+      "writeAmplification": 5.611581632653062,
+      "dirBytes": 4839545384,
+      "freeBytes": 96079028224,
+      "heapInuse": 1912922112,
+      "heapAlloc": 1733038704,
+      "numGC": 7504
+    },
+    {
+      "at": "01:01:46",
+      "inserted": 732400,
+      "seconds": 1031.073859125,
+      "perSecond": 604.2595081947462,
+      "postingsGivenOut": 6025,
+      "livePostings": 3034,
+      "splits": 2991,
+      "rowWrites": {
+        "n": 65432,
+        "bytes": 691094221
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 3466208,
+        "bytes": 138327812
+      },
+      "pendingLogWrites": {
+        "n": 4021898,
+        "bytes": 328439658
+      },
+      "pendingHeap": 16558754,
+      "pendingPostings": 2979,
+      "pendingMembers": 84521,
+      "journalRecords": 96398,
+      "journalBytes": 2707111315,
+      "rusage": {
+        "diskBytesRead": 21135360,
+        "diskBytesWritten": 20208017408,
+        "pageins": 1,
+        "physFootprint": 2754815488,
+        "userNs": 6138876937833,
+        "systemNs": 492899347666
+      },
+      "writeAmplification": 4.118115942028986,
+      "dirBytes": 5093367788,
+      "freeBytes": 95821668352,
+      "heapInuse": 1792655360,
+      "heapAlloc": 1571168560,
+      "numGC": 7879
+    },
+    {
+      "at": "01:02:47",
+      "inserted": 770000,
+      "seconds": 1092.341516958,
+      "perSecond": 613.7006265603951,
+      "postingsGivenOut": 6313,
+      "livePostings": 3178,
+      "splits": 3135,
+      "rowWrites": {
+        "n": 68961,
+        "bytes": 730220845
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 3654342,
+        "bytes": 146151684
+      },
+      "pendingLogWrites": {
+        "n": 4240807,
+        "bytes": 347067607
+      },
+      "pendingHeap": 17543320,
+      "pendingPostings": 3112,
+      "pendingMembers": 89344,
+      "journalRecords": 101407,
+      "journalBytes": 2855989507,
+      "rusage": {
+        "diskBytesRead": 21135360,
+        "diskBytesWritten": 20974489600,
+        "pageins": 1,
+        "physFootprint": 2821170816,
+        "userNs": 6501173494291,
+        "systemNs": 520827613458
+      },
+      "writeAmplification": 3.317854609929078,
+      "dirBytes": 5427403615,
+      "freeBytes": 95478759424,
+      "heapInuse": 2266472448,
+      "heapAlloc": 2241369656,
+      "numGC": 8237
+    },
+    {
+      "at": "01:03:48",
+      "inserted": 806000,
+      "seconds": 1152.758030792,
+      "perSecond": 595.86357628832,
+      "postingsGivenOut": 6607,
+      "livePostings": 3325,
+      "splits": 3282,
+      "rowWrites": {
+        "n": 72355,
+        "bytes": 768165915
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 3834757,
+        "bytes": 153688432
+      },
+      "pendingLogWrites": {
+        "n": 4450008,
+        "bytes": 364879984
+      },
+      "pendingHeap": 18398094,
+      "pendingPostings": 3249,
+      "pendingMembers": 93733,
+      "journalRecords": 106212,
+      "journalBytes": 3000213518,
+      "rusage": {
+        "diskBytesRead": 21135360,
+        "diskBytesWritten": 22121566208,
+        "pageins": 1,
+        "physFootprint": 2816698048,
+        "userNs": 6858779105791,
+        "systemNs": 547770313083
+      },
+      "writeAmplification": 5.1860740740740745,
+      "dirBytes": 5555535329,
+      "freeBytes": 95361503232,
+      "heapInuse": 2018131968,
+      "heapAlloc": 1852924976,
+      "numGC": 8584
+    },
+    {
+      "at": "01:04:48",
+      "inserted": 842000,
+      "seconds": 1213.4663525,
+      "perSecond": 592.9994272145397,
+      "postingsGivenOut": 6901,
+      "livePostings": 3472,
+      "splits": 3429,
+      "rowWrites": {
+        "n": 75765,
+        "bytes": 806502708
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4016253,
+        "bytes": 161307784
+      },
+      "pendingLogWrites": {
+        "n": 4660197,
+        "bytes": 382838557
+      },
+      "pendingHeap": 19154512,
+      "pendingPostings": 3396,
+      "pendingMembers": 97780,
+      "journalRecords": 111013,
+      "journalBytes": 3145577874,
+      "rusage": {
+        "diskBytesRead": 21147648,
+        "diskBytesWritten": 23049695232,
+        "pageins": 1,
+        "physFootprint": 2925684416,
+        "userNs": 7220664463416,
+        "systemNs": 575028973625
+      },
+      "writeAmplification": 4.196185185185185,
+      "dirBytes": 5832263068,
+      "freeBytes": 95089672192,
+      "heapInuse": 2072616960,
+      "heapAlloc": 1940256264,
+      "numGC": 8946
+    },
+    {
+      "at": "01:05:49",
+      "inserted": 876400,
+      "seconds": 1273.62627225,
+      "perSecond": 571.8092733991721,
+      "postingsGivenOut": 7173,
+      "livePostings": 3608,
+      "splits": 3565,
+      "rowWrites": {
+        "n": 79022,
+        "bytes": 842905861
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4189853,
+        "bytes": 168553840
+      },
+      "pendingLogWrites": {
+        "n": 4861514,
+        "bytes": 400071122
+      },
+      "pendingHeap": 20028512,
+      "pendingPostings": 3536,
+      "pendingMembers": 101798,
+      "journalRecords": 115603,
+      "journalBytes": 3283654170,
+      "rusage": {
+        "diskBytesRead": 21147648,
+        "diskBytesWritten": 23850225664,
+        "pageins": 1,
+        "physFootprint": 2773886656,
+        "userNs": 7578476394541,
+        "systemNs": 601225163750
+      },
+      "writeAmplification": 3.787635658914729,
+      "dirBytes": 6093874706,
+      "freeBytes": 94830755840,
+      "heapInuse": 1951088640,
+      "heapAlloc": 1834733736,
+      "numGC": 9312
+    },
+    {
+      "at": "01:06:50",
+      "inserted": 911600,
+      "seconds": 1334.930993375,
+      "perSecond": 574.1809008188355,
+      "postingsGivenOut": 7499,
+      "livePostings": 3771,
+      "splits": 3728,
+      "rowWrites": {
+        "n": 82401,
+        "bytes": 880860398
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4367851,
+        "bytes": 176046284
+      },
+      "pendingLogWrites": {
+        "n": 5068149,
+        "bytes": 417753717
+      },
+      "pendingHeap": 20811178,
+      "pendingPostings": 3687,
+      "pendingMembers": 106004,
+      "journalRecords": 120311,
+      "journalBytes": 3428476910,
+      "rusage": {
+        "diskBytesRead": 21975040,
+        "diskBytesWritten": 24632885248,
+        "pageins": 1,
+        "physFootprint": 3080202048,
+        "userNs": 7937961938208,
+        "systemNs": 627321075500
+      },
+      "writeAmplification": 3.6189204545454547,
+      "dirBytes": 6393730301,
+      "freeBytes": 94525542400,
+      "heapInuse": 2195619840,
+      "heapAlloc": 2014841800,
+      "numGC": 9659
+    },
+    {
+      "at": "01:07:51",
+      "inserted": 946000,
+      "seconds": 1396.118782125,
+      "perSecond": 562.2036798968323,
+      "postingsGivenOut": 7771,
+      "livePostings": 3907,
+      "splits": 3864,
+      "rowWrites": {
+        "n": 85712,
+        "bytes": 918133335
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4544487,
+        "bytes": 183457880
+      },
+      "pendingLogWrites": {
+        "n": 5271400,
+        "bytes": 435218664
+      },
+      "pendingHeap": 21413906,
+      "pendingPostings": 3827,
+      "pendingMembers": 108753,
+      "journalRecords": 124894,
+      "journalBytes": 3568776231,
+      "rusage": {
+        "diskBytesRead": 22319104,
+        "diskBytesWritten": 25448157184,
+        "pageins": 1,
+        "physFootprint": 2844305408,
+        "userNs": 8292826876708,
+        "systemNs": 650978241250
+      },
+      "writeAmplification": 3.8573837209302324,
+      "dirBytes": 6673500480,
+      "freeBytes": 94314225664,
+      "heapInuse": 1917591552,
+      "heapAlloc": 1723962904,
+      "numGC": 10022
+    },
+    {
+      "at": "01:08:51",
+      "inserted": 980400,
+      "seconds": 1456.496699125,
+      "perSecond": 569.7447296832053,
+      "postingsGivenOut": 8093,
+      "livePostings": 4068,
+      "splits": 4025,
+      "rowWrites": {
+        "n": 89048,
+        "bytes": 955517216
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4720281,
+        "bytes": 190885116
+      },
+      "pendingLogWrites": {
+        "n": 5474592,
+        "bytes": 452753888
+      },
+      "pendingHeap": 22124498,
+      "pendingPostings": 3971,
+      "pendingMembers": 112212,
+      "journalRecords": 129483,
+      "journalBytes": 3711484945,
+      "rusage": {
+        "diskBytesRead": 22839296,
+        "diskBytesWritten": 26966638592,
+        "pageins": 1,
+        "physFootprint": 2975312064,
+        "userNs": 8653204965208,
+        "systemNs": 674957426833
+      },
+      "writeAmplification": 7.184554263565891,
+      "dirBytes": 6816667288,
+      "freeBytes": 94111920128,
+      "heapInuse": 2016493568,
+      "heapAlloc": 1836797696,
+      "numGC": 10345
+    },
+    {
+      "at": "01:09:08",
+      "inserted": 990000,
+      "seconds": 1472.951435958,
+      "perSecond": 583.4186287772884,
+      "postingsGivenOut": 8169,
+      "livePostings": 4106,
+      "splits": 4063,
+      "rowWrites": {
+        "n": 89978,
+        "bytes": 966009993
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4769818,
+        "bytes": 192984460
+      },
+      "pendingLogWrites": {
+        "n": 5531446,
+        "bytes": 457651166
+      },
+      "pendingHeap": 22240070,
+      "pendingPostings": 4021,
+      "pendingMembers": 112876,
+      "journalRecords": 130764,
+      "journalBytes": 3750874712,
+      "rusage": {
+        "diskBytesRead": 22863872,
+        "diskBytesWritten": 27033829376,
+        "pageins": 1,
+        "physFootprint": 3051743424,
+        "userNs": 8749743618541,
+        "systemNs": 682025143583
+      },
+      "writeAmplification": 1.1391666666666667,
+      "dirBytes": 6914508290,
+      "freeBytes": 94007296000,
+      "heapInuse": 2583429120,
+      "heapAlloc": 2537930416,
+      "numGC": 10433
+    },
+    {
+      "at": "01:09:08",
+      "inserted": 990000,
+      "seconds": 1472.953146792,
+      "perSecond": 0,
+      "postingsGivenOut": 8169,
+      "livePostings": 4106,
+      "splits": 4063,
+      "rowWrites": {
+        "n": 89978,
+        "bytes": 966009993
+      },
+      "rowWritesBudget": 0,
+      "rowDistWrites": {
+        "n": 4769818,
+        "bytes": 192984460
+      },
+      "pendingLogWrites": {
+        "n": 5531446,
+        "bytes": 457651166
+      },
+      "pendingHeap": 22240070,
+      "pendingPostings": 4021,
+      "pendingMembers": 112876,
+      "journalRecords": 130764,
+      "journalBytes": 3750874712,
+      "rusage": {
+        "diskBytesRead": 22880256,
+        "diskBytesWritten": 27033862144,
+        "pageins": 1,
+        "physFootprint": 3051743424,
+        "userNs": 8749744018458,
+        "systemNs": 682025834958
+      },
+      "writeAmplification": 0,
+      "dirBytes": 6914508290,
+      "freeBytes": 94007296000,
+      "heapInuse": 2583519232,
+      "heapAlloc": 2538209072,
+      "numGC": 10433
+    }
+  ],
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1237381,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8169,
+    "splits": 4063,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 4,
+    "vectorsLaidOut": 640364,
+    "refreshedAt": 10000
+  },
+  "stats": {
+    "inserted": 980000,
+    "splits": 4063,
+    "splitsFailed": 0,
+    "inverseChecks": 8568143,
+    "inverseEdges": 4551446,
+    "inversePostings": 3216332,
+    "inverseListReads": 462462,
+    "searchLoads": 60861832,
+    "searchRounds": 14970690,
+    "searchRows": {
+      "n": 121723664,
+      "bytes": 3867991068263
+    },
+    "searchVectors": {
+      "n": 62720000,
+      "bytes": 385351680000
+    },
+    "inverseDistReads": {
+      "n": 7310066,
+      "bytes": 278191836
+    },
+    "inverseVectorReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "splitRowReads": {
+      "n": 8126,
+      "bytes": 360175651
+    },
+    "splitVectorReads": {
+      "n": 1466743,
+      "bytes": 9011668992
+    },
+    "splitVectorsPrefetched": {
+      "n": 0,
+      "bytes": 0
+    },
+    "splitPrefetchVectorReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "memberRow": {
+      "n": 980000,
+      "bytes": 203840000
+    },
+    "memberMap": {
+      "n": 980000,
+      "bytes": 3920000
+    },
+    "memberRouting": {
+      "n": 980000,
+      "bytes": 70560000
+    },
+    "memberVector": {
+      "n": 980000,
+      "bytes": 6021120000
+    },
+    "ownEdges": {
+      "n": 0,
+      "bytes": 0
+    },
+    "ownDists": {
+      "n": 0,
+      "bytes": 0
+    },
+    "inverseLists": {
+      "n": 0,
+      "bytes": 0
+    },
+    "inverseTombstones": {
+      "n": 0,
+      "bytes": 0
+    },
+    "inverseDistWrites": {
+      "n": 0,
+      "bytes": 0
+    },
+    "splitRowWrites": {
+      "n": 1466743,
+      "bytes": 305082544
+    },
+    "splitMapWrites": {
+      "n": 1466743,
+      "bytes": 5866972
+    },
+    "splitCentroidWrites": {
+      "n": 8126,
+      "bytes": 49926144
+    },
+    "storeSearchReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "storeInverseReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "storeSplitReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "rowWrites": {
+      "n": 89978,
+      "bytes": 966009993
+    },
+    "rowWritesFull": 81852,
+    "rowWritesSplit": 8126,
+    "rowWritesClose": 0,
+    "rowWritesBudget": 0,
+    "rowReads": {
+      "n": 81852,
+      "bytes": 871583589
+    },
+    "rowTombstones": {
+      "n": 81852,
+      "bytes": 871583589
+    },
+    "rowDistWrites": {
+      "n": 4769818,
+      "bytes": 192984460
+    },
+    "rowDeletes": 4063,
+    "storeRowReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "pendingPeakMembers": 113544,
+    "pendingPeakBytes": 9077728,
+    "pendingPeakPostings": 3950,
+    "pendingLogWrites": {
+      "n": 5531446,
+      "bytes": 457651166
+    },
+    "layouts": 3,
+    "layoutVectors": 844120,
+    "haloAdded": {
+      "n": 0,
+      "bytes": 0
+    },
+    "haloRows": {
+      "n": 0,
+      "bytes": 0
+    },
+    "haloReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "routingReads": {
+      "n": 0,
+      "bytes": 0
+    },
+    "haloTrims": 0,
+    "haloTrimmed": {
+      "n": 0,
+      "bytes": 0
+    },
+    "assignNs": 65953971613,
+    "searchNs": 7579383927666,
+    "writeNs": 37763606239,
+    "inverseNs": 59156861209,
+    "splitNs": 24669478727,
+    "cycleNs": 104052,
+    "rowNs": 5081483423,
+    "searchPhaseNs": 0,
+    "applyPhaseNs": 0,
+    "plansReassigned": 187,
+    "staleLists": 461340
+  },
+  "dirBytesAtEnd": 6921110222,
+  "done": true,
+  "denseIDs": false,
+  "levers": {
+    "applyChunk": 8,
+    "budgetRows": 0,
+    "postingMarks": false,
+    "splitPrefetch": false
+  }
+}
