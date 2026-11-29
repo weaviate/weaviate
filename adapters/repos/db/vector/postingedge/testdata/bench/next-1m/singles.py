@@ -13,7 +13,11 @@ for c in cells:
         tried[t["ef"]] = t
     st = g["stats"]
     rows[c] = dict(
-        ips=g["inserted"] / g["seconds"], secs=g["seconds"], p95=pts[0.95], p99=pts[0.99], tried=tried,
+        # The seconds are those of the inserts after the base, and the
+        # vectors of the base are not among those inserts: the table of
+        # the base in the report counts so. Until 2026-11-29 12:45 this
+        # divided every vector, the base among them: 1.0 % over, at 1M.
+        ips=(g["inserted"] - g["base"]) / g["seconds"], secs=g["seconds"], p95=pts[0.95], p99=pts[0.99], tried=tried,
         postings=p["livePostings"], splits=g["meta"]["splits"], keys=g["meta"]["keys"], heap=h,
         budget=sum(s.get("rowWritesBudget", 0) for s in g["stretches"]), stats=st)
 off = rows[cells[0]]

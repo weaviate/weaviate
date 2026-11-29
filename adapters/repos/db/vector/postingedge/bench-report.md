@@ -4119,6 +4119,8 @@ Datos: `testdata/bench/plan-b-levers/d/`.
 
 **Con las cuatro palancas encendidas `next` mete un 6.4 % más de inserts a 1M (709.7 frente a 666.9 por segundo), con el mismo heap y las mismas cargas a 0.95. A 0.99 las cargas salen un 3.04 % por encima: mi regla pedía un 3 %, así que no se cumple por cuatro centésimas. A igual ef los dos índices cargan lo mismo, dentro de un 0.9 %. He parado el 10M, que llevaba dos minutos, y sigo la regla: las palancas de una en una.**
 
+*Corrección del 29 de noviembre a las 13:00: los inserts por segundo de esta tabla cuentan los 10 000 vectores de la base y están un 1.0 % altos frente a la tabla de la base. Las cifras corregidas, en «`next` a 1M: las repeticiones dejan limpia a la palanca D».*
+
 | 990 000 vectores, 8 llamadores, mismo binario | apagadas | encendidas | cambio |
 | --- | --- | --- | --- |
 | inserts por segundo | 666.9 (1 484 s) | 709.7 (1 395 s) | **+6.4 %** |
@@ -4153,6 +4155,8 @@ Entre ef 150 y 160 el recall de los dos se mueve una diezmilésima cada cinco pa
 #### `next` a 1M, las palancas de una en una: la regla señala al split que lee antes, y los dos controles se apartan un 8.9 % (29 de noviembre a las 02:28; sesión de las 00:44 a las 02:23)
 
 **Por la regla escrita la responsable es la palanca D, el split que lee sus vectores antes de tomar el índice: sola deja las cargas a 0.99 en 79.49, un 15.2 % sobre apagadas y por encima de los dos controles. Se queda apagada y el 10M crece con las otras tres. Pero los dos controles, que no pueden cambiar el índice a 1M, quedaron un 8.9 % sobre apagadas: dos índices crecidos igual se apartan a 0.99 tres veces lo que mi regla toleraba. Con una tirada por celda la regla no distingue una palanca de una tirada; lo digo y no la ajusto. Las repeticiones que lo dirían quedan pre-registradas abajo.**
+
+*Corrección del 29 de noviembre a las 13:00: los inserts por segundo de esta tabla cuentan los 10 000 vectores de la base y están un 1.0 % altos frente a la tabla de la base. Las cifras corregidas, en «`next` a 1M: las repeticiones dejan limpia a la palanca D».*
 
 | 990 000 vectores, 8 llamadores, mismo binario | inserts por segundo | | 0.95: ef, recall, cargas | | 0.99: ef, recall, cargas | |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -4362,6 +4366,77 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **No retrasa** la simulación ni el resumen del lunes: acaba hacia la 01:30, y el resumen lleva la cifra de hoy hasta entonces.
 
 **Lo que no hago:** reorganizar el índice de `next` y medir su búsqueda en frío. Las tres palancas no tocan el formato del índice ni su búsqueda, y sus puntos son los de la base.
+
+#### `next` a 1M: las repeticiones dejan limpia a la palanca D, por una sola tirada, y 1 llamador con tres palancas (29 de noviembre a las 13:00; sesión de las 09:54 a las 12:56)
+
+**Las tres tiradas con el split que lee antes se solapan con las tres de apagadas en cargas a 0.99: por la regla pre-registrada la palanca D queda limpia. Pero la absuelve una sola tirada: las otras dos quedan un 12.5 y un 15.2 % por encima de las tres de apagadas. No distingo la palanca de la tirada, y lo digo abajo con lo que hay a favor y en contra. Con 1 llamador y tres palancas `next` mete 198.8 inserts por segundo, un 7.7 % más que la base, que es de otra sesión y de otro binario. Y una corrección mía: los inserts por segundo de `next` a 1M publicados arriba están un 1.0 % altos frente a la tabla de la base.**
+
+**La orden del usuario llegó con cinco tiradas a la vista:** encender las cuatro por defecto en `next`. Yo le había dicho que el 79.49 «fue una tirada mala, no la palanca»; la sexta, que llegó después, salió en 77.61 y quita fuerza a esa frase. La regla no cambia y sigo la orden. Apagar D es una línea.
+
+**Las seis tiradas** (990 000 vectores, 8 llamadores, mismo binario y mismo protocolo; apagadas y con D alternadas).
+
+| tirada | palancas | inserts por segundo | 0.95: ef, recall, cargas | 0.99: ef, recall, cargas | a ef 160: recall, cargas |
+| --- | --- | --- | --- | --- | --- |
+| 1, anoche | apagadas | 660.2 | 21, 0.9506, 18.78 | 152, 0.9900, **68.98** | 0.9901, 71.59 |
+| 2 | apagadas | 667.7 | 21, 0.9523, 19.02 | 147, 0.9900, **67.30** | 0.9910, 71.47 |
+| 3 | apagadas | 666.9 | 19, 0.9502, 17.71 | 152, 0.9901, **69.11** | 0.9902, 71.76 |
+| 1, anoche | solo D | 662.8 | 21, 0.9504, 18.92 | 185, 0.9900, **79.49** | 0.9888, 72.04 |
+| 2 | solo D | 671.0 | 20, 0.9513, 18.45 | 150, 0.9901, **68.20** | 0.9904, 71.25 |
+| 3 | solo D | 667.7 | 21, 0.9517, 18.94 | 180, 0.9903, **77.61** | 0.9896, 71.49 |
+
+**La regla, como está escrita.** D quedaba señalada si sus tres tiradas quedaban, las tres, por encima de las tres de apagadas en cargas a 0.99. La segunda con D (68.20) queda por debajo de dos de las tres de apagadas (68.98 y 69.11). Se solapan: **D queda limpia**, y encenderla era decisión del usuario, que la ha tomado.
+
+**Lo que la regla no dice** (*mío*). Dos de las tres con D quedan por encima de las tres de apagadas, y por mucho. Con la regla al revés, «limpia solo si ninguna queda por encima de todas», D no pasaría. Escribí la primera y la sigo; no la presento como prueba de que D no hace nada.
+
+**Lo esperado y lo medido.**
+- **Que se solaparan:** sí.
+- **Las seis entre 68 y 80 cargas:** cinco sí. La segunda de apagadas quedó en 67.30, por debajo.
+
+**Lo que dicen de la dispersión** (*mío*).
+- **Las tres de apagadas caben en un 2.7 %,** de 67.30 a 69.11. Las tres con D van de 68.20 a 79.49, un 16.6 %.
+- **Son más crecimientos del mismo índice que seis.** D no cambia el índice para el mismo orden de lotes (lo fija su test), y los dos controles de anoche, la cuota y la marca, no pueden cambiarlo a 1M: quedaron en 75.09 y 75.13. El de 8 llamadores de la base, con su binario y en su sesión, en 72.44. Son nueve crecimientos con 8 llamadores que no difieren en nada que cambie el índice para un mismo orden de lotes: cinco entre 67.30 y 72.44 cargas, y cuatro entre 75.09 y 79.49. De los cuatro altos, dos llevan D y dos no. De los tres con D, dos son altos; de los seis sin D, dos.
+- **A ef 160 todos quedan entre 0.9888 y 0.9910 de recall, con 71.14 a 72.04 cargas.** Los tres con D, 0.9888, 0.9904 y 0.9896; los seis sin D, de 0.9893 a 0.9910. El punto de 0.99 cae en un tramo llano de la curva, donde dos milésimas de recall son treinta puntos de ef: es el umbral lo que se mueve, no el índice.
+- **No es un ruido simétrico de un 9 %,** como anoté ayer: la mayoría de las tiradas cae entre 67 y 69 cargas y algunas saltan a 75 o a 80. Para comparar dos índices crecidos sirve el recall a ef fijo; el punto de 0.99, ni con tres tiradas, si una de ellas salta.
+- **Con todas las celdas de 8 llamadores a ef 160:** las cuatro que llevan D (las tres de arriba y la de las cuatro palancas, 0.9900) dan 0.9897 de media, y las siete sin D, contando la del lote en trozos (0.9908) y la de 8 llamadores de la base (0.9898), dan 0.9902. Media milésima, que es 1.1 veces su error. No las distingo.
+- **Los contadores del crecimiento no distinguen a D:** en las ocho celdas sin trozos un registro del diario lleva 54.3 o 54.4 inserts, hay de 4 032 a 4 076 splits, de 455 000 a 461 000 listas que llegan viejas y de 4.61 a 4.64 aristas inversas por insert. Las de D caen dentro en todo.
+- **Lo que no puedo descartar:** que D empeore el índice en media milésima de recall a igual ef. Para verlo harían falta unas veinte tiradas por brazo, o una medida a ef fijo con más queries. No la he pre-registrado.
+- **A ef 320 solo lo tengo de cuatro,** y dije que lo daría de las seis: el buscador del punto no sube de ef cuando ya llegó a 0.99, y el índice de cada celda se borra al acabar. Las dos con D que subieron dan 0.9933 y 0.9950 (116.42 y 115.81 cargas), y los dos controles 0.9944 y 0.9941. No decide.
+
+**1 llamador, con tres palancas** (trozos de 8, cuota de 2 y marca por posting; lotes de 100 y un `Flush` por ronda, como la celda de la base).
+
+| 990 000 vectores, 1 llamador | base (`8ed921ed59`, el 28 de madrugada) | `next` con tres palancas | cambio |
+| --- | --- | --- | --- |
+| segundos de inserts tras la base | 5 306 | 4 928 | |
+| inserts por segundo, media | 184.7 | 198.8 | **+7.7 %** |
+| primer tramo | 320 | 345 | |
+| ms de CPU por insert, sin el primer tramo | 7.70 | 7.38 | −4.2 % |
+| cores ocupados | 1.41 | 1.45 | |
+| cargas por insert | 62.09 | 61.97 | |
+| escrito por el proceso, GB | 34.3 | 33.8 | |
+| leído de disco, GB | 0.12 | 6.11 | |
+| splits y postings vivos | 4 051 y 4 094 | 4 045 y 4 088 | |
+| 0.95: ef, recall, cargas | 19, 0.9506, 17.87 | 21, 0.9520, 18.87 | +5.6 % |
+| 0.99: ef, recall, cargas | 136, 0.9900, 63.49 | 159, 0.9900, 70.97 | +11.8 % |
+| a ef 20: recall, cargas | 0.9518, 18.43 | 0.9497, 18.35 | |
+| a ef 140 | 0.9904, 64.81 | 0.9890, 65.14 | |
+| a ef 160 | 0.9908, 71.21 | 0.9900, 71.32 | |
+
+- **Los inserts: un 7.7 % más, y no es un par limpio.** La base es de otra sesión y de otro binario. `next` leyó además de disco los 6.1 GB del fichero de vectores del dataset: corría detrás del crecimiento de 10M, que los había sacado de la caché de ficheros, y en la sesión de la base estaban dentro. Juega en contra de `next`. El CPU por insert baja un 4.2 %.
+- **De dónde puede venir, con 1 llamador:** la cuota no actúa a 1M (ninguna fila se escribe por presupuesto). El lote en trozos tampoco: con 1 llamador un registro del diario lleva 4 inserts, menos que un trozo. Queda la marca por posting, que con 8 llamadores dio sola un +6.9 %, y la sesión. No lo separo: es una tirada.
+- **El índice no es el de la base con 1 llamador:** seis splits menos y, a igual ef, de 0.0008 a 0.0021 menos de recall con las mismas cargas. Sus puntos quedan donde los de 8 llamadores, no en los 63.49 de la base. Y eso que crece como el de la base: 4 inserts por registro del diario, y 28 280 listas que llegan viejas donde con 8 llamadores son 457 000.
+- **No sé si con 1 llamador dos crecimientos del mismo código dan el mismo índice:** no lo he medido, y estas dos tiradas son de binarios y sesiones distintos. Las tres palancas no pueden cambiarlo para el mismo orden de lotes.
+- **Lo que publiqué el 28 queda en duda:** que el índice crecido con 1 llamador tiene de 0.0006 a 0.0031 más de recall a igual ef que el de 8. Descansa en la tirada de la base, y esta no lo repite.
+
+**Corrección de los inserts por segundo de `next` a 1M** (*mío*).
+- **El error:** el lector de estas celdas dividía los 990 000 vectores, con los 10 000 de la base dentro, entre los segundos de los inserts tras la base. La tabla de la base divide 980 000.
+- **Qué cambia:** las cifras de `next` a 1M de las dos secciones de arriba están un 1.0 % altas frente a las de la base. Entre ellas no cambia ningún porcentaje.
+- **Con la cuenta de la base:** apagadas 660.2 (publiqué 666.9), las cuatro 702.6 (709.7), trozos de 8 665.9 (672.7), cuota 671.2 (678.1), marca 705.7 (712.9), D 662.8 (669.5).
+- **Frente a la base:** su celda de 8 llamadores da 663.2. `next` con las palancas apagadas queda un 0.4 % por debajo, que es nada: es el mismo código.
+- **El lector está corregido** (`singles.py`). A 10M la misma cuenta mueve un 0.1 %, y las dos celdas la llevan igual.
+
+**Lo que no es comparable.**
+- La celda de 1 llamador de la base y la de `next`: otra sesión, otro binario, y el dataset en caché en una y no en la otra.
+- Las tiradas de anoche y las de hoy son del mismo binario, con doce horas entre unas y otras.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
