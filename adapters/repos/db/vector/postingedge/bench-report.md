@@ -4272,6 +4272,23 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Orden y duración.** Al acabar la cadena en curso (hacia las 14:40): compilar, humo a 100k de cada invocación, y una cadena cronometrada. A 1M, unos 40 minutos: construir el lote, y las pasadas. A 10M, unas dos horas y media. El resumen del lunes lo escribo mientras corre.
 
+#### Eventos con la regla del lote: una fila más, los más recientes pendientes sobre avisos (enmienda del usuario, 29 de noviembre a las 09:45; el código está escrito y sin compilar, nada ha corrido)
+
+**El encargo** (del usuario): sobre el índice final de la simulación, hecho por eventos con la regla del lote, dejar como pendiente con avisos el 5 % y el 10 % más reciente y medir las cargas a 0.95 y a 0.99. Es para saber si el umbral de pendientes que salió ayer vale también para un índice construido así. **No decide la puerta.** Si no cabe sin retrasar el resto, queda anotado como incógnita en el diseño.
+
+**Cabe:** son dos búsquedas más por índice final, unos minutos a 1M y a 10M.
+
+**Cómo lo hago** (*mío*; es el método de la tabla de ayer, para que se pueda comparar con ella).
+- **Sobre cada índice final:** los de las dos lecturas y cada tamaño de evento. A los vectores del 5 % y del 10 % más reciente se les quitan sus aristas y se les saca de las listas de los demás.
+- **Quedan pendientes con avisos:** cada uno toma sus aristas provisionales de sus 16 compañeros más cercanos por código y deja un aviso en cada vecino, que la búsqueda sigue al cargar el posting del vecino.
+- **Se compara con ese mismo índice final con todos conectados,** en cargas a 0.95 y a 0.99, con los umbrales de ayer: dentro del 5 % a 0.95 y del 10 % a 0.99.
+- **Al lado, en la misma corrida,** lo mismo sobre el índice de hoy. Ayer dio, a 1M, +3.5 % y −0.1 % con el 5 % y +4.3 % y +5.9 % con el 10 %; a 10M, +2.9 % y +9.2 % con el 5 % y +7.9 % y +14.3 % con el 10 %.
+- **El 5 % son 12 pendientes por posting y el 10 % son 24.**
+
+**Lo que espero** (*mío*): lo de ayer con uno o dos puntos más a 0.99. A 1M aguanta el 10 %; a 10M aguanta el 5 % y el 10 % no.
+
+**Lo que no es igual a como correría:** quitar aristas no es no haberlas tenido nunca. Las listas de los antiguos ya perdieron las aristas que el pendiente desplazó al entrar, y no se reponen. Es el mismo método de ayer, así que juega igual en las dos tablas.
+
 #### Defecto conocido de la base: la parada de 345 ms a 10M, arreglada en `next` (29 de noviembre a las 09:23, por indicación del usuario)
 
 **La base se queda como está,** congelada en `8ed921ed59`, con este defecto anotado.
