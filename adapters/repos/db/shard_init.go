@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
+	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
@@ -50,10 +51,6 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 
 	if err := shardusage.RemoveComputedUsageDataForUnloadedShard(index.path(), shardName); err != nil {
 		return nil, fmt.Errorf("shard %q: remove computed usage file for unloaded shard: %w", shardName, err)
-	}
-
-	if err := newPropertyDeleteIndexHelper().ensureBucketsAreRemovedForNonExistentPropertyIndexes(index.path(), shardName, class); err != nil {
-		return nil, fmt.Errorf("shard %q: remove nonexistent property index buckets: %w", shardName, err)
 	}
 
 	if err := newVectorDropIndexHelper().ensureFilesAreRemovedForDroppedVectorIndexes(index.path(), shardName, class); err != nil {
@@ -155,7 +152,12 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 	if err != nil {
 		return nil, fmt.Errorf("open metadata db for shard %q: %w", s.ID(), err)
 	}
-	s.mapping = newVectorIndexMapping(s.metadataDB)
+	s.manifest = vectormanifest.New(vectormanifest.Config{
+		DB:           s.metadataDB,
+		ShardDir:     s.path(),
+		RemoveBucket: s.removeBucket,
+		Logger:       index.logger.WithField("shard", s.ID()),
+	})
 
 	if err := s.sweepChangelogDir(); err != nil {
 		return nil, fmt.Errorf("sweep changelog dir for shard %q: %w", s.ID(), err)
@@ -169,7 +171,13 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 	// Ahead of initNonVector because reconciliation renames directories: a bucket
 	// opened at a name it is about to move would serve the wrong data.
 	s.finalizeLegacyMigrations(class)
-	s.reconcileMigrationRecords(ctx, class)
+	recovered := s.reconcileMigrationRecords(ctx, class)
+	s.restoreMigratedOverlays(class, reindexer.UnbuildableFaults())
+
+	if err := newPropertyDeleteIndexHelper().ensureBucketsAreRemovedForNonExistentPropertyIndexes(
+		index.path(), shardName, class, s.migratedIndexStands); err != nil {
+		return nil, fmt.Errorf("shard %q: remove nonexistent property index buckets: %w", shardName, err)
+	}
 
 	markInFlightRangeableMigrationsNotReady(s)
 
@@ -192,7 +200,12 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		s.index.logger.Printf("Created shard %s in %s", s.ID(), time.Since(start))
 	}
 
-	_ = s.reindexer.RunAfterLsmInit(ctx, s)
+	// This ignores ctx's cancellation because a lazy load's client can disconnect mid-load.
+	// Otherwise OnAfterLsmInit fails on the cancelled ctx, and AbandonUnarmed marks the
+	// migration Unmirrored, so it is never swapped in and has to be resubmitted.
+	if unarmed, err := s.armRecoveredMigrations(context.WithoutCancel(ctx), recovered); err != nil {
+		s.holdReadOnlyForUnarmed(unarmed, err)
+	}
 	return s, nil
 }
 
