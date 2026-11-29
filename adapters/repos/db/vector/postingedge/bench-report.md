@@ -4623,6 +4623,88 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Archivos:** `testdata/bench/two-step-sim/round3/`, con el código de la simulación, el guion, el lector, y de cada tamaño los resultados y el veredicto que imprime el lector (`gate.txt`). El código vive en la rama local de diagnóstico, `ca7a4006e1`, sin subir.
 
+#### Mejora incremental por bloques de postings: simulación, y su puerta (pre-registro, 29 de noviembre a las 17:04, por encargo del usuario; antes de escribir el código; nada se compila hasta que acabe el recrecimiento de la base)
+
+**El encargo** (del usuario, a las 16:50). Una simulación más, de una idea distinta de las anteriores. Se escribe ahora sin compilar; se compila y se lanza en el hueco tras el recrecimiento de la base, sin retrasar el resumen del lunes.
+- **El mecanismo.** El insert solo asigna y escribe, con avisos. Un trabajador de fondo repite pasadas: elige un posting semilla (el que más vectores recientes o cambios tiene), carga con él sus G−1 postings más cercanos con los que aún no se ha cruzado desde su último cambio, calcula todos contra todos dentro del bloque y actualiza las aristas en las dos direcciones con la regla de hoy. Una pareja de postings queda asentada cuando la pasada cambia menos de un umbral de aristas, y se reabre si alguno recibe vectores o borrados.
+- **1. Curva de convergencia:** recall y cargas a 0.95 y 0.99 según cada posting se ha cruzado con sus 16, 32, 64, 128 y 256 vecinos más cercanos. Tres puntos de partida: el 5 % y el 10 % más reciente sin aristas, y todo el índice sin aristas (construcción desde cero).
+- **2. Coste por vector hasta cada punto de la curva:** distancias calculadas, cargas y lecturas. Con G = 8 y 16.
+- **3. Micro-benchmark del núcleo por bloques:** todos contra todos entre los códigos de dos postings en memoria contigua, con el núcleo de hoy y con un prefiltro barato código contra código más distancia exacta sobre los mejores, usando los vectores exactos del bloque ya cargados. Para el prefiltro, cuántos candidatos hay que guardar para no perder vecinos.
+- **4. Cuántas aristas cambia cada pasada,** para fijar el umbral de parada.
+- **Barrido de G:** 4, 8, 16 y 32, y para cada uno qué fracción de las parejas de postings del bloque aporta alguna arista. Y una variante que dentro del bloque solo cruza las parejas cercanas entre sí, por distancia entre centroides, y se salta el resto.
+- **La puerta,** la misma de la búsqueda conjunta: pasa si se llega a dentro del 5 % a 0.95 y del 10 % a 0.99 del índice de hoy con un tercio o menos de la CPU por vector del insert de hoy y un quinto o menos de sus cargas, a 1M y a 10M. Y en qué punto de la curva se cruza cada umbral.
+
+**Los índices.** Los dos de las tandas anteriores, desde clones: 1M (dbpedia, 1 536 dimensiones, 990 000 vectores, 4 107 postings) y 10M (wiki-dpr, 768, 40 284 postings). La partición es la de hoy; las aristas se rehacen en la copia en memoria. 1 000 queries, la búsqueda del índice.
+
+**Cómo leo el mecanismo** (*mío* todo lo que el encargo no fija).
+- **Los vecinos de un posting** son los demás postings por distancia entre centroides, de más cerca a más lejos. «Cruzarse con sus K vecinos» es haber pasado por un bloque con cada uno de sus K más cercanos.
+- **Etapas.** La simulación corre por etapas K = 16, 32, 64, 128 y 256. En la etapa K, a un posting le quedan por cruzar los de sus K más cercanos con los que no se ha cruzado. La etapa acaba cuando a ninguno le queda nada, y ahí se mide el punto de la curva.
+- **La semilla** es el posting con más vectores por conectar entre los que tienen algo por cruzar en la etapa; a igualdad, el de menor número. El bloque es la semilla y sus G−1 más cercanos por cruzar, de más cerca a más lejos. Si quedan menos, el bloque es más pequeño.
+- **Dentro del bloque, entero:** se cruzan todas las parejas de postings del bloque que no se hayan cruzado ya, también las que no son de la semilla, estén cerca o lejos. Es el mecanismo como está escrito.
+- **Dentro del bloque, solo las cercanas** (la variante): de las parejas que no son de la semilla solo se cruzan aquellas en que uno está entre los K más cercanos del otro, con el K de la etapa. Las demás se saltan y no cuentan como cruzadas.
+- **Cruzar una pareja:** cada vector por conectar de un posting ordena a los miembros del otro con el núcleo, se queda con los C mejores de todo el bloque, los compara exactos con los vectores del bloque ya cargados, y cada pareja de vectores comparada se ofrece a las listas de los dos.
+- **La regla de hoy, en las dos direcciones.** Es la del insert, sin nada nuevo:
+  - **Un vector que se conecta por primera vez** (los recientes, y todos en la construcción desde cero) guarda los 16 más cercanos de cuanto ha visto, contando a los de su propio posting, que cruza consigo mismo en su primer bloque. Sus aristas son los de fuera de su posting.
+  - **Un vector ya conectado por el insert de hoy** recibe una oferta como una arista inversa: su lista no crece, entra si mejora a la peor, y una lista vacía no recibe a nadie.
+- **Cuando la pareja se reabre por vectores recientes, qué se cruza.** El encargo dice todos contra todos. Con el 5 % reciente eso rehace el cálculo de los veinte que ya estaban por cada uno que llega. Corro las dos cosas y las cuento aparte:
+  - **Todos contra todos,** como está escrito: todos los miembros de los dos postings.
+  - **Los recientes contra todos** (*mío*): solo los vectores por conectar de cada posting contra todos los miembros del otro, en las dos direcciones. Es lo que hace falta si los antiguos ya estaban cruzados entre sí.
+- **Asentar y reabrir.** En la simulación no llega nada mientras corre, así que cada pareja se cruza una vez: una segunda pasada no vería a nadie nuevo. Lo que mido para el umbral de parada es cuántas aristas cambia cada cruce según lo lejos que está la pareja (punto 4): de ahí sale hasta qué vecino merece seguir.
+- **Los avisos no se simulan** más allá del punto de partida, que ya está medido (el 5 % y el 10 % pendientes sobre avisos: +3.5 % y −0.1 %, y +4.3 % y +5.9 % a 1M; +2.9 % y +9.2 %, y +7.9 % y +14.3 % a 10M). En la curva un reciente está sin aristas hasta su primer bloque y con las que lleve desde entonces.
+
+**Los dos núcleos.**
+- **El de hoy:** el estimador del índice, el vector exacto de uno contra el código del otro, que es lo que usa el constructor en lote. Una llamada por dirección. C = 32 por vector y bloque.
+- **El prefiltro:** código contra código, los bits que difieren entre los dos códigos de búsqueda, sin el vector exacto. Una cuenta sirve a las dos direcciones. C = 64 por vector y bloque. Si el micro-benchmark dice que con 64 se pierde más de un 2 % de los vecinos, las corridas con prefiltro quedan como cota inferior y lo digo.
+- **Cuánto guardar** (punto 3): sobre bloques de G = 8 y de G = 16, para cada vector, qué parte de sus vecinos del bloque queda entre los C mejores del prefiltro, con C = 4, 8, 16, 32, 64, 128 y 256. «Vecinos» de dos maneras: los 16 más cercanos exactos del bloque, y los miembros del bloque que mejoran a la peor arista que el vector tiene hoy, que son los que acabarían en su lista. Lo mismo con el núcleo de hoy, al lado.
+- **Lo que cronometra el micro-benchmark:** dos postings copiados a memoria contigua, códigos y vectores, un solo hilo. Nanosegundos por distancia con el núcleo de hoy (con la creación del estimador dentro), por pareja con el prefiltro, y por distancia exacta. Parejas a distancia de vecino 1, 8, 32 y 128.
+
+**Las corridas.** No cabe todo con todo: la construcción desde cero a 10M con el núcleo de hoy es una hora por corrida. Lo que corro, y lo que no:
+
+| | 1M | 10M |
+| --- | --- | --- |
+| desde cero, solo cercanas, núcleo de hoy, hasta K = 256 | G = 8 y 16 | G = 8 |
+| desde cero, solo cercanas, prefiltro, hasta K = 256 | G = 8 | G = 8 y 16 |
+| desde cero, bloque entero, hasta K = 64 | G = 4, 8, 16 y 32, núcleo de hoy | G = 4, 8, 16 y 32, prefiltro |
+| desde cero, bloque entero, hasta K = 256 | G = 8, núcleo de hoy | no |
+| 5 % y 10 % recientes, recientes contra todos, solo cercanas, núcleo de hoy, hasta K = 256 | G = 8 y 16 | G = 8 y 16 |
+| lo mismo con prefiltro | G = 8 | G = 8 |
+| 5 % reciente, todos contra todos, solo cercanas, núcleo de hoy, hasta K = 256 | G = 8 | no |
+
+- **El barrido de G con el bloque entero llega a K = 64,** no a 256: más allá las parejas lejanas del bloque multiplican el trabajo y la corrida no cabe. La fracción de parejas que aporta alguna arista la doy por etapa hasta ahí, y a 1M con G = 8 hasta 256.
+- **A 10M, todos contra todos con recientes no se corre:** su trabajo es el de la construcción desde cero repartido entre el 5 % de los vectores. La corrida de 1M dice si su índice final es el de la construcción desde cero, como espero.
+- **Con solo las cercanas el trabajo no depende de G,** solo las cargas: por eso a 10M el núcleo de hoy va con un solo G.
+
+**Lo que mido en cada corrida.**
+- **En cada etapa:** recall y cargas a 0.95 y a 0.99, y la malla a ef fijo, del índice como queda.
+- **Coste acumulado hasta la etapa, por vector conectado** (por reciente en los puntos de partida del 5 y del 10 %; por vector del índice desde cero): distancias por código, distancias exactas, postings cargados (G por bloque), vectores exactos leídos (los de los postings del bloque) y bloques. Y la CPU del proceso en los cruces, usuario y sistema aparte, con todos los procesadores.
+- **Por cruce de pareja:** las aristas que cambia en cada lado, por tramo de distancia de vecino (1 a 16, 17 a 32, 33 a 64, 65 a 128, 129 a 256, y más allá), y si es de la semilla, cercana o lejana. De ahí salen el punto 4 y la fracción de parejas que aporta alguna arista para cada G.
+
+**La puerta** (del usuario; *mía* la lectura).
+- **Calidad:** las cargas del índice a 0.95 no más de un 5 % por encima de las del índice de hoy, y a 0.99 no más de un 10 %, medido en la misma corrida (a 1M, 18.51 y 69.60; a 10M, 19.53 y 62.90). Doy el primer K en que se cumple.
+- **CPU:** la de los cruces hasta ese K, medida, más la llegada (buscar el centroide y la lista provisional: 0.69 ms a 1M y 1.13 a 10M, de las medidas del 28 y del 29), por vector conectado. Un tercio o menos de un insert de hoy: 3.13 ms a 1M (de 9.4 con 8 llamadores) y 5.77 a 10M (de 17.3 de media). Digo también contra 7.7 y 19.3.
+- **Cargas:** los postings cargados por vector conectado hasta ese K, un quinto o menos de las de un insert de hoy: 12.4 a 1M y 21.8 a 10M.
+- **Decide el insert:** los puntos de partida del 5 % y del 10 % reciente. Pasa si una misma configuración (G, variante, núcleo y qué se cruza) cumple las tres cosas con los dos, a 1M y a 10M. La construcción desde cero la doy al lado con los mismos umbrales.
+- **Si solo pasa con «los recientes contra todos»,** que es mío, lo digo con las dos a la vista y no doy la puerta por pasada por mi cuenta.
+
+**Lo que espero** (*mío*, antes de escribir el código).
+- **Cargas por vector:** muy por debajo del quinto. Desde cero, menos de 1 por vector; con el 5 % reciente, entre 5 y 12 por reciente a K = 256 con G = 8, y la mitad con el 10 %.
+- **Calidad desde cero:** el umbral se cruza entre K = 64 y K = 128, y a K = 256 queda como los eventos con la regla del lote de esta tarde o algo peor, porque el bloque mira alrededor del centroide y no del vector.
+- **Calidad con recientes:** dentro del umbral ya en K = 16 o 32 a 1M; a 10M el 10 % reciente necesita más, 64 o 128.
+- **CPU con el núcleo de hoy, desde cero a K = 256:** unos 3.2 ms por vector a 1M y 3.7 a 10M, lo de la regla del lote. A 1M queda justo en el tercio, a un lado o al otro; a 10M, dentro.
+- **CPU con recientes contra todos:** el doble por reciente que desde cero al mismo K, menos lo que ahorre parar antes.
+- **El prefiltro:** entre 5 y 10 ns por pareja contra 35 a 50 del núcleo de hoy, y hacen falta de 64 a 128 guardados para no perder más de un 2 %.
+- **Parejas que aportan alguna arista:** casi todas las de la semilla hasta K = 64, y menos de la mitad de las lejanas con G = 32.
+- **El umbral de parada:** los cruces más allá del vecino 128 cambian menos de una arista por cada cien vectores de la pareja.
+
+**Lo que no es comparable, dicho antes.**
+- **La CPU del insert de hoy** lleva escrituras, diario, splits y concurrencia; la de los cruces, no. La de la llegada la sumo de otras medidas.
+- **No mide:** escrituras, lecturas en frío, el trabajador compitiendo con los inserts, splits de un posting a medio cruzar, ni la búsqueda mientras se cruza.
+- **Quitar aristas no es no haberlas tenido nunca,** como en las tandas anteriores.
+- **Una tirada por celda.** Doy la malla a ef fijo además de los puntos.
+- **El prefiltro en la simulación cuenta cada pareja dos veces,** una por dirección; un núcleo simétrico la contaría una. Doy las dos cifras.
+
+**Orden y duración.** Al acabar el recrecimiento (hacia la 01:00): compilar, humo a 100k de cada invocación, y una cadena cronometrada. Primero 1M entero, algo más de una hora; después 10M, unas tres horas, con las corridas baratas antes que la de una hora. Si la cadena se alarga más allá de las 07:30, la corto y digo qué falta.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
