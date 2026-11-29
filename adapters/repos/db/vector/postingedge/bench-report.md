@@ -4209,6 +4209,76 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Horas:** el 10M acaba hacia las 11:15, 1M con 1 llamador hacia las 12:50 y las repeticiones hacia las 14:40.
 
+#### Insert en dos tiempos, última simulación: eventos con la regla del lote, y su puerta (pre-registro, 29 de noviembre a las 09:23, por encargo del usuario; antes de escribir el código)
+
+**El encargo** (del usuario, a las 09:13, con el 10M de `next` creciendo). Una última simulación del insert en dos tiempos, con la variante que ninguna puerta probó entera: eventos que conectan con la regla del lote. Corre detrás de la cadena en curso, sin retrasar las repeticiones ni el resumen del lunes.
+1. **Por oleadas (10), a 1M y a 10M:** cada oleada llega con avisos y se conecta con la regla del lote. Cada pendiente mira los 256 postings más cercanos a él (320 a 10M), con aristas inversas hacia los antiguos. Pendientes por evento: 16 y 32 a 1M; 12 a 10M, que es lo que aguantan los avisos.
+2. **Mide:** recall y cargas a 0.95 y 0.99 del índice final; y CPU, cargas y lecturas exactas por vector de los eventos, con la implementación del constructor en lote y no con fuerza bruta.
+3. **Referencias al lado:** el índice crecido de hoy y el índice en lote del mismo tamaño.
+4. **Puerta:** pasa si el índice final queda dentro del 5 % de cargas del índice en lote del mismo tamaño, a 0.95 y a 0.99, con CPU por vector no mayor que 1.5 veces la fase de aristas del lote. Aparte, cuánto queda frente a hoy.
+5. **Si pasa,** no se prototipa todavía: el diseño en una página y la estimación de inserts por segundo a 1M y a 10M, para decidir el lunes.
+
+**Los índices.** Los dos de las tandas anteriores, desde clones: 1M (dbpedia, 1 536 dimensiones, 990 000 vectores, doc ids densos) y 10M (wiki-dpr, 768). Se quitan todas las aristas y se rehacen como dice el encargo, en la copia en memoria. 1 000 queries, la búsqueda del índice.
+
+**Cómo leo «por oleadas» y «pendientes por evento»** (*mío*). Las dos cosas no encajan sin más: una oleada de un décimo deja 24 pendientes por posting, que no son ni 16, ni 32, ni 12. Corro las dos lecturas y la puerta se lee sobre las dos.
+- **Por disparador:** los vectores llegan en su orden. Un posting lanza un evento cada vez que junta m pendientes, y el evento ve lo que ha llegado hasta ese momento. Al final, un evento por posting conecta los que queden. Es como correría, y nunca hay más de m pendientes por posting. Las diez oleadas quedan como los diez tramos del orden de llegada en que doy el coste. Con m = 16 y 32 a 1M y 12 a 10M.
+- **Por oleadas enteras:** llega un décimo de los vectores y después se conectan todos, posting a posting, viendo la oleada entera. Aquí el número de pendientes por evento no cambia el índice, solo cómo se reparten las cargas y las lecturas: las doy para eventos de 16 y de 32 a 1M y de 12 a 10M.
+- **Si las dos lecturas dan veredictos distintos,** lo digo con las dos a la vista y no doy la puerta por pasada por mi cuenta.
+
+**La regla del lote dentro de un evento** (leída en `buildEdges`; *mío* lo que el encargo no fija).
+- **Candidatos de un pendiente:** los miembros ya llegados de los postings de sus G centroides más cercanos, G = 256 a 1M y 320 a 10M, que son los del constructor en cada tamaño. Los busca en el grafo de centroides del índice.
+- **Se ordenan por código** contra su vector exacto, los R mejores se comparan exactos, y de los 16 más cercanos los de fuera de su posting son sus aristas. R es el del constructor: 64 a 1M y 256 a 10M.
+- **Aristas inversas hacia los antiguos:** después entra en las listas de sus vecinos de fuera de su posting que ya están conectados, con la regla del insert: la lista no crece, entra si mejora a la peor, y una lista vacía no recibe a nadie. No entra en la lista de un vector que sigue pendiente: su evento la rehace.
+- **Los avisos no se simulan:** el evento sustituye la lista provisional y borra los avisos, así que no cambian el índice final ni el coste del evento. Su coste al llegar ya está medido (61 µs por vector a 1M, 47 a 10M). Lo que aguanta la búsqueda con pendientes sobre avisos se midió sobre el índice de hoy, no sobre uno hecho así: queda en lo que esta simulación no mide.
+
+**El coste de los eventos.**
+- **Con la implementación del constructor:** la rutina de `buildEdges` para un vector. El evento recorre los códigos de cada posting seguidos, con el estimador y el top R del constructor, y compara exactos sobre el fichero de vectores. Los centroides de cada pendiente se buscan en el grafo de centroides, no contra todos, con su reloj aparte. Los pendientes de un evento comparten casi todos sus postings, como los vectores consecutivos del constructor.
+- **La pasada de «la regla del lote» de ayer** costó 3.71 ms por vector a 1M, contra 1.88 del constructor. Buscaba los centroides dentro del reloj y leía los vectores del fichero; no sé cuánto de la diferencia es eso. La pasada de referencia de abajo lo dice.
+- **Por vector conectado:** CPU del proceso (usuario y sistema aparte), con la búsqueda de sus centroides dentro y dicha aparte; candidatos por código; comparaciones exactas; aristas propias e inversas.
+- **Por evento, repartido entre sus pendientes:** postings distintos que carga (los de todos sus pendientes juntos), vectores exactos distintos que lee (el del propio pendiente es uno más), y postings distintos en los que escribe una inversa.
+- **La CPU que decide es la del último décimo** (*mío*). En la simulación el posting de cada vector es el de hoy, así que en los primeros décimos los postings tienen pocos miembros y el evento sale barato por construcción. En el último tienen su tamaño. Doy los diez.
+- **Junto al insert de hoy:** su CPU, sus cargas y sus lecturas exactas por vector, de las medidas publicadas.
+
+**La referencia de CPU: la fase de aristas del lote.**
+- **A 1M está medida:** 1.88 ms por vector (el constructor sobre los mismos 990 000 vectores; no incluye buscar los centroides, que es de su asignación).
+- **A 10M no está medida.** La mido con la rutina del evento: la regla del lote sobre uno de cada veinte postings del índice de 10M, con todos los miembros presentes y los centroides buscados fuera del reloj. La misma pasada a 1M dice si esa rutina cuesta lo que el constructor: si se aparta más de un 15 % de 1.88 ms, lo digo, y la referencia de 10M es una estimación que trato como tal.
+
+**Las referencias de calidad.**
+- **Hoy:** el índice crecido, medido en la misma corrida. A 1M ayer, 18.51 y 69.60 cargas; a 10M, 19.53 y 62.90.
+- **El lote a 1M:** construido ahora con el constructor de la base sobre los mismos 990 000 vectores (un índice persistente con toda la base en lote) y medido con las mismas 1 000 queries y la misma búsqueda. La celda de v4.0 que usé ayer (18.59 y 76.30) era con 5 000 queries.
+- **El lote a 10M:** la celda de v4.0 con rescore 150 y las mismas 1 000 queries, 20.70 y 88.87 cargas. Rehacerlo son 3.8 horas y no lo hago.
+- **Al lado, sin decidir:** la regla del lote de una vez sobre la partición de hoy, sin oleadas ni inversas (a 1M ayer: +4.9 % y −3.7 % frente a hoy). A 10M solo si queda tiempo: es otra hora.
+
+**La puerta** (del usuario; *mía* la lectura).
+- **Calidad:** las cargas del índice final a 0.95 y a 0.99, las dos, no más de un 5 % por encima de las del lote del mismo tamaño.
+- **CPU:** la del último décimo, con todo lo que hace el evento, no mayor que 1.5 veces la fase de aristas del lote: 2.82 ms a 1M.
+- **Pasa** si pasa a 10M con 12 pendientes y a 1M con 16 o con 32, en las dos lecturas. Digo aparte cuál de los dos tamaños de evento pasa a 1M.
+- **Frente a hoy,** aparte y sin decidir: las cargas del índice final a 0.95 y a 0.99 contra las del crecido.
+
+**Lo que espero** (*mío*, antes de escribir el código).
+- **A 0.99 pasa con holgura** en los dos tamaños: la regla del lote sobre esta partición ya quedó por debajo de hoy a 1M, y el lote necesita un 10 % más que hoy a 1M y un 41 % más a 10M.
+- **A 0.95 queda entre un 2 y un 7 % por encima del lote:** no sé de qué lado del 5 %. Es la condición que decide.
+- **Frente a hoy:** entre +3 y +7 % a 0.95 y entre −4 y +5 % a 0.99.
+- **CPU del último décimo:** entre 1.1 y 1.4 veces la fase de aristas, unos 2.1 a 2.6 ms a 1M.
+- **Cargas por vector:** con 16 pendientes a 1M, entre 20 y 30 (hoy un insert carga 62); con 32, la mitad. A 10M con 12 pendientes, entre 35 y 50 (hoy 109).
+- **Lecturas exactas:** a 1M, entre 30 y 45 por vector con 16 pendientes (hoy 64). A 10M, con 256 comparados, entre 120 y 180: no menos que las 150 de hoy.
+- **Las dos lecturas** darán el mismo veredicto, con la de oleadas enteras uno o dos puntos mejor.
+
+**Lo que no es comparable, dicho antes.**
+- **El posting de cada vector es el de hoy,** tras los splits. En los primeros décimos un pendiente mira 256 postings casi vacíos, donde un índice de ese tamaño miraría 256 llenos: juega en contra de los eventos.
+- **El lote de 10M** es el prototipo de v4.0, con su arnés y otra sesión.
+- **La CPU del evento** lee los vectores exactos de un fichero mapeado; el constructor los tiene en memoria.
+- **No mide:** escrituras, concurrencia, lecturas en frío, ni la búsqueda mientras hay pendientes sobre un índice hecho así. Tampoco los splits: un evento sobre un posting que se está partiendo.
+
+**Orden y duración.** Al acabar la cadena en curso (hacia las 14:40): compilar, humo a 100k de cada invocación, y una cadena cronometrada. A 1M, unos 40 minutos: construir el lote, y las pasadas. A 10M, unas dos horas y media. El resumen del lunes lo escribo mientras corre.
+
+#### Defecto conocido de la base: la parada de 345 ms a 10M, arreglada en `next` (29 de noviembre a las 09:23, por indicación del usuario)
+
+**La base se queda como está,** congelada en `8ed921ed59`, con este defecto anotado.
+- **Qué es:** a 10M, con 8 llamadores insertando, una query espera hasta 345 a 355 ms por el cerrojo del índice. Lo retiene un lote que escribe de una vez unas 2 150 filas de aristas por presupuesto, cada 34 a 38 s. El p99 de esa espera es de 5.5 a 5.7 ms.
+- **Arreglado en `next`** por las palancas A: el lote aplicado en trozos de 8 y una cuota de 2 filas por presupuesto por retención. Medido sobre clones del 10M: máximo 39.3 ms y p99 1.40. Con la palanca D además, máximo 19.9 y p99 1.60.
+- **Ojo:** en el código de `next` las palancas están apagadas por defecto. El arreglo existe y está medido, pero no actúa hasta encenderlas, que es una línea por palanca y decisión del usuario.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
