@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04. Cada cifra sale de las secciones del 27 al 29 de abajo. El recrecimiento de la base a 10M corre desde las 15:57 del 29 y su fila lleva la cifra de la noche del 27 hasta que acabe.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. La simulación de la mejora incremental por bloques corre desde las 00:12 del 30, con corte a las 07:30; su resultado entra aquí al acabar.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -19,23 +19,23 @@
 | lo mismo, 1 llamador | 185 | 199 con tres palancas, otra sesión y otro binario: +7.7 % | sin medir este fin de semana | 1M |
 | lo mismo, en `none` | 428 | sin medir | | 1M |
 | por un shard, con el objeto y el vector en el reloj | 628 | sin medir | 8 532 y 5 388: 13.6 y 8.6 veces | 1M |
-| inserts por segundo, 8 llamadores | 314.6 (noche del 27) | 379.9 con tres palancas: **+20.7 %**, del que es de las palancas entre un 11 y un 16 % | 4 450 y 3 036: 14.1 y 9.7 veces la base, 11.7 y 8.0 veces `next` | 10M, 768d |
-| CPU por insert | 17.3 ms | 15.9 ms | por un shard a 1M, 1.48 ms por objeto frente a 10.25 | 10M |
+| inserts por segundo, 8 llamadores | 340.3 con el binario de `next` y las palancas apagadas (noche del 29); 314.6 la noche del 27, con menos caché de disco | 379.9 con tres palancas: **+11.6 %** | 4 450 y 3 036: 13.1 y 8.9 veces la base, 11.7 y 8.0 veces `next` | 10M, 768d |
+| CPU por insert | 17.4 ms | 15.9 ms: −8.9 % | por un shard a 1M, 1.48 ms por objeto frente a 10.25 | 10M |
 | espera de una query por el índice mientras se inserta: p99 y máximo | 5.5 a 5.7 ms, y 345 a 355 ms | 1.60 y 19.9 ms con las cuatro; 1.40 y 39.3 con las dos del lote | sin medir | 10M, sobre clones |
-| el índice crecido: cargas a 0.95 y a 0.99 | 19.53 y 62.90 | 19.09 y 57.00: el mismo índice, a igual ef | | 10M |
+| el índice crecido: cargas a 0.95 y a 0.99 | 19.53 y 62.90 la noche del 27; 20.67 y 62.08 la del 29 | 19.09 y 57.00: el mismo índice, a igual ef; las 57.00 son la tirada baja de tres | | 10M |
 | lo mismo | 18.74 y 72.44 | de 17.3 a 19.0, y de 67.3 a 79.5, en diez crecimientos con su binario: el punto de 0.99 no separa, y a ef 160 todos dan de 0.9888 a 0.9910 de recall | | 1M |
 | búsqueda en frío a 0.95 con 1 hilo, el índice crecido | 6.64 ms, y 5.68 reorganizado: 1.65 y 1.41 veces el lote (4.02) | sin medir: las palancas no tocan el formato ni la búsqueda | 92.62 ms, y 35.62 leyendo de 8 en 8 (lote, v4.0) | 10M |
 | lo mismo | 4.52 ms, y 4.17 reorganizado: 1.25 y 1.15 veces el lote (3.63) | sin medir | | 1M |
 
 **Lo que se puede decir.**
-- **HFresh inserta entre 7 y 14 veces más rápido,** según el tamaño y dónde se pare el reloj. `next` recorta eso poco: de 14.1 a 11.7 veces a 10M.
+- **HFresh inserta entre 7 y 14 veces más rápido,** según el tamaño y dónde se pare el reloj. `next` recorta eso poco: de 13.1 a 11.7 veces a 10M.
 - **`next` gana donde se nota junto a las queries:** la parada de 345 ms de la base a 10M queda en 20 ms, y el p99 en 1.6. Es el defecto conocido de la base, arreglado en `next`.
-- **En inserts gana un 6 % a 1M y entre un 11 y un 16 % a 10M,** casi todo de la marca por posting. El 20.7 % medido a 10M lleva dentro una noche con menos caché de disco para la base.
+- **En inserts gana un 6 % a 1M y un 12 % a 10M,** casi todo de la marca por posting: 11.6 % medido contra la base del mismo binario, y entre 10.5 y 12.4 % en los millones en que ninguna de las dos lee apenas del disco. El 20.7 % de la primera medida llevaba dentro una noche con menos caché de disco para la base.
 - **El índice que deja es el mismo:** a igual ef, las mismas cargas y el recall dentro de lo que se mueve una tirada.
 - **El insert en dos tiempos queda sin puerta pasada, tres de tres.** La última, eventos con la regla del lote: la calidad pasa (a 1M mejora al índice de hoy, a 10M lo iguala) y la CPU no, 2.0 veces la fase de aristas del lote con el límite en 1.5; tampoco ahorra cargas a 10M.
 
 **Lo que falta.**
-- **La base a 10M con el mismo binario que `next`:** corre ahora; espero entre 330 y 345 inserts por segundo. Hasta entonces el par de 10M no es limpio.
+- **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
 - **Un crecimiento entero a 10M con las cuatro palancas:** el de `next` fue con tres, sin la del split.
 - **La palanca del split que lee antes, sin cerrar:** la regla la deja limpia por una tirada de tres (68.2 cargas a 0.99, y las otras dos 77.6 y 79.5, contra 67.3 a 69.1 sin palancas). No distingo la palanca de la tirada; harían falta unas veinte tiradas por brazo o una medida a ef fijo con más queries.
 - **`next` por un shard, en `none`, y su búsqueda en frío:** sin medir.
@@ -4730,6 +4730,74 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **Las paradas valen también para la construcción desde cero,** incluido el barrido de G con el bloque entero: si se corta antes de K = 64, la fracción de parejas que aporta alguna arista llega hasta donde llegó, y lo digo.
 
 **Lo que espero con estas reglas** (*mío*): a 1M no se corta por cargas ninguna de las que deciden. Por CPU, las de recientes con el núcleo de hoy se cortarían hacia K = 128 si a esa altura la calidad siguiera fuera; espero que entre antes, en K = 16 o 32, y entonces siguen hasta 256. 10M se corre.
+
+**Compilada y lanzada** (30 de noviembre, al acabar el recrecimiento de la base a las 00:07).
+- **El código compiló a la primera** a las 00:08, sin cambios desde que se escribió y se leyó; queda en la rama local de diagnóstico (`a4ef1b367d`).
+- **El humo pasó a las 00:11,** sobre el índice de 100k: los ocho grupos, las paradas por CPU, por cargas y por hora forzadas una vez cada una, la otra manera de formar los bloques, y el lector con su decisión. Sus cifras no son resultado de nada.
+- **La cadena corre desde las 00:12,** con la máquina en reposo y corte a las 07:30: 1M primero, y 10M si el lector no escribe un «no».
+
+#### La base a 10M otra vez, con el binario de `next`: 340.3 inserts por segundo, y `next` queda un 11.6 % por encima (30 de noviembre a las 00:20; corrida del 29 a las 15:57 al 30 a las 00:07)
+
+**Qué se corrió.** Lo pre-registrado en la sección de `next` a 10M: el mismo crecimiento, con el binario de `next` y las cuatro palancas apagadas, 8 llamadores, la misma invocación y el mismo disco. La máquina no durmió en toda la corrida.
+
+| | base, noche del 27 | base otra vez, noche del 29 | `next` con tres palancas, noche del 28 |
+| --- | --- | --- | --- |
+| inserts por segundo | 314.6 | **340.3** | 379.9 |
+| segundos de inserts | 31 785 | 29 382 | 26 325 |
+| CPU por insert | 17.29 ms | 17.44 ms | 15.89 ms |
+| leído del disco en toda la corrida | 4 589 GB | 1 056 GB | 886 GB |
+| splits | 40 241 | 40 372 | 40 205 |
+| postings repartidos | 80 525 | 80 787 | 80 453 |
+| filas escritas por presupuesto | 751 893 | 746 788 | 753 614 |
+| en disco | 38.1 GB | 38.7 GB | 38.4 GB |
+| 0.95: ef, recall, cargas | 24, 0.9514, 19.53 | 26, 0.9512, 20.67 | 23, 0.9508, 19.09 |
+| 0.99: ef, recall, cargas | 106, 0.9901, 62.90 | 105, 0.9900, 62.08 | 95, 0.9900, 57.00 |
+
+**`next` frente a la base del mismo binario: +11.6 % de inserts** (379.9 contra 340.3), con un 8.9 % menos de CPU por insert. El 20.7 % publicado el 29 era contra la base de la noche del 27.
+
+**Por millón de vectores,** la base otra vez y `next`:
+
+| millón | base otra vez, inserts/s | `next` | | CPU por insert, ms: base otra vez | `next` | leído por insert, KB: base otra vez | `next` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 530.2 | 595.0 | +12.2 % | 11.94 | 10.72 | 14 | 12 |
+| 2 | 422.4 | 472.3 | +11.8 % | 14.89 | 13.43 | 8 | 13 |
+| 3 | 383.3 | 430.4 | +12.3 % | 16.16 | 14.55 | 9 | 24 |
+| 4 | 361.6 | 399.7 | +10.5 % | 17.13 | 15.51 | 13 | 26 |
+| 5 | 342.3 | 380.8 | +11.2 % | 17.88 | 16.10 | 18 | 26 |
+| 6 | 325.2 | 365.6 | +12.4 % | 18.37 | 16.75 | 44 | 29 |
+| 7 | 308.4 | 350.4 | +13.6 % | 18.91 | 17.51 | 126 | 28 |
+| 8 | 304.4 | 336.4 | +10.5 % | 19.75 | 18.14 | 49 | 48 |
+| 9 | 284.9 | 308.6 | +8.3 % | 19.74 | 17.79 | 239 | 365 |
+| 10 | 268.6 | 305.4 | +13.7 % | 19.65 | 18.31 | 537 | 281 |
+
+**Si el par vale, por la regla que puse: entero no.**
+- **El compresor pasó de 3 GB** desde las 20:25, mediado el séptimo millón, y siguió por encima a ratos hasta el final: entre 1.3 y 4.3 GB en la corrida, por encima de 3 en un 24 % de las lecturas. La noche de `next` fueron de 0.8 a 2.8.
+- **La caché de ficheros,** quitada la primera décima de la corrida, estuvo entre 28.5 y 36.8 GB, por debajo de 30 en un 7 % de las lecturas. La noche de `next`, con la misma ventana, entre 29.9 y 37.6 (el 29 publiqué 30.7 de mínimo).
+- **No sé qué ocupó el compresor desde las 20:25.** El monitor guarda la memoria de la máquina, no de quién es. No había otra medida ni compilación en marcha.
+- **Por la regla, comparo los millones en que las dos leen menos de 50 KB por insert:** del 1 al 6, y el 8. Ahí `next` hace entre un 10.5 y un 12.4 % más de inserts, con entre un 8.2 y un 10.2 % menos de CPU por insert.
+- **Los otros tres millones** (7, 9 y 10) dan +13.6, +8.3 y +13.7 %, con el disco mezclado en un sentido o en el otro: en el 7 y el 10 lee más la base, y en el 9 lee más `next`.
+
+**Qué cambia de lo publicado.**
+- **La parte de las palancas a 10M es un 12 %,** no «entre un 11 y un 16 %»: 11.6 % medido, y entre 10.5 y 12.4 % donde el disco no cuenta. Coincide con el 11 % que salió sobre clones del 10M ya crecido.
+- **El 14.4 a 15.6 % de los cuatro primeros millones** contra la noche del 27 llevaba dentro de 2 a 4 puntos que no eran de las palancas. La base de esta noche va entre un 2.0 y un 3.7 % más rápida que la del 27 en esos millones con la misma CPU por insert (11.94 contra 11.90 en el primero, 17.13 contra 17.37 en el cuarto), leyendo menos del disco: de 8 a 14 KB por insert contra 20 a 39.
+- **La base del 27 queda como una noche con menos caché de disco,** no como otro código: desde el sexto millón esta va entre un 8 y un 14 % por encima de aquella.
+
+**Los puntos: tres tiradas del mismo índice.** A igual ef los tres cargan lo mismo, y el recall se mueve unas milésimas:
+
+| | base, noche del 27 | base otra vez | `next` |
+| --- | --- | --- | --- |
+| ef 20: recall, cargas | 0.9409, 17.21 | 0.9379, 17.29 | 0.9430, 17.31 |
+| ef 160: recall, cargas | 0.9928, 87.92 | 0.9935, 87.56 | 0.9939, 87.44 |
+
+- **El punto de 0.95 va de 19.09 a 20.67 cargas** entre las tres, un 8 %, y **el de 0.99 de 57.00 a 62.90,** un 10 %.
+- **Las 57.00 cargas de `next` a 0.99 eran la tirada baja,** no las palancas: la base de esta noche da 62.08 y la del 27, 62.90.
+- **Para la simulación por bloques** no cambia nada: su referencia a 10M es el índice de la noche del 27, medido en la misma corrida que cada curva.
+
+**Frente a lo que esperaba** (pre-registro del 29).
+- **Entre 330 y 345 inserts por segundo:** 340.3, dentro.
+- **`next` entre un 10 y un 15 % por encima:** 11.6 %, dentro.
+
+**Lo que no es comparable.** Las tres corridas son de tres noches, con memoria de la máquina distinta en cada una; solo los millones de la regla comparan código con código. El índice de esta noche queda en disco (38.7 GB) y no se ha abierto para nada más.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
