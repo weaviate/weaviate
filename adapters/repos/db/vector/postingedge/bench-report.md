@@ -4,6 +4,57 @@
 **Dataset:** dbpedia-openai-1000k-angular (990 000 × 1536d, cosine, GT exacto top-100), el de las sims de `findings.md`
 **Máquina:** Apple M1 Max (8P+2E), 64 GB, Go 1.27, GOMAXPROCS=10, escritorio en uso ligero en el v1 y el v1.1, en reposo y de noche en el v1.2
 
+## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
+
+*Escrito el 29 a las 16:04. Cada cifra sale de las secciones del 27 al 29 de abajo. El recrecimiento de la base a 10M corre desde las 15:57 del 29 y su fila lleva la cifra de la noche del 27 hasta que acabe.*
+
+**Dónde está cada cosa.**
+- **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
+- **`next`,** en `feat/posting-edge-next` (`b50c8362af`): la base más las cuatro palancas del plan B, encendidas por defecto desde el 29 por orden del usuario. Son el lote en trozos de 8 inserts, la cuota de 2 filas por presupuesto, la marca de borrado por posting y el split que lee sus vectores antes de tomar el índice.
+- **HFresh,** configurado como en un nodo, con 8 escritores.
+
+| qué | base | `next` | HFresh | escala |
+| --- | --- | --- | --- | --- |
+| inserts por segundo, el índice solo, 8 llamadores | 663 | 703 con las cuatro palancas; 660 apagadas, mismo binario: **+6.4 %** | 7 289 hasta el último insert, 5 002 hasta vaciar sus colas: 11.0 y 7.5 veces la base | 1M, 1 536d |
+| lo mismo, 1 llamador | 185 | 199 con tres palancas, otra sesión y otro binario: +7.7 % | sin medir este fin de semana | 1M |
+| lo mismo, en `none` | 428 | sin medir | | 1M |
+| por un shard, con el objeto y el vector en el reloj | 628 | sin medir | 8 532 y 5 388: 13.6 y 8.6 veces | 1M |
+| inserts por segundo, 8 llamadores | 314.6 (noche del 27) | 379.9 con tres palancas: **+20.7 %**, del que es de las palancas entre un 11 y un 16 % | 4 450 y 3 036: 14.1 y 9.7 veces la base, 11.7 y 8.0 veces `next` | 10M, 768d |
+| CPU por insert | 17.3 ms | 15.9 ms | por un shard a 1M, 1.48 ms por objeto frente a 10.25 | 10M |
+| espera de una query por el índice mientras se inserta: p99 y máximo | 5.5 a 5.7 ms, y 345 a 355 ms | 1.60 y 19.9 ms con las cuatro; 1.40 y 39.3 con las dos del lote | sin medir | 10M, sobre clones |
+| el índice crecido: cargas a 0.95 y a 0.99 | 19.53 y 62.90 | 19.09 y 57.00: el mismo índice, a igual ef | | 10M |
+| lo mismo | 18.74 y 72.44 | de 17.3 a 19.0, y de 67.3 a 79.5, en diez crecimientos con su binario: el punto de 0.99 no separa, y a ef 160 todos dan de 0.9888 a 0.9910 de recall | | 1M |
+| búsqueda en frío a 0.95 con 1 hilo, el índice crecido | 6.64 ms, y 5.68 reorganizado: 1.65 y 1.41 veces el lote (4.02) | sin medir: las palancas no tocan el formato ni la búsqueda | 92.62 ms, y 35.62 leyendo de 8 en 8 (lote, v4.0) | 10M |
+| lo mismo | 4.52 ms, y 4.17 reorganizado: 1.25 y 1.15 veces el lote (3.63) | sin medir | | 1M |
+
+**Lo que se puede decir.**
+- **HFresh inserta entre 7 y 14 veces más rápido,** según el tamaño y dónde se pare el reloj. `next` recorta eso poco: de 14.1 a 11.7 veces a 10M.
+- **`next` gana donde se nota junto a las queries:** la parada de 345 ms de la base a 10M queda en 20 ms, y el p99 en 1.6. Es el defecto conocido de la base, arreglado en `next`.
+- **En inserts gana un 6 % a 1M y entre un 11 y un 16 % a 10M,** casi todo de la marca por posting. El 20.7 % medido a 10M lleva dentro una noche con menos caché de disco para la base.
+- **El índice que deja es el mismo:** a igual ef, las mismas cargas y el recall dentro de lo que se mueve una tirada.
+- **El insert en dos tiempos queda sin puerta pasada, tres de tres.** La última, eventos con la regla del lote: la calidad pasa (a 1M mejora al índice de hoy, a 10M lo iguala) y la CPU no, 2.0 veces la fase de aristas del lote con el límite en 1.5; tampoco ahorra cargas a 10M.
+
+**Lo que falta.**
+- **La base a 10M con el mismo binario que `next`:** corre ahora; espero entre 330 y 345 inserts por segundo. Hasta entonces el par de 10M no es limpio.
+- **Un crecimiento entero a 10M con las cuatro palancas:** el de `next` fue con tres, sin la del split.
+- **La palanca del split que lee antes, sin cerrar:** la regla la deja limpia por una tirada de tres (68.2 cargas a 0.99, y las otras dos 77.6 y 79.5, contra 67.3 a 69.1 sin palancas). No distingo la palanca de la tirada; harían falta unas veinte tiradas por brazo o una medida a ef fijo con más queries.
+- **`next` por un shard, en `none`, y su búsqueda en frío:** sin medir.
+- **La arista que guarda el posting de su extremo:** solo diseño.
+- **Cuánto se mueve de una tirada a otra el índice crecido con 1 llamador:** sin medir. Lo publicado el 28, que con 1 llamador crece un índice mejor, descansa en una tirada y la del 29 no lo repite.
+- **La regla del lote de una vez a 10M,** al lado de la última simulación: sin correr.
+- **El coste de los volcados que añade la PR #14089:** sin medir.
+
+**Fallos del producto encontrados por el camino, este fin de semana.** Todos en la PR #14089, en borrador, con test rojo y arreglo cada uno.
+- **Un lote devuelve sin error con vectores aún en un búfer** (indexado síncrono, desde v1.15.0). Con vectores con nombre pierde los vectores; con coordenadas, también las coordenadas.
+- **El put y el merge de un objeto suelto no vuelcan el índice de las coordenadas:** tras una caída, el objeto está y ningún filtro por rango lo encuentra. Encontrado el 29.
+- **El borrado de un objeto suelto con índice flat deja su vector:** el último borrado antes de la caída. Encontrado el 29.
+
+**Para decidir.**
+1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
+2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
+3. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
+4. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
+
 ## Resumen de una página, al 2026-11-22
 
 *Cada cifra sale de las secciones de abajo. El detalle está en «Resumen por versión», a continuación.*
