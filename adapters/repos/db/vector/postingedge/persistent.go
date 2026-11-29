@@ -203,6 +203,20 @@ const (
 	// vectors of 768 dimensions with the budget scaled per posting), past the
 	// 15 % the rule allowed, and wrote its rows of edges 1.8 times as often.
 	DefaultPendingBudget = 128 << 20
+	// DefaultApplyChunk is how many inserts of a batch are applied in one
+	// hold of the index (PersistentConfig.applyChunk), and DefaultBudgetRows
+	// how many rows of edges such a hold writes at most because what waits is
+	// past its budget (PersistentConfig.budgetRows). Without them the insert
+	// that passes the budget writes every row that is due with the index
+	// held: growing to 10M vectors with 8 callers that was some 2 150 rows at
+	// once every 34 to 38 s, and a query that came then waited 345 to 355 ms
+	// for the index, 5.5 to 5.7 ms at p99. With 8 and 2, over copies of that
+	// index, the longest wait was 39.3 ms and the p99 1.40 ms, and at 1M the
+	// index grew no slower (bench-report.md of feat/posting-edge-index,
+	// "Defecto conocido de la base: la parada de 345 ms a 10M" and "`next` a
+	// 1M, las palancas de una en una").
+	DefaultApplyChunk = 8
+	DefaultBudgetRows = 2
 	// DefaultLayoutQuiet is how long after its last insert an index still
 	// counts as being ingested into, and layoutIngestFactor how many times
 	// the vectors laid out must have come since for a pass to be due
@@ -263,28 +277,32 @@ type PersistentConfig struct {
 	// pendingBudget is the cap of growOpen.pendingBudget: DefaultPendingBudget
 	// when zero, none when negative.
 	pendingBudget int64
-	// applyChunk, when positive, is how many inserts of a batch are applied in
-	// one hold of the index (Persistent.applyBatch): after so many, the step of
-	// the journal ends and the index is let go, for whoever waits to search
-	// it, before the batch goes on. Zero applies a batch in one hold, as ever.
-	// It is off by default: a lever the experiments measure with and without.
+	// The four that follow are on by default, by the user's decision of
+	// 2026-11-29, once each was measured with and without. Only the tests and
+	// the experiments turn one off.
+	//
+	// applyChunk is how many inserts of a batch are applied in one hold of
+	// the index (Persistent.applyBatch): after so many, the step of the
+	// journal ends and the index is let go, for whoever waits to search it,
+	// before the batch goes on. DefaultApplyChunk when zero. Negative applies
+	// a batch in one hold, whatever it holds.
 	applyChunk int
-	// budgetRows, when positive, is how many rows of edges a hold of the index
-	// by a batch of inserts writes at most because what waits is past its
-	// budget (growOpen.budgetRows). Zero has the insert that passes the budget
-	// write them all, as ever. Off by default, as applyChunk is.
+	// budgetRows is how many rows of edges a hold of the index by a batch of
+	// inserts writes at most because what waits is past its budget
+	// (growOpen.budgetRows). DefaultBudgetRows when zero. Negative has the
+	// insert that passes the budget write them all.
 	budgetRows int
-	// postingMarks has the index keep, by posting, whether it holds a vector
-	// that is marked deleted (growOpen.postingMarks): the scan of a posting
-	// that holds none reads no mark. Without it a scan reads the mark of every
-	// member, as ever. Off by default, as applyChunk is.
-	postingMarks bool
-	// splitPrefetch has a batch of inserts read the exact vectors of the
-	// postings its inserts will split before it takes the index, several at
-	// once (growOpen.splitPrefetch): the split, with the index taken, finds
-	// them read. Without it a split reads them one after another with the
-	// index taken, as ever. Off by default, as applyChunk is.
-	splitPrefetch bool
+	// The index keeps, by posting, whether it holds a vector that is marked
+	// deleted (growOpen.postingMarks): the scan of a posting that holds none
+	// reads no mark. With noPostingMarks it keeps nothing, and a scan reads
+	// the mark of every member.
+	noPostingMarks bool
+	// A batch of inserts reads the exact vectors of the postings its inserts
+	// will split before it takes the index, several at once
+	// (growOpen.splitPrefetch): the split, with the index taken, finds them
+	// read. With noSplitPrefetch a split reads them one after another with
+	// the index taken.
+	noSplitPrefetch bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what
@@ -346,6 +364,12 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.pendingBudget == 0 {
 		c.pendingBudget = DefaultPendingBudget
+	}
+	if c.applyChunk == 0 {
+		c.applyChunk = DefaultApplyChunk
+	}
+	if c.budgetRows == 0 {
+		c.budgetRows = DefaultBudgetRows
 	}
 	if c.layoutQuiet == 0 {
 		c.layoutQuiet = DefaultLayoutQuiet
@@ -473,8 +497,8 @@ func (p *Persistent) growOpen() growOpen {
 		// them.
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
-		postingMarks:  p.cfg.postingMarks,
-		splitPrefetch: p.cfg.splitPrefetch,
+		postingMarks:  !p.cfg.noPostingMarks,
+		splitPrefetch: !p.cfg.noSplitPrefetch,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,

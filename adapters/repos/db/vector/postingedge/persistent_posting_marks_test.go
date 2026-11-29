@@ -118,7 +118,7 @@ func persistentKeepsWhichPostingsHoldMarkedVectors(t *testing.T, cacheMode strin
 	// Nothing runs by itself: the pass over the deleted vectors starts when
 	// the test calls it, and no insert pays a share of it.
 	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) {
-		cfg.noMaintenance, cfg.postingMarks = true, true
+		cfg.noMaintenance = true
 	})
 	f.add(t, 0, grown)
 

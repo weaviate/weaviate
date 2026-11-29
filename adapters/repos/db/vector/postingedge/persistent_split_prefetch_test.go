@@ -106,7 +106,9 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 		require.Nil(t, kept, "%s: nothing read ahead is kept once its batch is applied", at)
 		return grown{digest: c.digest(t), answers: c.answers(t, k), reads: c.splitReads(), threshold: threshold}
 	}
-	off := grow(t, "reading with the index taken", func(*PersistentConfig) {}, nil)
+	off := grow(t, "reading with the index taken", func(cfg *PersistentConfig) {
+		cfg.noSplitPrefetch, cfg.applyChunk = true, -1
+	}, nil)
 	require.Positive(t, off.reads.splits, "postings split under the batches")
 	require.Positive(t, off.reads.read, "the splits read the vectors of their postings")
 	require.Zero(t, off.reads.taken, "nothing is read ahead unless the index is opened to")
@@ -117,7 +119,8 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 	other[0] = 1
 	tests := []struct {
 		name string
-		// chunk is how many inserts of a batch a hold applies, 0 for all.
+		// chunk is how many inserts of a batch a hold applies: negative for
+		// all, 0 for those of the default.
 		chunk int
 		// change, if set, changes the vectors a batch read ahead, whose first
 		// doc id is from, before the batch takes the index.
@@ -126,15 +129,18 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 		// ahead.
 		taken int
 	}{
-		{name: "read ahead", taken: takesMost},
+		{name: "read ahead", chunk: -1, taken: takesMost},
 		{name: "read ahead, a batch applied four inserts a hold", chunk: 4, taken: takesMost},
+		{name: "read ahead, as the index opens by default", taken: takesMost},
 		{
 			name:   "read ahead and emptied: every split reads as one that was not foreseen",
+			chunk:  -1,
 			change: func(_ int, vectors map[uint64][]float32) { clear(vectors) },
 			taken:  takesNone,
 		},
 		{
-			name: "read ahead, with every other vector taken out",
+			name:  "read ahead, with every other vector taken out",
+			chunk: -1,
 			change: func(_ int, vectors map[uint64][]float32) {
 				for docID := range vectors {
 					if docID%2 == 1 {
@@ -145,7 +151,8 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 			taken: takesSome,
 		},
 		{
-			name: "read ahead, with another vector under the doc ids the batch brings",
+			name:  "read ahead, with another vector under the doc ids the batch brings",
+			chunk: -1,
 			change: func(from int, vectors map[uint64][]float32) {
 				if vectors == nil {
 					return
@@ -162,7 +169,7 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 			// seen counts the vectors the batches read ahead, as they read them.
 			seen := 0
 			on := grow(t, tt.name, func(cfg *PersistentConfig) {
-				cfg.splitPrefetch, cfg.applyChunk = true, tt.chunk
+				cfg.applyChunk = tt.chunk
 			}, func(from int, vectors map[uint64][]float32) {
 				seen += len(vectors)
 				if tt.change != nil {
@@ -202,7 +209,7 @@ func TestPersistentReadsAheadOfItsSplits(t *testing.T) {
 func TestGrowPrefetchSplitsForeseesTheSplits(t *testing.T) {
 	t.Parallel()
 	f := newPersistentFixtureWith(t, persistentBase, func(cfg *PersistentConfig) {
-		cfg.noMaintenance, cfg.splitPrefetch = true, true
+		cfg.noMaintenance = true
 	})
 	f.add(t, 0, persistentBase)
 

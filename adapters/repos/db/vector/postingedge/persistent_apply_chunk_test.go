@@ -111,12 +111,14 @@ func (f *persistentFixture) digest(t *testing.T) string {
 	return digest
 }
 
-// A batch applied a few inserts a hold (applyChunk) leaves the index that a
-// batch applied in one hold leaves: the same inserts in the same order, in
-// more steps of the journal, with the index let go between two of them. Two
-// copies of one index are given the same batches of twelve inserts, each
-// searched over the index as the batch before left it, and one applies them
-// in one hold and the other in holds of a few: they hold the same, to the
+// A batch applied a few inserts a hold (applyChunk), as the index applies it
+// by default, leaves the index that a batch applied in one hold leaves: the
+// same inserts in the same order, in more steps of the journal, with the
+// index let go between two of them. Two copies of one index are given the
+// same batches of twelve inserts, each searched over the index as the batch
+// before left it, and one applies them in one hold, as an index opened with a
+// negative applyChunk does, and the other in holds of a few, or of the eight
+// of the default: they hold the same, to the
 // last list of edges and its distances, they pass the checks of an index,
 // and they answer the same, also once opened again. The batches go on until
 // postings have split under them, with the plans of a batch that chose a
@@ -137,9 +139,10 @@ func TestPersistentAppliesABatchInChunks(t *testing.T) {
 	f.add(t, 0, persistentBase)
 	require.NoError(t, f.index.Flush())
 
-	// grow opens a copy of the base that applies so many inserts a hold, has
-	// it take the batches, each in the given number of holds, and returns it
-	// with its digest and its answers.
+	// grow opens a copy of the base that applies so many inserts a hold (a
+	// whole batch when negative, those of the default when zero), has it take
+	// the batches, each in the given number of holds, and returns it with its
+	// digest and its answers.
 	grow := func(t *testing.T, chunk int, holds int64) (*persistentFixture, string, [][]uint64) {
 		t.Helper()
 		c := f.copiedWith(t, func(cfg *PersistentConfig) { cfg.applyChunk = chunk })
@@ -153,7 +156,7 @@ func TestPersistentAppliesABatchInChunks(t *testing.T) {
 		c.vectorsIntact(t, at)
 		return c, c.digest(t), c.answers(t, k)
 	}
-	whole, wholeDigest, wholeAnswers := grow(t, 0, 1)
+	whole, wholeDigest, wholeAnswers := grow(t, -1, 1)
 	whole.index.mu.RLock()
 	splits := whole.index.g.meta.Splits
 	whole.index.mu.RUnlock()
@@ -167,6 +170,7 @@ func TestPersistentAppliesABatchInChunks(t *testing.T) {
 	}{
 		{name: "four inserts a hold", chunk: 4, holds: 3},
 		{name: "five inserts a hold, and what is left in the last", chunk: 5, holds: 3},
+		{name: "as the index opens by default: eight inserts a hold", chunk: 0, holds: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -310,4 +314,88 @@ func TestPersistentBudgetRowsAHold(t *testing.T) {
 func TestPersistentOpensWhatACrashLeftOfABatchInChunks(t *testing.T) {
 	t.Parallel()
 	persistentOpensWhatACrashLeft(t, ent.CacheModeRouting, 2)
+}
+
+// And while a batch is applied in one hold, as an index opened with a
+// negative applyChunk applies it: every step of inserts is a whole batch.
+// TestPersistentOpensWhatACrashLeft has the holds of the default.
+func TestPersistentOpensWhatACrashLeftOfABatchInOneHold(t *testing.T) {
+	t.Parallel()
+	persistentOpensWhatACrashLeft(t, ent.CacheModeRouting, -1)
+}
+
+// The index a shard opens has its four levers on: a batch applied in holds of
+// DefaultApplyChunk inserts, each with a quota of DefaultBudgetRows rows
+// written by the budget, the table of the postings that hold a marked vector,
+// and the vectors of the splits read ahead of them. Each takes another value,
+// or is turned off, by the config alone, and is what it was opened with once
+// the index is opened again.
+func TestPersistentOpensWithItsLeversOn(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(cfg *PersistentConfig)
+		// chunk is the inserts a hold applies, as the index has them once it
+		// is open, and holds how many times a batch of twelve holds the index.
+		chunk int
+		holds int64
+		// quota is the rows a hold writes by the budget, 0 for no quota.
+		quota int
+		// marks tells that the index keeps the table, and ahead that it reads
+		// ahead of its splits.
+		marks, ahead bool
+	}{
+		{
+			name: "by default", change: func(*PersistentConfig) {},
+			chunk: DefaultApplyChunk, holds: 2, quota: DefaultBudgetRows, marks: true, ahead: true,
+		},
+		{
+			name:   "given other holds and another quota",
+			change: func(cfg *PersistentConfig) { cfg.applyChunk, cfg.budgetRows = 3, 5 },
+			chunk:  3, holds: 4, quota: 5, marks: true, ahead: true,
+		},
+		{
+			name:   "with the holds and the quota off",
+			change: func(cfg *PersistentConfig) { cfg.applyChunk, cfg.budgetRows = -1, -1 },
+			chunk:  -1, holds: 1, marks: true, ahead: true,
+		},
+		{
+			name:   "with the table off",
+			change: func(cfg *PersistentConfig) { cfg.noPostingMarks = true },
+			chunk:  DefaultApplyChunk, holds: 2, quota: DefaultBudgetRows, ahead: true,
+		},
+		{
+			name:   "with the reads ahead off",
+			change: func(cfg *PersistentConfig) { cfg.noSplitPrefetch = true },
+			chunk:  DefaultApplyChunk, holds: 2, quota: DefaultBudgetRows, marks: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const batch = 12
+			f := newPersistentFixtureWith(t, persistentBase+2*batch, func(cfg *PersistentConfig) {
+				cfg.noMaintenance = true
+				tt.change(cfg)
+			})
+			f.add(t, 0, persistentBase)
+			check := func(at string, from int) {
+				t.Helper()
+				f.index.mu.RLock()
+				g := f.index.g
+				chunk, quota, marks, ahead := f.index.cfg.applyChunk, g.budgetRows, g.markedPostings != nil, g.splitPrefetch
+				f.index.mu.RUnlock()
+				require.Equal(t, tt.chunk, chunk, "%s: the inserts of a hold", at)
+				require.Equal(t, tt.quota, quota, "%s: the rows a hold writes by the budget", at)
+				require.Equal(t, tt.marks, marks, "%s: the table of the postings that hold a marked vector", at)
+				require.Equal(t, tt.ahead, ahead, "%s: the vectors of the splits read ahead", at)
+				require.Equal(t, tt.holds, f.applyPlanned(t, from, from+batch), "%s: the holds of a batch of twelve", at)
+				f.covered(t, at)
+			}
+			check("opened", persistentBase)
+			f.restart(t)
+			check("opened again", persistentBase+batch)
+			f.vectorsIntact(t, "at the end")
+		})
+	}
 }

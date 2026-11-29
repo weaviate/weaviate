@@ -125,9 +125,10 @@ func TestPersistentOpensWhatACrashLeft(t *testing.T) {
 
 // persistentOpensWhatACrashLeft is TestPersistentOpensWhatACrashLeft for a
 // class with the given rq.cacheMode. applyChunk is how many inserts of a batch
-// the index applies in one hold, 0 for the whole batch
-// (PersistentConfig.applyChunk): with it a step of inserts is a part of a
-// batch, and a process that dies after it leaves the batch that far.
+// the index applies in one hold, 0 for those of the default and negative for
+// the whole batch (PersistentConfig.applyChunk): unless it is the whole
+// batch, a step of inserts is a part of a batch, and a process that dies
+// after it leaves the batch that far.
 func persistentOpensWhatACrashLeft(t *testing.T, cacheMode string, applyChunk int) {
 	ctx := persistentCtx()
 	const total = 2*persistentBase + 100
