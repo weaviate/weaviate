@@ -4296,6 +4296,73 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **Arreglado en `next`** por las palancas A: el lote aplicado en trozos de 8 y una cuota de 2 filas por presupuesto por retención. Medido sobre clones del 10M: máximo 39.3 ms y p99 1.40. Con la palanca D además, máximo 19.9 y p99 1.60.
 - **Ojo:** en el código de `next` las palancas están apagadas por defecto. El arreglo existe y está medido, pero no actúa hasta encenderlas, que es una línea por palanca y decisión del usuario.
 
+#### `next` a 10M, crecido con tres palancas: 380 inserts por segundo, y por qué el 20.7 % sobre la base no es todo de las palancas (29 de noviembre a las 09:57; sesión de las 02:29 a las 09:54)
+
+**El 10M crecido con `next` y tres palancas entró en 7 h 19 min, a 379.9 inserts por segundo de media. La base tardó 8 h 50 min, a 314.6: `next` va un 20.7 % más rápido. No todo es de las palancas: la noche de la base la máquina tenía 12 GB menos de caché de disco y el proceso leyó cinco veces más. De las palancas es entre el 11 % medido sobre clones y el 14 a 16 % de los primeros cuatro millones, con un 8 % menos de CPU por insert. Los puntos del índice son los de la base. Para tener el par limpio repito la base esta noche, con el mismo binario y las palancas apagadas.**
+
+**Las palancas:** el lote en trozos de 8, la cuota de 2 filas por presupuesto y la marca por posting. La del split que lee antes, apagada por la regla de las 02:28.
+
+| wiki-dpr, 10 000 000 vectores, 8 llamadores | base (noche del 27) | `next`, tres palancas | |
+| --- | --- | --- | --- |
+| duración de los inserts | 31 785 s | 26 325 s | |
+| inserts por segundo, de media | 314.6 | 379.9 | **+20.7 %** |
+| CPU por insert | 17.29 ms | 15.89 ms | −8.1 % |
+| leído de disco | 4 589 GB | 886 GB | la quinta parte |
+| escrito | 530 GB | 543 GB | |
+| filas escritas por presupuesto | 751 893 | 753 614 | |
+| splits | 40 241 | 40 205 | |
+| en disco | 38.1 GB | 38.4 GB | |
+| 0.95: ef, recall, cargas | 24, 0.9514, 19.53 | 23, 0.9508, 19.09 | −2.3 % |
+| 0.99: ef, recall, cargas | 106, 0.9901, 62.90 | 95, 0.9900, 57.00 | −9.4 % |
+
+**Por millón de vectores.**
+
+| millón | base, inserts/s | `next` | | CPU por insert, ms: base | `next` | leído por insert, KB: base | `next` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 519.9 | 595.0 | +14.4 % | 11.90 | 10.72 | 20 | 12 |
+| 2 | 412.6 | 472.3 | +14.5 % | 14.98 | 13.43 | 24 | 13 |
+| 3 | 372.3 | 430.4 | +15.6 % | 16.32 | 14.55 | 39 | 24 |
+| 4 | 348.6 | 399.7 | +14.7 % | 17.37 | 15.51 | 36 | 26 |
+| 5 | 326.1 | 380.8 | +16.8 % | 17.98 | 16.10 | 94 | 26 |
+| 6 | 297.6 | 365.6 | +22.9 % | 18.21 | 16.75 | 378 | 29 |
+| 7 | 284.8 | 350.4 | +23.0 % | 18.56 | 17.51 | 539 | 28 |
+| 8 | 266.5 | 336.4 | +26.2 % | 19.07 | 18.14 | 817 | 48 |
+| 9 | 249.6 | 308.6 | +23.7 % | 19.19 | 17.79 | 1 192 | 365 |
+| 10 | 238.8 | 305.4 | +27.9 % | 19.32 | 18.31 | 1 450 | 281 |
+
+**Por qué las dos noches no son iguales.** El monitor de la máquina, en las dos corridas:
+
+| | noche de la base | noche de `next` |
+| --- | --- | --- |
+| memoria ocupada por el compresor | 13.9 a 14.8 GB | 0.8 a 2.8 GB |
+| caché de ficheros | 20.3 a 22.5 GB | 30.7 a 37.6 GB |
+| huella del proceso | 8 a 18 GB | 7 a 17 GB |
+
+- **La noche de la base había otros procesos con memoria comprimida** que ocupaban 14 GB. El fichero de vectores son 30.7 GB: con 21 GB de caché no cabe, y con 34 casi.
+- **Desde el quinto millón la base lee del disco** lo que `next` tiene en memoria: 94 KB por insert contra 26, y 1.4 MB contra 0.3 al final. Ya lo decía su resultado: «desde 4.5M las lecturas de disco por insert crecen sin parar».
+- **No sé qué procesos eran.** El monitor guarda la memoria de la máquina, no de quién es.
+- **Además** el binario de la base era anterior en la serie (del 27 a las 17:03) y se borró la caché de Go con él en marcha. Lo dije en el pre-registro; no esperaba que pesara tanto.
+
+**Qué parte es de las palancas.**
+- **Los cuatro primeros millones,** donde ninguna de las dos lee apenas del disco: entre un 14.4 y un 15.6 % más de inserts, con un 10 a 11 % menos de CPU por insert.
+- **Sobre clones del 10M ya crecido,** mismo binario y misma sesión: un 11 % más con las cuatro palancas (285.7 contra 257.6 por segundo), y la D sola daba un 1.0 %.
+- **Del sexto millón en adelante** la diferencia sube al 23 a 28 %, y ahí está mezclada con el disco.
+
+**Los puntos.** A igual ef los dos índices cargan lo mismo: con ef 20, 17.31 cargas contra 17.21, y con ef 160, 87.44 contra 87.92. El recall de `next` queda una o dos milésimas por encima (0.9430 contra 0.9409, y 0.9939 contra 0.9928), y a 0.99 eso son 6 cargas. Es lo que se mueve una tirada: las palancas no cambian el índice.
+
+**Frente a lo que esperaba** (pre-registro de las 23:26 del 28).
+- **Inserts:** entre un 5 y un 8 % más. Salió más: entre un 11 y un 16 % atribuible, y un 20.7 % medido.
+- **Puntos dentro de un 3 % de los de la base:** a 0.95 sí. A 0.99 queda un 9.4 % por debajo, que no es de las palancas.
+
+**La base a 10M otra vez** (*mío*, pre-registro; corre esta noche, detrás de la simulación del insert en dos tiempos).
+- **Qué:** el mismo crecimiento, con el binario de `next` y las cuatro palancas apagadas, que es el código de la base congelada. Misma invocación, mismo disco.
+- **Para qué:** que la tabla del lunes compare dos crecimientos de 10M del mismo binario y de noches parecidas.
+- **Cuándo vale el par:** si el compresor ocupa menos de 3 GB y la caché de ficheros pasa de 30 GB durante la corrida, como esta noche. Si no, lo digo y comparo solo los millones en que las dos leen menos de 50 KB por insert.
+- **Espero** entre 330 y 345 inserts por segundo, es decir, `next` entre un 10 y un 15 % por encima.
+- **No retrasa** la simulación ni el resumen del lunes: acaba hacia la 01:30, y el resumen lleva la cifra de hoy hasta entonces.
+
+**Lo que no hago:** reorganizar el índice de `next` y medir su búsqueda en frío. Las tres palancas no tocan el formato del índice ni su búsqueda, y sus puntos son los de la base.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**

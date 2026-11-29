@@ -1,0 +1,15 @@
+base   10000000 of 10000000 in, 31785 s of inserts: 314.6 a second | done True | levers None | first stretch 17:17:02, last 02:01:46 | 40241 splits, 80525 postings given out, 751893 rows by the budget, 38.1 GB on disk
+next   10000000 of 10000000 in, 26325 s of inserts: 379.9 a second | done True | levers {'applyChunk': 8, 'budgetRows': 2, 'postingMarks': True, 'splitPrefetch': False} | first stretch 02:34:09, last 09:53:21 | 40205 splits, 80453 postings given out, 753614 rows by the budget, 38.4 GB on disk
+
+by million of vectors, inserts a second: base | next | the second over the first
+   1 M    519.9    595.0   +14.4 %
+   2 M    412.6    472.3   +14.5 %
+   3 M    372.3    430.4   +15.6 %
+   4 M    348.6    399.7   +14.7 %
+   5 M    326.1    380.8   +16.8 %
+   6 M    297.6    365.6   +22.9 %
+   7 M    284.8    350.4   +23.0 %
+   8 M    266.5    336.4   +26.2 %
+   9 M    249.6    308.6   +23.7 %
+  10 M    238.8    305.4   +27.9 %
+  from the base to 10000000: 314.4 and 379.7 a second: +20.7 %
