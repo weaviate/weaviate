@@ -4705,6 +4705,32 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Orden y duración.** Al acabar el recrecimiento (hacia la 01:00): compilar, humo a 100k de cada invocación, y una cadena cronometrada. Primero 1M entero, algo más de una hora; después 10M, unas tres horas, con las corridas baratas antes que la de una hora. Si la cadena se alarga más allá de las 07:30, la corto y digo qué falta.
 
+#### Mejora incremental por bloques: dos enmiendas del usuario al pre-registro (29 de noviembre a las 17:11; el código se está escribiendo, y nada se ha compilado ni corrido)
+
+**1. Qué se cruza cuando una pareja se reabre por recientes** (del usuario).
+- **El mecanismo es recientes contra todos,** con las aristas inversas hacia los antiguos. Esa variante decide la puerta.
+- **Todos contra todos** queda para la construcción desde cero y para reparar tras borrados. Con recientes se corre una sola vez a 1M, como referencia.
+- **Qué cambia en el pre-registro de arriba:** «los recientes contra todos» deja de ser una lectura mía y pasa a ser el mecanismo. Se cae la cláusula «si solo pasa con los recientes contra todos, no doy la puerta por pasada». La tabla de corridas no cambia: ya llevaba todos contra todos con recientes una sola vez, a 1M (el 5 %, G = 8, solo cercanas, núcleo de hoy).
+- **Reparar tras borrados no se simula** en esta tanda.
+
+**2. Parada temprana, por configuración** (del usuario).
+- **Por coste:** si el coste acumulado por vector ya supera el umbral de CPU o el de cargas de la puerta y la calidad sigue fuera, la configuración se corta: ya no puede pasar.
+- **Por estancamiento:** si dos puntos seguidos de la curva mejoran las cargas menos de un 2 % estando fuera de la puerta, se corta.
+- **1M primero.** Si ninguna configuración pasa ni queda a menos de 1.5 veces de los umbrales, 10M no se corre.
+- **En el informe** queda qué se cortó y en qué punto.
+
+**Cómo leo la parada temprana** (*mío*).
+- **El coste que se compara** es el de la puerta: la CPU de los cruces más la llegada, y los postings cargados, por vector conectado. Se mira al acabar cada ronda de bloques, no solo en los puntos de la curva. Al cortar, el índice se mide una vez como está y queda apuntado como punto parcial.
+- **A 1M el corte por coste va a 1.5 veces el umbral, no a 1.0.** La tercera regla pregunta si alguna configuración queda a menos de 1.5 veces, y una cortada al llegar al umbral ya no podría contestarlo. A 10M el corte va al umbral.
+- **Un paso «mejora»** si las cargas a 0.95 o a 0.99 bajan un 2 % o más frente al punto anterior, o si un recall que no se alcanzaba pasa a alcanzarse. Dos pasos seguidos sin mejorar, con la calidad fuera, cortan: el primer corte posible es tras el tercer punto, K = 64.
+- **La calidad está dentro** con las cargas a 0.95 no más de un 5 % sobre las de hoy y a 0.99 no más de un 10 %. Un recall que no se alcanza cuenta como fuera.
+- **La referencia no se corta:** todos contra todos con recientes supera el umbral de CPU por construcción, y se corre entera para tener su índice final.
+- **«A menos de 1.5 veces»:** alguna configuración (G, variante y núcleo) de recientes contra todos que, con el 5 % y con el 10 %, tenga un punto con las cargas dentro del 7.5 % a 0.95 y del 15 % a 0.99, la CPU en 4.70 ms o menos y las cargas por vector en 18.6 o menos. La construcción desde cero no cuenta para esta decisión, porque no decide la puerta.
+- **La cadena decide sola:** el lector escribe la decisión al acabar 1M y el guion la lee. Si no se puede leer, 10M se corre.
+- **Las paradas valen también para la construcción desde cero,** incluido el barrido de G con el bloque entero: si se corta antes de K = 64, la fracción de parejas que aporta alguna arista llega hasta donde llegó, y lo digo.
+
+**Lo que espero con estas reglas** (*mío*): a 1M no se corta por cargas ninguna de las que deciden. Por CPU, las de recientes con el núcleo de hoy se cortarían hacia K = 128 si a esa altura la calidad siguiera fuera; espero que entre antes, en K = 16 o 32, y entonces siguen hasta 256. 10M se corre.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
