@@ -25,6 +25,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/usecases/floatcomp"
 	"github.com/weaviate/weaviate/usecases/traverser/hybrid"
 )
 
@@ -228,6 +229,10 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		}
 	}
 
+	// A search by distance (limit < 0) always has a threshold, which can be 0
+	// or negative (dot product). With a limit, 0 means that none is set.
+	thresholdSet := limit < 0 || targetDist != 0
+
 	// unlimited results
 	if limit < 0 {
 		limit = len(combinedResults)
@@ -237,7 +242,8 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 	uuidCounter := make([]uint64, len(combinedResults))
 	count := uint64(0)
 	for id, res := range combinedResults {
-		if targetDist > 0 && res.distance > targetDist { // targetDist == 0 means no target distance is set
+		if thresholdSet && res.distance > targetDist &&
+			!floatcomp.InDelta(float64(res.distance), float64(targetDist), 1e-6) {
 			continue
 		}
 		uuidCounter[count] = id
