@@ -69,8 +69,14 @@ func (h *hnsw) searchTimeEF(k int) int {
 func (h *hnsw) effectiveSearchEF(ctx context.Context, k int) int {
 	ef, ok := searchparams.HNSWSearchEF(ctx)
 	if !ok {
-		ef = h.searchTimeEF(k)
-	} else if ef < k {
+		// Keep the configured/dynamic ef on the default path. Bounding by
+		// cacheSize() can shrink ef after a restart before the vector cache
+		// is fully populated, which changes recall (see
+		// Test_CompressCenteredRQ1SurvivesRestart).
+		helpers.AnnotateSlowQueryLog(ctx, "hnsw_ef", h.searchTimeEF(k))
+		return h.searchTimeEF(k)
+	}
+	if ef < k {
 		ef = k
 	}
 	ef = h.boundSearchEF(ef)
@@ -325,10 +331,13 @@ func (h *hnsw) searchLayerByVectorWithDistancerWithStrategy(ctx context.Context,
 	visited := h.pools.visitedLists.Borrow()
 	visitedExp := h.pools.visitedLists.Borrow()
 
-	// GetMin/GetMax allocate the candidate queues up front. Cap ef by the
-	// graph so a request cannot reserve a multi-gigabyte heap or panic on
-	// an impossible slice capacity.
-	ef = h.boundSearchEF(ef)
+	// GetMin/GetMax allocate the candidate queues up front. Cap only a
+	// search-time override (already bounded in effectiveSearchEF). The
+	// default path keeps the configured ef so a still-warming cache after
+	// restart cannot shrink the queue and change recall.
+	if _, ok := searchparams.HNSWSearchEF(ctx); ok {
+		ef = h.boundSearchEF(ef)
+	}
 	candidates := h.pools.pqCandidates.GetMin(ef)
 	results := h.pools.pqResults.GetMax(ef)
 	var floatDistancer distancer.Distancer
