@@ -12,10 +12,14 @@
 package hnsw
 
 import (
+	"sync"
 	"testing"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 )
 
@@ -202,18 +206,146 @@ func makeConnections(length, capacity int) []uint64 {
 	return out
 }
 
-func TestVertex_Maintenance(t *testing.T) {
-	v := &vertex{}
+func TestVertex_LevelAndMaintenance(t *testing.T) {
+	tests := []struct {
+		name      string
+		level     int
+		wantLevel int
+	}{
+		{name: "negative", level: -1, wantLevel: 0},
+		{name: "layer 0 only", level: 0, wantLevel: 0},
+		{name: "one upper layer", level: 1, wantLevel: 1},
+		{name: "highest valid level", level: packedconn.MaxLayerCount - 1, wantLevel: packedconn.MaxLayerCount - 1},
+		{name: "highest level that fits", level: vertexMaxLevel, wantLevel: vertexMaxLevel},
+		{name: "one past what fits", level: vertexMaxLevel + 1, wantLevel: vertexMaxLevel},
+		{name: "far past what fits", level: 70000, wantLevel: vertexMaxLevel},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newVertex(tt.level)
+			require.Equal(t, tt.wantLevel, v.levelNoLock())
+			require.False(t, v.isUnderMaintenance())
+
+			v.markAsMaintenance()
+			require.True(t, v.isUnderMaintenance())
+			require.Equal(t, tt.wantLevel, v.levelNoLock())
+
+			// neither the level nor connection changes may clear the flag
+			v.setLevelNoLock(tt.level)
+			v.connections.GrowLayersTo(uint8(tt.wantLevel))
+			v.setConnectionsAtLevel(0, []uint64{1, 2, 3})
+			v.resetConnectionsAtLevelNoLock(0)
+			v.appendConnectionAtLevelNoLock(tt.wantLevel, 1<<33, 64)
+			require.True(t, v.isUnderMaintenance())
+			require.Equal(t, tt.wantLevel, v.levelNoLock())
+			require.Equal(t, []uint64{1 << 33}, v.connectionsAtLevelNoLock(tt.wantLevel))
+
+			v.unmarkAsMaintenance()
+			require.False(t, v.isUnderMaintenance())
+			require.Equal(t, tt.wantLevel, v.levelNoLock())
+
+			v.markAsMaintenance()
+			v.upgradeToLevelNoLock(tt.wantLevel)
+			require.True(t, v.isUnderMaintenance())
+			require.Equal(t, tt.wantLevel, v.levelNoLock())
+		})
+	}
+}
+
+func TestVertex_MaintenanceToggledDuringWrites(t *testing.T) {
+	const (
+		rounds    = 2000
+		linkLimit = 64
+	)
+	v := newVertex(0)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range rounds {
+			v.markAsMaintenance()
+			v.unmarkAsMaintenance()
+		}
+	})
+	wg.Go(func() {
+		for i := range rounds {
+			v.Lock()
+			if v.connections.LenAtLayer(0) >= linkLimit {
+				v.resetConnectionsAtLevelNoLock(0)
+			}
+			v.appendConnectionAtLevelNoLock(0, uint64(i), linkLimit)
+			v.Unlock()
+		}
+	})
+	wg.Go(func() {
+		for level := 1; level < packedconn.MaxLayerCount; level++ {
+			v.Lock()
+			v.upgradeToLevelNoLock(level)
+			v.Unlock()
+		}
+	})
+	wg.Go(func() {
+		last := 0
+		for range rounds {
+			v.isUnderMaintenance()
+			level := levelOfNode(v)
+			assert.GreaterOrEqual(t, level, last, "level went backwards")
+			last = level
+		}
+	})
+	wg.Wait()
 
 	assert.False(t, v.isUnderMaintenance())
-	v.markAsMaintenance()
-	assert.True(t, v.isUnderMaintenance())
-	v.unmarkAsMaintenance()
-	assert.False(t, v.isUnderMaintenance())
+	assert.Equal(t, packedconn.MaxLayerCount-1, v.levelNoLock())
+	assert.Equal(t, uint8(packedconn.MaxLayerCount), v.connections.Layers())
+	wantLinks := make([]uint64, 0, linkLimit)
+	for i := rounds - rounds%linkLimit; i < rounds; i++ {
+		wantLinks = append(wantLinks, uint64(i))
+	}
+	assert.Equal(t, wantLinks, v.connectionsAtLevelNoLock(0))
+}
+
+func TestConvertEntityNodes(t *testing.T) {
+	withLayers := func() *packedconn.Connections {
+		connections, err := packedconn.NewWithElements([][]uint64{{1, 2}, {3}})
+		require.NoError(t, err)
+		return connections
+	}
+
+	tests := []struct {
+		name       string
+		node       *ent.Vertex
+		wantLevel  int
+		wantLayers [][]uint64
+	}{
+		{name: "level and connections", node: &ent.Vertex{Level: 1, Connections: withLayers()}, wantLevel: 1, wantLayers: [][]uint64{{1, 2}, {3}}},
+		{name: "nil node"},
+		{name: "level without connections", node: &ent.Vertex{Level: 3}, wantLevel: 3, wantLayers: [][]uint64{}},
+		{name: "empty connections", node: &ent.Vertex{Connections: &packedconn.Connections{}}, wantLayers: [][]uint64{}},
+		{name: "level past what fits", node: &ent.Vertex{Level: 200, Connections: withLayers()}, wantLevel: vertexMaxLevel, wantLayers: [][]uint64{{1, 2}, {3}}},
+	}
+
+	entNodes := make([]*ent.Vertex, len(tests))
+	for i, tt := range tests {
+		entNodes[i] = tt.node
+	}
+	nodes := convertEntityNodes(entNodes)
+	require.Len(t, nodes, len(tests))
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.node == nil {
+				require.Nil(t, nodes[i])
+				return
+			}
+			require.Equal(t, tt.wantLevel, nodes[i].levelNoLock())
+			require.Equal(t, tt.wantLayers, nodes[i].connections.GetAllLayers())
+			require.False(t, nodes[i].isUnderMaintenance())
+		})
+	}
 }
 
 func TestVertex_Size(t *testing.T) {
-	// one allocation per node: the connections, the mutex, the level and
-	// the maintenance flag
-	assert.Equal(t, uintptr(64), unsafe.Sizeof(vertex{}))
+	// one allocation per node: level and flag live in the connections' owner byte
+	assert.Equal(t, uintptr(32), unsafe.Sizeof(vertex{}))
 }

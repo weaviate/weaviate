@@ -82,16 +82,10 @@ func TestNilCheckOnPartiallyCleanedNode(t *testing.T) {
 			{0, 1, 2},
 		})
 		vectorIndex.nodes = []*vertex{
-			{
-				// must be on a non-zero layer for this bug to occur
-				level:       1,
-				connections: *conns1,
-			},
+			// must be on a non-zero layer for this bug to occur
+			vertexWithConnections(1, conns1),
 			nil, // corrupt node
-			{
-				level:       0,
-				connections: *conns2,
-			},
+			vertexWithConnections(0, conns2),
 		}
 	})
 

@@ -45,7 +45,7 @@ func TestCleanupTombstones_ReplacesEntrypointWithNodeUnderMaintenance(t *testing
 	conns, err := packedconn.NewWithElements([][]uint64{{}})
 	require.Nil(t, err)
 	index.Lock()
-	index.nodes[1] = &vertex{level: 0, connections: *conns}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	index.Unlock()
 	index.nodes[1].markAsMaintenance()
 
@@ -103,8 +103,8 @@ func TestDeleteEntrypoint_DoesNotClobberConcurrentPromotion(t *testing.T) {
 	conns9, err := packedconn.NewWithElements([][]uint64{{}})
 	require.Nil(t, err)
 	index.Lock()
-	index.nodes[3] = &vertex{level: 5, connections: *conns3}
-	index.nodes[9] = &vertex{level: 0, connections: *conns9}
+	index.nodes[3] = vertexWithConnections(5, conns3)
+	index.nodes[9] = vertexWithConnections(0, conns9)
 	index.Unlock()
 	// node 3 is mid-insert: under maintenance, so the scan prefers node 9 —
 	// but the insert promotes node 3 to entrypoint mid-scan

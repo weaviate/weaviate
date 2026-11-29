@@ -639,7 +639,7 @@ func (h *hnsw) reassignNeighbor(
 	}
 
 	neighborNode.Lock()
-	neighborLevel := int(neighborNode.level)
+	neighborLevel := neighborNode.levelNoLock()
 	if !connectionsPointTo(&neighborNode.connections, deleteList) {
 		// nothing needs to be changed, skip
 		neighborNode.Unlock()
@@ -771,7 +771,7 @@ func (h *hnsw) bootstrapEntrypoint(id uint64, node *vertex, vec []float32) (bool
 	}
 
 	node.Lock()
-	level := int(node.level)
+	level := node.levelNoLock()
 	node.Unlock()
 
 	// nodeByID would take h.RLock under h.Lock
@@ -870,7 +870,7 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 		}
 
 		candidate.Lock()
-		candidateLevel := int(candidate.level)
+		candidateLevel := candidate.levelNoLock()
 		candidate.Unlock()
 
 		if h.hasTombstone(uint64(i)) {
