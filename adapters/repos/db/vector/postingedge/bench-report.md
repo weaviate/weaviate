@@ -6475,7 +6475,7 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - **La parte 3 no pone sus tiempos frente a HFresh:** son de un régimen sostenido desde la mitad del índice y en reloj simulado.
 - **Con qué forma** (*mío*). Las partes 3 y 4 corren «con la forma que salga de las partes 1 y 2». Completan dos, y se separan en lo que leen, así que corren las dos. La enmienda con el detalle, y con lo que cuesta correr las dos, va antes de compilar su código.
 
-#### Sanado por bloques, variante por demanda a 1M: la cadena corre desde las 20:29, y lo que enseñó su pasada pequeña (30 de noviembre a las 20:29)
+#### Sanado por bloques, variante por demanda a 1M: la cadena corre desde las 20:30, y lo que enseñó su pasada pequeña (30 de noviembre a las 20:29)
 
 **La pasada pequeña** (de 20:14 a 20:27; no es una medida). La invocación exacta de `demand.sh run1m`, con una corrida de cada clase nueva y un corte por hora a los 10 minutos: `r5:own:80:wide`, `r10:queries:wide` y `z:boot+own:80:wide`.
 - **Va bien:** las tres acaban sin error y el lector sale entero, con las tablas de cobertura, las de coste y las búsquedas en el grafo de centroides.
