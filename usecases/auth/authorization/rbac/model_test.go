@@ -468,6 +468,48 @@ func TestNamespaceAwareMatcher(t *testing.T) {
 			"customer1",
 			true,
 		},
+		{
+			"ns=customer1, mcp cover request, mcp policy → match",
+			authorization.Mcp() + coverSuffix,
+			"mcp",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, mcp cover request, bare * policy → match",
+			authorization.Mcp() + coverSuffix,
+			"*",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, operator-only cover request, bare * policy → mismatch",
+			authorization.Backups("Movies")[0] + coverSuffix,
+			"*",
+			"customer1",
+			false,
+		},
+		{
+			"ns=customer1, own data cover request, unqualified policy → match",
+			authorization.Objects("customer1:.*", ".*") + coverSuffix,
+			"data/collections/.*/shards/.*/objects/.*",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, cross-ns data cover request, unqualified policy → mismatch",
+			authorization.Objects("customer2:.*", ".*") + coverSuffix,
+			"data/collections/.*/shards/.*/objects/.*",
+			"customer1",
+			false,
+		},
+		{
+			"empty ns, qualified role cover request, roles/.* policy → match",
+			"roles/customer1:.*" + coverSuffix,
+			"roles/.*",
+			"",
+			true,
+		},
 	}
 
 	for _, tt := range tests {

@@ -32,6 +32,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	authzErrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -1366,4 +1367,22 @@ func TestAuthorizeRefusesNUL(t *testing.T) {
 	got, err := m.FilterAuthorizedResources(ctx, alice, authorization.READ, "users/bob", forged)
 	require.NoError(t, err)
 	require.Equal(t, []string{"users/bob"}, got)
+}
+
+// TestNamespacedAdminCoversBuiltInRoles pins that a namespaced admin holds
+// every permission of the built-in roles it may see and assign, mcp included.
+func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {
+	for _, role := range []string{authorization.Viewer, authorization.Admin} {
+		t.Run(role, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+			require.NoError(t, err)
+			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{authorization.Admin}))
+			alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: "customer1"}
+
+			policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String(role), Permissions: authorization.BuiltInPermissionsFor(true)[role]})
+			require.NoError(t, err)
+			require.NoError(t, rolevisibility.AuthorizePolicies(context.Background(), m, alice, "customer1", policies[role]))
+		})
+	}
 }

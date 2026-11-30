@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
+	wlnamespaces "github.com/weaviate/weaviate/wl/namespaces"
 )
 
 type authzCall struct {
@@ -156,7 +157,7 @@ func (f aliasFixture) storedAlias() *models.Alias {
 // exists, else the missing-alias error.
 func (f aliasFixture) newHandler(t *testing.T, authorizer authorization.Authorizer, namespaced, exists bool, lookupErr error) (*Handler, *fakeSchemaManager) {
 	handler, sm := newTestHandlerWithCustomAuthorizer(t, &fakeDB{}, authorizer)
-	handler.config.Namespaces.Enabled = namespaced
+	enableNamespaces(handler, namespaced)
 	switch {
 	case lookupErr != nil:
 		sm.On("GetAlias", mock.Anything, f.alias).Return((*models.Alias)(nil), lookupErr)
@@ -167,6 +168,13 @@ func (f aliasFixture) newHandler(t *testing.T, authorizer authorization.Authoriz
 			Return((*models.Alias)(nil), fmt.Errorf("resolve alias: %s, %w", f.alias, cschema.ErrAliasNotFound))
 	}
 	return handler, sm
+}
+
+func enableNamespaces(handler *Handler, enabled bool) {
+	handler.config.Namespaces.Enabled = enabled
+	if enabled {
+		handler.qualifier = wlnamespaces.NewPrefixing()
+	}
 }
 
 func wantAliasNotFound(alias string) string {
@@ -394,7 +402,7 @@ func TestUpdateAliasAnswersForbiddenWithoutPermission(t *testing.T) {
 					authorizer.errs = map[string]error{authorization.UPDATE: tt.authzErr}
 				}
 				handler, sm := newTestHandlerWithCustomAuthorizer(t, &fakeDB{}, authorizer)
-				handler.config.Namespaces.Enabled = namespaced
+				enableNamespaces(handler, namespaced)
 				stored := []*models.Alias{}
 				if tt.exists {
 					stored = []*models.Alias{f.storedAlias()}

@@ -583,15 +583,19 @@ var namespaceClass = strings.TrimSuffix(anyNamespacePattern, schema.NamespaceSep
 // request or policy shape FindNamespaceSegments does not know, such as a bare
 // "*", unless the request is mcp.
 func namespaceAwareMatcher(reqObj, polObj, ns string) bool {
+	// The shape checks read the resource without the cover marker;
+	// weaviateKeyMatch still gets the marker.
+	resource := strings.TrimSuffix(reqObj, coverSuffix)
+
 	// Namespaced callers have no access to operator-only domains, whatever the policy.
-	if ns != "" && operatorOnlyResource(reqObj) {
+	if ns != "" && operatorOnlyResource(resource) {
 		return false
 	}
 
 	// Trivial passthrough: a global caller that needs no widening matches the
 	// policy literally. Only collection/data/aliases/roles segments treat ':'
 	// as a namespace boundary.
-	if ns == "" && !namespacing.GlobalCallerWidens(reqObj) {
+	if ns == "" && !namespacing.GlobalCallerWidens(resource) {
 		return weaviateKeyMatch(reqObj, polObj)
 	}
 
@@ -626,13 +630,13 @@ func namespaceAwareMatcher(reqObj, polObj, ns string) bool {
 	//    The request side only needs end+hasAlias (for the shape check
 	//    below); we don't rewrite the request, so its start is discarded.
 	_, polColEnd, polHasAlias := namespacing.FindNamespaceSegments(polObj)
-	_, reqColEnd, reqHasAlias := namespacing.FindNamespaceSegments(reqObj)
+	_, reqColEnd, reqHasAlias := namespacing.FindNamespaceSegments(resource)
 
 	// 2. Shape check. If either path isn't a namespaceable shape (end==0),
 	//    or the two disagree on alias-ness, there's nothing to rewrite. A
 	//    namespaced caller is denied, since a bare "*" matches any namespace.
 	if reqColEnd == 0 || polColEnd == 0 || reqHasAlias != polHasAlias {
-		if ns != "" && !namespaceFreeResource(reqObj) {
+		if ns != "" && !namespaceFreeResource(resource) {
 			return false
 		}
 		return weaviateKeyMatch(reqObj, polObj)
