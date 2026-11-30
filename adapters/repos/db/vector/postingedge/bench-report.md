@@ -5476,7 +5476,7 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **Archivado** en `testdata/bench/two-step-sim/round4/`: el código de la simulación, los guiones de los dos tramos, los dos lectores, las salidas de la cadena y los resultados de 1M y de 10M, con lo que dejó la corrida parada (`10m/e2.json` y su registro).
 - **La espera de reposo no habría cambiado nada:** al arrancar el segundo tramo la máquina llevaba 49 236 segundos sin tocar, más de trece horas. La salvedad de arriba sobre la CPU de este tramo no aplica.
 
-#### Sanado por bloques, la investigación: el encargo, el mecanismo común y el pre-registro de la parte 1, el régimen sostenido (30 de noviembre a las 08:05, por encargo del usuario; antes de escribir el código)
+#### Sanado por bloques, la investigación: el encargo, el mecanismo común y el pre-registro de la parte 1, el régimen sostenido (30 de noviembre a las 08:00, por encargo del usuario; antes de escribir el código)
 
 **El encargo** (del usuario, a las 07:53; entero y literal en las notas de la sesión). Una investigación completa del sanado por bloques, sin presión de tiempo, 1M primero y 10M después. Cada parte se pre-registra antes de compilar, cada invocación pasa su humo, las paradas tempranas se mantienen, y si el usuario usa el Mac durante una corrida se repite lo tocado.
 - **Parte 1, régimen sostenido:** la mitad más antigua del índice de hoy, el resto en 10 ráfagas del 5 %, y después recambio (borrar un 5 % e insertar un 5 %) hasta que al menos el 90 % de las aristas venga de bloques. Decide si aguanta o deriva.
