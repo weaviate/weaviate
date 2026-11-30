@@ -6102,6 +6102,53 @@ Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completa
 - **El orden de la máquina:** compilar la enmienda de la variante por demanda y pasar sus humos; los seis brazos de arriba a 1M; y la variante por demanda a 1M.
 - **Archivado** en `testdata/bench/block-healing/part2/`: la salida de la cadena, las tablas con todas las medidas de cada brazo (`1m/part2.md`) y la repetición del brazo tocado.
 
+#### Sanado por bloques: la cobertura con un alcance mayor, y completar al azar con la regla del lote para separar la detección de la regla (pre-registro, 30 de noviembre a las 13:43, por encargo del usuario; antes de escribir su código)
+
+**El encargo** (del usuario, poco después de las 13:39, antes de compilar).
+1. En la enmienda de la variante por demanda, correr la regla de «cubierto» también con un alcance mayor: como mucho 16 de sus 64 postings más cercanos sin cruzar, y el límite de bloques en 16 en vez de 8. Comparar por CPU de sanar, como el resto, y dar las aristas frente a hoy con las dos reglas.
+2. Separar la detección de la regla: un brazo que completa con la regla del lote a una fracción fija de los recientes, elegidos al azar y sin detección, con el 25, el 50 y el 100 %. El 100 % debería reproducir la calidad del lote. La curva dice qué fracción hace falta y cuánta CPU cuesta. Dar también cuántos vectores marcó como mal cubiertos cada regla de detección de la parte 2.
+
+**Dónde estaba el código cuando llegó.** La enmienda de las 11:58 ya estaba escrita. El subagente la compiló a las 13:40 y a las 13:41, mientras llegaba este encargo, y pasaron sus cuatro tests que no abren índice. No había corrido ningún humo. Lo he parado ahí: nada de lo de abajo está escrito, y nada más se compila hasta que esto esté subido.
+
+**1. La cobertura con un alcance mayor** (`:wide`).
+- **La regla:** un reciente queda sanado cuando, de los 64 postings más cercanos a él por su propia distancia a los centroides (el suyo cuenta), como mucho 16 no han estado en algún bloque en el que él cruzó. Se agota tras 16 bloques. Lo demás, como en la enmienda: cada reciente es la query de una búsqueda propia como mucho, y los que quedan al final se asientan como «sin cubrir». A 1M, 64 postings son el 1.6 % de los 4 107.
+- **Dónde corre** (*mío*). En la variante por demanda, desde el 5 % y el 10 % reciente, las búsquedas propias con los tres ef y las queries reales, cada una con `:wide`. Desde cero, `z:boot+own:80:wide`. En la parte 2, en el régimen sostenido, `own:p95:wide`, `own:80:wide` y `own:160:wide`, al lado de las de la regla estrecha.
+- **Qué se da:** lo mismo que con la regla estrecha, con las dos reglas lado a lado en las tablas de calidad contra CPU de sanar. En cada punto, las aristas frente a hoy, los sanados por cobertura, los agotados y los que quedan sin cubrir.
+
+**2. Completar al azar con la regla del lote** (`batch=F`).
+- **El brazo** es el de la parte 1 (umbral 0.5, G = 16, núcleo de hoy, huecos como en la enmienda). Cuando un posting se asienta, cada uno de sus recientes se completa con probabilidad F: 25, 50 o 100 %. Los elige un hash fijo de su id, que no depende del orden ni de los trabajadores, sin ninguna detección. F = 0 es el brazo de la parte 1, ya medido.
+- **La regla del lote,** la de los eventos del 29 (`buildEdges`). Los candidatos son los miembros de los 256 postings más cercanos al vector por su propia distancia a los centroides (320 a 10M). Se ordenan con el núcleo contra su vector exacto, y los R mejores se comparan exactos (R = 64 a 1M y 256 a 10M).
+- **Cómo entra en su lista** (*mío*). Se completa justo antes de asentarse, todavía como reciente: su lista se queda con los 16 más cercanos de todo lo que le han ofrecido, los bloques y estos candidatos, los de su propio posting incluidos. Al asentarse, sus aristas son las de fuera de su posting, como siempre. Cada pareja comparada se ofrece también a la lista del otro, con las reglas de la parte 1 para un antiguo (arista inversa, huecos).
+- **Por qué así:** es lo que hace el lote con ese vector. Con la regla de la completación de la parte 2, el vector ya era antiguo y solo podía cambiar aristas, sin crecer, y con F = 100 % saldría lo mismo que con N = 16 y m = 1, que ya está medido.
+- **El coste:** la CPU de completar cuenta como CPU de sanar, y sus postings como postings cargados. Los completados de un posting que se asienta van juntos y comparten las cargas, como en la parte 2.
+- **Además** (*mío*): la detección de la parte 2 con la regla del lote, para ver si detectar ahorra frente al azar. Los mal cubiertos según 16 y 4, 32 y 8, y 16 y 1 se completan con la regla del lote en vez de con la de la parte 2: `batch=16/4`, `batch=32/8` y `batch=16/1`.
+- **Cómo se lee** (*mío*). Con la regla de la parte 2: completa la calidad si de la décima ráfaga en adelante no quedan dos medidas seguidas fuera, con menos CPU que un insert de hoy.
+  - **La fracción que hace falta** es la menor de 25, 50 y 100 % que completa. No interpolo entre ellas.
+  - **La curva:** calidad contra CPU, con F = 0, 25, 50 y 100 %, y los tres brazos con detección en el punto de la fracción que marcan.
+  - **«Reproduce la calidad del lote»** se lee contra el índice de hoy de la misma corrida, con dos referencias al lado: el lote construido el 29 (17.32 y 75.25 cargas) y los eventos con la regla del lote (18.10 y 61.72). Son de otra invocación, con las mismas 1 000 queries, y no se comparan al decimal.
+
+**Cuántos vectores marcó cada regla de detección de la parte 2,** sumando las doce medidas sanadas (de b1 a r2, 49 500 vectores asentados en cada una, 594 000 en total):
+
+| regla | marcados | de los asentados | en b1 | de b2 a r2, por medida |
+| --- | --- | --- | --- | --- |
+| N = 16, m = 4 | 78 168 | 13.2 % | 4 178 (8.4 %) | de 5 950 a 7 836 |
+| N = 32, m = 8 | 111 857 | 18.8 % | 5 433 (11.0 %) | de 8 286 a 10 301 |
+| N = 16, m = 1 | 227 681 | 38.3 % | 13 980 (28.2 %) | de 17 943 a 20 074 |
+
+**Lo que corre, y en qué orden** (*mío*).
+- **Antes:** los humos de todo a 100k, con un brazo de cada clase nueva, y las comprobaciones de que lo ya corrido no cambia.
+- **Después, a 1M, la parte 2 en una sola cadena:** `batch=100` primero, que dice si la regla reproduce el lote. Luego `batch=50` y `batch=25`, y los tres con detección. Después las búsquedas propias, con la regla estrecha (`own:p95`, `own:80`, `own:160`, `own:p95:old`) y con la ancha. Al final las dos combinaciones pre-registradas a las 13:39.
+- **Luego, la variante por demanda a 1M** con sus corridas de `:wide`.
+
+**Qué espero** (*mío*).
+- **La regla ancha** sana con entre 1.5 y 2.5 veces la CPU de la estrecha. Sus aristas quedan a ±3 % de las de hoy, donde las de la estrecha quedan entre un 3 y un 10 % por debajo. A igual CPU de sanar, gana entre 2 y 5 puntos a 0.99.
+- **En la parte 2, con búsquedas propias,** ninguna completa con la regla estrecha. Con la ancha, ef 160 entra a 0.95 y se queda fuera a 0.99 por menos de 5 puntos.
+- **Al azar:** el 100 % completa la calidad, entre −3 y +3 % a 0.95 y entre −15 y −5 % a 0.99 frente a hoy, como los eventos del 29. Cuesta unos 5.9 ms por vector: los 2.7 de la parte 1 más los 3.2 de la regla del lote por vector. El 50 % entra a 0.95 y queda en el borde de 0.99, por unos 4.3 ms. El 25 % queda fuera a 0.99, entre +15 y +20 %, por unos 3.5 ms.
+- **Con detección:** 16 y 1, que marca el 38 %, hace lo que el 50 % al azar por menos CPU. 16 y 4, que marca el 13 %, mejora al 25 % al azar.
+- **Si el 100 % no reproduce el lote,** lo que falta no es la detección. Estará en cómo se juntan los bloques y la regla: las listas de los antiguos, que no crecen, o las inversas.
+
+**Lo que no es comparable, dicho antes.** Lo de la parte 2. Y que la regla del lote carga 256 postings por vector completado. Los completados de un posting los comparten, pero son lecturas que la simulación cuenta y no cronometra.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
