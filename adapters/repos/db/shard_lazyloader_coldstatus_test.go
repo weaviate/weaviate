@@ -171,10 +171,12 @@ func TestShardNeverIdleUnloadedReportsLazyLoading(t *testing.T) {
 		multiTenant bool
 		collector   bool
 		loadAndShut bool
+		idleFirst   bool
 	}{
 		{name: "never loaded", collector: true},
 		{name: "never loaded, multi tenant", multiTenant: true, collector: true},
 		{name: "shut down, not idle unloaded", collector: true, loadAndShut: true},
+		{name: "idle unloaded, reloaded, then shut down", collector: true, loadAndShut: true, idleFirst: true},
 		{name: "collector off, never loaded"},
 		{name: "collector off, shut down", loadAndShut: true},
 		{name: "collector off, shut down, multi tenant", multiTenant: true, loadAndShut: true},
@@ -182,6 +184,10 @@ func TestShardNeverIdleUnloadedReportsLazyLoading(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newColdStatusFixture(t, tt.multiTenant, tt.collector)
+			if tt.idleFirst {
+				f.put(t)
+				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			}
 			if tt.loadAndShut {
 				f.put(t)
 				require.NoError(t, f.lazy.Shutdown(testCtx()))
@@ -257,8 +263,21 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 	}
 }
 
-func TestTornIdleUnloadIsNotReportedReady(t *testing.T) {
+func TestShardLoadedAfterAnIdleUnloadForgetsItsSavedStatus(t *testing.T) {
 	f := newColdStatusFixture(t, false, true)
+	f.put(t)
+	setManualStatus(storagestate.StatusReadOnly)(t, f)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	forceLoad(t, f)
+	require.Equal(t, storagestate.StatusReadOnly, f.lazy.GetStatus())
+	setManualStatus(storagestate.StatusReady)(t, f)
+	require.NoError(t, f.lazy.Shutdown(testCtx()))
+	forceLoad(t, f)
+	require.Equal(t, storagestate.StatusReady, f.lazy.GetStatus())
+}
+
+func TestTornIdleUnloadIsNotReportedReady(t *testing.T) {
+	f := newColdStatusFixture(t, false, true, flatBQ)
 	f.put(t)
 	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
 	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
@@ -269,8 +288,9 @@ func TestTornIdleUnloadIsNotReportedReady(t *testing.T) {
 	require.Equal(t, storagestate.StatusUnavailable.String(), perNode[f.name][f.index.Config.NodeName])
 	_, err = f.index.IncomingGetShardStatus(testCtx(), f.name)
 	require.Error(t, err)
-	node, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
 	require.NotContains(t, []string{storagestate.StatusReady.String(), storagestate.StatusLazyLoading.String()}, node.VectorIndexingStatus)
+	require.Equal(t, [3]any{false, int64(0), int64(0)}, [3]any{node.Compressed, node.ObjectCount, total})
 }
 
 type readIneligibleFSM struct {
