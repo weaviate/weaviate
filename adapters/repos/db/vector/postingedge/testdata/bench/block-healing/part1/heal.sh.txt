@@ -1,0 +1,245 @@
+#!/bin/bash
+# The healing by blocks, part 1: the sustained regime, a simulation
+# (bench-report.md of feat/posting-edge-index, "Sanado por bloques, la
+# investigación: el encargo, el mecanismo común y el pre-registro de la parte
+# 1, el régimen sostenido", pre-registered on 2026-11-30 by the user's order,
+# with the amendment of the same morning: the postings of a block are part of
+# the arm, theta:kernel:G, and the stop rule counts by pair crossed).
+# Usage: heal.sh <step> [...]
+#   build   gofmt, vet and build the diagnostic branch (heal/heal.test); not
+#           timed, refused while a timed measure is on
+#   smoke   every invocation of the chain in small, over a clone of the index
+#           of 100k: the rules of a list, a whole run of six arms (blocks
+#           of 16, 32 and 8, the prefilter, and the two other ways a settled
+#           list is kept), every early stop forced once, an arm run again, the
+#           checkpoints inside a healing, and the reader in its four modes;
+#           not timed, refused while a timed measure is on
+#   run1m   the timed chain at 1M: marker, idle wait, the arms, the reader,
+#           and once more the arms the reader gives as touched. Run it under
+#           caffeinate -i -s. Refused while a timed measure is on, or with
+#           HEAL_WAIT=1 it waits for it to end
+#   run10m  the same at 10M
+# Over clones, removed at the end; no index is opened itself.
+#
+# The script is never edited while it is queued or running: everything a run
+# may need to change is a variable of the environment with a default.
+#   HEAL_1M_ARMS    0.5:hoy:16,0.5:hoy:32,0.5:hoy:8,1.0:hoy:16,0.25:hoy:16,0.5:cc:16,
+#                   0.5:hoy:16:held16,0.5:hoy:16:edgeholes
+#   HEAL_10M_ARMS   0.5:hoy:16,0.5:hoy:8            the arms, theta:kernel:G.
+#                           Once its posting settles the list of a vector is
+#                           its edges alone; with :held16 after the arm it
+#                           keeps its 16 entries and any it loses leaves a
+#                           hole (the rule as first pre-registered), and with
+#                           :edgeholes only the edges it loses do
+#   HEAL_1M_CPU_MS  9.4     HEAL_10M_CPU_MS  17.3   ms of CPU of an insert of
+#                           today: the cost stop, a vector arrived
+#   HEAL_1M_ARRIVAL_MS 0.69 HEAL_10M_ARRIVAL_MS 1.13   ms of CPU of an arrival
+#                           as measured before (looking for the posting, which
+#                           the simulation does not do, and the provisional
+#                           list): what the cost counts for it. 0: the CPU the
+#                           arrivals take in the simulation, the provisional
+#                           lists and the notices alone
+#   HEAL_BURSTS 10, HEAL_SHARE 0.05, HEAL_ROUNDS 20, HEAL_QUERIES 1000
+#   HEAL_DEADLINE           no arm, burst or round begins after it: HH:MM, the
+#                           next one after the chain starts, or unix seconds;
+#                           none without it. The test gets it as PE_DEADLINE
+#   HEAL_NO_AGAIN           not empty: the arms touched are not run again
+#   HEAL_SMOKE_CUT  30      seconds into its invocation at which the smoke
+#                           sets the deadline that cuts an arm
+#   HEAL_D1, HEAL_D10       the datasets
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/heal.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=${HEAL_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+D10=${HEAL_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+ARMS_1M=${HEAL_1M_ARMS:-0.5:hoy:16,0.5:hoy:32,0.5:hoy:8,1.0:hoy:16,0.25:hoy:16,0.5:cc:16,0.5:hoy:16:held16,0.5:hoy:16:edgeholes}
+ARMS_10M=${HEAL_10M_ARMS:-0.5:hoy:16,0.5:hoy:8}
+CPU_1M=${HEAL_1M_CPU_MS:-9.4}
+CPU_10M=${HEAL_10M_CPU_MS:-17.3}
+ARRIVAL_1M=${HEAL_1M_ARRIVAL_MS:-0.69}
+ARRIVAL_10M=${HEAL_10M_ARRIVAL_MS:-1.13}
+BURSTS=${HEAL_BURSTS:-10}
+SHARE=${HEAL_SHARE:-0.05}
+ROUNDS=${HEAL_ROUNDS:-20}
+QUERIES=${HEAL_QUERIES:-1000}
+DEADLINE_AT=${HEAL_DEADLINE:-}
+DEADLINE=0
+SMOKE_CUT=${HEAL_SMOKE_CUT:-30}
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+marker() { # what
+  printf '%s (heal/heal.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  idle_wait
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+begin() { # what: the gates of a timed chain, its deadline and its marker
+  [ -x $B ] || { echo "no $B"; exit 4; }
+  if busy; then
+    [ -n "${HEAL_WAIT:-}" ] || quiet
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+  if [ -n "$DEADLINE_AT" ]; then
+    DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+  fi
+  marker "$1"
+  if [ "$DEADLINE" -gt 0 ]; then
+    date -r $DEADLINE "+== the deadline: no arm, burst or round begins after %Y-%m-%d %H:%M:%S"
+  else
+    echo "== no deadline"
+  fi
+}
+heal() { # dir-of-results name dataset index arms [env...]
+  local out=$1 name=$2 data=$3 index=$4 arms=$5
+  shift 5
+  date "+== %Y-%m-%d %H:%M:%S $name: $arms (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_HEAL_CPU_MS -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 \
+    -u PE_ARRIVAL_MS -u PE_HEAL_MID_MS PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_QUERIES=$QUERIES \
+    PE_HEAL="$arms" PE_HEAL_BURSTS=$BURSTS PE_HEAL_SHARE=$SHARE PE_HEAL_ROUNDS=$ROUNDS PE_DEADLINE=$DEADLINE \
+    "$@" $B -test.run '^TestSimHeal$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+chain() { # dir-of-results size dataset index arms [env...]: the arms, the reader, and once more those touched
+  local out=$1 size=$2 data=$3 index=$4 arms=$5 again
+  shift 5
+  heal $out part1 $data $index "$arms" "$@"
+  python3 -I -B $W/heal.py $out/part1.json --size $size --dump $out/part1-points.json > $out/part1.md 2>&1
+  echo "reader exit $? ($(wc -l < $out/part1.md) lines in $out/part1.md)"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/part1.log
+  again=$(python3 -I -B $W/heal.py $out/part1.json --touched)
+  if [ -z "$again" ]; then
+    date "+== %Y-%m-%d %H:%M:%S $size: no arm touched"
+    return 0
+  fi
+  date "+== %Y-%m-%d %H:%M:%S $size: touched, the machine was used during them: $again"
+  if [ -n "${HEAL_NO_AGAIN:-}" ]; then
+    echo "== HEAL_NO_AGAIN: they are NOT run again"
+    return 0
+  fi
+  idle_wait
+  heal $out part1-again $data $index "$again" "$@"
+  python3 -I -B $W/heal.py $out/part1-again.json --size $size --dump $out/part1-again-points.json > $out/part1-again.md 2>&1
+  echo "reader exit $? ($(wc -l < $out/part1-again.md) lines in $out/part1-again.md)"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/part1-again.log
+  echo "== the quality of the arms run again against the first time:"
+  python3 -I -B $W/heal.py $out/part1-again.json --same $out/part1.json
+  again=$(python3 -I -B $W/heal.py $out/part1-again.json --touched)
+  [ -z "$again" ] || echo "== touched AGAIN, and not run a third time: $again"
+  return 0
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ && \
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/build.log) lines in $W/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/clone/index || exit 3
+    index=$W/smoke/clone/index
+    small="PE_EXACT=1 PE_QUERIES=300 PE_HEAL_ROUNDS=3 PE_DEADLINE=0"
+    # The rules of a list, one offer after another, and what it is once its
+    # posting settles: no index.
+    (cd $P && $B -test.run '^TestSimHeal(Offer|Settle)$' -test.v > $W/smoke/offer.log 2>&1)
+    echo "offer and settle exit $?"
+    # a: the chain in small: the blocks of 16, of 32 and of 8 with the kernel
+    # of today, the prefilter, and the two other ways a settled list is kept;
+    # 10 bursts and 3 rounds.
+    heal $W/smoke a $D10 $index "0.5:hoy:16,0.5:hoy:32,0.5:hoy:8,0.5:cc:16,0.5:hoy:16:held16,0.5:hoy:16:edgeholes" $small PE_HEAL_CPU_MS=$CPU_1M PE_ARRIVAL_MS=$ARRIVAL_1M
+    # The early stops, each forced once. b: by the cost, at the second burst.
+    # c: by drift, with a quality nothing is inside of, at the second round
+    # after two bursts. d: stalled, with rounds of 0.2 % that add less than a
+    # point of edges by blocks. e: the deadline before the first arm. f: the
+    # deadline inside an arm.
+    heal $W/smoke b $D10 $index "0.5:cc:8" $small PE_HEAL_CPU_MS=0.000001
+    heal $W/smoke c $D10 $index "0.5:cc:8" $small PE_HEAL_BURSTS=2 PE_HEAL_ROUNDS=5 PE_HEAL_OVER_95=-50 PE_HEAL_OVER_99=-50
+    heal $W/smoke d $D10 $index "0.5:cc:8" $small PE_HEAL_BURSTS=2 PE_HEAL_SHARE=0.002 PE_HEAL_ROUNDS=5
+    heal $W/smoke e $D10 $index "0.5:cc:8" $small PE_DEADLINE=1
+    heal $W/smoke f $D10 $index "0.5:cc:8,0.5:hoy" $small PE_DEADLINE=$(($(date +%s) + SMOKE_CUT))
+    # g: an arm of a again, as the chain runs again the arms touched: it has to
+    # give the same lists and the same searches.
+    heal $W/smoke g $D10 $index "0.5:hoy:16" $small PE_HEAL_CPU_MS=$CPU_1M PE_ARRIVAL_MS=$ARRIVAL_1M
+    # h: checkpoints inside the healing, which part 1 does not take.
+    heal $W/smoke h $D10 $index "0.5:hoy:8" $small PE_HEAL_BURSTS=2 PE_HEAL_ROUNDS=1 PE_HEAL_MID_MS=0.5
+    for name in a b c d e f g h; do
+      python3 -I -B $W/heal.py $W/smoke/$name.json --size 100k --dump $W/smoke/$name-points.json > $W/smoke/$name.md 2>&1
+      echo "reader of $name exit $? ($(wc -l < $W/smoke/$name.md) lines in $W/smoke/$name.md)"
+    done
+    echo "touched in a: $(python3 -I -B $W/heal.py $W/smoke/a.json --touched)"
+    echo "g against a:"
+    python3 -I -B $W/heal.py $W/smoke/g.json --same $W/smoke/a.json
+    grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $W/smoke/*.log
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run1m)
+    begin "part 1 of the healing by blocks, the sustained regime, at 1M"
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/cloneheal
+    find /Volumes/v40bench/sim1m/cloneheal -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/cloneheal/index; then
+      find /Volumes/v40bench/sim1m/cloneheal/index -type f -exec cat {} + > /dev/null
+      chain $W/1m 1M $D1 /Volumes/v40bench/sim1m/cloneheal/index "$ARMS_1M" PE_DENSE=1 PE_HEAL_CPU_MS=$CPU_1M PE_ARRIVAL_MS=$ARRIVAL_1M
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/cloneheal -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M done (idle $(hid_idle) s)" | tee $W/end-1m.txt
+    unmark
+    ;;
+  run10m)
+    begin "part 1 of the healing by blocks, the sustained regime, at 10M"
+    mkdir -p $W/10m /Volumes/v40bench/grow10m/clones/heal
+    find /Volumes/v40bench/grow10m/clones/heal -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/heal/index; then
+      find /Volumes/v40bench/grow10m/clones/heal/index -type f -exec cat {} + > /dev/null
+      chain $W/10m 10M $D10 /Volumes/v40bench/grow10m/clones/heal/index "$ARMS_10M" PE_HEAL_CPU_MS=$CPU_10M PE_ARRIVAL_MS=$ARRIVAL_10M
+    else
+      echo "== 10M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/grow10m/clones/heal -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 10M done (idle $(hid_idle) s)" | tee $W/end-10m.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

@@ -5934,6 +5934,63 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **Lo que no es comparable, dicho antes.** Lo de la parte 1. Y que en c y en d el trabajador carga postings por vector o por búsqueda, no por bloque de vecinos: las cargas por vector suben, y son lecturas que en frío pesan más que la CPU. La simulación las cuenta y no las cronometra.
 
+#### Sanado por bloques, parte 1 a 1M: deriva. Ningún brazo aguanta: tras las diez ráfagas el índice ya está entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99 (30 de noviembre a las 11:26; cadena de las 10:24 a las 11:24)
+
+**El veredicto, por la regla escrita: deriva.** Los ocho brazos quedan fuera de la puerta en las tres primeras medidas con el conjunto entero, la décima ráfaga y las dos primeras rondas de recambio, y la parada por deriva los corta ahí. Ninguno se cortó por coste ni por la hora, y la máquina no se tocó en la hora que duró la cadena.
+
+**Tras la décima ráfaga, ya sanada,** frente al índice de hoy en la misma corrida (18.51 y 69.60 cargas; recall 0.9503 con ef 20 y 0.9901 con ef 160):
+
+| brazo | cargas a 0.95 | a 0.99 | recall a ef 20 | a ef 160 | CPU de los cruces, ms por vector | postings cargados por vector | alcance: mediana y percentil 90 | aristas frente a hoy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| umbral 1.0, G = 16 | +17.6 % | +57.2 % | −0.0111 | −0.0060 | 1.50 | 2.60 | 71 y 122 | −0.3 % |
+| umbral 0.5, G = 16, prefiltro | +15.9 % | +41.5 % | −0.0105 | −0.0049 | 1.58 | 3.40 | 88 y 156 | +0.2 % |
+| umbral 0.5, G = 8 | +16.6 % | +64.5 % | −0.0116 | −0.0062 | 1.65 | 2.99 | 57 y 105 | −0.6 % |
+| **umbral 0.5, G = 16** | **+15.3 %** | **+40.5 %** | −0.0091 | −0.0045 | 1.99 | 3.38 | 87 y 156 | +0.2 % |
+| umbral 0.25, G = 16 | +13.1 % | +30.0 % | −0.0076 | −0.0039 | 2.58 | 4.47 | 109 y 201 | +0.7 % |
+| **umbral 0.5, G = 32** | **+11.1 %** | **+27.5 %** | −0.0062 | −0.0025 | 2.60 | 4.16 | 146 y 270 | +0.9 % |
+| umbral 0.5, G = 16, la regla de huecos como estaba escrita | +12.9 % | +48.8 % | −0.0083 | −0.0049 | 1.99 | 3.40 | 88 y 156 | +3.3 % |
+| umbral 0.5, G = 16, el control de huecos | +12.9 % | +48.8 % | −0.0083 | −0.0049 | 2.00 | 3.40 | 88 y 156 | +3.3 % |
+
+En negrita, los dos que decidían. Todos con el núcleo de hoy salvo el que dice prefiltro, y con la regla de huecos enmendada salvo los dos últimos.
+
+**En las dos rondas de recambio no mejora, y a 0.99 empeora.** El brazo de G = 16 y umbral 0.5:
+
+| | cargas a 0.95 | a 0.99 | recall a ef 20 | a ef 160 | aristas hechas por bloques | aristas frente a hoy | CPU de los cruces de la ronda, ms por vector |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| décima ráfaga, recién llegada, sobre avisos | +17.4 % | +46.6 % | −0.0107 | −0.0045 | 68.0 % | +3.9 % | |
+| décima ráfaga, sanada | +15.3 % | +40.5 % | −0.0091 | −0.0045 | 76.3 % | +0.2 % | 1.99 |
+| primera ronda, sanada | +17.7 % | +49.4 % | −0.0107 | −0.0051 | 81.5 % | +1.9 % | 2.43 |
+| segunda ronda, sanada | +17.8 % | +54.3 % | −0.0096 | −0.0052 | 85.7 % | +3.1 % | 2.44 |
+
+- **Con las 10 000 queries, tras la décima ráfaga:** recall 0.9424 con ef 20 y 0.9868 con ef 160, donde el índice de hoy da 0.9501 y 0.9905. La pérdida no es ruido de 1 000 queries.
+- **Con G = 32** las dos rondas dan +11.0 % y +29.7 %, y +10.9 % y +31.4 %: tampoco mejora.
+
+**Qué dice.**
+- **Más cruce mejora, despacio, y no llega.** De 1.5 a 2.6 ms de cruces por vector las cargas a 0.99 bajan de +57 % a +28 %, y las de 0.95 de +18 % a +11 %. Lo que manda es hasta qué vecino llega cada posting: con una mediana de 57 vecinos, +65 % a 0.99; con 87, +41 %; con 146, +28 %.
+- **El tamaño de bloque y el umbral importan por el alcance que dan,** no por sí mismos: G = 32 con umbral 0.5 y G = 16 con umbral 0.25 gastan lo mismo, 2.6 ms, y dan casi lo mismo.
+- **El prefiltro da el mismo índice** que el núcleo de hoy con un 21 % menos de CPU de cruces.
+- **Sanar la última ráfaga arregla poco:** de sobre avisos a sanada son 2 puntos a 0.95 y 6 a 0.99. La distancia al índice de hoy no es de los recién llegados, es de las listas hechas por bloques que ya hay: la mitad del índice.
+- **Cuadra con la tanda anterior,** que pasó su puerta con el 5 % y el 10 % reciente sobre un índice hecho por el insert de hoy: allí cada 10 % de vectores conectados por bloques costaba entre un 4 y un 8 % de cargas. Con la mitad del índice hecho así, sale lo de aquí.
+- **Por qué, y es lectura mía, no medida:** el bloque mira alrededor del centroide del posting y no alrededor del vector. Es lo que la tanda anterior ya decía de construir desde cero, y lo que la parte 2 pone a prueba.
+
+**Los huecos.**
+- **Con la regla enmendada** las aristas quedan a un +0.2 % de las de hoy tras las ráfagas y suben a +3.1 % en dos rondas.
+- **Con la regla como estaba escrita,** +3.3 % tras las ráfagas y +10.3 % tras dos rondas, con la mitad de vectores sin ninguna arista (24 987 contra 41 807): más denso, algo mejor a 0.95 y peor a 0.99. No tapa la deriva a 1M; a 100k sí la tapaba.
+- **El punto de partida** tiene 1 420 781 huecos, y la primera ráfaga los llena casi todos: quedan 439.
+
+**Frente a lo que esperaba** (pre-registro de las 08:00).
+- **Dentro de la puerta tras las diez ráfagas, entre +1 y +4 % a 0.95 y por debajo de +5 % a 0.99:** no. +15.3 % y +40.5 %. Es el fallo grande: di por bueno para la mitad del índice lo que la tanda anterior midió para un décimo.
+- **En el recambio, una pérdida pequeña que se frena:** no llegó a verse; en dos rondas el 0.99 empeora 14 puntos.
+- **El 90 % de aristas por bloques entre las rondas 8 y 10:** iba para la tercera; 85.7 % en la segunda.
+- **Alcance con el umbral 0.5, mediana entre 56 y 84:** 87 con G = 16, justo por encima; 57 con G = 8.
+- **Coste con el umbral 0.5, entre 2.5 y 3.5 ms con la llegada y entre 3 y 7 postings:** sí, 2.68 ms y 3.4 postings.
+- **El umbral 0.25, algo mejor por casi el doble de CPU:** mejor, por 1.3 veces la CPU, y lejos igual.
+
+**Lo que sigue.**
+- **La parte 2 corre,** como estaba pre-registrada: qué completa la calidad. Su código y el de la variante por demanda están escritos y se están compilando.
+- **La parte 1 a 10M** corre en la fase de 10M, con G = 16 y G = 8: por la regla solo se saltaba si el brazo que decide se cortaba por coste, y se cortó por deriva.
+- **Archivado** en `testdata/bench/block-healing/part1/`: el código de la simulación, el guion y el lector, la salida de la cadena, y las tablas con todas las medidas de cada brazo (`1m/part1.md`), con las nueve ráfagas anteriores frente al índice de hoy recortado, que no deciden.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**

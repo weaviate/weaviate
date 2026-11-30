@@ -1,0 +1,10 @@
+== 10:12:57 waiting for 900 s of idle (now 58931 s)
+== 2026-11-30 10:12:57 idle for 58931 s
+== no deadline
+== 2026-11-30 10:12:58 part1: 0.5:hoy:16 (idle 58932 s)
+part1 exit 0
+reader exit 0 (      63 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/part1.md)
+--- PASS: TestSimHeal (633.28s)
+PASS
+== 2026-11-30 10:23:31 1M: no arm touched
+== 2026-11-30 10:23:31 1M done (idle 59566 s)

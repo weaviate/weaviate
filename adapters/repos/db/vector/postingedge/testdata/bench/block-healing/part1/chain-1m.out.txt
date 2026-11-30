@@ -1,0 +1,26 @@
+== 10:24:32 waiting for 900 s of idle (now 59626 s)
+== 2026-11-30 10:24:32 idle for 59626 s
+== no deadline
+== 2026-11-30 10:24:33 part1: 0.5:hoy:16,0.5:hoy:32,0.5:hoy:8,1.0:hoy:16,0.25:hoy:16,0.5:cc:16,0.5:hoy:16:held16,0.5:hoy:16:edgeholes (idle 59627 s)
+part1 exit 0
+reader exit 0 (     444 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/part1.md)
+    bench_sim_heal_test.go:1582: 0.5:hoy:16: cut, drift, after r2 and before r3, with 2.679 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:hoy:16: cut, drift, after r2, 25 checkpoints in 6m45s
+    bench_sim_heal_test.go:1582: 0.5:hoy:32: cut, drift, after r2 and before r3, with 3.122 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:hoy:32: cut, drift, after r2, 25 checkpoints in 7m31s
+    bench_sim_heal_test.go:1582: 0.5:hoy:8: cut, drift, after r2 and before r3, with 2.410 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:hoy:8: cut, drift, after r2, 25 checkpoints in 6m53s
+    bench_sim_heal_test.go:1582: 1.0:hoy:16: cut, drift, after r2 and before r3, with 2.207 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 1.0:hoy:16: cut, drift, after r2, 25 checkpoints in 6m40s
+    bench_sim_heal_test.go:1582: 0.25:hoy:16: cut, drift, after r2 and before r3, with 3.280 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.25:hoy:16: cut, drift, after r2, 25 checkpoints in 7m26s
+    bench_sim_heal_test.go:1582: 0.5:cc:16: cut, drift, after r2 and before r3, with 2.205 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:cc:16: cut, drift, after r2, 25 checkpoints in 6m24s
+    bench_sim_heal_test.go:1582: 0.5:hoy:16:held16: cut, drift, after r2 and before r3, with 2.725 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:hoy:16:held16: cut, drift, after r2, 25 checkpoints in 6m56s
+    bench_sim_heal_test.go:1582: 0.5:hoy:16:edgeholes: cut, drift, after r2 and before r3, with 2.695 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1853: 0.5:hoy:16:edgeholes: cut, drift, after r2, 25 checkpoints in 6m48s
+--- PASS: TestSimHeal (3575.66s)
+PASS
+== 2026-11-30 11:24:09 1M: no arm touched
+== 2026-11-30 11:24:09 1M done (idle 63203 s)

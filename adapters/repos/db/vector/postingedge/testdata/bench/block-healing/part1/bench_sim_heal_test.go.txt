@@ -1,0 +1,1986 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"math/bits"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+)
+
+// The healing by blocks, part 1: the sustained regime, a simulation
+// (bench-report.md of feat/posting-edge-index, "Sanado por bloques, la
+// investigación: el encargo, el mecanismo común y el pre-registro de la parte
+// 1, el régimen sostenido", pre-registered on 2026-11-30 by the user's order,
+// with the amendment of the same morning: the postings of a block are part of
+// the arm, and the stop rule counts by pair crossed). The partition, the
+// codes and the centroids are those of the index of today. A vector arrives
+// with no search: it goes to its posting, takes a provisional list from it and
+// leaves notices (simIndex.provisional). A worker in the background heals by
+// blocks: a seed posting and the nearest postings it has not crossed with
+// since it last changed, only the near pairs, the recent vectors against all,
+// in both directions, with inverse edges, and the lists that lost entries take
+// offers back into their holes. A posting is settled when a block of its own
+// changes few entries. Nothing of the index is written: everything happens in
+// the copy in memory, which the search of the index is given at every
+// checkpoint.
+
+// The origins of an entry of a list: the index of today had it, it is of a
+// provisional list, or a crossing of a block put it.
+const (
+	simHealInherited = iota
+	simHealProvisional
+	simHealByBlocks
+)
+
+// simHealThetaPairs is the pairs of a seed the threshold of the stop rule is
+// quoted for: a block of 8 postings, the seed and 7 more.
+const simHealThetaPairs = 7
+
+// The ways the list of a vector that is no longer recent keeps its entries
+// and its holes (simHealArm).
+const (
+	simHealHolesEdges     = "edges"
+	simHealHolesHeld16    = "held16"
+	simHealHolesEdgeHoles = "edgeholes"
+)
+
+// simHealArm is one arm, theta:kernel[:G[:kept]][:held16|:edgeholes]:
+//
+//	theta   the threshold of the stop rule, in entries a recent vector of
+//	        the seed and block of simHealThetaPairs pairs: a posting is
+//	        settled after a block of its own with fewer than
+//	        theta/simHealThetaPairs entries a recent vector and pair crossed
+//	kernel  hoy: the estimator of the index, the exact vector of one against
+//	        the code of the other, 32 kept; cc: the bits that differ between
+//	        the two codes, 64 kept
+//	G       the postings of a block, the seed with them (8 without it)
+//	kept    the candidates a vector keeps by code in a block, when it is not
+//	        the default of the kernel
+//
+// The last word tells what the list of a vector is once its posting settles
+// and it is old. Without it (edges), its list is its edges alone, as a list
+// the index stores: the entries of its own posting it kept while recent go,
+// and its capacity is the edges it has then; a hole is an edge it loses to a
+// delete. With held16, the rule as first pre-registered: it keeps its 16
+// entries, those of its own posting with them, and any entry it loses leaves
+// a hole, which only an edge can fill. With edgeholes it keeps them too, but
+// an entry of its own posting it loses takes its place in the capacity with
+// it. A list the index of today gave has the edges it had in it for capacity
+// in the three.
+type simHealArm struct {
+	Name   string  `json:"arm"`
+	Theta  float64 `json:"theta"`
+	Kernel string  `json:"kernel"`
+	G      int     `json:"postingsABlock"`
+	Keep   int     `json:"keptByCodeAVector"`
+	Holes  string  `json:"holes"`
+}
+
+func parseSimHealArm(t *testing.T, name string) simHealArm {
+	t.Helper()
+	parts := strings.Split(name, ":")
+	holes := simHealHolesEdges
+	if last := parts[len(parts)-1]; last == simHealHolesHeld16 || last == simHealHolesEdgeHoles {
+		holes, parts = last, parts[:len(parts)-1]
+	}
+	require.True(t, len(parts) >= 2 && len(parts) <= 4, "arm %s: theta:kernel[:G[:kept]][:held16|:edgeholes]", name)
+	arm := simHealArm{Name: name, Kernel: parts[1], G: 8, Keep: 32, Holes: holes}
+	var err error
+	arm.Theta, err = strconv.ParseFloat(parts[0], 64)
+	require.NoError(t, err, "arm %s", name)
+	require.Positive(t, arm.Theta, "arm %s: the threshold", name)
+	require.True(t, arm.Kernel == "hoy" || arm.Kernel == "cc", "arm %s: the kernel is hoy or cc", name)
+	if arm.Kernel == "cc" {
+		arm.Keep = 64
+	}
+	if len(parts) >= 3 {
+		arm.G, err = strconv.Atoi(parts[2])
+		require.NoError(t, err, "arm %s", name)
+		require.True(t, arm.G >= 2 && arm.G <= simBlockMaxG, "arm %s: a block has 2 to %d postings", name, simBlockMaxG)
+	}
+	if len(parts) == 4 {
+		arm.Keep, err = strconv.Atoi(parts[3])
+		require.NoError(t, err, "arm %s", name)
+		require.Positive(t, arm.Keep, "arm %s", name)
+	}
+	return arm
+}
+
+// simHealLimits is what the environment sets for every arm of an
+// invocation: the CPU a vector arrived, arrival and crossings, over which an
+// arm is cut (0: never); the loads over those of today, in per cent, at 0.95
+// and at 0.99, from which the quality is outside; and the unix time after
+// which no arm, burst or round begins.
+type simHealLimits struct {
+	CPUMs    float64 `json:"cpuMsAVectorArrived"`
+	Over95   float64 `json:"percentOverTodayAt95"`
+	Over99   float64 `json:"percentOverTodayAt99"`
+	Deadline int64   `json:"deadlineUnix,omitempty"`
+}
+
+func (l *simHealLimits) late() bool {
+	return l.Deadline > 0 && time.Now().Unix() >= l.Deadline
+}
+
+// simHealMaxBlock is the most postings a block may have: the place of a
+// posting in its block is kept in a byte.
+const simHealMaxBlock = 255
+
+// simHealPair is a pair of postings a block crosses: their places in the
+// block, the first the smaller, or the same place twice for a posting that
+// crosses with itself. entered is the entries its crossing put into the
+// lists, in both directions, once the block has run.
+type simHealPair struct {
+	a, b    uint8
+	entered int32
+}
+
+// simHealBlock is what one block did, whatever chose its postings: the
+// postings it loaded, the pairs of two postings it crossed and the postings
+// it crossed with themselves, the exact vectors it read (every member of its
+// postings) and those of them it used (the vectors that ranked and the
+// candidates they compared exactly, each once), the estimators it made, the
+// distances by code and exact, the entries it put into a list between two
+// postings and the entries of the same posting it put into the list of a
+// recent vector, and the time it took on its processor. With it a driver can
+// advance a clock by the block.
+type simHealBlock struct {
+	Loads       int32
+	Pairs       int32
+	SelfPairs   int32
+	VectorsRead int32
+	VectorsUsed int32
+	Estimators  int32
+	CodeDists   int64
+	ExactDists  int64
+	Entered     int64
+	OwnEntered  int64
+	Nanos       int64
+}
+
+// simHealTask is a block of a round of part 1: its postings, the seed first,
+// are posts[first:first+n] of the round, and the pairs it crosses
+// pairs[pairFirst:pairFirst+pairs]: the seedPairs of the seed first, then
+// the near pairs of two of the others, and last the seed with itself, in its
+// first block. block is what it did, once it has run.
+type simHealTask struct {
+	first, n, pairFirst, pairs int32
+	seedPairs                  int32
+	block                      simHealBlock
+}
+
+// simHealScratch is the working memory of one worker.
+type simHealScratch struct {
+	top topK
+	// doc, post, ranks and fresh are, by place in the block, the doc id of a
+	// member, the place of its posting in the block, whether it crosses and
+	// whether it is recent; used holds gen for those the block used.
+	doc   []uint32
+	post  []uint8
+	ranks []bool
+	fresh []bool
+	used  []uint32
+	gen   uint32
+	// start and codes are, by posting of the block, where its members begin
+	// and their codes; cross has a row of bits for each, one for every
+	// posting it is crossed with in the block, its own for one that crosses
+	// with itself; entered counts, by posting and posting, the entries that
+	// went into the lists of the first with a vector of the second.
+	start   []int
+	codes   [][]uint64
+	cross   []uint64
+	entered []int32
+}
+
+// simHeal is the state of the healing over the copy. The list of a vector is
+// its row of the copy (to, dist): its edges first, nearest first, which are
+// the entries a search follows (deg of them), and after them the entries of
+// its own posting a list made by blocks holds while its vector is recent
+// (and after, in the arms that keep them), nearest first too, where no search
+// looks; held is how many entries it has in all.
+type simHeal struct {
+	s   *simIndex
+	b   *simBlockBase
+	arm simHealArm
+	// cc and keep are the kernel of a crossing: the bits that differ between
+	// two codes in place of the estimator of the index, and the candidates a
+	// vector keeps by code in a block.
+	cc   bool
+	keep int
+	// seeds orders the open postings of a round: each is tried as a seed in
+	// that order. It is given the open postings by their number and may
+	// reorder them in place.
+	seeds func(h *simHeal, open []uint32) []uint32
+
+	// pristine is the copy as the index of today left it, place0 the order of
+	// arrival it had, and byPlace the doc ids in that order. todayByAge is
+	// the edges a vector has in the index of today, in the mean, for each
+	// tenth of the order of arrival, the oldest first.
+	pristine   *simState
+	place0     []uint32
+	byPlace    []uint32
+	todayByAge [10]float64
+	// slot is, by doc id, where the vector is among the members of its
+	// posting in the index of today: where its code is.
+	slot []uint32
+
+	// held, capacity and origin are, by doc id, the entries of its list, how
+	// many it takes without having to improve its worst (the holes are what
+	// it lacks to it), and where each entry came from.
+	held     []uint8
+	capacity []uint8
+	origin   []uint8
+	// present, recent and prov tell, by doc id, the vectors the copy holds,
+	// those that came since their posting was last settled, and those of
+	// them still on their provisional list, with their notices standing.
+	// crosses tells the vectors that rank in the blocks their postings are
+	// in: in part 1 the recent ones, and it is recent itself. mark is a
+	// working set of doc ids, empty between two uses.
+	present []bool
+	recent  []bool
+	prov    []bool
+	crosses []bool
+	mark    []bool
+
+	// recents and provLeft are, by posting, its recent vectors and those of
+	// them still on their provisional list. A posting is open while it has
+	// recent vectors.
+	recents  []uint32
+	provLeft []uint32
+	open     int
+	// crossed has, by posting, a bit for each of its nearest postings: the
+	// two are crossed since the posting last changed. selfDone tells the
+	// postings that were a seed since they last changed; far the place among
+	// its nearest of the farthest posting a seed took, -1 with none, and made
+	// the blocks it made.
+	crossed  []uint64
+	selfDone []bool
+	far      []int32
+	made     []int32
+	// stamp holds arrival for the postings the arrival at hand reopened, hit
+	// tells the postings a removal takes members from, and clock is the place
+	// in the order of arrival of the next vector to come.
+	stamp   []uint32
+	hit     []bool
+	arrival uint32
+	clock   uint32
+
+	// taken holds round for the postings in a block of the round at hand.
+	taken []uint32
+	round uint32
+	// The blocks of the round at hand.
+	order []uint32
+	posts []uint32
+	pairs []simHealPair
+	tasks []simHealTask
+
+	// reach and blocksOf are, for every posting settled since they were last
+	// read, how many of its nearest it got to as a seed and the blocks it
+	// made; exhausted counts those that ran out of the nearest postings the
+	// copy holds of them.
+	reach     []int32
+	blocksOf  []int32
+	exhausted int
+
+	scratch []simHealScratch
+	failed  atomic.Pointer[error]
+}
+
+// simHealMostRecent is the order of the seeds of the pre-registration: the
+// open posting with most recent vectors first, and of two with as many the
+// one of the lowest number.
+func simHealMostRecent(h *simHeal, open []uint32) []uint32 {
+	slices.SortFunc(open, func(x, y uint32) int {
+		if h.recents[x] != h.recents[y] {
+			return cmp.Compare(h.recents[y], h.recents[x])
+		}
+		return cmp.Compare(x, y)
+	})
+	return open
+}
+
+// newSimHeal lays out the state of the healing over the copy as the index of
+// today left it.
+func newSimHeal(t *testing.T, s *simIndex, b *simBlockBase) *simHeal {
+	t.Helper()
+	require.Equal(t, b.listed, b.vectors, "every vector is listed in one posting, the one the index has it in")
+	require.Equal(t, s.count, b.vectors, "the vectors the postings list are those the index holds")
+	postings := len(s.members)
+	h := &simHeal{
+		s: s, b: b, seeds: simHealMostRecent, pristine: s.snapshot(), place0: slices.Clone(s.place),
+		byPlace: make([]uint32, s.count), slot: make([]uint32, s.keys),
+		held: make([]uint8, s.keys), capacity: make([]uint8, s.keys), origin: make([]uint8, s.keys*simNeighbors),
+		present: make([]bool, s.keys), recent: make([]bool, s.keys), prov: make([]bool, s.keys), mark: make([]bool, s.keys),
+		recents: make([]uint32, postings), provLeft: make([]uint32, postings),
+		crossed: make([]uint64, postings*simBlockRankWords), selfDone: make([]bool, postings),
+		far: make([]int32, postings), made: make([]int32, postings), stamp: make([]uint32, postings),
+		hit: make([]bool, postings), taken: make([]uint32, postings),
+		scratch: make([]simHealScratch, runtime.GOMAXPROCS(0)),
+	}
+	h.crosses = h.recent
+	filled := make([]bool, s.count)
+	unordered := 0
+	for _, q := range s.live {
+		require.LessOrEqual(t, len(s.near[q]), simGroupMax, "the nearest postings of posting %d", q)
+		for m, id := range b.ids[q] {
+			place := int(s.place[id])
+			if place >= s.count || filled[place] {
+				t.Fatalf("doc id %d: its place in the order of arrival, %d, is beyond the %d vectors or taken", id, place, s.count)
+			}
+			filled[place] = true
+			h.byPlace[place], h.slot[id] = id, uint32(m)
+			dists := s.dist[int(id)*simNeighbors : int(id)*simNeighbors+int(s.deg[id])]
+			if !slices.IsSorted(dists) {
+				unordered++
+			}
+		}
+	}
+	t.Logf("the lists of today: %d of %d are not in the order of the exact distances of their edges; the worst of a list "+
+		"is its farthest entry, wherever it is", unordered, s.count)
+	// What a vector that comes back had: the edges of the lists of today by
+	// how long ago the vector came.
+	var edges, vectors [10]float64
+	for place, id := range h.byPlace {
+		tenth := place * 10 / len(h.byPlace)
+		edges[tenth] += float64(s.deg[id])
+		vectors[tenth]++
+	}
+	line := ""
+	for tenth := range edges {
+		h.todayByAge[tenth] = edges[tenth] / max(vectors[tenth], 1)
+		line += " " + strconv.FormatFloat(h.todayByAge[tenth], 'f', 2, 64)
+	}
+	t.Logf("the edges a vector has today, by tenth of the order of arrival, the oldest first:%s", line)
+	return h
+}
+
+// start leaves the copy as an arm finds it: the index of today without the
+// vectors that came from the place first on, the lists of the others without
+// their entries to them, each with the capacity it had in the index of today.
+func (h *simHeal) start(arm simHealArm, first int) {
+	s := h.s
+	h.arm, h.cc, h.keep = arm, arm.Kernel == "cc", arm.Keep
+	s.restore(h.pristine)
+	copy(s.place, h.place0)
+	clear(h.mark)
+	for _, v := range h.byPlace[first:] {
+		h.mark[v] = true
+	}
+	s.remove(h.mark)
+	clear(h.mark)
+	// No list of members shares its room with the copy of today from here
+	// on: an arrival appends to them.
+	for _, q := range s.live {
+		s.members[q], s.codes[q] = slices.Clip(s.members[q]), slices.Clip(s.codes[q])
+	}
+	copy(h.held, s.deg)
+	copy(h.capacity, h.pristine.deg)
+	clear(h.origin)
+	clear(h.present)
+	for _, v := range h.byPlace[:first] {
+		h.present[v] = true
+	}
+	clear(h.recent)
+	clear(h.prov)
+	clear(h.recents)
+	clear(h.provLeft)
+	clear(h.crossed)
+	clear(h.selfDone)
+	clear(h.made)
+	clear(h.stamp)
+	clear(h.hit)
+	clear(h.taken)
+	for p := range h.far {
+		h.far[p] = -1
+	}
+	h.open, h.arrival, h.round, h.clock = 0, 0, 0, uint32(s.count)
+	h.reach, h.blocksOf, h.exhausted = h.reach[:0], h.blocksOf[:0], 0
+}
+
+// simHealArrival is what the arrival of a set of vectors did: the vectors,
+// the postings they went to, the provisional lists and the notices
+// (simProv), and the time and the CPU of the whole of it, user and system.
+type simHealArrival struct {
+	Vectors     int     `json:"vectors"`
+	Postings    int     `json:"postingsReopened"`
+	Provisional simProv `json:"provisional"`
+	Seconds     float64 `json:"seconds"`
+	CPUSeconds  float64 `json:"cpuSeconds"`
+}
+
+// arrive is the arrival of a set of vectors, in the order given: each goes to
+// the posting it has in the partition of today, as the newest of the copy,
+// takes a provisional list from its posting alone and leaves a notice to
+// every vector of it, as simIndex.provisional does it with 16 companions and
+// notices, one vector after another. The vector is recent from here on, and
+// its posting is open and has every pair to cross again. What the copy does
+// not do of an arrival is look for the posting: its CPU is that of the
+// provisional lists and the notices alone.
+func (h *simHeal) arrive(t *testing.T, ids []uint32) simHealArrival {
+	t.Helper()
+	s, postingOf, words := h.s, h.b.postingOf, h.s.words
+	begin := time.Now()
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	out := simHealArrival{Vectors: len(ids)}
+	h.arrival++
+	for _, v := range ids {
+		if h.present[v] {
+			t.Fatalf("doc id %d arrives and the copy holds it", v)
+		}
+		q, slot := postingOf[v], int(h.slot[v])
+		s.members[q] = append(s.members[q], uint64(v))
+		s.codes[q] = append(s.codes[q], h.b.codes[q][slot*words:(slot+1)*words]...)
+		s.place[v] = h.clock
+		h.clock++
+		s.deg[v], h.held[v], h.capacity[v] = 0, 0, 0
+		h.present[v], h.recent[v], h.mark[v] = true, true, true
+		if h.stamp[q] != h.arrival {
+			h.stamp[q] = h.arrival
+			h.reopen(q)
+			out.Postings++
+		}
+		if h.recents[q] == 0 {
+			h.open++
+		}
+		h.recents[q]++
+	}
+	out.Provisional = s.provisional(t, h.mark, simNeighbors, 2)
+	require.Equal(t, len(ids), out.Provisional.Vectors, "the vectors that took a provisional list")
+	for _, v := range ids {
+		h.mark[v] = false
+		n := s.deg[v]
+		// A provisional list has no hole: it is dropped whole.
+		h.held[v], h.capacity[v], h.prov[v] = n, n, true
+		base := int(v) * simNeighbors
+		for i := 0; i < int(n); i++ {
+			h.origin[base+i] = simHealProvisional
+		}
+		h.provLeft[postingOf[v]]++
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	out.Seconds = time.Since(begin).Seconds()
+	out.CPUSeconds = float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+	return out
+}
+
+// reopen notes that a posting changed: it has every pair to cross again, with
+// itself too, and what it got to as a seed starts over.
+func (h *simHeal) reopen(p uint32) {
+	clear(h.crossed[int(p)*simBlockRankWords : (int(p)+1)*simBlockRankWords])
+	h.selfDone[p], h.far[p], h.made[p] = false, -1, 0
+}
+
+// unnotice takes away the notice v left to u.
+func (h *simHeal) unnotice(u, v uint32) {
+	list := h.s.notices[u]
+	at := slices.Index(list, v)
+	switch {
+	case at < 0:
+	case len(list) == 1:
+		delete(h.s.notices, u)
+	default:
+		h.s.notices[u] = slices.Delete(list, at, at+1)
+	}
+}
+
+// enter has the recent vectors of a posting that are still on their
+// provisional list drop it, and their notices with it: the posting is in a
+// block where they rank. Their lists are made by blocks from here on, of 16
+// entries.
+func (h *simHeal) enter(p uint32) {
+	s := h.s
+	for _, id := range s.members[p] {
+		v := uint32(id)
+		if !h.prov[v] {
+			continue
+		}
+		for _, u := range s.edges(v) {
+			h.unnotice(u, v)
+		}
+		s.deg[v], h.held[v], h.capacity[v], h.prov[v] = 0, 0, simNeighbors, false
+	}
+	h.provLeft[p] = 0
+	if len(s.notices) == 0 {
+		s.notices = nil
+	}
+}
+
+// simHealRemoval is what a removal did: the vectors taken out, the edges and
+// the entries of the same posting the lists of the others lost to them, and
+// the time of it.
+type simHealRemoval struct {
+	Vectors int     `json:"vectors"`
+	Edges   int64   `json:"edgesLost"`
+	Own     int64   `json:"entriesOfTheSamePostingLost"`
+	Seconds float64 `json:"seconds"`
+}
+
+// remove deletes the given vectors: out of their postings and out of every
+// list that held them, which keeps its capacity and so is left with a hole;
+// in an arm with edgeholes, an entry of its own posting a list loses leaves
+// none. It opens no posting.
+func (h *simHeal) remove(ids []uint32) simHealRemoval {
+	s, postingOf, words := h.s, h.b.postingOf, h.s.words
+	begin := time.Now()
+	gone := h.mark
+	for _, v := range ids {
+		q := postingOf[v]
+		gone[v], h.hit[q], h.present[v] = true, true, false
+		if h.prov[v] {
+			for _, u := range s.edges(v) {
+				h.unnotice(u, v)
+			}
+			h.prov[v] = false
+			h.provLeft[q]--
+		}
+		delete(s.notices, v)
+		if h.recent[v] {
+			h.recent[v] = false
+			h.recents[q]--
+			if h.recents[q] == 0 {
+				h.open--
+			}
+		}
+	}
+	if len(s.notices) == 0 {
+		s.notices = nil
+	}
+	lost := make([][2]int64, runtime.GOMAXPROCS(0))
+	s.parallelBy(len(s.live), 16, func(worker, from, to int) {
+		for i := from; i < to; i++ {
+			q := s.live[i]
+			members, codes := s.members[q], s.codes[q]
+			for _, id := range members {
+				v := uint32(id)
+				if gone[v] {
+					s.deg[v], h.held[v] = 0, 0
+					continue
+				}
+				n, deg, base := int(h.held[v]), int(s.deg[v]), int(v)*simNeighbors
+				kept, edges := 0, 0
+				for e := 0; e < n; e++ {
+					u := s.to[base+e]
+					if gone[u] {
+						if e < deg {
+							lost[worker][0]++
+						} else {
+							lost[worker][1]++
+							if h.arm.Holes == simHealHolesEdgeHoles {
+								h.capacity[v]--
+							}
+						}
+						continue
+					}
+					s.to[base+kept], s.dist[base+kept], h.origin[base+kept] = u, s.dist[base+e], h.origin[base+e]
+					kept++
+					if e < deg {
+						edges++
+					}
+				}
+				s.deg[v], h.held[v] = uint8(edges), uint8(kept)
+			}
+			if !h.hit[q] {
+				continue
+			}
+			keptIDs, keptCodes := make([]uint64, 0, len(members)), make([]uint64, 0, len(codes))
+			for m, id := range members {
+				if gone[id] {
+					continue
+				}
+				keptIDs = append(keptIDs, id)
+				keptCodes = append(keptCodes, codes[m*words:(m+1)*words]...)
+			}
+			s.members[q], s.codes[q] = keptIDs, keptCodes
+		}
+	})
+	out := simHealRemoval{Vectors: len(ids)}
+	for _, v := range ids {
+		gone[v], h.hit[postingOf[v]] = false, false
+	}
+	for worker := range lost {
+		out.Edges, out.Own = out.Edges+lost[worker][0], out.Own+lost[worker][1]
+	}
+	out.Seconds = time.Since(begin).Seconds()
+	return out
+}
+
+// offer offers u, at exact distance d, to the list of v; own tells that the
+// two are of one posting, and then u is no edge of v: it only takes a place
+// in its list. A list under its capacity takes the offer, and grows by one;
+// a full one takes it in the place of its worst entry when u is nearer than
+// it, and a list of no capacity takes nobody. The worst of a list is its
+// farthest entry, edge or not, wherever it is: the lists of today are not all
+// in the order of their exact distances. It tells whether u went in.
+func (h *simHeal) offer(v, u uint32, d float32, own bool) bool {
+	s := h.s
+	n, deg, base := int(h.held[v]), int(s.deg[v]), int(v)*simNeighbors
+	row, dists := s.to[base:base+simNeighbors], s.dist[base:base+simNeighbors]
+	origin := h.origin[base : base+simNeighbors]
+	if d != d {
+		return false
+	}
+	out := -1
+	if n >= int(h.capacity[v]) {
+		if n == 0 {
+			return false
+		}
+		out = 0
+		for i := range dists[:n] {
+			if dists[i] >= dists[out] {
+				out = i
+			}
+		}
+		if d >= dists[out] {
+			return false
+		}
+	}
+	for i := 0; i < n; i++ {
+		if row[i] == u {
+			return false
+		}
+	}
+	if out >= 0 {
+		copy(row[out:n-1], row[out+1:n])
+		copy(dists[out:n-1], dists[out+1:n])
+		copy(origin[out:n-1], origin[out+1:n])
+		n--
+		if out < deg {
+			deg--
+		}
+	}
+	from, at := 0, deg
+	if own {
+		from, at = deg, n
+	}
+	for at > from && dists[at-1] > d {
+		at--
+	}
+	copy(row[at+1:n+1], row[at:n])
+	copy(dists[at+1:n+1], dists[at:n])
+	copy(origin[at+1:n+1], origin[at:n])
+	row[at], dists[at], origin[at] = u, d, simHealByBlocks
+	if !own {
+		deg++
+	}
+	h.held[v], s.deg[v] = uint8(n+1), uint8(deg)
+	return true
+}
+
+// next gives the places among the nearest of posting p of the first want it
+// is not crossed with since it last changed, nearest first, and how many
+// they are.
+func (h *simHeal) next(p uint32, want int, ranks *[simBlockMaxG]int) int {
+	limit, n := len(h.s.near[p]), 0
+	for word := 0; word*64 < limit && n < want; word++ {
+		free := ^h.crossed[int(p)*simBlockRankWords+word]
+		if rest := limit - word*64; rest < 64 {
+			free &= uint64(1)<<uint(rest) - 1
+		}
+		for ; free != 0 && n < want; free &= free - 1 {
+			ranks[n] = word*64 + bits.TrailingZeros64(free)
+			n++
+		}
+	}
+	return n
+}
+
+// setCrossed notes on the side of p that it is crossed with the posting at
+// the given place among its nearest; a posting that is not among those the
+// copy holds of p has no place, and nothing is noted: p never looks for it.
+func (h *simHeal) setCrossed(p uint32, rank int) {
+	if rank >= 0 {
+		h.crossed[int(p)*simBlockRankWords+rank/64] |= uint64(1) << uint(rank%64)
+	}
+}
+
+// plan makes the blocks of a round. The open postings are tried as seeds in
+// the order of seeds. The block of a seed is itself and the G-1 nearest
+// postings it is not crossed with since it last changed, fewer only when
+// fewer are left, and in its first block since it changed the seed crosses
+// with itself too. No posting is in two blocks of a round: a seed with one of
+// those it would take in a block already waits for the next round, so every
+// block is the one a worker alone would load. Inside the block the seed is
+// crossed with every other, and two of the others only when they are a near
+// pair: one of them is open and has the other among the next G-1 postings it
+// would take as a seed, after this block. A seed with nobody left to cross
+// with is settled here: it ran out of the nearest postings the copy holds of
+// it. The recent vectors of the postings of a block that are still on their
+// provisional list drop it here, with their notices: they rank in it. It
+// tells how many blocks there are.
+func (h *simHeal) plan() int {
+	s, g := h.s, h.arm.G
+	h.order = h.order[:0]
+	for _, p := range s.live {
+		if h.recents[p] > 0 {
+			h.order = append(h.order, p)
+		}
+	}
+	h.order = h.seeds(h, h.order)
+	h.round++
+	h.posts, h.pairs, h.tasks = h.posts[:0], h.pairs[:0], h.tasks[:0]
+	var ranks [simBlockMaxG]int
+	var next [simBlockMaxG][simBlockMaxG]uint32
+	var nexts [simBlockMaxG]int
+	for _, seed := range h.order {
+		if h.taken[seed] == h.round {
+			continue
+		}
+		near := s.near[seed]
+		others := h.next(seed, g-1, &ranks)
+		busy := false
+		for i := 0; i < others; i++ {
+			if h.taken[near[ranks[i]]] == h.round {
+				busy = true
+				break
+			}
+		}
+		if busy {
+			continue
+		}
+		self := !h.selfDone[seed]
+		if others == 0 && !self {
+			h.settle(seed, true)
+			continue
+		}
+		task := simHealTask{
+			first: int32(len(h.posts)), n: int32(others + 1), pairFirst: int32(len(h.pairs)), seedPairs: int32(others),
+		}
+		h.posts = append(h.posts, seed)
+		h.taken[seed], h.selfDone[seed] = h.round, true
+		for i := 0; i < others; i++ {
+			q := near[ranks[i]]
+			h.posts = append(h.posts, q)
+			h.taken[q] = h.round
+			h.setCrossed(seed, ranks[i])
+			h.setCrossed(q, h.b.rank(q, seed))
+			h.pairs = append(h.pairs, simHealPair{a: 0, b: uint8(i + 1)})
+		}
+		if others > 0 {
+			h.far[seed] = int32(ranks[others-1])
+		}
+		h.made[seed]++
+		block := h.posts[task.first:]
+		// The near pairs: what each of the others that is open would take in
+		// its next block, with its pair with the seed crossed already.
+		for a := 1; a < len(block); a++ {
+			nexts[a] = 0
+			if p := block[a]; h.recents[p] > 0 {
+				nexts[a] = h.next(p, g-1, &ranks)
+				for i := 0; i < nexts[a]; i++ {
+					next[a][i] = s.near[p][ranks[i]]
+				}
+			}
+		}
+		for a := 1; a < len(block); a++ {
+			for c := a + 1; c < len(block); c++ {
+				p, q := block[a], block[c]
+				if !slices.Contains(next[a][:nexts[a]], q) && !slices.Contains(next[c][:nexts[c]], p) {
+					continue
+				}
+				h.setCrossed(p, h.b.rank(p, q))
+				h.setCrossed(q, h.b.rank(q, p))
+				h.pairs = append(h.pairs, simHealPair{a: uint8(a), b: uint8(c)})
+			}
+		}
+		if self {
+			h.pairs = append(h.pairs, simHealPair{a: 0, b: 0})
+		}
+		task.pairs = int32(len(h.pairs)) - task.pairFirst
+		for _, p := range block {
+			if h.provLeft[p] > 0 {
+				h.enter(p)
+			}
+		}
+		h.tasks = append(h.tasks, task)
+	}
+	return len(h.tasks)
+}
+
+// crossBlock runs one block, whatever chose it: posts are its postings and
+// pairs the pairs of them that are crossed, a posting with itself among them
+// when it is. Every vector of a posting crossed in it that crosses (crosses)
+// ranks by the kernel the members of the postings its own is crossed with in
+// the block, keeps the best of the whole block, compares them exactly, and
+// every pair compared is offered to the lists of the two, by the rules of the
+// lists (offer). Two vectors of one posting are no edge of each other: such a
+// pair only takes a place in the list of a recent vector. The block writes
+// the lists of the members of its postings and the entered of its pairs, and
+// no other; it reads nothing another block writes, as long as the two share
+// no posting.
+func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealPair) (simHealBlock, error) {
+	begin := time.Now()
+	s, quantizer := h.s, h.b.quantizer
+	words, keep, n := s.words, h.keep, len(posts)
+	if n > simHealMaxBlock {
+		return simHealBlock{}, fmt.Errorf("a block of %d postings: %d at most", n, simHealMaxBlock)
+	}
+	rowWords := (n + 63) / 64
+
+	w.doc, w.post, w.ranks, w.fresh = w.doc[:0], w.post[:0], w.ranks[:0], w.fresh[:0]
+	w.start, w.codes = w.start[:0], w.codes[:0]
+	for j, q := range posts {
+		w.start, w.codes = append(w.start, len(w.doc)), append(w.codes, s.codes[q])
+		for _, id := range s.members[q] {
+			w.doc, w.post = append(w.doc, uint32(id)), append(w.post, uint8(j))
+			w.ranks, w.fresh = append(w.ranks, h.crosses[id]), append(w.fresh, h.recent[id])
+		}
+	}
+	w.start = append(w.start, len(w.doc))
+	if len(w.used) < len(w.doc) {
+		w.used, w.gen = make([]uint32, len(w.doc)), 0
+	}
+	w.gen++
+	if cap(w.cross) < n*rowWords {
+		w.cross = make([]uint64, n*rowWords)
+	}
+	if cap(w.entered) < n*n {
+		w.entered = make([]int32, n*n)
+	}
+	w.cross, w.entered = w.cross[:n*rowWords], w.entered[:n*n]
+	clear(w.cross)
+	clear(w.entered)
+	blk := simHealBlock{Loads: int32(n), VectorsRead: int32(len(w.doc))}
+	for _, pair := range pairs {
+		a, b := int(pair.a), int(pair.b)
+		w.cross[a*rowWords+b/64] |= uint64(1) << uint(b%64)
+		w.cross[b*rowWords+a/64] |= uint64(1) << uint(a%64)
+		if a == b {
+			blk.SelfPairs++
+		} else {
+			blk.Pairs++
+		}
+	}
+
+	inf := float32(math.Inf(1))
+	for j := 0; j < n; j++ {
+		row := w.cross[j*rowWords : (j+1)*rowWords]
+		for la := w.start[j]; la < w.start[j+1]; la++ {
+			if !w.ranks[la] {
+				continue
+			}
+			a := w.doc[la]
+			vector := s.vec(a)
+			w.top.reset(keep)
+			worst, ranked := inf, false
+			var mine []uint64
+			var estimator codeEstimator
+			for word, left := range row {
+				for ; left != 0; left &= left - 1 {
+					other := word*64 + bits.TrailingZeros64(left)
+					codes, base := w.codes[other], w.start[other]
+					size := w.start[other+1] - base
+					switch {
+					case h.cc:
+						// The bits that differ between the two codes: the
+						// words of a code after its header.
+						if !ranked {
+							mine = w.codes[j][(la-w.start[j])*words+1 : (la-w.start[j]+1)*words]
+						}
+						for i := 0; i < size; i++ {
+							if base+i == la {
+								continue
+							}
+							d := compressionhelpers.HammingDistSIMD(mine, codes[i*words+1:(i+1)*words])
+							if d <= worst {
+								w.top.push(uint64(base+i), d)
+								worst = w.top.worst()
+							}
+						}
+					default:
+						if !ranked {
+							estimator = quantizer.NewEstimator(vector)
+							blk.Estimators++
+						}
+						for i := 0; i < size; i++ {
+							if base+i == la {
+								continue
+							}
+							d, err := estimator.Distance(codes[i*words : (i+1)*words])
+							if err != nil {
+								return blk, err
+							}
+							if d <= worst {
+								w.top.push(uint64(base+i), d)
+								worst = w.top.worst()
+							}
+						}
+					}
+					ranked = true
+					blk.CodeDists += int64(size)
+					if other == j {
+						blk.CodeDists--
+					}
+				}
+			}
+			if !ranked {
+				continue
+			}
+			if w.used[la] != w.gen {
+				w.used[la] = w.gen
+				blk.VectorsUsed++
+			}
+			for _, candidate := range w.top.items {
+				lb := int(candidate.id)
+				u := w.doc[lb]
+				d, err := s.g.provider.SingleDist(vector, s.vec(u))
+				if err != nil {
+					return blk, err
+				}
+				blk.ExactDists++
+				if w.used[lb] != w.gen {
+					w.used[lb] = w.gen
+					blk.VectorsUsed++
+				}
+				other := int(w.post[lb])
+				if other == j {
+					if w.fresh[la] && h.offer(a, u, d, true) {
+						w.entered[j*n+j]++
+					}
+					if w.fresh[lb] && h.offer(u, a, d, true) {
+						w.entered[j*n+j]++
+					}
+					continue
+				}
+				if h.offer(a, u, d, false) {
+					w.entered[j*n+other]++
+				}
+				if h.offer(u, a, d, false) {
+					w.entered[other*n+j]++
+				}
+			}
+		}
+	}
+	for i := range pairs {
+		a, b := int(pairs[i].a), int(pairs[i].b)
+		if a == b {
+			pairs[i].entered = w.entered[a*n+a]
+			blk.OwnEntered += int64(pairs[i].entered)
+			continue
+		}
+		pairs[i].entered = w.entered[a*n+b] + w.entered[b*n+a]
+		blk.Entered += int64(pairs[i].entered)
+	}
+	blk.Nanos = time.Since(begin).Nanoseconds()
+	return blk, nil
+}
+
+// crossAll runs the blocks of the round at hand, a block a worker.
+func (h *simHeal) crossAll() {
+	tasks := h.tasks
+	h.s.parallelBy(len(tasks), 1, func(worker, from, to int) {
+		w := &h.scratch[worker]
+		for i := from; i < to; i++ {
+			if h.failed.Load() != nil {
+				return
+			}
+			task := &tasks[i]
+			block, err := h.crossBlock(w, h.posts[task.first:task.first+task.n], h.pairs[task.pairFirst:task.pairFirst+task.pairs])
+			if err != nil {
+				h.failed.Store(&err)
+				return
+			}
+			task.block = block
+		}
+	})
+}
+
+// settles is the stop rule: a posting is settled after a block of its own
+// whose crossings of the pairs of the seed, in both directions, put fewer
+// than theta/simHealThetaPairs entries into the lists, a recent vector of the
+// seed and pair crossed. The crossing of the seed with itself counts in
+// neither.
+func (h *simHeal) settles(entries int64, recent uint32, pairs int32) bool {
+	return float64(entries)*simHealThetaPairs < h.arm.Theta*float64(recent)*float64(pairs)
+}
+
+// settle leaves a posting settled: its recent vectors are old from here on,
+// and no block is made for it until it changes. Unless the arm keeps the 16
+// entries (held16, edgeholes), the list of each becomes its edges alone, with
+// the edges it has for capacity: the entries of its own posting go.
+func (h *simHeal) settle(p uint32, exhausted bool) {
+	s := h.s
+	for _, id := range s.members[p] {
+		if !h.recent[id] {
+			continue
+		}
+		h.recent[id] = false
+		if h.arm.Holes == simHealHolesEdges && !h.prov[id] {
+			h.held[id], h.capacity[id] = s.deg[id], s.deg[id]
+		}
+	}
+	h.recents[p] = 0
+	h.open--
+	h.reach, h.blocksOf = append(h.reach, h.far[p]+1), append(h.blocksOf, h.made[p])
+	if exhausted {
+		h.exhausted++
+	}
+}
+
+// simHealReach is how far the postings settled got as seeds before they
+// settled: how many of its nearest postings each had gone through. Exhausted
+// are those that ran out of the nearest the copy holds of them, and Blocks
+// the blocks a posting made, in the mean.
+type simHealReach struct {
+	Postings  int     `json:"postings"`
+	Mean      float64 `json:"mean"`
+	Median    int     `json:"median"`
+	P90       int     `json:"p90"`
+	Max       int     `json:"max"`
+	Exhausted int     `json:"ranOutOfNeighbors"`
+	Blocks    float64 `json:"blocksAPosting"`
+}
+
+// takeReach gives simHealReach for the postings settled since it was last
+// called.
+func (h *simHeal) takeReach() simHealReach {
+	out := simHealReach{Postings: len(h.reach), Exhausted: h.exhausted}
+	if len(h.reach) > 0 {
+		slices.Sort(h.reach)
+		sum, blocks := 0.0, 0.0
+		for i, reach := range h.reach {
+			sum, blocks = sum+float64(reach), blocks+float64(h.blocksOf[i])
+		}
+		n := len(h.reach)
+		out.Mean, out.Blocks = sum/float64(n), blocks/float64(n)
+		out.Median, out.P90, out.Max = int(h.reach[n/2]), int(h.reach[min(n-1, n*9/10)]), int(h.reach[n-1])
+	}
+	h.reach, h.blocksOf, h.exhausted = h.reach[:0], h.blocksOf[:0], 0
+	return out
+}
+
+// simHealWork is what a burst or a round of turnover did: the removal of a
+// round, the arrival, and the healing after it. Of the healing: the rounds of
+// blocks, the blocks, the postings they loaded (those of each block), the
+// pairs they crossed, the exact vectors they read and used, the distances by
+// code and exact, the entries they put, the CPU of the crossings (user and
+// system), their time on the clock, the sum of the times of the blocks on
+// their processors, the time of the planning of the rounds, on one thread,
+// and how far the seeds got. Seconds is the removal, the arrival and the
+// healing, without the searches of the checkpoints.
+type simHealWork struct {
+	Vectors       int             `json:"vectors"`
+	Removal       *simHealRemoval `json:"removal,omitempty"`
+	Arrival       simHealArrival  `json:"arrival"`
+	Healed        bool            `json:"healed"`
+	Rounds        int             `json:"rounds"`
+	Blocks        int64           `json:"blocks"`
+	Loads         int64           `json:"postingsLoaded"`
+	SeedPairs     int64           `json:"pairsOfTheSeedCrossed"`
+	NearPairs     int64           `json:"nearPairsCrossed"`
+	SelfCrossings int64           `json:"selfCrossings"`
+	VectorsRead   int64           `json:"exactVectorsRead"`
+	VectorsUsed   int64           `json:"exactVectorsUsed"`
+	Estimators    int64           `json:"estimators"`
+	CodeDists     int64           `json:"codeDistances"`
+	ExactDists    int64           `json:"exactDistances"`
+	Entered       int64           `json:"entriesEntered"`
+	SeedEntered   int64           `json:"entriesOfThePairsOfTheSeed"`
+	OwnEntered    int64           `json:"entriesOfTheSamePosting"`
+	CPUUser       float64         `json:"crossCpuUserSeconds"`
+	CPUSystem     float64         `json:"crossCpuSystemSeconds"`
+	CrossSeconds  float64         `json:"crossSeconds"`
+	BlockSeconds  float64         `json:"blockSecondsSummed"`
+	PlanSeconds   float64         `json:"planSeconds"`
+	Seconds       float64         `json:"seconds"`
+	Reach         simHealReach    `json:"reach"`
+}
+
+// add adds a block to the work: seedPairs of its pairs are those of the
+// seed, which put seedEntered entries.
+func (w *simHealWork) add(b *simHealBlock, seedPairs int32, seedEntered int64) {
+	w.Blocks++
+	w.Loads += int64(b.Loads)
+	w.SeedPairs += int64(seedPairs)
+	w.NearPairs += int64(b.Pairs - seedPairs)
+	w.SelfCrossings += int64(b.SelfPairs)
+	w.SeedEntered += seedEntered
+	w.VectorsRead += int64(b.VectorsRead)
+	w.VectorsUsed += int64(b.VectorsUsed)
+	w.Estimators += int64(b.Estimators)
+	w.CodeDists += b.CodeDists
+	w.ExactDists += b.ExactDists
+	w.Entered += b.Entered
+	w.OwnEntered += b.OwnEntered
+	w.BlockSeconds += float64(b.Nanos) / 1e9
+}
+
+// roundOfBlocks runs one round of blocks: it makes them, runs them, a block a
+// processor, adds what they did to work, and settles by the stop rule the
+// seeds that ran one. It tells how many blocks it ran; with none, either no
+// posting is open or the seeds it tried ran out of neighbors and are settled.
+func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+	t.Helper()
+	planned := time.Now()
+	blocks := h.plan()
+	work.PlanSeconds += time.Since(planned).Seconds()
+	if blocks == 0 {
+		return 0
+	}
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	crossing := time.Now()
+	h.crossAll()
+	work.CrossSeconds += time.Since(crossing).Seconds()
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	work.CPUUser += float64(after.UserNs-before.UserNs) / 1e9
+	work.CPUSystem += float64(after.SystemNs-before.SystemNs) / 1e9
+	if err := h.failed.Load(); err != nil {
+		require.NoError(t, *err)
+	}
+	closing := time.Now()
+	for i := range h.tasks {
+		task := &h.tasks[i]
+		var entered int64
+		for _, pair := range h.pairs[task.pairFirst : task.pairFirst+task.seedPairs] {
+			entered += int64(pair.entered)
+		}
+		work.add(&task.block, task.seedPairs, entered)
+		if seed := h.posts[task.first]; h.settles(entered, h.recents[seed], task.seedPairs) {
+			h.settle(seed, false)
+		}
+	}
+	work.PlanSeconds += time.Since(closing).Seconds()
+	work.Rounds++
+	return blocks
+}
+
+// heal has the worker heal until no posting is open. each, when given, is
+// called after every round of blocks with the work so far, and may search
+// the copy: a checkpoint in the middle of the healing.
+func (h *simHeal) heal(t *testing.T, label string, work *simHealWork, each func(work *simHealWork)) {
+	t.Helper()
+	begin, told := time.Now(), time.Now()
+	for h.open > 0 {
+		open := h.open
+		blocks := h.roundOfBlocks(t, work)
+		require.True(t, blocks > 0 || h.open < open, "%s, %s: a round with no block that settles nobody", h.arm.Name, label)
+		if each != nil {
+			each(work)
+		}
+		if time.Since(told) >= time.Minute {
+			told = time.Now()
+			t.Logf("%s, %s: healing, %d postings open, %d blocks in %d rounds so far (%s)", h.arm.Name, label, h.open,
+				work.Blocks, work.Rounds, time.Since(begin).Round(time.Second))
+		}
+	}
+	work.Healed = true
+	work.Reach = h.takeReach()
+}
+
+// simHealLists is the lists of the copy, counted: the vectors and those of
+// them that are recent, the edges by where they came from and the share of
+// them made by blocks, the entries of the same posting the lists made by
+// blocks hold, the holes left (what the lists under their capacity lack to
+// it) and the lists that have some, the vectors with no edge, and the notices
+// that stand.
+type simHealLists struct {
+	Vectors     int     `json:"vectors"`
+	Recent      int     `json:"recentVectors"`
+	Edges       int64   `json:"edges"`
+	Inherited   int64   `json:"edgesInherited"`
+	Provisional int64   `json:"edgesProvisional"`
+	ByBlocks    int64   `json:"edgesByBlocks"`
+	ShareBlocks float64 `json:"shareOfEdgesByBlocks"`
+	Own         int64   `json:"entriesOfTheSamePosting"`
+	Holes       int64   `json:"holes"`
+	WithHoles   int     `json:"listsWithHoles"`
+	NoEdge      int     `json:"vectorsWithNoEdge"`
+	Notices     int64   `json:"notices"`
+}
+
+// tally counts the lists of the copy and checks them as it goes: every
+// member is of the posting that lists it, a list is within its capacity and
+// holds no vector twice, nor itself, nor one the copy does not hold; its
+// entries of its own posting are of it and made by blocks, and only a vector
+// on its provisional list has provisional entries.
+func (h *simHeal) tally(t *testing.T) simHealLists {
+	t.Helper()
+	s, postingOf := h.s, h.b.postingOf
+	parts := make([]simHealLists, runtime.GOMAXPROCS(0))
+	var bad atomic.Pointer[string]
+	fail := func(v uint32, what string) {
+		msg := "doc id " + strconv.FormatUint(uint64(v), 10) + ": " + what
+		bad.CompareAndSwap(nil, &msg)
+	}
+	s.parallelBy(len(s.live), 16, func(worker, from, to int) {
+		part := &parts[worker]
+		for i := from; i < to; i++ {
+			q := s.live[i]
+			if len(s.codes[q]) != len(s.members[q])*s.words {
+				msg := "posting " + strconv.FormatUint(uint64(q), 10) + " has not a code for every member"
+				bad.CompareAndSwap(nil, &msg)
+			}
+			for _, id := range s.members[q] {
+				v := uint32(id)
+				n, deg, limit, base := int(h.held[v]), int(s.deg[v]), int(h.capacity[v]), int(v)*simNeighbors
+				part.Vectors++
+				if h.recent[v] {
+					part.Recent++
+				}
+				switch {
+				case !h.present[v] || postingOf[v] != q:
+					fail(v, "listed in a posting that is not its own, or not held")
+				case deg > n || n > limit || limit > simNeighbors:
+					fail(v, "its edges, its entries and its capacity are out of order")
+				case h.prov[v] && !h.recent[v]:
+					fail(v, "on its provisional list and not recent")
+				}
+				for e := 0; e < n; e++ {
+					u, origin := s.to[base+e], h.origin[base+e]
+					switch {
+					case u == v || !h.present[u]:
+						fail(v, "its list holds itself or a vector the copy does not hold")
+					case slices.Contains(s.to[base:base+e], u):
+						fail(v, "its list holds a vector twice")
+					case (origin == simHealProvisional) != h.prov[v]:
+						fail(v, "a provisional entry in a list that is not, or the other way")
+					case e >= deg && (postingOf[u] != q || origin != simHealByBlocks):
+						fail(v, "an entry after its edges that is not of its posting, or not made by blocks")
+					case e < deg && origin == simHealByBlocks && postingOf[u] == q:
+						fail(v, "an edge made by blocks to its own posting")
+					}
+					if e >= deg {
+						part.Own++
+						continue
+					}
+					switch origin {
+					case simHealInherited:
+						part.Inherited++
+					case simHealProvisional:
+						part.Provisional++
+					default:
+						part.ByBlocks++
+					}
+				}
+				part.Edges += int64(deg)
+				if deg == 0 {
+					part.NoEdge++
+				}
+				if n < limit {
+					part.Holes += int64(limit - n)
+					part.WithHoles++
+				}
+			}
+		}
+	})
+	if msg := bad.Load(); msg != nil {
+		t.Fatalf("%s: the lists of the copy: %s", h.arm.Name, *msg)
+	}
+	var out simHealLists
+	for i := range parts {
+		part := &parts[i]
+		out.Vectors, out.Recent = out.Vectors+part.Vectors, out.Recent+part.Recent
+		out.Edges, out.Inherited = out.Edges+part.Edges, out.Inherited+part.Inherited
+		out.Provisional, out.ByBlocks = out.Provisional+part.Provisional, out.ByBlocks+part.ByBlocks
+		out.Own, out.Holes = out.Own+part.Own, out.Holes+part.Holes
+		out.WithHoles, out.NoEdge = out.WithHoles+part.WithHoles, out.NoEdge+part.NoEdge
+	}
+	if out.Edges > 0 {
+		out.ShareBlocks = float64(out.ByBlocks) / float64(out.Edges)
+	}
+	for _, list := range s.notices {
+		out.Notices += int64(len(list))
+	}
+	return out
+}
+
+// simHealIdle is the seconds since the last event of a keyboard, a mouse or
+// a trackpad, as the system counts them (HIDIdleTime of IOHIDSystem), or -1
+// when it cannot be read: what tells whether the machine was used between two
+// checkpoints.
+func simHealIdle() float64 {
+	raw, err := exec.Command("ioreg", "-c", "IOHIDSystem").Output()
+	if err != nil {
+		return -1
+	}
+	text := string(raw)
+	at := strings.Index(text, "\"HIDIdleTime\"")
+	if at < 0 {
+		return -1
+	}
+	line, _, _ := strings.Cut(text[at:], "\n")
+	_, value, found := strings.Cut(line, "=")
+	if !found {
+		return -1
+	}
+	ns, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return float64(ns) / 1e9
+}
+
+// simHealNow is the unix time, in seconds to the millisecond: with the
+// seconds the machine had gone unused, read right before it, it tells whether
+// the machine was used since the checkpoint before.
+func simHealNow() float64 {
+	return float64(time.Now().UnixMilli()) / 1e3
+}
+
+// simHealOver is how much the loads of a curve at a target recall are over
+// those of a reference, in per cent, and whether both reach it.
+func simHealOver(curve, ref *simCurve, target float64) (float64, bool) {
+	got, reached := simBlockLoads(curve, target)
+	base, known := simBlockLoads(ref, target)
+	if !reached || !known || base == 0 {
+		return 0, false
+	}
+	return 100 * (got/base - 1), true
+}
+
+// simHealInside is the quality of the rule: the loads at 0.95 no more than
+// Over95 per cent over those of the reference, and at 0.99 no more than
+// Over99. A recall that is not reached is outside.
+func simHealInside(curve, ref *simCurve, limits *simHealLimits) bool {
+	over95, ok95 := simHealOver(curve, ref, 0.95)
+	over99, ok99 := simHealOver(curve, ref, 0.99)
+	return ok95 && ok99 && over95 <= limits.Over95 && over99 <= limits.Over99
+}
+
+// simHealReference is the index of today cut down to the vectors of a burst
+// that is not the last: those that had come by then, their lists without the
+// entries to the others, and nothing healed. It is what the copy is compared
+// with while it does not hold every vector, with the exact neighbors among
+// the vectors it holds.
+type simHealReference struct {
+	Label   string   `json:"label"`
+	Vectors int      `json:"vectors"`
+	Curve   simCurve `json:"search"`
+	Edges   int64    `json:"edges"`
+	NoEdge  int      `json:"vectorsWithNoEdge"`
+	Seconds float64  `json:"seconds"`
+	truth   [][]uint64
+}
+
+// simHealPlan is what the arms of an invocation share: the bursts and the
+// rounds, the queries and what the copy is compared with.
+type simHealPlan struct {
+	// bursts bursts of burst vectors each come over the first vectors of
+	// the order of arrival, and then rounds rounds of turnover of as many.
+	bursts, burst, first, rounds int
+	limits                       simHealLimits
+	// midMs, when positive, has a checkpoint taken inside the healing of a
+	// burst or a round every so many ms of CPU of its crossings, a vector of
+	// it. arrivalMs, when positive, is the CPU of an arrival, a vector,
+	// counted in place of the one the arrivals take in the copy.
+	midMs, arrivalMs float64
+	// queries and truth are the queries of the checkpoints and their
+	// neighbors among every vector; allQueries and allTruth, every query of
+	// the dataset.
+	queries, allQueries [][]float32
+	truth, allTruth     [][]uint64
+	today               simCurve
+	refs                []simHealReference
+}
+
+// simHealCheckpoint is the copy searched and counted: when a burst or a
+// round has just arrived, with its vectors on their provisional lists and
+// their notices ("arrived"), and when it is healed ("healed"); the first of
+// an arm is its start ("start"), and one taken inside a healing, with
+// postings still open, is "healing".
+// Reference names what its quality is against: the index of today, or the
+// index of today cut down to the vectors of the burst. Work is what the burst
+// or the round did up to the checkpoint. Arrived and CPUMs are the vectors
+// arrived since the start of the arm and the CPU of their arrivals (the one
+// given by PE_ARRIVAL_MS, or else the one they took here) and of every
+// crossing, a vector. All is the recall with every query of the
+// dataset, at ef 20 and 160. Idle and Unix are the seconds the machine had
+// gone unused and the unix time when it was measured.
+type simHealCheckpoint struct {
+	Index     int          `json:"index"`
+	Label     string       `json:"label"`
+	Phase     string       `json:"phase"`
+	Full      bool         `json:"fullSet"`
+	Reference string       `json:"reference"`
+	Curve     simCurve     `json:"search"`
+	Inside    bool         `json:"qualityInside"`
+	Lists     simHealLists `json:"lists"`
+	Work      *simHealWork `json:"work,omitempty"`
+	Arrived   int64        `json:"vectorsArrivedSoFar"`
+	CPUMs     float64      `json:"cpuMsAVectorArrivedSoFar"`
+	All       []simPoint   `json:"allQueries,omitempty"`
+	Idle      float64      `json:"hidIdleSeconds"`
+	Unix      float64      `json:"unix"`
+	Seconds   float64      `json:"seconds"`
+}
+
+// simHealCut tells why and where an arm ended before its last round: "drift"
+// (three healed checkpoints in a row with every vector in and the quality
+// outside), "cost" (the CPU a vector arrived over the limit at two healed
+// checkpoints in a row), "stall" (the share of the edges made by blocks, under
+// 90 %, grew less than a point in two rounds in a row) or "deadline". After is
+// the last burst or round it measured, and Before the one that did not begin.
+type simHealCut struct {
+	Reason      string  `json:"reason"`
+	After       string  `json:"after"`
+	Before      string  `json:"before"`
+	Checkpoint  int     `json:"checkpoint"`
+	CPUMs       float64 `json:"cpuMsAVectorArrivedSoFar"`
+	ShareBlocks float64 `json:"shareOfEdgesByBlocks"`
+}
+
+// simHealResult is one arm. Unfinished tells that the invocation ended
+// before the arm did; StartUnix and StartIdle are the time it began at and
+// the seconds the machine had gone unused then.
+type simHealResult struct {
+	Name        string              `json:"arm"`
+	Config      simHealArm          `json:"config"`
+	Checkpoints []simHealCheckpoint `json:"checkpoints"`
+	Cut         *simHealCut         `json:"cut,omitempty"`
+	Unfinished  bool                `json:"unfinished,omitempty"`
+	StartUnix   float64             `json:"startUnix"`
+	StartIdle   float64             `json:"startHidIdleSeconds"`
+	Seconds     float64             `json:"seconds"`
+}
+
+// checkpoint searches and counts the copy as it is: burst is the bursts that
+// have come, which tells what it is compared with, work what the burst or the
+// round at hand did so far, and all has it searched with every query of the
+// dataset too. What the arm adds to it (its place, the vectors arrived and
+// their CPU so far) is left to who drives the arm.
+func (h *simHeal) checkpoint(t *testing.T, plan *simHealPlan, label, phase string, burst int, work *simHealWork,
+	all bool,
+) simHealCheckpoint {
+	t.Helper()
+	s, name := h.s, h.arm.Name
+	cp := simHealCheckpoint{Label: label, Phase: phase, Full: burst >= plan.bursts, Reference: "today"}
+	truth, ref := plan.truth, &plan.today
+	if !cp.Full {
+		truth, ref, cp.Reference = plan.refs[burst].truth, &plan.refs[burst].Curve, plan.refs[burst].Label
+	}
+	if work != nil {
+		copied := *work
+		cp.Work = &copied
+	}
+	cp.Lists = h.tally(t)
+	require.Equal(t, plan.first+min(burst, plan.bursts)*plan.burst, cp.Lists.Vectors, "%s, %s: the vectors of the copy", name, label)
+	if phase == "start" || phase == "healed" {
+		require.Zero(t, h.open, "%s, %s %s: postings open", name, label, phase)
+		require.Zero(t, cp.Lists.Recent+int(cp.Lists.Provisional)+int(cp.Lists.Notices), "%s, %s %s: recent vectors, "+
+			"provisional edges and notices", name, label, phase)
+	}
+	cp.Curve = s.curve(t, plan.queries, truth)
+	cp.Inside = simHealInside(&cp.Curve, ref, &plan.limits)
+	if all {
+		for _, ef := range []int{20, 160} {
+			cp.All = append(cp.All, s.eval(t, plan.allQueries, plan.allTruth, ef))
+		}
+	}
+	cp.Idle, cp.Unix = simHealIdle(), simHealNow()
+
+	against := ""
+	for _, target := range []float64{0.95, 0.99} {
+		if over, ok := simHealOver(&cp.Curve, ref, target); ok {
+			against += " " + strconv.FormatFloat(over, 'f', 1, 64) + " %"
+		} else {
+			against += " not reached"
+		}
+	}
+	quality := "outside"
+	if cp.Inside {
+		quality = "inside"
+	}
+	lists := &cp.Lists
+	t.Logf("%s, %s %s: %d vectors, %d edges (%.1f %% by blocks, %d inherited, %d provisional), %d of its own posting, "+
+		"%d holes, %d with no edge%s | against %s:%s, %s", name, label, phase, lists.Vectors, lists.Edges,
+		100*lists.ShareBlocks, lists.Inherited, lists.Provisional, lists.Own, lists.Holes, lists.NoEdge,
+		simBlockLine(&cp.Curve), cp.Reference, against, quality)
+	return cp
+}
+
+// take gives n doc ids of the order of arrival from the place from on, going
+// around its end: the order the vectors of a round of turnover leave and come
+// back in.
+func (h *simHeal) take(from, n int) []uint32 {
+	out := make([]uint32, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, h.byPlace[(from+i)%len(h.byPlace)])
+	}
+	return out
+}
+
+// run runs one arm: the start, the bursts and the rounds of turnover, with a
+// checkpoint when each has arrived and another when it is healed. publish is
+// given the arm after every checkpoint.
+func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish func(*simHealResult)) simHealResult {
+	t.Helper()
+	begin := time.Now()
+	res := simHealResult{Name: arm.Name, Config: arm, Unfinished: true, StartUnix: simHealNow(), StartIdle: simHealIdle()}
+	h.start(arm, plan.first)
+	// arrived is the vectors arrived since the start, and cpuSeconds the CPU
+	// of their arrivals (the one given, or else the one they took here) and
+	// of the crossings of the bursts and rounds healed; cpuMs adds the
+	// crossings of the one at hand, and gives it a vector.
+	var arrived int64
+	var cpuSeconds float64
+	cpuMs := func(work *simHealWork) float64 {
+		if arrived == 0 {
+			return 0
+		}
+		seconds := cpuSeconds
+		if work != nil {
+			seconds += work.CPUUser + work.CPUSystem
+		}
+		return 1e3 * seconds / float64(arrived)
+	}
+
+	// measure takes a checkpoint of the arm and publishes it.
+	measure := func(label, phase string, burst int, work *simHealWork, all bool) *simHealCheckpoint {
+		cp := h.checkpoint(t, plan, label, phase, burst, work, all)
+		cp.Index, cp.Arrived, cp.CPUMs, cp.Seconds = len(res.Checkpoints), arrived, cpuMs(work), time.Since(begin).Seconds()
+		res.Checkpoints = append(res.Checkpoints, cp)
+		res.Seconds = cp.Seconds
+		publish(&res)
+		if work != nil && phase != "arrived" {
+			n := float64(max(work.Vectors, 1))
+			t.Logf("%s, %s, a vector of it: arrival %.3f ms of CPU, crossings %.3f ms (system %.3f), %.2f postings loaded, "+
+				"%.0f vectors read, %.0f by code, %.0f exact, %.1f entries | %d blocks in %d rounds, planning %.1f s, %.0f s "+
+				"in all | reach: median %d, p90 %d, max %d, mean %.1f over %d postings, %d ran out | so far %.3f ms of CPU a "+
+				"vector arrived (%s)", arm.Name, label, 1e3*work.Arrival.CPUSeconds/n, 1e3*(work.CPUUser+work.CPUSystem)/n,
+				1e3*work.CPUSystem/n, float64(work.Loads)/n, float64(work.VectorsRead)/n, float64(work.CodeDists)/n,
+				float64(work.ExactDists)/n, float64(work.Entered+work.OwnEntered)/n, work.Blocks, work.Rounds,
+				work.PlanSeconds, work.Seconds, work.Reach.Median, work.Reach.P90, work.Reach.Max, work.Reach.Mean,
+				work.Reach.Postings, work.Reach.Exhausted, cp.CPUMs, time.Since(begin).Round(time.Second))
+		}
+		return &res.Checkpoints[len(res.Checkpoints)-1]
+	}
+	last := "b0"
+	cut := func(reason, before string) {
+		res.Cut = &simHealCut{Reason: reason, After: last, Before: before, Checkpoint: len(res.Checkpoints) - 1, CPUMs: cpuMs(nil)}
+		if n := len(res.Checkpoints); n > 0 {
+			res.Cut.ShareBlocks = res.Checkpoints[n-1].Lists.ShareBlocks
+		}
+		t.Logf("%s: cut, %s, after %s and before %s, with %.3f ms of CPU a vector arrived", arm.Name, reason, last, before,
+			res.Cut.CPUMs)
+	}
+	outside, costly, stalled := 0, 0, 0
+	share := 0.0
+	// step runs a burst or a round: the removal of a round, the arrival and
+	// the healing, with their two checkpoints. It tells the early stop it
+	// ends with, if any.
+	step := func(label string, burst int, ids []uint32, turnover, all bool) string {
+		stepped := time.Now()
+		work := &simHealWork{Vectors: len(ids)}
+		if turnover {
+			removal := h.remove(ids)
+			work.Removal = &removal
+		}
+		work.Arrival = h.arrive(t, ids)
+		arrived += int64(len(ids))
+		if plan.arrivalMs > 0 {
+			cpuSeconds += plan.arrivalMs * float64(len(ids)) / 1e3
+		} else {
+			cpuSeconds += work.Arrival.CPUSeconds
+		}
+		work.Seconds = time.Since(stepped).Seconds()
+		measure(label, "arrived", burst, work, false)
+		stepped = time.Now()
+		// A checkpoint inside the healing every midMs of CPU of its crossings
+		// a vector, while postings are open.
+		mark := plan.midMs
+		var each func(work *simHealWork)
+		if plan.midMs > 0 {
+			each = func(work *simHealWork) {
+				spent := 1e3 * (work.CPUUser + work.CPUSystem) / float64(len(ids))
+				if spent < mark || h.open == 0 {
+					return
+				}
+				for mark <= spent {
+					mark += plan.midMs
+				}
+				work.Seconds += time.Since(stepped).Seconds()
+				measure(label, "healing", burst, work, false)
+				stepped = time.Now()
+			}
+		}
+		h.heal(t, label, work, each)
+		work.Seconds += time.Since(stepped).Seconds()
+		cp := measure(label, "healed", burst, work, all)
+		cpuSeconds += work.CPUUser + work.CPUSystem
+		last = label
+
+		if cp.Full && !cp.Inside {
+			outside++
+		} else {
+			outside = 0
+		}
+		if plan.limits.CPUMs > 0 && cp.CPUMs > plan.limits.CPUMs {
+			costly++
+		} else {
+			costly = 0
+		}
+		if turnover && cp.Lists.ShareBlocks < 0.90 && cp.Lists.ShareBlocks-share < 0.01 {
+			stalled++
+		} else {
+			stalled = 0
+		}
+		share = cp.Lists.ShareBlocks
+		switch {
+		case outside >= 3:
+			return "drift"
+		case costly >= 2:
+			return "cost"
+		case stalled >= 2:
+			return "stall"
+		}
+		return ""
+	}
+
+	// The start is the first reference itself: the same vectors and the same
+	// lists, so its search has to give the same.
+	start := measure("b0", "start", 0, nil, false)
+	if !slices.Equal(start.Curve.Grid, plan.refs[0].Curve.Grid) || !slices.Equal(start.Curve.Points, plan.refs[0].Curve.Points) {
+		t.Logf("%s: WARNING, the start does not search as the index of today cut down to its vectors", arm.Name)
+	}
+	steps := plan.bursts + plan.rounds
+	for i := 1; i <= steps; i++ {
+		round := i - plan.bursts
+		turnover := round > 0
+		var label string
+		var ids []uint32
+		if turnover {
+			label, ids = "r"+strconv.Itoa(round), h.take((round-1)*plan.burst, plan.burst)
+		} else {
+			label, ids = "b"+strconv.Itoa(i), h.byPlace[plan.first+(i-1)*plan.burst:plan.first+i*plan.burst]
+		}
+		if plan.limits.late() {
+			cut("deadline", label)
+			break
+		}
+		// The measures that decide carry the recall with every query: the
+		// last burst and every fifth round.
+		all := i == plan.bursts || (turnover && round%5 == 0)
+		if reason := step(label, min(i, plan.bursts), ids, turnover, all); reason != "" && i < steps {
+			next := "r" + strconv.Itoa(round+1)
+			if i < plan.bursts {
+				next = "b" + strconv.Itoa(i+1)
+			}
+			cut(reason, next)
+			break
+		}
+	}
+	res.Unfinished = false
+	res.Seconds = time.Since(begin).Seconds()
+	return res
+}
+
+// TestSimHeal runs the arms of PE_HEAL (simHealArm, separated by commas)
+// over the copy in memory of the index of PE_DIR, and writes PE_OUT after
+// every checkpoint. Each arm starts from the index of today without the
+// vectors that came last, which then come in PE_HEAL_BURSTS bursts (10) of
+// PE_HEAL_SHARE of all the vectors each (0.05), in the order they came in the
+// index of today; after them, PE_HEAL_ROUNDS rounds of turnover (20) delete
+// as many vectors, those longest in the copy, and bring them back as newly
+// arrived. Every burst and every round is healed until no posting is open,
+// and the copy is searched when it has arrived and when it is healed.
+//
+// Before the arms it searches the index of today, the reference from the
+// last burst on, and the index of today cut down to the vectors of every
+// burst before the last, each with the exact neighbors among the vectors it
+// holds: the references of the first bursts. PE_DATASET, PE_QUERIES,
+// PE_DENSE and PE_EXACT are those of TestSimTwoStep; the measures that decide
+// (the last burst and every fifth round) are also searched with every query
+// of the dataset, at ef 20 and 160.
+//
+// The early stops of an arm (simHealCut): PE_HEAL_CPU_MS, the CPU a vector
+// arrived over which two healed checkpoints in a row cut it (0, the default:
+// never); PE_HEAL_OVER_95 and PE_HEAL_OVER_99, the per cent of loads over
+// those of today from which the quality is outside (5 and 10), which cuts it
+// at three healed checkpoints in a row with every vector in; the share of the
+// edges made by blocks that stops growing before 90 %; and PE_DEADLINE, in
+// unix seconds, after which no arm, burst or round begins.
+//
+// PE_ARRIVAL_MS, when given, is the CPU of an arrival, in ms a vector, as
+// measured before this simulation: looking for the posting, which the copy
+// does not do, and the provisional list. The CPU a vector arrived, and so the
+// cost stop, then count it in place of the CPU the arrivals took here, which
+// is that of the provisional lists and the notices alone and is written next
+// to it in any case. With PE_HEAL_MID_MS the copy is also searched inside the
+// healing of every burst and round, every so many ms of CPU of its crossings
+// a vector of it (checkpoints "healing"); part 1 runs without it.
+func TestSimHeal(t *testing.T) {
+	datasetDir, dir, out, spec := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_HEAL")
+	if datasetDir == "" || dir == "" || out == "" || spec == "" {
+		t.Skip("no PE_DATASET, PE_DIR, PE_OUT and PE_HEAL given")
+	}
+	const k = 10
+	var arms []simHealArm
+	for _, name := range strings.Split(spec, ",") {
+		arms = append(arms, parseSimHealArm(t, strings.TrimSpace(name)))
+	}
+	plan := simHealPlan{
+		bursts: int(nightEnvInt(t, "PE_HEAL_BURSTS", 10)), rounds: int(nightEnvInt(t, "PE_HEAL_ROUNDS", 20)),
+		midMs: simBlockEnvFloat(t, "PE_HEAL_MID_MS", 0), arrivalMs: simBlockEnvFloat(t, "PE_ARRIVAL_MS", 0),
+		limits: simHealLimits{
+			CPUMs: simBlockEnvFloat(t, "PE_HEAL_CPU_MS", 0), Over95: simBlockEnvFloat(t, "PE_HEAL_OVER_95", 5),
+			Over99: simBlockEnvFloat(t, "PE_HEAL_OVER_99", 10), Deadline: nightEnvInt(t, "PE_DEADLINE", 0),
+		},
+	}
+	share := simBlockEnvFloat(t, "PE_HEAL_SHARE", 0.05)
+	require.Positive(t, plan.bursts, "PE_HEAL_BURSTS")
+	require.GreaterOrEqual(t, plan.rounds, 0, "PE_HEAL_ROUNDS")
+	dense := os.Getenv("PE_DENSE") != ""
+	exact := os.Getenv("PE_EXACT") != ""
+	var trainRows int
+	plan.allQueries, plan.allTruth, trainRows = readNightQueries(t, datasetDir, k)
+	if dense {
+		placeOf := make([]uint64, trainRows)
+		for at, row := range simOrder(trainRows) {
+			placeOf[row] = uint64(at)
+		}
+		for q := range plan.allTruth {
+			for i, row := range plan.allTruth[q] {
+				plan.allTruth[q][i] = placeOf[row]
+			}
+		}
+	}
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	if exact {
+		plan.allTruth = s.exactTruth(plan.allQueries, k)
+	} else {
+		require.Equal(t, trainRows, s.count, "the index holds every row of the dataset")
+	}
+	plan.queries, plan.truth = plan.allQueries, plan.allTruth
+	if limit := int(nightEnvInt(t, "PE_QUERIES", 1000)); limit > 0 && limit < len(plan.queries) {
+		plan.queries, plan.truth = plan.queries[:limit], plan.truth[:limit]
+	}
+	plan.burst = int(math.Round(share * float64(s.count)))
+	plan.first = s.count - plan.bursts*plan.burst
+	require.Positive(t, plan.burst, "PE_HEAL_SHARE: the vectors of a burst")
+	require.Positive(t, plan.first, "PE_HEAL_BURSTS and PE_HEAL_SHARE: the vectors the copy starts with")
+	b := newSimBlockBase(t, s)
+	h := newSimHeal(t, s, b)
+
+	// The index of today: the reference from the last burst on.
+	plan.today = s.curve(t, plan.queries, plan.truth)
+	todayEdges, todayNone, _ := simBlockTally(s, nil)
+	var todayAll []simPoint
+	for _, ef := range []int{20, 160} {
+		todayAll = append(todayAll, s.eval(t, plan.allQueries, plan.allTruth, ef))
+	}
+	t.Logf("today: %d edges, %d vectors with none%s | every query (%d): ef 20 %.4f, ef 160 %.4f", todayEdges, todayNone,
+		simBlockLine(&plan.today), len(plan.allQueries), todayAll[0].Recall, todayAll[1].Recall)
+	result := map[string]any{
+		"dir": dir, "dataset": datasetDir, "dense": dense, "exact": exact, "meta": s.g.meta, "livePostings": len(s.live),
+		"queries": len(plan.queries), "allQueries": len(plan.allQueries), "k": k, "gomaxprocs": runtime.GOMAXPROCS(0),
+		"vectors": s.count, "bursts": plan.bursts, "share": share, "burstVectors": plan.burst,
+		"startVectors": plan.first, "rounds": plan.rounds, "limits": plan.limits, "thetaPairs": simHealThetaPairs,
+		"startUnix": simHealNow(), "startHidIdleSeconds": simHealIdle(), "arrivalMsGiven": plan.arrivalMs,
+		"midCheckpointMs": plan.midMs, "todayEdgesAVectorByTenthOfArrival": h.todayByAge,
+		"today": map[string]any{
+			"search": plan.today, "edges": todayEdges, "vectorsWithNoEdge": todayNone, "allQueries": todayAll,
+		},
+	}
+	var results []simHealResult
+	var notStarted []string
+	write := func(current *simHealResult) {
+		all := results
+		if current != nil {
+			all = append(slices.Clone(results), *current)
+		}
+		result["references"], result["arms"], result["notStarted"] = plan.refs, all, notStarted
+		writeNightJSON(t, out, result)
+	}
+	write(nil)
+
+	// The index of today cut down to the vectors of every burst before the
+	// last: the references of the first bursts, and their exact neighbors.
+	for i := 0; i < plan.bursts && !plan.limits.late(); i++ {
+		cutting := time.Now()
+		s.restore(h.pristine)
+		vectors := plan.first + i*plan.burst
+		clear(h.mark)
+		for _, v := range h.byPlace[vectors:] {
+			h.mark[v] = true
+		}
+		s.remove(h.mark)
+		clear(h.mark)
+		ref := simHealReference{Label: "b" + strconv.Itoa(i), Vectors: vectors, truth: s.exactTruth(plan.queries, k)}
+		ref.Curve = s.curve(t, plan.queries, ref.truth)
+		ref.Edges, ref.NoEdge, _ = simBlockTally(s, nil)
+		ref.Seconds = time.Since(cutting).Seconds()
+		plan.refs = append(plan.refs, ref)
+		t.Logf("today cut down to %s, %d vectors: %d edges, %d vectors with none%s (%s)", ref.Label, vectors, ref.Edges,
+			ref.NoEdge, simBlockLine(&ref.Curve), time.Since(cutting).Round(time.Second))
+		write(nil)
+	}
+
+	for i, arm := range arms {
+		if plan.limits.late() {
+			for _, left := range arms[i:] {
+				notStarted = append(notStarted, left.Name)
+			}
+			t.Logf("past the deadline: not started, %s", strings.Join(notStarted, ", "))
+			break
+		}
+		res := h.run(t, arm, &plan, write)
+		results = append(results, res)
+		write(nil)
+		ended := "whole"
+		if res.Cut != nil {
+			ended = "cut, " + res.Cut.Reason + ", after " + res.Cut.After
+		}
+		t.Logf("%s: %s, %d checkpoints in %s", arm.Name, ended, len(res.Checkpoints),
+			time.Duration(res.Seconds*float64(time.Second)).Round(time.Second))
+	}
+	write(nil)
+}
+
+// TestSimHealOffer checks the rules of a list, one offer after another, over
+// lists of its own: it opens no index.
+func TestSimHealOffer(t *testing.T) {
+	const keys = 3
+	nan := float32(math.NaN())
+	s := &simIndex{deg: make([]uint8, keys), to: make([]uint32, keys*simNeighbors), dist: make([]float32, keys*simNeighbors)}
+	h := &simHeal{s: s, held: make([]uint8, keys), capacity: []uint8{0, 3, 4}, origin: make([]uint8, keys*simNeighbors)}
+	// Vector 2 starts with one edge the index of today gave it, of a
+	// capacity of 4: three holes.
+	s.to[2*simNeighbors], s.dist[2*simNeighbors], s.deg[2], h.held[2] = 90, 0.4, 1, 1
+	steps := []struct {
+		name  string
+		v, u  uint32
+		d     float32
+		own   bool
+		in    bool
+		edges []uint32
+		owns  []uint32
+	}{
+		{name: "a list of no capacity takes nobody", v: 0, u: 10, d: 0.1},
+		{name: "a hole takes the offer", v: 1, u: 10, d: 0.5, in: true, edges: []uint32{10}},
+		{name: "and a nearer one goes before", v: 1, u: 11, d: 0.2, in: true, edges: []uint32{11, 10}},
+		{name: "a hole takes a farther one too", v: 1, u: 12, d: 0.9, in: true, edges: []uint32{11, 10, 12}},
+		{name: "a full list does not take what does not improve its worst", v: 1, u: 13, d: 0.9, edges: []uint32{11, 10, 12}},
+		{name: "nor a distance that is no number", v: 1, u: 13, d: nan, edges: []uint32{11, 10, 12}},
+		{name: "nor a vector it holds", v: 1, u: 10, d: 0.1, edges: []uint32{11, 10, 12}},
+		{name: "it takes a nearer one in the place of its worst", v: 1, u: 13, d: 0.3, in: true, edges: []uint32{11, 13, 10}},
+		{name: "one of its own posting goes after its edges", v: 1, u: 20, d: 0.1, own: true, in: true, edges: []uint32{11, 13}, owns: []uint32{20}},
+		{name: "the worst is the farther of the two lasts, here an edge", v: 1, u: 14, d: 0.05, in: true, edges: []uint32{14, 11}, owns: []uint32{20}},
+		{name: "which one of its own posting takes the place of too", v: 1, u: 21, d: 0.15, own: true, in: true, edges: []uint32{14}, owns: []uint32{20, 21}},
+		{name: "and here one of its own posting, which an edge takes the place of", v: 1, u: 15, d: 0.12, in: true, edges: []uint32{14, 15}, owns: []uint32{20}},
+		{name: "an inherited list takes into its holes", v: 2, u: 30, d: 0.7, in: true, edges: []uint32{90, 30}},
+		{name: "in order", v: 2, u: 31, d: 0.1, in: true, edges: []uint32{31, 90, 30}},
+		{name: "up to its capacity", v: 2, u: 32, d: 0.8, in: true, edges: []uint32{31, 90, 30, 32}},
+		{name: "and then only what improves its worst", v: 2, u: 33, d: 0.75, in: true, edges: []uint32{31, 90, 30, 33}},
+	}
+	for _, step := range steps {
+		got := h.offer(step.v, step.u, step.d, step.own)
+		require.Equal(t, step.in, got, step.name)
+		base, deg, held := int(step.v)*simNeighbors, int(s.deg[step.v]), int(h.held[step.v])
+		require.Equal(t, len(step.edges), deg, "%s: the edges", step.name)
+		require.Equal(t, len(step.edges)+len(step.owns), held, "%s: the entries", step.name)
+		require.LessOrEqual(t, held, int(h.capacity[step.v]), "%s: within its capacity", step.name)
+		if deg > 0 {
+			require.Equal(t, step.edges, s.to[base:base+deg], "%s: the edges", step.name)
+		}
+		if held > deg {
+			require.Equal(t, step.owns, s.to[base+deg:base+held], "%s: those of its own posting", step.name)
+		}
+		require.True(t, slices.IsSorted(s.dist[base:base+deg]) && slices.IsSorted(s.dist[base+deg:base+held]),
+			"%s: nearest first", step.name)
+	}
+	// A list that is not in order gives up its farthest entry, wherever it
+	// is, and not its last.
+	h.capacity[0] = 3
+	copy(s.to[:3], []uint32{40, 41, 42})
+	copy(s.dist[:3], []float32{0.2, 0.9, 0.5})
+	s.deg[0], h.held[0] = 3, 3
+	require.False(t, h.offer(0, 43, 0.9, false), "not nearer than the farthest")
+	require.True(t, h.offer(0, 43, 0.6, false), "nearer than the farthest, which is not the last")
+	require.Equal(t, []uint32{40, 42, 43}, s.to[:3])
+	// Where the entries of vector 2 came from: the first of today, the rest
+	// by blocks.
+	base := 2 * simNeighbors
+	require.Equal(t, []uint8{simHealByBlocks, simHealInherited, simHealByBlocks, simHealByBlocks}, h.origin[base:base+4])
+}
+
+// TestSimHealSettle checks what the list of a recent vector is once its
+// posting settles, in the three ways an arm may keep it, and what it takes
+// after it: it opens no index.
+func TestSimHealSettle(t *testing.T) {
+	tests := []struct {
+		holes string
+		// held and capacity are those of the list once settled, and taken
+		// tells whether it then takes a far edge with no edge lost.
+		held, capacity int
+		taken          bool
+	}{
+		{holes: simHealHolesEdges, held: 2, capacity: 2},
+		{holes: simHealHolesHeld16, held: 4, capacity: simNeighbors, taken: true},
+		{holes: simHealHolesEdgeHoles, held: 4, capacity: simNeighbors, taken: true},
+	}
+	for _, test := range tests {
+		t.Run(test.holes, func(t *testing.T) {
+			// Posting 0 has vector 0, recent, and vector 1, old, of a list
+			// the index of today gave it; vectors 2 and 3 are of posting 1.
+			const keys = 4
+			s := &simIndex{
+				members: [][]uint64{{0, 1}, {2, 3}}, deg: make([]uint8, keys), to: make([]uint32, keys*simNeighbors),
+				dist: make([]float32, keys*simNeighbors),
+			}
+			h := &simHeal{
+				s: s, arm: simHealArm{Holes: test.holes}, held: make([]uint8, keys), capacity: make([]uint8, keys),
+				origin: make([]uint8, keys*simNeighbors), recent: []bool{true, false, false, false}, prov: make([]bool, keys),
+				recents: []uint32{1, 0}, far: []int32{6, -1}, made: []int32{1, 0}, open: 1,
+			}
+			h.capacity[0], h.capacity[1] = simNeighbors, 1
+			require.True(t, h.offer(0, 2, 0.3, false))
+			require.True(t, h.offer(0, 1, 0.1, true))
+			require.True(t, h.offer(0, 3, 0.2, false))
+			require.True(t, h.offer(0, 9, 0.4, true))
+			require.True(t, h.offer(1, 2, 0.5, false))
+
+			h.settle(0, false)
+			require.False(t, h.recent[0], "old once its posting settles")
+			require.Zero(t, h.open, "no posting open")
+			require.Equal(t, []int32{7}, h.reach, "how far the seed got")
+			require.Equal(t, []uint32{3, 2}, s.to[:2], "its edges, nearest first")
+			require.Equal(t, 2, int(s.deg[0]), "its edges")
+			require.Equal(t, test.held, int(h.held[0]), "its entries")
+			require.Equal(t, test.capacity, int(h.capacity[0]), "its capacity")
+			require.Equal(t, []int{1, 1}, []int{int(h.held[1]), int(h.capacity[1])}, "the list of the old vector is as it was")
+
+			require.Equal(t, test.taken, h.offer(0, 5, 0.9, false), "a far edge with no edge lost")
+			if test.taken {
+				return
+			}
+			// The list loses its nearest edge to a delete, as remove leaves
+			// it: the hole takes a far edge, and after it only what improves
+			// its worst goes in.
+			s.to[0], s.dist[0], s.deg[0], h.held[0] = s.to[1], s.dist[1], 1, 1
+			require.True(t, h.offer(0, 5, 0.9, false), "a far edge into the hole of a lost one")
+			require.False(t, h.offer(0, 6, 0.95, false), "none that does not improve its worst")
+			require.True(t, h.offer(0, 6, 0.5, false), "one that improves it")
+			require.Equal(t, []uint32{2, 6}, s.to[:2])
+		})
+	}
+}
