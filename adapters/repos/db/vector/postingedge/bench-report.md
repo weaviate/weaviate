@@ -5975,7 +5975,7 @@ En negrita, los dos que decidían. Todos con el núcleo de hoy salvo el que dice
 
 **Los huecos.**
 - **Con la regla enmendada** las aristas quedan a un +0.2 % de las de hoy tras las ráfagas y suben a +3.1 % en dos rondas.
-- **Con la regla como estaba escrita,** +3.3 % tras las ráfagas y +10.3 % tras dos rondas, con la mitad de vectores sin ninguna arista (24 987 contra 41 807): más denso, algo mejor a 0.95 y peor a 0.99. No tapa la deriva a 1M; a 100k sí la tapaba.
+- **Con la regla como estaba escrita,** +3.3 % tras las ráfagas y +10.3 % tras dos rondas, con un 40 % menos de vectores sin ninguna arista (24 987 contra 41 807). Tras las ráfagas queda algo mejor a 0.95 y peor a 0.99; tras dos rondas, mejor en las dos (+12.7 % y +48.2 % contra +17.8 % y +54.3 %), a cambio de ese 10 % más de aristas. Un índice más denso tapa parte de la distancia, y aun así queda muy fuera.
 - **El punto de partida** tiene 1 420 781 huecos, y la primera ráfaga los llena casi todos: quedan 439.
 
 **Frente a lo que esperaba** (pre-registro de las 08:00).
