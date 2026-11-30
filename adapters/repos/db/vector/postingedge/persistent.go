@@ -157,6 +157,9 @@ type Persistent struct {
 	// batches gathers the plans of the callers into batches
 	// (persistent_batches.go).
 	batches insertBatches
+	// healWake tells the workers of the healing by blocks that there may be
+	// blocks to cross (persistent_heal.go): it has room for one call a worker.
+	healWake chan struct{}
 }
 
 const (
@@ -876,6 +879,9 @@ func (p *Persistent) wakeIfDue() {
 	if p.g != nil && (p.layoutDue(false) || p.refreshing != nil || p.refreshDue() || p.cleaning != nil ||
 		len(p.staged) > 0) {
 		p.wakeMaintenance()
+	}
+	if p.g != nil && p.g.heal != nil && p.g.heal.due() {
+		p.wakeHeal()
 	}
 }
 

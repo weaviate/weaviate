@@ -46,6 +46,11 @@ const maintenanceFlushEvery = 256
 // and whoever set it calls the work itself.
 func (p *Persistent) startMaintenance() {
 	p.wake = make(chan struct{}, 1)
+	healers := 0
+	if p.cfg.blockHeal != nil {
+		healers = p.cfg.blockHeal.workers
+	}
+	p.healWake = make(chan struct{}, max(healers, 1))
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		p.stopMaintenance = func() {}
 		return
@@ -81,6 +86,17 @@ func (p *Persistent) startMaintenance() {
 			}
 		}
 	}, p.logger)
+	if healers > 0 {
+		// The workers of the healing by blocks (persistent_heal.go) end with
+		// what runs in the background, and are waited for after it.
+		healed := p.startHeal(ctx, healers)
+		stop := p.stopMaintenance
+		p.stopMaintenance = func() {
+			stop()
+			healed()
+		}
+		p.wakeHeal()
+	}
 	// Whatever was due when the index was last open.
 	p.wakeMaintenance()
 }
@@ -142,7 +158,7 @@ func (p *Persistent) Settle(ctx context.Context) error {
 		due := !p.closed && p.failed == nil && p.g != nil &&
 			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
 		p.mu.RUnlock()
-		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() {
+		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() {
 			return nil
 		}
 		if err := p.maintain(ctx, true); err != nil {
@@ -174,6 +190,19 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	if p.refreshOn() {
 		if err := p.refresh(ctx); err != nil {
 			return err
+		}
+	}
+	if atRest && p.healOn() {
+		// Whoever settles the index heals it too, in its own goroutine, next
+		// to the workers if there are any: what runs in the background is
+		// theirs.
+		blocks, err := p.healAll(ctx)
+		if err != nil {
+			return err
+		}
+		if blocks == 0 {
+			// Every block there is to cross is in the hands of a worker.
+			time.Sleep(healWait)
 		}
 	}
 
