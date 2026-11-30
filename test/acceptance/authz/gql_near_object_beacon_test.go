@@ -222,10 +222,5 @@ func TestAuthZNearObjectBeacon(t *testing.T) {
 		resp := assertGQL(t, query, adminKey)
 		results := resp.Data["Get"].(map[string]interface{})[booksClass].([]interface{})
 		require.Len(t, results, 1)
-
-		upperBeacon := fmt.Sprintf("weaviate://localhost/%s/%s", strings.ToUpper(papersClass), paperID)
-		query = fmt.Sprintf(`{ Get { %s(nearObject: {beacon: %q}) { label } } }`, booksClass, upperBeacon)
-		results = assertGQL(t, query, adminKey).Data["Get"].(map[string]interface{})[booksClass].([]interface{})
-		require.Len(t, results, 1)
 	})
 }

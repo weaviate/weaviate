@@ -44,7 +44,7 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 	}
 
 	target := t.beaconReadClass(ref.Class)
-	// compared by lowercased name like the db's index lookup; EqualFold folds more
+	// compared by lowercased name like the db's index lookup. EqualFold folds more.
 	searched := strings.ToLower(t.resolveAliasIfPresent(schema.UppercaseClassName(className)))
 	if strings.ToLower(target) == searched {
 		return nil
@@ -55,7 +55,7 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 }
 
 // beaconReadClass returns the class whose lowercased name equals the lowercased
-// beacon class, mirroring the db's index lookup; with no such class it falls
+// beacon class, mirroring the db's index lookup. With no such class it falls
 // back to the alias-resolved name.
 func (t *Traverser) beaconReadClass(beaconClass string) string {
 	if s := t.schemaGetter.GetSchemaSkipAuth(); s.Objects != nil {
