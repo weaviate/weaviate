@@ -891,14 +891,19 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 	}
 }
 
-// A refused task names itself and the way past it, and is logged with its IDs.
-func TestManifest_OpenRefusalNamesTheTaskAndTheWayOut(t *testing.T) {
+// A refused task names itself and both its indexes, and is logged with its IDs.
+// It promises no way past the refusal: none keeps the writes a rebuild kept.
+func TestManifest_OpenRefusalNamesTheTask(t *testing.T) {
 	tests := []struct {
-		name string
-		task rebuildTask
+		name    string
+		task    rebuildTask
+		indexes string
 	}{
-		{name: "the record names neither index", task: rebuildOf("c-d", "a-b")},
-		{name: "the candidate is another vector's index", task: rebuildOf("vectors_title", "vectors_body")},
+		{name: "the record names neither index", task: rebuildOf("c-d", "a-b"), indexes: `source "c-d" and candidate "a-b"`},
+		{
+			name: "the candidate is another vector's index", task: rebuildOf("vectors_title", "vectors_body"),
+			indexes: `source "vectors_title" and candidate "vectors_body"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -910,7 +915,8 @@ func TestManifest_OpenRefusalNamesTheTaskAndTheWayOut(t *testing.T) {
 			cfg := enthnsw.NewDefaultUserConfig()
 			_, _, err := m.Open(t.Context(), schemaVectors{"title": cfg, "body": cfg}, nil)
 			require.ErrorContains(t, err, `vector "title": rebuild task "task-1"`)
-			require.ErrorContains(t, err, `with the node stopped, deleting key "title" of section "vector_index_tasks"`)
+			require.ErrorContains(t, err, "; the task names "+tt.indexes+", and every load of the shard refuses until it is fixed")
+			assert.NotContains(t, err.Error(), "deleting")
 			entry := hook.LastEntry()
 			require.NotNil(t, entry)
 			assert.Equal(t, logrus.ErrorLevel, entry.Level)

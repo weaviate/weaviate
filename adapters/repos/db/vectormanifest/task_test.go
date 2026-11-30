@@ -143,7 +143,8 @@ func TestTaskStore_Load(t *testing.T) {
 			put(t, db, tt.key, tt.value)
 			_, err := tasks.Load()
 			require.ErrorContains(t, err, tt.wantErr)
-			require.ErrorContains(t, err, `with the node stopped, deleting section "vector_index_tasks"`)
+			require.ErrorContains(t, err, `every load of the shard refuses until section "vector_index_tasks" of index.db is fixed`)
+			assert.NotContains(t, err.Error(), "deleting")
 		})
 	}
 }
