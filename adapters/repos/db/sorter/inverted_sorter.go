@@ -94,7 +94,7 @@ func (is *invertedSorter) SortDocIDs(
 // Candidates returns the IDs in ids that rank within limit by first alone plus
 // those tying with the last, which hold the top limit of any longer sort. It
 // omits IDs with no value for first and fails with errTooManyCandidates past
-// maxIDs. An ascending walk counts whole rows, so pass math.MaxInt with ids.
+// maxIDs.
 func (is *invertedSorter) Candidates(ctx context.Context, limit int, first filters.Sort,
 	ids helpers.AllowList, maxIDs int,
 ) ([]uint64, error) {
@@ -155,7 +155,9 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.B
 	for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
 		rowsEvaluated++
 		card := v.GetCardinality()
-		if mode.maxIDs != math.MaxInt && len(foundIDs)+card > mode.maxIDs {
+		// unfiltered, card is the row's match count, so a large tie row fails
+		// before its IDs are copied
+		if ids == nil && len(foundIDs)+card > mode.maxIDs {
 			return nil, errTooManyCandidates
 		}
 
@@ -166,6 +168,9 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.B
 		}
 
 		foundIDs = append(foundIDs, idsFoundInRow...)
+		if len(foundIDs) > mode.maxIDs {
+			return nil, errTooManyCandidates
+		}
 		if len(foundIDs) >= limit {
 			if !mode.keepTies {
 				foundIDs = foundIDs[:limit]

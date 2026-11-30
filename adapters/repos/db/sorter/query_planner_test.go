@@ -31,6 +31,7 @@ func TestQueryPlanner(t *testing.T) {
 	type testCase struct {
 		name                 string
 		objectCount          int
+		inMemtable           int // objects written after the flush
 		matchCount           int
 		nilBitmap            bool
 		limit                int
@@ -154,6 +155,16 @@ func TestQueryPlanner(t *testing.T) {
 			shouldChooseInverted: false,
 		},
 		{
+			// the full-scan share counts the memtable's objects too
+			name:                 "unfiltered multiple sort args, limit within the share only with the memtable",
+			objectCount:          1000,
+			inMemtable:           500,
+			nilBitmap:            true,
+			limit:                250,
+			sort:                 sort2("int", "asc", "number", "asc"),
+			shouldChooseInverted: true,
+		},
+		{
 			// an enable-filterable reindex creates the bucket empty before the schema flips
 			name:                 "bucket present, but property not filterable",
 			objectCount:          1000,
@@ -249,6 +260,10 @@ func TestQueryPlanner(t *testing.T) {
 			}
 
 			require.Nil(t, objectsB.FlushAndSwitch())
+			for i := tc.objectCount; i < tc.objectCount+tc.inMemtable; i++ {
+				objBytes, docID := createDummyObject(t, i)
+				require.NoError(t, objectsB.Put([]byte(fmt.Sprintf("%08d", docID)), objBytes))
+			}
 
 			var bm helpers.AllowList
 			if !tc.nilBitmap {
@@ -293,6 +308,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 	top := idsWhere(func(i int) bool { return i >= objectCount-80 })
 	bottom := idsWhere(func(i int) bool { return i < 80 })
 	spread := idsWhere(func(i int) bool { return i%25 == 0 })
+
 	newestPerRow := idsWhere(func(i int) bool { return i%100 >= 96 })
 	topThird := idsWhere(func(i int) bool { return i >= objectCount*2/3 })
 	middle := idsWhere(func(i int) bool { return i >= objectCount/2 && i < objectCount/2+100 })
@@ -371,10 +387,10 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 
 	t.Run("empty samples too few to trust", func(t *testing.T) {
 		bucket := stores[1].Bucket(helpers.BucketFromPropNameLSM("int"))
-		trusted := emptyWalkPrefix(context.Background(), bucket, top, 0.04, objectCount, false)
+		trusted := emptyWalkPrefix(context.Background(), bucket, top, 0.04, objectCount, false, false)
 		assert.Greater(t, trusted, float64(objectCount)*0.9)
 		// at this ratio ~1000 empty samples are expected to hold ~1 match
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, top, 0.001, objectCount, false))
+		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, top, 0.001, objectCount, false, true))
 	})
 
 	t.Run("no slice sampled a match", func(t *testing.T) {
@@ -382,8 +398,44 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		// each band sits above the lowest IDs of its slice, the only ones sampled
 		descBand := idsWhere(func(i int) bool { return i >= 1938 && i < 1968 })
 		ascBand := idsWhere(func(i int) bool { return i >= 35 && i < 60 })
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, descBand, 0.04, objectCount, true))
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, ascBand, 0.04, objectCount, false))
+		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, descBand, 0.04, objectCount, true, false))
+		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, ascBand, 0.04, objectCount, false, false))
+		assert.Equal(t, float64(objectCount),
+			emptyWalkPrefix(context.Background(), bucket, descBand, 0.04, objectCount, true, true))
+		assert.Equal(t, float64(objectCount),
+			emptyWalkPrefix(context.Background(), bucket, ascBand, 0.04, objectCount, false, true))
+	})
+
+	t.Run("matches between samples", func(t *testing.T) {
+		const count = 6000
+		_, store := newCandidateTestSorter(t)
+		for _, r := range sortRows(count, groupedRow(1)) {
+			putSortRow(t, store, r)
+		}
+		flushSortBuckets(t, store)
+		// 100 matches in the next-to-last slice of ~188 values, above its sample
+		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
+		qks := bucket.QuantileKeys(correlationSampleSlices)
+		cursor := bucket.CursorRoaringSet()
+		var band []uint64
+		i := 0
+		for k, bm := cursor.Seek(qks[len(qks)-2]); k != nil && len(band) < 100; k, bm = cursor.Next() {
+			if i >= correlationSampleIDs+8 {
+				band = append(band, bm.ToArray()...)
+			}
+			i++
+		}
+		cursor.Close()
+		require.Len(t, band, 100)
+		ids := helpers.NewAllowList(band...)
+		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
+
+		multi, err := qp.Do(context.Background(), ids, 10, sort2("int", "asc", "text", "asc"))
+		require.NoError(t, err)
+		assert.False(t, multi, "a multi-property sort reads an all-miss sample as matches at the far end")
+		single, err := qp.Do(context.Background(), ids, 10, sort1("int", "asc"))
+		require.NoError(t, err)
+		assert.True(t, single, "a single-property sort keeps the match-ratio estimate")
 	})
 
 	t.Run("slices smaller than a sample", func(t *testing.T) {
@@ -396,7 +448,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 		// a sample running past its slice's end would find the matches a few slices early
 		prefix := emptyWalkPrefix(context.Background(), bucket, helpers.NewAllowList(46, 47, 48),
-			0.5, smallCount, false)
+			0.5, smallCount, false, false)
 		assert.InDelta(t, 46, prefix, 10)
 	})
 }

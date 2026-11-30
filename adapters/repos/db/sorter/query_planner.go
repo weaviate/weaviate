@@ -176,16 +176,18 @@ func (s *queryPlanner) EstimateCosts(ctx context.Context, ids helpers.AllowList,
 	return costObjectsBucket, costInvertedBucket
 }
 
-// countObjects returns the objects bucket's flushed count, without the memtable,
-// or 0 for a torn-down store. The pin keeps the count from racing a teardown
-// that starts right after the lookup.
+// countObjects returns the objects bucket's approximate count, memtable
+// included, or 0 for a torn-down store. The pin keeps the count from racing a
+// teardown that starts right after the lookup.
 func countObjects(store *lsmkv.Store) int {
 	bucket, release := store.AcquireBucketForRead(helpers.ObjectsBucketLSM)
 	if bucket == nil {
 		return 0
 	}
 	defer release()
-	return bucket.CountAsync()
+	// fails only on a non-Replace bucket, which the objects bucket never is
+	count, _ := bucket.CountApproximate()
+	return count
 }
 
 // discountedObjectReads is the cost of reading the first limit matches from
@@ -342,7 +344,9 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 	defer release()
 
 	matchRatio := float64(matches) / float64(totalObjects)
-	prefix := emptyWalkPrefix(ctx, bucket, ids, matchRatio, totalObjects, sort[0].Order == "desc")
+	// only a multi-property sort reads a sample that missed everywhere as matches
+	// at the far end, so single-property plans keep the match-ratio estimate
+	prefix := emptyWalkPrefix(ctx, bucket, ids, matchRatio, totalObjects, sort[0].Order == "desc", len(sort) > 1)
 	if prefix == 0 {
 		return 0, false
 	}
@@ -351,10 +355,10 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 }
 
 // emptyWalkPrefix estimates how many index entries the inverted walk passes
-// before its first match, sampling the start of each quantile slice in walk order.
-// It returns 0 when no slice matched or too few IDs were sampled to tell.
+// before its first match. It returns 0 when too few IDs were sampled, and on no
+// sampled match at all unless allMissedIsFar, which reads that as the whole index.
 func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowList,
-	matchRatio float64, totalObjects int, desc bool,
+	matchRatio float64, totalObjects int, desc, allMissedIsFar bool,
 ) float64 {
 	qks := bucket.QuantileKeys(correlationSampleSlices)
 	if len(qks) == 0 {
@@ -388,8 +392,11 @@ func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.Allo
 		emptySlices++
 	}
 
+	if float64(sampled)*matchRatio < minExpectedSampleHits {
+		return 0
+	}
 	// no slice hit, so the matches sit in stretches the samples skipped
-	if emptySlices == len(starts) || float64(sampled)*matchRatio < minExpectedSampleHits {
+	if emptySlices == len(starts) && !allMissedIsFar {
 		return 0
 	}
 	return float64(emptySlices) * float64(totalObjects) / float64(len(starts))

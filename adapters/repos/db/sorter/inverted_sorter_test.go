@@ -468,17 +468,8 @@ func flushSortBuckets(t testing.TB, store *lsmkv.Store) {
 	}
 }
 
-// sortByObjects is the objects-bucket strategy of Sort (nil ids) and SortDocIDs.
 func sortByObjects(t testing.TB, s *lsmSorter, limit int, sort []filters.Sort, ids helpers.AllowList) []uint64 {
-	ctx := context.Background()
-	if ids == nil {
-		sorted, err := s.sortAllByObjects(ctx, limit, sort)
-		require.NoError(t, err)
-		return sorted
-	}
-	helper, err := s.createHelper(sort, validateLimit(limit, ids.Len()))
-	require.NoError(t, err)
-	sorted, err := helper.getSortedDocIDs(ctx, ids)
+	sorted, err := s.sortByObjects(context.Background(), limit, sort, ids)
 	require.NoError(t, err)
 	return sorted
 }
@@ -573,7 +564,7 @@ func TestLSMSorterMultiPropertyCandidatesMatchObjectsPath(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, expected, actual)
 			fallback := strings.Contains(fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"]),
-				"sorting all objects from objects bucket")
+				"sort candidates, sorting from objects bucket")
 			assert.Equal(t, tc.fallsBack, fallback)
 		})
 	}
@@ -647,8 +638,36 @@ func TestLSMSorterRoutesMultiPropertySortThroughCandidates(t *testing.T) {
 
 func TestLSMSorterSortInvertedReturnsCandidatesError(t *testing.T) {
 	s, _ := newCandidateTestSorter(t)
-	_, err := s.sortInverted(context.Background(), 10, sort2("int_not_indexed", "asc", "text", "asc"), nil)
-	require.ErrorIs(t, err, lsmkv.ErrBucketNotFound)
+	_, err := s.sortInverted(context.Background(), 10, sort2("int", "sideways", "text", "asc"), nil)
+	require.ErrorContains(t, err, "unsupported sort order")
+}
+
+// An index dropped between planning and the walk must not fail the sort.
+func TestLSMSorterSortInvertedFallsBackWhenIndexIsGone(t *testing.T) {
+	s, store := newCandidateTestSorter(t)
+	rows := sortRows(100, groupedRow(7))
+	for _, r := range rows {
+		putSortRow(t, store, r)
+	}
+	require.NoError(t, store.ShutdownBucket(context.Background(), helpers.BucketFromPropNameLSM("int")))
+
+	tests := []struct {
+		name string
+		sort []filters.Sort
+		ids  helpers.AllowList
+	}{
+		{name: "single property, unfiltered", sort: sort1("int", "desc")},
+		{name: "single property, filtered", sort: sort1("int", "desc"), ids: everyNth(rows, 3)},
+		{name: "multi-property, unfiltered", sort: sort2("int", "asc", "text", "desc")},
+		{name: "multi-property, filtered", sort: sort2("int", "asc", "text", "desc"), ids: everyNth(rows, 3)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			actual, err := s.sortInverted(context.Background(), 10, tc.sort, tc.ids)
+			require.NoError(t, err)
+			assert.Equal(t, sortByObjects(t, s, 10, tc.sort, tc.ids), actual)
+		})
+	}
 }
 
 // BenchmarkMultiPropertySort compares the objects path with the candidate path
@@ -742,6 +761,24 @@ func TestInvertedSorterCandidates(t *testing.T) {
 		{
 			name: "desc, cap below the candidate count", rows: sortRows(100, groupedRow(7)),
 			ids: rowsWhere(func(i int) bool { return true }), order: "desc", limit: 5, maxIDs: 8, tooMany: true,
+		},
+		{
+			// the candidates are the 4 matches of the first group and the 3 of the next
+			name: "asc, cap at the filtered candidate count", rows: sortRows(100, groupedRow(7)),
+			ids: rowsWhere(func(i int) bool { return i%2 == 0 }), order: "asc", limit: 5, maxIDs: 7,
+		},
+		{
+			name: "asc, cap below the filtered candidate count", rows: sortRows(100, groupedRow(7)),
+			ids: rowsWhere(func(i int) bool { return i%2 == 0 }), order: "asc", limit: 5, maxIDs: 6, tooMany: true,
+		},
+		{
+			// the candidates are the matches of the top three groups: 1, 3 and 4
+			name: "desc, cap at the filtered candidate count", rows: sortRows(100, groupedRow(7)),
+			ids: rowsWhere(func(i int) bool { return i%2 == 0 }), order: "desc", limit: 5, maxIDs: 8,
+		},
+		{
+			name: "desc, cap below the filtered candidate count", rows: sortRows(100, groupedRow(7)),
+			ids: rowsWhere(func(i int) bool { return i%2 == 0 }), order: "desc", limit: 5, maxIDs: 7, tooMany: true,
 		},
 		{
 			name: "desc unfiltered, limit on a group boundary", rows: sortRows(1000, groupedRow(7)),
