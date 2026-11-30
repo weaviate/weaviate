@@ -43,15 +43,30 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 		return nil
 	}
 
-	target := t.resolveAliasIfPresent(schema.UppercaseClassName(ref.Class))
-	// the index lookup downstream is case-insensitive, so a same-collection
-	// beacon in any casing is covered by the caller's own authorization
-	if strings.EqualFold(target, t.resolveAliasIfPresent(schema.UppercaseClassName(className))) {
+	target := t.beaconReadClass(ref.Class)
+	// compared by lowercased name like the db's index lookup; EqualFold folds more
+	searched := strings.ToLower(t.resolveAliasIfPresent(schema.UppercaseClassName(className)))
+	if strings.ToLower(target) == searched {
 		return nil
 	}
 
 	return t.authorizer.Authorize(ctx, principal, authorization.READ,
 		authorization.Objects(target, tenant))
+}
+
+// beaconReadClass returns the class whose lowercased name equals the lowercased
+// beacon class, mirroring the db's index lookup; with no such class it falls
+// back to the alias-resolved name.
+func (t *Traverser) beaconReadClass(beaconClass string) string {
+	if s := t.schemaGetter.GetSchemaSkipAuth(); s.Objects != nil {
+		id := strings.ToLower(beaconClass)
+		for _, class := range s.Objects.Classes {
+			if class != nil && strings.ToLower(class.Class) == id {
+				return class.Class
+			}
+		}
+	}
+	return t.resolveAliasIfPresent(schema.UppercaseClassName(beaconClass))
 }
 
 func (t *Traverser) resolveAliasIfPresent(className string) string {
