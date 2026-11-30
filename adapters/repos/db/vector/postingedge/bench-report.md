@@ -5468,6 +5468,7 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 | segundo: guion aparte, con corte a las 09:00 | 07:30:42 a 07:31:21 | el humo del guion nuevo, sobre el índice de 100k | pasa |
 | | 07:31:21 a 07:54:52 | 10M, desde cero, bloque entero, prefiltro, hasta K = 64: G = 16 | **cortada por orden del usuario** a las 07:54, con K = 16 y K = 32 medidos y 409 516 de las 648 753 parejas de K = 64 cruzadas; de esa etapa no hay punto |
 | | no corrió | G = 32 del mismo grupo | sin empezar: la orden de parar llegó antes |
+| tercero: el mismo guion, con corte a las 10:00 | desde las 08:11:31 | 10M, el mismo grupo: G = 16 otra vez entero, y después G = 32. Relanzado por corrección del usuario: no quería cortar el barrido | en marcha |
 
 - **Entre el fin de la cadena y el arranque del segundo tramo pasaron 48 segundos,** 39 de ellos de humo.
 - **G = 8 no se repite:** no quedó a medias.
@@ -5629,6 +5630,38 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **El reloj** es de cruces medidos en una simulación en memoria: sin escrituras, sin lecturas en frío, sin splits, y con los trabajadores sin competir con llamadores ni queries salvo en la segunda lectura de la parte 4.
 - **Desde cero con la partición de hoy** no es construir desde cero de verdad: los centroides ya están donde acabarán.
 - **Las latencias de la parte 4 son estimadas,** y las de HFresh, medidas.
+
+#### Sanado por bloques: el barrido de G vuelve a correr a 10M, y el tamaño de bloque se elige con él (corrección del usuario del 30 de noviembre a las 08:10; escrito a las 08:13, con G = 16 y G = 32 de 10M corriendo y sin resultado)
+
+**La corrección** (del usuario). No quería cortar el barrido: se relanzan ahora G = 16 y G = 32 a 10M, con el mismo binario y el mismo guion del segundo tramo, sin compilar, mientras la investigación se pre-registra y se escribe. Lo que dejó el G = 16 cortado se aprovecha si sirve; si no, se repite. Y el tamaño de bloque de la investigación se elige con el barrido de G, a 1M y a 10M, en vez de dar G = 8 por fijo: cuál para cada tamaño y por qué; si no hay un ganador claro, las partes 1 y 3 corren con los dos mejores.
+
+**Tercer tramo de la tanda anterior.**
+- **Lanzado a las 08:11:31,** con el binario de las 00:08 y el guion del segundo tramo, sin humo nuevo: es la misma invocación que ya pasó el suyo a las 07:30 y corrió.
+- **G = 16 se repite entero.** De la corrida cortada quedan los puntos de K = 16 y K = 32, pero el que hace falta para comparar es K = 64, y una corrida no se reanuda. Los dos puntos que quedaron sirven de comprobación: la repetición tiene que darlos iguales.
+- **Después, G = 32.**
+- **Corte a las 10:00** (*mío*): la orden no fija hora, y con el de las 09:00 no cabría G = 32. Espero que acaben hacia las 09:25.
+- **Mientras corre no se compila nada:** los dos subagentes escriben, y esperan a que baje la marca para compilar.
+- **La máquina:** 51 645 segundos sin tocar al arrancar. Un muestreo cada 30 segundos dice si se usa durante la corrida; si se usa, se repite.
+
+**Cómo elijo el tamaño de bloque** (*mío*; escrito con 1M ya leído entero y, de 10M, G = 4 y G = 8 completos y G = 16 hasta K = 32. No he visto G = 16 en K = 64 ni G = 32 a 10M).
+- **Qué hay para elegir:**
+  - **el barrido:** desde cero, con el bloque entero, hasta K = 64, con G = 4, 8, 16 y 32, a los dos tamaños;
+  - **solo parejas cercanas, que es el mecanismo de la investigación:** G = 8 y G = 16, desde cero y con el 5 % y el 10 % reciente, a los dos tamaños. De G = 4 y de G = 32 no hay nada así.
+- **Primera lectura, el barrido a igual CPU.** Las cargas a 0.95 y a 0.99 de cada G leídas sobre su curva en la CPU del punto de K = 64 más barato de los cuatro, sobre la recta entre sus dos puntos medidos. A igual K no vale: un bloque mayor cruza más parejas lejanas y trabaja más.
+- **Segunda lectura, con recientes y solo cercanas,** donde la hay: CPU y postings cargados por vector en el primer K que entra en la puerta, y la calidad ahí.
+- **Hay ganador claro** en un tamaño si un G es el mejor de la primera lectura por más de un 5 % de cargas a 0.95 y a 0.99 sobre el segundo, y no es peor en la segunda por más de un 5 % de CPU cuando es 8 o 16.
+- **Si no lo hay,** las partes 1 y 3 corren con los dos mejores de la primera lectura. Un empate entre ellos lo deshace la segunda lectura, y después quien carga menos postings por vector.
+- **Al lado doy,** sin que decida: cuánto procesador queda parado con cada G, y lo gruesa que queda la parada, porque un bloque cruza G − 1 vecinos de una vez.
+- **G = 8 corre en la parte 1 a 1M en cualquier caso,** como referencia de la tanda anterior, que pasó su puerta con él. Allí un brazo son 25 minutos.
+
+**Qué cambia en el pre-registro de la parte 1** (enmienda, antes de compilar).
+- **G deja de ser 8 por fijo** y pasa a ser parte del brazo. Donde dice «sus 7 postings más cercanos» y «sus 7 siguientes vecinos por cruzar», se lee G − 1.
+- **El umbral de parada va por pareja,** para que signifique lo mismo con cualquier G: un posting se asienta si las entradas que meten los cruces de su último bloque, por reciente y por pareja de la semilla cruzada en él, son menos que el umbral entre 7. Los umbrales se siguen nombrando por bloque de 7 vecinos: 0.5 el que decide, 1.0 y 0.25 al lado. Con G = 8 es la misma regla de antes.
+- **Los brazos:** el umbral 0.5 con el núcleo de hoy y el G elegido, o los dos mejores, que deciden. A 1M, además, G = 8 si no está entre ellos, y los umbrales 1.0 y 0.25 y el prefiltro con el primero de los elegidos.
+- **La parte 3** corre con el G elegido para cada tamaño, o con los dos mejores.
+- **El prototipo** lleva el tamaño de bloque y el umbral como configuración.
+
+**Qué espero del barrido a 10M.** G = 16 en K = 64 algo mejor que G = 8 al mismo coste, como en K = 32 (un 2 % a 0.95 y un 7 % a 0.99), y G = 32 parecido a G = 16. A 1M la primera lectura ya dice G = 16 por delante, con G = 32 a menos de un 5 %: sin ganador claro, y los dos mejores serían 16 y 32.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
