@@ -3027,6 +3027,32 @@ func TestRewind_QueuesAChunkStillListedOnce(t *testing.T) {
 	assert.Zero(t, q.Size())
 }
 
+// A rewind that cannot list the folder leaves the reader as it was, so the
+// queue resumes where it stood rather than serving one kept chunk early.
+func TestRewind_ChangesNothingWhenItCannotListTheFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not apply to root")
+	}
+	s := startedScheduler(t)
+	q := sealedQueue(t, s, t.TempDir())
+	chunks, _ := chunksOf(t, q)
+	require.NoError(t, q.Retain())
+	// a failed tombstone leaves the first chunk listed as processed
+	blocker := chunks[0] + ".processed"
+	require.NoError(t, os.Mkdir(blocker, 0o755))
+	processNext(t, q)
+	require.NoError(t, os.Remove(blocker))
+
+	require.NoError(t, os.Chmod(q.dir, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(q.dir, 0o755) })
+	require.Error(t, q.Rewind())
+	require.NoError(t, os.Chmod(q.dir, 0o755))
+
+	batch, err := q.DequeueBatch()
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{4, 5, 6}, taskIDs(t, batch))
+}
+
 // A kept chunk whose header no longer reads is quarantined, and the rest is
 // served.
 func TestRewind_QuarantinesAKeptChunkWithAnUnreadableHeader(t *testing.T) {
