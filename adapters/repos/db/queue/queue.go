@@ -822,17 +822,22 @@ func (q *DiskQueue) Rewind() error {
 
 	refs, listed, err := rewindDir(q.dir, q.keptChunkRef)
 	if listed {
-		added := q.r.rewind(refs)
-		q.m.Lock()
-		for _, ref := range added {
-			q.recordCount += ref.count
-			q.diskUsage += int64(ref.size)
-		}
-		q.metrics.DiskUsage(q.diskUsage)
-		q.metrics.Size(q.recordCount)
-		q.m.Unlock()
+		q.countRewound(q.r.rewind(refs))
 	}
 	return err
+}
+
+// countRewound adds the chunks a rewind put back to the queue's size and disk
+// usage.
+func (q *DiskQueue) countRewound(added []chunkRef) {
+	q.m.Lock()
+	defer q.m.Unlock()
+	for _, ref := range added {
+		q.recordCount += ref.count
+		q.diskUsage += int64(ref.size)
+	}
+	q.metrics.DiskUsage(q.diskUsage)
+	q.metrics.Size(q.recordCount)
 }
 
 // RewindDir is Rewind for the queue folder dir before any queue opens it:
