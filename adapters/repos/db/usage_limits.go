@@ -28,7 +28,9 @@ import (
 // briefly overshoot; self-corrects on flush. Cold lazy-load shards are
 // skipped — counting them wouldn't force a load, but would mean a dir
 // walk + per-segment metadata read on every write. See
-// docs/usage_limits.md.
+// docs/usage_limits.md. An idle-unloaded shard counts from the exact count
+// its unload took, read lock-free; while that count is unknown the shard is
+// skipped like any cold one.
 func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, error) {
 	db.indexLock.RLock()
 	indices := make([]*Index, 0, len(db.indices))
@@ -42,7 +44,19 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 
 	var total int64
 	for _, idx := range indices {
-		if err := idx.ForEachLoadedShard(func(name string, shard ShardLike) error {
+		if err := idx.shards.Range(func(name string, shard ShardLike) error {
+			if lazy, ok := shard.(*LazyLoadShard); ok {
+				if count, ok := lazy.idleUnloadedCount(); ok {
+					// A deactivated tenant leaves the map; its objects stop counting, as for a loaded one.
+					if idx.shards.Load(name) == shard {
+						total += count
+					}
+					return nil
+				}
+			}
+			if !shardIsLoaded(shard) {
+				return nil
+			}
 			// Guard against concurrent tenant deactivation between
 			// iteration and the count call.
 			idx.shardCreateLocks.RLock(name)

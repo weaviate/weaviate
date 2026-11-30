@@ -351,15 +351,22 @@ func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLik
 	defer release()
 
 	if !loaded {
+		// An idle-unloaded shard reports the count a reload would; any other cold one reports none.
+		if lazy, ok := shard.(*LazyLoadShard); ok {
+			if count, ok := lazy.idleUnloadedCount(); ok {
+				objectCount = count
+			}
+		}
 		return &models.NodeShardStatus{
 			Name:                 name,
 			Class:                i.Config.ClassName.String(),
+			ObjectCount:          objectCount,
 			VectorIndexingStatus: shard.GetStatus().String(),
 			Loaded:               false,
 			ReplicationFactor:    replicationFactor,
 			NumberOfReplicas:     replicas,
 			// don't add compression status as this would trigger loading the shard
-		}, 0
+		}, objectCount
 	}
 
 	count, err := shard.ObjectCountAsync(ctx)

@@ -66,7 +66,10 @@ type LazyLoadShard struct {
 	// unloadedCount caches the object count read off disk while the shard is
 	// cold, which a cold shard cannot change without loading first. nil means
 	// not read yet; loadIfCold clears it.
-	unloadedCount    *int64
+	unloadedCount *int64
+	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
+	// idle unload sets it before its teardown, see countBeforeTeardown.
+	coldCount        atomic.Int64
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
 	shardLoadLimiter *loadlimiter.LoadLimiter
@@ -103,7 +106,7 @@ func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMet
 		memMonitor = memwatch.NewDummyMonitor()
 	}
 	promMetrics.NewUnloadedshard()
-	return &LazyLoadShard{
+	l := &LazyLoadShard{
 		shardOpts: &deferredShardOpts{
 			promMetrics:    promMetrics,
 			name:           shardName,
@@ -118,6 +121,8 @@ func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMet
 		shardLoadLimiter: shardLoadLimiter,
 		lazyLoadSegments: lazyLoadSegments,
 	}
+	l.coldCount.Store(-1)
+	return l
 }
 
 type deferredShardOpts struct {
@@ -271,6 +276,7 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	// write-ahead log into segments, so the cached cold count is stale from here
 	// on — including when the load fails partway and leaves the shard cold.
 	l.unloadedCount = nil
+	l.coldCount.Store(-1)
 
 	shard, err := NewShard(ctx, l.shardOpts.promMetrics, l.shardOpts.name, l.shardOpts.index,
 		class, l.shardOpts.jobQueueCh, l.shardOpts.scheduler,
@@ -323,6 +329,7 @@ func (l *LazyLoadShard) clearLoadBlock() {
 	l.loadBlocked = false
 	l.loadBlockedErr = nil
 	l.unloadedCount = nil // stale once the copy is renamed in
+	l.coldCount.Store(-1)
 }
 
 func (l *LazyLoadShard) isLoadBlocked() bool {
@@ -470,8 +477,20 @@ func (l *LazyLoadShard) ObjectCountAsync(ctx context.Context) (int64, error) {
 
 	count := objectUsage.Count
 	l.unloadedCount = &count
+	l.coldCount.Store(count)
 
 	return count, nil
+}
+
+// idleUnloadedCount is the object count of a shard an idle unload closed, read
+// lock-free from the cold count the unload captured. ok is false for any other
+// shard and while the count is unknown.
+func (l *LazyLoadShard) idleUnloadedCount() (count int64, ok bool) {
+	if !l.idleUnloaded.Load() {
+		return 0, false
+	}
+	count = l.coldCount.Load()
+	return count, count >= 0
 }
 
 // markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
@@ -484,6 +503,7 @@ func (l *LazyLoadShard) markUnloadedEmpty() {
 	}
 	var zero int64
 	l.unloadedCount = &zero
+	l.coldCount.Store(0)
 }
 
 func (l *LazyLoadShard) GetPropertyLengthTracker() *inverted.JsonShardMetaData {

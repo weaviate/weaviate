@@ -107,7 +107,7 @@ func TestLazyLoadShard_ColdReadsDoNotWaitOnAnUnloadTeardown(t *testing.T) {
 			nodeStatus, count := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
 			require.False(t, nodeStatus.Loaded)
 			require.Equal(t, ready, nodeStatus.VectorIndexingStatus)
-			require.Zero(t, count)
+			require.EqualValues(t, 1, count)
 		}},
 		{name: "create lock is free", check: func(t *testing.T, f *unloadFixture) {
 			require.True(t, f.index.shardCreateLocks.TryLock(f.name))

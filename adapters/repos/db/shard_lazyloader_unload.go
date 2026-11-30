@@ -195,18 +195,23 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
 		releaseRead()
+		l.coldCount.Store(l.countBeforeTeardown(ctx, shard))
 		if l.unloadMarkedHook != nil {
 			l.unloadMarkedHook()
 		}
 	})
 	switch {
 	case unloaded:
+		if count := l.coldCount.Load(); count >= 0 {
+			l.unloadedCount = &count
+		}
 		l.shard.Store(nil)
 		l.markUnloaded()
 		l.unloadedAt.Store(time.Now().UnixNano())
 	case err != nil:
 		// The torn pointer stays published as the last reference to its handles, like shardTeardownError.
 		l.idleUnloaded.Store(false)
+		l.coldCount.Store(-1)
 		l.markUnloaded()
 		idx.logger.WithField("action", "lazy_shard_unload").WithField("shard", name).
 			Errorf("teardown failed mid-way; torn shard retained (unavailable until restart): %v", err)
@@ -216,6 +221,20 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	default:
 	}
 	return unloaded
+}
+
+// countBeforeTeardown is the exact object count of a shard an unload just marked
+// shut, or -1 if it cannot be read. No pin is left or can start, so no write
+// changes it. A disk count after the teardown would miss the memtable it
+// flushes: that segment gets the sidecar a cold count reads only at its next load.
+func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) int64 {
+	count, err := shard.ObjectCount(ctx)
+	if err != nil {
+		l.shardOpts.index.logger.WithField("action", "lazy_shard_unload").WithField("shard", l.shardOpts.name).
+			Warnf("count objects before the unload; the unloaded shard counts as unknown until it loads: %v", err)
+		return -1
+	}
+	return int64(count)
 }
 
 // readLiveStatus runs read on the loaded shard without a pin, for a status read
