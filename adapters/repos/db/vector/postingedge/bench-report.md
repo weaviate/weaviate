@@ -5406,7 +5406,7 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **Qué espero.** G = 4 tardó unos 26 minutos y G = 8 va para 27. G = 16 y G = 32, unos 30 y entre 35 y 40. Los dos caben antes de las 09:00 si el tramo arranca hacia las 07:35; G = 8 repetido no cabría detrás.
 
-**Qué corrió en cada tramo** (escrito a las 07:33, con el segundo tramo en marcha; lo cierro cuando acabe).
+**Qué corrió en cada tramo** (escrito a las 07:32, con el segundo tramo en marcha; lo cierro cuando acabe).
 
 | tramo | horas | qué corrió | cómo acabó |
 | --- | --- | --- | --- |
