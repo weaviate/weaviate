@@ -14,7 +14,6 @@ package modulecomponents
 import (
 	"testing"
 
-	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -131,33 +130,4 @@ func TestParseAllowedOrigins(t *testing.T) {
 	origins, invalid := ParseAllowedOrigins("https://A.example/v1, ,http://b.example:8080,not-a-url,https://*.example")
 	assert.Equal(t, []string{"https://a.example", "http://b.example:8080"}, origins)
 	assert.Equal(t, []string{"not-a-url", "https://*.example"}, invalid)
-}
-
-func TestWarnInvalidAllowedBaseURLs(t *testing.T) {
-	tests := []struct {
-		allowlist string
-		want      []string
-	}{
-		{allowlist: "https://ok.example, http://ok.example:8080/"},
-		{allowlist: "https://ok.example,gateway.example", want: []string{`ignoring entry "gateway.example"`}},
-		{allowlist: "https://*.example", want: []string{`ignoring entry "https://*.example"`}},
-		{allowlist: "https://gateway.example/v1", want: []string{`entry "https://gateway.example/v1" allows the whole origin "https://gateway.example"`}},
-		{allowlist: "https://gateway.example?x=1", want: []string{`allows the whole origin "https://gateway.example"`}},
-		{allowlist: "https://user@gateway.example", want: []string{`allows the whole origin "https://gateway.example"`}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.allowlist, func(t *testing.T) {
-			t.Setenv(AllowedBaseURLsEnv, tt.allowlist)
-			logger, hook := test.NewNullLogger()
-			WarnInvalidAllowedBaseURLs(logger)
-			var got []string
-			for _, entry := range hook.AllEntries() {
-				got = append(got, entry.Message)
-			}
-			require.Len(t, got, len(tt.want))
-			for i, want := range tt.want {
-				assert.Contains(t, got[i], want)
-			}
-		})
-	}
 }

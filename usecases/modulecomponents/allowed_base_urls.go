@@ -16,10 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
-
-	"github.com/sirupsen/logrus"
 )
 
 // AllowedBaseURLsEnv holds comma-separated origins (scheme://host[:port]) that
@@ -71,29 +68,6 @@ func ValidateAWSRegion(region string) error {
 		return nil
 	}
 	return fmt.Errorf("region %q is not a valid AWS region name", region)
-}
-
-// WarnInvalidAllowedBaseURLs logs AllowedBaseURLsEnv entries that can never
-// match.
-func WarnInvalidAllowedBaseURLs(logger logrus.FieldLogger) {
-	raw := os.Getenv(AllowedBaseURLsEnv)
-	_, invalidEntries := ParseAllowedOrigins(raw)
-	for _, entry := range invalidEntries {
-		logger.WithField("env", AllowedBaseURLsEnv).
-			Warnf("ignoring entry %q: expected scheme://host[:port] without wildcards", entry)
-	}
-	for _, rawEntry := range strings.Split(raw, ",") {
-		entry := strings.TrimSpace(rawEntry)
-		parsed, err := url.Parse(entry)
-		if entry == "" || slices.Contains(invalidEntries, entry) || err != nil {
-			continue
-		}
-		if parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-			origin, _ := BaseURLOrigin(entry)
-			logger.WithField("env", AllowedBaseURLsEnv).
-				Warnf("entry %q allows the whole origin %q: userinfo, path, query and fragment are ignored", entry, origin)
-		}
-	}
 }
 
 // ParseAllowedOrigins parses a comma-separated list of origins. Entries that do
