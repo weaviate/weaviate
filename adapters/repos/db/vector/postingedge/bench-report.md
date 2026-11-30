@@ -5803,6 +5803,32 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **1M:** umbral 0.5 con el núcleo de hoy y G = 16, G = 32 y G = 8; y con G = 16, los umbrales 1.0 y 0.25 y el prefiltro.
 - **10M:** umbral 0.5 con el núcleo de hoy y G = 16 y G = 8; de los demás, los que a 1M aguanten.
 
+#### Sanado por bloques, parte 5: lo común del prototipo está escrito, compila y pasa en verde, detrás de un modo apagado (30 de noviembre a las 09:37)
+
+**Dónde.** Rama `feat/posting-edge-heal`, 14 commits sobre `feat/posting-edge-next` (`b50c8362af`), punta `28da1ade61`, subida. La nota de diseño, `block-healing-design.md`, va en el paquete y se escribió antes que el código. Lo escribió un subagente; el diseño, el código y los tests, a ciegas durante la hora del barrido de G, y compilado después.
+
+**Qué hay,** todo apagado por defecto:
+- **La llegada sin búsqueda:** el vector se asigna, se escribe, toma su lista provisional de su propio posting y deja avisos; la búsqueda los sigue.
+- **Los bloques por centroide,** con el tamaño de bloque y el umbral de parada por pareja como configuración, el núcleo y la política de semilla intercambiables, y trabajadores de fondo.
+- **La variante por demanda,** con sus dos disparadores, cada uno con su interruptor.
+- **Los huecos, los contadores,** y un byte por vector en disco que dice si es reciente y cuántos huecos tiene.
+
+**Qué he comprobado yo:** en la punta, `go vet` limpio y el paquete entero en verde, 56.5 s. Lo demás es lo que dice su informe: con el detector de carreras, 63.8 s; los tests del paquete a través de un shard con el modo apagado; los dos linters sin nada.
+
+**Los tests que pedía el encargo, escritos y en verde:** con el modo apagado no cambia nada; la llegada; un posting que se asienta con las listas que dicen las reglas, comprobadas por fuerza bruta; una caída en tres puntos de una pasada; borrados, splits y un merge con un bloque en vuelo; y la variante por demanda.
+
+**Lo que no se ha hecho.**
+- **No ha corrido sobre ningún índice de medida,** ni a un tamaño real, ni en frío, ni cronometrado, ni a través de un shard con el modo encendido.
+- **No está la tercera política de la parte 3,** el posting que más cargan las queries.
+- **El modo `none` de la caché de códigos queda rechazado** al abrir; el diseño dice qué le haría falta.
+
+**Los riesgos que el diseño deja abiertos, los que pesan en el criterio final.**
+- **La escritura por vector puede pasar de la de la base.** En un índice de juguete de 1 200 vectores, que no es una medida, llegada más sanado escriben 0.7 veces el diario de un insert de hoy si la ráfaga se sana de una vez, y entre 1.05 y 1.5 veces si el trabajador va al día, porque la lista de un reciente se escribe en cada bloque que la cambia. El remedio que apunta es escribirla una sola vez, al quedar sanado; no está hecho.
+- **Una llegada a un posting abierto diluye la regla de parada** y puede asentar antes de tiempo al recién llegado. Es lo que mide la parte 3.
+- **Un bloque que el índice cambia por debajo se recalcula entero.** Con un bloque por demanda, grande y largo, es donde más puede doler.
+- **Tras una caída se repiten los cruces de todo lo atrasado.**
+- **El aplicado de un bloque escribe filas con el índice tomado:** lo que espera una query ahí no está medido.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
