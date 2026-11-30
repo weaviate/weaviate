@@ -551,7 +551,7 @@ func (s *SchemaManager) unfreezes(class string, utr *command.UpdateTenantsReques
 	return false
 }
 
-// noHomeNodeCandidates names no node in its error, as Handler.candidateHomeNodes
+// noHomeNodeCandidates names no node in its error, as Handler.namespaceCandidates
 // does, because a namespaced caller cannot list the cluster's nodes.
 func (s *SchemaManager) noHomeNodeCandidates(ns command.Namespace, candidates []string) error {
 	err := fmt.Errorf("none of the %d home node(s) of namespace %q are storage candidates on the leader; "+
