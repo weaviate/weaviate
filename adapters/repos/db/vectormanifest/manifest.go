@@ -338,7 +338,7 @@ func (m *Manifest) finishRebuilds(ctx context.Context, schema map[string]schemaC
 			"source":        task.Source.recordedID(),
 			"candidate":     task.Candidate.recordedID(),
 		}).Infof("finishing a vector index rebuild interrupted by a restart, removing %v", retired[name])
-		if recorded && rec.storageID() == task.Candidate.storageID() {
+		if _, live := schema[name]; live && recorded && rec.storageID() == task.Candidate.storageID() {
 			err := queue.RewindDir(filepath.Join(m.shardDir, helpers.QueueDirName(rec.queueIDOrDefault())))
 			if err != nil {
 				return fmt.Errorf("vector %q: serve the writes kept during the rebuild again: %w", name, err)
