@@ -794,12 +794,11 @@ func (q *DiskQueue) Retain() error {
 }
 
 // Rewind serves every kept chunk again, in order, ahead of what is still
-// queued. A running queue must be retained, not held by a backup, and paused
-// with no batch left: a batch finishing after the rewind would tombstone its
-// chunk out of the replay. On a queue not initialized yet it only
-// makes the kept chunks ordinary ones for Init, which would delete them
-// otherwise; that is how a restart resumes one. Doing it twice replays at most
-// what a backup kept in between. The retention stays until ReleaseRetention,
+// queued. The queue must be initialized, retained, not held by a backup, and
+// paused with no batch left: a batch finishing after the rewind would
+// tombstone its chunk out of the replay. A folder no queue opened yet is
+// rewound with RewindDir. Doing it twice replays at most what a backup kept in
+// between. The retention stays until ReleaseRetention,
 // which must not overlap it: a release deleting would take what it re-queues,
 // so the retention's one owner calls them in sequence.
 func (q *DiskQueue) Rewind() error {
@@ -807,25 +806,22 @@ func (q *DiskQueue) Rewind() error {
 	q.rmLock.Lock()
 	defer q.rmLock.Unlock()
 
-	live := q.r != nil
-	if live && !q.retained {
+	if q.r == nil {
+		return errors.New("queue not initialized, use RewindDir")
+	}
+	if !q.retained {
 		return errors.New("queue not retained")
 	}
-	if live && !q.scheduler.IsQueueIdle(q.id) {
+	if !q.scheduler.IsQueueIdle(q.id) {
 		return errors.New("queue not paused, or a batch is still running")
 	}
 	// a backup may be copying the chunks this would move or re-queue
-	if live && q.maintenanceMode.Load() {
+	if q.maintenanceMode.Load() {
 		return errors.New("queue in maintenance mode")
 	}
 
-	var refFor func(path string) (chunkRef, bool, error)
-	if live {
-		refFor = q.keptChunkRef
-	}
-	refs, listed, err := rewindDir(q.dir, refFor)
-
-	if live && listed {
+	refs, listed, err := rewindDir(q.dir, q.keptChunkRef)
+	if listed {
 		added := q.r.rewind(refs)
 		q.m.Lock()
 		for _, ref := range added {

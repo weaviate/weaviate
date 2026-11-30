@@ -3112,6 +3112,7 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 		q, newest := setup(t, s, dir)
 		require.NoError(t, q.Close(t.Context()))
 
+		require.NoError(t, RewindDir(dir))
 		q, err := NewDiskQueue(DiskQueueOptions{
 			ID:          fmt.Sprintf("test_queue_%d", queueIDCounter.Add(1)),
 			Scheduler:   s,
@@ -3121,7 +3122,6 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 			ChunkSize:   50,
 		})
 		require.NoError(t, err)
-		require.NoError(t, q.Rewind())
 		require.NoError(t, q.Init())
 		assert.NoFileExists(t, newest)
 		assert.FileExists(t, newest+".corrupt")
