@@ -5631,7 +5631,7 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **Desde cero con la partición de hoy** no es construir desde cero de verdad: los centroides ya están donde acabarán.
 - **Las latencias de la parte 4 son estimadas,** y las de HFresh, medidas.
 
-#### Sanado por bloques: el barrido de G vuelve a correr a 10M, y el tamaño de bloque se elige con él (corrección del usuario del 30 de noviembre a las 08:10; escrito a las 08:13, con G = 16 y G = 32 de 10M corriendo y sin resultado)
+#### Sanado por bloques: el barrido de G vuelve a correr a 10M, y el tamaño de bloque se elige con él (corrección del usuario del 30 de noviembre a las 08:10; escrito a las 08:12, con G = 16 y G = 32 de 10M corriendo y sin resultado)
 
 **La corrección** (del usuario). No quería cortar el barrido: se relanzan ahora G = 16 y G = 32 a 10M, con el mismo binario y el mismo guion del segundo tramo, sin compilar, mientras la investigación se pre-registra y se escribe. Lo que dejó el G = 16 cortado se aprovecha si sirve; si no, se repite. Y el tamaño de bloque de la investigación se elige con el barrido de G, a 1M y a 10M, en vez de dar G = 8 por fijo: cuál para cada tamaño y por qué; si no hay un ganador claro, las partes 1 y 3 corren con los dos mejores.
 
