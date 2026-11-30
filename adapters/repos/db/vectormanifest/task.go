@@ -110,10 +110,12 @@ func (t rebuildTask) retired(rec record, recorded bool) ([]taskIndex, error) {
 // taskStore is the shard's task section in index.db.
 type taskStore struct {
 	ns *shardmeta.Namespace
+	// mapping is the record section, which Put requires to be initialized
+	mapping *shardmeta.Namespace
 }
 
 func newTaskStore(db *shardmeta.DB) *taskStore {
-	return &taskStore{ns: db.Namespace(tasksNamespace)}
+	return &taskStore{ns: db.Namespace(tasksNamespace), mapping: db.Namespace(namespace)}
 }
 
 // Load reads every task, keyed by vector name. Anything it cannot account
@@ -170,10 +172,14 @@ func (t *taskStore) Get(name string) (rebuildTask, bool, error) {
 }
 
 // Put writes or overwrites name's task, and the format version with the
-// first one.
+// first one. A load refuses tasks without a mapping, so Put does too.
 func (t *taskStore) Put(name string, task rebuildTask) error {
-	err := t.ns.Update(func(b *shardmeta.Batch) error {
-		return putTask(b, name, task)
+	err := shardmeta.Update([]*shardmeta.Namespace{t.mapping, t.ns}, func(b []*shardmeta.Batch) error {
+		err := requireInitialized(b[0])
+		if err != nil {
+			return err
+		}
+		return putTask(b[1], name, task)
 	})
 	if err != nil {
 		return fmt.Errorf("put vector index task %q: %w", name, err)
