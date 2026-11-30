@@ -184,6 +184,28 @@ func TestPersistentHealNextToDeletesAndSplits(t *testing.T) {
 			},
 		},
 		{
+			name: "the cleanup merges what is left of the seed into another posting", aborted: true,
+			between: func(t *testing.T, f *persistentFixture, seed uint32) uint64 {
+				// Every old member of the seed goes: its recent vectors are too
+				// few for a posting, and join the nearest one.
+				recent := members(f, seed, true)[0]
+				require.NoError(t, f.index.Delete(members(f, seed, false)...))
+				require.NoError(t, f.index.clean(ctx))
+				return recent
+			},
+			check: func(t *testing.T, f *persistentFixture, seed uint32, recent uint64) {
+				g := f.index.g
+				require.Positive(t, g.cleaned.Merges, "postings merged")
+				require.True(t, g.retired[seed], "the seed is retired")
+				into := g.st.side.postingOf[recent]
+				require.NotEqual(t, seed, into)
+				require.EqualValues(t, healRecentBit, g.heal.state[recent], "a recent vector that moved is still recent")
+				hp := g.heal.postings[into]
+				require.NotNil(t, hp, "the posting that received recent vectors is open")
+				require.Empty(t, hp.crossed, "and has crossed with nobody since")
+			},
+		},
+		{
 			name: "the seed is split", aborted: true,
 			between: func(t *testing.T, f *persistentFixture, seed uint32) uint64 {
 				g := f.index.g
