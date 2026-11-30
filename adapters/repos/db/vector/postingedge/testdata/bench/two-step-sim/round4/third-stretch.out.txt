@@ -1,0 +1,6 @@
+== 2026-11-30 08:11:31 the second stretch, with no wait for idle (idle 51645 s); no run and no stage begins after 10:00
+== 2026-11-30 08:11:37 e2: z:all:whole:cc:16:64,z:all:whole:cc:32:64 (idle 51651 s)
+e2 exit 0
+--- PASS: TestSimBlocks (3581.06s)
+PASS
+== 2026-11-30 09:11:19 done (idle 55233 s)

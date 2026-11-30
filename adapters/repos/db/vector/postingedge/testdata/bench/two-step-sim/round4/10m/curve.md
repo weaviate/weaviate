@@ -110,12 +110,21 @@ K* es un punto parcial, medido donde la corrida se cortó dentro de la etapa. La
 | 32 | 0.659 | 1.789 | 0.07 | 80.69 | +313.2 % | 674.22 | +972.0 % | 49 % | 73 % | – | 11.5 min |
 | 64 | 1.357 | 2.487 | 0.14 | 44.97 | +130.3 % | 429.94 | +583.6 % | 100 % | 100 % | – | 23.7 min |
 
-**desde cero, bloque entero, prefiltro, G = 16, hasta K = 64**: 10 000 000 vectores por conectar; sin acabar: la invocación terminó antes.
+**desde cero, bloque entero, prefiltro, G = 16, hasta K = 64**: 10 000 000 vectores por conectar; completa hasta K = 64.
 
 | K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 16 | 0.302 | 1.432 | 0.03 | 156.51 | +701.5 % | no llega | – | 46 % | 0 % | – | 5.2 min |
-| 32 | 0.653 | 1.783 | 0.06 | 78.76 | +303.3 % | 629.91 | +901.5 % | 100 % | 100 % | – | 11.4 min |
+| 16 | 0.299 | 1.429 | 0.03 | 156.51 | +701.5 % | no llega | – | 21 % | 0 % | – | 5.2 min |
+| 32 | 0.648 | 1.778 | 0.06 | 78.76 | +303.3 % | 629.91 | +901.5 % | 46 % | 68 % | – | 11.4 min |
+| 64 | 1.406 | 2.536 | 0.12 | 42.84 | +119.4 % | 373.24 | +493.4 % | 100 % | 100 % | – | 24.7 min |
+
+**desde cero, bloque entero, prefiltro, G = 32, hasta K = 64**: 10 000 000 vectores por conectar; completa hasta K = 64.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.299 | 1.429 | 0.03 | 161.32 | +726.1 % | no llega | – | 20 % | 0 % | – | 5.2 min |
+| 32 | 0.648 | 1.778 | 0.06 | 81.19 | +315.8 % | 622.31 | +889.4 % | 43 % | 67 % | – | 11.4 min |
+| 64 | 1.515 | 2.645 | 0.11 | 41.52 | +112.6 % | 372.03 | +491.5 % | 100 % | 100 % | – | 27.0 min |
 
 ##### 10M: tiempo estimado en esta máquina
 
@@ -134,7 +143,8 @@ La inserción va con 8 llamadores a 5 244 inserts por segundo (la llegada, 1.13 
 | el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 3.2 min | 64 → 128 | 22.7 min → 42.7 min | 8.1 min → 13.1 min | 5.6 min → 8.2 min | 64 → 128 | 22.7 min → 42.7 min | 8.1 min → 13.1 min | 5.6 min → 8.2 min | 83.1 min | 23.3 min | 13.3 min |
 | desde cero, bloque entero, prefiltro, G = 4, hasta K = 64 | 31.8 min | no llega (hasta K = 64) | > 4.4 h | > 90.1 min | > 61.0 min | no llega (hasta K = 64) | > 4.4 h | > 90.1 min | > 61.0 min | > 4.4 h (K = 64) | > 90.1 min (K = 64) | > 61.0 min (K = 64) |
 | desde cero, bloque entero, prefiltro, G = 8, hasta K = 64 | 31.8 min | no llega (hasta K = 64) | > 4.3 h | > 88.4 min | > 60.1 min | no llega (hasta K = 64) | > 4.3 h | > 88.4 min | > 60.1 min | > 4.3 h (K = 64) | > 88.4 min (K = 64) | > 60.1 min (K = 64) |
-| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 31.8 min | no llega (hasta K = 32) | > 2.3 h | > 59.0 min | > 45.4 min | no llega (hasta K = 32) | > 2.3 h | > 59.0 min | > 45.4 min | > 2.3 h (K = 32) | > 59.0 min (K = 32) | > 45.4 min (K = 32) |
+| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 31.8 min | no llega (hasta K = 64) | > 4.4 h | > 90.4 min | > 61.1 min | no llega (hasta K = 64) | > 4.4 h | > 90.4 min | > 61.1 min | > 4.4 h (K = 64) | > 90.4 min (K = 64) | > 61.1 min (K = 64) |
+| desde cero, bloque entero, prefiltro, G = 32, hasta K = 64 | 31.8 min | no llega (hasta K = 64) | > 4.7 h | > 94.9 min | > 63.4 min | no llega (hasta K = 64) | > 4.7 h | > 94.9 min | > 63.4 min | > 4.7 h (K = 64) | > 94.9 min (K = 64) | > 63.4 min (K = 64) |
 
 | al lado | vectores | HFresh, hasta el último insert | HFresh, hasta vaciar sus colas | el insert de hoy, 8 llamadores |
 | --- | --- | --- | --- | --- |
@@ -159,7 +169,8 @@ Leído sobre la recta entre los dos puntos medidos que encierran esa fracción d
 | el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 4.789 | 21.49 → 20.49 (−4.7 %) | 20.46 cargas: el 104 % de la mejora | 20.48 cargas: el 101 % de la mejora | 105.54 → 65.14 (−38.3 %) | 81.49 cargas: el 60 % de la mejora | 68.79 cargas: el 91 % de la mejora |
 | desde cero, bloque entero, prefiltro, G = 4, hasta K = 64 | 1.400 | 177.15 → 54.16 (−69.4 %) | 175.53 cargas: el 1 % de la mejora | 95.73 cargas: el 66 % de la mejora | algún extremo no llega | – | – |
 | desde cero, bloque entero, prefiltro, G = 8, hasta K = 64 | 1.357 | 175.98 → 44.97 (−74.4 %) | 169.82 cargas: el 5 % de la mejora | 79.67 cargas: el 74 % de la mejora | algún extremo no llega | – | – |
-| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 0.653 | 156.51 → 78.76 (−49.7 %) | antes del primer punto | 151.04 cargas: el 7 % de la mejora | algún extremo no llega | – | – |
+| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 1.406 | 156.51 → 42.84 (−72.6 %) | 144.74 cargas: el 10 % de la mejora | 76.13 cargas: el 71 % de la mejora | algún extremo no llega | – | – |
+| desde cero, bloque entero, prefiltro, G = 32, hasta K = 64 | 1.515 | 161.32 → 41.52 (−74.3 %) | 143.04 cargas: el 15 % de la mejora | 76.20 cargas: el 71 % de la mejora | algún extremo no llega | – | – |
 
 ##### 10M: aristas que cambia cada etapa, por cada cien vectores de las parejas cruzadas
 
@@ -178,5 +189,6 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 | el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 17.73 (99 %) | 2.19 (92 %) | 0.93 (77 %) | 0.38 (53 %) | 0.15 (29 %) | K = 64 |
 | desde cero, bloque entero, prefiltro, G = 4, hasta K = 64 | 166.43 (100 %) | 14.48 (99 %) | 5.82 (96 %) | – | – | ninguna de las medidas |
 | desde cero, bloque entero, prefiltro, G = 8, hasta K = 64 | 162.96 (100 %) | 14.03 (99 %) | 5.61 (96 %) | – | – | ninguna de las medidas |
-| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 159.88 (100 %) | 14.01 (99 %) | – | – | – | ninguna de las medidas |
+| desde cero, bloque entero, prefiltro, G = 16, hasta K = 64 | 159.88 (100 %) | 14.01 (99 %) | 5.48 (95 %) | – | – | ninguna de las medidas |
+| desde cero, bloque entero, prefiltro, G = 32, hasta K = 64 | 157.37 (100 %) | 14.02 (99 %) | 5.41 (95 %) | – | – | ninguna de las medidas |
 
