@@ -5829,6 +5829,35 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **Tras una caída se repiten los cruces de todo lo atrasado.**
 - **El aplicado de un bloque escribe filas con el índice tomado:** lo que espera una query ahí no está medido.
 
+#### Sanado por bloques, parte 1: enmienda antes de la primera corrida. Un hueco es una arista perdida, y una lista hecha por bloques pasa a ser sus aristas al asentarse (30 de noviembre a las 09:51)
+
+**Dónde está.** El código de la simulación de la parte 1 está escrito, compila y su humo pasa: lo hizo un subagente sobre el índice de 100k, con 300 queries, 10 ráfagas y 3 rondas. Un humo no es una medida; lo que sigue es lo que enseñó sobre la regla, no un resultado. Nada cronometrado ha corrido todavía.
+
+**Lo que el humo enseñó: con los huecos como los pre-registré, el índice gana aristas en cada ronda.**
+- **Las cifras del humo,** con bloques de 16: frente a las 793 267 aristas del índice de hoy a 100k, un 5.2 % más tras la décima ráfaga, y un 9.0, un 13.0 y un 17.0 % más tras las tres rondas de recambio.
+- **Por qué.** Una lista hecha por bloques guarda los 16 más cercanos contando a los de su propio posting, y le di capacidad 16. Cuando se borra uno de su posting queda un hueco; a un antiguo no se le ofrece nadie de su propio posting, así que ese hueco lo llena una arista. Ronda a ronda las entradas del propio posting se cambian por aristas, camino de 16 aristas por vector.
+- **Qué estropea.** Un índice más denso puede tapar una deriva, que es la pregunta de la parte 1: en el humo el recall a ef 20 subía con las rondas. Y es un índice mayor en disco y en memoria.
+- **En el índice real** una lista guardada son solo aristas: las entradas del propio posting sirven para decidir cuántas aristas le tocan a un vector al llegar, y no se guardan.
+
+**La regla enmendada** (*mía*), que es la que decide:
+- **Mientras un vector es reciente,** nada cambia: guarda los 16 más cercanos de lo que se le ofrece, contando a los de su posting.
+- **Al asentarse su posting, su lista pasa a ser sus aristas:** las entradas de su propio posting se sueltan, y su capacidad es el número de aristas que tiene en ese momento.
+- **Desde ahí es como una lista heredada:** una oferta entra si mejora a su peor arista, un hueco es una arista perdida por un borrado, y una lista con hueco acepta la oferta.
+- **Dos brazos de comparación a 1M,** con bloques de 16: la regla como estaba escrita, y una intermedia que el subagente añadió de control, en la que solo las aristas perdidas dejan hueco pero una oferta aún puede desplazar a una entrada del propio posting. En el humo esta última todavía gana un punto de aristas por ronda.
+
+**La CPU de la llegada.** La simulación mide la lista provisional y los avisos, 0.03 a 0.04 ms por vector a 100k, y no la búsqueda del centroide. En el coste acumulado y en la parada por coste cuento la llegada medida antes, 0.69 ms a 1M y 1.13 a 10M, como dice el pre-registro, y doy aparte lo que mide la simulación.
+
+**Los brazos, definitivos.**
+- **1M, ocho:** umbral 0.5 con el núcleo de hoy y G = 16, 32 y 8; y con G = 16, los umbrales 1.0 y 0.25, el prefiltro, y las dos reglas de huecos de comparación. Unas tres horas y media.
+- **10M:** umbral 0.5 con G = 16 y con G = 8; de los demás, los que a 1M aguanten.
+
+**Antes de la cadena, un humo más.** El de 100k no cubre dos cosas que la cadena de 1M usa: los ids densos y la verdad que trae el dataset. Corro la misma invocación de 1M en pequeño, un brazo con dos ráfagas del 25 % y una ronda, y la cadena entra después.
+
+**Lo que el humo deja a la vista, para no perderlo.**
+- **El prototipo lee los huecos como estaba escrito** («lo que a un vector sanado le falta hasta 16»): tiene el mismo problema, y se corrige con lo que diga la parte 1.
+- **Con bloques de 32 algunos postings se quedan sin vecinos que cruzar:** la copia guarda los 320 más cercanos de cada uno. A 100k es esperable; a 1M lo vigilo.
+- **El alcance crece con los huecos:** un posting cruza más vecinos cuando sus antiguos tienen huecos que llenar, porque cada hueco llenado cuenta como entrada cambiada.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
