@@ -6283,6 +6283,53 @@ La regla estrecha mira 16 postings, deja 4 sin cruzar y agota a los 8 bloques. L
   - **Cuesta** 3.64 ms por vector llegado al cortarse, y 3.78 con el coste completo.
   - **Lo que no se ajusta:** esas distancias son del tamaño de lo que se mueve de un sorteo a otro, y la regla decide igual.
 
+**Añadido a las 20:29, por encargo del usuario: el recall con ef fijo, ronda a ronda, de los dos brazos que completan, frente al índice de hoy.**
+
+Las diferencias frente a hoy, tras sanar cada medida:
+- **Con las 1 000 queries de cada medida.** Hoy, en la misma corrida: 0.9503 con ef 20 y 0.9901 con ef 160.
+- **Con las 10 000 queries,** en las cinco medidas en que se miden. Hoy: 0.9501 y 0.9905.
+
+| medida | la regla del lote al 100 %: ef 20 | ef 160 | votos con umbral 0 y completar: ef 20 | ef 160 |
+| --- | --- | --- | --- | --- |
+| b10 | −0.0006 | +0.0009 | −0.0019 | −0.0004 |
+| r1 | −0.0003 | +0.0012 | −0.0014 | +0.0002 |
+| r2 | −0.0002 | +0.0015 | −0.0007 | +0.0006 |
+| r3 | −0.0002 | +0.0015 | −0.0001 | +0.0003 |
+| r4 | −0.0003 | +0.0017 | −0.0005 | +0.0002 |
+| r5 | +0.0001 | +0.0017 | −0.0007 | +0.0004 |
+| r6 | −0.0009 | +0.0022 | −0.0007 | +0.0008 |
+| r7 | −0.0001 | +0.0020 | −0.0006 | +0.0009 |
+| r8 | +0.0002 | +0.0020 | −0.0013 | +0.0007 |
+| r9 | +0.0010 | +0.0018 | −0.0016 | +0.0006 |
+| r10 | +0.0020 | +0.0020 | −0.0004 | +0.0012 |
+| r11 | +0.0015 | +0.0019 | −0.0005 | +0.0008 |
+| r12 | +0.0008 | +0.0020 | −0.0011 | +0.0006 |
+| r13 | −0.0009 | +0.0020 | −0.0014 | +0.0007 |
+| r14 | +0.0005 | +0.0019 | −0.0006 | +0.0006 |
+| r15 | +0.0005 | +0.0020 | −0.0011 | +0.0005 |
+| r16 | −0.0001 | +0.0021 | −0.0008 | +0.0005 |
+| r17 | +0.0010 | +0.0020 | −0.0008 | +0.0005 |
+| r18 | +0.0009 | +0.0019 | −0.0009 | +0.0007 |
+| r19 | +0.0006 | +0.0022 | −0.0013 | +0.0006 |
+| r20 | +0.0012 | +0.0022 | −0.0007 | +0.0007 |
+| con 10 000 queries: b10 | +0.0009 | +0.0007 | −0.0003 | −0.0000 |
+| r5 | +0.0019 | +0.0010 | +0.0007 | +0.0004 |
+| r10 | +0.0022 | +0.0011 | +0.0011 | +0.0006 |
+| r15 | +0.0020 | +0.0011 | +0.0006 | +0.0006 |
+| r20 | +0.0022 | +0.0013 | +0.0003 | +0.0004 |
+
+- **La regla del lote** queda por encima de hoy con ef 160 en todas las medidas, entre +0.0009 y +0.0022.
+  - **Con ef 20,** entre −0.0009 y +0.0020, y por encima desde la novena ronda salvo en dos (r13 y r16).
+  - **Con las 10 000 queries,** por encima en las dos, y sube en las rondas.
+  - **La tendencia en un recambio completo:** −0.0013 con ef 20 y −0.0006 con ef 160, recall que se gana.
+- **Los votos con umbral 0 más completar** quedan por encima de hoy con ef 160 desde la primera ronda, entre +0.0002 y +0.0012.
+  - **Con ef 20 y las 1 000 queries,** por debajo en todas las medidas: entre −0.0001 y −0.0019.
+  - **Con las 10 000 queries,** con ef 20 queda en el de hoy o por encima, entre −0.0003 y +0.0011, y con ef 160 por encima, entre 0.0000 y +0.0006.
+  - **La tendencia en un recambio completo:** +0.0002 con ef 20, recall que se pierde, con el límite en 0.0030; y −0.0002 con ef 160, recall que se gana.
+- **Entre las dos formas,** la regla del lote queda por encima casi siempre.
+  - **Con las 1 000 queries:** con ef 20, por hasta 0.0026, y en dos medidas un poco por debajo; con ef 160, por entre 0.0008 y 0.0015.
+  - **Con las 10 000:** por entre 0.0011 y 0.0019 con ef 20, y por entre 0.0005 y 0.0009 con ef 160.
+
 **4. El coste completo de los votos y lo que leería un índice real** (pre-registro de las 13:47). Se da para los cuatro brazos con votos: los dos que quedan cerca de la puerta o dentro, y los dos de votos solos.
 
 Cada columna, acumulada y por vector llegado, en la última medida de cada brazo:
@@ -6355,6 +6402,7 @@ Cada columna, acumulada y por vector llegado, en la última medida de cada brazo
   - **Los dos brazos que completan.**
   - **«La más barata de las que no»,** que es la búsqueda propia con ef 20 y la regla vieja (1.84 ms). Es la que peor queda de todas, pero la regla está escrita así y la sigo.
   - **Al lado, *mío*,** los votos con umbral 0.25 más completar, el que más cerca quedó sin completar.
+  - **Enmendado por el usuario a las 20:29:** sin la búsqueda propia con la regla vieja, y los votos con umbral 0.25 más completar por su orden. El motivo va en la sección siguiente.
   - **Van en la fase de 10M,** después de las partes 3 y 4 a 1M.
 - **La recomendación de forma** va con el resultado de las partes 1 a 4, como pide el encargo. Las dos candidatas son las de arriba, y lo que las separa es lo que leen.
 - **Ahora, la variante por demanda a 1M,** con su pasada pequeña delante. Lleva las corridas con la regla ancha.
@@ -6364,6 +6412,84 @@ Cada columna, acumulada y por vector llegado, en la última medida de cada brazo
   - Los datos: `1m/part2-b.json` y `1m/part2-b-points.json`.
   - El registro: `1m/part2-b.log.txt`.
   - El código con que corrió, en `cb31e76b01` de la rama local de diagnóstico: los dos ficheros del simulador, el guion y el lector.
+
+#### Sanado por bloques: enmiendas del usuario tras el veredicto de la parte 2. Los brazos de 10M, un coste con las lecturas dentro para la recomendación, y dónde sale cada cosa (30 de noviembre a las 20:29)
+
+**El encargo** (del usuario, tras el veredicto de `687a95666c`). Cuatro puntos:
+1. Quitar un brazo del pre-registro de 10M.
+2. Añadir un coste con las lecturas dentro para la recomendación de forma.
+3. Dar el recall con ef fijo, ronda a ronda, de los votos con umbral 0 más completar.
+4. Confirmar en qué parte sale cada cosa.
+
+El 3 va en la sección del veredicto, añadido con su hora.
+
+**1. Enmienda al pre-registro de 10M de la parte 2** (por orden del usuario).
+- **Se quita** «la más barata de las que no completan»: la búsqueda propia con ef 20 y la regla vieja (`own:p95:old`).
+- **Corren a 10M:**
+  - `0.5:hoy:16:batch=100`, con la regla del lote de 10M: 320 postings y R = 256.
+  - `0:hoy:16:votes:complete=16/1`.
+  - `0.25:hoy:16:votes:complete=16/1`. Era *mío* añadirlo; ahora va por la orden.
+- **El motivo.** La regla elegía el peor brazo de los diecisiete a 1M.
+  - **En la segunda ronda,** +68 % de cargas a 0.95 y +159 % a 0.99, con un 23 % menos de aristas que hoy y 125 000 vectores sin ninguna.
+  - **Está tan lejos de la puerta** que cómo cambie con el tamaño no dice nada de si una forma completa a 10M.
+  - **El brazo que más cerca quedó sin completar sí lo dice:** si a 10M se acerca a la puerta o se aleja.
+
+**2. Un coste con las lecturas dentro, para la recomendación de forma** (por encargo del usuario; **no pre-registrado**). Se añade después de ver la parte 2 y no cambia nada de lo ya decidido. El criterio de CPU se sigue dando tal cual y decide lo que ya decidía.
+- **Qué se da:** el tiempo de pared por vector llegado en frío, en `none` y en `routing`.
+  - **En la simulación no se puede medir,** porque todo está en memoria. Se da como permite el encargo: la CPU, más las lecturas por la latencia medida del volumen, sin solapar las dos.
+  - **El tiempo de pared en frío de verdad** lo mide el prototipo, en la parte 5.
+- **Las lecturas por vector llegado** (*mío* el modelo), de contadores que la simulación ya tiene:
+  - **Por posting cargado,** en bloques y completaciones: en `routing`, la fila de miembros y la de aristas.
+  - **En `none`, además, la fila de los códigos de los extremos de sus aristas.** Al cambiar sus aristas hay que reescribirla, y guarda códigos de extremos que el bloque no carga. Es la fila de más que lee una carga de `none` en el insert: el 27 se midieron 12.55 MB por insert frente a 3.94, con las mismas 62 cargas.
+  - **Las filas de aristas de los votos,** las de postings que su bloque no carga: sin caché, y con la caché de la pasada de una semilla.
+  - **Los vectores exactos.** Cuentan los que usan las comparaciones exactas de los cruces (el contador `exactVectorsUsed`) y los R de cada completación.
+    - **La simulación cuenta además** todos los miembros de los postings de un bloque (`exactVectorsRead`), que es lo que leería un cruce que los trajera todos.
+    - **Cómo los lee el índice real,** uno a uno o por tramos de un posting según la disposición del fichero de vectores de la base, lo compruebo en su código antes de dar la cifra, y lo digo.
+  - **La referencia,** el insert de hoy, se cuenta igual: sus filas y sus vectores exactos, de su medida instrumentada.
+- **Lo que ya se ve, y no estaba en las filas de las 13:47.** Por vector llegado, en los tres brazos que van a 10M:
+
+  | brazo | vectores exactos de los cruces | de las completaciones | filas de posting |
+  | --- | --- | --- | --- |
+  | la regla del lote al 100 % | unos 270 | 64 | 123 |
+  | votos con umbral 0.25 más completar | unos 350 | unos 13 | 28 |
+  | votos con umbral 0 más completar | unos 690 | unos 7 | 58 |
+
+  En las completaciones son distancias exactas: como mucho, otros tantos vectores.
+  - **En frío y de uno en uno, los vectores exactos pesan más que las filas.** Contando las dos cosas, los votos con umbral 0 hacen más lecturas que la regla del lote: unas 750 por vector llegado frente a unas 460. En bytes las dos leen unos 5 MB.
+  - **Lo dicho a las 13:47 hay que leerlo así:** que los votos con umbral 0 leen un quinto que la regla del lote vale solo para las filas de posting. Con los vectores exactos, el orden de las dos formas puede cambiar, y depende de cómo se lean.
+- **La latencia por lectura.** Es la medida el 18 en el SSD interno, en frío tras desmontar y montar, por el mmap, que es como lee el store:
+  - **Con 1 hilo:** 154 µs las lecturas de 16 KB, con las que van las de un vector (6 KB) y las de una fila de aristas (9.4 KB); y 173 µs las de 48 KB, la de una fila de miembros.
+  - **La fila de códigos de extremos de `none`** (unos 140 KB a 1M) no está medida. La mido igual antes de dar la cifra.
+  - **Dos lecturas del tiempo:** de una en una, como un trabajador que no solapa sus lecturas; y las de un bloque en paralelo, de 8 en 8, con lo medido con 8 hilos (40 663 lecturas de 16 KB y 32 172 de 48 KB por segundo).
+- **Cuándo:** con el resultado de las partes 1 a 4, para las formas que completen a 1M y a 10M, y para el insert de hoy en `routing` y en `none`.
+
+**4. Dónde sale cada cosa.**
+- **La evolución del índice en el tiempo** sale en la parte 3, en la simulación.
+  - **Qué mide:** las llegadas intercaladas con el sanado y un reloj simulado, con 1, 4 y 8 trabajadores, tres ritmos y tres políticas, y la «por demanda». En cada 10 % de las llegadas y del vaciado: la calidad global, la de las queries de vecinos recientes y el atraso.
+  - **Qué entrega:** el tiempo hasta encontrable, hasta bueno y hasta asentado, y el ritmo máximo que aguanta.
+  - **En el índice real** la mide el prototipo, en la parte 5: el recall con ef fijo cada pocos minutos, durante el crecimiento y después.
+- **La comparación con HFresh en su tiempo de indexado** sale en la parte 4, exploratoria, desde cero.
+  - **En los dos instantes de HFresh:** su último insert y sus colas vacías, 136 y 198 s a 1M y 37.5 y 54.9 minutos a 10M. Y a 2 y 4 veces esos tiempos.
+  - **Qué compara:** el recall, las cargas y la latencia estimada, frente a la latencia medida de HFresh al mismo recall.
+  - **El criterio final contra los tiempos de HFresh** se mide en el prototipo, en la parte 5, en el arnés junto a la base, `next` y HFresh: encontrable en no más de 1.5 veces su último insert, y bueno en no más de 2 veces sus colas vacías.
+  - **La parte 3 no pone sus tiempos frente a HFresh:** son de un régimen sostenido desde la mitad del índice y en reloj simulado.
+- **Con qué forma** (*mío*). Las partes 3 y 4 corren «con la forma que salga de las partes 1 y 2». Completan dos, y se separan en lo que leen, así que corren las dos. La enmienda con el detalle, y con lo que cuesta correr las dos, va antes de compilar su código.
+
+#### Sanado por bloques, variante por demanda a 1M: la cadena corre desde las 20:29, y lo que enseñó su pasada pequeña (30 de noviembre a las 20:29)
+
+**La pasada pequeña** (de 20:14 a 20:27; no es una medida). La invocación exacta de `demand.sh run1m`, con una corrida de cada clase nueva y un corte por hora a los 10 minutos: `r5:own:80:wide`, `r10:queries:wide` y `z:boot+own:80:wide`.
+- **Va bien:** las tres acaban sin error y el lector sale entero, con las tablas de cobertura, las de coste y las búsquedas en el grafo de centroides.
+- **Las dos que parten del 5 % y del 10 % reciente se cortan por estancamiento enseguida:** la primera a los 0.5 ms por reciente, y la segunda tras 200 queries. Es la regla pre-registrada a las 08:24, tal como está escrita: dos puntos seguidos que no bajan las cargas un 2 % ni suben la cobertura un punto, estando fuera.
+  - **El punto de partida ya está dentro de la puerta,** y los primeros bloques lo sacan. Con el 5 %, de +3.5 a +7.2 % a 0.95. Con el 10 %, de +4.3 a +9.5 % a 0.95 y de +5.9 a +12.6 % a 0.99.
+  - **Por qué, leído en sus tablas** (*mío*). Un reciente suelta su lista provisional y sus avisos al entrar en su primer bloque, y con la regla ancha tarda en quedar cubierto.
+    - **Con el 5 %, a los 0.5 ms,** 14 746 recientes ya no tienen avisos y solo 74 están sanados.
+    - **Con el 10 %, tras 200 queries,** quedan con avisos 42 095 de 99 000, y sanados un 0.4 %.
+  - **No lo ajusto:** la regla y la suelta de los avisos son las pre-registradas. Si en la cadena pasa lo mismo con la regla estrecha, lo digo como resultado.
+- **Desde cero, con el arranque por centroide y la regla ancha,** a los 10 minutos va por 2 ms por vector: +61 % de cargas a 0.95 y +143 % a 0.99. Las corridas desde cero no se cortan por estancamiento mientras mejoran, y son las largas.
+
+**La cadena** (pre-registrada a las 08:24, con las enmiendas de las 09:54, 11:58 y 13:43). Corre `demand.sh run1m` con sus valores por defecto: 17 corridas desde el 5 %, 16 desde el 10 % y 11 desde cero, sin hora de corte.
+- **Va bajo `caffeinate`,** con la espera de 15 minutos sin uso y la marca puesta.
+- **Cuánto dura** (*mío*): las del 5 % y el 10 % que se corten por estancamiento, un minuto o dos cada una; las de por centroide y las que no se corten, más. Desde cero, entre 20 y 40 minutos cada una. En total, entre 5 y 8 horas.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
