@@ -116,34 +116,51 @@ func (c contents) refuseSharedFiles() error {
 func (c contents) refuseSharedTaskIndexes() error {
 	for _, name := range slices.Sorted(maps.Keys(c.tasks)) {
 		for _, index := range []taskIndex{c.tasks[name].Source, c.tasks[name].Candidate} {
-			id := index.storageID()
-			own := map[string]struct{}{}
-			for _, file := range helpers.VectorIndexArtifactNamesForID(id).All() {
-				own[file] = struct{}{}
-			}
-			for _, other := range c.names() {
-				if other == name {
-					continue
-				}
-				for _, otherID := range c.storageIDs(other) {
-					if otherID == id {
-						return fmt.Errorf("the rebuild task of vector %q names %q, an index of vector %q",
-							name, index.recordedID(), other)
-					}
-					if !isGeneratedID(id) && !isGeneratedID(otherID) {
-						continue
-					}
-					for _, file := range helpers.VectorIndexArtifactNamesForID(otherID).All() {
-						if _, shared := own[file]; shared {
-							return fmt.Errorf("the rebuild task of vector %q names %q, which shares %q with vector %q",
-								name, index.recordedID(), file, other)
-						}
-					}
-				}
+			err := c.taskIndexConflict(name, index)
+			if err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// taskIndexConflict is refuseSharedTaskIndexes for one index of name's task.
+func (c contents) taskIndexConflict(name string, index taskIndex) error {
+	id := index.storageID()
+	for _, other := range c.names() {
+		if other == name {
+			continue
+		}
+		for _, otherID := range c.storageIDs(other) {
+			if otherID == id {
+				return fmt.Errorf("the rebuild task of vector %q names %q, an index of vector %q",
+					name, index.recordedID(), other)
+			}
+			if !isGeneratedID(id) && !isGeneratedID(otherID) {
+				continue
+			}
+			if file, ok := sharedFile(id, otherID); ok {
+				return fmt.Errorf("the rebuild task of vector %q names %q, which shares %q with vector %q",
+					name, index.recordedID(), file, other)
+			}
+		}
+	}
+	return nil
+}
+
+// sharedFile is a file the indexes at a and b would both own.
+func sharedFile(a, b string) (string, bool) {
+	own := map[string]struct{}{}
+	for _, file := range helpers.VectorIndexArtifactNamesForID(a).All() {
+		own[file] = struct{}{}
+	}
+	for _, file := range helpers.VectorIndexArtifactNamesForID(b).All() {
+		if _, shared := own[file]; shared {
+			return file, true
+		}
+	}
+	return "", false
 }
 
 // RefuseCollidingNames fails when a vector of added would own a file that one
