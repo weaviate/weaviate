@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -23,12 +24,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -556,6 +559,55 @@ func Test_Kinds_CaseVariantCollection(t *testing.T) {
 		t.Run(tt.method, func(t *testing.T) {
 			m, _ := newCaseVariantManager(t)
 			tt.wantMissing(t, tt.call(m))
+		})
+	}
+}
+
+// A write naming a case variant must not reveal whether its id is stored under another spelling.
+func Test_Kinds_CaseVariantWriteProbe(t *testing.T) {
+	ctx := context.Background()
+	newObject := func() *models.Object {
+		return &models.Object{Class: caseVariant, ID: caseVariantID, Properties: map[string]interface{}{}}
+	}
+	tests := []struct {
+		method string
+		call   func(m *Manager) error
+		// wantMissing asserts what the method returns for a collection that does not exist.
+		wantMissing func(t *testing.T, err error)
+	}{
+		{"AddObject", func(m *Manager) error {
+			_, err := m.AddObject(ctx, nil, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrInvalidUserInput{}) }},
+		{"UpdateObject", func(m *Manager) error {
+			_, err := m.UpdateObject(ctx, nil, caseVariant, caseVariantID, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrNotFound{}) }},
+		{"MergeObject", func(m *Manager) error {
+			return errOf(m.MergeObject(ctx, nil, newObject(), nil))
+		}, func(t *testing.T, err error) {
+			var objErr *Error
+			require.ErrorAs(t, err, &objErr)
+			assert.Equal(t, StatusNotFound, objErr.Code, objErr.Error())
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			respond := func(stored bool) error {
+				m, repo := newCaseVariantManager(t)
+				// Storage folds the case of the collection name.
+				folded := mock.MatchedBy(func(class string) bool { return strings.EqualFold(class, storedClass) })
+				var obj *search.Result
+				if stored {
+					obj = &search.Result{ClassName: storedClass, ID: caseVariantID}
+				}
+				repo.On("Exists", folded, caseVariantID).Return(stored, nil).Maybe()
+				repo.On("Object", folded, caseVariantID, mock.Anything, mock.Anything, "").Return(obj, nil).Maybe()
+				return tt.call(m)
+			}
+			got := respond(true)
+			tt.wantMissing(t, got)
+			assert.Equal(t, fmt.Sprint(respond(false)), fmt.Sprint(got))
 		})
 	}
 }
