@@ -5406,6 +5406,28 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **Qué espero.** G = 4 tardó unos 26 minutos y G = 8 va para 27. G = 16 y G = 32, unos 30 y entre 35 y 40. Los dos caben antes de las 09:00 si el tramo arranca hacia las 07:35; G = 8 repetido no cabría detrás.
 
+**Qué corrió en cada tramo** (escrito a las 07:33, con el segundo tramo en marcha; lo cierro cuando acabe).
+
+| tramo | horas | qué corrió | cómo acabó |
+| --- | --- | --- | --- |
+| primero: la cadena, con corte a las 07:30 | 00:12 a 00:14 | 1M, el núcleo | completo |
+| | 00:14 a 00:41 | 1M, desde cero, solo cercanas: núcleo de hoy con G = 8 y 16, y prefiltro con G = 8 | las tres cortadas por CPU |
+| | 00:41 a 01:07 | 1M, el 5 % y el 10 % reciente: núcleo de hoy con G = 8 y 16, y prefiltro con G = 8; y la referencia de todos contra todos | completas hasta K = 256 |
+| | 01:07 a 01:40 | 1M, desde cero, bloque entero, núcleo de hoy: G = 4, 8, 16 y 32 hasta K = 64, y G = 8 hasta 256 | completas las cuatro primeras; la última cortada por CPU |
+| | 01:40 a 01:43 | 10M, el núcleo | completo |
+| | 01:43 a 03:23 | 10M, desde cero con prefiltro y G = 8; el 5 % y el 10 % con el núcleo de hoy y G = 8 | completas hasta K = 256 |
+| | 03:23 a 04:49 | 10M, desde cero con el núcleo de hoy y G = 8 | cortada por CPU |
+| | 04:49 a 06:34 | 10M, desde cero con prefiltro y G = 16; el 5 % y el 10 % con el núcleo de hoy y G = 16; el 5 % y el 10 % con prefiltro y G = 8 | completas, salvo el 10 % con G = 16, cortada por CPU |
+| | 06:34 a 07:30 | 10M, desde cero, bloque entero, prefiltro, hasta K = 64: G = 4 y G = 8 | completas las dos; G = 8 acabó su última etapa justo antes del corte |
+| | 07:30 | G = 16 y G = 32 del mismo grupo | sin empezar: pasado el corte. La cadena acabó a las 07:30:33 |
+| segundo: guion aparte, con corte a las 09:00 | 07:30:42 a 07:31:21 | el humo del guion nuevo, sobre el índice de 100k | pasa |
+| | desde las 07:31:21 | 10M, desde cero, bloque entero, prefiltro, hasta K = 64: G = 16 y después G = 32 | en marcha |
+
+- **Entre el fin de la cadena y el arranque del segundo tramo pasaron 48 segundos,** 39 de ellos de humo.
+- **G = 8 no se repite:** no quedó a medias.
+- **El binario es el mismo,** el compilado a las 00:08; nada se ha compilado desde entonces.
+- **La espera de reposo no habría cambiado nada:** al arrancar el segundo tramo la máquina llevaba 49 236 segundos sin tocar, más de trece horas. La salvedad de arriba sobre la CPU de este tramo no aplica.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
