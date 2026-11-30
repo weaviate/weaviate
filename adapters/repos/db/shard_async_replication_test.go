@@ -93,6 +93,7 @@ type fixedDigestsClient struct {
 
 func (c *fixedDigestsClient) DigestObjectsInRange(
 	_ context.Context, _, _, _ string, _, _ strfmt.UUID, _ int,
+	_ uint64,
 ) ([]routerTypes.RepairDigest, error) {
 	return c.digests, nil
 }
@@ -165,6 +166,7 @@ func withReplicationClient(t *testing.T, client replica.Client) func(*Index) {
 			"node1",
 			func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
 			client,
+			nil,
 			monitoring.GetMetrics(),
 			logger,
 		)
@@ -217,6 +219,7 @@ func withRemoteReplicaClient(t *testing.T, client replica.Client) func(*Index) {
 			"node1",
 			func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
 			client,
+			nil,
 			monitoring.GetMetrics(),
 			logger,
 		)

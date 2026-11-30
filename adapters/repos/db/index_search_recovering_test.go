@@ -127,6 +127,7 @@ func (r *recoveringSearchReplicas) serve(host string, call func(idx *Index) erro
 
 func (r *recoveringSearchReplicas) DigestObjects(ctx context.Context, host, _, shard string,
 	ids []strfmt.UUID, _ int,
+	_ uint64,
 ) ([]types.RepairResponse, error) {
 	var out []types.RepairResponse
 	if served, err := r.serve(host, func(idx *Index) (err error) {
@@ -266,7 +267,8 @@ func recoveringSearchIndex(t *testing.T, recovering string) *Index {
 
 	rep, err := replica.NewReplicator(recoveringSearchClass, router, nodeResolver, recoveringSearchLocal,
 		func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-		&recoveringSearchReplicas{servedBy: servedBy}, monitoring.GetMetrics(), logger)
+		&recoveringSearchReplicas{servedBy: servedBy},
+		nil, monitoring.GetMetrics(), logger)
 	require.NoError(t, err)
 	idx.replicator = rep
 	return idx

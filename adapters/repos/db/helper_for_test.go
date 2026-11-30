@@ -513,6 +513,7 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 		localNodeName,
 		getDeletionStrategy,
 		repClient,
+		nil,
 		monitoring.GetMetrics(),
 		logger,
 	)

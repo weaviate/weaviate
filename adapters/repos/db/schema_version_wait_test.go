@@ -378,7 +378,7 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID)
+				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID, 0)
 				return res.Object != nil, err
 			},
 			waitErrReturned: true,
@@ -727,4 +727,98 @@ func TestIncomingNodeStatusWaitsOnceForAClassBeingCreated(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ptString(models.NodeStatusStatusTIMEOUT), status.Status)
 	require.Equal(t, 1, waits)
+}
+
+// TestReplicaReadsWaitForTheSendersClassVersion sends each replica read, with
+// the sending node's class version, to a node that has not applied the class.
+// It waits and finds the class; without a version it reports the class
+// missing, as before; a wait that times out fails, unless the node has the class.
+func TestReplicaReadsWaitForTheSendersClassVersion(t *testing.T) {
+	reads := []struct {
+		name string
+		read func(ctx context.Context, db *DB, shard string, version uint64) error
+	}{
+		{
+			name: "FetchObject",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.FetchObject(ctx, applyingClass, shard, applyingObjectID, version)
+				return err
+			},
+		},
+		{
+			name: "FetchObjects",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.FetchObjects(ctx, applyingClass, shard, []strfmt.UUID{applyingObjectID}, version)
+				return err
+			},
+		},
+		{
+			name: "DigestObjects",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.DigestObjects(ctx, applyingClass, shard, []strfmt.UUID{applyingObjectID}, version)
+				return err
+			},
+		},
+		{
+			name: "DigestObjectsInRange",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.DigestObjectsInRange(ctx, applyingClass, shard,
+					"00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff", 10, version)
+				return err
+			},
+		},
+	}
+	cases := []struct {
+		name        string
+		registered  bool
+		version     uint64
+		finishApply func(register func()) error
+		wantCode    replicaerrors.StatusCode // 0: the read answers
+	}{
+		{
+			name:        "with the sending node's class version",
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return nil },
+		},
+		{
+			name:        "without a version",
+			finishApply: func(register func()) error { register(); return nil },
+			wantCode:    replicaerrors.StatusClassNotFound,
+		},
+		{
+			name:        "a wait that times out",
+			version:     applyingClassVersion,
+			finishApply: func(func()) error { return types.ErrDeadlineExceeded },
+			wantCode:    replicaerrors.StatusPreconditionFailed,
+		},
+		{
+			name:        "a wait that times out on a class this node has",
+			registered:  true,
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return types.ErrDeadlineExceeded },
+		},
+	}
+	for _, r := range reads {
+		for _, tc := range cases {
+			t.Run(r.name+"/"+tc.name, func(t *testing.T) {
+				db := newApplyingDB(t, tc.finishApply)
+				shards, err := db.schemaReader.Shards(applyingClass)
+				require.NoError(t, err)
+				db.SetSchemaReader(&notYetAppliedSchemaReader{SchemaReader: db.schemaReader})
+				if tc.registered {
+					_ = db.schemaReader.WaitForUpdate(t.Context(), applyingClassVersion) // registers the index
+				}
+
+				err = r.read(t.Context(), db, shards[0], tc.version)
+
+				if tc.wantCode == 0 {
+					require.NoError(t, err)
+					return
+				}
+				var replicaErr *replicaerrors.Error
+				require.ErrorAs(t, err, &replicaErr)
+				require.Equal(t, tc.wantCode, replicaErr.Code)
+			})
+		}
+	}
 }

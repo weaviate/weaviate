@@ -587,18 +587,21 @@ func (c *fakeReplicationClient) Exists(ctx context.Context, host, index,
 func (f *fakeReplicationClient) FetchObject(_ context.Context, host, index,
 	shard string, id strfmt.UUID, props search.SelectProperties,
 	additional additional.Properties, numRetries int,
+	_ uint64,
 ) (replica.Replica, error) {
 	return replica.Replica{}, nil
 }
 
 func (c *fakeReplicationClient) FetchObjects(ctx context.Context, host,
 	index, shard string, ids []strfmt.UUID,
+	_ uint64,
 ) ([]replica.Replica, error) {
 	return nil, nil
 }
 
 func (c *fakeReplicationClient) DigestObjects(ctx context.Context,
 	host, index, shard string, ids []strfmt.UUID, numRetries int,
+	_ uint64,
 ) (result []types.RepairResponse, err error) {
 	return nil, nil
 }
@@ -617,6 +620,7 @@ func (c *fakeReplicationClient) FindUUIDs(ctx context.Context, host, index, shar
 
 func (c *fakeReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
 	initialUUID, finalUUID strfmt.UUID, limit int,
+	_ uint64,
 ) ([]types.RepairDigest, error) {
 	return nil, nil
 }

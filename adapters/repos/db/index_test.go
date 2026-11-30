@@ -255,6 +255,7 @@ func TestIndex_aggregateCount(t *testing.T) {
 							require.NoError(t, err)
 							return c
 						}(),
+						nil,
 						replicaMetrics,
 						logger,
 						func() string { return "Delete" }),
@@ -398,6 +399,7 @@ func TestIndex_aggregateCount_UnreachableReplicas(t *testing.T) {
 							require.NoError(t, err)
 							return c
 						}(),
+						nil,
 						replicaMetrics,
 						logger,
 						func() string { return "Delete" }),
@@ -484,6 +486,7 @@ func TestIndex_objectSearch_UnreachableReplicas(t *testing.T) {
 					}}),
 				replicator: &replica.Replicator{
 					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "coordinator",
+						nil,
 						nil, replicaMetrics, logger, func() string { return "Delete" }),
 				},
 				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: 3},
@@ -564,6 +567,7 @@ func TestIndex_objectByID(t *testing.T) {
 				replicator: &replica.Replicator{
 					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "node1",
 						&objectReplicaClient{obj: storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil)},
+						nil,
 						replicaMetrics, logger, func() string { return "Delete" }),
 				},
 				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: int64(len(tt.replicas))},
@@ -594,6 +598,7 @@ type objectReplicaClient struct {
 func (c *objectReplicaClient) FetchObject(ctx context.Context, hostName, indexName,
 	shardName string, id strfmt.UUID, props search.SelectProperties,
 	additional additional.Properties, numRetries int,
+	_ uint64,
 ) (replica.Replica, error) {
 	return replica.Replica{ID: c.obj.ID(), Object: c.obj, LastUpdateTimeUnixMilli: c.obj.LastUpdateTimeUnix()}, nil
 }
@@ -765,7 +770,8 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 	replicator := &replica.Replicator{
 		Finder: replica.NewFinder(
 			"Songs", nil, nil,
-			targetNode, nil, nil,
+			targetNode, nil,
+			nil, nil,
 			logger, nil,
 		),
 	}
