@@ -753,6 +753,14 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 		helpers.AnnotateSlowQueryLog(ctx, "filters_ids_matched", allowList.Len())
 	}
 
+	// In a search by distance, targetDist bounds the combined distance; each
+	// target's own search needs the per-target bound that combined threshold
+	// implies, or it drops objects that pass on the combined distance.
+	var perTargetDist []float32
+	if limit < 0 {
+		perTargetDist = s.perTargetSearchDistances(targetDist, targetVectors, searchVectors, targetCombination)
+	}
+
 	eg := enterrors.NewErrorGroupWrapper(s.index.logger)
 	eg.SetLimit(_NUMCPU)
 	idss := make([][]uint64, len(targetVectors))
@@ -783,7 +791,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						return fmt.Errorf("vector search by distance: %w", err)
 					}
 					ids, dists, err = vidx.SearchByVectorDistance(
-						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList)
+						ctx, searchVector, perTargetDist[i], s.index.Config.QueryMaximumResults, allowList)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -798,7 +806,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						return fmt.Errorf("multi vector search by distance: %w", err)
 					}
 					ids, dists, err = multiIndex.SearchByMultiVectorDistance(
-						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList)
+						ctx, searchVector, perTargetDist[i], s.index.Config.QueryMaximumResults, allowList)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
