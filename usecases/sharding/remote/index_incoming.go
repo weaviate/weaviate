@@ -42,6 +42,10 @@ import (
 
 type IncomingRepo interface {
 	GetIndexForIncomingSharding(ctx context.Context, className schema.ClassName) IndexIncomingRepo
+	// IndexForIncomingRead is GetIndexForIncomingSharding for a read another
+	// node sent with its class version.
+	IndexForIncomingRead(ctx context.Context, className schema.ClassName,
+		schemaVersion uint64) IndexIncomingRepo
 }
 
 type IndexIncomingRepo interface {
@@ -169,22 +173,22 @@ func (rii *IndexIncoming) BatchAddReferences(ctx context.Context, indexName,
 
 func (rii *IndexIncoming) GetObject(ctx context.Context, indexName,
 	shardName string, id strfmt.UUID, selectProperties search.SelectProperties,
-	additional additional.Properties,
+	additional additional.Properties, schemaVersion uint64,
 ) (*storobj.Object, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	return index.IncomingGetObject(ctx, shardName, id, selectProperties, additional)
 }
 
 func (rii *IndexIncoming) Exists(ctx context.Context, indexName,
-	shardName string, id strfmt.UUID,
+	shardName string, id strfmt.UUID, schemaVersion uint64,
 ) (bool, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return false, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return false, err
 	}
 
 	return index.IncomingExists(ctx, shardName, id)
@@ -213,11 +217,11 @@ func (rii *IndexIncoming) MergeObject(ctx context.Context, indexName,
 }
 
 func (rii *IndexIncoming) MultiGetObjects(ctx context.Context, indexName,
-	shardName string, ids []strfmt.UUID,
+	shardName string, ids []strfmt.UUID, schemaVersion uint64,
 ) ([]*storobj.Object, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	return index.IncomingMultiGetObjects(ctx, shardName, ids)
@@ -227,11 +231,11 @@ func (rii *IndexIncoming) Search(ctx context.Context, indexName, shardName strin
 	vectors []models.Vector, targetVectors []string, distance float32, limit int, filters *filters.LocalFilter,
 	keywordRanking *searchparams.KeywordRanking, sort []filters.Sort, cursor *filters.Cursor,
 	groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
-	properties []string, vectorIndexParams *searchparams.VectorIndexParams,
+	properties []string, vectorIndexParams *searchparams.VectorIndexParams, schemaVersion uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, nil, nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	return index.IncomingSearch(
@@ -239,22 +243,22 @@ func (rii *IndexIncoming) Search(ctx context.Context, indexName, shardName strin
 }
 
 func (rii *IndexIncoming) Aggregate(ctx context.Context, indexName, shardName string,
-	params aggregation.Params,
+	params aggregation.Params, schemaVersion uint64,
 ) (*aggregation.Result, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	return index.IncomingAggregate(ctx, shardName, params, rii.modules)
 }
 
 func (rii *IndexIncoming) FindUUIDs(ctx context.Context, indexName, shardName string,
-	filters *filters.LocalFilter, limit int,
+	filters *filters.LocalFilter, limit int, schemaVersion uint64,
 ) ([]strfmt.UUID, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	index, err := rii.indexForIncomingRead(ctx, indexName, schemaVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	return index.IncomingFindUUIDs(ctx, shardName, filters, limit)
@@ -346,6 +350,20 @@ func (rii *IndexIncoming) DigestObjects(ctx context.Context,
 	}
 
 	return index.IncomingDigestObjects(ctx, shardName, ids)
+}
+
+// indexForIncomingRead looks the index up for a read the coordinator sent with
+// its class version, which a node that has not applied the class yet, or is
+// behind on it, waits for. Version 0, sent by older coordinators, waits only
+// when this node has no index for a class its schema holds, as local reads do.
+func (rii *IndexIncoming) indexForIncomingRead(ctx context.Context, indexName string,
+	schemaVersion uint64,
+) (IndexIncomingRepo, error) {
+	index := rii.repo.IndexForIncomingRead(ctx, schema.ClassName(indexName), schemaVersion)
+	if index == nil {
+		return nil, enterrors.NewErrUnprocessable(errors.Errorf("local index %q not found", indexName))
+	}
+	return index, nil
 }
 
 func (rii *IndexIncoming) IndexForIncomingWrite(ctx context.Context, indexName string,

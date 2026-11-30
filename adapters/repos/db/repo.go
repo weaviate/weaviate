@@ -743,6 +743,45 @@ func (db *DB) GetIndexForIncomingSharding(ctx context.Context, className schema.
 	return index
 }
 
+// IndexForIncomingRead returns the index indexForIncoming finds for a read
+// another node sent, or nil. A failed wait is logged here and also returns nil,
+// as in GetIndexForIncomingSharding, so callers report it as a missing index.
+func (db *DB) IndexForIncomingRead(ctx context.Context, className schema.ClassName,
+	schemaVersion uint64,
+) remote.IndexIncomingRepo {
+	index, err := db.indexForIncoming(ctx, className, schemaVersion)
+	if err != nil {
+		db.logger.WithField("class", className).Warnf("look up index for incoming request: %v", err)
+		return nil
+	}
+	if index == nil {
+		return nil
+	}
+	return index
+}
+
+// indexForIncoming answers a read another node sent with the class as that node
+// has it: it waits for the asker's class version only, never for this node's
+// own, which may be an apply still in flight here that the asker has not seen.
+// Version 0, sent by older nodes, reads as indexForRead does. If the wait
+// fails, an index this node has still answers; the wait error is returned only
+// when it has none.
+func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
+	schemaVersion uint64,
+) (*Index, error) {
+	if schemaVersion == 0 {
+		return db.indexForRead(ctx, className)
+	}
+	waitErr := db.schemaReader.WaitForUpdate(ctx, schemaVersion)
+	if index := db.registeredIndex(className); index != nil {
+		return index, nil
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("wait for class %s to be applied locally: %w", className, waitErr)
+	}
+	return nil, nil
+}
+
 // DropOrphanedClass removes the data of a class the schema already dropped.
 // Unlike DeleteIndex it removes files with no index loaded, the state a
 // schema-only delete leaves behind, so callers must know this node held it.

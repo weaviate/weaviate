@@ -478,7 +478,7 @@ func TestIndex_objectSearch_UnreachableReplicas(t *testing.T) {
 
 			index := Index{
 				router: f.router,
-				remote: remote.NewIndex(className, fakeShardReplicas(replicas), nodeSelector,
+				remote: remote.NewIndex(className, fakeShardReplicas(replicas), nil, nodeSelector,
 					&searchRemoteClient{objects: []*storobj.Object{
 						storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil),
 					}}),
@@ -619,7 +619,7 @@ func (c *searchRemoteClient) SearchShard(ctx context.Context, hostName, indexNam
 	filters *filters.LocalFilter, _ *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
 	properties []string,
-	_ *searchparams.VectorIndexParams,
+	_ *searchparams.VectorIndexParams, _ uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	return c.objects, make([]float32, len(c.objects)), nil, nil
 }
@@ -805,6 +805,7 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 	index.remote = remote.NewIndex(
 		"Songs",
 		index.getSchema,
+		nil,
 		nodeResolver,
 		&FakeRemoteClient{shardStatus: shardStatus},
 	)
