@@ -613,6 +613,14 @@ func TestLSMSorterRoutesMultiPropertySortThroughCandidates(t *testing.T) {
 			strategy: "inverted index candidates", run: sortDocIDs,
 		},
 		{
+			name: "Sort, number first", sort: sort2("number", "asc", "text", "desc"), limit: 10,
+			strategy: "inverted index candidates", run: sortAll,
+		},
+		{
+			name: "Sort, date first", sort: sort2("date", "desc", "text", "desc"), limit: 10,
+			strategy: "inverted index candidates", run: sortAll,
+		},
+		{
 			name: "Sort, first property not indexable", sort: sort2("text", "asc", "int", "asc"), limit: 10,
 			strategy: "objects bucket", run: sortAll,
 		},
@@ -670,37 +678,46 @@ func TestLSMSorterSortInvertedFallsBackWhenIndexIsGone(t *testing.T) {
 	}
 }
 
-// BenchmarkMultiPropertySort compares the objects path with the candidate path
-// on a keyset filter, date > X. The matches sit at the high end of the index, so
-// the ascending candidate walk passes every non-matching row first.
+// BenchmarkMultiPropertySort sweeps the share a keyset filter, date > X, matches,
+// timing both paths and naming the planner's pick. FixedCostInvertedBucketRow is
+// set so the planner switches where the two paths cross.
 func BenchmarkMultiPropertySort(b *testing.B) {
 	const objectCount = 50_000
-	ctx := context.Background()
-	s, store := newCandidateTestSorter(b)
-	rows := sortRows(objectCount, groupedRow(1))
-	for _, r := range rows {
-		putSortRow(b, store, r)
-	}
-	flushSortBuckets(b, store)
-	sort := sort2("date", "asc", "text", "asc")
 	const limit = 101
+	ctx := context.Background()
+	sort := sort2("date", "asc", "text", "asc")
 
-	for _, matchCount := range []int{500, 5_000, 25_000} {
-		ids := everyNth(rows[objectCount-matchCount:], 1)
-		b.Run(fmt.Sprintf("matches=%d/objects", matchCount), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				helper, err := s.createHelper(sort, limit)
-				require.NoError(b, err)
-				_, err = helper.getSortedDocIDs(ctx, ids)
-				require.NoError(b, err)
+	for _, segments := range []int{1, 8} {
+		s, store := newCandidateTestSorter(b)
+		rows := sortRows(objectCount, groupedRow(1))
+		for i, r := range rows {
+			putSortRow(b, store, r)
+			if (i+1)%(objectCount/segments) == 0 {
+				flushSortBuckets(b, store)
 			}
-		})
-		b.Run(fmt.Sprintf("matches=%d/candidates", matchCount), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				_, err := s.sortInverted(ctx, limit, sort, ids)
-				require.NoError(b, err)
-			}
-		})
+		}
+		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
+
+		for _, sharePct := range []float64{1, 2, 4, 6, 8, 10, 12, 15, 20, 30} {
+			matchCount := int(objectCount * sharePct / 100)
+			ids := everyNth(rows[objectCount-matchCount:], 1)
+			useInverted, err := qp.Do(ctx, ids, limit, sort)
+			require.NoError(b, err)
+			name := fmt.Sprintf("segments=%d/share=%g%%/planner=%s", segments, sharePct,
+				strategyName(useInverted, sort))
+			b.Run(name+"/objects", func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					_, err := s.sortByObjects(ctx, limit, sort, ids)
+					require.NoError(b, err)
+				}
+			})
+			b.Run(name+"/candidates", func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					_, err := s.sortInverted(ctx, limit, sort, ids)
+					require.NoError(b, err)
+				}
+			})
+		}
 	}
 }
 
@@ -995,40 +1012,48 @@ func firstLimitWithTies(rows []sortRow, ids []uint64, order string, limit int) [
 	return out
 }
 
-// BenchmarkMultiPropertySortTieGroups compares, without a filter, reading all
-// objects with a cursor against looking up every candidate, as the candidates'
-// share of the objects grows. FullScanCandidateShare is where the two should cross.
+// BenchmarkMultiPropertySortTieGroups compares, without a filter, a cursor over
+// all objects with a lookup per candidate as the share tying on the lowest first
+// value grows. FullScanCandidateShare is where the two should cross.
 func BenchmarkMultiPropertySortTieGroups(b *testing.B) {
 	const objectCount = 20_000
-	ctx := context.Background()
-	s, store := newCandidateTestSorter(b)
-	for _, r := range sortRows(objectCount, groupedRow(objectCount/10)) {
-		putSortRow(b, store, r)
-	}
-	flushSortBuckets(b, store)
 	const limit = 101
+	ctx := context.Background()
+	sort := sort2("int", "asc", "text", "asc")
 
-	// a limit inside the k-th of 10 groups makes the first k groups, k/10 of
-	// the objects, candidates
-	for _, groups := range []int{1, 3, 5, 9} {
-		sort := sort2("int", "asc", "text", "asc")
-		limit := groups*objectCount/10 - objectCount/20 + limit
-		b.Run(fmt.Sprintf("share=%d0%%/objects", groups), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				_, err := s.sortAllByObjects(ctx, limit, sort)
-				require.NoError(b, err)
+	for _, segments := range []int{1, 8} {
+		for _, sharePct := range []int{10, 20, 30, 40, 50, 70, 90} {
+			s, store := newCandidateTestSorter(b)
+			tied := objectCount * sharePct / 100
+			for i, r := range sortRows(objectCount, func(i int) sortRow {
+				r := groupedRow(1)(i)
+				*r.int = int64(max(i-tied+1, 0))
+				return r
+			}) {
+				putSortRow(b, store, r)
+				if (i+1)%(objectCount/segments) == 0 {
+					flushSortBuckets(b, store)
+				}
 			}
-		})
-		b.Run(fmt.Sprintf("share=%d0%%/candidates", groups), func(b *testing.B) {
-			is := NewInvertedSorter(store, s.dataTypesHelper)
-			for i := 0; i < b.N; i++ {
-				candidates, err := is.Candidates(ctx, limit, sort[0], nil, math.MaxInt)
-				require.NoError(b, err)
-				helper, err := s.createHelper(sort, validateLimit(limit, len(candidates)))
-				require.NoError(b, err)
-				_, err = helper.getSortedDocIDs(ctx, helpers.NewAllowList(candidates...))
-				require.NoError(b, err)
-			}
-		})
+
+			name := fmt.Sprintf("segments=%d/share=%d%%", segments, sharePct)
+			b.Run(name+"/objects", func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					_, err := s.sortAllByObjects(ctx, limit, sort)
+					require.NoError(b, err)
+				}
+			})
+			b.Run(name+"/candidates", func(b *testing.B) {
+				is := NewInvertedSorter(store, s.dataTypesHelper)
+				for i := 0; i < b.N; i++ {
+					candidates, err := is.Candidates(ctx, limit, sort[0], nil, math.MaxInt)
+					require.NoError(b, err)
+					helper, err := s.createHelper(sort, validateLimit(limit, len(candidates)))
+					require.NoError(b, err)
+					_, err = helper.getSortedDocIDs(ctx, helpers.NewAllowList(candidates...))
+					require.NoError(b, err)
+				}
+			})
+		}
 	}
 }

@@ -130,7 +130,7 @@ func TestQueryPlanner(t *testing.T) {
 		{
 			name:                 "single sort arg, cheaper than objects bucket",
 			objectCount:          50,
-			matchCount:           11,
+			matchCount:           14,
 			limit:                10,
 			sort:                 sort1("int", "asc"),
 			shouldChooseInverted: true,
@@ -140,7 +140,7 @@ func TestQueryPlanner(t *testing.T) {
 			// tips it over
 			name:                 "multiple sort args, candidate reads make it costlier than objects bucket",
 			objectCount:          50,
-			matchCount:           11,
+			matchCount:           14,
 			limit:                10,
 			sort:                 sort2("int", "asc", "number", "asc"),
 			shouldChooseInverted: false,
@@ -311,13 +311,17 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 
 	newestPerRow := idsWhere(func(i int) bool { return i%100 >= 96 })
 	topThird := idsWhere(func(i int) bool { return i >= objectCount*2/3 })
-	middle := idsWhere(func(i int) bool { return i >= objectCount/2 && i < objectCount/2+100 })
+	middle := idsWhere(func(i int) bool { return i >= objectCount/2 && i < objectCount/2+250 })
+	newestPerRowUpperRows := idsWhere(func(i int) bool { return i >= objectCount*7/10 && i%100 >= 80 })
+	midBand := idsWhere(func(i int) bool { return i >= 900 && i < 1500 })
+	keysetTail := idsWhere(func(i int) bool { return i >= objectCount*92/100 })
 
 	tests := []struct {
 		name                 string
 		ids                  helpers.AllowList
 		idsPerRow            int
 		sort                 []filters.Sort
+		limit                int // 0 means 10
 		shouldChooseInverted bool
 		skipsSampling        bool
 	}{
@@ -335,13 +339,28 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			sort: sort1("int", "desc"), shouldChooseInverted: false,
 		},
 		{
-			name: "desc, matches at the start of the walk", ids: top, idsPerRow: 1,
+			name: "desc, matches at the start of the walk", ids: topThird, idsPerRow: 1,
 			sort: sort1("int", "desc"), shouldChooseInverted: true,
 		},
 		{
 			// a row's oldest IDs miss, so only a whole-row check sees its matches
 			name: "matches only among the newest IDs of each row", ids: newestPerRow, idsPerRow: 100,
 			sort: sort1("int", "asc"), shouldChooseInverted: true,
+		},
+		{
+			// the lower rows' oldest IDs miss too, so only a whole-row check finds the prefix
+			name: "matches only among the newest IDs of the upper rows", ids: newestPerRowUpperRows, idsPerRow: 100,
+			sort: sort1("int", "asc"), shouldChooseInverted: false,
+		},
+		{
+			// the sampled walk alone costs less than the objects bucket, its candidate reads tip it
+			name: "two keys, candidate reads make the sampled walk costlier", ids: midBand, idsPerRow: 1,
+			sort: sort2("int", "asc", "text", "asc"), limit: 300, shouldChooseInverted: false,
+		},
+		{
+			// walking 92% of the index costs more than looking up 8% of the objects
+			name: "two keys, keyset tail of 8%", ids: keysetTail, idsPerRow: 1,
+			sort: sort2("int", "asc", "text", "asc"), shouldChooseInverted: false,
 		},
 		{
 			// the sampled prefix lengthens the walk, but not past the objects bucket
@@ -376,7 +395,11 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			t.Run(tc.name+", "+alName, func(t *testing.T) {
 				ctx := helpers.InitSlowQueryDetails(context.Background())
 				qp := NewQueryPlanner(stores[tc.idsPerRow], s.dataTypesHelper, nil)
-				shouldUseInverted, err := qp.Do(ctx, ids, 10, tc.sort)
+				limit := tc.limit
+				if limit == 0 {
+					limit = 10
+				}
+				shouldUseInverted, err := qp.Do(ctx, ids, limit, tc.sort)
 				require.NoError(t, err)
 				assert.Equal(t, tc.shouldChooseInverted, shouldUseInverted)
 				plannerLog := fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"])
@@ -387,10 +410,12 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 
 	t.Run("empty samples too few to trust", func(t *testing.T) {
 		bucket := stores[1].Bucket(helpers.BucketFromPropNameLSM("int"))
-		trusted := emptyWalkPrefix(context.Background(), bucket, top, 0.04, objectCount, false, false)
+		trusted, _ := emptyWalkPrefix(context.Background(), bucket, top, 0.04, objectCount, false)
 		assert.Greater(t, trusted, float64(objectCount)*0.9)
 		// at this ratio ~1000 empty samples are expected to hold ~1 match
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, top, 0.001, objectCount, false, true))
+		prefix, noHits := emptyWalkPrefix(context.Background(), bucket, top, 0.001, objectCount, false)
+		assert.Zero(t, prefix)
+		assert.False(t, noHits)
 	})
 
 	t.Run("no slice sampled a match", func(t *testing.T) {
@@ -398,12 +423,15 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		// each band sits above the lowest IDs of its slice, the only ones sampled
 		descBand := idsWhere(func(i int) bool { return i >= 1938 && i < 1968 })
 		ascBand := idsWhere(func(i int) bool { return i >= 35 && i < 60 })
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, descBand, 0.04, objectCount, true, false))
-		assert.Zero(t, emptyWalkPrefix(context.Background(), bucket, ascBand, 0.04, objectCount, false, false))
-		assert.Equal(t, float64(objectCount),
-			emptyWalkPrefix(context.Background(), bucket, descBand, 0.04, objectCount, true, true))
-		assert.Equal(t, float64(objectCount),
-			emptyWalkPrefix(context.Background(), bucket, ascBand, 0.04, objectCount, false, true))
+		for _, band := range []struct {
+			name string
+			ids  helpers.AllowList
+			desc bool
+		}{{"desc", descBand, true}, {"asc", ascBand, false}} {
+			prefix, noHits := emptyWalkPrefix(context.Background(), bucket, band.ids, 0.04, objectCount, band.desc)
+			assert.Equal(t, float64(objectCount), prefix, band.name)
+			assert.True(t, noHits, band.name)
+		}
 	})
 
 	t.Run("matches between samples", func(t *testing.T) {
@@ -413,20 +441,20 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			putSortRow(t, store, r)
 		}
 		flushSortBuckets(t, store)
-		// 100 matches in the next-to-last slice of ~188 values, above its sample
+		// 140 matches in the next-to-last slice of ~188 values, above its sample
 		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 		qks := bucket.QuantileKeys(correlationSampleSlices)
 		cursor := bucket.CursorRoaringSet()
 		var band []uint64
 		i := 0
-		for k, bm := cursor.Seek(qks[len(qks)-2]); k != nil && len(band) < 100; k, bm = cursor.Next() {
+		for k, bm := cursor.Seek(qks[len(qks)-2]); k != nil && len(band) < 140; k, bm = cursor.Next() {
 			if i >= correlationSampleIDs+8 {
 				band = append(band, bm.ToArray()...)
 			}
 			i++
 		}
 		cursor.Close()
-		require.Len(t, band, 100)
+		require.Len(t, band, 140)
 		ids := helpers.NewAllowList(band...)
 		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
 
@@ -447,8 +475,8 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		flushSortBuckets(t, store)
 		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 		// a sample running past its slice's end would find the matches a few slices early
-		prefix := emptyWalkPrefix(context.Background(), bucket, helpers.NewAllowList(46, 47, 48),
-			0.5, smallCount, false, false)
+		prefix, _ := emptyWalkPrefix(context.Background(), bucket, helpers.NewAllowList(46, 47, 48),
+			0.5, smallCount, false)
 		assert.InDelta(t, 46, prefix, 10)
 	})
 }

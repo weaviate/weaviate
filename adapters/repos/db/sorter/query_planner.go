@@ -54,16 +54,15 @@ const (
 	// chance under 1% of the time.
 	minExpectedSampleHits = 5
 
-	// FullScanCandidateShare is the share of a shard's objects past which
-	// looking up each candidate costs more than reading every object with a
-	// cursor, which skips the index seek.
-	FullScanCandidateShare = float64(10*FixedCostRowRead+FixedCostJSONUnmarshal) / FixedCostObjectsBucketRow
+	// FullScanCandidateShare is the share of a shard's objects past which a lookup
+	// per candidate, several cursor steps each, costs more than a cursor over every
+	// object. BenchmarkMultiPropertySortTieGroups sweeps it.
+	FullScanCandidateShare = 0.2
 
-	// FixedCostInvertedBucketRow is the cost of reading the inverted index,
-	// since it is already sorted in ascending order, we can skip the index and
-	// start a cursor which has no cost other than reading the payload in each
-	// iteration.
-	FixedCostInvertedBucketRow = FixedCostRowRead
+	// FixedCostInvertedBucketRow is the cost per ID a cursor walk over the inverted
+	// index passes, which merges a bitmap per segment. BenchmarkMultiPropertySort
+	// sweeps the match share where the walk and the objects path cross.
+	FixedCostInvertedBucketRow = 3 * FixedCostRowRead
 )
 
 type queryPlanner struct {
@@ -321,7 +320,7 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 }
 
 // sampledInvertedCost is EstimateCosts' inverted cost with the walk lengthened
-// by emptyWalkPrefix. ok is false when emptyWalkPrefix returns 0, or sampling is
+// by emptyWalkPrefix. ok is false when that prefix is 0, or sampling is
 // skipped because even a walk over the whole index costs less than costObjects.
 func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.AllowList, limit int,
 	sort []filters.Sort, costObjects float64,
@@ -344,9 +343,12 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 	defer release()
 
 	matchRatio := float64(matches) / float64(totalObjects)
-	// only a multi-property sort reads a sample that missed everywhere as matches
-	// at the far end, so single-property plans keep the match-ratio estimate
-	prefix := emptyWalkPrefix(ctx, bucket, ids, matchRatio, totalObjects, sort[0].Order == "desc", len(sort) > 1)
+	prefix, noHits := emptyWalkPrefix(ctx, bucket, ids, matchRatio, totalObjects, sort[0].Order == "desc")
+	// with no hit the matches lie somewhere the samples skipped. A multi-property
+	// sort assumes the far end, a single-property sort keeps the match-ratio estimate.
+	if noHits && len(sort) == 1 {
+		prefix = 0
+	}
 	if prefix == 0 {
 		return 0, false
 	}
@@ -355,14 +357,14 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 }
 
 // emptyWalkPrefix estimates how many index entries the inverted walk passes
-// before its first match. It returns 0 when too few IDs were sampled, and on no
-// sampled match at all unless allMissedIsFar, which reads that as the whole index.
+// before its first match, 0 when too few IDs were sampled. With no sampled
+// match at all it returns the whole index and noHits.
 func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowList,
-	matchRatio float64, totalObjects int, desc, allMissedIsFar bool,
-) float64 {
+	matchRatio float64, totalObjects int, desc bool,
+) (prefix float64, noHits bool) {
 	qks := bucket.QuantileKeys(correlationSampleSlices)
 	if len(qks) == 0 {
-		return 0
+		return 0, false
 	}
 
 	// slice i starts at starts[i] and ends before starts[i+1], and a nil start
@@ -393,13 +395,9 @@ func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.Allo
 	}
 
 	if float64(sampled)*matchRatio < minExpectedSampleHits {
-		return 0
+		return 0, false
 	}
-	// no slice hit, so the matches sit in stretches the samples skipped
-	if emptySlices == len(starts) && !allMissedIsFar {
-		return 0
-	}
-	return float64(emptySlices) * float64(totalObjects) / float64(len(starts))
+	return float64(emptySlices) * float64(totalObjects) / float64(len(starts)), emptySlices == len(starts)
 }
 
 // sampleSlice checks whole rows at or after start, and before end, against ids
