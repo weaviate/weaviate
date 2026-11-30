@@ -4877,12 +4877,19 @@ func (i *Index) IncomingGetShardQueueSize(ctx context.Context, shardName string)
 
 var errShardBusy = stderrors.New("shard is busy")
 
+// busyShardErr is a 422, so the caller asks another replica.
+func busyShardErr(shardName string) error {
+	return enterrors.NewErrUnprocessable(fmt.Errorf("local %s shard: %w", shardName, errShardBusy))
+}
+
 // shardForStatusRead runs read for a status or queue-size read of the local
 // shard, without loading it or waiting on its locks. read gets the pinned shard,
 // or nil when there is none. A lazy shard that is not loaded, also while it
 // loads or an idle unload tears it down, skips read and returns its coldStatus
 // instead; an idle-unloaded one queues nothing, as TryUnload refuses while a
-// queue holds records. A loaded shard held by an unload or freeze is errShardBusy.
+// queue holds records. While the create lock is busy, a lazy shard with
+// unloading on is read live and unpinned (see readLiveStatus), as every
+// TryUnload attempt takes that lock; any other loaded shard is errShardBusy.
 func (i *Index) shardForStatusRead(shardName string, read func(shard ShardLike) error) (cold storagestate.Status, err error) {
 	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
 		return "", err
@@ -4895,14 +4902,15 @@ func (i *Index) shardForStatusRead(shardName string, read func(shard ShardLike) 
 	if !i.shardCreateLocks.TryRLock(shardName) {
 		// A warm-up or activation holds the lock for the whole load; the shard is read, not pinned.
 		if lazy, ok := i.shards.Load(shardName).(*LazyLoadShard); ok {
-			idle := lazy.idleUnloaded.Load()
+			if lazy.unloader() != nil {
+				return lazy.readLiveStatus(shardName, read)
+			}
 			if lazy.currentShard() == nil {
-				cold, _ = lazy.coldStatus(idle)
+				cold, _ = lazy.coldStatus(false)
 				return cold, nil
 			}
 		}
-		// a 422, so the caller asks another replica
-		return "", enterrors.NewErrUnprocessable(fmt.Errorf("local %s shard: %w", shardName, errShardBusy))
+		return "", busyShardErr(shardName)
 	}
 	defer i.shardCreateLocks.RUnlock(shardName)
 

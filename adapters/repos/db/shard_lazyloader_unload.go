@@ -14,7 +14,10 @@ package db
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
+
+	"github.com/weaviate/weaviate/entities/storagestate"
 )
 
 // unloadPhase values; see LazyLoadShard.unloadPhase.
@@ -213,6 +216,35 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	default:
 	}
 	return unloaded
+}
+
+// readLiveStatus runs read on the loaded shard without a pin, for a status read
+// that found the create lock busy, or returns coldStatus when the shard is not
+// loaded or a TryUnload tears it down. Like GetStatus, a value read from a shard
+// that turns out shut is dropped: one an unload marks is read again, and one
+// shut otherwise, as by a COLD apply, a drop or a torn unload, is errShardBusy.
+func (l *LazyLoadShard) readLiveStatus(shardName string, read func(shard ShardLike) error) (storagestate.Status, error) {
+	for {
+		idle := l.idleUnloaded.Load()
+		if l.unloadPhase.Load() == unloadPhaseTearing {
+			cold, _ := l.coldStatus(idle)
+			return cold, nil
+		}
+		s := l.currentShard()
+		if s == nil {
+			cold, _ := l.coldStatus(idle)
+			return cold, nil
+		}
+		err := read(s)
+		if !s.shut.Load() {
+			return "", err
+		}
+		if l.unloadPhase.Load() == unloadPhaseNone && l.currentShard() == s {
+			return "", busyShardErr(shardName)
+		}
+		// Shut while deciding: the unload publishes Tearing next, or it refused.
+		runtime.Gosched()
+	}
 }
 
 // reindexBlocksUnload reports whether a runtime reindex may be using the shard,
