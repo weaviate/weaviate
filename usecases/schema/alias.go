@@ -34,11 +34,9 @@ func (h *Handler) GetAliases(ctx context.Context, principal *models.Principal, a
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrValidation, err)
 		}
-		class = h.schemaReader.ReadOnlyClass(qClass)
-		if class == nil {
-			// Optional class Filter not found. So return empty aliases list
-			return []*models.Alias{}, nil
-		}
+		// No existence lookup: a miss would take the eventual-consistency retry
+		// path and time differently from a hit for callers not allowed to know.
+		class = &models.Class{Class: qClass}
 	}
 	aliases, err := h.schemaManager.GetAliases(ctx, alias, class)
 	if err != nil {
@@ -70,18 +68,16 @@ func (h *Handler) GetAlias(ctx context.Context, principal *models.Principal, ali
 	}
 	alias = qAlias
 
-	a, err := h.schemaManager.GetAlias(ctx, alias)
+	a, err := h.lookupAlias(ctx, alias)
 	if err != nil {
-		if errors.Is(err, cschema.ErrAliasNotFound) {
-			return nil, fmt.Errorf("alias %s not found: %w", alias, ErrNotFound)
-		}
 		return nil, err
 	}
-
-	if err := h.Authorizer.Authorize(ctx, principal, authorization.READ, authorization.Aliases(a.Class, a.Alias)...); err != nil {
+	if err := h.authorizeAlias(ctx, principal, authorization.READ, alias, a); err != nil {
 		return nil, err
 	}
-
+	if a == nil {
+		return nil, h.aliasNotFound(alias)
+	}
 	return a, nil
 }
 
@@ -159,27 +155,16 @@ func (h *Handler) UpdateAlias(ctx context.Context, principal *models.Principal,
 	if err != nil {
 		return nil, err
 	}
-
-	if len(aliases) != 1 {
-		return nil, h.aliasNotFound(aliasName)
+	var alias *models.Alias
+	if len(aliases) == 1 {
+		alias = aliases[0]
 	}
-
-	alias := aliases[0]
 	// Moving an alias also needs update_aliases on the collection it leaves.
-	// A caller who cannot read the alias gets the missing-alias answer.
-	current := authorization.Aliases(alias.Class, alias.Alias)
-	if err := h.Authorizer.Authorize(ctx, principal, authorization.UPDATE, current...); err != nil {
-		if !errors.As(err, &authzerrors.Forbidden{}) {
-			return nil, err
-		}
-		readErr := h.Authorizer.AuthorizeSilent(ctx, principal, authorization.READ, current...)
-		if readErr == nil {
-			return nil, err
-		}
-		if errors.As(readErr, &authzerrors.Forbidden{}) {
-			return nil, h.aliasNotFound(aliasName)
-		}
-		return nil, readErr
+	if err := h.authorizeAlias(ctx, principal, authorization.UPDATE, aliasName, alias); err != nil {
+		return nil, err
+	}
+	if alias == nil {
+		return nil, h.aliasNotFound(aliasName)
 	}
 
 	targetClass := h.schemaReader.ReadOnlyClass(targetClassName)
@@ -204,6 +189,43 @@ func (h *Handler) aliasNotFound(aliasName string) error {
 	return fmt.Errorf("%w, no alias found with name: %s", ErrNotFound, aliasName)
 }
 
+// lookupAlias returns the alias, or nil when it does not exist.
+func (h *Handler) lookupAlias(ctx context.Context, aliasName string) (*models.Alias, error) {
+	a, err := h.schemaManager.GetAlias(ctx, aliasName)
+	if h.isAliasNotFound(err) {
+		return nil, nil
+	}
+	return a, err
+}
+
+// isAliasNotFound reports a missing alias. A follower gets the error from the
+// leader over RPC, which keeps only ErrNotFound.
+func (h *Handler) isAliasNotFound(err error) bool {
+	return errors.Is(err, cschema.ErrAliasNotFound) || errors.Is(err, ErrNotFound)
+}
+
+// authorizeAlias checks verb on alias a, or, when a is nil because the alias
+// does not exist, on aliasName in every collection of its namespace. A denial
+// always names the latter, so a caller without permission gets the same 403
+// whether the alias exists or not and never learns its collection.
+func (h *Handler) authorizeAlias(ctx context.Context, principal *models.Principal, verb, aliasName string, a *models.Alias) error {
+	anyCollection := namespacing.QualifiedName(namespacing.NamespaceFromQualified(aliasName), "*")
+	anyTarget := authorization.Aliases(anyCollection, aliasName)
+	if a == nil {
+		return h.Authorizer.Authorize(ctx, principal, verb, anyTarget...)
+	}
+	err := h.Authorizer.Authorize(ctx, principal, verb, authorization.Aliases(a.Class, a.Alias)...)
+	if !errors.As(err, &authzerrors.Forbidden{}) {
+		return err
+	}
+	// Permission on every collection implies permission on this one, so this
+	// check fails too and only supplies the error.
+	if anyErr := h.Authorizer.AuthorizeSilent(ctx, principal, verb, anyTarget...); anyErr != nil {
+		return anyErr
+	}
+	return err
+}
+
 func (h *Handler) DeleteAlias(ctx context.Context, principal *models.Principal, aliasName string) error {
 	aliasName = schema.UppercaseClassName(aliasName)
 	qAlias, err := namespacing.QualifyClass(principal, h.config.Namespaces.Enabled, aliasName)
@@ -212,21 +234,20 @@ func (h *Handler) DeleteAlias(ctx context.Context, principal *models.Principal, 
 	}
 	aliasName = qAlias
 
-	a, err := h.schemaManager.GetAlias(ctx, aliasName)
+	a, err := h.lookupAlias(ctx, aliasName)
 	if err != nil {
-		if errors.Is(err, cschema.ErrAliasNotFound) {
-			return fmt.Errorf("alias %s not found: %w", aliasName, ErrNotFound)
-		}
 		return err
 	}
-
-	if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.Aliases(a.Class, a.Alias)...); err != nil {
+	if err := h.authorizeAlias(ctx, principal, authorization.DELETE, aliasName, a); err != nil {
 		return err
+	}
+	if a == nil {
+		return h.aliasNotFound(aliasName)
 	}
 
 	if _, err := h.schemaManager.DeleteAlias(ctx, aliasName); err != nil {
-		if errors.Is(err, cschema.ErrAliasNotFound) {
-			return fmt.Errorf("alias %s not found: %w", aliasName, ErrNotFound)
+		if h.isAliasNotFound(err) {
+			return h.aliasNotFound(aliasName)
 		}
 		if errors.Is(err, cschema.ErrBadRequest) {
 			return fmt.Errorf("%w: %w", ErrValidation, err)
