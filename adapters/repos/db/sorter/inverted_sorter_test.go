@@ -65,7 +65,7 @@ func TestInvertedSorter(t *testing.T) {
 		limits = []int{5}
 		order = []string{"asc", "desc"}
 		objectCounts = []int{500}
-		matchers = matchers[:1]
+		matchers = []func(t *testing.T, count int) helpers.AllowList{matchAllBitmap, nilBitmap}
 	} else {
 		t.Log("race detector is off, run full test suite")
 	}
@@ -118,87 +118,6 @@ func TestInvertedSorter(t *testing.T) {
 	}
 }
 
-func TestInvertedSorterMultiOrder(t *testing.T) {
-	sortPlans := [][]filters.Sort{
-		{{Path: []string{"int"}, Order: "desc"}, {Path: []string{"number"}, Order: "desc"}},
-		{{Path: []string{"int"}, Order: "desc"}, {Path: []string{"number"}, Order: "asc"}},
-		{{Path: []string{"int"}, Order: "asc"}, {Path: []string{"number"}, Order: "asc"}},
-		{{Path: []string{"int"}, Order: "asc"}, {Path: []string{"number"}, Order: "desc"}},
-		{{Path: []string{"int"}, Order: "asc"}, {Path: []string{"int2"}, Order: "desc"}, {Path: []string{"number"}, Order: "desc"}},
-	}
-
-	forceFlush := []bool{false, true}
-	limits := []int{1, 2, 5, 10, 100, 500, 1000, 2000}
-	objectCounts := []int{87, 100, 133, 500, 1000, 2000}
-
-	matchers := []func(t *testing.T, count int) helpers.AllowList{
-		matchAllBitmap,
-		matchEveryOtherBitmap,
-		match10PercentBitmap,
-		matchRandomBitmap,
-		matchSingleBitmap,
-		nilBitmap,
-	}
-
-	if helper.RaceDetectorEnabled {
-		t.Log("race detector is on, reduce scope of test to avoid timeouts")
-		limits = []int{5}
-		objectCounts = []int{500}
-		matchers = matchers[:1]
-	} else {
-		t.Log("race detector is off, run full test suite")
-	}
-
-	for _, objectCount := range objectCounts {
-		t.Run(fmt.Sprintf("object count %d", objectCount), func(t *testing.T) {
-			var (
-				dirName   = t.TempDir()
-				logger, _ = test.NewNullLogger()
-				ctx       = context.Background()
-			)
-
-			store := createStoreAndInitWithObjects(t, ctx, objectCount, dirName, logger)
-			defer store.Shutdown(ctx)
-
-			props := generateRandomProps(objectCount)
-			dummyInvertedIndex(t, ctx, store, props)
-
-			for _, flush := range forceFlush {
-				t.Run(fmt.Sprintf("force flush %t", flush), func(t *testing.T) {
-					if flush {
-						err := store.Bucket(helpers.ObjectsBucketLSM).FlushAndSwitch()
-						require.Nil(t, err)
-
-						for _, propName := range []string{"int", "number", "date"} {
-							err := store.Bucket(helpers.BucketFromPropNameLSM(propName)).FlushAndSwitch()
-							require.Nil(t, err)
-						}
-					}
-
-					for _, sortParam := range sortPlans {
-						sortPlanStrings := make([]string, 0, len(sortParam))
-						for _, sp := range sortParam {
-							sortPlanStrings = append(sortPlanStrings, fmt.Sprintf("%s %s", sp.Path[0], sp.Order))
-						}
-						sortPlanString := strings.Join(sortPlanStrings, " -> ")
-						for _, limit := range limits {
-							for _, matcher := range matchers {
-								fullFuncName := runtime.FuncForPC(reflect.ValueOf(matcher).Pointer()).Name()
-								parts := strings.Split(fullFuncName, ".")
-								matcherStr := parts[len(parts)-1]
-
-								t.Run(fmt.Sprintf("sort=%s limit=%d matcher=%s", sortPlanString, limit, matcherStr), func(t *testing.T) {
-									assertSorting(t, ctx, store, props, objectCount, limit, sortParam, matcher)
-								})
-							}
-						}
-					}
-				})
-			}
-		})
-	}
-}
-
 func createStoreAndInitWithObjects(t *testing.T, ctx context.Context, objectCount int,
 	dirName string, logger logrus.FieldLogger,
 ) *lsmkv.Store {
@@ -237,7 +156,7 @@ func assertSorting(t *testing.T, ctx context.Context, store *lsmkv.Store,
 	sorter := NewInvertedSorter(store, newDataTypesHelper(dummyClass()))
 	bm := matcher(t, objectCount)
 
-	actual, err := sorter.SortDocIDs(ctx, limit, sortParams, bm)
+	actual, err := sorter.SortDocIDs(ctx, limit, sortParams[0], bm)
 	require.Nil(t, err)
 
 	sortedProps := filterAndSortControl(t, props, bm, sortParams)
@@ -879,9 +798,9 @@ func TestInvertedSorterCandidates(t *testing.T) {
 	}
 }
 
-// An unfiltered descending walk must fail its cap before copying a large tie row's IDs out.
-func TestInvertedSorterCandidatesDescCapCopiesNoIDs(t *testing.T) {
-	const tieRow = 1 << 18
+// An unfiltered descending walk must copy only the IDs it returns out of a large tie row.
+func TestInvertedSorterDescTieRowCopiesOnlyReturnedIDs(t *testing.T) {
+	const tieRow, limit = 1 << 18, 10
 	s, store := newCandidateTestSorter(t)
 	bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 	key, err := inverted.LexicographicallySortableInt64(1)
@@ -892,17 +811,126 @@ func TestInvertedSorterCandidatesDescCapCopiesNoIDs(t *testing.T) {
 	}
 	require.NoError(t, bucket.RoaringSetAddList(key, docIDs))
 	require.NoError(t, bucket.FlushAndSwitch())
+	desc := filters.Sort{Path: []string{"int"}, Order: "desc"}
+	is := NewInvertedSorter(store, s.dataTypesHelper)
+
+	tests := []struct {
+		name    string
+		sort    func() ([]uint64, error)
+		want    []uint64
+		tooMany bool
+	}{
+		{
+			name: "candidates past the cap",
+			sort: func() ([]uint64, error) {
+				return is.Candidates(context.Background(), limit, desc, nil, tieRow-1)
+			},
+			tooMany: true,
+		},
+		{
+			name: "plain sort",
+			sort: func() ([]uint64, error) { return is.SortDocIDs(context.Background(), limit, desc, nil) },
+			want: docIDs[:limit],
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var actual []uint64
+			var err error
+			allocated := allocatedBytes(func() { actual, err = tc.sort() })
+
+			if tc.tooMany {
+				require.ErrorIs(t, err, errTooManyCandidates)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, actual)
+			}
+			assert.Less(t, allocated, uint64(tieRow*8/4), "copying the row's IDs alone allocates 8 bytes per ID")
+		})
+	}
+}
+
+// A descending walk passing many empty windows must allocate in proportion to
+// the rows it reads, not to the windows times the rows before them.
+func TestInvertedSorterDescEmptyWindowsAllocation(t *testing.T) {
+	const flushed, inMemtable = 8000, 1000
+	s, store := newCandidateTestSorter(t)
+	rows := sortRows(flushed+inMemtable, groupedRow(1))
+	for _, r := range rows[:flushed] {
+		putSortRow(t, store, r)
+	}
+	flushSortBuckets(t, store)
+	for _, r := range rows[flushed:] {
+		putSortRow(t, store, r)
+	}
+	// the bottom half matches, so limit 1 walks windows of a few rows down
+	// through the empty top half and the memtable above it
+	ids := everyNth(rows[:flushed/2], 1)
 
 	is := NewInvertedSorter(store, s.dataTypesHelper)
+	var actual []uint64
+	var err error
+	allocated := allocatedBytes(func() {
+		actual, err = is.SortDocIDs(context.Background(), 1, sort1("int", "desc")[0], ids)
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{flushed/2 - 1}, actual)
+	assert.Less(t, allocated, uint64(8<<20), "allocated %d bytes", allocated)
+}
+
+func TestProcessDESCWindowKeepsRowsTheCutoffUses(t *testing.T) {
+	const count = 2000
+	allIDs := func([]sortRow) helpers.AllowList { return nil }
+
+	tests := []struct {
+		name        string
+		groupSize   int
+		ids         func(rows []sortRow) helpers.AllowList
+		need        int
+		wantRows    int
+		wantBitmaps int
+		wantMatched int
+	}{
+		{name: "unfiltered, rows within need", groupSize: 1, ids: allIDs, need: 5, wantRows: 5, wantMatched: count},
+		{name: "unfiltered, rows past need", groupSize: 10, ids: allIDs, need: 5, wantRows: 1, wantBitmaps: 1, wantMatched: count},
+		{
+			name: "filtered", groupSize: 1, need: 5, wantRows: 5, wantMatched: count / 2,
+			ids: func(rows []sortRow) helpers.AllowList { return everyNth(rows[:count/2], 1) },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, store := newCandidateTestSorter(t)
+			rows := sortRows(count, groupedRow(tc.groupSize))
+			for _, r := range rows {
+				putSortRow(t, store, r)
+			}
+			is := NewInvertedSorter(store, s.dataTypesHelper)
+			cursor := store.Bucket(helpers.BucketFromPropNameLSM("int")).CursorRoaringSet()
+			defer cursor.Close()
+
+			w := is.processDESCWindow(context.Background(), cursor, []byte{0x00}, nil, tc.ids(rows), tc.need)
+			assert.Len(t, w.rows, tc.wantRows)
+			bitmaps := 0
+			for _, r := range w.rows {
+				if r.bm != nil {
+					bitmaps++
+				}
+			}
+			assert.Equal(t, tc.wantBitmaps, bitmaps, "only a row larger than need may stay a bitmap")
+			assert.Equal(t, count/tc.groupSize, w.rowsRead)
+			assert.Equal(t, tc.wantMatched, w.matched)
+		})
+	}
+}
+
+func allocatedBytes(f func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err = is.Candidates(context.Background(), 10, filters.Sort{Path: []string{"int"}, Order: "desc"},
-		nil, tieRow-1)
+	f()
 	runtime.ReadMemStats(&after)
-
-	require.ErrorIs(t, err, errTooManyCandidates)
-	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(tieRow*8/4),
-		"copying the row's IDs alone allocates 8 bytes per ID")
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 // firstLimitWithTies orders the rows in ids by int, then by doc ID, and keeps

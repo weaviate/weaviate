@@ -53,9 +53,8 @@ type invertedSorter struct {
 //   - The *first* ORDER-BY key is filterable (hence indexed) **and** uses a
 //     byte-order-preserving encoding (date, int, number).
 //
-//   - Additional sort keys are optional.  Whenever two objects tie on the
-//     current key, sortDocIDsWithNesting **recursively** invokes itself on the
-//     tied set with the remaining keys.
+// It orders by that one key, docID ascending within a tie. lsmSorter orders
+// further keys from the IDs Candidates returns.
 //
 // No locks are taken; the sorter assumes the underlying lsmkv.Store provides
 // its usual read-concurrency guarantees.
@@ -66,9 +65,8 @@ func NewInvertedSorter(store *lsmkv.Store, dataTypesHelper *dataTypesHelper) *in
 	}
 }
 
-// SortDocIDs returns at most *limit* document IDs ordered lexicographically by
-// the sequence of sort clauses in *sort*. All candidate IDs come from *ids*,
-// a pre-filtered allow-list.
+// SortDocIDs returns at most *limit* document IDs ordered by the clause in
+// *sort*. All candidate IDs come from *ids*, a pre-filtered allow-list.
 //
 // ## Fast path vs. Slow path
 //
@@ -78,40 +76,19 @@ func NewInvertedSorter(store *lsmkv.Store, dataTypesHelper *dataTypesHelper) *in
 //
 //   - **Slow path (DESC)** – instead of a full reverse scan we probe the key
 //     space at coarse quantiles (see `quantileKeysForDescSort`) and walk only the
-//     tail window that can contain the last *limit* rows. Each chunk is reversed
-//     locally so ties remain docID-ascending; the whole result slice is reversed
-//     once at the end.
+//     tail window that can contain the last *limit* rows. highestRowIDs emits
+//     rows highest first, each row's IDs in docID-ascending order.
 //
-// ## Handling multi-column ORDER BY
-//
-// When several rows tie on the current key **and** further sort clauses
-// remain, the sorter
-//
-// 1. Builds an `AllowList` for just the tied IDs.
-// 2. Recursively calls `sortDocIDsWithNesting` with the remaining clauses.
-// 3. Splices the recursively ordered IDs back into the output slice.
-//
-// This yields full lexicographic ordering without an in-memory *N log N* sort
-// and keeps memory usage ≤ *limit*. lsmSorter passes a single clause only, so
-// this path runs only in tests.
-//
-// ## Early exit & complexity
-//
-//   - Each recursion level stops scanning as soon as *limit* IDs are finalised.
-//   - **Best case** (few ties, small limit): *O(rowsHit)*.
-//   - **Worst case** (deep recursion with many ties): *O(rowsHit × depth)*,
-//     where *depth* ≤ `len(sort)`.
-//
-// A concise trace (rows scanned, seeks, recursion depth, elapsed time) is
-// appended to the slow-query log stored in `ctx`, allowing operators to review
-// plan quality under production load.
+// A concise trace (rows scanned, seeks, elapsed time) is appended to the
+// slow-query log stored in `ctx`, allowing operators to review plan quality
+// under production load.
 func (is *invertedSorter) SortDocIDs(
 	ctx context.Context,
 	limit int,
-	sort []filters.Sort,
+	sort filters.Sort,
 	ids helpers.AllowList,
 ) ([]uint64, error) {
-	return is.sortDocIDsWithNesting(ctx, limit, sort, ids, 0, sortWalk)
+	return is.walk(ctx, limit, sort, ids, sortWalk)
 }
 
 // Candidates returns the IDs in ids that rank within limit by first alone plus
@@ -121,30 +98,17 @@ func (is *invertedSorter) SortDocIDs(
 func (is *invertedSorter) Candidates(ctx context.Context, limit int, first filters.Sort,
 	ids helpers.AllowList, maxIDs int,
 ) ([]uint64, error) {
-	return is.sortDocIDsWithNesting(ctx, limit, []filters.Sort{first}, ids, 0,
-		walkMode{keepTies: true, maxIDs: maxIDs})
+	return is.walk(ctx, limit, first, ids, walkMode{keepTies: true, maxIDs: maxIDs})
 }
 
-// sortDocIDsWithNesting is the entrypoint into a (potentially recursive) sort,
-// the nesting indicator is purely used for the query slow log annotation
-//
-// on each entry, we make a new decision on whether to go down the ASC fast
-// path or the DESC windowed walk
-func (is *invertedSorter) sortDocIDsWithNesting(
+func (is *invertedSorter) walk(
 	ctx context.Context,
 	limit int,
-	sort []filters.Sort,
+	sort filters.Sort,
 	ids helpers.AllowList,
-	nesting int,
 	mode walkMode,
 ) ([]uint64, error) {
-	if len(sort) < 1 {
-		// this should never happen, the query planner should already have chosen
-		// another strategy
-		return nil, fmt.Errorf("no sort clause provided, expected at least one sort clause")
-	}
-
-	propNames, orders, err := extractPropNamesAndOrders(sort)
+	propNames, orders, err := extractPropNamesAndOrders([]filters.Sort{sort})
 	if err != nil {
 		return nil, err
 	}
@@ -166,33 +130,27 @@ func (is *invertedSorter) sortDocIDsWithNesting(
 
 	switch orders[0] {
 	case "asc", "":
-		return is.sortRoaringSetASC(ctx, bucket, limit, sort, ids, nesting, mode)
+		return is.sortRoaringSetASC(ctx, bucket, limit, ids, mode)
 	case "desc":
-		return is.sortRoaringSetDESC(ctx, bucket, limit, sort, ids, nesting, mode)
+		return is.sortRoaringSetDESC(ctx, bucket, limit, ids, mode)
 	default:
 		return nil, fmt.Errorf("unsupported sort order %s", orders[0])
 	}
 }
 
 // sortRoaringSetASC walks the roaring set bucket in ascending order, i.e. the
-// fast path.
-//
-// If only a single clause is provided, it will exist as soon as the limit is
-// reached. If a second clause is provided, it will make sure to finish reading
-// each row, then start a nested tie-breaker sort, to sort the duplicate IDs.
-// With mode.keepTies it also finishes the row that reaches the limit and keeps
-// all of it.
+// fast path. It exits as soon as the limit is reached, or with mode.keepTies
+// at the end of the row that reaches it.
 func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.Bucket,
-	limit int, sort []filters.Sort, ids helpers.AllowList, nesting int, mode walkMode,
+	limit int, ids helpers.AllowList, mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
-	hasMoreNesting := len(sort) > 1
 	cursor := bucket.CursorRoaringSetCtx(ctx)
 	defer cursor.Close()
 
 	foundIDs := make([]uint64, 0, limit)
 	rowsEvaluated := 0
-	defer is.annotateASC(ctx, nesting, &rowsEvaluated, &foundIDs, startTime)
+	defer is.annotateASC(ctx, &rowsEvaluated, &foundIDs, startTime)
 
 	for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
 		rowsEvaluated++
@@ -201,19 +159,10 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.B
 			return nil, errTooManyCandidates
 		}
 
-		forbidEarlyExit := hasMoreNesting || mode.keepTies
-		idsFoundInRow, earlyExit := is.extractDocIDsFromBitmap(ctx, limit, ids, v, card, len(foundIDs), forbidEarlyExit)
+		idsFoundInRow, earlyExit := is.extractDocIDsFromBitmap(ctx, limit, ids, v, card, len(foundIDs), mode.keepTies)
 		if earlyExit {
 			foundIDs = append(foundIDs, idsFoundInRow...)
 			return foundIDs, nil
-		}
-
-		if len(idsFoundInRow) > 1 && hasMoreNesting {
-			var err error
-			idsFoundInRow, err = is.startNestedSort(ctx, idsFoundInRow, sort[1:], nesting)
-			if err != nil {
-				return nil, err
-			}
 		}
 
 		foundIDs = append(foundIDs, idsFoundInRow...)
@@ -241,51 +190,38 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.B
 // quantile keys to estimate good windows and should not use more than 1 or 2
 // windows in most cases.
 //
-// If more than one sort clause is provided, it will start a secondary (nested)
-// sort for all IDs that share the same value.
-//
 // With mode.keepTies the cut-off falls at the end of the row holding the
 // limit-th ID instead of at the limit itself.
 func (is *invertedSorter) sortRoaringSetDESC(
 	ctx context.Context,
 	bucket *lsmkv.Bucket,
 	limit int,
-	sort []filters.Sort,
 	ids helpers.AllowList,
-	nesting int,
 	mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
-	hasMoreNesting := len(sort) > 1
-	qks := is.quantileKeysForDescSort(ctx, limit, ids, bucket, nesting)
+	qks := is.quantileKeysForDescSort(ctx, limit, ids, bucket)
 
-	// rows holds the rows read so far in ascending key order, so the best
-	// matches are at its end
-	var rows []descRow
+	// windows holds the rows kept per window, highest window first, each
+	// window's rows in ascending key order
+	var windows [][]descRow
 	seeksRequired := 0
 	idCountBeforeCutoff := 0
 	rowsEvaluated := 0
-	whenComplete := is.annotateDESC(ctx, nesting, len(qks), startTime, &rowsEvaluated, &idCountBeforeCutoff, &seeksRequired)
+	whenComplete := is.annotateDESC(ctx, len(qks), startTime, &rowsEvaluated, &idCountBeforeCutoff, &seeksRequired)
 	defer whenComplete()
 
-	// an unfiltered row's IDs are all matches, so its size is known without
-	// copying them out, and the cap can be checked first
-	deferIDs := mode.keepTies && ids == nil
+	// one cursor for every window, since each new cursor copies the memtable
+	cursor := bucket.CursorRoaringSetCtx(ctx)
+	defer cursor.Close()
 	for qkIndex := len(qks) - 1; qkIndex >= 0; qkIndex-- {
 		seeksRequired++
 		startKey, endKey := cursorKeysForDESCWindow(qks, qkIndex)
 
-		rowsInWindow, err := is.processDESCWindow(ctx, bucket,
-			startKey, endKey, ids, limit, nesting, hasMoreNesting, deferIDs, sort)
-		if err != nil {
-			return nil, fmt.Errorf("process descending window: %w", err)
-		}
-
-		rowsEvaluated += len(rowsInWindow)
-		rows = append(rowsInWindow, rows...)
-		for _, row := range rowsInWindow {
-			idCountBeforeCutoff += row.card
-		}
+		window := is.processDESCWindow(ctx, cursor, startKey, endKey, ids, limit-idCountBeforeCutoff)
+		rowsEvaluated += window.rowsRead
+		idCountBeforeCutoff += window.matched
+		windows = append(windows, window.rows)
 		if idCountBeforeCutoff >= limit {
 			// we have enough ids, no need to continue
 			break
@@ -293,45 +229,56 @@ func (is *invertedSorter) sortRoaringSetDESC(
 	}
 
 	if !mode.keepTies {
-		return highestRowIDs(rows, limit), nil
+		return highestRowIDs(windows, limit), nil
 	}
-	count := cutoffAfterRow(rows, limit)
+	count := cutoffAfterRow(windows, limit)
 	if count > mode.maxIDs {
 		return nil, errTooManyCandidates
 	}
-	return highestRowIDs(rows, count), nil
+	return highestRowIDs(windows, count), nil
 }
 
 // descRow is one index row sortRoaringSetDESC read. It holds the IDs the row
-// matched, or with bm set the whole row, whose IDs are copied only if it is kept.
+// matched, or with bm set the whole row, whose IDs are copied only if returned.
 type descRow struct {
 	ids  []uint64
 	bm   *sroar.Bitmap
 	card int
 }
 
+// descWindow is what processDESCWindow read in one window.
+type descWindow struct {
+	rows     []descRow
+	rowsRead int
+	matched  int
+}
+
 // cutoffAfterRow returns how many IDs the highest rows hold, taking rows from
-// the end of rows until they reach limit.
-func cutoffAfterRow(rows []descRow, limit int) int {
+// the top until they reach limit.
+func cutoffAfterRow(windows [][]descRow, limit int) int {
 	count := 0
-	for i := len(rows) - 1; i >= 0 && count < limit; i-- {
-		count += rows[i].card
+	for _, rows := range windows {
+		for i := len(rows) - 1; i >= 0 && count < limit; i-- {
+			count += rows[i].card
+		}
 	}
 	return count
 }
 
-// highestRowIDs returns the first n IDs of rows, highest row first.
-func highestRowIDs(rows []descRow, n int) []uint64 {
+// highestRowIDs returns the first n IDs of windows, highest row first.
+func highestRowIDs(windows [][]descRow, n int) []uint64 {
 	out := make([]uint64, 0, n)
-	for i := len(rows) - 1; i >= 0 && len(out) < n; i-- {
-		take := min(rows[i].card, n-len(out))
-		if rows[i].bm == nil {
-			out = append(out, rows[i].ids[:take]...)
-			continue
-		}
-		it := rows[i].bm.NewIterator()
-		for range take {
-			out = append(out, it.Next())
+	for _, rows := range windows {
+		for i := len(rows) - 1; i >= 0 && len(out) < n; i-- {
+			take := min(rows[i].card, n-len(out))
+			if rows[i].bm == nil {
+				out = append(out, rows[i].ids[:take]...)
+				continue
+			}
+			it := rows[i].bm.NewIterator()
+			for range take {
+				out = append(out, it.Next())
+			}
 		}
 	}
 	return out
@@ -348,48 +295,50 @@ func cursorKeysForDESCWindow(qks [][]byte, qkIndex int) ([]byte, []byte) {
 	return startKey, endKey
 }
 
-// within a single window the logic is almost the same as the ASC case, except
-// that there can never be an early exit (the best matches are at the end of
-// the window)
+// processDESCWindow reads the rows from startKey up to endKey. It keeps only
+// rows with a match, and drops the lowest of them once the rows above hold
+// need IDs, since the cut-off takes rows from the top. Unfiltered, a row larger
+// than need stays a bitmap, since the cut-off may return only part of it.
 func (is *invertedSorter) processDESCWindow(
 	ctx context.Context,
-	bucket *lsmkv.Bucket,
+	cursor lsmkv.CursorRoaringSet,
 	startKey []byte,
 	endKey []byte,
 	ids helpers.AllowList,
-	limit int,
-	nesting int,
-	hasMoreNesting bool,
-	deferIDs bool,
-	sort []filters.Sort,
-) ([]descRow, error) {
-	var rows []descRow
-	cursor := bucket.CursorRoaringSetCtx(ctx)
-	defer cursor.Close()
-
+	need int,
+) descWindow {
+	var w descWindow
+	keptIDs := 0
 	for k, v := cursor.Seek(startKey); k != nil; k, v = cursor.Next() {
 		if endKey != nil && bytes.Compare(k, endKey) >= 0 {
 			break
 		}
+		w.rowsRead++
 
-		card := v.GetCardinality()
-		if deferIDs {
-			rows = append(rows, descRow{bm: v, card: card})
+		row := descRow{bm: v, card: v.GetCardinality()}
+		switch {
+		case ids != nil:
+			forbidEarlyExit := true // early exit is never possible on DESC order
+			idsFoundInRow, _ := is.extractDocIDsFromBitmap(ctx, need, ids, v, row.card, 0, forbidEarlyExit)
+			row = descRow{ids: idsFoundInRow, card: len(idsFoundInRow)}
+		case row.card <= need:
+			row = descRow{ids: v.ToArray(), card: row.card}
+		}
+		if row.card == 0 {
 			continue
 		}
-		forbidEarlyExit := true // early exit is never possible on DESC order
-		idsFoundInRow, _ := is.extractDocIDsFromBitmap(ctx, limit, ids, v, card, 0, forbidEarlyExit)
-		if len(idsFoundInRow) > 1 && hasMoreNesting {
-			var err error
-			idsFoundInRow, err = is.startNestedSort(ctx, idsFoundInRow, sort[1:], nesting)
-			if err != nil {
-				return rows, err
-			}
+
+		w.matched += row.card
+		w.rows = append(w.rows, row)
+		keptIDs += row.card
+		for len(w.rows) > 1 && keptIDs-w.rows[0].card >= need {
+			keptIDs -= w.rows[0].card
+			w.rows[0] = descRow{}
+			w.rows = w.rows[1:]
 		}
-		rows = append(rows, descRow{ids: idsFoundInRow, card: len(idsFoundInRow)})
 	}
 
-	return rows, nil
+	return w
 }
 
 // extractDocIDsFromBitmap extracts all the docIDs from the current row's
@@ -411,14 +360,8 @@ func (is *invertedSorter) extractDocIDsFromBitmap(
 		id := it.Next()
 		if ids == nil || ids.Contains(id) {
 			found = append(found, id)
-			// we can early exit if the search generally permits it (e.g. ASC) where
-			// the natural order is already doc_id ASC *and* there is no secondary
-			// sort clause. However, if there is a secondary clause we need to make
-			// sure we have read the full row. The same is true on DESC where we can
-			// never perform an early exit
-			//
-			// If an early exit is allowed the exit condition is exceeding the limit
-			// through the ids found in this row as well as the starting offset
+			// a row is already in docID order, so the walk can exit early unless
+			// it keeps the whole row that reaches the limit
 			if !forbidEarlyExit && totalCountBefore+len(found) >= limit {
 				earlyExit = true
 				return found, earlyExit
@@ -430,27 +373,8 @@ func (is *invertedSorter) extractDocIDsFromBitmap(
 	return found, earlyExit
 }
 
-func (is *invertedSorter) startNestedSort(
-	ctx context.Context,
-	ids []uint64,
-	remainingSort []filters.Sort,
-	nesting int,
-) ([]uint64, error) {
-	// we have identical ids and we have more than one sort clause, so we
-	// need to start a sub-query to sort them
-	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-		helpers.SprintfWithNesting(nesting, "start sub-query for %d ids with identical value", len(ids)))
-
-	sortedIDs, err := is.sortDocIDsWithNesting(ctx, len(ids), remainingSort, helpers.NewAllowList(ids...), nesting+1, sortWalk)
-	if err != nil {
-		return nil, fmt.Errorf("failed to sort ids with identical value: %w", err)
-	}
-
-	return sortedIDs, nil
-}
-
 func (is *invertedSorter) quantileKeysForDescSort(ctx context.Context, limit int,
-	ids helpers.AllowList, invertedBucket *lsmkv.Bucket, nesting int,
+	ids helpers.AllowList, invertedBucket *lsmkv.Bucket,
 ) [][]byte {
 	zeroByte := [][]byte{{0x00}}
 
@@ -470,7 +394,7 @@ func (is *invertedSorter) quantileKeysForDescSort(ctx context.Context, limit int
 	estimatedRowsHit := max(1, int(float64(limit)/matchRate*2)) // safety factor of 20
 	if estimatedRowsHit > totalCount {
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-			helpers.SprintfWithNesting(nesting, "estimated rows hit (%d) is greater than total count (%d), "+
+			fmt.Sprintf(" - estimated rows hit (%d) is greater than total count (%d), "+
 				"force a full index scan", estimatedRowsHit, totalCount))
 		// full scan, just return zero byte (effectively same as cursor.First())
 		return zeroByte
@@ -491,29 +415,27 @@ func (is *invertedSorter) quantileKeysForDescSort(ctx context.Context, limit int
 
 func (is *invertedSorter) annotateASC(
 	ctx context.Context,
-	nesting int,
 	rowsEvaluated *int,
 	foundIDs *[]uint64,
 	startTime time.Time,
 ) {
 	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-		helpers.SprintfWithNesting(nesting, "evaluated %d rows, found %d ids in %s",
+		fmt.Sprintf(" - evaluated %d rows, found %d ids in %s",
 			*rowsEvaluated, len(*foundIDs), time.Since(startTime)))
 }
 
 func (is *invertedSorter) annotateDESC(
 	ctx context.Context,
-	nesting int,
 	qksLen int,
 	startTime time.Time,
 	rowsEvaluated, idCountBeforeCutoff, seeksRequired *int,
 ) func() {
 	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-		helpers.SprintfWithNesting(nesting, "identified %d quantile keys for descending sort", qksLen))
+		fmt.Sprintf(" - identified %d quantile keys for descending sort", qksLen))
 
 	return func() {
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-			helpers.SprintfWithNesting(nesting, "evaluated %d rows, found %d ids, "+
+			fmt.Sprintf(" - evaluated %d rows, found %d ids, "+
 				"actual match ratio is %.2f, seeks required: %d (took %s)",
 				*rowsEvaluated, *idCountBeforeCutoff, float64(*idCountBeforeCutoff)/float64(*rowsEvaluated),
 				*seeksRequired, time.Since(startTime)))

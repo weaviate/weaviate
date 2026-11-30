@@ -141,7 +141,7 @@ func (s *lsmSorter) sortInverted(ctx context.Context, limit int, sort []filters.
 ) ([]uint64, error) {
 	is := NewInvertedSorter(s.store, s.dataTypesHelper)
 	if len(sort) == 1 {
-		return is.SortDocIDs(ctx, limit, sort, ids)
+		return is.SortDocIDs(ctx, limit, sort[0], ids)
 	}
 
 	maxCandidates := math.MaxInt
