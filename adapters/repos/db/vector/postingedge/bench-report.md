@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, y el veredicto de la parte 2 a las 20:20.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -36,7 +36,7 @@
 - **La mejora incremental por bloques pasa su puerta, la primera de cuatro, y por poco.** El insert solo asigna y escribe, y un trabajador de fondo cruza cada posting con sus vecinos, los recientes contra todos. Con el 5 % y el 10 % reciente, a 1M y a 10M, el índice vuelve a dentro del 5 % de cargas a 0.95 y del 10 % a 0.99 con entre un 10 y un 29 % de la CPU del insert de hoy y entre un 1 y un 3 % de sus cargas. A 10M con el 10 % pasa por 0.01 cargas a 0.95.
 - **En tiempo estimado en esta máquina,** una ráfaga de un millón sobre el índice de 10M queda insertada en 3.2 minutos, a un 10 % de las cargas de hoy entre los 6 y los 9 minutos con 8 trabajadores, y asentada en 15. HFresh tarda 3.7 minutos hasta el último insert y 5.5 hasta vaciar sus colas; el insert de hoy, 62.
 - **Construir el índice entero por bloques no llega:** a 10M queda un 37 % y un 185 % por encima en cargas tras cruzar cada posting con sus 256 vecinos.
-- **En régimen sostenido, a 1M, el sanado por bloques no aguanta todavía** (la investigación del 30, partes 1 y 2). Con la mitad del índice hecha por bloques queda entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Seguir cruzando, elegir las parejas por las aristas ya hechas y completar por vector a los mal cubiertos acortan esa distancia y no la cierran. Lo más cerca son los votos con umbral 0.25: +7.3 % y +11.6 % por 3.3 ms de CPU por vector. Faltan las búsquedas propias del trabajador y dos combinaciones.
+- **En régimen sostenido, a 1M, el sanado por bloques completa la calidad con dos formas** (la investigación del 30, partes 1 y 2). Los bloques por centroide solos se quedan entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Completan las dos formas que miran alrededor de cada vector. La regla del lote para todos los recientes cuesta 5.8 ms de CPU por vector y carga tanto como un insert de hoy. Los votos por aristas con umbral 0, más completar a los mal cubiertos, cuestan 6.8 ms y cargan un quinto. Las búsquedas propias del trabajador no completan con menos CPU que un insert de hoy.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -57,7 +57,7 @@
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido, y a 1M todavía ninguna lo hace.
+3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos, y la investigación sigue con la variante por demanda y las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
 4. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 5. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
@@ -6199,6 +6199,171 @@ Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completa
 - **Las dos combinaciones,** y los dos brazos de votos otra vez con los contadores.
 
 Espero que acabe entre las 18:00 y las 20:00. Después corre la variante por demanda a 1M, con la pasada pequeña de su invocación delante.
+
+#### Sanado por bloques, parte 2 a 1M: dos formas completan la calidad. La regla del lote para todos los recientes, por 5.8 ms y tantas cargas como un insert de hoy; y los votos con umbral 0 más completar a los mal cubiertos, por 6.8 ms y un quinto de sus cargas (30 de noviembre a las 20:20; cadena de las 14:42 a las 19:42)
+
+**El veredicto, por la regla escrita: completan la calidad dos de los diecisiete brazos,** y con ellos la parte 2 se cumple a 1M. No toca parar.
+- **La más barata de las dos en CPU** es completar al azar el 100 % de los recientes con la regla del lote (`0.5:hoy:16:batch=100`). Cuesta 5.47 ms por vector llegado, contando la llegada, los cruces y las completaciones, y 5.76 ms con el coste completo.
+  - **Sus cargas** son 61.3 postings por vector llegado, las mismas que un insert de hoy (62).
+  - **Deja escritas** 9 734 161 aristas, un 9.7 % más que hoy.
+- **La otra** son los votos con umbral 0 más completar a los mal cubiertos con N = 16 y m = 1 (`0:hoy:16:votes:complete=16/1`).
+  - **Cuesta** 6.61 ms por vector llegado, y 6.82 ms con el coste completo.
+  - **Carga** 11.6 postings por vector llegado, un 19 % de las de un insert de hoy.
+  - **Deja escritas** 9 726 460 aristas, un 9.6 % más que hoy.
+- **Los demás brazos** quedan fuera de la puerta y se cortan por deriva: trece tras la segunda ronda, uno tras la séptima y otro tras la decimocuarta. Ninguno se cortó por coste ni por la hora.
+
+**Lo que se comprobó antes de leer.**
+- **Los contadores no cambiaron ninguna decisión.** Los dos brazos de votos, repetidos con ellos, dan las mismas listas y búsquedas que en la cadena de las 13:35, en sus 25 medidas.
+- **No se tocó ningún brazo.** La máquina estuvo en reposo toda la cadena: al acabar llevaba 27 410 s sin uso.
+- **La regla decide con las medidas sanadas,** como en la parte 1: la fija el pre-registro de las 10:26 y la aplica el lector. Contando también las de llegada, en los dos brazos que completan tampoco quedan dos medidas seguidas fuera.
+
+**1. La fracción que hace falta: con la regla del lote, al azar, el 100 %.**
+
+Las cargas, frente al índice de hoy en la misma corrida (18.51 y 69.60). Se dan tras sanar la décima ráfaga y las dos primeras rondas, que es donde se cortó el resto. El recall, con las 10 000 queries tras la décima ráfaga (hoy: 0.9501 con ef 20 y 0.9905 con ef 160).
+
+Las dos columnas de coste son acumuladas desde el principio, en la última medida, por vector llegado:
+- **CPU:** la de la regla, y entre paréntesis la completa, que suma las búsquedas en el grafo de centroides.
+- **Postings cargados.**
+
+| brazo | completados | cargas a 0.95: b10, r1, r2 | a 0.99: b10, r1, r2 | recall con ef 20 | con ef 160 | CPU, ms | postings cargados | veredicto |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| parte 1 (F = 0) | 0 % | +15.3, +17.7, +17.8 % | +40.5, +49.4, +54.3 % | −0.0077 | −0.0038 | 2.68 | 3.87 | deriva |
+| al azar, F = 25 % | 24.8 % | +10.5, +10.1, +7.5 % | +16.4, +22.6, +20.0 % | −0.0045 | −0.0018 | 3.20 (3.27) | 35.5 | deriva |
+| al azar, F = 50 % | 49.8 % | +8.4, +5.5, +5.6 % | +11.9, +17.0, +11.0 % | −0.0022 | −0.0007 | 3.74 (3.89) | 47.6 | deriva |
+| **al azar, F = 100 %** | 100 % | **+2.5, −0.8, −0.8 %** | **−5.8, −8.4, −11.0 %** | +0.0009 | +0.0007 | 4.92 (5.20) en r2; 5.47 (5.76) en r20 | 61.1 en r2; 61.3 en r20 | **completa** |
+| detectados, N = 16 y m = 4 | 13.2 % | +7.6, +10.1, +7.7 % | +13.5, +14.0, +16.6 % | −0.0032 | −0.0012 | 2.93 (3.02) | 24.1 | deriva |
+| detectados, N = 32 y m = 8 | 18.8 % | +8.0, +7.8, +7.7 % | +15.3, +15.6, +17.0 % | −0.0027 | −0.0011 | 3.06 (3.18) | 29.3 | deriva |
+| detectados, N = 16 y m = 1 | 37.8 % | +5.2, +4.9, +5.0 % | +6.1, +5.8, −0.4 % | −0.0012 | −0.0001 | 3.48 (3.64) en r2; 3.65 (3.81) en r7 | 43.5 en r2; 43.4 en r7 | deriva, tras r7 |
+
+La puerta es +5 % a 0.95 y +10 % a 0.99. Todos los brazos van con umbral 0.5, G = 16, el núcleo de hoy y la regla de huecos enmendada. La fila de la parte 1 es de la cadena de las 13:35, con el binario anterior. Los votos, repetidos con este, salen iguales.
+
+- **El 100 % reproduce la calidad del lote.**
+  - **Las 21 medidas sanadas,** de la décima ráfaga a la vigésima ronda, quedan dentro: de −2.9 a +2.5 % a 0.95 y de −12.3 a −5.8 % a 0.99. En r20, 18.56 y 61.31 cargas: +0.3 % y −11.9 %.
+  - **El recall con las 10 000 queries** queda por encima del de hoy desde la décima ráfaga, y sube en las rondas: en r20, +0.0022 con ef 20 y +0.0013 con ef 160.
+  - **La tendencia en un recambio completo** es −0.0013 con ef 20 y −0.0006 con ef 160: recall que se gana.
+  - **Al lado, de otra invocación** (las mismas 1 000 queries, no se compara al decimal): el lote construido el 29 dio 17.32 y 75.25 cargas, y los eventos con la regla del lote, 18.10 y 61.72. El brazo queda donde los eventos.
+- **El 50 % queda fuera por poco y el 25 % lejos.** El 50 %, por 0.6 puntos a 0.95 y 1.0 a 0.99 en la segunda ronda. El 25 %, a +20 % a 0.99. Por la regla, la fracción que hace falta es la menor de las tres que completa, el 100 %. No interpolo.
+- **Detectar ahorra frente al azar,** con la misma regla.
+  - **N = 16 y m = 1 marca el 38 %** y en la segunda ronda está a +5.0 % y −0.4 %. Es mejor que el 50 % al azar (+5.6 % y +11.0 %), con menos CPU (3.48 ms contra 3.74) y menos cargas (43.5 contra 47.6).
+  - **Aguanta hasta la séptima ronda** rozando la puerta a 0.95, entre +1.9 y +5.3 %, con dos rondas a +8 %. Se corta tras tres medidas seguidas fuera.
+  - **N = 16 y m = 4 (13 %) y N = 32 y m = 8 (19 %)** quedan como el 25 % al azar a 0.95, y entre 1 y 9 puntos mejor a 0.99, con menos CPU y menos cargas.
+- **Lo que pone la regla, frente a la de la parte 2:** con la misma detección (N = 16, m = 1), completar como reciente con la regla del lote deja la segunda ronda en +5.0 % y −0.4 %. La regla de la parte 2, que completaba como antiguo contra los C mejores de los postings que le faltaban, la dejaba en +7.6 % y +26.1 %. La detección sola no cerraba, y la regla cambia mucho el resultado.
+- **Cuántos marcó cada regla de detección:** el 13.2 % (78 423 de 594 000), el 18.8 % (111 864 de 594 000) y el 37.8 % (318 176 de 841 500). Son las mismas fracciones que en la cadena de las 13:35 (13.2, 18.8 y 38.3 %). No son los mismos vectores, porque completar cambia las listas de las medidas siguientes.
+
+**2. Las búsquedas propias, con la regla de cobertura estrecha y con la ancha: ninguna completa.**
+
+Las cargas frente a hoy tras sanar la segunda ronda, y la CPU acumulada en ella, por vector llegado; la CPU de sanar es esa menos 0.69 ms de la llegada. Las aristas frente a hoy, tras la décima ráfaga y tras la segunda ronda. Los recientes sanados por cobertura, agotados y sin cubrir, en la segunda ronda.
+
+| brazo | 0.95 | 0.99 | recall en b10, ef 20 | ef 160 | CPU, ms | aristas frente a hoy, b10 y r2 | cubiertos | agotados | sin cubrir |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ef 20, estrecha | +27.0 % | +53.8 % | −0.0099 | −0.0049 | 3.22 (3.30) | −2.4 y −0.5 % | 33 576 | 15 851 | 73 |
+| ef 80, estrecha | +20.6 % | +26.9 % | −0.0063 | −0.0030 | 4.41 (4.49) | −1.2 y +0.9 % | 42 411 | 7 045 | 44 |
+| ef 160, estrecha | +13.3 % | +8.4 % | −0.0053 | −0.0022 | 5.67 (5.75) | −0.8 y +1.4 % | 45 446 | 4 038 | 16 |
+| ef 20, regla vieja | +68.0 % | +158.9 % | −0.0296 | −0.0139 | 1.84 (1.84) | −20.0 y −22.8 % | – | – | – |
+| ef 20, ancha | +13.1 % | +12.4 % | −0.0054 | −0.0025 | 7.24 (7.44) | +0.3 y +3.1 % | 21 650 | 27 199 | 651 |
+| ef 80, ancha | +10.4 % | +8.4 % | −0.0030 | −0.0013 | 8.57 (8.78) | +0.9 y +3.7 % | 39 001 | 10 241 | 258 |
+| ef 160, ancha | +7.5 % | +2.5 % | −0.0020 | −0.0007 | 9.53 (9.73) | +0.9 y +3.7 % | 45 384 | 3 977 | 139 |
+
+La regla estrecha mira 16 postings, deja 4 sin cruzar y agota a los 8 bloques. La ancha mira 64, deja 16 y agota a los 16.
+
+- **La regla ancha cuesta entre 1.7 y 2.3 veces la estrecha** con el mismo ef.
+- **A igual CPU no gana.** La estrecha con ef 160, por 5.67 ms, queda a +13.3 % y +8.4 %. La ancha con ef 20, por 7.24 ms, queda a +13.1 % y +12.4 %.
+- **La única que entra a 0.99 es la ancha con ef 160** (+2.5 %). Pasa de la CPU de un insert de hoy (9.53 ms contra 9.4) y queda fuera a 0.95 por 2.5 puntos.
+- **Las aristas, con las dos reglas, quedan cerca de las de hoy:** entre −2.4 y +3.7 %. Con la regla vieja faltaba un 20 % de las aristas y quedaban 125 000 vectores sin ninguna; con la de cobertura ya no faltan aristas, y aun así la calidad no llega.
+- **La ancha agota más.** En la búsqueda con ef 20, en la segunda ronda, más de la mitad de los recientes se asientan agotados: 16 bloques no bastan para cubrir 48 de sus 64 postings más cercanos.
+
+**3. Las dos combinaciones de votos y completar.**
+- **Con umbral 0, completa** (es el segundo brazo del veredicto).
+  - **En las rondas,** las cargas quedan entre −0.4 y +2.8 % a 0.95 y entre −8.1 y 0.0 % a 0.99. Las 21 medidas sanadas quedan dentro, sin saltos de ef.
+  - **El recall con las 10 000 queries** queda en el de hoy: −0.0003 y 0.0000 en b10, y +0.0003 y +0.0004 en r20.
+  - **Marca como mal cubiertos el 22 % de los recientes,** y completarlos cuesta 0.016 ms por vector llegado.
+- **Con umbral 0.25 no completa, por poco.**
+  - **Aguanta hasta la decimocuarta ronda.** A 0.99 queda dentro desde la primera ronda, y desde la séptima entre −3.5 y +3.1 %.
+  - **A 0.95 roza el límite:** en las rondas, entre +1.7 y +5.7 %. Queda fuera en b10 (+7.4 %) y en seis rondas, la que más por 0.7 puntos. Se corta tras r12, r13 y r14, fuera por 0.5, 0.6 y 0.1 puntos.
+  - **Cuesta** 3.64 ms por vector llegado al cortarse, y 3.78 con el coste completo.
+  - **Lo que no se ajusta:** esas distancias son del tamaño de lo que se mueve de un sorteo a otro, y la regla decide igual.
+
+**4. El coste completo de los votos y lo que leería un índice real** (pre-registro de las 13:47). Se da para los cuatro brazos con votos: los dos que quedan cerca de la puerta o dentro, y los dos de votos solos.
+
+Cada columna, acumulada y por vector llegado, en la última medida de cada brazo:
+- **CPU de la regla:** la llegada, los cruces y las completaciones.
+- **Votos usados:** la parte de la CPU de contar votos que corresponde a los recuentos que planificaron un bloque.
+- **Grafo:** buscar en el grafo de centroides los postings más cercanos a cada vector.
+- **Las filas:** dos por posting cargado, más las filas de aristas que leen los votos de postings que su bloque no carga. Se dan sin caché, y guardando las filas de la pasada de una semilla.
+- **Los KB,** con 49.0 KB una fila de miembros y 9.4 KB una de aristas.
+
+| brazo | medida | CPU de la regla, ms | votos usados | grafo | CPU completa | postings cargados | filas: sin caché | con caché | de ellas, aristas de los votos: sin caché | con caché | KB: sin caché | con caché |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| votos, umbral 0.5 | r2 | 2.75 | 0.048 | – | 2.80 | 4.34 | 18.8 | 12.2 | 10.1 | 3.5 | 348 | 286 |
+| votos, umbral 0.25 | r2 | 3.34 | 0.067 | – | 3.41 | 5.63 | 25.8 | 15.0 | 14.5 | 3.8 | 465 | 364 |
+| votos 0.25 y completar | r14 | 3.64 | 0.067 | 0.074 | 3.78 | 6.61 | 28.1 | 17.0 | 14.9 | 3.8 | 526 | 421 |
+| **votos 0 y completar** | r20 | 6.61 | 0.158 | 0.060 | **6.82** | **11.64** | **58.0** | **27.5** | 34.8 | 4.2 | **1 006** | **719** |
+| **la regla del lote, 100 %** | r20 | 5.47 | – | 0.286 | **5.76** | **61.30** | **122.6** | **122.6** | – | – | **3 580** | **3 580** |
+| un insert de hoy | – | 9.4 | – | – | – | 62 | 124 | – | – | – | unos 3 620 | – |
+
+- **Contar los votos es barato:** entre 0.05 y 0.16 ms por vector llegado.
+- **Buscar en el grafo de centroides,** con su ef 8, también:
+  - **Cuesta** entre 0.06 y 0.09 ms con k = 16, 0.21 con k = 64 y 0.29 con k = 256.
+  - **Encuentra** el 95.8, el 97.2 y el 97.1 % de los postings que encuentra la fuerza bruta.
+  - **Las corridas las sigue decidiendo la fuerza bruta.** Con el grafo, ese 3 a 4 % de diferencia podría mover la calidad, y no está medido.
+- **Las filas de aristas que leen los votos:**
+  - **Sin caché,** entre 1.1 y 1.5 veces las filas de los bloques, unas 37 a 50 por recuento de una semilla.
+  - **Guardando las de la pasada de una semilla,** bajan a 3.5 a 4.2 por vector, entre un 18 y un 40 % más que las de los bloques.
+  - **En bytes pesan poco:** una fila de aristas es la sexta parte de una carga. Con la caché, lo que leen los votos suma entre un 6 y un 13 % a lo que leen los bloques.
+- **Frente a un insert de hoy** (62 cargas y 124 filas, sin contar los vectores exactos que lee):
+  - **Los votos con umbral 0 más completar** leen el 47 % de sus filas sin caché y el 22 % con ella; en bytes, el 28 y el 20 %.
+  - **La regla del lote al 100 %** lee lo mismo que él.
+  - **Las filas son las de sanar.** Las de la llegada no están en ninguna columna.
+
+**El coste en régimen, ronda a ronda** (*mío* darlo; la regla decide con el acumulado). El acumulado desde el principio arrastra las ráfagas, que son más baratas que las rondas. En la vigésima ronda, por vector llegado:
+- **La regla del lote al 100 %:** 0.69 de llegada, 2.40 de cruces y 2.78 de completar, 5.87 ms; con el grafo, 6.15. Es el 65 % de un insert de hoy.
+- **Los votos con umbral 0 más completar:** 0.69 de llegada, 6.28 de cruces y 0.02 de completar, 6.99 ms; con los votos y el grafo, unos 7.2. Es el 77 % de un insert de hoy.
+
+**Frente a lo que esperaba.**
+- **Pre-registro de las 13:43.**
+  - **«El 100 % completa, de −3 a +3 % a 0.95 y de −15 a −5 % a 0.99, por unos 5.9 ms»:** sí, por 5.5 ms (5.8 con el coste completo).
+  - **«El 50 % entra a 0.95 y queda en el borde de 0.99, por unos 4.3 ms»:** queda fuera en las dos, por 0.6 y 1.0 puntos, y cuesta 3.7 ms.
+  - **«El 25 % queda fuera a 0.99, entre +15 y +20 %, por unos 3.5 ms»:** sí, entre +16 y +23 %, por 3.2 ms.
+  - **«N = 16 y m = 1 hace lo que el 50 % al azar por menos CPU»:** lo hace mejor. **«N = 16 y m = 4 mejora al 25 % al azar»:** a 0.99 sí; a 0.95, igual.
+  - **«La regla ancha sana con entre 1.5 y 2.5 veces la CPU de la estrecha»:** sí, entre 1.7 y 2.3.
+  - **«Sus aristas, a ±3 % de las de hoy, y las de la estrecha entre un 3 y un 10 % por debajo»:** la ancha, entre +0.3 y +3.7 %. La estrecha no queda por debajo: entre −2.4 y +1.4 %.
+  - **«A igual CPU, la ancha gana entre 2 y 5 puntos a 0.99»:** no gana.
+  - **«Con búsquedas propias, ninguna completa con la estrecha»:** sí. **«Con la ancha, ef 160 entra a 0.95 y queda fuera a 0.99 por menos de 5 puntos»:** al revés. Entra a 0.99 y queda fuera a 0.95 por 2.5 puntos, por más CPU que un insert de hoy.
+- **Pre-registro de las 13:39, las dos combinaciones.**
+  - **«Con umbral 0.25, dentro a 0.95 y fuera a 0.99, por 3.4 ms»:** al revés. A 0.99 queda dentro desde la primera ronda, y a 0.95 roza el límite, por 3.6 ms.
+  - **«Con umbral 0, dentro a 0.95 y en el borde de 0.99, por entre 5.5 y 6.5 ms»:** dentro en las dos, con holgura a 0.99, por 6.6 ms.
+- **Pre-registro de las 13:47, el coste de los votos.**
+  - **«Contar los votos, entre 0.05 y 0.2 ms»:** sí.
+  - **«El grafo, entre 0.03 y 0.1 ms con 16 o 32, y entre 0.3 y 1 con 256, coincidiendo en más del 90 %»:** sí; con 256, 0.29.
+  - **«Los votos 0.25 pasan a entre 3.4 y 3.7 ms, y la combinación a entre 3.5 y 3.9»:** sí, 3.41 y 3.50 en la segunda ronda.
+  - **«Entre 20 y 60 filas de aristas por recuento de una semilla, y entre 10 y 30 por vector llegado sin caché»:** sí, salvo los votos con umbral 0 (34.8 por vector).
+  - **«Con caché, entre un 30 y un 60 % más que las de los bloques»:** sí, salvo los votos con umbral 0 (un 18 %).
+
+**Qué dice, y es lectura mía.**
+- **Lo que completa la calidad es mirar alrededor de cada vector, no de su centroide.**
+  - **Lo hacen las dos formas que completan:** la regla del lote para todos, o votar por aristas hasta que los bloques no cambien nada y completar a quien queda mal cubierto.
+  - **Ni los bloques por centroide ni las búsquedas propias** llegan con ninguna CPU por debajo de la de un insert de hoy.
+- **La regla del lote al 100 % es, en lo que lee, el insert de hoy aplazado.**
+  - **Carga los mismos postings** que un insert de hoy, y su CPU es la de los bloques más la de la regla.
+  - **La calidad la pone la regla:** queda donde los eventos con la regla del lote del 29, que no tenían bloques. Su puerta no pasó por CPU, y a 10M tampoco ahorraban cargas.
+  - **Si no se dice ahora, se lee mal:** gana en CPU a los votos con umbral 0, y pierde en lo que lee por cinco veces.
+- **Los votos con umbral 0 más completar** son la única forma que completa y lee mucho menos que un insert de hoy. Leen un quinto de sus cargas y entre un 20 y un 28 % de sus bytes, por un 73 % de su CPU acumulada y un 77 % en régimen. Su coste es casi todo de cruzar: 6.3 ms por vector en cada ronda.
+
+**Lo que sigue.**
+- **La regla escrita no para la investigación:** algo completa.
+- **A 10M corren, por la regla de la parte 2:**
+  - **Los dos brazos que completan.**
+  - **«La más barata de las que no»,** que es la búsqueda propia con ef 20 y la regla vieja (1.84 ms). Es la que peor queda de todas, pero la regla está escrita así y la sigo.
+  - **Al lado, *mío*,** los votos con umbral 0.25 más completar, el que más cerca quedó sin completar.
+  - **Van en la fase de 10M,** después de las partes 3 y 4 a 1M.
+- **La recomendación de forma** va con el resultado de las partes 1 a 4, como pide el encargo. Las dos candidatas son las de arriba, y lo que las separa es lo que leen.
+- **Ahora, la variante por demanda a 1M,** con su pasada pequeña delante. Lleva las corridas con la regla ancha.
+- **Archivado** en `testdata/bench/block-healing/part2/`:
+  - La salida de la cadena: `chain-b-1m.out.txt`.
+  - Las tablas con todas las medidas de cada brazo, con el coste completo: `1m/part2-b.md`.
+  - Los datos: `1m/part2-b.json` y `1m/part2-b-points.json`.
+  - El registro: `1m/part2-b.log.txt`.
+  - El código con que corrió, en `cb31e76b01` de la rama local de diagnóstico: los dos ficheros del simulador, el guion y el lector.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

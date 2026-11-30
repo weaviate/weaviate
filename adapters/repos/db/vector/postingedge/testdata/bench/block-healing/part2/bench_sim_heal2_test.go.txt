@@ -44,17 +44,27 @@ import (
 //	   covered, with the rule of the batch builder:
 //	   theta:kernel:G:complete=N/m (complete);
 //	d. the block chosen by a search: own:ef, the own searches of the variant
-//	   by demand in place of the blocks (healOwn, bench_sim_demand_test.go).
+//	   by demand in place of the blocks (healOwn, bench_sim_demand_test.go),
+//	   with the rule of coverage of its amendment; own:ef:old with the rule
+//	   as first written.
 
 // simHealPairsVotes is the word of an arm whose pairs are chosen by votes.
 const simHealPairsVotes = "votes"
 
-// parseSimHealOwn reads an arm that heals by own searches, own:ef: ef a
-// number, or p95 for the smallest ef that gives 0.95 on the index of today.
+// parseSimHealOwn reads an arm that heals by own searches, own:ef[:old|:wide]:
+// ef a number, or p95 for the smallest ef that gives 0.95 on the index of
+// today; old for the rule as first written, by which a recent vector is
+// healed, and wide for the rule of coverage with the wider reach.
 func parseSimHealOwn(t *testing.T, name string, parts []string) simHealArm {
 	t.Helper()
-	require.Len(t, parts, 2, "arm %s: own:ef", name)
-	arm := simHealArm{Name: name, Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true}
+	require.True(t, len(parts) == 2 || (len(parts) == 3 && (parts[2] == simDemandOld || parts[2] == simDemandWide)),
+		"arm %s: own:ef[:old|:wide]", name)
+	arm := simHealArm{
+		Name: name, Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true,
+		OwnOld: len(parts) == 3 && parts[2] == simDemandOld, OwnWide: len(parts) == 3 && parts[2] == simDemandWide,
+	}
+	rule := simDemandRuleOf(arm.OwnWide)
+	arm.CoverNearest, arm.CoverUncovered, arm.CoverExhausted = rule.Nearest, rule.Uncovered, rule.Exhausted
 	if parts[1] == "p95" {
 		arm.OwnEF95 = true
 		return arm
@@ -109,21 +119,33 @@ func simHealOwnArms(t *testing.T, h *simHeal, plan *simHealPlan, arms []simHealA
 			s := h.s
 			plan.demand = &simDemand{
 				h: h, ctx: context.Background(), k: 10, calm: make([]uint8, s.keys), stamp: make([]uint32, len(s.members)),
-				tops: make([]topK, runtime.GOMAXPROCS(0)),
+				tops: make([]topK, runtime.GOMAXPROCS(0)), width: simDemandRuleOf(false).Nearest,
 			}
+		}
+		if arms[i].OwnWide {
+			plan.demand.width = max(plan.demand.width, simDemandRuleOf(true).Nearest)
 		}
 	}
 }
 
 // healOwn heals what has just arrived with searches of the worker's own, as
-// the run by own searches of the variant by demand does: from the recent
-// vector that has waited longest, at the ef of the arm, each crossing what it
-// loaded, until no recent vector is left. What the crossings did goes to work
-// as blocks, and the searches with their CPU next to them.
+// the run by own searches of the variant by demand does (simDemandRun.byOwn):
+// from the recent vector that has waited longest among those that have not
+// been the query of one yet, at the ef of the arm, each crossing what it
+// loaded, a recent vector healed when covered or exhausted, until no recent
+// vector is left to start from; those still recent then are settled, left
+// uncovered. With old, the rule as first written, and the same vector again
+// until it is healed. What the crossings did goes to work as blocks, the
+// searches with their CPU next to them, and how the vectors were healed.
 func (d *simDemand) healOwn(t *testing.T, arm simHealArm, label string, ids []uint32, work *simHealWork) {
 	t.Helper()
 	d.waiting = append(d.waiting[:0], ids...)
 	d.cursor = 0
+	d.oldRule, d.coverOnly = arm.OwnOld, false
+	d.rule = simDemandRule{Nearest: arm.CoverNearest, Uncovered: arm.CoverUncovered, Exhausted: arm.CoverExhausted}
+	detect := d.detectSeconds
+	work.GraphCover = work.GraphCover.plus(d.prepare(t, ids))
+	work.OwnDetect += d.detectSeconds - detect
 	begin, told := time.Now(), time.Now()
 	for {
 		crossing := time.Now()
@@ -152,7 +174,15 @@ func (d *simDemand) healOwn(t *testing.T, arm simHealArm, label string, ids []ui
 				work.OwnSearches, time.Since(begin).Round(time.Second))
 		}
 	}
+	d.settleLeft()
+	hl := d.healedSoFar()
+	work.OwnHealing = hl
 	work.Healed = true
+	t.Logf("%s, %s: own searches done, healed by the rule of %s, %d: %d covered, %d exhausted after %d blocks, %d left "+
+		"uncovered, %d by the old rule | edges a healed vector %.2f (covered %.2f, exhausted %.2f, left %.2f, old rule "+
+		"%.2f), %d with none, %.2f blocks crossed a healed vector | %.1f s finding the nearest postings", arm.Name, label,
+		hl.Rule, hl.Healed, hl.Covered, hl.Exhausted, d.rule.Exhausted, hl.Left, hl.OldRule, hl.Edges, hl.EdgesCovered,
+		hl.EdgesExhausted, hl.EdgesLeft, hl.EdgesOld, hl.NoEdge, hl.Crossings, work.OwnDetect)
 }
 
 // simHealVote is a posting the recent vectors of another vote for: how many
@@ -179,19 +209,47 @@ type simHealCand struct {
 // many they are; bad is the vectors badly covered, by their place among those
 // checked; cands and candN what each kept and compared exactly; stamp holds
 // gen for the postings the completion of a posting loads; tops is the working
-// memory of the workers.
+// memory of the workers. detectRows has, by vector checked, the N postings
+// nearest to it, for the search through the centroid graph next to them.
+//
+// Of the votes, counters only: by open posting, the lists its last recount
+// read in the first hop, of recent and of old entries, the entries of the
+// second hop, and rows the distinct postings of its old entries of the first
+// hop but its own; seen, by posting, those rows read since the pass of the
+// posting as a seed began; rstamp and rgen are the working sets of the
+// workers.
+//
+// Of the completions with the rule of the batch: checks the recent vectors
+// of the posting that settles, look those whose nearest postings are found,
+// chosen the places among look of those completed, and near, by vector of
+// look, its nearest postings (nearN of them), nearest first.
 type simHeal2 struct {
-	voted   [][]simHealVote
-	counts  [][]uint32
-	touched [][]uint32
-	missing []uint32
-	missed  []int32
-	bad     []int32
-	cands   []simHealCand
-	candN   []int32
-	stamp   []uint32
-	gen     uint32
-	tops    []topK
+	voted      [][]simHealVote
+	counts     [][]uint32
+	touched    [][]uint32
+	missing    []uint32
+	missed     []int32
+	bad        []int32
+	cands      []simHealCand
+	candN      []int32
+	stamp      []uint32
+	gen        uint32
+	tops       []topK
+	detectRows []uint32
+
+	voteFirstRecent []int64
+	voteFirstOld    []int64
+	voteSecond      []int64
+	voteRows        [][]uint32
+	voteSeen        [][]uint32
+	rstamp          [][]uint32
+	rgen            []uint32
+
+	checks []uint32
+	look   []uint32
+	chosen []int32
+	near   []uint32
+	nearN  []int32
 }
 
 // isCrossed tells whether p is crossed with q since p last changed, rank the
@@ -209,6 +267,8 @@ func (h *simHeal) isCrossed(p, q uint32, rank int) bool {
 // the provisional one at first, and for the postings that hold the entries of
 // those entries; its own posting takes no vote. The postings voted for are
 // left the most voted first, and of two with as many the nearer by centroid.
+// What each recount read is counted on the side (simHeal2), and decides
+// nothing.
 func (h *simHeal) vote() {
 	s, postingOf, p2 := h.s, h.b.postingOf, &h.p2
 	workers := runtime.GOMAXPROCS(0)
@@ -218,20 +278,43 @@ func (h *simHeal) vote() {
 		for w := range p2.counts {
 			p2.counts[w] = make([]uint32, len(s.members))
 		}
+		p2.voteFirstRecent, p2.voteFirstOld = make([]int64, len(s.members)), make([]int64, len(s.members))
+		p2.voteSecond, p2.voteRows = make([]int64, len(s.members)), make([][]uint32, len(s.members))
+		p2.voteSeen = make([][]uint32, len(s.members))
+		p2.rstamp, p2.rgen = make([][]uint32, workers), make([]uint32, workers)
+		for w := range p2.rstamp {
+			p2.rstamp[w] = make([]uint32, len(s.members))
+		}
 	}
 	open := h.order
 	dot := distancer.NewCosineDistanceProvider()
 	s.parallelBy(len(open), 4, func(worker, from, to int) {
 		counts, touched := p2.counts[worker], p2.touched[worker]
+		rstamp, rgen := p2.rstamp[worker], p2.rgen[worker]
 		for i := from; i < to; i++ {
 			p := open[i]
 			touched = touched[:0]
+			rgen++
+			rows := p2.voteRows[p][:0]
+			var firstRecent, firstOld, second int64
 			for _, id := range s.members[p] {
 				v := uint32(id)
 				if !h.recent[v] {
 					continue
 				}
 				for _, u := range s.to[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])] {
+					// The counters: a recent entry's list is in the memory of
+					// the worker, an old one's is read from its edges row.
+					if h.recent[u] {
+						firstRecent++
+					} else {
+						firstOld++
+						if q := postingOf[u]; q != p && rstamp[q] != rgen {
+							rstamp[q] = rgen
+							rows = append(rows, q)
+						}
+					}
+					second += int64(h.held[u])
 					if q := postingOf[u]; q != p {
 						if counts[q] == 0 {
 							touched = append(touched, q)
@@ -248,6 +331,7 @@ func (h *simHeal) vote() {
 					}
 				}
 			}
+			p2.voteFirstRecent[p], p2.voteFirstOld[p], p2.voteSecond[p], p2.voteRows[p] = firstRecent, firstOld, second, rows
 			list := p2.voted[p][:0]
 			for _, q := range touched {
 				list = append(list, simHealVote{p: q, votes: counts[q], rank: int32(h.b.rank(p, q))})
@@ -275,8 +359,49 @@ func (h *simHeal) vote() {
 			})
 			p2.voted[p] = list
 		}
-		p2.touched[worker] = touched
+		p2.touched[worker], p2.rgen[worker] = touched, rgen
 	})
+}
+
+// voteUsed counts, on the side, the recount of the votes of a seed that has
+// just planned its block: the lists it read, and the edges rows of the
+// postings of its old entries, with no cache and with the cache of the pass
+// of the seed, and those of them its block loads anyway.
+func (h *simHeal) voteUsed(seed uint32, block []uint32) {
+	w, p2 := h.roundWork, &h.p2
+	if w == nil {
+		return
+	}
+	w.VoteUsedRecounts++
+	w.VoteUsedListsRecent += p2.voteFirstRecent[seed]
+	w.VoteUsedListsOld += p2.voteFirstOld[seed]
+	w.VoteUsedSecondHop += p2.voteSecond[seed]
+	seen := p2.voteSeen[seed]
+	for _, q := range p2.voteRows[seed] {
+		loaded := slices.Contains(block, q)
+		w.VoteRowsNoCache++
+		if loaded {
+			w.VoteRowsNoCacheBlock++
+		}
+		at, found := slices.BinarySearch(seen, q)
+		if found {
+			continue
+		}
+		seen = slices.Insert(seen, at, q)
+		w.VoteRowsCache++
+		if loaded {
+			w.VoteRowsCacheBlock++
+		}
+	}
+	p2.voteSeen[seed] = seen
+}
+
+// forgetVoteRows empties the cache of the edges rows of the pass of a
+// posting as a seed: it settled or reopened.
+func (h *simHeal) forgetVoteRows(p uint32) {
+	if int(p) < len(h.p2.voteSeen) {
+		h.p2.voteSeen[p] = h.p2.voteSeen[p][:0]
+	}
 }
 
 // pickVotes gives the postings an open posting would take in its next block
@@ -319,7 +444,22 @@ func (h *simHeal) planVotes() int {
 			h.order = append(h.order, p)
 		}
 	}
+	// The CPU of counting the votes is taken around it alone, and with it
+	// what every recount read: counters only.
+	before, errBefore := readDiagRusage()
 	h.vote()
+	after, errAfter := readDiagRusage()
+	if w := h.roundWork; w != nil {
+		if errBefore == nil && errAfter == nil {
+			w.VoteCPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+		}
+		w.VoteRecounts += int64(len(h.order))
+		for _, p := range h.order {
+			w.VoteListsRecent += h.p2.voteFirstRecent[p]
+			w.VoteListsOld += h.p2.voteFirstOld[p]
+			w.VoteSecondHop += h.p2.voteSecond[p]
+		}
+	}
 	h.order = h.seeds(h, h.order)
 	h.round++
 	h.posts, h.pairs, h.tasks = h.posts[:0], h.pairs[:0], h.tasks[:0]
@@ -367,6 +507,7 @@ func (h *simHeal) planVotes() int {
 		}
 		h.made[seed]++
 		block := h.posts[task.first:]
+		h.voteUsed(seed, block)
 		for a := 1; a < len(block); a++ {
 			nexts[a] = 0
 			if p := block[a]; h.recents[p] > 0 {
@@ -427,6 +568,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
 	// Who is badly covered.
 	detecting := time.Now()
 	p2.missing, p2.missed = resized(p2.missing, len(checked)*n), resized(p2.missed, len(checked))
+	p2.detectRows = resized(p2.detectRows, len(checked)*n)
 	dot := distancer.NewCosineDistanceProvider()
 	s.parallelBy(len(checked), 16, func(worker, from, to int) {
 		top := &p2.tops[worker]
@@ -440,7 +582,12 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
 				}
 			}
 			count := 0
-			for _, near := range top.sorted() {
+			row := p2.detectRows[i*n : (i+1)*n]
+			for j := range row {
+				row[j] = simDemandNoPosting
+			}
+			for j, near := range top.sorted() {
+				row[j] = uint32(near.id)
 				if q := uint32(near.id); q != own && !h.isCrossed(own, q, h.b.rank(own, q)) {
 					p2.missing[i*n+count] = q
 					count++
@@ -451,6 +598,10 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
 	})
 	work.CompleteDetect += time.Since(detecting).Seconds()
 	work.CompleteChecked += int64(len(checked))
+	// The same postings through the centroid graph, counters only.
+	work.GraphDetect = work.GraphDetect.plus(s.graphNearest(t, checked, n, func(i int) []uint32 {
+		return p2.detectRows[i*n : (i+1)*n]
+	}))
 
 	// The badly covered, and what the completion of each posting loads: the
 	// postings missing for at least one of its vectors.
@@ -568,6 +719,373 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
 	work.CompleteExact += exactDists.Load()
 }
 
+// simNearestGraph is the search of the postings nearest to vectors through
+// the centroid graph of the index, as a search or an insert does it
+// (centroidIndex.nearest: ef centroidEF, limit k), next to the brute force
+// over the centroids, which is what decides: the searches, the postings the
+// brute force found for them (k each, fewer when the copy has fewer), how
+// many of those the graph found too, and the process CPU of the searches
+// alone, user and system. Counters only.
+type simNearestGraph struct {
+	Searches int64   `json:"searches"`
+	Asked    int64   `json:"postingsByBruteForce"`
+	Agree    int64   `json:"postingsAlsoByTheGraph"`
+	CPU      float64 `json:"cpuSeconds"`
+}
+
+// plus adds o to g and gives g, made when it was nil and o has searches.
+func (g *simNearestGraph) plus(o simNearestGraph) *simNearestGraph {
+	if o.Searches == 0 {
+		return g
+	}
+	if g == nil {
+		g = &simNearestGraph{}
+	}
+	g.Searches += o.Searches
+	g.Asked += o.Asked
+	g.Agree += o.Agree
+	g.CPU += o.CPU
+	return g
+}
+
+// simNearestGraphChunk is the most vectors whose searches of the centroid
+// graph are kept at once, before they are compared with the brute force.
+const simNearestGraphChunk = 1 << 15
+
+// graphNearest searches the centroid graph of the copy for the k postings
+// nearest to each of the vectors, on every processor, with the process CPU
+// taken around the searches alone, and then counts how many of brute(i), the
+// nearest by brute force of vector i (simDemandNoPosting ends them when they
+// are fewer), the graph found too. Nothing is decided by it.
+func (s *simIndex) graphNearest(t *testing.T, vectors []uint32, k int, brute func(i int) []uint32) simNearestGraph {
+	t.Helper()
+	var out simNearestGraph
+	if len(vectors) == 0 || k <= 0 {
+		return out
+	}
+	ctx := context.Background()
+	found := make([][]uint64, min(len(vectors), simNearestGraphChunk))
+	var want []uint32
+	var failed atomic.Pointer[error]
+	for from := 0; from < len(vectors); from += simNearestGraphChunk {
+		chunk := vectors[from:min(from+simNearestGraphChunk, len(vectors))]
+		before, err := readDiagRusage()
+		require.NoError(t, err)
+		s.parallelBy(len(chunk), 16, func(_, lo, hi int) {
+			for i := lo; i < hi; i++ {
+				if failed.Load() != nil {
+					return
+				}
+				ids, err := s.g.st.centroids.nearest(ctx, s.vec(chunk[i]), k)
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				found[i] = ids
+			}
+		})
+		after, err := readDiagRusage()
+		require.NoError(t, err)
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		out.CPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+		for i := range chunk {
+			want = want[:0]
+			for _, q := range brute(from + i) {
+				if q != simDemandNoPosting {
+					want = append(want, q)
+				}
+			}
+			slices.Sort(want)
+			for _, id := range found[i] {
+				if _, ok := slices.BinarySearch(want, uint32(id)); ok {
+					out.Agree++
+				}
+			}
+			out.Asked += int64(len(want))
+			found[i] = nil
+		}
+		out.Searches += int64(len(chunk))
+	}
+	return out
+}
+
+// parseSimHealBatch reads the word batch=F or batch=N/m of an arm: F per cent
+// of the recent vectors of a posting that settles completed with the rule of
+// the batch, drawn by a hash of their id; or those the detection of
+// complete=N/m marks. It tells whether the word is that one.
+func parseSimHealBatch(t *testing.T, name, word string) (f, n, m int, ok bool) {
+	t.Helper()
+	rest, found := strings.CutPrefix(word, "batch=")
+	if !found {
+		return 0, 0, 0, false
+	}
+	if first, second, split := strings.Cut(rest, "/"); split {
+		var err error
+		n, err = strconv.Atoi(first)
+		require.NoError(t, err, "arm %s", name)
+		m, err = strconv.Atoi(second)
+		require.NoError(t, err, "arm %s", name)
+		require.True(t, n >= 1 && n <= simGroupMax && m >= 1 && m <= n,
+			"arm %s: batch=N/m, with N from 1 to %d and m from 1 to N", name, simGroupMax)
+		return 0, n, m, true
+	}
+	f, err := strconv.Atoi(rest)
+	require.NoError(t, err, "arm %s", name)
+	require.True(t, f >= 1 && f <= 100, "arm %s: batch=F, with F per cent from 1 to 100", name)
+	return f, 0, 0, true
+}
+
+// simHealBatchPicks tells whether the vector of a doc id is drawn for a
+// completion with probability f per cent: by a fixed hash of the id
+// (splitmix64), which depends neither on the order nor on the workers.
+func simHealBatchPicks(id uint32, f int) bool {
+	z := uint64(id) + 0x9e3779b97f4a7c15
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	z ^= z >> 31
+	return int(z%100) < f
+}
+
+// batchSelect lays out who of posting p is looked at for a completion with
+// the rule of the batch: its recent vectors not on a provisional list, as
+// they are listed, are checked (h.p2.checks); of them, the drawn by the hash
+// of their id (batch=F), or with a detection all, have their nearest
+// postings found (h.p2.look).
+func (h *simHeal) batchSelect(p uint32) {
+	p2, f := &h.p2, h.arm.BatchF
+	p2.checks, p2.look = p2.checks[:0], p2.look[:0]
+	for _, id := range h.s.members[p] {
+		if v := uint32(id); h.recent[v] && !h.prov[v] {
+			p2.checks = append(p2.checks, v)
+			if f == 0 || simHealBatchPicks(v, f) {
+				p2.look = append(p2.look, v)
+			}
+		}
+	}
+}
+
+// simHealBatchReach is the rule of the batch at the size of the copy: the
+// postings nearest to a vector whose members are its candidates, and how
+// many of them, the best by code, are compared exactly. As the batch builder
+// and the events of the 29th take them: 256 and 64 at 1M, 320 and 256 at 10M.
+func simHealBatchReach(vectors int) (postings, exact int) {
+	if vectors > 5_000_000 {
+		return 320, 256
+	}
+	return 256, 64
+}
+
+// completeBatch completes, just before posting p settles, those of its
+// recent vectors the arm draws (batch=F, simHealBatchPicks) or the detection
+// of part 2 marks as badly covered (batch=N/m: of the N postings nearest to
+// the vector, m or more not crossed with p since it last changed), with the
+// rule of the batch, as the batch builder (buildEdges) and the events of the
+// 29th connect a vector. Its candidates are the members of the postings
+// nearest to it by its own distance to the centroids, by brute force, p with
+// them; they are ranked with the kernel of today against its exact vector,
+// and the best of them compared exactly (simHealBatchReach). Every pair
+// compared is offered to the list of the vector, still recent, which so keeps
+// the 16 nearest of all it was offered, those of p included; and to the list
+// of the other, by the rules of part 1: an old vector of p takes no offer
+// from p, a recent one takes it in its list, and one on its provisional list
+// takes none. The completed of p go together: the postings they load are
+// counted once each, p not among them. No pair of postings is noted as
+// crossed. The ranking is done on every processor with no list read, and the
+// offers after it on one thread, in the order of the members of p. Looking
+// for the nearest postings is timed apart and in no CPU, as for the
+// completions of part 2; the same through the centroid graph is counted on
+// the side (graphNearest).
+func (h *simHeal) completeBatch(p uint32) {
+	t, work := h.roundT, h.roundWork
+	t.Helper()
+	s, postingOf, p2 := h.s, h.b.postingOf, &h.p2
+	if len(p2.tops) == 0 {
+		p2.tops, p2.stamp = make([]topK, runtime.GOMAXPROCS(0)), make([]uint32, len(s.members))
+	}
+	group, rescue := simHealBatchReach(s.count)
+	group = min(group, len(s.live))
+	n, m := h.arm.BatchN, h.arm.BatchM
+
+	h.batchSelect(p)
+	work.CompleteChecked += int64(len(p2.checks))
+	if len(p2.look) == 0 {
+		return
+	}
+	width := max(group, n)
+	detecting := time.Now()
+	p2.near, p2.nearN = resized(p2.near, len(p2.look)*width), resized(p2.nearN, len(p2.look))
+	dot := distancer.NewCosineDistanceProvider()
+	s.parallelBy(len(p2.look), 4, func(worker, from, to int) {
+		top := &p2.tops[worker]
+		for i := from; i < to; i++ {
+			vector := s.vec(p2.look[i])
+			top.reset(width)
+			for _, q := range s.live {
+				if dist, _ := dot.SingleDist(vector, s.centroids[q]); dist < top.worst() {
+					top.push(uint64(q), dist)
+				}
+			}
+			row := p2.near[i*width : (i+1)*width]
+			k := 0
+			for _, near := range top.sorted() {
+				row[k] = uint32(near.id)
+				k++
+			}
+			for j := k; j < width; j++ {
+				row[j] = simDemandNoPosting
+			}
+			p2.nearN[i] = int32(k)
+		}
+	})
+	work.CompleteDetect += time.Since(detecting).Seconds()
+	rowOf := func(i, k int) []uint32 {
+		return p2.near[i*width : i*width+min(k, int(p2.nearN[i]))]
+	}
+
+	// Who is completed: every one drawn, or the badly covered.
+	p2.chosen = p2.chosen[:0]
+	if n == 0 {
+		for i := range p2.look {
+			p2.chosen = append(p2.chosen, int32(i))
+		}
+	} else {
+		for i, v := range p2.look {
+			own, missed := postingOf[v], 0
+			for _, q := range rowOf(i, n) {
+				if q != own && !h.isCrossed(own, q, h.b.rank(own, q)) {
+					missed++
+				}
+			}
+			if missed >= m {
+				p2.chosen = append(p2.chosen, int32(i))
+			}
+		}
+		work.CompleteBad += int64(len(p2.chosen))
+		work.GraphDetect = work.GraphDetect.plus(s.graphNearest(t, p2.look, n, func(i int) []uint32 {
+			return rowOf(i, n)
+		}))
+	}
+	work.CompleteDone += int64(len(p2.chosen))
+	if len(p2.chosen) == 0 {
+		return
+	}
+	work.Completions++
+	p2.gen++
+	completed := make([]uint32, len(p2.chosen))
+	for b, i := range p2.chosen {
+		completed[b] = p2.look[i]
+		for _, q := range rowOf(int(i), group) {
+			if q != p && p2.stamp[q] != p2.gen {
+				p2.stamp[q] = p2.gen
+				work.CompleteLoads++
+			}
+		}
+	}
+	work.GraphBatch = work.GraphBatch.plus(s.graphNearest(t, completed, group, func(b int) []uint32 {
+		return rowOf(int(p2.chosen[b]), group)
+	}))
+
+	// The ranking: every vector completed on its own, nothing written but
+	// what it kept.
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	words, quantizer := s.words, h.b.quantizer
+	p2.cands, p2.candN = resized(p2.cands, len(p2.chosen)*rescue), resized(p2.candN, len(p2.chosen))
+	var failed atomic.Pointer[error]
+	var codeDists, exactDists atomic.Int64
+	inf := float32(math.Inf(1))
+	s.parallelBy(len(p2.chosen), 1, func(worker, from, to int) {
+		top := &p2.tops[worker]
+		var ranked, compared int64
+		for b := from; b < to; b++ {
+			if failed.Load() != nil {
+				return
+			}
+			i := int(p2.chosen[b])
+			v := p2.look[i]
+			vector := s.vec(v)
+			estimator := quantizer.NewEstimator(vector)
+			top.reset(rescue)
+			worst := inf
+			scan := func(q uint32) bool {
+				codes := s.codes[q]
+				for at, id := range s.members[q] {
+					if uint32(id) == v {
+						continue
+					}
+					dist, err := estimator.Distance(codes[at*words : (at+1)*words])
+					if err != nil {
+						failed.Store(&err)
+						return false
+					}
+					if dist <= worst {
+						top.push(id, dist)
+						worst = top.worst()
+					}
+				}
+				ranked += int64(len(s.members[q]))
+				return true
+			}
+			own := false
+			for _, q := range rowOf(i, group) {
+				own = own || q == p
+				if !scan(q) {
+					return
+				}
+			}
+			if !own && !scan(p) {
+				return
+			}
+			kept := p2.cands[b*rescue : b*rescue : (b+1)*rescue]
+			for _, candidate := range top.items {
+				dist, err := s.g.provider.SingleDist(vector, s.vec(uint32(candidate.id)))
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				kept = append(kept, simHealCand{u: uint32(candidate.id), dist: dist})
+			}
+			p2.candN[b] = int32(len(kept))
+			compared += int64(len(kept))
+		}
+		codeDists.Add(ranked)
+		exactDists.Add(compared)
+	})
+	if err := failed.Load(); err != nil {
+		require.NoError(t, *err)
+	}
+
+	// The offers, one vector completed after another.
+	for b, i := range p2.chosen {
+		v := p2.look[i]
+		for _, candidate := range p2.cands[b*rescue : b*rescue+int(p2.candN[b])] {
+			u := candidate.u
+			same := postingOf[u] == p
+			if h.offer(v, u, candidate.dist, same) {
+				work.CompleteEntered++
+			}
+			switch {
+			case h.prov[u]:
+			case same:
+				if h.recent[u] && h.offer(u, v, candidate.dist, true) {
+					work.CompleteEntered++
+				}
+			default:
+				if h.offer(u, v, candidate.dist, false) {
+					work.CompleteEntered++
+				}
+			}
+		}
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	work.CompleteCPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+	work.CompleteCode += codeDists.Load()
+	work.CompleteExact += exactDists.Load()
+}
+
 // TestSimHealPart2 checks the pieces of part 2 that need no index: the arms
 // it adds as they are read, the stop rule with no threshold, and the record
 // of what a posting is crossed with when the other is not among its nearest.
@@ -586,11 +1104,38 @@ func TestSimHealPart2(t *testing.T) {
 		{name: "0.5:hoy:16:complete=16/4", want: simHealArm{
 			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, CompleteN: 16, CompleteM: 4,
 		}},
+		{name: "0.25:hoy:16:votes:complete=16/1", want: simHealArm{
+			Theta: 0.25, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
+			CompleteM: 1,
+		}},
 		{name: "0.5:hoy:16:48:complete=32/8:edgeholes", want: simHealArm{
 			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 48, Holes: simHealHolesEdgeHoles, CompleteN: 32, CompleteM: 8,
 		}},
-		{name: "own:p95", want: simHealArm{Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF95: true}},
-		{name: "own:80", want: simHealArm{Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF: 80}},
+		{name: "own:p95", want: simHealArm{
+			Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF95: true,
+			CoverNearest: 16, CoverUncovered: 4, CoverExhausted: 8,
+		}},
+		{name: "own:80", want: simHealArm{
+			Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF: 80,
+			CoverNearest: 16, CoverUncovered: 4, CoverExhausted: 8,
+		}},
+		{name: "own:p95:old", want: simHealArm{
+			Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF95: true, OwnOld: true,
+			CoverNearest: 16, CoverUncovered: 4, CoverExhausted: 8,
+		}},
+		{name: "own:160:wide", want: simHealArm{
+			Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF: 160, OwnWide: true,
+			CoverNearest: 64, CoverUncovered: 16, CoverExhausted: 16,
+		}},
+		{name: "0.5:hoy:16:batch=100", want: simHealArm{
+			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, BatchF: 100,
+		}},
+		{name: "0.5:hoy:16:batch=25", want: simHealArm{
+			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, BatchF: 25,
+		}},
+		{name: "0.5:hoy:16:batch=32/8", want: simHealArm{
+			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, BatchN: 32, BatchM: 8,
+		}},
 	}
 	for _, test := range arms {
 		test.want.Name = test.name
@@ -626,4 +1171,47 @@ func TestSimHealPart2(t *testing.T) {
 	h.selfDone, h.far, h.made = make([]bool, 3), make([]int32, 3), make([]int32, 3)
 	h.reopen(1)
 	require.False(t, h.isCrossed(1, 2, 70) || h.isCrossed(1, 0, -1), "a posting that changes has every pair to cross again")
+}
+
+// TestSimHealBatchDraw checks, with no index, who the rule of the batch looks
+// at: with batch=100 every recent vector of a posting that settles but one on
+// its provisional list, and the draw by the hash of the id stable (the same
+// id, the same choice, whatever the order) and near its fraction.
+func TestSimHealBatchDraw(t *testing.T) {
+	h := &simHeal{
+		s:      &simIndex{members: [][]uint64{{0, 1, 2, 3, 4, 5}}},
+		recent: []bool{true, true, false, true, true, true}, prov: []bool{false, false, false, false, true, false},
+		arm: simHealArm{BatchF: 100},
+	}
+	h.batchSelect(0)
+	require.Equal(t, []uint32{0, 1, 3, 5}, h.p2.checks, "the recent vectors not on a provisional list")
+	require.Equal(t, []uint32{0, 1, 3, 5}, h.p2.look, "with 100 % every one of them")
+	h.arm = simHealArm{BatchN: 16, BatchM: 4}
+	h.batchSelect(0)
+	require.Equal(t, []uint32{0, 1, 3, 5}, h.p2.look, "with a detection every one is looked at")
+
+	for _, f := range []int{25, 50} {
+		drawn := 0
+		for id := uint32(0); id < 100000; id++ {
+			first := simHealBatchPicks(id, f)
+			require.Equal(t, first, simHealBatchPicks(id, f), "id %d, %d %%: the same choice", id, f)
+			require.True(t, !first || simHealBatchPicks(id, 100), "id %d", id)
+			require.False(t, simHealBatchPicks(id, 0), "id %d: 0 %% draws nobody", id)
+			if first {
+				drawn++
+			}
+		}
+		require.InDelta(t, float64(f), float64(drawn)/1000, 1, "%d %%: the share drawn of 100 000 ids", f)
+	}
+	// Drawing in another order draws the same.
+	h.arm = simHealArm{BatchF: 50}
+	h.s.members[0] = []uint64{5, 3, 1, 0}
+	h.batchSelect(0)
+	var want []uint32
+	for _, v := range []uint32{5, 3, 1, 0} {
+		if simHealBatchPicks(v, 50) {
+			want = append(want, v)
+		}
+	}
+	require.Equal(t, want, h.p2.look)
 }

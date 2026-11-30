@@ -98,11 +98,17 @@ const (
 // of its own: with votes the pairs of a block are chosen by the edges already
 // made and not by the centroids (Pairs); with complete=N/m the vectors of a
 // posting that settles are completed when m or more of the N postings nearest
-// to them were not crossed with it (CompleteN, CompleteM); and own:ef, with
-// no threshold, heals with searches of the worker's own at that ef in place
-// of the blocks (Own, OwnEF; p95 is the ef that gives 0.95 on the index of
-// today). A threshold of 0 settles a posting only after a block of its own
-// that puts no entry at all.
+// to them were not crossed with it (CompleteN, CompleteM); and own:ef[:old],
+// with no threshold, heals with searches of the worker's own at that ef in
+// place of the blocks (Own, OwnEF; p95 is the ef that gives 0.95 on the index
+// of today), a recent vector healed by the rule of coverage of the variant by
+// demand (its three numbers in CoverNearest, CoverUncovered, CoverExhausted;
+// with wide the wider reach), or with old by the rule as first written
+// (OwnOld). With batch=F or batch=N/m the recent vectors of a posting are
+// completed with the rule of the batch just before it settles: F per cent of
+// them drawn by a hash of their id, or the badly covered by the detection of
+// complete=N/m (BatchF; BatchN, BatchM). A threshold of 0 settles a posting
+// only after a block of its own that puts no entry at all.
 type simHealArm struct {
 	Name      string  `json:"arm"`
 	Theta     float64 `json:"theta"`
@@ -116,6 +122,21 @@ type simHealArm struct {
 	Own       bool    `json:"ownSearches,omitempty"`
 	OwnEF     int     `json:"efOfTheOwnSearches,omitempty"`
 	OwnEF95   bool    `json:"ownSearchesAtTheEfOf95,omitempty"`
+	OwnOld    bool    `json:"ownOldHealingRule,omitempty"`
+	OwnWide   bool    `json:"ownWideCoverage,omitempty"`
+	// The numbers of the rule of coverage of an arm by own searches, and of
+	// the completion with the rule of the batch.
+	CoverNearest   int `json:"ownCoverNearestPostings,omitempty"`
+	CoverUncovered int `json:"ownCoverUncoveredAtMost,omitempty"`
+	CoverExhausted int `json:"ownCoverExhaustedAfterBlocks,omitempty"`
+	BatchF         int `json:"batchPercent,omitempty"`
+	BatchN         int `json:"batchNearest,omitempty"`
+	BatchM         int `json:"batchMissing,omitempty"`
+}
+
+// batch tells an arm that completes with the rule of the batch.
+func (a *simHealArm) batch() bool {
+	return a.BatchF > 0 || a.BatchN > 0
 }
 
 func parseSimHealArm(t *testing.T, name string) simHealArm {
@@ -126,10 +147,12 @@ func parseSimHealArm(t *testing.T, name string) simHealArm {
 	}
 	// The words after the numbers, in any order.
 	holes, pairs, completeN, completeM := simHealHolesEdges, "", 0, 0
+	batchF, batchN, batchM := 0, 0, 0
 words:
 	for len(parts) > 2 {
 		last := parts[len(parts)-1]
 		n, m, complete := parseSimHealComplete(t, name, last)
+		f, bn, bm, batch := parseSimHealBatch(t, name, last)
 		switch {
 		case last == simHealHolesHeld16 || last == simHealHolesEdgeHoles:
 			holes = last
@@ -137,15 +160,20 @@ words:
 			pairs = last
 		case complete:
 			completeN, completeM = n, m
+		case batch:
+			batchF, batchN, batchM = f, bn, bm
 		default:
 			break words
 		}
 		parts = parts[:len(parts)-1]
 	}
 	require.True(t, len(parts) >= 2 && len(parts) <= 4,
-		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m][:held16|:edgeholes], or own:ef", name)
+		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m|:batch=F|:batch=N/m][:held16|:edgeholes], or "+
+			"own:ef[:old|:wide]", name)
+	require.False(t, completeN > 0 && (batchF > 0 || batchN > 0), "arm %s: complete= or batch=, not both", name)
 	arm := simHealArm{
 		Name: name, Kernel: parts[1], G: 8, Keep: 32, Holes: holes, Pairs: pairs, CompleteN: completeN, CompleteM: completeM,
+		BatchF: batchF, BatchN: batchN, BatchM: batchM,
 	}
 	var err error
 	arm.Theta, err = strconv.ParseFloat(parts[0], 64)
@@ -355,6 +383,12 @@ type simHeal struct {
 
 	scratch []simHealScratch
 	failed  atomic.Pointer[error]
+
+	// roundT and roundWork are the test and the work of the round of blocks
+	// at hand: what a settle needs in an arm that completes with the rule of
+	// the batch (completeBatch), and where the counters of the votes go.
+	roundT    *testing.T
+	roundWork *simHealWork
 }
 
 // simHealMostRecent is the order of the seeds of the pre-registration: the
@@ -431,9 +465,13 @@ func newSimHeal(t *testing.T, s *simIndex, b *simBlockBase) *simHeal {
 func (h *simHeal) start(arm simHealArm, first int) {
 	s := h.s
 	h.arm, h.cc, h.keep = arm, arm.Kernel == "cc", arm.Keep
-	h.anyPair, h.justSettled = arm.Pairs == simHealPairsVotes || arm.CompleteN > 0, h.justSettled[:0]
+	h.anyPair = arm.Pairs == simHealPairsVotes || arm.CompleteN > 0 || arm.BatchN > 0
+	h.justSettled = h.justSettled[:0]
 	for p := range h.extra {
 		h.extra[p] = h.extra[p][:0]
+	}
+	for p := range h.p2.voteSeen {
+		h.p2.voteSeen[p] = h.p2.voteSeen[p][:0]
 	}
 	s.restore(h.pristine)
 	copy(s.place, h.place0)
@@ -546,6 +584,7 @@ func (h *simHeal) reopen(p uint32) {
 	clear(h.crossed[int(p)*simBlockRankWords : (int(p)+1)*simBlockRankWords])
 	h.extra[p] = h.extra[p][:0]
 	h.selfDone[p], h.far[p], h.made[p] = false, -1, 0
+	h.forgetVoteRows(p)
 }
 
 // unnotice takes away the notice v left to u.
@@ -1090,9 +1129,15 @@ func (h *simHeal) settles(entries int64, recent uint32, pairs int32) bool {
 // settle leaves a posting settled: its recent vectors are old from here on,
 // and no block is made for it until it changes. Unless the arm keeps the 16
 // entries (held16, edgeholes), the list of each becomes its edges alone, with
-// the edges it has for capacity: the entries of its own posting go.
+// the edges it has for capacity: the entries of its own posting go. In an
+// arm that completes with the rule of the batch, its recent vectors are
+// completed first, still recent (completeBatch).
 func (h *simHeal) settle(p uint32, exhausted bool) {
 	s := h.s
+	if h.arm.batch() {
+		h.completeBatch(p)
+	}
+	h.forgetVoteRows(p)
 	for _, id := range s.members[p] {
 		if !h.recent[id] {
 			continue
@@ -1187,8 +1232,11 @@ type simHealWork struct {
 	// looking for the postings nearest to every vector checked, which is in
 	// no CPU. Of an arm that heals by own searches: the searches, their CPU,
 	// and those that did not load the posting of their vector; its crossings
-	// are counted as blocks, above.
+	// are counted as blocks, above; how the vectors of the burst or the round
+	// were healed (simDemandHealing), and the seconds of finding their
+	// nearest postings for the rule of coverage, in no CPU.
 	CompleteChecked int64   `json:"completionVectorsChecked,omitempty"`
+	CompleteDone    int64   `json:"completionVectorsCompleted,omitempty"`
 	CompleteBad     int64   `json:"completionVectorsBadlyCovered,omitempty"`
 	Completions     int64   `json:"completions,omitempty"`
 	CompleteLoads   int64   `json:"completionPostingsLoaded,omitempty"`
@@ -1200,6 +1248,39 @@ type simHealWork struct {
 	OwnSearches     int64   `json:"ownSearches,omitempty"`
 	OwnSearchCPU    float64 `json:"ownSearchCpuSeconds,omitempty"`
 	OwnAdded        int64   `json:"ownSearchesThatDidNotLoadTheirPosting,omitempty"`
+	// The rule of coverage of an arm by own searches.
+	OwnHealing *simDemandHealing `json:"ownHealing,omitempty"`
+	OwnDetect  float64           `json:"ownNearestPostingsSeconds,omitempty"`
+	// The votes, counters only (bench-report.md, "el coste completo de los
+	// votos"): the CPU of counting them, user and system; the recounts, one
+	// an open posting a round, and the lists they read in the first hop, of
+	// recent entries (in the worker's memory) and of old ones (on disk), and
+	// the entries of the second hop; the same of the recounts used, those of
+	// the seeds that planned a block with them; and of those, the edges rows
+	// they read, the distinct postings of their old entries of the first hop
+	// but their own, summed with no cache and with a cache of the pass of a
+	// seed until it settles or reopens, with those of the postings its block
+	// loads anyway.
+	VoteCPU              float64 `json:"voteCpuSeconds,omitempty"`
+	VoteRecounts         int64   `json:"voteRecounts,omitempty"`
+	VoteListsRecent      int64   `json:"voteFirstHopRecentLists,omitempty"`
+	VoteListsOld         int64   `json:"voteFirstHopOldLists,omitempty"`
+	VoteSecondHop        int64   `json:"voteSecondHopEntries,omitempty"`
+	VoteUsedRecounts     int64   `json:"voteUsedRecounts,omitempty"`
+	VoteUsedListsRecent  int64   `json:"voteUsedFirstHopRecentLists,omitempty"`
+	VoteUsedListsOld     int64   `json:"voteUsedFirstHopOldLists,omitempty"`
+	VoteUsedSecondHop    int64   `json:"voteUsedSecondHopEntries,omitempty"`
+	VoteRowsNoCache      int64   `json:"voteEdgesRowsNoCache,omitempty"`
+	VoteRowsNoCacheBlock int64   `json:"voteEdgesRowsNoCacheTheBlockLoads,omitempty"`
+	VoteRowsCache        int64   `json:"voteEdgesRowsSeedCache,omitempty"`
+	VoteRowsCacheBlock   int64   `json:"voteEdgesRowsSeedCacheTheBlockLoads,omitempty"`
+	// The postings nearest to a vector looked for through the centroid graph
+	// too, counters only (simNearestGraph): for the detection of complete=N/m
+	// and batch=N/m, for the rule of the batch, and for the rule of coverage
+	// of the own searches.
+	GraphDetect *simNearestGraph `json:"nearestGraphDetection,omitempty"`
+	GraphBatch  *simNearestGraph `json:"nearestGraphBatchRule,omitempty"`
+	GraphCover  *simNearestGraph `json:"nearestGraphCoverage,omitempty"`
 }
 
 // add adds a block to the work: seedPairs of its pairs are those of the
@@ -1227,6 +1308,7 @@ func (w *simHealWork) add(b *simHealBlock, seedPairs int32, seedEntered int64) {
 // posting is open or the seeds it tried ran out of neighbors and are settled.
 func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
 	t.Helper()
+	h.roundT, h.roundWork = t, work
 	planned := time.Now()
 	blocks := h.plan()
 	work.PlanSeconds += time.Since(planned).Seconds()

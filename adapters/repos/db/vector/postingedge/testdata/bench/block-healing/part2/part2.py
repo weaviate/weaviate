@@ -28,6 +28,14 @@
 #                   too, whether the searches and the lists of the two are the
 #                   same at every measure (the quality does not depend on the
 #                   machine: a run again has to give it back)
+#   --members-row-kb 49 --edges-row-kb 9.4   the sizes of the two rows of a
+#                   posting at 1M, for the bytes of the "coste completo"
+# The arms of 13:43 and 13:47 (bench-report.md, "la cobertura con un alcance
+# mayor, y completar al azar con la regla del lote" and "el coste completo de
+# los votos"): batch=F and batch=N/m complete with the rule of the batch; the
+# own searches with :wide heal by the wide rule of coverage; and every arm
+# gets a table "coste completo": the CPU with the votes that planned a block
+# and the searches of the centroid graph, and the rows and bytes read.
 import argparse
 import json
 import sys
@@ -43,6 +51,8 @@ ap.add_argument("--slack", type=float, default=0.5, help="seconds of slack in te
 ap.add_argument("--dump")
 ap.add_argument("--touched", action="store_true")
 ap.add_argument("--same")
+ap.add_argument("--members-row-kb", type=float, default=49.0)
+ap.add_argument("--edges-row-kb", type=float, default=9.4)
 a = ap.parse_args()
 
 
@@ -104,10 +114,21 @@ def over(p, ref):
     return 100 * (p["loads"] / ref["loads"] - 1)
 
 
+def rule_of(cfg):
+    """The rule by which an arm of own searches heals a recent vector."""
+    if cfg.get("ownOldHealingRule"):
+        return "regla vieja (sanado al meter menos de 2 entradas)"
+    which = "ancha" if cfg.get("ownWideCoverage") else "estrecha"
+    if cfg.get("ownCoverNearestPostings"):
+        return "regla de cobertura %s (%d postings, %d sin cruzar, %d bloques)" % (
+            which, cfg["ownCoverNearestPostings"], cfg.get("ownCoverUncoveredAtMost", 0), cfg.get("ownCoverExhaustedAfterBlocks", 0))
+    return "regla de cobertura " + which
+
+
 def name_of(cfg):
     if cfg.get("ownSearches"):
-        return "búsquedas propias, ef %d%s" % (
-            cfg.get("efOfTheOwnSearches", 0), " (el de 0.95)" if cfg.get("ownSearchesAtTheEfOf95") else "")
+        return "búsquedas propias, ef %d%s, %s" % (
+            cfg.get("efOfTheOwnSearches", 0), " (el de 0.95)" if cfg.get("ownSearchesAtTheEfOf95") else "", rule_of(cfg))
     kernel = "núcleo de hoy" if cfg["kernel"] == "hoy" else "prefiltro"
     kept = ""
     if cfg["keptByCodeAVector"] != (32 if cfg["kernel"] == "hoy" else 64):
@@ -119,6 +140,10 @@ def name_of(cfg):
         more += ", parejas por votos"
     if cfg.get("completeNearest"):
         more += ", completa a los mal cubiertos (N = %d, m = %d)" % (cfg["completeNearest"], cfg.get("completeMissing", 0))
+    if cfg.get("batchPercent"):
+        more += ", completa al azar el %d %% con la regla del lote" % cfg["batchPercent"]
+    if cfg.get("batchNearest"):
+        more += ", completa con la regla del lote a los mal cubiertos (N = %d, m = %d)" % (cfg["batchNearest"], cfg.get("batchMissing", 0))
     theta = num(cfg["theta"], 2) if round(cfg["theta"], 2) == cfg["theta"] else "%g" % cfg["theta"]
     return "umbral %s, %s, G = %d%s%s, %s" % (theta, kernel, cfg["postingsABlock"], kept, more, holes)
 
@@ -296,10 +321,80 @@ def row_of(res, cp):
         "completeEntries": work.get("completionEntriesEntered", 0) / n if n and crossed else None,
         "ownSearches": work.get("ownSearches") if crossed else None,
         "ownSearchMs": 1e3 * work.get("ownSearchCpuSeconds", 0) / n if n and crossed else None,
+        "ownNearestSeconds": work.get("ownNearestPostingsSeconds") if crossed else None,
+        "completeDone": work.get("completionVectorsCompleted") if crossed else None,
+        "completeDoneShare": (work.get("completionVectorsCompleted", 0) / work["completionVectorsChecked"]
+                              if crossed and work.get("completionVectorsChecked") else None),
+        "completeMsADone": (1e3 * work.get("completionCpuSeconds", 0) / work["completionVectorsCompleted"]
+                            if crossed and work.get("completionVectorsCompleted") else None),
+        "completeLoadsADone": (work.get("completionPostingsLoaded", 0) / work["completionVectorsCompleted"]
+                               if crossed and work.get("completionVectorsCompleted") else None),
     }
+    # The full cost (coste completo), counters only: the votes, and the
+    # searches of the centroid graph, of this burst or round.
+    if healed:
+        lists = work.get("voteFirstHopRecentLists", 0) + work.get("voteFirstHopOldLists", 0)
+        used = work.get("voteUsedFirstHopRecentLists", 0) + work.get("voteUsedFirstHopOldLists", 0)
+        graphs = [work.get(k) for k in ("nearestGraphDetection", "nearestGraphBatchRule", "nearestGraphCoverage")]
+        graphs = [g for g in graphs if g]
+        row.update({
+            "voteCpu": work.get("voteCpuSeconds", 0), "voteUsedCpu": work.get("voteCpuSeconds", 0) * used / lists if lists else 0,
+            "voteRecounts": work.get("voteRecounts", 0), "voteUsedRecounts": work.get("voteUsedRecounts", 0),
+            "voteListsRecent": work.get("voteUsedFirstHopRecentLists", 0), "voteListsOld": work.get("voteUsedFirstHopOldLists", 0),
+            "voteRowsNoCache": work.get("voteEdgesRowsNoCache", 0) - work.get("voteEdgesRowsNoCacheTheBlockLoads", 0),
+            "voteRowsCache": work.get("voteEdgesRowsSeedCache", 0) - work.get("voteEdgesRowsSeedCacheTheBlockLoads", 0),
+            "voteRowsNoCacheAll": work.get("voteEdgesRowsNoCache", 0), "voteRowsCacheAll": work.get("voteEdgesRowsSeedCache", 0),
+            "graphCpu": sum(g.get("cpuSeconds", 0) for g in graphs), "graphSearches": sum(g.get("searches", 0) for g in graphs),
+            "graphAsked": sum(g.get("postingsByBruteForce", 0) for g in graphs),
+            "graphAgree": sum(g.get("postingsAlsoByTheGraph", 0) for g in graphs),
+            "arrived": cp.get("vectorsArrivedSoFar"),
+        })
+    hl = work.get("ownHealing") if healed else None
+    if hl:
+        row.update({
+            "ownRule": hl.get("rule"), "ownCovered": hl.get("healedCovered"), "ownExhausted": hl.get("healedExhausted"),
+            "ownLeft": hl.get("leftUncovered"), "ownOld": hl.get("healedByTheOldRule"), "ownHealed": hl.get("healed"),
+            "ownEdges": hl.get("edgesAHealedVector"), "ownEdgesCovered": hl.get("edgesACoveredVector"),
+            "ownEdgesExhausted": hl.get("edgesAnExhaustedVector"), "ownEdgesLeft": hl.get("edgesAVectorLeftUncovered"),
+            "ownNoEdge": hl.get("healedWithNoEdge"), "ownBlocks": hl.get("blocksCrossedAHealedVector"),
+        })
     for p in cp.get("allQueries") or []:
         row["all%d" % p["ef"]] = p["recall"]
     return row
+
+
+def full_cost(healed):
+    """The full cost of an arm at each healed measure, cumulative from the
+    start, a vector arrived: the CPU so far (arrival, crossings, completions,
+    own searches) plus the votes that planned a block and the searches of the
+    centroid graph; the postings loaded; the rows read, two a posting loaded
+    and the edges rows of the votes the block does not load, with no cache
+    and with the cache of a seed's pass; and their bytes."""
+    out = []
+    vote = graph = rows_nc = rows_c = recounts = lists_old = 0.0
+    asked = agree = 0
+    for r in healed:
+        vote += r.get("voteUsedCpu", 0)
+        graph += r.get("graphCpu", 0)
+        rows_nc += r.get("voteRowsNoCache", 0)
+        rows_c += r.get("voteRowsCache", 0)
+        recounts += r.get("voteUsedRecounts", 0)
+        lists_old += r.get("voteListsOld", 0)
+        asked += r.get("graphAsked", 0)
+        agree += r.get("graphAgree", 0)
+        n = r.get("arrived") or 0
+        if not n:
+            continue
+        loads = r["loadsSoFar"] or 0
+        members, edges = a.members_row_kb, a.edges_row_kb
+        out.append({
+            "label": r["label"], "cpuMs": (r["cpuMsSoFar"] or 0) + 1e3 * (vote + graph) / n, "voteMs": 1e3 * vote / n,
+            "graphMs": 1e3 * graph / n, "loads": loads, "voteRowsNoCache": rows_nc / n, "voteRowsCache": rows_c / n,
+            "rowsNoCache": 2 * loads + rows_nc / n, "rowsCache": 2 * loads + rows_c / n,
+            "kbNoCache": loads * (members + edges) + rows_nc / n * edges, "kbCache": loads * (members + edges) + rows_c / n * edges,
+            "recounts": recounts / n, "listsOld": lists_old / n, "agree": 100 * agree / asked if asked else None,
+        })
+    return out
 
 
 if a.same:
@@ -309,6 +404,11 @@ if a.same:
     others = {arm["arm"]: arm for arm in second.get("arms") or []}
     for arm in first.get("arms") or []:
         other = others.get(arm["arm"])
+        if other is None and arm["arm"].endswith(":old"):
+            # The rule as first written, against the arm of then that had it.
+            other = others.get(arm["arm"][:-len(":old")])
+            if other:
+                print("(%s, frente a %s)" % (arm["arm"], other["arm"]))
         if not other:
             print("%s: no está en %s" % (arm["arm"], a.same))
             continue
@@ -413,11 +513,14 @@ for path in a.runs:
             print()
             continue
         completes, own = bool(cfg.get("completeNearest")), bool(cfg.get("ownSearches"))
+        batch = bool(cfg.get("batchPercent") or cfg.get("batchNearest"))
         extra = ""
         if completes:
             extra += " | mal cubiertos | CPU de completarlos, ms por vector | postings que cargan, por vector"
+        if batch:
+            extra += " | completados con la regla del lote | de ellos, mal cubiertos | CPU de completar, ms por vector llegado | por vector completado | postings distintos cargados, por vector llegado | por vector completado | entradas por vector llegado"
         if own:
-            extra += " | búsquedas propias | su CPU, ms por vector"
+            extra += " | búsquedas propias | su CPU, ms por vector | sanados: cubiertos | agotados | sin cubrir | por la regla vieja | aristas por sanado | de los cubiertos | de los agotados | de los sin cubrir | sanados sin aristas | bloques cruzados por sanado"
         header = "| medida | estado | referencia | 0.95: cargas | frente a la referencia | 0.99: cargas | frente a la referencia | recall con ef 20 | frente a la referencia | con ef 160 | frente a la referencia | aristas frente a la referencia | aristas por bloques | CPU de la llegada medida aquí, ms por vector | CPU de los cruces, ms | postings cargados por vector | alcance: mediana | p90" + extra + " |"
         print(header)
         print("|" + " --- |" * (header.count("|") - 1))
@@ -435,8 +538,23 @@ for path in a.runs:
             if completes:
                 cells += [num(100 * r["completeBadShare"], 1) + " %" if r["completeBadShare"] is not None else "–",
                           num(r["completeMs"], 3), num(r["completeLoads"], 2)]
+            if batch:
+                cells += ["%s de %s (%s %%)" % (num(r["completeDone"], 0), num(r["completeChecked"], 0), num(100 * r["completeDoneShare"], 1))
+                          if r["completeDoneShare"] is not None else "–",
+                          num(r["completeBad"], 0) if cfg.get("batchNearest") else "–",
+                          num(r["completeMs"], 3), num(r["completeMsADone"], 3), num(r["completeLoads"], 2),
+                          num(r["completeLoadsADone"], 1), num(r["completeEntries"], 1)]
             if own:
                 cells += [num(r["ownSearches"], 0), num(r["ownSearchMs"], 3)]
+                if r.get("ownRule"):
+                    cells += [num(r.get("ownCovered"), 0), num(r.get("ownExhausted"), 0), num(r.get("ownLeft"), 0),
+                              num(r.get("ownOld"), 0), num(r.get("ownEdges"), 2),
+                              num(r.get("ownEdgesCovered"), 2) if r.get("ownCovered") else "–",
+                              num(r.get("ownEdgesExhausted"), 2) if r.get("ownExhausted") else "–",
+                              num(r.get("ownEdgesLeft"), 2) if r.get("ownLeft") else "–",
+                              num(r.get("ownNoEdge"), 0), num(r.get("ownBlocks"), 2)]
+                else:
+                    cells += ["–"] * 10
             print("| " + " | ".join(cells) + " |")
         print()
         healed = [r for r in rows if r["phase"] == "healed"]
@@ -461,6 +579,28 @@ for path in a.runs:
                 bad = sum(r["completeBad"] or 0 for r in healed)
                 print("- **Mal cubiertos:** %s de %s vectores comprobados al asentarse su posting (%s %%), en todas las medidas." % (
                     num(bad, 0), num(checked, 0), num(100 * bad / checked, 1) if checked else "–"))
+            if batch:
+                checked = sum(r["completeChecked"] or 0 for r in healed)
+                done = sum(r["completeDone"] or 0 for r in healed)
+                print("- **Completados con la regla del lote:** %s de %s recientes de los postings que se asentaron (%s %%), en todas las medidas%s." % (
+                    num(done, 0), num(checked, 0), num(100 * done / checked, 1) if checked else "–",
+                    ", marcados mal cubiertos por la detección (N = %d, m = %d)" % (cfg["batchNearest"], cfg.get("batchMissing", 0)) if cfg.get("batchNearest") else ", elegidos al azar por un hash de su id"))
+            full = full_cost(healed)
+            if full:
+                print()
+                print("**Coste completo** (contadores: no cambian ninguna decisión). Acumulado desde el principio, por vector llegado. La CPU: la llegada contada, los cruces, las completaciones y las búsquedas propias (la del coste de arriba), más los votos que planificaron un bloque (su parte de la CPU de contarlos, en proporción a las listas que leyeron) y las búsquedas en el grafo de centroides. Las filas: dos por posting cargado (miembros y aristas), más las de aristas que leen los votos de postings que su bloque no carga; sin caché, y guardando las de la pasada de una semilla. Los bytes, con %s KB una fila de miembros y %s KB una de aristas." % (
+                    num(a.members_row_kb, 1), num(a.edges_row_kb, 1)))
+                print()
+                table_rows = []
+                for f in full:
+                    table_rows.append([f["label"], num(f["cpuMs"], 3), num(f["voteMs"], 3), num(f["graphMs"], 3), num(f["loads"], 2),
+                                       num(f["rowsNoCache"], 2), num(f["rowsCache"], 2), num(f["voteRowsNoCache"], 2), num(f["voteRowsCache"], 2),
+                                       num(f["kbNoCache"], 0), num(f["kbCache"], 0), num(f["recounts"], 2), num(f["listsOld"], 1),
+                                       "%s %%" % num(f["agree"], 1) if f["agree"] is not None else "–"])
+                print("| medida | CPU completa, ms | de ella, votos usados | búsquedas en el grafo de centroides | postings cargados | filas, sin caché | con caché de la semilla | de ellas, de aristas de los votos: sin caché | con caché | KB leídos, sin caché | con caché | recuentos usados | listas antiguas leídas en el primer salto | el grafo encuentra de los de fuerza bruta |")
+                print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+                for cells in table_rows:
+                    print("| " + " | ".join(cells) + " |")
             reached = [r["label"] for r in healed if r["shareByBlocks"] >= 0.90]
             print("- **El 90 %% de las aristas por bloques:** %s." % ("se alcanza en %s" % reached[0] if reached else "no se alcanza"))
             ran = sum(r["ranOut"] or 0 for r in healed)

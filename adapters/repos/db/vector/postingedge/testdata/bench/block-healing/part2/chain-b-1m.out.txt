@@ -1,0 +1,40 @@
+== 14:42:54 waiting for 900 s of idle (now 9440 s)
+== 2026-11-30 14:42:54 idle for 9441 s
+== no deadline
+== 2026-11-30 14:42:55 part2-b: 0.5:hoy:16:batch=100,0.5:hoy:16:batch=50,0.5:hoy:16:batch=25,0.5:hoy:16:batch=16/4,0.5:hoy:16:batch=32/8,0.5:hoy:16:batch=16/1,own:p95,own:80,own:160,own:p95:old,own:p95:wide,own:80:wide,own:160:wide,0.25:hoy:16:votes:complete=16/1,0:hoy:16:votes:complete=16/1,0.5:hoy:16:votes,0.25:hoy:16:votes (idle 9442 s)
+part2-b exit 0
+reader exit 0 (    1442 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/part2-b.md)
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:batch=50: cut, drift, after r2 and before r3, with 3.739 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:batch=50: cut, drift, after r2, 25 checkpoints in 14m23s
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:batch=25: cut, drift, after r2 and before r3, with 3.196 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:batch=25: cut, drift, after r2, 25 checkpoints in 11m53s
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:batch=16/4: cut, drift, after r2 and before r3, with 2.934 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:batch=16/4: cut, drift, after r2, 25 checkpoints in 13m8s
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:batch=32/8: cut, drift, after r2 and before r3, with 3.058 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:batch=32/8: cut, drift, after r2, 25 checkpoints in 13m36s
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:batch=16/1: cut, drift, after r7 and before r8, with 3.653 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:batch=16/1: cut, drift, after r7, 35 checkpoints in 21m8s
+    bench_sim_heal_test.go:1787: own:p95: cut, drift, after r2 and before r3, with 3.220 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:p95: cut, drift, after r2, 25 checkpoints in 10m26s
+    bench_sim_heal_test.go:1787: own:80: cut, drift, after r2 and before r3, with 4.407 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:80: cut, drift, after r2, 25 checkpoints in 9m24s
+    bench_sim_heal_test.go:1787: own:160: cut, drift, after r2 and before r3, with 5.667 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:160: cut, drift, after r2, 25 checkpoints in 10m36s
+    bench_sim_heal_test.go:1787: own:p95:old: cut, drift, after r2 and before r3, with 1.838 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:p95:old: cut, drift, after r2, 25 checkpoints in 8m17s
+    bench_sim_heal_test.go:1787: own:p95:wide: cut, drift, after r2 and before r3, with 7.235 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:p95:wide: cut, drift, after r2, 25 checkpoints in 13m51s
+    bench_sim_heal_test.go:1787: own:80:wide: cut, drift, after r2 and before r3, with 8.571 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:80:wide: cut, drift, after r2, 25 checkpoints in 14m39s
+    bench_sim_heal_test.go:1787: own:160:wide: cut, drift, after r2 and before r3, with 9.527 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: own:160:wide: cut, drift, after r2, 25 checkpoints in 15m18s
+    bench_sim_heal_test.go:1787: 0.25:hoy:16:votes:complete=16/1: cut, drift, after r14 and before r15, with 3.638 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.25:hoy:16:votes:complete=16/1: cut, drift, after r14, 49 checkpoints in 25m4s
+    bench_sim_heal_test.go:1787: 0.5:hoy:16:votes: cut, drift, after r2 and before r3, with 2.752 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.5:hoy:16:votes: cut, drift, after r2, 25 checkpoints in 8m10s
+    bench_sim_heal_test.go:1787: 0.25:hoy:16:votes: cut, drift, after r2 and before r3, with 3.338 ms of CPU a vector arrived
+    bench_sim_heal_test.go:2064: 0.25:hoy:16:votes: cut, drift, after r2, 25 checkpoints in 9m30s
+--- PASS: TestSimHeal (17967.66s)
+PASS
+== 2026-11-30 19:42:23 1M: no arm touched
+== 2026-11-30 19:42:23 1M, part 2 (part2-b) done (idle 27410 s)
