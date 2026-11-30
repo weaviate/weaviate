@@ -395,10 +395,14 @@ func (db *DB) objectSearch(ctx context.Context, offset, limit int,
 	// Not under indexLock: a remote read can wait on a lagging peer, and a
 	// queued collection create/drop then blocks every lookup on this node.
 	for _, index := range db.copyIndices() {
+		class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName))
+		if class == nil {
+			// a delete took the class out of the schema; the drop follows
+			continue
+		}
 		// TODO support all additional props
-		props := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)).Properties
-		propsNames := make([]string, len(props))
-		for i, prop := range props {
+		propsNames := make([]string, len(class.Properties))
+		for i, prop := range class.Properties {
 			propsNames[i] = prop.Name
 		}
 

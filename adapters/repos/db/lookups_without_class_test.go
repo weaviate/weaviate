@@ -178,6 +178,11 @@ func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 			want: []string{"First"},
 		},
 		{
+			name:   "a collection whose class left the schema is left out",
+			second: func(_ *testing.T, idx *Index) { idx.getSchema = withoutClass{idx.getSchema} },
+			want:   []string{"First"},
+		},
+		{
 			name:    "a collection that cannot be read fails the list",
 			second:  unreadable,
 			wantErr: errAlreadyShutdown,
