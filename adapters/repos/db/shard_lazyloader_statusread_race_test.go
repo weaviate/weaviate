@@ -15,7 +15,6 @@ package db
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -36,7 +35,7 @@ type statusReadHits struct {
 }
 
 func (h *statusReadHits) record(op string, err error, status string) {
-	if errors.Is(err, errShardBusy) || (err == nil && status == storagestate.StatusReady.String()) {
+	if err == nil && status == storagestate.StatusReady.String() {
 		return
 	}
 	h.hits.Add(1)

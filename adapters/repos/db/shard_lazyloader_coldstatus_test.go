@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
@@ -291,6 +292,86 @@ func TestReadIneligibleIdleUnloadedReplicaReportsNoStatus(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, status)
 			require.Equal(t, !tt.unload, f.lazy.isLoaded())
+		})
+	}
+}
+
+type busyStatusReads struct {
+	Remote, Local string
+	QueueSize     int64
+}
+
+func readBusyStatus(t *testing.T, f *unloadFixture) (busyStatusReads, error) {
+	t.Helper()
+	remote, err1 := f.index.IncomingGetShardStatus(testCtx(), f.name)
+	size, err2 := f.index.IncomingGetShardQueueSize(testCtx(), f.name)
+	local, err3 := f.index.localShardStatus(testCtx(), f.name)
+	return busyStatusReads{Remote: remote, Local: local, QueueSize: size}, errors.Join(err1, err2, err3)
+}
+
+func holdCreateLock(t *testing.T, f *unloadFixture) func() {
+	f.index.shardCreateLocks.Lock(f.name)
+	return func() { f.index.shardCreateLocks.Unlock(f.name) }
+}
+
+func parkUnloadDeciding(t *testing.T, f *unloadFixture) func() {
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	hook := func() {
+		close(entered)
+		<-unblock
+	}
+	f.unloader.onRegistry.Store(&hook)
+	done := make(chan bool, 1)
+	enterrors.GoWrapper(func() { done <- f.lazy.TryUnload(testCtx(), UnloadRequest{}) }, f.index.logger)
+	<-entered
+	require.Equal(t, unloadPhaseDeciding, f.lazy.unloadPhase.Load())
+	return func() {
+		close(unblock)
+		<-done
+	}
+}
+
+func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
+	tests := []struct {
+		name      string
+		collector bool
+		manual    bool
+		arm       func(t *testing.T, f *unloadFixture) func()
+		wantBusy  bool
+	}{
+		{name: "create lock held", collector: true, arm: holdCreateLock},
+		{name: "create lock held, manual READONLY", collector: true, manual: true, arm: holdCreateLock},
+		{name: "unload deciding", collector: true, arm: parkUnloadDeciding},
+		{name: "unload deciding, manual READONLY", collector: true, manual: true, arm: parkUnloadDeciding},
+		{name: "shut by other than an unload", collector: true, wantBusy: true, arm: func(t *testing.T, f *unloadFixture) func() {
+			s := f.lazy.currentShard()
+			unlock := holdCreateLock(t, f)
+			s.shut.Store(true)
+			return func() {
+				s.shut.Store(false)
+				unlock()
+			}
+		}},
+		{name: "collector off", arm: holdCreateLock, wantBusy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, false, tt.collector)
+			f.put(t)
+			if tt.manual {
+				setManualStatus(storagestate.StatusReadOnly)(t, f)
+			}
+			live, err := readBusyStatus(t, f)
+			require.NoError(t, err)
+			undo := tt.arm(t, f)
+			got, err := readBusyStatus(t, f)
+			undo()
+			if tt.wantBusy {
+				require.ErrorIs(t, err, errShardBusy)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, live, got)
 		})
 	}
 }
