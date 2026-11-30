@@ -6585,6 +6585,44 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - **En los dos,** los vectores exactos se escriben antes de arrancar el reloj. El 28 eso fueron 207 s; contándolos, salen 4 074 y 2 857 por segundo.
 - **El RFC y el deck no los tengo aquí, y no los he tocado.** La cifra limpia para ellos es la del 28, con su nota de que los vectores exactos van fuera del reloj.
 
+#### Sanado por bloques: cuántos de los 16 más cercanos por distancia exacta de un cruce caen entre los 32 primeros por código, a 1M y a 10M (pre-registro, 30 de noviembre a las 21:43, por encargo del usuario; antes de escribir su código)
+
+**El encargo** (del usuario, tras la sección de las 21:22). Lanzar la mirada barata cuando acabe la cadena de la variante por demanda, a 1M y sobre el índice crecido de 10M.
+- **La medida:** para una muestra de vectores, de los 16 mejores por distancia exacta entre los candidatos del cruce, cuántos están entre los 32 mejores por código, y entre los 16, como referencia.
+- **El criterio:** si con 32 por código se recupera al menos el 0.94 de los 16 exactos a 1M (el mismo umbral de recall de arista que usamos para P), corren los cuatro brazos. Si queda por debajo, cuántos candidatos por código harían falta para llegar a 0.94 y cuántas lecturas costaría.
+- **A 10M** solo informa, no decide.
+- **La enmienda de los avisos** solo se corre si la cadena se estanca como se dijo a las 21:22.
+
+**Lo que fijo yo** (*mío*).
+- **Los índices.**
+  - **A 1M,** una copia del de las cadenas de las partes 1 y 2 (`/Volumes/v40bench/sim1m/index`).
+  - **A 10M,** una copia APFS del índice crecido (`/Volumes/v40bench/grow10m/index`), abierta sin mantenimiento. El índice mismo no se abre.
+- **La muestra:** 10 000 vectores vivos al azar, con una semilla fija.
+- **Los candidatos del cruce:** los del bloque que tiene al posting del vector de semilla, con G = 16 como en las partes 1 y 2. Son los miembros de su posting y de los 15 postings más cercanos a él por centroide, menos él mismo: unos 3 800 a 1M. Un cruce los ordena todos por código.
+- **El código:** el completo de las filas, con el estimador del núcleo de hoy que usa el cruce, contra el vector exacto de la muestra. A 1M son 1 600 bits; a 10M, los que tenga el índice, y lo digo.
+- **Lo que se mide.** Para cada vector, el puesto por código de cada uno de sus 16 más cercanos por distancia exacta entre los candidatos. De ahí sale la fracción de esos 16 que cae entre los K primeros por código, con K = 16, 24, 32, 48, 64, 96, 128, 192 y 256.
+  - **Decide la media sobre la muestra.** Al lado va el percentil 10 por vector.
+- **Al lado, sin decidir:**
+  - **Lo mismo contando solo los candidatos de fuera de su posting,** que son los que pueden quedar como aristas.
+  - **Lo mismo sobre los candidatos de sus cuatro primeros bloques:** su posting y los 63 más cercanos por centroide, unos 15 000 a 1M. Es lo que ve un reciente en una pasada de su semilla.
+- **No se cronometra: son conteos.** Corre al acabar la cadena de la variante por demanda, sin otra medida al lado, con su humo a 100k antes.
+
+**Una lectura antes de medir** (*mía*). El cruce de hoy ya ordena por código y compara exactos los 32 primeros de cada bloque. Así, lo que mide esto con K = 32 es lo que ya pierde el cruce de hoy en un bloque frente a comparar todo exacto.
+- **La forma (ii)** guarda 32 por código entre todo lo que ve un reciente en su pasada, no 32 por bloque. Por eso va al lado la medida sobre cuatro bloques.
+- **La forma (i)** se queda con los 16 primeros por código: es la columna de K = 16.
+
+**El criterio,** como lo dio el usuario.
+- **A 1M, si la media con K = 32 es 0.94 o más:** corren los cuatro brazos, con su pre-registro antes del código y su humo. Son la regla del lote al 100 % y los votos con umbral 0 más completar, cada uno con las formas (i) y (ii) de la sección de las 21:22.
+- **Si queda por debajo:**
+  - **El menor K de la lista que llega a 0.94 de media.**
+  - **Las lecturas que costaría,** uno a uno: K por reciente al asentarse, más las entradas inversas que se quedan en las listas de los antiguos, frente a las de hoy (460 y 751 por vector llegado). Las entradas inversas las estimo con los contadores de la cadena de las 14:42, y digo cómo.
+  - **Si ningún K de la lista llega,** lo digo.
+- **A 10M,** lo mismo, solo para informar.
+
+**Qué espero** (*mío*).
+- **A 1M:** con K = 32, entre 0.95 y 0.99; con K = 16, entre 0.80 y 0.90. Sobre cuatro bloques, de 2 a 4 puntos menos.
+- **A 10M:** con K = 32, entre 0.85 y 0.93, y se llega a 0.94 con un K de entre 48 y 128.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
