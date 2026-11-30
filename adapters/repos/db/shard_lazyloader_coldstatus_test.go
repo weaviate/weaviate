@@ -379,7 +379,7 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 }
 
 type countSurfaces struct {
-	NodeCount, NodeTotal, Local int64
+	NodeCount, NodeTotal, Local, Async int64
 }
 
 func readCountSurfaces(t *testing.T, f *unloadFixture) countSurfaces {
@@ -387,7 +387,9 @@ func readCountSurfaces(t *testing.T, f *unloadFixture) countSurfaces {
 	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
 	local, err := f.index.db.LocalObjectCount(testCtx(), "")
 	require.NoError(t, err)
-	return countSurfaces{NodeCount: node.ObjectCount, NodeTotal: total, Local: local}
+	async, err := f.lazy.ObjectCountAsync(testCtx())
+	require.NoError(t, err)
+	return countSurfaces{NodeCount: node.ObjectCount, NodeTotal: total, Local: local, Async: async}
 }
 
 func putN(t *testing.T, f *unloadFixture, n int) {
@@ -422,9 +424,8 @@ func TestIdleUnloadedShardCountsWhatAReloadWould(t *testing.T) {
 			}
 			for range 2 {
 				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-				primeColdCount(t, f)
 				cold := readCountSurfaces(t, f)
-				require.Equal(t, countSurfaces{NodeCount: 5, NodeTotal: 5, Local: 5}, cold)
+				require.Equal(t, countSurfaces{NodeCount: 5, NodeTotal: 5, Local: 5, Async: 5}, cold)
 				forceLoad(t, f)
 				require.Equal(t, readCountSurfaces(t, f), cold)
 			}
@@ -449,14 +450,9 @@ func TestShardNotIdleUnloadedIsNotCountedCold(t *testing.T) {
 			require.NoError(t, f.lazy.Shutdown(testCtx()))
 			primeColdCount(t, f)
 		}},
-		{name: "idle unloaded, count not read yet", collector: true, run: func(t *testing.T, f *unloadFixture) {
+		{name: "idle unloaded, then a copy renamed in", collector: true, run: func(t *testing.T, f *unloadFixture) {
 			putN(t, f, 5)
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-		}},
-		{name: "count read, then a copy renamed in", collector: true, run: func(t *testing.T, f *unloadFixture) {
-			putN(t, f, 5)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			primeColdCount(t, f)
 			f.lazy.blockLoad(errors.New("copy in progress"))
 			f.lazy.clearLoadBlock()
 		}},
@@ -466,7 +462,10 @@ func TestShardNotIdleUnloadedIsNotCountedCold(t *testing.T) {
 			f := newColdStatusFixture(t, false, tt.collector)
 			tt.run(t, f)
 			require.False(t, f.lazy.isLoaded())
-			require.Equal(t, countSurfaces{}, readCountSurfaces(t, f))
+			node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			local, err := f.index.db.LocalObjectCount(testCtx(), "")
+			require.NoError(t, err)
+			require.Equal(t, [3]int64{}, [3]int64{node.ObjectCount, total, local})
 		})
 	}
 }
@@ -483,7 +482,6 @@ func TestUsageLimitCountsIdleUnloadedShards(t *testing.T) {
 	other := &unloadFixture{addPropertyLazyFixture: f, unloader: u, name: names[1], lazy: shards[names[1]]}
 	putN(t, full, 5)
 	require.True(t, full.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	primeColdCount(t, full)
 	f.index.usageLimits = usagelimits.NewManager(usagelimits.Config{MaxObjectsCount: runtime.NewDynamicValue(5)}, f.index.db)
 
 	shard, release, err := f.index.GetShard(testCtx(), other.name)
