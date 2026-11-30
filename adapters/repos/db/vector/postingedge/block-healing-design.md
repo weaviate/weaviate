@@ -240,7 +240,7 @@ Nothing is lost and no edge dangles: a vector is in the index once the step of i
 
 **A delete** (`Persistent.Delete` → `growIndex.remove`) marks the vector, as today, and with the mode on:
 
-- **A recent vector that is marked is old at once** (`growHeal.unrecent`): its bit goes in the step of the mark, its notices and its 16 go, and its posting has one recent vector less, and is closed if it has none. Nobody is given an edge to a marked vector, so there is nothing left to heal.
+- **A recent vector that is marked is old at once** (`growHeal.marked`, `growHeal.heal`): its bit goes in the step of the mark, its notices and its 16 go, and its posting has one recent vector less, and is closed if it has none. Nobody is given an edge to a marked vector, so there is nothing left to heal.
 - **No pass opens for a delete,** as in the simulation: the holes a delete leaves are filled by the offers of whoever is crossed later, and with the variant by demand a list that lost a quarter ranks by itself when a search loads its posting.
 - **The cleanup** (`grow_clean.go`) runs as today over every list, those of the recent vectors too. Where it takes an edge out without a substitute the list has a hole (`holed`). Where it takes a vector out for good (`forget`), the notices that vector held go and its byte is cleared; the 16 nearest that the recent vectors keep in memory may name it, and its doc id may be given again, so every one of them built before the removal is built again from the list on disk when its posting is next in a block (`healList.seq` against `removedSeq`), and that posting crosses with itself again.
 - **A merge** (`growClean.join`) moves the members of a posting, the recent ones with them: the posting that receives them is open and has changed (`growHeal.merged`).
@@ -316,7 +316,7 @@ And by pass, for every block applied:
 
 ## Counters
 
-`growHealStats`, read with `Persistent.HealStats`, next to those of the index (`growStats`), which go on counting the member, the vector and the rows.
+`growHealStats`, read with `Persistent.healStats`, next to those of the index (`growStats`), which go on counting the member, the vector and the rows.
 
 | what the harness asked for | counter |
 |---|---|
