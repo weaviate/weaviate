@@ -27,28 +27,27 @@ const (
 	tasksFormatVersion = "1"
 )
 
-var errTasksWithoutMapping = fmt.Errorf("rebuild tasks without a vector index mapping; %s", sectionEscape)
+var errTasksWithoutMapping = fmt.Errorf("rebuild tasks without a vector index mapping; %s", sectionRefused)
 
-// sectionEscape is how an operator gets past a task section a load refuses.
-var sectionEscape = fmt.Sprintf("with the node stopped, deleting section %q of the shard's index.db "+
-	"gets past this and leaves every index the section names on disk", tasksNamespace)
+// sectionRefused says how long a refused task section stops the shard.
+var sectionRefused = fmt.Sprintf("every load of the shard refuses until section %q of index.db is fixed", tasksNamespace)
 
 // taskRefusalError is a refusal of name's rebuild task, which every load
 // repeats while the task is there.
 type taskRefusalError struct {
-	name   string
-	taskID string
-	err    error
+	name string
+	task rebuildTask
+	err  error
 }
 
 func refuseTask(name string, task rebuildTask, err error) error {
-	return &taskRefusalError{name: name, taskID: task.TaskID, err: err}
+	return &taskRefusalError{name: name, task: task, err: err}
 }
 
 func (e *taskRefusalError) Error() string {
-	return fmt.Sprintf("vector %q: rebuild task %q: %v; with the node stopped, deleting key %q of section %q "+
-		"of the shard's index.db gets past this and leaves both indexes on disk",
-		e.name, e.taskID, e.err, recordKey(e.name), tasksNamespace)
+	return fmt.Sprintf("vector %q: rebuild task %q: %v; the task names source %q and candidate %q, "+
+		"and every load of the shard refuses until it is fixed",
+		e.name, e.task.TaskID, e.err, e.task.Source.recordedID(), e.task.Candidate.recordedID())
 }
 
 func (e *taskRefusalError) Unwrap() error { return e.err }
@@ -179,7 +178,7 @@ func readTasks(forEach func(fn func(key, value []byte) error) error) (map[string
 		err = errors.New("tasks without a format version")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load vector index tasks: %w; %s", err, sectionEscape)
+		return nil, fmt.Errorf("load vector index tasks: %w; %s", err, sectionRefused)
 	}
 	return tasks, nil
 }

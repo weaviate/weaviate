@@ -174,7 +174,7 @@ func (m *Manifest) Open(ctx context.Context, schema map[string]schemaConfig.Vect
 		records, err = m.reconcile(ctx, schema, dropped, contents{records: records, tasks: tasks})
 		var refusal *taskRefusalError
 		if errors.As(err, &refusal) {
-			m.logger.WithFields(logrus.Fields{"target_vector": refusal.name, "task_id": refusal.taskID}).
+			m.logger.WithFields(logrus.Fields{"target_vector": refusal.name, "task_id": refusal.task.TaskID}).
 				Errorf("refusing to load the shard's vector indexes: %v", err)
 		}
 		if err != nil {
