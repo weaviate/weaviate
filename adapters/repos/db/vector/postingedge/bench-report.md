@@ -5383,6 +5383,29 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 | el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 8.88 (97 %) | 1.13 (83 %) | 0.49 (61 %) | 0.20 (37 %) | 0.08 (19 %) | K = 64 |
 | el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 17.73 (99 %) | 2.19 (92 %) | 0.93 (77 %) | 0.38 (53 %) | 0.15 (29 %) | K = 64 |
 
+#### Mejora incremental por bloques: el corte de las 07:30 no se puede mover en marcha, y lo que falte corre en un segundo tramo hasta las 09:00 (orden del usuario del 30 de noviembre a las 07:22; escrito a las 07:26, antes de que salte el corte)
+
+**La orden** (del usuario). Ampliar el corte de la cadena de las 07:30 a las 09:00 sin parar ni reiniciar lo que corre. Si no se puede cambiar en marcha y salta, relanzar enseguida lo que falte, con el mismo binario y sin recompilar, hasta las 09:00. Y anotar qué corrió en cada tramo.
+
+**El corte no se puede cambiar en marcha.** El test lo lee una vez al arrancar, de su entorno, y lo mira al acabar cada ronda de bloques y antes de cada etapa. El guion de la cadena tampoco se edita mientras corre.
+
+**Dónde está la cadena a las 07:25.** En el quinto grupo de 10M: desde cero, bloque entero, prefiltro, hasta K = 64.
+- **G = 4:** completo.
+- **G = 8:** en su última etapa, con 456 172 de 700 677 parejas cruzadas a los 21m52s.
+- **G = 16 y G = 32:** sin empezar.
+
+**Qué pasa a las 07:30.** G = 8 acaba su etapa o se corta dentro de ella con un punto parcial, y G = 16 y G = 32 no empiezan.
+
+**El segundo tramo** (*mío* lo que la orden no fija).
+- **Un guion aparte,** con la misma invocación del test que la cadena y el mismo binario, sobre un clon nuevo del índice de 10M. Nada se compila.
+- **Qué corre:** primero las corridas que no empezaron, G = 16 y G = 32. Detrás, G = 8 otra vez solo si el corte lo dejó dentro de su última etapa: una corrida no se puede reanudar, hay que repetirla entera.
+- **Resultados en ficheros aparte,** sin tocar los del primer tramo.
+- **Corte a las 09:00,** con la misma regla: ninguna corrida ni etapa empieza después, y una corrida en marcha se corta al acabar su ronda.
+- **Sin la espera de 15 minutos de reposo.** La orden es relanzar enseguida, y con el usuario en el teclado la espera podría no cumplirse nunca. Apunto los segundos de reposo al arrancar. La CPU por vector de este tramo puede llevar algo de la actividad de la máquina, y lo digo al dar sus cifras; son corridas desde cero, que no deciden la puerta.
+- **Humo antes, como siempre:** un vigilante espera a que la cadena suelte su marca, pasa el humo del guion nuevo sobre el índice de 100k y lanza el tramo solo si pasa.
+
+**Qué espero.** G = 4 tardó unos 26 minutos y G = 8 va para 27. G = 16 y G = 32, unos 30 y entre 35 y 40. Los dos caben antes de las 09:00 si el tramo arranca hacia las 07:35; G = 8 repetido no cabría detrás.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
