@@ -128,7 +128,7 @@ func readUnloaded(shardDir string, keep func(key string) bool) (records map[stri
 }
 
 // readUnloadedTasks reads the rebuild tasks of a shard that is not loaded,
-// refusing what a load refuses.
+// refusing what taskStore.Load refuses.
 func readUnloadedTasks(shardDir string) (map[string]rebuildTask, error) {
 	return readTasks(func(fn func(key, value []byte) error) error {
 		return shardmeta.ForEachOffline(shardDir, tasksNamespace, fn)

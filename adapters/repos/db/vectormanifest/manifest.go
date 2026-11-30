@@ -76,7 +76,7 @@ type Entry struct {
 	Config schemaConfig.VectorIndexConfig
 }
 
-// contents is everything the manifest has on disk, by vector name.
+// contents holds index.db's mapping records and rebuild tasks, by vector name.
 type contents struct {
 	records map[string]record
 	tasks   map[string]rebuildTask
@@ -215,9 +215,9 @@ func (m *Manifest) Open(ctx context.Context, schema map[string]schemaConfig.Vect
 //     missing record (a vector added while the shard was cold) are built,
 //     then marked ready.
 //
-// Drops, whether the record or the schema says so, and interrupted rebuilds are
-// finished first. Any other record the schema no longer has is deleted; its
-// storage is left alone.
+// Interrupted rebuilds are resolved first, then drops, whether the record or
+// the schema says so. Any other record the schema no longer has is deleted;
+// its storage is left alone.
 func (m *Manifest) reconcile(ctx context.Context, schema map[string]schemaConfig.VectorIndexConfig,
 	dropped []string, c contents,
 ) (map[string]record, error) {
@@ -310,8 +310,8 @@ type rebuildResolution struct {
 
 // resolveRebuilds resolves the rebuilds a restart interrupted: the index the
 // record names stays, the others its task names go, then the task. It runs
-// before any queue opens, which deletes the chunks a rebuild kept. Every task
-// is checked before anything is deleted.
+// before any queue opens, because a queue's Init deletes the chunks a rebuild
+// kept. Every task is checked before anything is deleted.
 func (m *Manifest) resolveRebuilds(ctx context.Context, schema map[string]schemaConfig.VectorIndexConfig,
 	c contents,
 ) error {

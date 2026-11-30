@@ -625,8 +625,9 @@ func files(dir, id string) []string {
 	return []string{filepath.Join(dir, "lsm", id), filepath.Join(dir, id+".hfresh.d")}
 }
 
-// The index the record names stays, the other one its task names goes, then
-// the task.
+// A load keeps the index the record names and deletes the other one its task
+// names, then the task. A dropping record, or no record for a vector gone from
+// the schema, deletes every index.
 func TestManifest_OpenFinishesARebuild(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1042,8 +1043,8 @@ func TestManifest_OpenRefusesTasksWithoutRecords(t *testing.T) {
 	require.ErrorIs(t, err, errTasksWithoutMapping)
 }
 
-// The tasks of vectors whose names share a file, which predates the check, do
-// not refuse the load: the shared bucket is spared instead.
+// The load accepts a task whose name-derived source shares a bucket with
+// another vector's name-derived index, and resolveRebuild leaves that bucket.
 func TestManifest_OpenAcceptsATaskOfCollidingNames(t *testing.T) {
 	dir := t.TempDir()
 	m := loaded(t, dir, "foo", "foo_muvera_vectors")

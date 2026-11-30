@@ -84,9 +84,9 @@ func (i taskIndex) validate() error {
 	return nil
 }
 
-// rebuildTask is a rebuild in progress: Candidate is built to replace
-// Source. It is written before any candidate storage exists and removed once
-// the index the mapping does not name is gone.
+// rebuildTask is a rebuild in progress: Candidate is built to replace Source.
+// Its writer must put it before any candidate storage exists, because a load
+// deletes only the indexes a task names.
 type rebuildTask struct {
 	TaskID      string    `json:"task_id"`
 	TaskVersion uint64    `json:"task_version"`
