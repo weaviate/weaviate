@@ -631,6 +631,8 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 		name     string
 		record   func(record) *record
 		inSchema bool
+		// titleCfg is title's schema config, hnsw by default
+		titleCfg schemaConfig.VectorIndexConfig
 		kept     string
 		removed  []string
 		// rewound is whether the chunks kept during the rebuild are served again
@@ -641,8 +643,12 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 			inSchema: true, kept: "vectors_title", removed: []string{"vectors_a-b"},
 		},
 		{
-			name: "the record names the candidate", record: func(r record) *record { r.PhysicalID = "a-b"; return &r },
-			inSchema: true, kept: "vectors_a-b", removed: []string{"vectors_title"}, rewound: true,
+			name: "the record names the candidate", record: func(r record) *record {
+				r.PhysicalID, r.IndexType, r.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				return &r
+			},
+			inSchema: true, titleCfg: enthfresh.NewDefaultUserConfig(),
+			kept: "vectors_a-b", removed: []string{"vectors_title"}, rewound: true,
 		},
 		{
 			name: "dropping", record: func(r record) *record { r.State = "dropping"; return &r },
@@ -684,6 +690,9 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 			schema := schemaVectors{"body": cfg}
 			if tt.inSchema {
 				schema["title"] = cfg
+				if tt.titleCfg != nil {
+					schema["title"] = tt.titleCfg
+				}
 			}
 			entries, _, err := m.Open(t.Context(), schema, nil)
 			require.NoError(t, err)
@@ -784,6 +793,16 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
 			},
 			wantErr: `vector "title": the mapping records a hfresh index at "a-b" but the schema says hnsw`,
+		},
+		{
+			name: "the record names the candidate's ID with the source's type",
+			change: func(t *testing.T, m *Manifest) {
+				switched := title
+				switched.PhysicalID = "a-b"
+				require.NoError(t, m.records.Put("title", switched))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": the mapping records a hnsw index at "a-b", the rebuild task an hfresh one`,
 		},
 		{
 			name: "the record names neither index",
@@ -949,15 +968,15 @@ func TestManifest_OpenAcceptsATaskOfCollidingNames(t *testing.T) {
 	require.NoError(t, m.tasks.Put("foo", rebuildOf("vectors_foo", "a-b")))
 	rec, _, err := m.records.Get("foo")
 	require.NoError(t, err)
-	rec.PhysicalID = "a-b"
+	rec.PhysicalID, rec.IndexType, rec.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
 	require.NoError(t, m.records.Put("foo", rec))
-	buildHNSW(t, dir, "vectors_a-b")
+	plant(t, filepath.Join(dir, helpers.HFreshDirName("vectors_a-b")))
 	shared := filepath.Join(dir, "lsm", "vectors_foo_muvera_vectors")
 	own := filepath.Join(dir, "lsm", "vectors_foo")
 	plant(t, shared, own)
 
-	cfg := enthnsw.NewDefaultUserConfig()
-	_, _, err = m.Open(t.Context(), schemaVectors{"foo": cfg, "foo_muvera_vectors": cfg}, nil)
+	schema := schemaVectors{"foo": enthfresh.NewDefaultUserConfig(), "foo_muvera_vectors": enthnsw.NewDefaultUserConfig()}
+	_, _, err = m.Open(t.Context(), schema, nil)
 	require.NoError(t, err)
 	assert.DirExists(t, shared)
 	assert.NoDirExists(t, own)
