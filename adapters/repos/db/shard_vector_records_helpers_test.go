@@ -194,11 +194,6 @@ func (m *manifestTasks) Load() (names []string, err error) {
 	return names, err
 }
 
-func (m *manifestTasks) Get(name string) (value []byte, ok bool, err error) {
-	value, err = m.ns.Get([]byte(manifestKey(name)))
-	return value, value != nil, err
-}
-
 // recorded is name's record as the shard writes it today: built at
 // physicalID with its queue beside it, holding the schema's config.
 func recorded(shard *Shard, name, physicalID, state string) manifestRecord {

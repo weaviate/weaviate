@@ -1618,49 +1618,6 @@ func withOfflineTasks(t *testing.T, shardDir string, fn func(tasks *manifestTask
 	fn(newManifestTasks(db))
 }
 
-// plantVectorIndexFiles creates every file name an index at physicalID can
-// own, as a half-built or retired index leaves them.
-func plantVectorIndexFiles(t *testing.T, s *Shard, physicalID string) {
-	t.Helper()
-	artifacts := helpers.VectorIndexArtifactNamesForID(manifestRecord{PhysicalID: physicalID}.storageID())
-	var dirs []string
-	for _, bucket := range artifacts.LSMBuckets {
-		dirs = append(dirs, filepath.Join(s.pathLSM(), bucket))
-	}
-	for _, dir := range artifacts.ShardDirs {
-		dirs = append(dirs, filepath.Join(s.path(), dir))
-	}
-	for _, dir := range dirs {
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "planted"), []byte("x"), 0o600))
-	}
-}
-
-// plantedOrBuiltFiles lists the file names an index at physicalID can own
-// that are on disk.
-func plantedOrBuiltFiles(t *testing.T, s *Shard, physicalID string) []string {
-	t.Helper()
-	artifacts := helpers.VectorIndexArtifactNamesForID(manifestRecord{PhysicalID: physicalID}.storageID())
-	var found []string
-	for _, path := range append(
-		prefixed(s.pathLSM(), artifacts.LSMBuckets), prefixed(s.path(), artifacts.ShardDirs)...,
-	) {
-		_, err := os.Stat(path)
-		if err == nil {
-			found = append(found, path)
-		}
-	}
-	return found
-}
-
-func prefixed(dir string, names []string) []string {
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		out = append(out, filepath.Join(dir, name))
-	}
-	return out
-}
-
 func fooRebuildTask(sourceType, candidateType string) manifestTask {
 	return manifestTask{
 		TaskID: "task-1", TaskVersion: 1,
