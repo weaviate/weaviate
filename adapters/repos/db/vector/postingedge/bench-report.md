@@ -6183,6 +6183,23 @@ Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completa
 - **Con eso, los votos con umbral 0.25** pasan de 3.3 a entre 3.4 y 3.7 ms por vector. La combinación con completar, a entre 3.5 y 3.9.
 - **Las filas de aristas que leen los votos** son entre 20 y 60 por recuento de una semilla, de 3 a 5 por vector llegado y recuento. Sin guardar nada entre bloques, entre 10 y 30 por vector llegado: entre una y tres veces las filas de los bloques (de 9 a 11 por vector, con 4.3 a 5.6 postings cargados). Guardándolas en la pasada de una semilla, entre un 30 y un 60 % más que las de los bloques. Son filas de 9.4 KB: una carga entera, con sus dos filas, pesa seis veces más.
 
+#### Sanado por bloques, parte 2 a 1M: la segunda cadena corre desde las 14:42, con los 17 brazos pre-registrados (30 de noviembre a las 14:43)
+
+**El código** de la cobertura ancha, de completar con la regla del lote y de los contadores del coste de los votos compiló y pasó sus humos a 100k (subagente; rama local de diagnóstico, `cb31e76b01`). Las comprobaciones de que lo ya corrido no cambia:
+- **En la parte 2,** los brazos por centroide, de votos y de completar dan las mismas listas y búsquedas que antes en sus 27 medidas, y la regla vieja de las búsquedas propias da lo que daban antes las búsquedas propias.
+- **En la variante por demanda,** los puntos de control por CPU caen en otro bloque de un proceso a otro, así que el lector empareja ahora las medidas por trabajo hecho. Con eso, las corridas por centroide dan lo mismo en todas las medidas emparejadas, el final incluido.
+
+**La pasada pequeña de la invocación exacta a 1M** (de 14:24 a 14:42; un brazo de cada clase nueva, una ráfaga y una ronda desde el 95 % del índice; no es una medida): los seis brazos corren enteros, y la tabla del coste completo sale con sus filas.
+- **Lo que dice de la duración:** las búsquedas propias con la regla ancha y ef 80 gastan unos 17 ms por vector. Pasan del coste de un insert de hoy y la parada por coste las cortará pronto.
+- **Lo que dice de las cifras que vienen:** la regla del lote con el 100 % cuesta unos 2.8 ms por vector completado, y carga 57 postings distintos por vector completado.
+
+**Lo que corre** (desde las 14:42, sin hora de corte, con la máquina sin tocar desde hace más de dos horas), en el orden pre-registrado:
+- **Completar con la regla del lote:** al azar el 100, el 50 y el 25 %, y los mal cubiertos según 16 y 4, 32 y 8, y 16 y 1.
+- **Las búsquedas propias:** con la regla estrecha (ef de 0.95, 80, 160, y la regla vieja con el de 0.95), y con la ancha (los tres ef).
+- **Las dos combinaciones,** y los dos brazos de votos otra vez con los contadores.
+
+Espero que acabe entre las 18:00 y las 20:00. Después corre la variante por demanda a 1M, con la pasada pequeña de su invocación delante.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
