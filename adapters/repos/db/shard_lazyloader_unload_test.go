@@ -81,10 +81,10 @@ type unloadFixture struct {
 	lazy     *LazyLoadShard
 }
 
-func newUnloadFixture(t *testing.T) *unloadFixture {
+func newUnloadFixture(t *testing.T, opts ...func(*Config)) *unloadFixture {
 	t.Helper()
 	u := newFakeShardUnloader()
-	f := newAddPropertyLazyFixture(t, "Unload", singleShardState(), withShardUnloader(u))
+	f := newAddPropertyLazyFixture(t, "Unload", singleShardState(), append([]func(*Config){withShardUnloader(u)}, opts...)...)
 	uf := &unloadFixture{addPropertyLazyFixture: f, unloader: u}
 	for name, lazy := range f.coldShards(t) {
 		uf.name, uf.lazy = name, lazy
