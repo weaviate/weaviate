@@ -5873,6 +5873,25 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **Qué espero.** Con ef 80 y 160 cada bloque tiene entre 3 y 6 veces más postings que con el ef de 0.95, y la CPU por reciente hasta la puerta sale parecida o algo menor con 80: menos búsquedas, y cada reciente ve más candidatos en un solo cruce. Con 160 espero que sobre trabajo: postings lejanos que no aportan aristas.
 
+#### Sanado por bloques, parte 1 a 1M: la cadena corre desde las 10:24, y lo que su humo ya enseñó (30 de noviembre a las 10:25)
+
+**La regla enmendada está en el código** (`fb542725b6`, rama local de diagnóstico) y su humo a 100k pasa. Con ella el índice de 100k aún gana un punto de aristas por ronda (+1.8 % tras la décima ráfaga y +4.7 % tras tres rondas), contra el +17.0 % de la regla como estaba escrita. Lo que queda viene de los vectores que vuelven a entrar: salen con más aristas de las que les dio el insert de hoy cuando el índice era pequeño. Las listas de hoy a 1M tienen, por décimas de llegada y de más antiguos a más recientes, de 7.62 a 9.59 aristas por vector.
+
+**El humo de la invocación de 1M** (de las 10:12 a las 10:23): el brazo que decide, umbral 0.5 con el núcleo de hoy y G = 16, con las diez ráfagas y una sola ronda, sobre un clon del índice de 1M. Pasa: los ids densos, la verdad del dataset y la medida con las 10 000 queries funcionan. Un brazo entero con sus 20 rondas son unos 25 minutos.
+
+**Lo que ese humo ya enseña, sin que sea el veredicto.** Es el índice de 1M de verdad y la simulación da lo mismo cada vez, así que la cadena repetirá estas cifras:
+
+| | cargas a 0.95 | frente a hoy | cargas a 0.99 | frente a hoy | recall a ef 20 | a ef 160 | aristas frente a hoy | CPU de los cruces, ms por vector | postings cargados por vector | alcance: mediana y percentil 90 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| tras la décima ráfaga, sanada | 21.35 | +15.3 % | 97.79 | +40.5 % | −0.0091 | −0.0045 | +0.2 % | 1.98 | 3.38 | 87 y 156 |
+| tras la primera ronda de recambio, sanada | 21.80 | +17.7 % | 103.96 | +49.4 % | −0.0107 | −0.0051 | +1.9 % | 2.42 | 4.22 | 103 y 177 |
+
+- **Las dos quedan fuera de la puerta,** y por mucho. Por la regla escrita eso es deriva: dos medidas seguidas fuera.
+- **No se contradice con la tanda anterior,** que pasó su puerta con el 5 % y el 10 % reciente sobre un índice hecho por el insert de hoy. Allí cada 10 % de vectores conectados por bloques costaba entre un 4 y un 8 % de cargas; aquí es la mitad del índice.
+- **Si la cadena lo confirma,** la parte 2 corre, y la pre-registro mientras tanto.
+
+**La cadena,** ocho brazos, lanzada a las 10:24 con la máquina 59 500 segundos sin tocar. Con la parada por deriva, un brazo que queda fuera tres medidas seguidas se corta tras la segunda ronda, en unos 10 minutos.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
