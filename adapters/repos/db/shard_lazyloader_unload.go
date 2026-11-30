@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -179,8 +180,8 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		if req.IdleTTL > 0 && !AccessClockIdle(AccessClockNow(), l.lastAccess.Load(), req.IdleTTL) {
 			return false
 		}
-		// Checked where no pin can start; only a load re-derives the hold, so no cold read could report it.
-		return len(shard.migrationMirrors.heldUnarmed()) == 0
+		// Checked where no pin can start: only a load re-derives the hold, and queued records would wait for the next load.
+		return len(shard.migrationMirrors.heldUnarmed()) == 0 && !shard.indexQueuesHoldWork()
 	}
 	var manualReadOnly bool
 	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, func() {
@@ -229,4 +230,17 @@ func (l *LazyLoadShard) unloadRegistry() *LoadedShardRegistry {
 		return u.Registry()
 	}
 	return nil
+}
+
+var errQueueHoldsWork = errors.New("index queue holds work")
+
+// indexQueuesHoldWork reports whether an async indexing queue still holds records, which an unload would leave unindexed until the next load.
+func (s *Shard) indexQueuesHoldWork() bool {
+	busy := func(_ string, q *VectorIndexQueue) error {
+		if q.Size() > 0 {
+			return errQueueHoldsWork
+		}
+		return nil
+	}
+	return s.ForEachVectorQueue(busy) != nil || s.ForEachGeoQueue(busy) != nil
 }
