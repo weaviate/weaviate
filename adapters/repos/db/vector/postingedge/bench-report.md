@@ -6623,6 +6623,33 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **A 1M:** con K = 32, entre 0.95 y 0.99; con K = 16, entre 0.80 y 0.90. Sobre cuatro bloques, de 2 a 4 puntos menos.
 - **A 10M:** con K = 32, entre 0.85 y 0.93, y se llega a 0.94 con un K de entre 48 y 128.
 
+#### Sanado por bloques, la mirada barata: enmienda del usuario antes de compilar. Decide la cuenta sobre cuatro bloques, y se da la alternativa intermedia (30 de noviembre a las 21:51)
+
+**El encargo** (del usuario, antes de compilar).
+- **Que decida la cuenta sobre los cuatro primeros bloques,** porque es lo que hace la forma que se prueba: guardar 32 por código en toda la pasada. La cuenta por bloque va al lado, sin decidir.
+- **Si con K = 32 no llega a 0.94,** dar además el coste de la alternativa intermedia, con su recall: guardar 32 por código en cada bloque y leer exactos al asentarse, unas 128 lecturas con cuatro bloques.
+
+**Lo que decide ahora.**
+- **La regla:** la media sobre la muestra de la fracción de los 16 más cercanos por distancia exacta entre los candidatos de los cuatro primeros bloques que cae entre los 32 primeros por código de esos mismos candidatos.
+  - **Si es 0.94 o más a 1M,** corren los cuatro brazos, con su pre-registro y su humo antes.
+  - **Si no,** el menor K de la lista con el que llega, y lo que costaría.
+  - **A 10M,** solo informa.
+- **La alternativa intermedia:** de esos mismos 16, cuántos caen entre los 32 primeros por código de su propio bloque.
+  - **Es lo que guarda:** 32 por bloque, 128 en los cuatro, que se leen exactos al asentarse.
+  - **Doy su recall** con 16, 24, 32, 48 y 64 por bloque, y sus lecturas: cuatro veces eso por reciente, más las entradas inversas que se quedan.
+  - **Se calcula siempre.** Responde al encargo si la regla no llega.
+- **Al lado, sin decidir:** el bloque de la semilla con todos sus candidatos, y el mismo sin los de su posting.
+
+**Una corrección mía de la definición, antes de compilar.**
+- **Los cuatro primeros bloques de una semilla son su posting y los 60 más cercanos por centroide, no 63:** cada bloque lleva la semilla y 15 postings nuevos.
+  - El primero es su posting y los 15 más cercanos; el segundo, los 15 siguientes; y así.
+  - Su propio posting se cruza consigo mismo una vez, en el primero.
+- **Son unos 14 700 candidatos a 1M,** donde escribí unos 15 000.
+
+**Qué espero** (*mío*; reemplaza lo dicho sobre cuatro bloques).
+- **A 1M, sobre cuatro bloques con K = 32:** entre 0.91 y 0.97. **La alternativa intermedia con 32 por bloque:** entre 0.95 y 0.99, casi lo del bloque solo, porque la mayoría de los 16 más cercanos están en el primer bloque.
+- **A 10M:** entre 0.80 y 0.90 sobre cuatro bloques con K = 32, y entre 0.85 y 0.93 con la intermedia.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
