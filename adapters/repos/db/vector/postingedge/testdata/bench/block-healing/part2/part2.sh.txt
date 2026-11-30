@@ -1,0 +1,229 @@
+#!/bin/bash
+# The healing by blocks, part 2: what completes the quality
+# (bench-report.md of feat/posting-edge-index, "Sanado por bloques, parte 2:
+# qué completa la calidad", pre-registered on 2026-11-30 by the user's order).
+# It is the regime of part 1 (heal.sh, TestSimHeal) with more kinds of arm:
+#   theta:kernel:G              a lower threshold, down to 0
+#   theta:kernel:G:votes        the pairs of a block by the edges already made
+#   theta:kernel:G:complete=N/m the badly covered completed by vector (the
+#                               slash, because the comma separates the arms)
+#   own:ef                      own searches in place of the blocks; ef a
+#                               number, or p95
+# Usage: part2.sh <step> [...]
+#   build       gofmt, vet and build the diagnostic branch (heal/heal.test, the
+#               binary of heal.sh and demand.sh too); not timed, refused while
+#               a timed measure is on
+#   smoke       over a clone of the index of 100k: the pieces that need no
+#               index, the arm that decides part 1 next to the smoke kept from
+#               before part 2 was written (it has to give the same lists and
+#               searches), an arm of every new kind, and the reader; not timed,
+#               refused while a timed measure is on
+#   part2-1m    the timed chain at 1M: marker, idle wait, the arms, the reader,
+#               and once more the arms the reader gives as touched. Run it
+#               under caffeinate -i -s. Refused while a timed measure is on, or
+#               with PART2_WAIT=1 it waits for it to end
+#   part2-10m   the same at 10M; its arms have to be given (PART2_10M_ARMS):
+#               those that complete at 1M, and the cheapest of those that do not
+# Over clones, removed at the end; no index is opened itself.
+#
+# The script is never edited while it is queued or running: everything a run
+# may need to change is a variable of the environment with a default.
+#   PART2_1M_ARMS    0.1:hoy:16,0.03:hoy:16,0:hoy:16,0.5:hoy:16:votes,
+#                    0.25:hoy:16:votes,0.5:hoy:16:complete=16/4,
+#                    0.5:hoy:16:complete=16/1,0.5:hoy:16:complete=32/8,
+#                    own:p95,own:80,own:160
+#   PART2_10M_ARMS   none
+#   PART2_1M_CPU_MS  9.4    PART2_10M_CPU_MS  17.3    ms of CPU of an insert of
+#                           today: the cost stop, a vector arrived
+#   PART2_1M_ARRIVAL_MS 0.69  PART2_10M_ARRIVAL_MS 1.13  ms of CPU of an
+#                           arrival as measured before: what the cost counts
+#   PART2_BURSTS 10, PART2_SHARE 0.05, PART2_ROUNDS 20, PART2_QUERIES 1000
+#   PART2_DEADLINE          no arm, burst or round begins after it: HH:MM, the
+#                           next one after the chain starts, or unix seconds;
+#                           none without it
+#   PART2_NO_AGAIN          not empty: the arms touched are not run again
+#   PART2_D1, PART2_D10     the datasets
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/heal.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=${PART2_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+D10=${PART2_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+ARMS_1M=${PART2_1M_ARMS:-0.1:hoy:16,0.03:hoy:16,0:hoy:16,0.5:hoy:16:votes,0.25:hoy:16:votes,0.5:hoy:16:complete=16/4,0.5:hoy:16:complete=16/1,0.5:hoy:16:complete=32/8,own:p95,own:80,own:160}
+ARMS_10M=${PART2_10M_ARMS:-}
+CPU_1M=${PART2_1M_CPU_MS:-9.4}
+CPU_10M=${PART2_10M_CPU_MS:-17.3}
+ARRIVAL_1M=${PART2_1M_ARRIVAL_MS:-0.69}
+ARRIVAL_10M=${PART2_10M_ARRIVAL_MS:-1.13}
+BURSTS=${PART2_BURSTS:-10}
+SHARE=${PART2_SHARE:-0.05}
+ROUNDS=${PART2_ROUNDS:-20}
+QUERIES=${PART2_QUERIES:-1000}
+DEADLINE_AT=${PART2_DEADLINE:-}
+DEADLINE=0
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+marker() { # what
+  printf '%s (heal/part2.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  idle_wait
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+begin() { # what: the gates of a timed chain, its deadline and its marker
+  [ -x $B ] || { echo "no $B"; exit 4; }
+  if busy; then
+    [ -n "${PART2_WAIT:-}" ] || quiet
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+  if [ -n "$DEADLINE_AT" ]; then
+    DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+  fi
+  marker "$1"
+  if [ "$DEADLINE" -gt 0 ]; then
+    date -r $DEADLINE "+== the deadline: no arm, burst or round begins after %Y-%m-%d %H:%M:%S"
+  else
+    echo "== no deadline"
+  fi
+}
+heal() { # dir-of-results name dataset index arms [env...]
+  local out=$1 name=$2 data=$3 index=$4 arms=$5
+  shift 5
+  date "+== %Y-%m-%d %H:%M:%S $name: $arms (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_HEAL_CPU_MS -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 \
+    -u PE_ARRIVAL_MS -u PE_HEAL_MID_MS -u PE_DEMAND -u PE_ZERO PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json \
+    PE_QUERIES=$QUERIES PE_HEAL="$arms" PE_HEAL_BURSTS=$BURSTS PE_HEAL_SHARE=$SHARE PE_HEAL_ROUNDS=$ROUNDS \
+    PE_DEADLINE=$DEADLINE "$@" $B -test.run '^TestSimHeal$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+chain() { # dir-of-results size dataset index arms [env...]: the arms, the reader, and once more those touched
+  local out=$1 size=$2 data=$3 index=$4 arms=$5 again
+  shift 5
+  heal $out part2 $data $index "$arms" "$@"
+  python3 -I -B $W/part2.py $out/part2.json --size $size --dump $out/part2-points.json > $out/part2.md 2>&1
+  echo "reader exit $? ($(wc -l < $out/part2.md) lines in $out/part2.md)"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/part2.log
+  again=$(python3 -I -B $W/part2.py $out/part2.json --touched)
+  if [ -z "$again" ]; then
+    date "+== %Y-%m-%d %H:%M:%S $size: no arm touched"
+    return 0
+  fi
+  date "+== %Y-%m-%d %H:%M:%S $size: touched, the machine was used during them: $again"
+  if [ -n "${PART2_NO_AGAIN:-}" ]; then
+    echo "== PART2_NO_AGAIN: they are NOT run again"
+    return 0
+  fi
+  idle_wait
+  heal $out part2-again $data $index "$again" "$@"
+  python3 -I -B $W/part2.py $out/part2-again.json --size $size --dump $out/part2-again-points.json > $out/part2-again.md 2>&1
+  echo "reader exit $? ($(wc -l < $out/part2-again.md) lines in $out/part2-again.md)"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/part2-again.log
+  echo "== the quality of the arms run again against the first time:"
+  python3 -I -B $W/part2.py $out/part2-again.json --same $out/part2.json
+  again=$(python3 -I -B $W/part2.py $out/part2-again.json --touched)
+  [ -z "$again" ] || echo "== touched AGAIN, and not run a third time: $again"
+  return 0
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ && \
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/build.log) lines in $W/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke-part2/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-part2 -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke-part2/clone/index || exit 3
+    index=$W/smoke-part2/clone/index
+    out=$W/smoke-part2
+    small="PE_EXACT=1 PE_QUERIES=300 PE_HEAL_ROUNDS=3 PE_DEADLINE=0 PE_HEAL_CPU_MS=$CPU_1M PE_ARRIVAL_MS=$ARRIVAL_1M"
+    # The pieces that need no index: the rules of a list, the settle step, and
+    # those of part 2.
+    (cd $P && $B -test.run '^TestSimHeal(Offer|Settle|Part2)$' -test.v > $out/pieces.log 2>&1)
+    echo "pieces exit $?"
+    # base: the arm that decides part 1, as the smoke of part 1 ran it before
+    # part 2 was written (heal/smoke-before-part2-a.json): the same lists and
+    # the same searches at every measure, or the arms that existed changed.
+    heal $out base $D10 $index "0.5:hoy:16" $small
+    echo "base against the smoke kept from before part 2:"
+    python3 -I -B $W/part2.py $out/base.json --same $W/smoke-before-part2-a.json
+    # a: an arm of every new kind.
+    heal $out a $D10 $index "0:hoy:16,0.5:hoy:16:votes,0.5:hoy:16:complete=16/1,0.5:hoy:16:complete=32/8,own:p95,own:80" $small
+    for name in base a; do
+      python3 -I -B $W/part2.py $out/$name.json --size 100k --dump $out/$name-points.json > $out/$name.md 2>&1
+      echo "reader of $name exit $? ($(wc -l < $out/$name.md) lines in $out/$name.md)"
+    done
+    echo "touched in a: $(python3 -I -B $W/part2.py $out/a.json --touched)"
+    grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/*.log
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-part2 -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  part2-1m)
+    begin "part 2 of the healing by blocks, what completes the quality, at 1M"
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/clonepart2
+    find /Volumes/v40bench/sim1m/clonepart2 -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonepart2/index; then
+      find /Volumes/v40bench/sim1m/clonepart2/index -type f -exec cat {} + > /dev/null
+      chain $W/1m 1M $D1 /Volumes/v40bench/sim1m/clonepart2/index "$ARMS_1M" PE_DENSE=1 PE_HEAL_CPU_MS=$CPU_1M PE_ARRIVAL_MS=$ARRIVAL_1M
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/clonepart2 -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M, part 2 done (idle $(hid_idle) s)" | tee $W/end-part2-1m.txt
+    unmark
+    ;;
+  part2-10m)
+    [ -n "$ARMS_10M" ] || { echo "no PART2_10M_ARMS: the arms of 10M are those that complete at 1M and the cheapest of those that do not"; exit 6; }
+    begin "part 2 of the healing by blocks, what completes the quality, at 10M"
+    mkdir -p $W/10m /Volumes/v40bench/grow10m/clones/part2
+    find /Volumes/v40bench/grow10m/clones/part2 -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/part2/index; then
+      find /Volumes/v40bench/grow10m/clones/part2/index -type f -exec cat {} + > /dev/null
+      chain $W/10m 10M $D10 /Volumes/v40bench/grow10m/clones/part2/index "$ARMS_10M" PE_HEAL_CPU_MS=$CPU_10M PE_ARRIVAL_MS=$ARRIVAL_10M
+    else
+      echo "== 10M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/grow10m/clones/part2 -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 10M, part 2 done (idle $(hid_idle) s)" | tee $W/end-part2-10m.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

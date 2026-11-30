@@ -1,0 +1,629 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"cmp"
+	"context"
+	"math"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+)
+
+// The healing by blocks, part 2: what completes the quality (bench-report.md
+// of feat/posting-edge-index, "Sanado por bloques, parte 2: qué completa la
+// calidad", pre-registered on 2026-11-30 by the user's order). It runs in the
+// regime of part 1, as more kinds of arm of TestSimHeal
+// (bench_sim_heal_test.go):
+//
+//	a. keep crossing: lower thresholds, down to 0 (simHeal.settles);
+//	b. the pairs of a block by the edges already made, two hops, in place of
+//	   the centroids: theta:kernel:G:votes (planVotes);
+//	c. the vectors of a posting that settles completed when they are badly
+//	   covered, with the rule of the batch builder:
+//	   theta:kernel:G:complete=N/m (complete);
+//	d. the block chosen by a search: own:ef, the own searches of the variant
+//	   by demand in place of the blocks (healOwn, bench_sim_demand_test.go).
+
+// simHealPairsVotes is the word of an arm whose pairs are chosen by votes.
+const simHealPairsVotes = "votes"
+
+// parseSimHealOwn reads an arm that heals by own searches, own:ef: ef a
+// number, or p95 for the smallest ef that gives 0.95 on the index of today.
+func parseSimHealOwn(t *testing.T, name string, parts []string) simHealArm {
+	t.Helper()
+	require.Len(t, parts, 2, "arm %s: own:ef", name)
+	arm := simHealArm{Name: name, Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true}
+	if parts[1] == "p95" {
+		arm.OwnEF95 = true
+		return arm
+	}
+	ef, err := strconv.Atoi(parts[1])
+	require.NoError(t, err, "arm %s", name)
+	require.Positive(t, ef, "arm %s: the ef of the own searches", name)
+	arm.OwnEF = ef
+	return arm
+}
+
+// parseSimHealComplete reads the word complete=N/m of an arm: the N postings
+// nearest to a vector that are looked at, and the m of them that have to be
+// missing for it to be badly covered. It tells whether the word is that one.
+func parseSimHealComplete(t *testing.T, name, word string) (n, m int, ok bool) {
+	t.Helper()
+	rest, found := strings.CutPrefix(word, "complete=")
+	if !found {
+		return 0, 0, false
+	}
+	first, second, split := strings.Cut(rest, "/")
+	require.True(t, split, "arm %s: complete=N/m", name)
+	var err error
+	n, err = strconv.Atoi(first)
+	require.NoError(t, err, "arm %s", name)
+	m, err = strconv.Atoi(second)
+	require.NoError(t, err, "arm %s", name)
+	require.True(t, m >= 1 && m <= n, "arm %s: complete=N/m, with m from 1 to N", name)
+	return n, m, true
+}
+
+// simHealOwnArms gets the arms that heal by own searches ready: the ef of
+// those at p95, from the index of today as the plan measured it, and the
+// engine of the variant by demand over the same copy.
+func simHealOwnArms(t *testing.T, h *simHeal, plan *simHealPlan, arms []simHealArm) {
+	t.Helper()
+	ef95 := 0
+	for _, point := range plan.today.Points {
+		if point.Target == 0.95 {
+			ef95 = point.EF
+		}
+	}
+	for i := range arms {
+		if !arms[i].Own {
+			continue
+		}
+		if arms[i].OwnEF95 {
+			require.Positive(t, ef95, "arm %s: the index of today reaches 0.95", arms[i].Name)
+			arms[i].OwnEF = ef95
+		}
+		if plan.demand == nil {
+			s := h.s
+			plan.demand = &simDemand{
+				h: h, ctx: context.Background(), k: 10, calm: make([]uint8, s.keys), stamp: make([]uint32, len(s.members)),
+				tops: make([]topK, runtime.GOMAXPROCS(0)),
+			}
+		}
+	}
+}
+
+// healOwn heals what has just arrived with searches of the worker's own, as
+// the run by own searches of the variant by demand does: from the recent
+// vector that has waited longest, at the ef of the arm, each crossing what it
+// loaded, until no recent vector is left. What the crossings did goes to work
+// as blocks, and the searches with their CPU next to them.
+func (d *simDemand) healOwn(t *testing.T, arm simHealArm, label string, ids []uint32, work *simHealWork) {
+	t.Helper()
+	d.waiting = append(d.waiting[:0], ids...)
+	d.cursor = 0
+	begin, told := time.Now(), time.Now()
+	for {
+		crossing := time.Now()
+		blk, ok := d.ownSearch(t, arm.OwnEF)
+		if !ok {
+			break
+		}
+		work.CrossSeconds += time.Since(crossing).Seconds()
+		work.Blocks++
+		work.Loads += int64(blk.Postings)
+		work.VectorsRead += int64(blk.Members)
+		work.CodeDists += blk.CodeDists
+		work.ExactDists += blk.ExactDists
+		work.Entered += blk.Entered
+		work.OwnEntered += blk.OwnEntered
+		work.CPUUser += blk.CrossCPU - blk.CrossSystem
+		work.CPUSystem += blk.CrossSystem
+		work.OwnSearches++
+		work.OwnSearchCPU += blk.SearchCPU
+		if blk.OwnAdded {
+			work.OwnAdded++
+		}
+		if time.Since(told) >= time.Minute {
+			told = time.Now()
+			t.Logf("%s, %s: healing by own searches, %d postings open, %d searches so far (%s)", arm.Name, label, d.h.open,
+				work.OwnSearches, time.Since(begin).Round(time.Second))
+		}
+	}
+	work.Healed = true
+}
+
+// simHealVote is a posting the recent vectors of another vote for: how many
+// votes, and its place among the nearest of the voter by centroid, -1 when it
+// is not among those the copy holds.
+type simHealVote struct {
+	p     uint32
+	votes uint32
+	rank  int32
+}
+
+// simHealCand is a candidate a vector that is completed kept and compared
+// exactly: its doc id and the distance.
+type simHealCand struct {
+	u    uint32
+	dist float32
+}
+
+// simHeal2 is the working memory of part 2. Of the votes: voted has, by open
+// posting, the postings it votes for, the most voted first; counts and
+// touched are, by worker, the votes by posting and the postings with some.
+// Of the completions: missing has, by vector checked, the postings among its
+// nearest that its own is not crossed with, n to a vector, and missed how
+// many they are; bad is the vectors badly covered, by their place among those
+// checked; cands and candN what each kept and compared exactly; stamp holds
+// gen for the postings the completion of a posting loads; tops is the working
+// memory of the workers.
+type simHeal2 struct {
+	voted   [][]simHealVote
+	counts  [][]uint32
+	touched [][]uint32
+	missing []uint32
+	missed  []int32
+	bad     []int32
+	cands   []simHealCand
+	candN   []int32
+	stamp   []uint32
+	gen     uint32
+	tops    []topK
+}
+
+// isCrossed tells whether p is crossed with q since p last changed, rank the
+// place of q among the nearest of p, -1 with none.
+func (h *simHeal) isCrossed(p, q uint32, rank int) bool {
+	if rank >= 0 {
+		return h.crossed[int(p)*simBlockRankWords+rank/64]&(uint64(1)<<uint(rank%64)) != 0
+	}
+	_, found := slices.BinarySearch(h.extra[p], q)
+	return found
+}
+
+// vote counts the votes of every open posting, those of h.order: each of its
+// recent vectors votes for the postings that hold the entries of its list,
+// the provisional one at first, and for the postings that hold the entries of
+// those entries; its own posting takes no vote. The postings voted for are
+// left the most voted first, and of two with as many the nearer by centroid.
+func (h *simHeal) vote() {
+	s, postingOf, p2 := h.s, h.b.postingOf, &h.p2
+	workers := runtime.GOMAXPROCS(0)
+	if len(p2.voted) == 0 {
+		p2.voted = make([][]simHealVote, len(s.members))
+		p2.counts, p2.touched = make([][]uint32, workers), make([][]uint32, workers)
+		for w := range p2.counts {
+			p2.counts[w] = make([]uint32, len(s.members))
+		}
+	}
+	open := h.order
+	dot := distancer.NewCosineDistanceProvider()
+	s.parallelBy(len(open), 4, func(worker, from, to int) {
+		counts, touched := p2.counts[worker], p2.touched[worker]
+		for i := from; i < to; i++ {
+			p := open[i]
+			touched = touched[:0]
+			for _, id := range s.members[p] {
+				v := uint32(id)
+				if !h.recent[v] {
+					continue
+				}
+				for _, u := range s.to[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])] {
+					if q := postingOf[u]; q != p {
+						if counts[q] == 0 {
+							touched = append(touched, q)
+						}
+						counts[q]++
+					}
+					for _, w := range s.to[int(u)*simNeighbors : int(u)*simNeighbors+int(h.held[u])] {
+						if q := postingOf[w]; q != p {
+							if counts[q] == 0 {
+								touched = append(touched, q)
+							}
+							counts[q]++
+						}
+					}
+				}
+			}
+			list := p2.voted[p][:0]
+			for _, q := range touched {
+				list = append(list, simHealVote{p: q, votes: counts[q], rank: int32(h.b.rank(p, q))})
+				counts[q] = 0
+			}
+			slices.SortFunc(list, func(x, y simHealVote) int {
+				switch {
+				case x.votes != y.votes:
+					return cmp.Compare(y.votes, x.votes)
+				case x.rank >= 0 && y.rank >= 0:
+					return cmp.Compare(x.rank, y.rank)
+				case x.rank >= 0:
+					return -1
+				case y.rank >= 0:
+					return 1
+				}
+				// Neither is among the nearest the copy holds: by the
+				// distance of their centroids, and then by their number.
+				dx, _ := dot.SingleDist(s.centroids[p], s.centroids[x.p])
+				dy, _ := dot.SingleDist(s.centroids[p], s.centroids[y.p])
+				if dx != dy {
+					return cmp.Compare(dx, dy)
+				}
+				return cmp.Compare(x.p, y.p)
+			})
+			p2.voted[p] = list
+		}
+		p2.touched[worker] = touched
+	})
+}
+
+// pickVotes gives the postings an open posting would take in its next block
+// by its votes: the want most voted it is not crossed with since it last
+// changed and, if fewer have votes, the nearest by centroid still to cross
+// after them. It tells how many they are.
+func (h *simHeal) pickVotes(p uint32, want int, out *[simBlockMaxG]uint32) int {
+	n := 0
+	for _, vote := range h.p2.voted[p] {
+		if n == want {
+			return n
+		}
+		if !h.isCrossed(p, vote.p, int(vote.rank)) {
+			out[n] = vote.p
+			n++
+		}
+	}
+	near := h.s.near[p]
+	for rank := 0; rank < len(near) && n < want; rank++ {
+		if q := near[rank]; !h.isCrossed(p, q, rank) && !slices.Contains(out[:n], q) {
+			out[n] = q
+			n++
+		}
+	}
+	return n
+}
+
+// planVotes makes the blocks of a round as plan does, with the postings of a
+// block chosen by votes: the block of a seed is itself and the G-1 postings
+// its recent vectors vote most for that it is not crossed with since it last
+// changed, filled with the nearest by centroid when fewer have votes; and two
+// of the others are a near pair when one of them is open and has the other
+// among the G-1 it would take by its own votes, after this block. The votes
+// are those of the lists as the round finds them, counted again every round.
+func (h *simHeal) planVotes() int {
+	s, g := h.s, h.arm.G
+	h.order = h.order[:0]
+	for _, p := range s.live {
+		if h.recents[p] > 0 {
+			h.order = append(h.order, p)
+		}
+	}
+	h.vote()
+	h.order = h.seeds(h, h.order)
+	h.round++
+	h.posts, h.pairs, h.tasks = h.posts[:0], h.pairs[:0], h.tasks[:0]
+	var picks [simBlockMaxG]uint32
+	var next [simBlockMaxG][simBlockMaxG]uint32
+	var nexts [simBlockMaxG]int
+	for _, seed := range h.order {
+		if h.taken[seed] == h.round {
+			continue
+		}
+		others := h.pickVotes(seed, g-1, &picks)
+		busy := false
+		for i := 0; i < others; i++ {
+			if h.taken[picks[i]] == h.round {
+				busy = true
+				break
+			}
+		}
+		if busy {
+			continue
+		}
+		self := !h.selfDone[seed]
+		if others == 0 && !self {
+			h.settle(seed, true)
+			continue
+		}
+		task := simHealTask{
+			first: int32(len(h.posts)), n: int32(others + 1), pairFirst: int32(len(h.pairs)), seedPairs: int32(others),
+		}
+		h.posts = append(h.posts, seed)
+		h.taken[seed], h.selfDone[seed] = h.round, true
+		for i := 0; i < others; i++ {
+			q := picks[i]
+			h.posts = append(h.posts, q)
+			h.taken[q] = h.round
+			rank := h.b.rank(seed, q)
+			h.setCrossed(seed, q, rank)
+			h.setCrossed(q, seed, h.b.rank(q, seed))
+			h.pairs = append(h.pairs, simHealPair{a: 0, b: uint8(i + 1)})
+			// How far it got is told by the nearest it took, as far as they
+			// have a place among those the copy holds.
+			if int32(rank) > h.far[seed] {
+				h.far[seed] = int32(rank)
+			}
+		}
+		h.made[seed]++
+		block := h.posts[task.first:]
+		for a := 1; a < len(block); a++ {
+			nexts[a] = 0
+			if p := block[a]; h.recents[p] > 0 {
+				nexts[a] = h.pickVotes(p, g-1, &next[a])
+			}
+		}
+		for a := 1; a < len(block); a++ {
+			for c := a + 1; c < len(block); c++ {
+				p, q := block[a], block[c]
+				if !slices.Contains(next[a][:nexts[a]], q) && !slices.Contains(next[c][:nexts[c]], p) {
+					continue
+				}
+				h.setCrossed(p, q, h.b.rank(p, q))
+				h.setCrossed(q, p, h.b.rank(q, p))
+				h.pairs = append(h.pairs, simHealPair{a: uint8(a), b: uint8(c)})
+			}
+		}
+		if self {
+			h.pairs = append(h.pairs, simHealPair{a: 0, b: 0})
+		}
+		task.pairs = int32(len(h.pairs)) - task.pairFirst
+		for _, p := range block {
+			if h.provLeft[p] > 0 {
+				h.enter(p)
+			}
+		}
+		h.tasks = append(h.tasks, task)
+	}
+	return len(h.tasks)
+}
+
+// complete completes the badly covered among the vectors that became old
+// since it was last called, in an arm that completes (complete=N/m). A vector
+// is badly covered when, of the N postings nearest to it by its own distance
+// to the centroids, m or more are not crossed with its posting since it last
+// changed; its own posting counts as crossed. The badly covered of a posting
+// go together: the postings missing for some of them are loaded, and each
+// ranks with the kernel the members of those missing for it, keeps the best,
+// compares them exactly, and every pair compared is offered to the lists of
+// the two, by the rules of the lists; a candidate still on its provisional
+// list takes none. The vector completed is old by then, with the edges it
+// settled with for capacity: it only improves its edges. No pair of postings
+// is noted as crossed. The ranking is done on every
+// processor with no list read, and the offers after it on one thread, in the
+// order the vectors settled. Looking for the postings nearest to a vector is
+// in no CPU: an insert has those distances when it assigns the vector.
+func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+	t.Helper()
+	n, m, checked := h.arm.CompleteN, h.arm.CompleteM, h.justSettled
+	if n == 0 || len(checked) == 0 {
+		return
+	}
+	s, postingOf, p2 := h.s, h.b.postingOf, &h.p2
+	if len(p2.tops) == 0 {
+		p2.tops, p2.stamp = make([]topK, runtime.GOMAXPROCS(0)), make([]uint32, len(s.members))
+	}
+
+	// Who is badly covered.
+	detecting := time.Now()
+	p2.missing, p2.missed = resized(p2.missing, len(checked)*n), resized(p2.missed, len(checked))
+	dot := distancer.NewCosineDistanceProvider()
+	s.parallelBy(len(checked), 16, func(worker, from, to int) {
+		top := &p2.tops[worker]
+		for i := from; i < to; i++ {
+			v := checked[i]
+			own, vector := postingOf[v], s.vec(v)
+			top.reset(n)
+			for _, q := range s.live {
+				if dist, _ := dot.SingleDist(vector, s.centroids[q]); dist < top.worst() {
+					top.push(uint64(q), dist)
+				}
+			}
+			count := 0
+			for _, near := range top.sorted() {
+				if q := uint32(near.id); q != own && !h.isCrossed(own, q, h.b.rank(own, q)) {
+					p2.missing[i*n+count] = q
+					count++
+				}
+			}
+			p2.missed[i] = int32(count)
+		}
+	})
+	work.CompleteDetect += time.Since(detecting).Seconds()
+	work.CompleteChecked += int64(len(checked))
+
+	// The badly covered, and what the completion of each posting loads: the
+	// postings missing for at least one of its vectors.
+	p2.bad = p2.bad[:0]
+	last, started := uint32(0), false
+	for i, v := range checked {
+		if int(p2.missed[i]) < m {
+			continue
+		}
+		if p := postingOf[v]; !started || p != last {
+			last, started = p, true
+			p2.gen++
+			work.Completions++
+		}
+		p2.bad = append(p2.bad, int32(i))
+		for _, q := range p2.missing[i*n : i*n+int(p2.missed[i])] {
+			if p2.stamp[q] != p2.gen {
+				p2.stamp[q] = p2.gen
+				work.CompleteLoads++
+			}
+		}
+	}
+	work.CompleteBad += int64(len(p2.bad))
+	h.justSettled = h.justSettled[:0]
+	if len(p2.bad) == 0 {
+		return
+	}
+
+	// The ranking: every badly covered vector on its own, nothing written
+	// but what it kept.
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	keep, words, quantizer := h.keep, s.words, h.b.quantizer
+	p2.cands, p2.candN = resized(p2.cands, len(p2.bad)*keep), resized(p2.candN, len(p2.bad))
+	var failed atomic.Pointer[error]
+	var codeDists, exactDists atomic.Int64
+	inf := float32(math.Inf(1))
+	s.parallelBy(len(p2.bad), 4, func(worker, from, to int) {
+		top := &p2.tops[worker]
+		var ranked, compared int64
+		for b := from; b < to; b++ {
+			if failed.Load() != nil {
+				return
+			}
+			i := int(p2.bad[b])
+			v := checked[i]
+			vector := s.vec(v)
+			top.reset(keep)
+			worst := inf
+			var mine []uint64
+			var estimator codeEstimator
+			if h.cc {
+				slot := int(h.slot[v])
+				mine = h.b.codes[postingOf[v]][slot*words+1 : (slot+1)*words]
+			} else {
+				estimator = quantizer.NewEstimator(vector)
+			}
+			for _, q := range p2.missing[i*n : i*n+int(p2.missed[i])] {
+				codes := s.codes[q]
+				for at, id := range s.members[q] {
+					var dist float32
+					if h.cc {
+						dist = compressionhelpers.HammingDistSIMD(mine, codes[at*words+1:(at+1)*words])
+					} else {
+						var err error
+						if dist, err = estimator.Distance(codes[at*words : (at+1)*words]); err != nil {
+							failed.Store(&err)
+							return
+						}
+					}
+					if dist <= worst {
+						top.push(id, dist)
+						worst = top.worst()
+					}
+				}
+				ranked += int64(len(s.members[q]))
+			}
+			kept := p2.cands[b*keep : b*keep : (b+1)*keep]
+			for _, candidate := range top.items {
+				dist, err := s.g.provider.SingleDist(vector, s.vec(uint32(candidate.id)))
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				kept = append(kept, simHealCand{u: uint32(candidate.id), dist: dist})
+			}
+			p2.candN[b] = int32(len(kept))
+			compared += int64(len(kept))
+		}
+		codeDists.Add(ranked)
+		exactDists.Add(compared)
+	})
+	if err := failed.Load(); err != nil {
+		require.NoError(t, *err)
+	}
+
+	// The offers, one badly covered vector after another. A candidate that
+	// is still on its provisional list takes none: that list is dropped
+	// whole, with its notices, when its vector enters its first block.
+	for b, at := range p2.bad {
+		v := checked[at]
+		for _, candidate := range p2.cands[b*keep : b*keep+int(p2.candN[b])] {
+			if h.offer(v, candidate.u, candidate.dist, false) {
+				work.CompleteEntered++
+			}
+			if !h.prov[candidate.u] && h.offer(candidate.u, v, candidate.dist, false) {
+				work.CompleteEntered++
+			}
+		}
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	work.CompleteCPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+	work.CompleteCode += codeDists.Load()
+	work.CompleteExact += exactDists.Load()
+}
+
+// TestSimHealPart2 checks the pieces of part 2 that need no index: the arms
+// it adds as they are read, the stop rule with no threshold, and the record
+// of what a posting is crossed with when the other is not among its nearest.
+func TestSimHealPart2(t *testing.T) {
+	arms := []struct {
+		name string
+		want simHealArm
+	}{
+		{name: "0.5:hoy:16", want: simHealArm{Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges}},
+		{name: "0.5:cc", want: simHealArm{Theta: 0.5, Kernel: "cc", G: 8, Keep: 64, Holes: simHealHolesEdges}},
+		{name: "0.5:hoy:16:held16", want: simHealArm{Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesHeld16}},
+		{name: "0:hoy:16", want: simHealArm{Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges}},
+		{name: "0.25:hoy:16:votes", want: simHealArm{
+			Theta: 0.25, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes,
+		}},
+		{name: "0.5:hoy:16:complete=16/4", want: simHealArm{
+			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, CompleteN: 16, CompleteM: 4,
+		}},
+		{name: "0.5:hoy:16:48:complete=32/8:edgeholes", want: simHealArm{
+			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 48, Holes: simHealHolesEdgeHoles, CompleteN: 32, CompleteM: 8,
+		}},
+		{name: "own:p95", want: simHealArm{Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF95: true}},
+		{name: "own:80", want: simHealArm{Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, OwnEF: 80}},
+	}
+	for _, test := range arms {
+		test.want.Name = test.name
+		require.Equal(t, test.want, parseSimHealArm(t, test.name), test.name)
+	}
+
+	// The stop rule: as it was above 0, and with no threshold only a block
+	// that puts no entry through the pairs of the seed settles its posting.
+	h := &simHeal{arm: simHealArm{Theta: 0.5}}
+	require.True(t, h.settles(48, 100, 7), "0.48 entries a recent vector and block of 7")
+	require.False(t, h.settles(50, 100, 7), "0.5 entries")
+	require.False(t, h.settles(0, 100, 0), "a block with no pair of the seed settles nothing by the rule")
+	h.arm.Theta = 0
+	require.False(t, h.settles(1, 100, 7), "one entry is some")
+	require.True(t, h.settles(0, 100, 7), "none")
+	require.False(t, h.settles(0, 100, 0), "a block with no pair of the seed settles nothing by the rule")
+
+	// What a posting is crossed with: its nearest by their place, and any
+	// other only in an arm that looks at them.
+	h = &simHeal{crossed: make([]uint64, 3*simBlockRankWords), extra: make([][]uint32, 3)}
+	h.setCrossed(1, 2, 70)
+	h.setCrossed(1, 0, -1)
+	require.True(t, h.isCrossed(1, 2, 70))
+	require.False(t, h.isCrossed(1, 2, 69))
+	require.False(t, h.isCrossed(1, 0, -1), "nothing is noted of a posting with no place")
+	h.anyPair = true
+	h.setCrossed(1, 9, -1)
+	h.setCrossed(1, 0, -1)
+	h.setCrossed(1, 9, -1)
+	require.Equal(t, []uint32{0, 9}, h.extra[1])
+	require.True(t, h.isCrossed(1, 0, -1))
+	require.False(t, h.isCrossed(1, 5, -1))
+	h.selfDone, h.far, h.made = make([]bool, 3), make([]int32, 3), make([]int32, 3)
+	h.reopen(1)
+	require.False(t, h.isCrossed(1, 2, 70) || h.isCrossed(1, 0, -1), "a posting that changes has every pair to cross again")
+}

@@ -1,0 +1,39 @@
+== 11:59:40 waiting for 900 s of idle (now 65334 s)
+== 2026-11-30 11:59:40 idle for 65334 s
+== no deadline
+== 2026-11-30 11:59:41 part2: 0.5:hoy:16,0.1:hoy:16,0.03:hoy:16,0:hoy:16,0.5:hoy:16:votes,0.25:hoy:16:votes,0.5:hoy:16:complete=16/4,0.5:hoy:16:complete=16/1,0.5:hoy:16:complete=32/8 (idle 65335 s)
+part2 exit 0
+reader exit 0 (     505 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/part2.md)
+    bench_sim_heal_test.go:1705: 0.5:hoy:16: cut, drift, after r2 and before r3, with 2.683 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16: cut, drift, after r2, 25 checkpoints in 6m53s
+    bench_sim_heal_test.go:1705: 0.1:hoy:16: cut, drift, after r2 and before r3, with 4.152 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.1:hoy:16: cut, drift, after r2, 25 checkpoints in 8m26s
+    bench_sim_heal_test.go:1705: 0.03:hoy:16: cut, drift, after r2 and before r3, with 5.122 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.03:hoy:16: cut, drift, after r2, 25 checkpoints in 9m30s
+    bench_sim_heal_test.go:1705: 0:hoy:16: cut, drift, after r2 and before r3, with 5.383 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0:hoy:16: cut, drift, after r2, 25 checkpoints in 9m44s
+    bench_sim_heal_test.go:1705: 0.5:hoy:16:votes: cut, drift, after r2 and before r3, with 2.737 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16:votes: cut, drift, after r2, 25 checkpoints in 8m8s
+    bench_sim_heal_test.go:1705: 0.25:hoy:16:votes: cut, drift, after r2 and before r3, with 3.327 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.25:hoy:16:votes: cut, drift, after r2, 25 checkpoints in 9m27s
+    bench_sim_heal_test.go:1705: 0.5:hoy:16:complete=16/4: cut, drift, after r2 and before r3, with 2.678 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16:complete=16/4: cut, drift, after r2, 25 checkpoints in 9m13s
+    bench_sim_heal_test.go:1705: 0.5:hoy:16:complete=16/1: cut, drift, after r2 and before r3, with 2.683 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16:complete=16/1: cut, drift, after r2, 25 checkpoints in 9m14s
+    bench_sim_heal_test.go:1705: 0.5:hoy:16:complete=32/8: cut, drift, after r2 and before r3, with 2.680 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16:complete=32/8: cut, drift, after r2, 25 checkpoints in 9m12s
+--- PASS: TestSimHeal (5067.20s)
+PASS
+== 2026-11-30 13:24:09 1M: touched, the machine was used during them: 0.5:hoy:16
+== 13:24:09 waiting for 900 s of idle (now 4716 s)
+== 2026-11-30 13:24:09 idle for 4716 s
+== 2026-11-30 13:24:09 part2-again: 0.5:hoy:16 (idle 4716 s)
+part2-again exit 0
+reader exit 0 (      69 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/part2-again.md)
+    bench_sim_heal_test.go:1705: 0.5:hoy:16: cut, drift, after r2 and before r3, with 2.683 ms of CPU a vector arrived
+    bench_sim_heal_test.go:1982: 0.5:hoy:16: cut, drift, after r2, 25 checkpoints in 6m41s
+--- PASS: TestSimHeal (660.04s)
+PASS
+== the quality of the arms run again against the first time:
+0.5:hoy:16: igual en las 25 medidas comunes (25 y 25): las listas y las búsquedas
+== 2026-11-30 13:35:09 1M, part 2 done (idle 5376 s)

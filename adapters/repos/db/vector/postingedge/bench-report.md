@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -36,6 +36,7 @@
 - **La mejora incremental por bloques pasa su puerta, la primera de cuatro, y por poco.** El insert solo asigna y escribe, y un trabajador de fondo cruza cada posting con sus vecinos, los recientes contra todos. Con el 5 % y el 10 % reciente, a 1M y a 10M, el índice vuelve a dentro del 5 % de cargas a 0.95 y del 10 % a 0.99 con entre un 10 y un 29 % de la CPU del insert de hoy y entre un 1 y un 3 % de sus cargas. A 10M con el 10 % pasa por 0.01 cargas a 0.95.
 - **En tiempo estimado en esta máquina,** una ráfaga de un millón sobre el índice de 10M queda insertada en 3.2 minutos, a un 10 % de las cargas de hoy entre los 6 y los 9 minutos con 8 trabajadores, y asentada en 15. HFresh tarda 3.7 minutos hasta el último insert y 5.5 hasta vaciar sus colas; el insert de hoy, 62.
 - **Construir el índice entero por bloques no llega:** a 10M queda un 37 % y un 185 % por encima en cargas tras cruzar cada posting con sus 256 vecinos.
+- **En régimen sostenido, a 1M, el sanado por bloques no aguanta todavía** (la investigación del 30, partes 1 y 2). Con la mitad del índice hecha por bloques queda entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Seguir cruzando, elegir las parejas por las aristas ya hechas y completar por vector a los mal cubiertos acortan esa distancia y no la cierran. Lo más cerca son los votos con umbral 0.25: +7.3 % y +11.6 % por 3.3 ms de CPU por vector. Faltan las búsquedas propias del trabajador y dos combinaciones.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -56,7 +57,7 @@
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **La mejora por bloques:** prototipo o no, ahora que su puerta pasa. No hay un K que cumpla en los cuatro casos, así que el prototipo tendría que parar por las aristas que cambia cada cruce y no por un K fijo.
+3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido, y a 1M todavía ninguna lo hace.
 4. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 5. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
@@ -6040,6 +6041,66 @@ Con las 1 000 queries de siempre; nada se sana. La latencia es la estimada con l
 - **Sin lista ni avisos,** que era el punto de partida de la tanda anterior, el 10 % queda fuera: +18.4 % y +53.2 %.
 - **Frente a lo que esperaba:** sin aristas, no llegar a 0.95, sí; solo con avisos, entre un 3 y un 10 % por encima con el 5 %, sí (+3.5 %).
 - **La latencia de HFresh al mismo recall** la pongo al escribir el resultado de la variante, con la sección de la que sale.
+
+#### Sanado por bloques, parte 2 a 1M: ninguna de las tres formas por bloques completa la calidad. Los votos con umbral 0.25 quedan más cerca, a 3.3 ms por vector; completar a los mal cubiertos cuesta casi nada y no basta (30 de noviembre a las 13:39; cadena de las 11:59 a las 13:35)
+
+**El veredicto, por la regla escrita: ninguno de los nueve brazos completa la calidad.** Los nueve quedan fuera en la décima ráfaga y en las dos primeras rondas, y la regla los corta tras la segunda ronda por tres medidas seguidas fuera. Ninguno se cortó por coste ni por la hora. Queda la cuarta forma, las búsquedas propias, que espera a la enmienda de la variante por demanda.
+
+**Lo que se comprobó antes de leer.**
+- **El primer brazo es el de la parte 1** (umbral 0.5, G = 16), y da las mismas listas y las mismas búsquedas que aquella cadena en sus 25 medidas.
+- **Ese brazo quedó tocado:** usé el Mac entre las 11:59 y las 12:01. El guion lo repitió al final, a las 13:24, tras 78 minutos de reposo, y la repetición da otra vez las mismas listas y búsquedas. La CPU de los cruces cambia en el tercer decimal (2.442 y 2.437 ms en la segunda ronda). Los demás brazos no se tocaron.
+
+**Las cargas frente al índice de hoy en la misma corrida** (18.51 y 69.60), tras sanar la décima ráfaga y cada una de las dos rondas; el recall frente a hoy con las 10 000 queries tras la décima ráfaga (hoy: 0.9501 con ef 20 y 0.9905 con ef 160); y lo acumulado al acabar, la segunda ronda, por vector llegado:
+
+| brazo | cargas a 0.95: b10, r1, r2 | a 0.99: b10, r1, r2 | recall con ef 20 | con ef 160 | CPU, ms por vector | postings cargados por vector | aristas frente a hoy |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| la parte 1: umbral 0.5 | +15.3, +17.7, +17.8 % | +40.5, +49.4, +54.3 % | −0.0077 | −0.0038 | 2.68 | 3.87 | +3.1 % |
+| a. umbral 0.1 | +8.3, +10.4, +7.9 % | +22.2, +21.5, +12.7 % | −0.0040 | −0.0020 | 4.15 | 7.00 | +4.2 % |
+| a. umbral 0.03 | +8.6, +8.0, +7.9 % | +28.3, +23.1, +26.9 % | −0.0034 | −0.0016 | 5.12 | 9.29 | +4.5 % |
+| a. umbral 0 | +5.4, +5.3, +5.2 % | +22.5, +17.5, +21.6 % | −0.0028 | −0.0013 | 5.38 | 9.68 | +4.6 % |
+| b. votos, umbral 0.5 | +9.8, +9.5, +9.5 % | +20.0, +23.0, +23.5 % | −0.0046 | −0.0028 | 2.74 | 4.34 | +4.7 % |
+| **b. votos, umbral 0.25** | **+7.5, +4.1, +7.3 %** | **+15.1, +11.8, +11.6 %** | −0.0034 | −0.0020 | 3.33 | 5.63 | +5.0 % |
+| c. completar, N = 16 y m = 4 | +13.3, +10.2, +7.4 % | +22.5, +22.4, +22.4 % | −0.0045 | −0.0016 | 2.68 | 4.59 | +3.2 % |
+| c. completar, N = 16 y m = 1 | +10.6, +10.2, +7.6 % | +17.4, +17.5, +26.1 % | −0.0038 | −0.0015 | 2.68 | 4.93 | +3.2 % |
+| c. completar, N = 32 y m = 8 | +7.8, +10.0, +7.7 % | +18.6, +21.9, +22.6 % | −0.0038 | −0.0014 | 2.68 | 5.86 | +3.1 % |
+
+Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completaciones y los votos, con umbral 0.5 salvo donde se dice. La CPU es la acumulada desde el principio, con la llegada (0.69 ms), los cruces y las completaciones. La puerta es +5 % a 0.95 y +10 % a 0.99.
+
+**Las completaciones, por ráfaga y ronda** (b10, r1, r2):
+
+| brazo | vectores mal cubiertos, de los que se asientan | CPU de completarlos, ms por vector llegado | postings que cargan, por vector llegado |
+| --- | --- | --- | --- |
+| N = 16, m = 4 | 13.8, 15.8, 12.3 % | 0.018, 0.021, 0.015 | 0.81, 0.95, 0.69 |
+| N = 16, m = 1 | 40.2, 40.6, 37.3 % | 0.038, 0.039, 0.034 | 1.19, 1.30, 1.07 |
+| N = 32, m = 8 | 20.6, 20.1, 16.7 % | 0.040, 0.039, 0.031 | 2.22, 2.22, 1.81 |
+
+**Qué dice.**
+- **Cada forma acorta la distancia a la puerta y ninguna la cierra.** Tras la segunda ronda, a 0.95 quedan entre 0.2 y 4.5 puntos por encima del límite, y a 0.99 entre 1.6 y 17 puntos.
+- **Lo que más compra por su coste son los votos.** Con umbral 0.5 cuestan lo mismo que la parte 1 (2.74 ms contra 2.68) y, tras la décima ráfaga, le quitan la mitad de lo que se pasaba a 0.95 (de 10.3 a 4.8 puntos) y dos tercios a 0.99 (de 30.5 a 10.0). Con umbral 0.25, por 3.3 ms, es el que queda más cerca en las dos: en la primera ronda dentro a 0.95 (+4.1 %) y fuera a 0.99 por 1.8 puntos; en la segunda, fuera por 2.3 y por 1.6.
+- **Seguir cruzando lleva el 0.95 al borde y deja el 0.99 lejos.** Con umbral 0, +5.2 % y +21.6 % por el doble de CPU, 5.4 ms, y casi 10 postings cargados por vector. Los postings agotan los 320 vecinos que guarda la copia 7 893 veces, sumando todas las medidas.
+- **Completar a los mal cubiertos cuesta casi nada:** entre 0.015 y 0.04 ms y uno o dos postings por vector llegado. La CPU total queda igual que sin completar, porque los cruces cambian más que eso de un brazo a otro. Con las 10 000 queries tras la décima ráfaga reduce a la mitad la pérdida de recall con ef fijo (de −0.0077 a −0.0038 con ef 20, de −0.0038 a −0.0015 con ef 160), pero las cargas a 0.99 se quedan entre +17 y +26 %.
+- **El recall con ef fijo y las cargas a 0.99 no van juntos.** Con umbral 0 la pérdida con ef 20 baja a un tercio de la de la parte 1, y las cargas a 0.99 a la mitad o menos. El punto de 0.99 lo deciden las queries que más cargas piden, y salta de una medida a otra del mismo brazo: con N = 16 y m = 1, +17.4 %, +17.5 % y +26.1 %. Es el ruido de sorteo que ya vimos en los índices crecidos. Todos quedan fuera por más que eso.
+- **En las dos rondas, el recall con ef fijo de los ocho brazos nuevos no se mueve** (cambia menos de 0.0007 con ef 20), y sus cargas a 0.95 quedan iguales o bajan. Las de 0.99 suben en tres brazos y bajan en dos, dentro de los saltos de arriba. Solo el brazo de la parte 1 empeora claro a 0.99, de +40.5 % a +54.3 %. Son dos rondas y la regla los cortó ahí: no dicen si derivan, dicen que están fuera.
+- **Por qué, y es lectura mía:** las tres formas cambian qué postings se cruzan, pero el cruce sigue siendo de bloque a bloque. Lo que le falta a un vector está repartido en postings que ningún bloque junta con el suyo, y por eso completar por vector es lo que más arregla el recall con ef fijo, por lo que cuesta. Se completa solo a quien se asienta mal cubierto, una vez, y contra los C mejores por código de los postings que le faltan.
+
+**Frente a lo que esperaba** (pre-registro de las 10:26).
+- **a, «seguir cruzando no basta, con umbral 0 los postings llegan a sus 320 vecinos y la CPU pasa de 6 ms»:** no basta, sí. Los 320 se agotan a menudo, pero la mediana del alcance en la segunda ronda es 236. La CPU es 5.4 ms, no más de 6.
+- **b, «los votos mejoran al mismo coste, entre un tercio y la mitad de la distancia, sin entrar con 0.5»:** al mismo coste y sin entrar, sí. Mejoran más de lo que dije: la mitad de la distancia a 0.95 y dos tercios a 0.99.
+- **c, «completar entra en la puerta con N = 16 y m = 1, con entre el 40 y el 70 % de los vectores completados y entre 1 y 2 ms más por vector»:** no entra. Completa al 37–41 %, por debajo de lo esperado. Y cuesta 0.04 ms, entre treinta y cincuenta veces menos de lo que esperaba: lo pensé como un bloque, y es un ranking por código de los miembros de los postings que le faltan a un vector.
+- **d:** no ha corrido.
+
+**Lo que no es comparable.** Lo de la parte 1. Y el alcance de los votos (mediana de 290 a 304) no se lee como el de los centroides: es el puesto por centroide del posting más lejano que cruzó la semilla, y los votos eligen por aristas.
+
+**Dos brazos más, que combinan formas** (pre-registro *mío*, a las 13:39, antes de compilar el binario con que corren). No hace falta código nuevo: la gramática de los brazos ya combina votos y completar.
+- **`0.25:hoy:16:votes:complete=16/1`:** las dos formas que más acortan por menos coste, juntas.
+- **`0:hoy:16:votes:complete=16/1`:** las tres, con el umbral más bajo. Es el techo de lo que dan los bloques.
+- **Se leen con la regla de la parte 2,** y corren detrás de los cuatro brazos de búsquedas propias (`own:p95`, `own:80`, `own:160` y `own:p95:old`), en la misma cadena.
+- **Qué espero:** con umbral 0.25, dentro a 0.95 (entre +3 y +5 %) y fuera a 0.99 (entre +8 y +12 %), por 3.4 ms; con umbral 0, dentro a 0.95 y en el borde de 0.99 (entre +8 y +11 %), por entre 5.5 y 6.5 ms.
+
+**Lo que sigue.**
+- **El veredicto de la parte 2 a 1M espera a d y a las combinaciones.** Si tampoco completan, el mecanismo no aguanta a 1M, y por el pre-registro paro ahí y lo digo, sin el prototipo.
+- **El orden de la máquina:** compilar la enmienda de la variante por demanda y pasar sus humos; los seis brazos de arriba a 1M; y la variante por demanda a 1M.
+- **Archivado** en `testdata/bench/block-healing/part2/`: la salida de la cadena, las tablas con todas las medidas de cada brazo (`1m/part2.md`) y la repetición del brazo tocado.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
