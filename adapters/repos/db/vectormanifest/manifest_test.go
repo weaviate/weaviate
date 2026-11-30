@@ -814,7 +814,7 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.records.Put("title", switched))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
 			},
-			wantErr: `vector "title": the mapping records a hnsw index at "a-b", the rebuild task records hfresh there`,
+			wantErr: `vector "title": rebuild task "task-1": the mapping records a hnsw index at "a-b", the rebuild task records hfresh there`,
 		},
 		{
 			name: "the record names neither index",
@@ -824,7 +824,7 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.records.Put("title", other))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
 			},
-			wantErr: `vector "title": the mapping names "c-d", the rebuild task names source "vectors_title" and candidate "a-b"`,
+			wantErr: `vector "title": rebuild task "task-1": the mapping names "c-d", the rebuild task names source "vectors_title" and candidate "a-b"`,
 		},
 		{
 			name: "a vector of the schema without a record",
@@ -832,21 +832,21 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.records.Delete("title"))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
 			},
-			wantErr: `vector "title": a rebuild task but no record`,
+			wantErr: `vector "title": rebuild task "task-1": the vector has no record`,
 		},
 		{
 			name: "the candidate is another vector's index",
 			change: func(t *testing.T, m *Manifest) {
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "vectors_body")))
 			},
-			wantErr: `the rebuild task of vector "title" names "vectors_body", an index of vector "body"`,
+			wantErr: `vector "title": rebuild task "task-1": it names "vectors_body", an index of vector "body"`,
 		},
 		{
 			name: "the source is another vector's index",
 			change: func(t *testing.T, m *Manifest) {
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_body", "vectors_title")))
 			},
-			wantErr: `the rebuild task of vector "title" names "vectors_body", an index of vector "body"`,
+			wantErr: `vector "title": rebuild task "task-1": it names "vectors_body", an index of vector "body"`,
 		},
 		{
 			name: "two tasks name one candidate",
@@ -854,7 +854,7 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.tasks.Put("body", rebuildOf("vectors_body", "a-b")))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "vectors_a-b")))
 			},
-			wantErr: `the rebuild task of vector "body" names "a-b", an index of vector "title"`,
+			wantErr: `vector "body": rebuild task "task-1": it names "a-b", an index of vector "title"`,
 		},
 		{
 			name: "the candidate shares a bucket with another vector's index",
@@ -864,7 +864,7 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.records.Put("body", body))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "x-1_centroids")))
 			},
-			wantErr: `the rebuild task of vector "title" names "x-1_centroids", which shares "vectors_compressed_x-1_centroids" with vector "body"`,
+			wantErr: `vector "title": rebuild task "task-1": it names "x-1_centroids", which shares "vectors_compressed_x-1_centroids" with vector "body"`,
 		},
 	}
 	for _, tt := range tests {
@@ -966,7 +966,7 @@ func TestManifest_OpenRefusesATaskBeforeFinishingAny(t *testing.T) {
 
 	cfg := enthnsw.NewDefaultUserConfig()
 	_, _, err = m.Open(t.Context(), schemaVectors{"body": cfg, "title": cfg}, nil)
-	require.ErrorContains(t, err, `vector "title": the mapping names "c-d"`)
+	require.ErrorContains(t, err, `vector "title": rebuild task "task-1": the mapping names "c-d"`)
 	for _, path := range files(dir, "vectors_a-b") {
 		assert.DirExists(t, path)
 	}

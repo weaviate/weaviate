@@ -134,15 +134,15 @@ func (c contents) taskIndexConflict(name string, index taskIndex) error {
 		}
 		for _, otherID := range c.storageIDs(other) {
 			if otherID == id {
-				return fmt.Errorf("the rebuild task of vector %q names %q, an index of vector %q",
-					name, index.recordedID(), other)
+				return refuseTask(name, c.tasks[name], fmt.Errorf("it names %q, an index of vector %q",
+					index.recordedID(), other))
 			}
 			if !isGeneratedID(id) && !isGeneratedID(otherID) {
 				continue
 			}
 			if file, ok := sharedFile(id, otherID); ok {
-				return fmt.Errorf("the rebuild task of vector %q names %q, which shares %q with vector %q",
-					name, index.recordedID(), file, other)
+				return refuseTask(name, c.tasks[name], fmt.Errorf("it names %q, which shares %q with vector %q",
+					index.recordedID(), file, other))
 			}
 		}
 	}

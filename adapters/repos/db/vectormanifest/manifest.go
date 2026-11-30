@@ -19,6 +19,7 @@ package vectormanifest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -171,6 +172,11 @@ func (m *Manifest) Open(ctx context.Context, schema map[string]schemaConfig.Vect
 	}
 	if initialized {
 		records, err = m.reconcile(ctx, schema, dropped, contents{records: records, tasks: tasks})
+		var refusal *taskRefusalError
+		if errors.As(err, &refusal) {
+			m.logger.WithFields(logrus.Fields{"target_vector": refusal.name, "task_id": refusal.taskID}).
+				Errorf("refusing to load the shard's vector indexes: %v", err)
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -313,8 +319,9 @@ func (m *Manifest) resolveRebuilds(ctx context.Context, schema map[string]schema
 	for _, name := range slices.Sorted(maps.Keys(c.tasks)) {
 		rec, recorded := c.records[name]
 		cfg, live := schema[name]
+		task := c.tasks[name]
 		if live && !recorded {
-			return fmt.Errorf("vector %q: a rebuild task but no record", name)
+			return refuseTask(name, task, errors.New("the vector has no record"))
 		}
 		if recorded && rec.State == stateDropping {
 			continue // the drop takes both indexes
@@ -325,10 +332,9 @@ func (m *Manifest) resolveRebuilds(ctx context.Context, schema map[string]schema
 				return err
 			}
 		}
-		task := c.tasks[name]
 		retired, err := task.retired(rec, recorded)
 		if err != nil {
-			return fmt.Errorf("vector %q: %w", name, err)
+			return refuseTask(name, task, err)
 		}
 		// the record names the candidate, which has not read the kept writes
 		rewind := live && len(retired) == 1 && retired[0] == task.Source

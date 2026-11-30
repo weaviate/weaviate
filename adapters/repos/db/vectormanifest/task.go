@@ -27,7 +27,31 @@ const (
 	tasksFormatVersion = "1"
 )
 
-var errTasksWithoutMapping = errors.New("rebuild tasks without a vector index mapping")
+var errTasksWithoutMapping = fmt.Errorf("rebuild tasks without a vector index mapping; %s", sectionEscape)
+
+// sectionEscape is how an operator gets past a task section a load refuses.
+var sectionEscape = fmt.Sprintf("with the node stopped, deleting section %q of the shard's index.db "+
+	"gets past this and leaves every index the section names on disk", tasksNamespace)
+
+// taskRefusalError is a refusal of name's rebuild task, which every load
+// repeats while the task is there.
+type taskRefusalError struct {
+	name   string
+	taskID string
+	err    error
+}
+
+func refuseTask(name string, task rebuildTask, err error) error {
+	return &taskRefusalError{name: name, taskID: task.TaskID, err: err}
+}
+
+func (e *taskRefusalError) Error() string {
+	return fmt.Sprintf("vector %q: rebuild task %q: %v; with the node stopped, deleting key %q of section %q "+
+		"of the shard's index.db gets past this and leaves both indexes on disk",
+		e.name, e.taskID, e.err, recordKey(e.name), tasksNamespace)
+}
+
+func (e *taskRefusalError) Unwrap() error { return e.err }
 
 // taskIndex is one of the two indexes a task names.
 type taskIndex struct {
@@ -155,7 +179,7 @@ func readTasks(forEach func(fn func(key, value []byte) error) error) (map[string
 		err = errors.New("tasks without a format version")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load vector index tasks: %w", err)
+		return nil, fmt.Errorf("load vector index tasks: %w; %s", err, sectionEscape)
 	}
 	return tasks, nil
 }

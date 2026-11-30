@@ -1868,12 +1868,12 @@ func TestInitShardVectors_RecoveryRefusesATaskItCannotPlace(t *testing.T) {
 			mutate: func(m *manifestRecords) {
 				require.NoError(t, m.Put("foo", manifestRecord{PhysicalID: "vectors_foo_v2", IndexType: "hnsw", State: "ready"}))
 			},
-			wantErr: `vector "foo": the mapping names "vectors_foo_v2", the rebuild task names source "vectors_foo" and candidate "3f2a9c1e-0b7d"`,
+			wantErr: `vector "foo": rebuild task "task-1": the mapping names "vectors_foo_v2", the rebuild task names source "vectors_foo" and candidate "3f2a9c1e-0b7d"`,
 		},
 		{
 			name:    "a vector of the schema without a record",
 			mutate:  func(m *manifestRecords) { require.NoError(t, m.Delete("foo")) },
-			wantErr: `vector "foo": a rebuild task but no record`,
+			wantErr: `vector "foo": rebuild task "task-1": the vector has no record`,
 		},
 	}
 	for _, tt := range tests {
