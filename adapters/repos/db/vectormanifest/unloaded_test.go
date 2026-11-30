@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
@@ -240,12 +241,25 @@ func TestDropUnloaded_DuringARebuild(t *testing.T) {
 			if !recorded {
 				require.NoError(t, m.records.Delete("title"))
 			}
+			for _, key := range []string{"upgraded_title", "upgraded_a-b", "upgraded_body"} {
+				require.NoError(t, m.state.Put([]byte(key), []byte{1}))
+			}
 			require.NoError(t, db.Close())
 			for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_body"} {
 				plant(t, files(dir, id)...)
 			}
 
 			require.NoError(t, DropUnloaded(dir, "title", []string{"body"}))
+
+			db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
+			require.NoError(t, err)
+			state := db.Namespace(dynamic.StateNamespace)
+			for key, kept := range map[string]bool{"upgraded_title": false, "upgraded_a-b": false, "upgraded_body": true} {
+				v, err := state.Get([]byte(key))
+				require.NoError(t, err)
+				assert.Equal(t, kept, v != nil, key)
+			}
+			require.NoError(t, db.Close())
 
 			for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
 				assert.NoDirExists(t, path)

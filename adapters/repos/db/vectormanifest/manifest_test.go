@@ -1066,11 +1066,20 @@ func TestManifest_DropDuringARebuild(t *testing.T) {
 			for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_body"} {
 				plant(t, files(dir, id)...)
 			}
+			for _, key := range []string{"upgraded_title", "upgraded_a-b", "upgraded_body"} {
+				require.NoError(t, m.state.Put([]byte(key), []byte{1}))
+			}
 
 			found, err := m.BeginDrop("title")
 			require.NoError(t, err)
 			assert.True(t, found)
 			require.NoError(t, m.FinishDrop(t.Context(), "title"))
+
+			for key, kept := range map[string]bool{"upgraded_title": false, "upgraded_a-b": false, "upgraded_body": true} {
+				v, err := m.state.Get([]byte(key))
+				require.NoError(t, err)
+				assert.Equal(t, kept, v != nil, key)
+			}
 
 			for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
 				assert.NoDirExists(t, path)
