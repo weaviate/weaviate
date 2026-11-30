@@ -3129,9 +3129,9 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 	})
 }
 
-// On a queue not initialized yet, Rewind saves the kept chunks from Init,
+// RewindDir saves the kept chunks of a folder no queue opened yet from Init,
 // which would delete them. A crash in between repeats it safely.
-func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
+func TestRewindDir_ResumesAfterARestart(t *testing.T) {
 	newQueue := func(t *testing.T, s *Scheduler, dir string) *DiskQueue {
 		t.Helper()
 		q, err := NewDiskQueue(DiskQueueOptions{
@@ -3159,9 +3159,9 @@ func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
 		s := startedScheduler(t)
 		dir := setup(t, s)
 
+		require.NoError(t, RewindDir(dir))
+		require.NoError(t, RewindDir(dir), "a crash before the queue opens repeats it")
 		q := newQueue(t, s, dir)
-		require.NoError(t, q.Rewind())
-		require.NoError(t, q.Rewind(), "a crash before Init repeats it")
 		require.NoError(t, q.Init())
 		assert.EqualValues(t, 9, q.Size())
 		batch, err := q.DequeueBatch()
@@ -3178,42 +3178,23 @@ func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
 		assert.EqualValues(t, 6, q.Size())
 	})
 
-	t.Run("a queue without a directory has nothing to rewind", func(t *testing.T) {
-		s := startedScheduler(t)
-		q := newQueue(t, s, filepath.Join(t.TempDir(), "absent"))
-		require.NoError(t, q.Rewind())
+	t.Run("no folder, nothing to rewind", func(t *testing.T) {
+		require.NoError(t, RewindDir(filepath.Join(t.TempDir(), "absent")))
 	})
 }
 
-// RewindDir is Rewind on a queue not initialized yet, with no queue built:
-// the kept chunks are served again once a queue opens the folder.
-func TestRewindDir_ServesKeptChunksOnceAQueueOpens(t *testing.T) {
-	s := startedScheduler(t)
-	dir := t.TempDir()
-	q := sealedQueue(t, s, dir)
-	require.NoError(t, q.Retain())
-	processNext(t, q)
-	require.NoError(t, q.Close(t.Context()))
-
-	require.NoError(t, RewindDir(dir))
-	require.NoError(t, RewindDir(dir), "a crash before the queue opens repeats it")
-
+// A queue not initialized yet is rewound through its folder.
+func TestRewind_RefusesAQueueNotInitialized(t *testing.T) {
 	q, err := NewDiskQueue(DiskQueueOptions{
 		ID:          fmt.Sprintf("test_queue_%d", queueIDCounter.Add(1)),
-		Scheduler:   s,
+		Scheduler:   startedScheduler(t),
 		Logger:      newTestLogger(),
-		Dir:         dir,
+		Dir:         t.TempDir(),
 		TaskDecoder: discardExecutor(),
 		ChunkSize:   50,
 	})
 	require.NoError(t, err)
-	require.NoError(t, q.Init())
-	assert.EqualValues(t, 9, q.Size())
-	batch, err := q.DequeueBatch()
-	require.NoError(t, err)
-	assert.Equal(t, []uint64{1, 2, 3}, taskIDs(t, batch))
-
-	require.NoError(t, RewindDir(filepath.Join(t.TempDir(), "absent")), "no folder, nothing to rewind")
+	require.ErrorContains(t, q.Rewind(), "use RewindDir")
 }
 
 // A running queue only rewinds what a retention kept: the tombstones of a
