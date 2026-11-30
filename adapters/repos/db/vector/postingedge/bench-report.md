@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, y el veredicto de la parte 2 a las 20:20.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, y el veredicto de la parte 2 a las 20:05.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -6200,7 +6200,7 @@ Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completa
 
 Espero que acabe entre las 18:00 y las 20:00. Después corre la variante por demanda a 1M, con la pasada pequeña de su invocación delante.
 
-#### Sanado por bloques, parte 2 a 1M: dos formas completan la calidad. La regla del lote para todos los recientes, por 5.8 ms y tantas cargas como un insert de hoy; y los votos con umbral 0 más completar a los mal cubiertos, por 6.8 ms y un quinto de sus cargas (30 de noviembre a las 20:20; cadena de las 14:42 a las 19:42)
+#### Sanado por bloques, parte 2 a 1M: dos formas completan la calidad. La regla del lote para todos los recientes, por 5.8 ms y tantas cargas como un insert de hoy; y los votos con umbral 0 más completar a los mal cubiertos, por 6.8 ms y un quinto de sus cargas (30 de noviembre a las 20:05; cadena de las 14:42 a las 19:42)
 
 **El veredicto, por la regla escrita: completan la calidad dos de los diecisiete brazos,** y con ellos la parte 2 se cumple a 1M. No toca parar.
 - **La más barata de las dos en CPU** es completar al azar el 100 % de los recientes con la regla del lote (`0.5:hoy:16:batch=100`). Cuesta 5.47 ms por vector llegado, contando la llegada, los cruces y las completaciones, y 5.76 ms con el coste completo.
