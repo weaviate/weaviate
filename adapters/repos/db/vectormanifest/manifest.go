@@ -19,7 +19,6 @@ package vectormanifest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -160,7 +159,7 @@ func (m *Manifest) Open(ctx context.Context, schema map[string]schemaConfig.Vect
 		return nil, false, err
 	}
 	if !initialized && len(tasks) > 0 {
-		return nil, false, errors.New("rebuild tasks without a vector index mapping")
+		return nil, false, errTasksWithoutMapping
 	}
 	if len(stripped) > 0 {
 		m.logger.Infof("rewrote vector index mapping records written by a newer version, dropping fields this version does not know: %v", stripped)

@@ -12,7 +12,6 @@
 package vectormanifest
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,7 +48,7 @@ func DropUnloaded(shardDir, name string, siblings []string) error {
 	switch {
 	case !initialized:
 		if len(tasks) > 0 {
-			return errors.New("rebuild tasks without a vector index mapping")
+			return errTasksWithoutMapping
 		}
 		ids = []string{helpers.VectorIndexIDForTarget(name)}
 		artifacts = helpers.VectorIndexArtifactsFor(name, siblings)

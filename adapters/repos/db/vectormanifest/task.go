@@ -27,6 +27,8 @@ const (
 	tasksFormatVersion = "1"
 )
 
+var errTasksWithoutMapping = errors.New("rebuild tasks without a vector index mapping")
+
 // taskIndex is one of the two indexes a task names.
 type taskIndex struct {
 	PhysicalID string `json:"physical_id"`
@@ -131,7 +133,7 @@ func readTasks(forEach func(fn func(key, value []byte) error) error) (map[string
 	err := forEach(func(key, value []byte) error {
 		k := string(key)
 		if k == formatVersionKey {
-			err := checkTasksFormatVersion(value)
+			err := checkFormatVersion(value, tasksFormatVersion)
 			if err != nil {
 				return err
 			}
@@ -220,13 +222,6 @@ func putTask(b *shardmeta.Batch, name string, task rebuildTask) error {
 		}
 	}
 	return b.Put([]byte(recordKey(name)), value)
-}
-
-func checkTasksFormatVersion(v []byte) error {
-	if string(v) != tasksFormatVersion {
-		return fmt.Errorf("unsupported format version %q, this binary reads %q", v, tasksFormatVersion)
-	}
-	return nil
 }
 
 func decodeTask(name string, value []byte) (rebuildTask, error) {

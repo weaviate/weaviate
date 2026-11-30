@@ -274,7 +274,7 @@ func TestDropUnloaded_RefusesTasksWithoutAMapping(t *testing.T) {
 	plant(t, append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...)...)
 
 	err = DropUnloaded(dir, "title", nil)
-	require.ErrorContains(t, err, "rebuild tasks without a vector index mapping")
+	require.ErrorIs(t, err, errTasksWithoutMapping)
 	for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
 		assert.DirExists(t, path)
 	}

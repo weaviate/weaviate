@@ -972,7 +972,7 @@ func TestManifest_OpenRefusesTasksWithoutRecords(t *testing.T) {
 	require.NoError(t, db.Close())
 	m := openTestManifest(t, dir)
 	_, _, err = m.Open(t.Context(), nil, nil)
-	require.ErrorContains(t, err, "rebuild tasks without a vector index mapping")
+	require.ErrorIs(t, err, errTasksWithoutMapping)
 }
 
 // The tasks of vectors whose names share a file, which predates the check, do
