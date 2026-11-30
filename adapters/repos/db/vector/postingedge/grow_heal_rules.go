@@ -1,0 +1,417 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package postingedge
+
+import (
+	"slices"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+)
+
+// The rules of the healing by blocks (grow_heal.go, block-healing-design.md):
+// what an index that heals is configured with, the kernels that rank the
+// members of a block, the policies that choose its seed, the stop by entries
+// changed, and the lists, that of a recent vector, which keeps the nearest of
+// everything offered to it, and that of an old one, which takes an offer as
+// an inverse edge, or anyway while it has holes. Nothing here reads or writes
+// an index.
+
+const (
+	// The byte of a doc: a recent vector, an old one that a crossing by demand
+	// tried and put nothing in its list, and in the bits above them the holes
+	// of the list of an old vector.
+	healRecentBit  = 1 << 0
+	healTriedBit   = 1 << 1
+	healHolesShift = 2
+	healMaxHoles   = 63
+
+	// DefaultHealBlock is how many postings a block of the centroids has, its
+	// seed with them, and the least and the most it can be asked for.
+	DefaultHealBlock = 8
+	minHealBlock     = 2
+	maxHealBlock     = 32
+	// DefaultHealThreshold is the entries a block must put into the lists, by
+	// recent vector of its seed, for the seed to go on: quoted for a block of
+	// healThresholdPairs neighbors, and taken by pair (healSettled).
+	DefaultHealThreshold = 0.5
+	healThresholdPairs   = 7
+	// DefaultHealCompanions is how many members of its posting give a vector
+	// that arrives its provisional list.
+	DefaultHealCompanions = 16
+	// DefaultHealMaxPairs is how many postings a seed crosses with at most
+	// before it is settled whatever its blocks change.
+	DefaultHealMaxPairs = 512
+	// DefaultHealDemandKeep is how many candidates a vector keeps by the
+	// kernel in a block a search chose, DefaultHealDemandHealed the entries
+	// such a crossing must put in the list of a recent vector for it to stay
+	// recent, and DefaultHealRecords how many records of queries wait for a
+	// worker at most.
+	DefaultHealDemandKeep   = 64
+	DefaultHealDemandHealed = 2
+	DefaultHealRecords      = 256
+)
+
+// healConfig is how an index heals by blocks. The zero value of every field
+// is its default.
+type healConfig struct {
+	// blockPostings is how many postings a block of the centroids has, its
+	// seed with them: DefaultHealBlock, 2 to 32.
+	blockPostings int
+	// companions is how many members of its posting give a vector that
+	// arrives its provisional list.
+	companions int
+	// keep is how many candidates a recent vector keeps by the kernel in a
+	// block of the centroids: what the kernel says, when zero.
+	keep int
+	// threshold is the entries a block of a seed must put into the lists, by
+	// recent vector of the seed and block of 7 neighbors, for the seed not to
+	// be settled: DefaultHealThreshold. Negative, a seed is settled only when
+	// it has nobody left to cross with.
+	threshold float64
+	// maxPairs is how many postings a seed crosses with at most.
+	maxPairs int
+	// kernel ranks the members of a block for a vector before the exact
+	// comparison: healEstimator when nil.
+	kernel healKernel
+	// seed tells which open posting is the seed of the next block:
+	// healSeedMostRecent when nil.
+	seed healSeedPolicy
+	// settled tells whether a seed is settled after a block that put entered
+	// entries into the lists over pairs pairs of the seed, which has recent
+	// recent vectors: healSettled when nil.
+	settled func(entered, recent, pairs int, threshold float64) bool
+	// loose has a seed take the nearest postings that are in no block in
+	// flight. Without it a seed one of whose next postings is taken waits.
+	loose bool
+	// noCentroidBlocks leaves the blocks of the centroids out: only what a
+	// search chose is crossed.
+	noCentroidBlocks bool
+	// demandQueries has every query hand over the postings it loaded, and a
+	// worker cross them. demandSearches has a worker with nothing else to do
+	// search from the recent vector that waits longest and cross what that
+	// search loaded.
+	demandQueries  bool
+	demandSearches bool
+	// demandKeep is how many candidates a vector keeps by the kernel in a
+	// block a search chose, demandHealed the entries such a crossing must put
+	// in the list of a recent vector for it to stay recent, demandEF the ef of
+	// the searches of the worker, that of the index when zero, and records how
+	// many records of queries wait for a worker at most.
+	demandKeep   int
+	demandHealed int
+	demandEF     int
+	records      int
+	// workers is how many goroutines of the index a shard opens cross blocks
+	// at once (persistent_heal.go): one when zero.
+	workers int
+	// onSettle, when set, is called with every posting that is settled: the
+	// postings it crossed with since it last changed, the blocks it was the
+	// seed of since it opened, and the recent vectors that became old with
+	// it. now is the clock, for the tests.
+	onSettle func(posting uint32, pairs, blocks, recent int)
+	now      func() time.Time
+}
+
+// validate gives every field left at zero its default, and refuses what is
+// out of range.
+func (c *healConfig) validate() error {
+	if c.blockPostings == 0 {
+		c.blockPostings = DefaultHealBlock
+	}
+	if c.blockPostings < minHealBlock || c.blockPostings > maxHealBlock {
+		return errors.Errorf("a block of %d postings: a block has from %d to %d", c.blockPostings, minHealBlock, maxHealBlock)
+	}
+	if c.companions == 0 {
+		c.companions = DefaultHealCompanions
+	}
+	if c.kernel == nil {
+		c.kernel = healEstimator{}
+	}
+	if c.keep == 0 {
+		c.keep = c.kernel.keep()
+	}
+	if c.threshold == 0 {
+		c.threshold = DefaultHealThreshold
+	}
+	if c.maxPairs == 0 {
+		c.maxPairs = DefaultHealMaxPairs
+	}
+	if c.seed == nil {
+		c.seed = healSeedMostRecent{}
+	}
+	if c.settled == nil {
+		c.settled = healSettled
+	}
+	if c.demandKeep == 0 {
+		c.demandKeep = DefaultHealDemandKeep
+	}
+	if c.demandHealed == 0 {
+		c.demandHealed = DefaultHealDemandHealed
+	}
+	if c.records == 0 {
+		c.records = DefaultHealRecords
+	}
+	if c.workers == 0 {
+		c.workers = 1
+	}
+	if c.now == nil {
+		c.now = time.Now
+	}
+	switch {
+	case c.companions < 1 || c.keep < 1 || c.demandKeep < 1:
+		return errors.Errorf("%d companions, %d and %d candidates kept: each is one at least", c.companions, c.keep,
+			c.demandKeep)
+	case c.maxPairs < 1 || c.records < 1 || c.workers < 1 || c.demandHealed < 0 || c.demandEF < 0:
+		return errors.Errorf("%d pairs a seed, %d records, %d workers, %d entries to stay recent, ef %d", c.maxPairs,
+			c.records, c.workers, c.demandHealed, c.demandEF)
+	}
+	return nil
+}
+
+// healSettled is the stop by entries changed: a seed is settled after a block
+// whose crossings of its pairs put fewer entries into the lists, by recent
+// vector of the seed and by pair, than the threshold over the 7 pairs it is
+// quoted for. One with no pair crossed, or with no recent vector, is settled.
+func healSettled(entered, recent, pairs int, threshold float64) bool {
+	if pairs <= 0 || recent <= 0 {
+		return true
+	}
+	// entered / (recent x pairs) < threshold / 7, with no division: at the
+	// threshold itself the two sides are the same number.
+	return float64(entered)*healThresholdPairs < threshold*float64(recent)*float64(pairs)
+}
+
+// healKernel ranks the members of a block for one of its vectors, cheaply,
+// before the best of them are compared exactly.
+type healKernel interface {
+	name() string
+	// keep is how many candidates a vector keeps by it in a block of the
+	// centroids, when the index is not told.
+	keep() int
+	// vectors tells whether it ranks from the exact vector of the one that
+	// ranks, which is then read before the ranking.
+	vectors() bool
+	// ranker returns what estimates the distance from a vector to the members
+	// of a block, by their scan codes: scan is the codec of those codes,
+	// vector the exact vector of the one that ranks, nil unless vectors, and
+	// code its own scan code.
+	ranker(scan codec, vector []float32, code []uint64) codeEstimator
+}
+
+// healEstimator is the kernel of the index: the estimator of the scan codes
+// over the exact vector of the one that ranks, as a search scans a posting.
+type healEstimator struct{}
+
+func (healEstimator) name() string  { return "estimator" }
+func (healEstimator) keep() int     { return 32 }
+func (healEstimator) vectors() bool { return true }
+
+func (healEstimator) ranker(scan codec, vector []float32, _ []uint64) codeEstimator {
+	return scan.NewEstimator(vector)
+}
+
+// healPrefilter is the cheaper kernel: the bits that differ between two scan
+// codes. It reads no vector to rank, and ranks worse: it keeps more.
+type healPrefilter struct{}
+
+func (healPrefilter) name() string  { return "prefilter" }
+func (healPrefilter) keep() int     { return 64 }
+func (healPrefilter) vectors() bool { return false }
+
+func (healPrefilter) ranker(_ codec, _ []float32, code []uint64) codeEstimator {
+	return healHamming{mine: code[1:]}
+}
+
+// healHamming counts the bits that differ between a code and another: a code
+// is a header word and its sign bits.
+type healHamming struct {
+	mine []uint64
+}
+
+func (r healHamming) Distance(code []uint64) (float32, error) {
+	if len(code) != len(r.mine)+1 {
+		return 0, errors.Errorf("a code of %d words against one of %d", len(code), len(r.mine)+1)
+	}
+	return compressionhelpers.HammingDistSIMD(r.mine, code[1:]), nil
+}
+
+// healSeedPolicy tells which of two open postings is the seed of a block
+// first.
+type healSeedPolicy interface {
+	name() string
+	// before tells whether open posting p, with what the healing keeps of it,
+	// goes before open posting q.
+	before(p uint32, a *healPosting, q uint32, b *healPosting) bool
+}
+
+// healSeedMostRecent takes the open posting with the most recent vectors, the
+// lowest number first among equals.
+type healSeedMostRecent struct{}
+
+func (healSeedMostRecent) name() string { return "most recent vectors" }
+
+func (healSeedMostRecent) before(p uint32, a *healPosting, q uint32, b *healPosting) bool {
+	if a.recent != b.recent {
+		return a.recent > b.recent
+	}
+	return p < q
+}
+
+// healSeedOldest takes the open posting whose oldest recent vector came
+// first, the lowest number first among equals.
+type healSeedOldest struct{}
+
+func (healSeedOldest) name() string { return "oldest recent vector" }
+
+func (healSeedOldest) before(p uint32, a *healPosting, q uint32, b *healPosting) bool {
+	if a.oldest != b.oldest {
+		return a.oldest < b.oldest
+	}
+	return p < q
+}
+
+// healRecent is what the healing keeps in memory of a recent vector.
+type healRecent struct {
+	// at is when it came, in nanoseconds of the clock of the healing: when
+	// the index was opened, for one that was recent then.
+	at int64
+	// left has the vectors it left a notice with: those of its provisional
+	// list. Nil once it entered a crossing.
+	left []uint32
+	// cand is its nearest of everything offered to it, nil until it enters
+	// its first crossing.
+	cand *healList
+}
+
+// healPosting is what the healing keeps in memory of an open posting: one
+// that holds recent vectors.
+type healPosting struct {
+	recent int
+	// change tells its last change apart from every other of any posting: a
+	// block that loaded it before does not note what it crossed.
+	change uint64
+	// crossed has the postings it crossed with since its last change, in
+	// order, and self tells that it crossed with itself since.
+	crossed []uint32
+	self    bool
+	// near has its nearest postings as the centroid graph last gave them,
+	// nearest first, asked the limit it was asked with, and whole tells that
+	// the graph had no more to give.
+	near  []uint32
+	asked int
+	whole bool
+	// blocks counts the blocks it was the seed of since it opened, and
+	// oldest is when its oldest recent vector came.
+	blocks int
+	oldest int64
+}
+
+// healList is the nearest of everything offered to a recent vector, nearest
+// first, those of its own posting with them, and their exact distances.
+type healList struct {
+	ids   []uint32
+	dists []float32
+	// seq is the count of the vectors taken out of the index when the list
+	// was last known to name none of them (growIndex.removedSeq).
+	seq uint64
+}
+
+// offer offers a vector at an exact distance to the list, which keeps the
+// limit nearest of everything offered to it. It tells whether it went in.
+func (l *healList) offer(id uint32, dist float32, limit int) bool {
+	n := len(l.ids)
+	if dist != dist || limit <= 0 || (n >= limit && dist >= l.dists[n-1]) || slices.Contains(l.ids, id) {
+		return false
+	}
+	at := n
+	if n >= limit {
+		at = n - 1
+	} else {
+		l.ids, l.dists = append(l.ids, 0), append(l.dists, 0)
+	}
+	for at > 0 && l.dists[at-1] > dist {
+		l.ids[at], l.dists[at] = l.ids[at-1], l.dists[at-1]
+		at--
+	}
+	l.ids[at], l.dists[at] = id, dist
+	return true
+}
+
+// clone returns a copy of the list with room for limit entries.
+func (l *healList) clone(limit int) *healList {
+	room := max(limit, len(l.ids))
+	c := &healList{ids: make([]uint32, len(l.ids), room), dists: make([]float32, len(l.dists), room), seq: l.seq}
+	copy(c.ids, l.ids)
+	copy(c.dists, l.dists)
+	return c
+}
+
+// healOld is the list of edges of an old vector as a crossing changes it: a
+// copy of the one the index holds, with the distances of its edges and its
+// holes.
+type healOld struct {
+	list  []uint32
+	dists []float32
+	holes int
+	// changed tells that an offer went in, and filled how many of them took a
+	// hole.
+	changed bool
+	filled  int
+}
+
+// offer offers a vector at an exact distance to the list as an inverse edge
+// (growIndex.enterNeighbors): it takes the place its distance gives it if it
+// beats the worst edge, which goes. A list with a hole takes it anyway, and
+// has one hole less; an empty list without holes takes nobody. limit is the
+// most edges a list holds. It tells whether it went in.
+func (o *healOld) offer(id uint32, dist float32, limit int) bool {
+	n := len(o.list)
+	if dist != dist || slices.Contains(o.list, id) {
+		return false
+	}
+	at := n - 1
+	switch {
+	case o.holes > 0 && n < limit:
+		o.list, o.dists = append(o.list, 0), append(o.dists, 0)
+		at = n
+		o.holes--
+		o.filled++
+	case n == 0 || dist >= o.dists[n-1]:
+		return false
+	}
+	for at > 0 && o.dists[at-1] > dist {
+		o.list[at], o.dists[at] = o.list[at-1], o.dists[at-1]
+		at--
+	}
+	o.list[at], o.dists[at] = id, dist
+	o.changed = true
+	return true
+}
+
+// healHoles is the holes of the list of the vector of a byte.
+func healHoles(b uint8) int { return int(b >> healHolesShift) }
+
+// healWaits tells whether the byte is of an old vector whose list has holes
+// and that no crossing by demand has tried in vain: one a search may heal.
+func healWaits(b uint8) bool {
+	return b&(healRecentBit|healTriedBit) == 0 && healHoles(b) > 0
+}
+
+// healBadly tells whether an old vector is badly connected: it has no edge,
+// or the holes of its list are a quarter of its capacity or more, its edges
+// and its holes.
+func healBadly(edges, holes int) bool {
+	return edges == 0 || 4*holes >= edges+holes
+}
