@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,7 @@ import (
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
+	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -480,6 +482,26 @@ func TestManifest_CreateFinishesADropInProgress(t *testing.T) {
 	assert.Equal(t, "creating", rec.State)
 }
 
+// The drop a creation finishes takes both indexes of a rebuild and its task.
+func TestManifest_CreateFinishesADropInProgressDuringARebuild(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title", "body")
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	plant(t, files(dir, "vectors_a-b")...)
+	_, err := m.BeginDrop("title")
+	require.NoError(t, err)
+
+	_, err = m.Create(t.Context(), "title", enthnsw.NewDefaultUserConfig())
+	require.NoError(t, err)
+	for _, path := range files(dir, "vectors_a-b") {
+		assert.NoDirExists(t, path)
+	}
+	assert.NoDirExists(t, filepath.Join(dir, "vectors_title.hnsw.commitlog.d"))
+	_, ok, err := m.tasks.Get("title")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestManifest_ADropInProgressIsNotOverwritten(t *testing.T) {
 	cfg := enthnsw.NewDefaultUserConfig()
 	tests := []struct {
@@ -587,4 +609,531 @@ func TestManifest_HasStorage(t *testing.T) {
 	exists, err = m.HasStorage(e)
 	require.NoError(t, err)
 	assert.True(t, exists)
+}
+
+// rebuildOf is a rebuild from source to candidate.
+func rebuildOf(source, candidate string) rebuildTask {
+	return rebuildTask{
+		TaskID: "task-1", TaskVersion: 1,
+		Source:    taskIndex{PhysicalID: source, IndexType: "hnsw"},
+		Candidate: taskIndex{PhysicalID: candidate, IndexType: "hfresh"},
+	}
+}
+
+// files lists the buckets and directories planted for an index at id.
+func files(dir, id string) []string {
+	return []string{filepath.Join(dir, "lsm", id), filepath.Join(dir, id+".hfresh.d")}
+}
+
+// A load keeps the index the record names and deletes the other one its task
+// names, then the task. A dropping record, or no record for a vector gone from
+// the schema, deletes every index.
+func TestManifest_OpenFinishesARebuild(t *testing.T) {
+	tests := []struct {
+		name     string
+		record   func(record) *record
+		inSchema bool
+		// titleCfg is title's schema config, hnsw by default
+		titleCfg schemaConfig.VectorIndexConfig
+		kept     string
+		removed  []string
+		// rewound is whether the chunks kept during the rebuild are served again
+		rewound bool
+		// queueGone is whether title's queue folder goes. Without a record it
+		// stays, as for any vector gone from the schema.
+		queueGone bool
+	}{
+		{
+			name: "the record names the source", record: func(r record) *record { return &r },
+			inSchema: true, kept: "vectors_title", removed: []string{"vectors_a-b"},
+		},
+		{
+			name: "the record names the candidate", record: func(r record) *record {
+				r.PhysicalID, r.IndexType, r.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				return &r
+			},
+			inSchema: true, titleCfg: enthfresh.NewDefaultUserConfig(),
+			kept: "vectors_a-b", removed: []string{"vectors_title"}, rewound: true,
+		},
+		{
+			// the record goes and its storage stays, so the kept writes must not
+			// be served to the next index created under its queue
+			name: "the record names the candidate, gone from the schema", record: func(r record) *record {
+				r.PhysicalID, r.IndexType, r.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				return &r
+			},
+			kept: "vectors_a-b", removed: []string{"vectors_title"},
+		},
+		{
+			name: "dropping an index neither of them", record: func(r record) *record {
+				r.State, r.PhysicalID = "dropping", "c-d"
+				return &r
+			},
+			removed: []string{"vectors_title", "vectors_a-b", "vectors_c-d"}, queueGone: true,
+		},
+		{
+			name: "no record and gone from the schema", record: func(record) *record { return nil },
+			removed: []string{"vectors_title", "vectors_a-b"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := loaded(t, dir, "title", "body")
+			cfg := enthnsw.NewDefaultUserConfig()
+			rec, _, err := m.records.Get("title")
+			require.NoError(t, err)
+			require.NoError(t, m.records.Delete("title"))
+			if want := tt.record(rec); want != nil {
+				require.NoError(t, m.records.Put("title", *want))
+			}
+			require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_c-d", "vectors_body"} {
+				plant(t, files(dir, id)...)
+			}
+			buildHNSW(t, dir, "vectors_a-b")
+			chunk := filepath.Join(dir, "vectors_title.queue.d", "chunk-1.bin")
+			plant(t, filepath.Dir(chunk))
+			require.NoError(t, os.WriteFile(chunk, []byte("x"), 0o600))
+			require.NoError(t, os.WriteFile(chunk+".processed", nil, 0o600))
+
+			schema := schemaVectors{"body": cfg}
+			if tt.inSchema {
+				schema["title"] = cfg
+				if tt.titleCfg != nil {
+					schema["title"] = tt.titleCfg
+				}
+			}
+			entries, _, err := m.Open(t.Context(), schema, nil)
+			require.NoError(t, err)
+			require.Len(t, entries, len(schema))
+
+			for _, id := range tt.removed {
+				for _, path := range files(dir, id) {
+					assert.NoDirExists(t, path)
+				}
+			}
+			for _, id := range []string{"vectors_body", tt.kept} {
+				if id == "" {
+					continue
+				}
+				for _, path := range files(dir, id) {
+					assert.DirExists(t, path)
+				}
+			}
+			if tt.kept != "" && tt.inSchema {
+				assert.Equal(t, tt.kept, entries[1].StorageID)
+				assert.Equal(t, "vectors_title", entries[1].QueueID)
+			}
+			assert.Equal(t, !tt.queueGone, pathExists(chunk), "title's queue")
+			if tt.kept != "" {
+				assert.Equal(t, !tt.rewound, pathExists(chunk+".processed"))
+			}
+			_, ok, err := m.tasks.Get("title")
+			require.NoError(t, err)
+			assert.False(t, ok)
+		})
+	}
+}
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// A load told that a vector is dropped deletes every index of its rebuild,
+// as it does for a record that says dropping.
+func TestManifest_OpenFinishesADropItWasToldOfDuringARebuild(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title", "body")
+	rec, _, err := m.records.Get("title")
+	require.NoError(t, err)
+	rec.PhysicalID = "c-d"
+	require.NoError(t, m.records.Put("title", rec))
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	queueDir := filepath.Join(dir, "vectors_title.queue.d")
+	plant(t, queueDir)
+	for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_body", "vectors_c-d"} {
+		plant(t, files(dir, id)...)
+	}
+
+	_, _, err = m.Open(t.Context(), schemaVectors{"body": enthnsw.NewDefaultUserConfig()}, []string{"title"})
+	require.NoError(t, err)
+	for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_c-d"} {
+		for _, path := range files(dir, id) {
+			assert.NoDirExists(t, path)
+		}
+	}
+	assert.NoDirExists(t, queueDir)
+	for _, path := range files(dir, "vectors_body") {
+		assert.DirExists(t, path)
+	}
+	c, err := m.load()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"body"}, c.names())
+}
+
+// A task the records cannot account for fails the load before anything goes.
+func TestManifest_OpenRefusesATask(t *testing.T) {
+	cfg := enthnsw.NewDefaultUserConfig()
+	title := record{PhysicalID: "vectors_title", IndexType: "hnsw", State: "ready", QueueID: "vectors_title", Config: cfg}
+	tests := []struct {
+		name   string
+		change func(t *testing.T, m *Manifest)
+		// titleCfg is title's schema config, hnsw by default
+		titleCfg schemaConfig.VectorIndexConfig
+		wantErr  string
+	}{
+		{
+			name: "the record names the source, the schema has the candidate's type",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			titleCfg: enthfresh.NewDefaultUserConfig(),
+			wantErr:  `vector "title": the mapping records a hnsw index at "vectors_title" but the schema says hfresh`,
+		},
+		{
+			name: "the record names the candidate, the schema has the source's type",
+			change: func(t *testing.T, m *Manifest) {
+				switched := title
+				switched.PhysicalID, switched.IndexType, switched.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				require.NoError(t, m.records.Put("title", switched))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": the mapping records a hfresh index at "a-b" but the schema says hnsw`,
+		},
+		{
+			name: "the record names the candidate's ID with the source's type",
+			change: func(t *testing.T, m *Manifest) {
+				switched := title
+				switched.PhysicalID = "a-b"
+				require.NoError(t, m.records.Put("title", switched))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": the mapping records a hnsw index at "a-b", the rebuild task records hfresh there`,
+		},
+		{
+			name: "the record names neither index",
+			change: func(t *testing.T, m *Manifest) {
+				other := title
+				other.PhysicalID = "c-d"
+				require.NoError(t, m.records.Put("title", other))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": the mapping names "c-d", the rebuild task names source "vectors_title" and candidate "a-b"`,
+		},
+		{
+			name: "a vector of the schema without a record",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.records.Delete("title"))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": the vector has no record`,
+		},
+		{
+			name: "the candidate is another vector's index",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "vectors_body")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": it names "vectors_body", an index of vector "body"`,
+		},
+		{
+			name: "the source is another vector's index",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_body", "vectors_title")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": it names "vectors_body", an index of vector "body"`,
+		},
+		{
+			name: "two tasks name one candidate",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("body", rebuildOf("vectors_body", "a-b")))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "vectors_a-b")))
+			},
+			wantErr: `vector "body": rebuild task "task-1": it names "a-b", an index of vector "title"`,
+		},
+		{
+			name: "the candidate shares a bucket with another vector's index",
+			change: func(t *testing.T, m *Manifest) {
+				body := title
+				body.PhysicalID, body.QueueID = "x-1", "vectors_body"
+				require.NoError(t, m.records.Put("body", body))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "x-1_centroids")))
+			},
+			wantErr: `vector "title": rebuild task "task-1": it names "x-1_centroids", which shares "vectors_compressed_x-1_centroids" with vector "body"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := loaded(t, dir, "title", "body")
+			ids := []string{"vectors_title", "vectors_body", "vectors_a-b", "vectors_c-d", "vectors_x-1", "vectors_x-1_centroids"}
+			for _, id := range ids {
+				plant(t, files(dir, id)...)
+			}
+			tt.change(t, m)
+			titleCfg := tt.titleCfg
+			if titleCfg == nil {
+				titleCfg = cfg
+			}
+
+			_, _, err := m.Open(t.Context(), schemaVectors{"title": titleCfg, "body": cfg}, nil)
+			require.ErrorContains(t, err, tt.wantErr)
+			for _, id := range ids {
+				for _, path := range files(dir, id) {
+					assert.DirExists(t, path, "nothing is deleted")
+				}
+			}
+			tasks, err := m.tasks.Load()
+			require.NoError(t, err)
+			assert.NotEmpty(t, tasks, "the tasks outlive the refusal")
+		})
+	}
+}
+
+// A refused task names itself and both its indexes, and is logged with its IDs.
+// It promises no way past the refusal: none keeps the writes a rebuild kept.
+func TestManifest_OpenRefusalNamesTheTask(t *testing.T) {
+	tests := []struct {
+		name    string
+		task    rebuildTask
+		indexes string
+	}{
+		{name: "the record names neither index", task: rebuildOf("c-d", "a-b"), indexes: `source "c-d" and candidate "a-b"`},
+		{
+			name: "the candidate is another vector's index", task: rebuildOf("vectors_title", "vectors_body"),
+			indexes: `source "vectors_title" and candidate "vectors_body"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := loaded(t, t.TempDir(), "title", "body")
+			logger, hook := test.NewNullLogger()
+			m.logger = logger
+			require.NoError(t, m.tasks.Put("title", tt.task))
+
+			cfg := enthnsw.NewDefaultUserConfig()
+			_, _, err := m.Open(t.Context(), schemaVectors{"title": cfg, "body": cfg}, nil)
+			require.ErrorContains(t, err, `vector "title": rebuild task "task-1"`)
+			require.ErrorContains(t, err, "; the task names "+tt.indexes+", and every load of the shard refuses until it is fixed")
+			assert.NotContains(t, err.Error(), "deleting")
+			entry := hook.LastEntry()
+			require.NotNil(t, entry)
+			assert.Equal(t, logrus.ErrorLevel, entry.Level)
+			assert.Equal(t, "title", entry.Data["target_vector"])
+			assert.Equal(t, "task-1", entry.Data["task_id"])
+		})
+	}
+}
+
+// A rebuild whose cleanup fails keeps its task, and the next load finishes it.
+func TestManifest_OpenRetriesARebuildItCouldNotFinish(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	plant(t, files(dir, "vectors_a-b")...)
+	schema := schemaVectors{"title": enthnsw.NewDefaultUserConfig()}
+
+	removeBucket := m.removeBucket
+	m.removeBucket = func(context.Context, string) error { return assert.AnError }
+	_, _, err := m.Open(t.Context(), schema, nil)
+	require.ErrorIs(t, err, assert.AnError)
+	_, ok, err := m.tasks.Get("title")
+	require.NoError(t, err)
+	assert.True(t, ok, "the task outlives a failed cleanup")
+
+	m.removeBucket = removeBucket
+	_, _, err = m.Open(t.Context(), schema, nil)
+	require.NoError(t, err)
+	for _, path := range files(dir, "vectors_a-b") {
+		assert.NoDirExists(t, path)
+	}
+	_, ok, err = m.tasks.Get("title")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// An unreadable task section fails the load before anything is deleted.
+func TestManifest_OpenRefusesAnUnreadableTaskSection(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	require.NoError(t, m.tasks.ns.Put([]byte(formatVersionKey), []byte("2")))
+	plant(t, files(dir, "vectors_title")...)
+
+	_, _, err := m.Open(t.Context(), schemaVectors{}, []string{"title"})
+	require.ErrorContains(t, err, `unsupported format version "2"`)
+	for _, path := range files(dir, "vectors_title") {
+		assert.DirExists(t, path)
+	}
+	_, ok, err := m.records.Get("title")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// A rewind that fails stops the load before the source goes, and keeps the
+// task, without which the kept writes would be lost.
+func TestManifest_OpenKeepsARebuildItCouldNotRewind(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	rec, _, err := m.records.Get("title")
+	require.NoError(t, err)
+	rec.PhysicalID, rec.IndexType, rec.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+	require.NoError(t, m.records.Put("title", rec))
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	plant(t, append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...)...)
+	queueDir := filepath.Join(dir, "vectors_title.queue.d")
+	require.NoError(t, os.RemoveAll(queueDir))
+	require.NoError(t, os.WriteFile(queueDir, nil, 0o600))
+
+	_, _, err = m.Open(t.Context(), schemaVectors{"title": enthfresh.NewDefaultUserConfig()}, nil)
+	require.ErrorContains(t, err, "serve the writes kept during the rebuild again")
+	for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
+		assert.DirExists(t, path)
+	}
+	_, ok, err := m.tasks.Get("title")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// A refused task stops the load before the valid tasks sorted ahead of it
+// delete anything.
+func TestManifest_OpenRefusesATaskBeforeFinishingAny(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "body", "title")
+	require.NoError(t, m.tasks.Put("body", rebuildOf("vectors_body", "a-b")))
+	rec, _, err := m.records.Get("title")
+	require.NoError(t, err)
+	rec.PhysicalID = "c-d"
+	require.NoError(t, m.records.Put("title", rec))
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "e-f")))
+	plant(t, files(dir, "vectors_a-b")...)
+
+	cfg := enthnsw.NewDefaultUserConfig()
+	_, _, err = m.Open(t.Context(), schemaVectors{"body": cfg, "title": cfg}, nil)
+	require.ErrorContains(t, err, `vector "title": rebuild task "task-1": the mapping names "c-d"`)
+	for _, path := range files(dir, "vectors_a-b") {
+		assert.DirExists(t, path)
+	}
+	_, ok, err := m.tasks.Get("body")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// A finished rebuild removes the dynamic index state of the index it retires.
+func TestManifest_OpenFinishesARebuildWithItsDynamicState(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	retired, kept := []byte("upgraded_a-b"), []byte("upgraded_title")
+	require.NoError(t, m.state.Put(retired, []byte{1}))
+	require.NoError(t, m.state.Put(kept, []byte{1}))
+
+	_, _, err := m.Open(t.Context(), schemaVectors{"title": enthnsw.NewDefaultUserConfig()}, nil)
+	require.NoError(t, err)
+	v, err := m.state.Get(retired)
+	require.NoError(t, err)
+	assert.Nil(t, v)
+	v, err = m.state.Get(kept)
+	require.NoError(t, err)
+	assert.NotNil(t, v)
+}
+
+func TestManifest_OpenRefusesTasksWithoutRecords(t *testing.T) {
+	dir := t.TempDir()
+	db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
+	require.NoError(t, err)
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "a-b"))
+	require.NoError(t, db.Close())
+	m := openTestManifest(t, dir)
+	_, _, err = m.Open(t.Context(), nil, nil)
+	require.ErrorIs(t, err, errTasksWithoutMapping)
+}
+
+// The load accepts a task whose name-derived source shares a bucket with
+// another vector's name-derived index, and resolveRebuild leaves that bucket.
+func TestManifest_OpenAcceptsATaskOfCollidingNames(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "foo", "foo_muvera_vectors")
+	require.NoError(t, m.tasks.Put("foo", rebuildOf("vectors_foo", "a-b")))
+	rec, _, err := m.records.Get("foo")
+	require.NoError(t, err)
+	rec.PhysicalID, rec.IndexType, rec.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+	require.NoError(t, m.records.Put("foo", rec))
+	plant(t, filepath.Join(dir, helpers.HFreshDirName("vectors_a-b")))
+	shared := filepath.Join(dir, "lsm", "vectors_foo_muvera_vectors")
+	own := filepath.Join(dir, "lsm", "vectors_foo")
+	plant(t, shared, own)
+
+	schema := schemaVectors{"foo": enthfresh.NewDefaultUserConfig(), "foo_muvera_vectors": enthnsw.NewDefaultUserConfig()}
+	_, _, err = m.Open(t.Context(), schema, nil)
+	require.NoError(t, err)
+	assert.DirExists(t, shared)
+	assert.NoDirExists(t, own)
+}
+
+// A drop during a rebuild deletes both indexes, then the record and the task.
+func TestManifest_DropDuringARebuild(t *testing.T) {
+	for _, recorded := range []string{"vectors_title", "a-b"} {
+		t.Run(recorded, func(t *testing.T) {
+			dir := t.TempDir()
+			m := loaded(t, dir, "title", "body")
+			rec, _, err := m.records.Get("title")
+			require.NoError(t, err)
+			rec.PhysicalID = recorded
+			require.NoError(t, m.records.Put("title", rec))
+			require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_body"} {
+				plant(t, files(dir, id)...)
+			}
+			for _, key := range []string{"upgraded_title", "upgraded_a-b", "upgraded_body"} {
+				require.NoError(t, m.state.Put([]byte(key), []byte{1}))
+			}
+
+			found, err := m.BeginDrop("title")
+			require.NoError(t, err)
+			assert.True(t, found)
+			require.NoError(t, m.FinishDrop(t.Context(), "title"))
+
+			for key, kept := range map[string]bool{"upgraded_title": false, "upgraded_a-b": false, "upgraded_body": true} {
+				v, err := m.state.Get([]byte(key))
+				require.NoError(t, err)
+				assert.Equal(t, kept, v != nil, key)
+			}
+
+			for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
+				assert.NoDirExists(t, path)
+			}
+			for _, path := range files(dir, "vectors_body") {
+				assert.DirExists(t, path)
+			}
+			_, ok, err := m.records.Get("title")
+			require.NoError(t, err)
+			assert.False(t, ok)
+			_, ok, err = m.tasks.Get("title")
+			require.NoError(t, err)
+			assert.False(t, ok)
+		})
+	}
+}
+
+// A drop refuses a task that names another vector's index.
+func TestManifest_DropRefusesATaskNamingASibling(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title", "body")
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "vectors_body")))
+	plant(t, files(dir, "vectors_title")...)
+	plant(t, files(dir, "vectors_body")...)
+
+	_, err := m.BeginDrop("title")
+	require.ErrorContains(t, err, `an index of vector "body"`)
+	rec, _, err := m.records.Get("title")
+	require.NoError(t, err)
+	assert.Equal(t, "ready", rec.State)
+
+	rec.State = "dropping"
+	require.NoError(t, m.records.Put("title", rec))
+	require.ErrorContains(t, m.FinishDrop(t.Context(), "title"), `an index of vector "body"`)
+	for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_body")...) {
+		assert.DirExists(t, path)
+	}
 }
