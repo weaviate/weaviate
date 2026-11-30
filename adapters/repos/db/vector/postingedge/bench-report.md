@@ -5663,6 +5663,83 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **Qué espero del barrido a 10M.** G = 16 en K = 64 algo mejor que G = 8 al mismo coste, como en K = 32 (un 2 % a 0.95 y un 7 % a 0.99), y G = 32 parecido a G = 16. A 1M la primera lectura ya dice G = 16 por delante, con G = 32 a menos de un 5 %: sin ganador claro, y los dos mejores serían 16 y 32.
 
+#### Sanado por bloques, variante por demanda: el bloque lo elige una búsqueda (pre-registro, 30 de noviembre a las 08:24, por encargo del usuario; antes de escribir su código)
+
+**El encargo** (del usuario, a las 08:20). Una variante del mecanismo: al acabar una búsqueda se apunta qué postings cargó, y un trabajador cruza después los vectores recientes o mal conectados de esos postings contra todo lo cargado, y actualiza aristas en las dos direcciones. Dos disparadores: las queries reales, y búsquedas propias del trabajador lanzadas desde vectores recientes. La búsqueda en sí no cambia ni espera.
+- **Se mide junto a los bloques por centroide,** con los mismos puntos de partida: el 5 % y el 10 % reciente con avisos, y desde cero.
+  1. Calidad contra CPU gastada en sanar: qué mejora más rápido por milisegundo.
+  2. Curva de automejora: calidad según el número de queries previas, con conjuntos separados para sanar y para medir, y el caso de queries concentradas en pocas regiones.
+  3. Coste: CPU del cruce por query que lo dispara y por vector sanado, y qué fracción de las queries dispara algo según avanza el sanado.
+  4. Cobertura: qué fracción de los recientes queda sanada tras N queries, y qué pasa con las regiones que nadie consulta.
+  5. Punto cero: recall y cargas del índice sin ninguna arista, y solo con avisos, a 1M y 10M, con la latencia estimada frente a HFresh.
+- **Entra en la parte 2** como cuarta forma de elegir parejas, y **en las partes 3 y 4** como política «por demanda». En el prototipo, se puede apagar.
+
+**Cómo leo el mecanismo** (*mío* lo que el encargo no fija).
+- **El bloque** es el conjunto de postings que cargó una búsqueda del índice, la de siempre, con el ef que da 0.95 en el índice de hoy (20 a 1M, 24 a 10M). No tiene tamaño fijo.
+- **Quién cruza:** de los miembros de esos postings, los recientes y los mal conectados.
+  - **Reciente:** llegado y aún sin sanar, como en el mecanismo común.
+  - **Mal conectado:** un antiguo sin ninguna arista, o con huecos de al menos un cuarto de su capacidad.
+- **Cruzar:** cada uno de ellos ordena con el núcleo a todos los miembros de todos los postings cargados, se queda con los C mejores, los compara exactos, y cada par comparado se ofrece a las listas de los dos, con las reglas del mecanismo común: la del reciente, la arista inversa, y los huecos. C = 64 con el núcleo de hoy: el bloque es de 3 a 7 veces mayor que uno de 8 por centroide.
+- **Cuándo deja de cruzar un vector:** un reciente queda sanado, y pasa a antiguo, cuando un cruce mete menos de 2 entradas en su lista. Un mal conectado deja de serlo cuando sus huecos bajan del cuarto, o cuando un cruce no le mete ninguna.
+- **Disparador 1, las queries reales:** cada query de un juego de sanar corre su búsqueda; si entre lo que cargó hay alguien que cruzar, el trabajador cruza. Si no, la query no dispara nada.
+- **Disparador 2, búsquedas propias:** el trabajador toma el reciente que más lleva esperando, lanza la búsqueda del índice con él como query y cruza lo cargado. La CPU de esa búsqueda cuenta como CPU de sanar; la de una query real, no.
+- **La búsqueda no cambia:** ni carga más ni espera al cruce.
+
+**Los juegos de queries, separados para sanar y para medir.**
+- **1M** (10 000 queries): miden las 1 000 primeras, las de siempre. Sanan las 9 000 restantes, de la 1 000 a la 9 999, en su orden. Más allá de 9 000 las queries se repiten, y lo marco.
+- **10M** (1 000 queries): miden las 500 primeras y sanan las otras 500. El índice de hoy se mide con las mismas 500 en la misma corrida. Con 500 queries distintas no hay para una curva larga: más allá se repiten, y lo marco.
+- **Un tercer juego, sintético, en los dos tamaños:** vectores del propio índice tomados al azar como queries, 20 000 a 1M y 50 000 a 10M. Cubre todo el espacio por igual y no es la distribución de las queries: va aparte y marcado.
+- **Queries concentradas en pocas regiones:** diez regiones, cada una el 0.5 % de los postings más cercanos al centroide de una semilla, un 5 % de los postings en total. Las semillas son los postings más cercanos a diez queries del juego de sanar, tomadas a intervalos iguales. El juego concentrado son las queries de sanar cuyo centroide más cercano cae en una región; a 10M, donde serían unas 25, vectores del índice de esos postings tomados al azar. Mido dentro y fuera de las regiones.
+
+**Qué se corre,** a 1M y después a 10M, desde cada punto de partida: el 5 % y el 10 % más reciente con lista provisional y avisos, y desde cero.
+- **A. Por centroide:** el mecanismo común con el G elegido, desde el mismo punto, con puntos de control a lo largo del sanado y no solo al final.
+- **B. Por búsqueda, con búsquedas propias** desde los recientes, hasta que no queda ninguno por sanar.
+- **C. Por búsqueda, con las queries reales:** la curva de automejora. Puntos tras 0, 100, 200, 500, 1 000, 2 000, 5 000 y 9 000 queries a 1M, y tras 0, 50, 100, 250 y 500 a 10M; después, vueltas repetidas, marcadas.
+- **D. Las dos cosas:** las queries reales primero, y búsquedas propias para lo que quede.
+- **E. Concentradas:** como C, con el juego concentrado.
+- **F. El juego sintético,** como C.
+- **Desde cero** corren A y B, y C como curva de automejora desde un índice sin aristas.
+
+**Qué se mide.**
+- **1. Calidad contra CPU de sanar:** cargas a 0.95 y a 0.99 y recall a ef 20 y 160, frente a hoy, contra la CPU acumulada por vector reciente, cruces y búsquedas propias. Puntos a 0.25, 0.5, 1, 1.5, 2, 3, 4, 6 y 8 ms por reciente, y al acabar. Para A, B y D.
+- **2. Automejora:** lo mismo contra el número de queries previas, para C, E y F.
+- **3. Coste:** CPU del cruce por query que dispara y por vector sanado; distancias por código y exactas; cuántos vectores cruza un bloque y cuántos postings tiene; y la fracción de queries que dispara algo, por tramo de queries.
+- **4. Cobertura:** fracción de los recientes sanada tras N queries; cuántos siguen sobre avisos; y, en E, dentro y fuera de las regiones: cobertura, y recall a ef fijo de las queries de medir que caen dentro y de las que caen fuera, con cuántas son.
+- **5. Punto cero,** con las 1 000 queries de siempre, a los dos tamaños:
+  - el índice sin ninguna arista ni aviso;
+  - el 5 % y el 10 % reciente solo con lista provisional y avisos;
+  - el 5 % y el 10 % reciente sin lista ni avisos, que fue el punto de partida de la tanda anterior;
+  - y el de hoy.
+  De cada uno: recall y cargas a 0.95 y a 0.99 si llega, la malla a ef fijo, y el recall más alto que alcanza. La latencia estimada, con la recta de la parte 4, al lado de la medida de HFresh al mismo recall.
+
+**Cómo se lee** (*mío*). No hay puerta nueva: la variante entra o no en la forma por lo que diga la comparación.
+- **Gana por milisegundo** la que, desde el mismo punto de partida, llega antes en CPU por reciente a dentro del 5 % a 0.95 y del 10 % a 0.99 de hoy. Si ninguna llega, la que queda más cerca a igual CPU, a 2 y a 4 ms.
+- **La automejora vale como mecanismo único** solo si las queries reales, sin búsquedas propias, dejan sanado al menos el 90 % de los recientes dentro de una vuelta al juego de sanar. Si no, hace falta el segundo disparador o los bloques por centroide para lo que nadie consulta, y lo digo con su coste.
+- **En las partes 3 y 4** la política «por demanda» es: los trabajadores cruzan primero lo que disparan las queries del tráfico, y con lo que les sobra lanzan búsquedas propias desde el reciente que más espera. En la parte 4, sin tráfico: solo búsquedas propias.
+
+**Paradas tempranas.**
+- **Por coste:** una corrida se corta si la CPU de sanar por reciente pasa de la de un insert de hoy (9.4 ms a 1M, 17.3 a 10M) con la calidad fuera de la puerta. Desde cero el límite es el mismo, por vector.
+- **Por estancamiento:** si dos puntos seguidos no bajan las cargas un 2 % ni suben la cobertura un punto, estando fuera.
+- **Por la hora.** **10M** corre lo que a 1M no se haya cortado por coste.
+
+**Qué espero.**
+- **Con recientes, por milisegundo gana la búsqueda:** llega a la puerta con entre un 30 y un 50 % menos de CPU por reciente que los bloques por centroide, porque lo que carga una búsqueda desde un vector es lo que está cerca de él, y no de su centroide.
+- **Desde cero también gana, y sigue lejos del índice de hoy** a 4 ms por vector.
+- **Automejora a 1M:** tras 1 000 queries, entre el 80 y el 95 % de los recientes sanado; las queries dejan de disparar casi todas tras una vuelta. **A 10M** las 500 queries no cubren: menos de un 25 % de los recientes, y hace falta el segundo disparador.
+- **Las regiones que nadie consulta** se quedan sobre avisos, con la calidad del punto cero con avisos; las búsquedas propias las cubren a un coste parecido al de los bloques por centroide.
+- **Punto cero:** sin aristas el índice no llega a 0.95 con ningún ef. Solo con avisos, entre un 3 y un 10 % por encima en cargas con el 5 %, y fuera de la puerta con el 10 % a 10M.
+
+**Lo que no es comparable, dicho antes.**
+- **A 10M miden 500 queries,** no 1 000: sus cifras no se comparan con las tablas de 1 000 sino con el índice de hoy medido con las mismas 500.
+- **Las queries reales no cuestan CPU de sanar** y las búsquedas propias sí: en la comparación por milisegundo los dos disparadores van aparte.
+- **El juego sintético** no es la distribución de las queries.
+- **No mide:** escrituras, lecturas en frío, ni el cruce compitiendo con las propias queries. La búsqueda de la simulación no espera a nadie; en el índice real el apunte de lo cargado tiene un coste, que mide el prototipo.
+
+**Qué cambia en lo ya pre-registrado.**
+- **Parte 2,** si se corre: una cuarta forma de elegir parejas, esta.
+- **Partes 3 y 4:** una cuarta política, «por demanda», como va arriba. A 1M entra en las combinaciones de la parte 3 con las otras tres; a 10M, con W = 8.
+- **Prototipo:** apuntar lo que carga una búsqueda y cruzarlo después, con sus dos disparadores, detrás de un interruptor propio, apagado por defecto.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
