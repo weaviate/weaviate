@@ -19,11 +19,9 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
-	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func Test_classSettings_Validate(t *testing.T) {
-	t.Setenv(modulecomponents.AllowedBaseURLsEnv, "https://api.cohere.ai,http://base-url.com")
 	tests := []struct {
 		name        string
 		cfg         moduletools.ClassConfig
@@ -107,7 +105,6 @@ func (f fakeClassConfig) Config() *config.Config {
 }
 
 func Test_classSettings_ValidateBaseURL(t *testing.T) {
-	t.Setenv(modulecomponents.AllowedBaseURLsEnv, "https://api.openai.com,http://api.example.com,https://127.0.0.1,https://192.168.1.1,https://localhost,https://myhost.local,https://api.cohere.ai")
 	t.Setenv("MODULES_VALIDATE_BASE_URL", "true")
 	tests := []struct {
 		name    string
@@ -152,11 +149,6 @@ func Test_classSettings_ValidateBaseURL(t *testing.T) {
 		{
 			name:    "default URL is valid",
 			baseURL: "https://api.cohere.ai",
-			wantErr: false,
-		},
-		{
-			name:    "api.cohere.com is valid without a listing",
-			baseURL: "https://api.cohere.com",
 			wantErr: false,
 		},
 	}

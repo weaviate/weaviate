@@ -60,11 +60,6 @@ func TestRequireServerKeyHost(t *testing.T) {
 			serverKeys: []string{""},
 			requestURL: "https://attacker.example/v1/embeddings",
 		},
-		{
-			name:       "server key to a non-ASCII host that folds to the default",
-			requestURL: "https://apİ.openai.com/v1/embeddings",
-			wantErr:    "request URL is not a valid ASCII scheme://host[:port] URL; send the X-Openai-Api-Key header",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

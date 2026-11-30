@@ -22,74 +22,14 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// AllowedBaseURLsEnv holds comma-separated origins (scheme://host[:port]) that a
-// collection's module settings may point a module at, in addition to the
-// module's own defaults. A module attaches the server's provider key to every
-// request it sends, so only the operator may choose these hosts. The list also
-// bounds the hosts RequireServerKeyHost lets a request carrying a server key
-// reach.
+// AllowedBaseURLsEnv holds comma-separated origins (scheme://host[:port]) that
+// RequireServerKeyHost lets a request carrying the server's provider key reach,
+// in addition to the module's own defaults. Only the operator may choose them.
 const AllowedBaseURLsEnv = "MODULES_ALLOWED_BASE_URLS"
-
-// hostSettingNames are module setting names that choose, or take part in
-// choosing, the host a module sends its requests to.
-var hostSettingNames = []string{
-	"baseURL", "apiEndpoint", "endpoint", "endpointURL", "endpointId",
-	"inferenceUrl", "passageInferenceUrl", "queryInferenceUrl", "imageInferenceUrl",
-	"resourceName", "region", "location", "projectId", "host", "url",
-}
-
-// HostSettingNames returns the module setting names that choose, or take part
-// in choosing, the host a module sends its requests to. Compare them without
-// regard to case.
-func HostSettingNames() []string {
-	return slices.Clone(hostSettingNames)
-}
-
-// HasHostSetting reports whether settings, or any object or list nested in
-// them, has a key that HostSettingNames names, in any case.
-func HasHostSetting(settings any) bool {
-	switch v := settings.(type) {
-	case map[string]any:
-		for key, value := range v {
-			if slices.ContainsFunc(hostSettingNames, func(name string) bool { return strings.EqualFold(name, key) }) {
-				return true
-			}
-			if HasHostSetting(value) {
-				return true
-			}
-		}
-	case []any:
-		return slices.ContainsFunc(v, HasHostSetting)
-	}
-	return false
-}
 
 // Matched without case folding, so a non-ASCII letter that lowercases to an
 // ASCII one (such as the Kelvin sign) is not accepted.
 var dnsLabelPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-
-// ValidateCollectionBaseURL rejects a base URL set in a collection's module
-// settings unless its origin is the origin of one of the module's defaults or
-// is listed in AllowedBaseURLsEnv. A module attaches the server's provider key
-// to its requests, so every module validation calls it, before anything that
-// sends a request, for each setting that chooses the request host, and passes
-// that setting's name for the error. An empty baseURL means "use the module
-// default" and is accepted. A URL that does not parse to an origin, or whose
-// host is not ASCII, is rejected. List such hosts in their punycode form.
-func ValidateCollectionBaseURL(setting, baseURL string, defaults ...string) error {
-	if baseURL == "" {
-		return nil
-	}
-	origin, ok := BaseURLOrigin(baseURL)
-	if !ok || !hasASCIIHost(baseURL) {
-		return fmt.Errorf("%s %q is not a valid scheme://host[:port] URL", setting, baseURL)
-	}
-	if originAllowed(origin, defaults) {
-		return nil
-	}
-	return fmt.Errorf("%s %q is not allowed: add %q to %s to let collections use it",
-		setting, baseURL, withoutDefaultPort(origin), AllowedBaseURLsEnv)
-}
 
 // originAllowed reports whether origin, without its default port, is the
 // origin of one of defaults or is listed in AllowedBaseURLsEnv.

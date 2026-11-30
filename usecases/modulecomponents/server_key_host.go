@@ -39,6 +39,13 @@ func RequireServerKeyHost(apiKey, apiKeyHeader, requestURL string, serverKeys []
 		withoutDefaultPort(origin), apiKeyHeader, AllowedBaseURLsEnv))
 }
 
+// ServerKeyMayReach reports whether RequireServerKeyHost lets a server key go
+// to requestURL.
+func ServerKeyMayReach(requestURL string, defaults ...string) bool {
+	origin, ok := BaseURLOrigin(requestURL)
+	return ok && hasASCIIHost(requestURL) && originAllowed(origin, defaults)
+}
+
 // OpenAIServerKeyHosts returns the hosts an OpenAI-compatible client may send
 // the server's key to without a listing. On Azure that is only the collection's
 // stored resource, so a resource a request names needs the caller's own key.

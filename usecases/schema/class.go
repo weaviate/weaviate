@@ -168,9 +168,6 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	if err := h.setNewClassDefaults(cls, h.config.Replication); err != nil {
 		return nil, 0, err
 	}
-	if err := h.moduleConfig.ValidateModuleConfigKeys(cls, nil); err != nil {
-		return nil, 0, err
-	}
 
 	if err := h.validateCanAddClass(ctx, cls, originalClassName, classGetterWithAuth, true); err != nil {
 		return nil, 0, err
@@ -403,9 +400,6 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 	if err != nil {
 		return err
 	}
-	if err := h.moduleConfig.ValidateModuleConfigKeys(class, nil); err != nil {
-		return err
-	}
 	// migrate only after validation in completed
 	h.migrateClassSettings(class)
 
@@ -595,9 +589,6 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 	// Initial class is read up-front for the grandfather-on-tighten skip
 	// in validateVectorSettingsAgainst.
 	initial := h.schemaReader.ReadOnlyClass(className)
-	if err := h.moduleConfig.ValidateModuleConfigKeys(updated, initial); err != nil {
-		return err
-	}
 
 	if err := rejectVectorIndexTypeNone(initial, updated); err != nil {
 		vclasses, qErr := h.schemaManager.QueryReadOnlyClasses(className)

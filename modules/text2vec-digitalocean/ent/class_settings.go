@@ -89,9 +89,6 @@ func (cs *classSettings) WeaviateUUID() string {
 }
 
 func (cs *classSettings) Validate(ctx context.Context, class *models.Class) error {
-	if err := modulecomponents.ValidateCollectionBaseURL("baseURL", cs.BaseURL(), DefaultBaseURL); err != nil {
-		return err
-	}
 	if err := cs.BaseClassSettings.Validate(class); err != nil {
 		return err
 	}
@@ -118,6 +115,11 @@ func (cs *classSettings) Validate(ctx context.Context, class *models.Class) erro
 		// against /v1/models. Skip validation and rely on the Serverless
 		// Inference endpoint to reject an unknown model at vectorize time,
 		// where users can supply their own key via X-Digitalocean-Api-Key.
+		return nil
+	}
+	if !modulecomponents.ServerKeyMayReach(cs.BaseURL(), DefaultBaseURL) {
+		// The server key may not go to this host, so the model is checked
+		// when a request with the caller's own key reaches it.
 		return nil
 	}
 

@@ -19,12 +19,10 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modules"
 )
 
 func Test_classSettings_Validate(t *testing.T) {
-	t.Setenv(modulecomponents.AllowedBaseURLsEnv, "https://foo.databricks.com")
 	class := &models.Class{
 		Class: "test",
 		Properties: []*models.Property{

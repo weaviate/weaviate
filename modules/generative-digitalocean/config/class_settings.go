@@ -68,9 +68,6 @@ func (ic *classSettings) Validate(ctx context.Context, class *models.Class) erro
 		// we would receive a nil-config on cross-class requests, such as Explore{}
 		return errors.New("empty config")
 	}
-	if err := modulecomponents.ValidateCollectionBaseURL("baseURL", ic.BaseURL(), DefaultBaseURL); err != nil {
-		return err
-	}
 	if err := ic.propertyValuesHelper.ValidateBaseURL(ic.BaseURL()); err != nil {
 		return err
 	}
@@ -96,6 +93,11 @@ func (ic *classSettings) Validate(ctx context.Context, class *models.Class) erro
 		// Without a server-side API key the model can't be checked against
 		// /v1/models; the endpoint rejects an unknown model at generate time,
 		// where users can supply their own key via X-Digitalocean-Api-Key.
+		return nil
+	}
+	if !modulecomponents.ServerKeyMayReach(ic.BaseURL(), DefaultBaseURL) {
+		// The server key may not go to this host, so the model is checked
+		// when a request with the caller's own key reaches it.
 		return nil
 	}
 

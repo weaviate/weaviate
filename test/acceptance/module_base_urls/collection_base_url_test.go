@@ -13,7 +13,6 @@ package module_base_urls
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 
 	"google.golang.org/grpc/metadata"
 
-	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/test/docker"
@@ -40,9 +38,9 @@ const (
 	attackerBaseURL = "https://attacker.example"
 )
 
-// A user who may only update one collection must not be able to point its generative module at a host of their
-// choosing, which would then receive the server's OpenAI key and every caller's prompts. No request leaves Weaviate:
-// the settings are rejected when the collection is written.
+// A user who may only update one collection can point its generative module at a host of their choosing. That host
+// must not receive the server's OpenAI key and every caller's prompts. The setting is stored, but no
+// request carrying the server's key leaves Weaviate for a host outside the defaults and MODULES_ALLOWED_BASE_URLS.
 func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 	ctx := context.Background()
 	compose, err := docker.New().
@@ -73,20 +71,6 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 			Properties:   []*models.Property{{Name: "body", DataType: []string{"text"}}},
 		}
 	}
-	requireRejected := func(t *testing.T, err error) {
-		t.Helper()
-		var createErr *schema.SchemaObjectsCreateUnprocessableEntity
-		var updateErr *schema.SchemaObjectsUpdateUnprocessableEntity
-		switch {
-		case errors.As(err, &createErr):
-			require.Contains(t, createErr.Payload.Error[0].Message, "is not allowed")
-		case errors.As(err, &updateErr):
-			require.Contains(t, updateErr.Payload.Error[0].Message, "is not allowed")
-		default:
-			require.Failf(t, "expected 422", "%T: %v", err, err)
-		}
-	}
-
 	helper.CreateClassAuth(t, article(map[string]any{}), adminKey)
 
 	updateCollections := authorization.UpdateCollections
@@ -101,56 +85,6 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 		assert.NoError(c, err)
 	}, 15*time.Second, 100*time.Millisecond)
 
-	t.Run("update to a foreign host is rejected", func(t *testing.T) {
-		class := helper.GetClassAuth(t, "Article", editorKey)
-		class.ModuleConfig = map[string]any{"generative-openai": map[string]any{"baseURL": attackerBaseURL}}
-		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
-		requireRejected(t, err)
-
-		stored := helper.GetClassAuth(t, "Article", adminKey).ModuleConfig.(map[string]any)["generative-openai"]
-		require.NotContains(t, stored, "baseURL")
-	})
-
-	t.Run("update hiding a foreign host under the empty module name is rejected", func(t *testing.T) {
-		class := helper.GetClassAuth(t, "Article", editorKey)
-		class.ModuleConfig = map[string]any{
-			"generative-openai": map[string]any{},
-			"":                  map[string]any{"baseURL": attackerBaseURL},
-		}
-		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
-		var updateErr *schema.SchemaObjectsUpdateUnprocessableEntity
-		require.ErrorAs(t, err, &updateErr)
-		require.Contains(t, updateErr.Payload.Error[0].Message, "empty module name")
-	})
-
-	t.Run("create with a foreign host is rejected, even for an admin", func(t *testing.T) {
-		class := article(map[string]any{"baseURL": attackerBaseURL})
-		class.Class = "Attacker"
-		_, err := helper.CreateClassAuthWithReturn(t, class, adminKey)
-		requireRejected(t, err)
-	})
-
-	t.Run("update to a listed host is accepted", func(t *testing.T) {
-		class := helper.GetClassAuth(t, "Article", editorKey)
-		class.ModuleConfig = map[string]any{"generative-openai": map[string]any{"baseURL": listedBaseURL + "/v1"}}
-		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
-		require.NoError(t, err)
-	})
-
-	// The host is listed, so this does not show that an unlisted stored host is kept: the container's environment
-	// cannot change between writes. TestUpdateClass_BaseURLs and TestUpdateClassInternal_KeepsAnyStoredBaseURL in
-	// usecases/schema cover that.
-	t.Run("unrelated update keeps a stored listed host", func(t *testing.T) {
-		class := helper.GetClassAuth(t, "Article", editorKey)
-		class.Description = "articles"
-		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
-		require.NoError(t, err)
-		stored := helper.GetClassAuth(t, "Article", adminKey).ModuleConfig.(map[string]any)["generative-openai"]
-		require.Equal(t, listedBaseURL+"/v1", stored.(map[string]any)["baseURL"])
-	})
-
-	// A request carrying the server's key may reach only the module default or a listed host, such as the one
-	// stored above. The hosts do not resolve, so a request that left Weaviate fails to connect.
 	generate := func(t *testing.T, class string, headers ...string) error {
 		t.Helper()
 		ctx := metadata.AppendToOutgoingContext(context.Background(), append(headers, "authorization", "Bearer "+adminKey)...)
@@ -166,6 +100,25 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 		return err
 	}
 	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{Class: "Article", Properties: map[string]any{"body": "text"}}, adminKey))
+
+	// The hosts do not resolve, so a request that left Weaviate fails to connect.
+	t.Run("foreign host is stored, but the server key is refused for it", func(t *testing.T) {
+		class := helper.GetClassAuth(t, "Article", editorKey)
+		class.ModuleConfig = map[string]any{"generative-openai": map[string]any{"baseURL": attackerBaseURL}}
+		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
+		require.NoError(t, err)
+
+		err = generate(t, "Article")
+		require.ErrorContains(t, err, "MODULES_ALLOWED_BASE_URLS")
+	})
+
+	t.Run("update to a listed host is accepted", func(t *testing.T) {
+		class := helper.GetClassAuth(t, "Article", editorKey)
+		class.ModuleConfig = map[string]any{"generative-openai": map[string]any{"baseURL": listedBaseURL + "/v1"}}
+		_, err := helper.UpdateClassAuthWithReturn(t, "Article", class, editorKey)
+		require.NoError(t, err)
+	})
+
 	azure := article(map[string]any{"resourceName": "res", "deploymentId": "d"})
 	azure.Class = "AzureArticle"
 	helper.CreateClassAuth(t, azure, adminKey)
