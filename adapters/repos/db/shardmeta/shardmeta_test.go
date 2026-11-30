@@ -346,13 +346,18 @@ func TestNamespace_Update(t *testing.T) {
 }
 
 func TestUpdate_SeveralNamespaces(t *testing.T) {
-	db := openTestDB(t, t.TempDir())
-	mapping := db.Namespace("mapping")
-	tasks := db.Namespace("tasks")
-	require.NoError(t, mapping.Put([]byte("title"), []byte{1}))
-	require.NoError(t, tasks.Put([]byte("title"), []byte{2}))
+	// seeded is a DB whose two namespaces each hold title, 1 and 2
+	seeded := func(t *testing.T) (db *DB, mapping, tasks *Namespace) {
+		t.Helper()
+		db = openTestDB(t, t.TempDir())
+		mapping, tasks = db.Namespace("mapping"), db.Namespace("tasks")
+		require.NoError(t, mapping.Put([]byte("title"), []byte{1}))
+		require.NoError(t, tasks.Put([]byte("title"), []byte{2}))
+		return db, mapping, tasks
+	}
 
 	t.Run("writes to every namespace land together", func(t *testing.T) {
+		_, mapping, tasks := seeded(t)
 		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
 			if err := batches[0].Put([]byte("body"), []byte{3}); err != nil {
 				return err
@@ -369,6 +374,8 @@ func TestUpdate_SeveralNamespaces(t *testing.T) {
 	})
 
 	t.Run("each batch reaches its own namespace only", func(t *testing.T) {
+		_, mapping, tasks := seeded(t)
+		require.NoError(t, mapping.Put([]byte("body"), []byte{3}))
 		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
 			v, err := batches[1].Get([]byte("body"))
 			if err != nil {
@@ -384,6 +391,7 @@ func TestUpdate_SeveralNamespaces(t *testing.T) {
 	})
 
 	t.Run("an error rolls back every namespace", func(t *testing.T) {
+		_, mapping, tasks := seeded(t)
 		boom := errors.New("boom")
 		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
 			if err := batches[0].Delete([]byte("title")); err != nil {
@@ -400,16 +408,18 @@ func TestUpdate_SeveralNamespaces(t *testing.T) {
 		assert.Equal(t, []byte{1}, v)
 		v, err = tasks.Get([]byte("title"))
 		require.NoError(t, err)
-		assert.Nil(t, v)
+		assert.Equal(t, []byte{2}, v)
 	})
 
 	t.Run("refuses namespaces of another DB", func(t *testing.T) {
+		_, mapping, _ := seeded(t)
 		other := openTestDB(t, t.TempDir())
 		err := Update([]*Namespace{mapping, other.Namespace("tasks")}, func([]*Batch) error { return nil })
 		require.ErrorContains(t, err, "another shard metadata db")
 	})
 
 	t.Run("refuses a namespace named twice", func(t *testing.T) {
+		db, mapping, _ := seeded(t)
 		err := Update([]*Namespace{mapping, db.Namespace("mapping")}, func([]*Batch) error { return nil })
 		require.ErrorContains(t, err, "twice")
 	})
