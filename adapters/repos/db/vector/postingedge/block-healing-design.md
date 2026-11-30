@@ -296,6 +296,24 @@ And by pass, for every block applied:
 - **The entries are the same however they come:** 20 to 22 an arrival, 14 to 17 into the lists of recent vectors and 4 to 6 into those of old ones, for 900 to 1 200 code distances and 42 to 68 exact ones.
 - **So the question of the write per vector is open in the direction it was feared** ("Open questions", 2), and the regime the investigation calls sustained is the expensive one. Writing the list of a recent vector once, when it is healed, is what these counts point at.
 
+**And a smoke with everything running,** in a test that is not kept either: a base of 4 000 vectors and 12 000 arrivals of 144 dimensions, some 215 postings at the end, with 4 callers, 4 workers and 2 readers that query all along, on a machine that ran nothing else. The clock is that of one run, with none of the care of a timed session: it tells that the mode runs, and nothing of what it costs.
+
+| | the insert of today | blocks of the centroids | by demand, queries and searches of the worker |
+|---|---:|---:|---:|
+| the 12 000 are in | 5.2 s | 1.7 s | 2.8 s |
+| nothing left to heal | | 3.9 s | 2.9 s |
+| blocks applied, and dropped | | 610, 53 | 1 322, 42 |
+| by arrival: postings loaded by the blocks | | 0.44 | 0.57 |
+| lists written by the blocks | | 9.5 | 5.2 |
+| entries into lists | | 29.1 | 23.2 |
+| code distances, exact ones | | 14 957, 962 | 2 361, 168 |
+| the slowest query next to it | 17 ms | 24 ms | 17 ms |
+| recall at 10, 20 queries | 0.965 | 0.965 | 0.960 |
+
+- **The stop by entries changed settled a posting after it crossed with 60 others of 215,** the most 82, with the default threshold: where the report expects it at a larger size.
+- **Healing a burst three times the index, the blocks of the centroids wrote 9.5 lists an arrival,** where the toy index wrote 2.7: a posting is in many blocks before it settles, and the list of a recent vector is written in each that changes it.
+- **Of the records of the queries, 397 of 2 069 found the line full and were dropped.**
+
 ## Counters
 
 `growHealStats`, read with `Persistent.HealStats`, next to those of the index (`growStats`), which go on counting the member, the vector and the rows.
