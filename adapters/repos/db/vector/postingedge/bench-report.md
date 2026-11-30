@@ -6022,6 +6022,25 @@ En negrita, los dos que decidían. Todos con el núcleo de hoy salvo el que dice
 - **Concentradas:** sanado todo lo de dentro de las regiones desde la query 250, y el 83 % de lo de fuera.
 - **En la parte 2,** a 100k, completar a los mal cubiertos es lo que más arregla por menos: con 16 y 1, un 31 % de los vectores mal cubiertos, 0.016 ms más de CPU y 0.6 postings más por vector. A 100k los 16 postings más cercanos son el 4 % del índice; a 1M, el 0.4 %: no vale de previsión.
 
+#### Sanado por bloques, variante por demanda, medida 5 a 1M: el punto cero (30 de noviembre a las 12:02; corrida de las 11:57 a las 11:59)
+
+Con las 1 000 queries de siempre; nada se sana. La latencia es la estimada con la recta de la parte 4 (1M, p50 con 1 hilo: en caliente 0.20 ms más 0.059 por carga; en frío 2.21 más 0.123), no medida.
+
+| estado | 0.95: ef y cargas | frente a hoy | 0.99: ef y cargas | frente a hoy | recall con ef 20 y con ef 160 | latencia estimada a 0.95, en caliente y en frío |
+| --- | --- | --- | --- | --- | --- | --- |
+| el índice de hoy | 20, 18.51 | | 154, 69.60 | | 0.9503 y 0.9901 | 1.29 y 4.49 ms |
+| sin ninguna arista ni aviso | no llega | | no llega | | 0.4122 y 0.4122 | |
+| el 5 % reciente solo con lista provisional y avisos | 22, 19.16 | +3.5 % | 154, 69.53 | −0.1 % | 0.9479 y 0.9901 | 1.33 y 4.57 ms |
+| el 5 % reciente sin lista ni avisos | 24, 20.09 | +8.5 % | 234, 90.19 | +29.6 % | 0.9440 y 0.9872 | 1.39 y 4.68 ms |
+| el 10 % reciente solo con lista provisional y avisos | 22, 19.30 | +4.3 % | 168, 73.71 | +5.9 % | 0.9474 y 0.9899 | 1.34 y 4.58 ms |
+| el 10 % reciente sin lista ni avisos | 29, 21.92 | +18.4 % | 308, 106.65 | +53.2 % | 0.9364 y 0.9843 | 1.49 y 4.91 ms |
+
+- **Sin ninguna arista el índice no llega a 0.95 con ningún ef:** se queda en 0.41 de recall con una sola carga, la del centroide más cercano, porque no hay arista que seguir.
+- **Con la lista provisional y los avisos, el 5 % y el 10 % reciente quedan dentro de la puerta,** y dan las mismas cifras que la medida del 29 (+3.5 % y −0.1 %, +4.3 % y +5.9 %): esta simulación y aquella coinciden.
+- **Sin lista ni avisos,** que era el punto de partida de la tanda anterior, el 10 % queda fuera: +18.4 % y +53.2 %.
+- **Frente a lo que esperaba:** sin aristas, no llegar a 0.95, sí; solo con avisos, entre un 3 y un 10 % por encima con el 5 %, sí (+3.5 %).
+- **La latencia de HFresh al mismo recall** la pongo al escribir el resultado de la variante, con la sección de la que sale.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
