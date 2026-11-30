@@ -28,6 +28,7 @@ import (
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
+	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -760,10 +761,30 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 	cfg := enthnsw.NewDefaultUserConfig()
 	title := record{PhysicalID: "vectors_title", IndexType: "hnsw", State: "ready", QueueID: "vectors_title", Config: cfg}
 	tests := []struct {
-		name    string
-		change  func(t *testing.T, m *Manifest)
-		wantErr string
+		name   string
+		change func(t *testing.T, m *Manifest)
+		// titleCfg is title's schema config, hnsw by default
+		titleCfg schemaConfig.VectorIndexConfig
+		wantErr  string
 	}{
+		{
+			name: "the record names the source, the schema has the candidate's type",
+			change: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			titleCfg: enthfresh.NewDefaultUserConfig(),
+			wantErr:  `vector "title": the mapping records a hnsw index at "vectors_title" but the schema says hfresh`,
+		},
+		{
+			name: "the record names the candidate, the schema has the source's type",
+			change: func(t *testing.T, m *Manifest) {
+				switched := title
+				switched.PhysicalID, switched.IndexType, switched.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				require.NoError(t, m.records.Put("title", switched))
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			wantErr: `vector "title": the mapping records a hfresh index at "a-b" but the schema says hnsw`,
+		},
 		{
 			name: "the record names neither index",
 			change: func(t *testing.T, m *Manifest) {
@@ -824,14 +845,21 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				plant(t, files(dir, id)...)
 			}
 			tt.change(t, m)
+			titleCfg := tt.titleCfg
+			if titleCfg == nil {
+				titleCfg = cfg
+			}
 
-			_, _, err := m.Open(t.Context(), schemaVectors{"title": cfg, "body": cfg}, nil)
+			_, _, err := m.Open(t.Context(), schemaVectors{"title": titleCfg, "body": cfg}, nil)
 			require.ErrorContains(t, err, tt.wantErr)
 			for _, id := range ids {
 				for _, path := range files(dir, id) {
 					assert.DirExists(t, path, "nothing is deleted")
 				}
 			}
+			tasks, err := m.tasks.Load()
+			require.NoError(t, err)
+			assert.NotEmpty(t, tasks, "the tasks outlive the refusal")
 		})
 	}
 }
