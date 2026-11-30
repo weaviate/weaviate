@@ -9,31 +9,29 @@
 //  CONTACT: hello@weaviate.io
 //
 
-// Package version parses and orders Weaviate version strings. A version
-// string is a Semantic Versioning 2.0.0 version without a leading v.
 package version
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/mod/semver"
 )
 
-// unparseable is what String returns for an unparseable Version. It is not a
-// valid version, so Parse turns it back into an unparseable Version.
 const unparseable = "unparseable"
 
-// Version is a version as Parse reads it. The zero value means no version.
-// Values are comparable with ==, and two parsed values are equal exactly when
-// Compare gives 0.
+var (
+	ErrNoVersion   = errors.New("no version")
+	ErrUnparseable = errors.New("unparseable version")
+)
+
 type Version struct {
-	// s is "" for no version, unparseable for an unparseable version, and
-	// otherwise the parsed version with a leading v and without build metadata,
-	// as semver.Compare takes it.
 	s string
 }
 
 // Parse reads s as a Semantic Versioning 2.0.0 version without a leading v.
+//
 // It drops build metadata. An empty s gives Version{}; any other string that
 // is not such a version gives an unparseable Version.
 func Parse(s string) Version {
@@ -53,25 +51,40 @@ func Parse(s string) Version {
 	return Version{s: c}
 }
 
-func (v Version) parsed() bool {
-	return v.s != "" && v.s != unparseable
-}
-
-// Compare returns -1, 0 or +1 when v is below, equal to or above w in
-// Semantic Versioning 2.0.0 precedence. It returns 0, false when either side
-// is not a parsed version.
-func (v Version) Compare(w Version) (c int, ok bool) {
-	if !v.parsed() || !w.parsed() {
-		return 0, false
+// err is nil for a parsed version.
+func (v Version) err() error {
+	switch v.s {
+	case "":
+		return ErrNoVersion
+	case unparseable:
+		return ErrUnparseable
 	}
-	return semver.Compare(v.s, w.s), true
+	return nil
 }
 
-// AtLeast reports whether v is equal to or above min, using the order Compare
-// defines. It returns false when either side is not a parsed version.
-func (v Version) AtLeast(min Version) bool {
-	c, ok := v.Compare(min)
-	return ok && c >= 0
+// AtLeast reports whether v is equal to or above w. When w has no
+// pre-release, it compares only v's X.Y.Z with w. So 1.42.0-rc.0 and
+// 1.42.0-dev are at least 1.42.0.
+//
+// When w has a pre-release, it uses the order semver.Compare defines.
+//
+// It returns false and an error wrapping ErrNoVersion or ErrUnparseable when
+// v or w is not a parsed version. v is checked first.
+func (v Version) AtLeast(w Version) (bool, error) {
+	if err := v.err(); err != nil {
+		return false, fmt.Errorf("version: %w", err)
+	}
+	if err := w.err(); err != nil {
+		return false, fmt.Errorf("minimum: %w", err)
+	}
+	if semver.Prerelease(w.s) == "" {
+		return semver.Compare(v.release(), w.s) >= 0, nil
+	}
+	return semver.Compare(v.s, w.s) >= 0, nil
+}
+
+func (v Version) release() string {
+	return strings.TrimSuffix(v.s, semver.Prerelease(v.s))
 }
 
 // String gives a parsed version without its leading v or build metadata, ""

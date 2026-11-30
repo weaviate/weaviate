@@ -9,10 +9,12 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package version
+package version_test
 
 import (
 	"testing"
+
+	"github.com/weaviate/weaviate/entities/version"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -21,24 +23,24 @@ func TestParse(t *testing.T) {
 	parsed := []struct {
 		name string
 		in   string
-		want Version
+		want string
 	}{
-		{"release", "1.39.17", Version{s: "v1.39.17"}},
-		{"rc pre-release", "1.41.0-rc.0", Version{s: "v1.41.0-rc.0"}},
-		{"other pre-release label", "1.41.0-beta.3", Version{s: "v1.41.0-beta.3"}},
-		{"pre-release without a number", "1.41.0-dev", Version{s: "v1.41.0-dev"}},
-		{"multi-part pre-release", "1.41.0-rc.1.2", Version{s: "v1.41.0-rc.1.2"}},
-		{"build metadata is dropped", "1.41.0+sha", Version{s: "v1.41.0"}},
-		{"empty is none", "", Version{}},
+		{"release", "1.39.17", "1.39.17"},
+		{"rc pre-release", "1.41.0-rc.0", "1.41.0-rc.0"},
+		{"other pre-release label", "1.41.0-beta.3", "1.41.0-beta.3"},
+		{"pre-release without a number", "1.41.0-dev", "1.41.0-dev"},
+		{"multi-part pre-release", "1.41.0-rc.1.2", "1.41.0-rc.1.2"},
+		{"build metadata is dropped", "1.41.0+sha", "1.41.0"},
+		{"empty is none", "", ""},
 	}
 	for _, tt := range parsed {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, Parse(tt.in))
+			assert.Equal(t, tt.want, version.Parse(tt.in).String())
 		})
 	}
 
 	t.Run("pre-release distinct from release", func(t *testing.T) {
-		assert.NotEqual(t, Parse("1.41.0"), Parse("1.41.0-rc.0"))
+		assert.NotEqual(t, version.Parse("1.41.0"), version.Parse("1.41.0-rc.0"))
 	})
 
 	t.Run("unparseable", func(t *testing.T) {
@@ -47,104 +49,52 @@ func TestParse(t *testing.T) {
 			"1.041.0", "1.41.0-rc.01", "1.41.0-", "1.41.0-.0", "1.41.0-rc..1",
 			"+1.41.0", " 1.41.0", "1.41.0 ", "1.41.00", "a.b.c",
 		} {
-			got := Parse(in)
-			assert.Equal(t, Version{s: unparseable}, got, in)
-			assert.NotEqual(t, Version{}, got, in)
+			got := version.Parse(in)
+			assert.Equal(t, "unparseable", got.String(), in)
+			assert.NotEqual(t, version.Version{}, got, in)
 		}
 	})
-}
-
-func TestCompare(t *testing.T) {
-	ordered := []struct {
-		name string
-		a, b string
-		want int
-	}{
-		{"patch orders", "1.41.0", "1.41.1", -1},
-		{"minor outranks patch", "1.40.9", "1.41.0", -1},
-		{"major outranks minor", "1.99.0", "2.0.0", -1},
-		{"equal", "1.41.0", "1.41.0", 0},
-		{"pre-release below its release", "1.41.0-rc.0", "1.41.0", -1},
-		{"pre-release above previous patch", "1.40.9", "1.41.0-rc.0", -1},
-		{"pre-release number orders", "1.41.0-rc.0", "1.41.0-rc.1", -1},
-		{"pre-release label orders", "1.41.0-beta.3", "1.41.0-rc.0", -1},
-		{"minor orders numerically", "1.9.0", "1.10.0", -1},
-		{"pre-release number orders numerically", "1.41.0-rc.2", "1.41.0-rc.10", -1},
-		{"longer pre-release outranks its prefix", "1.41.0-rc.1", "1.41.0-rc.1.2", -1},
-		{"build metadata has no order", "1.41.0+a", "1.41.0+b", 0},
-		{"number beyond 32 bits orders", "9999999999.0.0", "10000000000.0.0", -1},
-	}
-	for _, tt := range ordered {
-		t.Run(tt.name, func(t *testing.T) {
-			a, b := Parse(tt.a), Parse(tt.b)
-			c, ok := a.Compare(b)
-			assert.True(t, ok)
-			assert.Equal(t, tt.want, c)
-			c, ok = b.Compare(a)
-			assert.True(t, ok)
-			assert.Equal(t, -tt.want, c)
-		})
-	}
-
-	t.Run("equal by order is equal by value", func(t *testing.T) {
-		ins := []string{"1.41.0", "1.41.0+a", "1.41.0+b", "1.41.0-rc.0", "1.41.0-rc.0+a", "1.41.1"}
-		for _, a := range ins {
-			for _, b := range ins {
-				va, vb := Parse(a), Parse(b)
-				c, ok := va.Compare(vb)
-				assert.True(t, ok, "%s vs %s", a, b)
-				assert.Equal(t, c == 0, va == vb, "%s vs %s", a, b)
-			}
-		}
-	})
-
-	release, garbage := Parse("1.41.0"), Parse("garbage")
-	unordered := []struct {
-		name  string
-		pairs [][2]Version
-	}{
-		{"no version has no order", [][2]Version{
-			{Version{}, release}, {release, Version{}}, {Version{}, Version{}},
-		}},
-		{"unparseable has no order", [][2]Version{
-			{garbage, release},
-			{release, garbage},
-			{garbage, Version{}},
-			{Version{}, garbage},
-			{garbage, garbage},
-		}},
-	}
-	for _, tt := range unordered {
-		t.Run(tt.name, func(t *testing.T) {
-			for _, p := range tt.pairs {
-				c, ok := p[0].Compare(p[1])
-				assert.False(t, ok, "%#v vs %#v", p[0], p[1])
-				assert.Zero(t, c)
-			}
-		})
-	}
 }
 
 func TestAtLeast(t *testing.T) {
-	release, garbage := Parse("1.41.0"), Parse("garbage")
+	release, garbage := version.Parse("1.41.0"), version.Parse("garbage")
 	tests := []struct {
-		name  string
-		pairs [][2]Version
-		want  bool
+		name    string
+		pairs   [][2]version.Version
+		want    bool
+		wantErr error
 	}{
-		{"equal", [][2]Version{{release, Parse("1.41.0")}}, true},
-		{"greater", [][2]Version{{Parse("1.41.1"), release}}, true},
-		{"lesser", [][2]Version{{Parse("1.40.9"), release}}, false},
-		{"pre-release is not at least its release", [][2]Version{{Parse("1.41.0-rc.0"), release}}, false},
-		{"release is at least its pre-release", [][2]Version{{release, Parse("1.41.0-rc.0")}}, true},
-		{"no version is never at least", [][2]Version{{Version{}, release}, {Version{}, Version{}}}, false},
-		{"unparseable is never at least", [][2]Version{{garbage, release}, {garbage, garbage}}, false},
-		{"non-parsed minimum", [][2]Version{{release, Version{}}, {release, garbage}}, false},
+		{"equal", [][2]version.Version{{release, version.Parse("1.41.0")}}, true, nil},
+		{"greater", [][2]version.Version{{version.Parse("1.41.1"), release}}, true, nil},
+		{"lesser", [][2]version.Version{{version.Parse("1.40.9"), release}}, false, nil},
+		{"minor and patch order numerically", [][2]version.Version{
+			{version.Parse("1.10.0"), version.Parse("1.9.0")}, {version.Parse("1.39.10"), version.Parse("1.39.9")},
+		}, true, nil},
+		{"pre-release is at least its release", [][2]version.Version{
+			{version.Parse("1.42.0-rc.0"), version.Parse("1.42.0")}, {version.Parse("1.42.0-dev"), version.Parse("1.42.0")},
+		}, true, nil},
+		{"release is at least its pre-release", [][2]version.Version{{release, version.Parse("1.41.0-rc.0")}}, true, nil},
+		{"pre-release of a later release is at least", [][2]version.Version{{version.Parse("1.42.1-rc.0"), version.Parse("1.42.0")}}, true, nil},
+		{"pre-release of an earlier release is not at least", [][2]version.Version{
+			{version.Parse("1.42.0-rc.0"), version.Parse("1.42.1")}, {version.Parse("1.41.9-rc.0"), version.Parse("1.42.0")},
+		}, false, nil},
+		{"earlier pre-release is not at least a pre-release minimum", [][2]version.Version{{version.Parse("1.42.0-rc.1"), version.Parse("1.42.0-rc.2")}}, false, nil},
+		{"pre-release minimum orders by pre-release", [][2]version.Version{
+			{version.Parse("1.42.0-rc.2"), version.Parse("1.42.0-rc.2")}, {version.Parse("1.42.0-rc.3"), version.Parse("1.42.0-rc.2")},
+		}, true, nil},
+		{"later release is at least a pre-release minimum", [][2]version.Version{{version.Parse("1.43.0-dev"), version.Parse("1.42.0-rc.2")}}, true, nil},
+		{"dev build is not at least an rc minimum", [][2]version.Version{{version.Parse("1.42.0-dev"), version.Parse("1.42.0-rc.0")}}, false, nil},
+		{"no version is never at least", [][2]version.Version{{version.Version{}, release}, {version.Version{}, version.Version{}}}, false, version.ErrNoVersion},
+		{"unparseable is never at least", [][2]version.Version{{garbage, release}, {garbage, garbage}}, false, version.ErrUnparseable},
+		{"no-version minimum", [][2]version.Version{{release, version.Version{}}}, false, version.ErrNoVersion},
+		{"unparseable minimum", [][2]version.Version{{release, garbage}}, false, version.ErrUnparseable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, p := range tt.pairs {
-				assert.Equal(t, tt.want, p[0].AtLeast(p[1]), "%#v vs %#v", p[0], p[1])
+				got, err := p[0].AtLeast(p[1])
+				assert.Equal(t, tt.want, got, "%s vs %s", p[0], p[1])
+				assert.ErrorIs(t, err, tt.wantErr, "%s vs %s", p[0], p[1])
 			}
 		})
 	}
@@ -153,14 +103,14 @@ func TestAtLeast(t *testing.T) {
 func TestString(t *testing.T) {
 	tests := []struct {
 		name string
-		in   Version
+		in   version.Version
 		want string
 	}{
-		{"release", Parse("1.39.17"), "1.39.17"},
-		{"pre-release", Parse("1.41.0-rc.0"), "1.41.0-rc.0"},
-		{"build metadata is dropped", Parse("1.41.0+sha"), "1.41.0"},
-		{"no version", Version{}, ""},
-		{"unparseable", Parse("garbage"), "unparseable"},
+		{"release", version.Parse("1.39.17"), "1.39.17"},
+		{"pre-release", version.Parse("1.41.0-rc.0"), "1.41.0-rc.0"},
+		{"build metadata is dropped", version.Parse("1.41.0+sha"), "1.41.0"},
+		{"no version", version.Version{}, ""},
+		{"unparseable", version.Parse("garbage"), "unparseable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -172,8 +122,8 @@ func TestString(t *testing.T) {
 		for _, s := range []string{
 			"1.39.17", "1.41.0-rc.0", "1.41.0-beta.3", "1.41.0-dev", "1.41.0-rc.1.2", "1.41.0+sha", "", "garbage",
 		} {
-			v := Parse(s)
-			assert.Equal(t, v, Parse(v.String()), s)
+			v := version.Parse(s)
+			assert.Equal(t, v, version.Parse(v.String()), s)
 		}
 	})
 }
