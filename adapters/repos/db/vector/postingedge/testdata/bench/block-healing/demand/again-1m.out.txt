@@ -1,0 +1,17 @@
+== 2026-11-30 23:34:04 the first outputs kept in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/demand-first; again: r10:both:p95,r10:both:80
+== 23:34:04 waiting for 900 s of idle (now 7033 s)
+== 2026-11-30 23:34:05 idle for 7033 s
+== no deadline
+== 2026-11-30 23:34:06 demand-r10: r10:both:p95,r10:both:80 (idle 7035 s)
+demand-r10 exit 0
+--- PASS: TestSimDemand (406.78s)
+PASS
+reader exit 0 (     132 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/demand.md)
+touched: 
+== 2026-11-30 23:40:53 1M, run1m done (idle 7442 s)
+demand.sh exit 0
+touched again: 
+replaced r10:both:p95, r10:both:80 in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/demand-r10-merged.json
+merge exit 0
+reader exit 0 (    2042 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/demand-final.md)
+== 2026-11-30 23:40:53 again done

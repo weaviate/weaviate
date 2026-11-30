@@ -1,0 +1,494 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "dense": true,
+  "dir": "/Volumes/v40bench/sim1m/clonedemand/index",
+  "endHidIdleSeconds": 65334.257454625,
+  "endUnix": 1796036380.22,
+  "exact": false,
+  "k": 10,
+  "livePostings": 4107,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1099499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8171,
+    "splits": 4064,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 4,
+    "vectorsLaidOut": 640320,
+    "refreshedAt": 10000
+  },
+  "queries": 1000,
+  "startHidIdleSeconds": 65234.026099625,
+  "startUnix": 1796036279.988,
+  "states": [
+    {
+      "state": "today",
+      "edges": 8873952,
+      "vectorsWithNoEdge": 47508,
+      "notices": 0,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9185,
+            "loads": 12.578
+          },
+          {
+            "ef": 20,
+            "recall": 0.9503,
+            "loads": 18.514
+          },
+          {
+            "ef": 40,
+            "recall": 0.9711,
+            "loads": 28.552
+          },
+          {
+            "ef": 80,
+            "recall": 0.9812,
+            "loads": 44.472
+          },
+          {
+            "ef": 160,
+            "recall": 0.9901,
+            "loads": 71.46
+          },
+          {
+            "ef": 320,
+            "recall": 0.9941,
+            "loads": 115.876
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 20,
+            "recall": 0.9503,
+            "loads": 18.514
+          },
+          {
+            "target": 0.99,
+            "ef": 154,
+            "recall": 0.99,
+            "loads": 69.604
+          }
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.9957,
+          "loads": 190.9
+        },
+        {
+          "ef": 1280,
+          "recall": 0.998,
+          "loads": 316.908
+        },
+        {
+          "ef": 2048,
+          "recall": 0.9989,
+          "loads": 447.124
+        }
+      ],
+      "highestRecall": {
+        "ef": 2048,
+        "recall": 0.9989,
+        "loads": 447.124
+      },
+      "seconds": 14.793180459
+    },
+    {
+      "state": "noEdges",
+      "edges": 0,
+      "vectorsWithNoEdge": 990000,
+      "notices": 0,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.4122,
+            "loads": 1
+          },
+          {
+            "ef": 20,
+            "recall": 0.4122,
+            "loads": 1
+          },
+          {
+            "ef": 40,
+            "recall": 0.4122,
+            "loads": 1
+          },
+          {
+            "ef": 80,
+            "recall": 0.4122,
+            "loads": 1
+          },
+          {
+            "ef": 160,
+            "recall": 0.4122,
+            "loads": 1
+          },
+          {
+            "ef": 320,
+            "recall": 0.4122,
+            "loads": 1
+          }
+        ],
+        "points": null,
+        "missed": [
+          0.95,
+          0.99
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.4122,
+          "loads": 1
+        },
+        {
+          "ef": 1280,
+          "recall": 0.4122,
+          "loads": 1
+        },
+        {
+          "ef": 2048,
+          "recall": 0.4122,
+          "loads": 1
+        }
+      ],
+      "highestRecall": {
+        "ef": 10,
+        "recall": 0.4122,
+        "loads": 1
+      },
+      "seconds": 0.897000166
+    },
+    {
+      "state": "provisional5",
+      "recentShare": 0.05,
+      "edges": 8940575,
+      "vectorsWithNoEdge": 47667,
+      "notices": 775204,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9191,
+            "loads": 12.687
+          },
+          {
+            "ef": 20,
+            "recall": 0.9479,
+            "loads": 18.339
+          },
+          {
+            "ef": 40,
+            "recall": 0.9704,
+            "loads": 28.392
+          },
+          {
+            "ef": 80,
+            "recall": 0.9806,
+            "loads": 44.444
+          },
+          {
+            "ef": 160,
+            "recall": 0.9901,
+            "loads": 71.42
+          },
+          {
+            "ef": 320,
+            "recall": 0.9942,
+            "loads": 115.628
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 22,
+            "recall": 0.95,
+            "loads": 19.163
+          },
+          {
+            "target": 0.99,
+            "ef": 154,
+            "recall": 0.99,
+            "loads": 69.528
+          }
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.9959,
+          "loads": 190.632
+        },
+        {
+          "ef": 1280,
+          "recall": 0.9983,
+          "loads": 316.62
+        },
+        {
+          "ef": 2048,
+          "recall": 0.9993,
+          "loads": 447.116
+        }
+      ],
+      "highestRecall": {
+        "ef": 2048,
+        "recall": 0.9993,
+        "loads": 447.116
+      },
+      "seconds": 20.043427083
+    },
+    {
+      "state": "bare5",
+      "recentShare": 0.05,
+      "edges": 8165371,
+      "vectorsWithNoEdge": 96977,
+      "notices": 0,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9127,
+            "loads": 12.418
+          },
+          {
+            "ef": 20,
+            "recall": 0.944,
+            "loads": 18.018
+          },
+          {
+            "ef": 40,
+            "recall": 0.9661,
+            "loads": 27.792
+          },
+          {
+            "ef": 80,
+            "recall": 0.9776,
+            "loads": 43.352
+          },
+          {
+            "ef": 160,
+            "recall": 0.9872,
+            "loads": 69.544
+          },
+          {
+            "ef": 320,
+            "recall": 0.9919,
+            "loads": 112.796
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 24,
+            "recall": 0.9505,
+            "loads": 20.09
+          },
+          {
+            "target": 0.99,
+            "ef": 234,
+            "recall": 0.99,
+            "loads": 90.192
+          }
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.9947,
+          "loads": 185.936
+        },
+        {
+          "ef": 1280,
+          "recall": 0.9973,
+          "loads": 309.116
+        },
+        {
+          "ef": 2048,
+          "recall": 0.9989,
+          "loads": 436.8
+        }
+      ],
+      "highestRecall": {
+        "ef": 2048,
+        "recall": 0.9989,
+        "loads": 436.8
+      },
+      "seconds": 16.374414375
+    },
+    {
+      "state": "provisional10",
+      "recentShare": 0.1,
+      "edges": 9028756,
+      "vectorsWithNoEdge": 47864,
+      "notices": 1552714,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9176,
+            "loads": 12.704
+          },
+          {
+            "ef": 20,
+            "recall": 0.9474,
+            "loads": 18.344
+          },
+          {
+            "ef": 40,
+            "recall": 0.9701,
+            "loads": 28.288
+          },
+          {
+            "ef": 80,
+            "recall": 0.9802,
+            "loads": 44.268
+          },
+          {
+            "ef": 160,
+            "recall": 0.9899,
+            "loads": 71.38
+          },
+          {
+            "ef": 320,
+            "recall": 0.9939,
+            "loads": 115.392
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 22,
+            "recall": 0.9504,
+            "loads": 19.304
+          },
+          {
+            "target": 0.99,
+            "ef": 168,
+            "recall": 0.99,
+            "loads": 73.708
+          }
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.9958,
+          "loads": 190.196
+        },
+        {
+          "ef": 1280,
+          "recall": 0.9982,
+          "loads": 316.08
+        },
+        {
+          "ef": 2048,
+          "recall": 0.9993,
+          "loads": 446.796
+        }
+      ],
+      "highestRecall": {
+        "ef": 2048,
+        "recall": 0.9993,
+        "loads": 446.796
+      },
+      "seconds": 21.883694458
+    },
+    {
+      "state": "bare10",
+      "recentShare": 0.1,
+      "edges": 7476042,
+      "vectorsWithNoEdge": 146502,
+      "notices": 0,
+      "search": {
+        "grid": [
+          {
+            "ef": 10,
+            "recall": 0.9034,
+            "loads": 12.154
+          },
+          {
+            "ef": 20,
+            "recall": 0.9364,
+            "loads": 17.55
+          },
+          {
+            "ef": 40,
+            "recall": 0.9604,
+            "loads": 27.024
+          },
+          {
+            "ef": 80,
+            "recall": 0.9731,
+            "loads": 42.06
+          },
+          {
+            "ef": 160,
+            "recall": 0.9843,
+            "loads": 67.62
+          },
+          {
+            "ef": 320,
+            "recall": 0.9903,
+            "loads": 109.556
+          }
+        ],
+        "points": [
+          {
+            "target": 0.95,
+            "ef": 29,
+            "recall": 0.9501,
+            "loads": 21.918
+          },
+          {
+            "target": 0.99,
+            "ef": 308,
+            "recall": 0.99,
+            "loads": 106.652
+          }
+        ]
+      },
+      "searchBeyondTheGrid": [
+        {
+          "ef": 640,
+          "recall": 0.994,
+          "loads": 180.804
+        },
+        {
+          "ef": 1280,
+          "recall": 0.9968,
+          "loads": 300.756
+        },
+        {
+          "ef": 2048,
+          "recall": 0.9987,
+          "loads": 425.992
+        }
+      ],
+      "highestRecall": {
+        "ef": 2048,
+        "recall": 0.9987,
+        "loads": 425.992
+      },
+      "seconds": 15.333884584
+    }
+  ],
+  "vectors": 990000
+}

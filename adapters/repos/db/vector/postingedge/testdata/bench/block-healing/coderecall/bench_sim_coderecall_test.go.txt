@@ -1,0 +1,424 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// The cheap look of the evening of the 30th (bench-report.md, "cuántos de los
+// 16 más cercanos por distancia exacta de un cruce caen entre los 32 primeros
+// por código"). For a sample of vectors it takes the candidates a crossing of
+// parts 1 and 2 ranks for them, those of the block their posting seeds (the
+// members of their posting and of its 15 nearest postings by centroid), and
+// tells where the 16 nearest of them by exact distance fall in the order of
+// the code: how many are among the first K by code. With the user's
+// amendment before it was compiled, what decides is the same over the first
+// four blocks of the seed (its posting and its 60 nearest: each block the
+// seed and 15 new postings), the pass in which the form under test keeps 32
+// by code; and over those four blocks, the intermediate alternative: how many
+// of the 16 are among the first K by code of their own block, which is what
+// keeping K by code in each block and reading them exact on settling finds.
+// It counts: nothing is timed, and the copy is not changed.
+
+// simCodeRecallTop is how many nearest by exact distance are looked for.
+const simCodeRecallTop = 16
+
+// simCodeRecallMaxRank is the last place by code the histogram tells apart:
+// a nearest placed further is counted there.
+const simCodeRecallMaxRank = 4096
+
+// simCodeRecallKs are the first K by code the shares are told at.
+var simCodeRecallKs = []int{16, 24, 32, 48, 64, 96, 128, 192, 256}
+
+// simCodeRecallSet is one way of taking the candidates of a vector: the
+// members of its posting and of its nearest postings by centroid, Postings
+// in all, with or without those of its own posting.
+type simCodeRecallSet struct {
+	Name     string `json:"name"`
+	Postings int    `json:"postings"`
+	Outside  bool   `json:"outsideItsPosting"`
+	// Vectors is the vectors of the sample counted: those with at least
+	// simCodeRecallTop candidates.
+	Vectors    int     `json:"vectors"`
+	Candidates float64 `json:"candidatesAVector"`
+	// Share is, by K, the mean over the vectors of the share of their
+	// nearest by exact distance that are among their first K by code, and
+	// P10 its tenth percentile by vector.
+	Share map[string]float64 `json:"share"`
+	P10   map[string]float64 `json:"p10"`
+	// PerBlockShare and PerBlockP10 are the same with the first K by code of
+	// the block each candidate is in, for a set of more than one block: the
+	// intermediate alternative. Nil for a set of one block.
+	PerBlockShare map[string]float64 `json:"perBlockShare,omitempty"`
+	PerBlockP10   map[string]float64 `json:"perBlockP10,omitempty"`
+	// Ranks is the histogram of the place by code, from 0, of every nearest
+	// by exact distance of every vector counted, the last place holding all
+	// those placed there or further.
+	Ranks []int64 `json:"ranks"`
+	// PerBlockRanks is the histogram of the place by code in their own block.
+	PerBlockRanks []int64 `json:"perBlockRanks,omitempty"`
+}
+
+// simCodeRecallSets are the three ways the pre-registration counts: the
+// first four blocks of the seed (it decides, by the amendment), the block of
+// 16, and the same block without the vector's own posting.
+var simCodeRecallSets = []simCodeRecallSet{
+	{Name: "fourBlocks", Postings: 16 + 3*15},
+	{Name: "block", Postings: 16},
+	{Name: "blockOutside", Postings: 16, Outside: true},
+}
+
+// simCodeRecallBlockOf is the block of the seed's pass a posting is crossed
+// in, by its place: the seed's own (0) and its 15 nearest in the first, and
+// 15 new ones in each block after.
+func simCodeRecallBlockOf(posting int) int {
+	if posting < 16 {
+		return 0
+	}
+	return 1 + (posting-16)/15
+}
+
+// simCodeRecallCandidate is a candidate of a vector: its distance by code
+// and its exact one, and whether it is in the vector's own posting.
+type simCodeRecallCandidate struct {
+	code, exact float32
+	own         bool
+	posting     int
+	block       int
+}
+
+// simCodeRecallRanks gives the place by code, from 0, of each of the
+// simCodeRecallTop nearest by exact distance of the candidates, into places,
+// and with perBlock the place among the candidates of its own block into
+// blockPlaces: a candidate placed before another by code is one with a
+// smaller distance by code, or the same and earlier in the list.
+func simCodeRecallRanks(cands []simCodeRecallCandidate, order, places, blockPlaces []int, perBlock bool,
+) ([]int, []int, []int) {
+	order = order[:0]
+	for i := range cands {
+		order = append(order, i)
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		switch da, db := cands[a].exact, cands[b].exact; {
+		case da < db:
+			return -1
+		case da > db:
+			return 1
+		}
+		return a - b
+	})
+	places, blockPlaces = places[:0], blockPlaces[:0]
+	for _, i := range order[:simCodeRecallTop] {
+		c, b, place, inBlock := cands[i].code, cands[i].block, 0, 0
+		for j := range cands {
+			if d := cands[j].code; d < c || (d == c && j < i) {
+				place++
+				if cands[j].block == b {
+					inBlock++
+				}
+			}
+		}
+		places = append(places, place)
+		if perBlock {
+			blockPlaces = append(blockPlaces, inBlock)
+		}
+	}
+	return order, places, blockPlaces
+}
+
+func TestSimCodeRecall(t *testing.T) {
+	dir, out, size := os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_CODERECALL")
+	if dir == "" || out == "" || size == "" {
+		t.Skip("no PE_DIR, PE_OUT and PE_CODERECALL given")
+	}
+	want, err := strconv.Atoi(size)
+	require.NoError(t, err, "PE_CODERECALL: how many vectors in the sample")
+	require.Positive(t, want, "PE_CODERECALL")
+	seed := uint64(nightEnvInt(t, "PE_CODERECALL_SEED", 1))
+	dense := os.Getenv("PE_DENSE") != ""
+	begin := time.Now()
+
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	st := s.g.st
+	postingOf, words := st.side.postingOf, s.words
+	quantizer := st.scanQuantizer
+	if quantizer == nil {
+		quantizer = st.quantizer
+	}
+
+	// The sample: vectors alive, each in the posting the index has it in,
+	// drawn with a fixed seed.
+	var alive []uint32
+	for _, q := range s.live {
+		for _, id := range s.members[q] {
+			if postingOf[id] == q {
+				alive = append(alive, uint32(id))
+			}
+		}
+	}
+	rand.New(rand.NewPCG(seed, 0x636f6465)).Shuffle(len(alive), func(i, j int) { alive[i], alive[j] = alive[j], alive[i] })
+	sample := alive[:min(want, len(alive))]
+	t.Logf("%d vectors alive in %d postings; a sample of %d, code of %d words, %d dims (%s to open)", len(alive),
+		len(s.live), len(sample), words, s.dims, time.Since(begin).Round(time.Second))
+
+	sets := slices.Clone(simCodeRecallSets)
+	most := 0
+	for _, set := range sets {
+		most = max(most, set.Postings)
+	}
+	// hits is, by set, K and vector, how many of its nearest are among the
+	// first K by code, and blockHits the same among the first K by code of
+	// their own block, for a set of more than one block; counted marks the
+	// vectors with enough candidates.
+	hits := make([][][]uint8, len(sets))
+	blockHits := make([][][]uint8, len(sets))
+	counted := make([][]bool, len(sets))
+	for i, set := range sets {
+		hits[i] = make([][]uint8, len(simCodeRecallKs))
+		for k := range simCodeRecallKs {
+			hits[i][k] = make([]uint8, len(sample))
+		}
+		if set.Postings > 16 {
+			blockHits[i] = make([][]uint8, len(simCodeRecallKs))
+			for k := range simCodeRecallKs {
+				blockHits[i][k] = make([]uint8, len(sample))
+			}
+		}
+		counted[i] = make([]bool, len(sample))
+	}
+	workers := runtime.GOMAXPROCS(0)
+	ranks := make([][][]int64, workers)
+	blockRanks := make([][][]int64, workers)
+	candidates := make([][]int64, workers)
+	for w := range workers {
+		ranks[w], blockRanks[w] = make([][]int64, len(sets)), make([][]int64, len(sets))
+		for i := range sets {
+			ranks[w][i] = make([]int64, simCodeRecallMaxRank)
+			blockRanks[w][i] = make([]int64, simCodeRecallMaxRank)
+		}
+		candidates[w] = make([]int64, len(sets))
+	}
+	var failed atomic.Pointer[error]
+	usage, err := readDiagRusage()
+	require.NoError(t, err)
+	looking := time.Now()
+
+	s.parallel(len(sample), func(worker, from, to int) {
+		var all, cands []simCodeRecallCandidate
+		var order, places, blockPlaces []int
+		posts := make([]uint32, 0, most)
+		for n := from; n < to; n++ {
+			v := sample[n]
+			q := postingOf[v]
+			posts = append(posts[:0], q)
+			for _, other := range s.near[q] {
+				if len(posts) == most {
+					break
+				}
+				if other != q {
+					posts = append(posts, other)
+				}
+			}
+			vector := s.vec(v)
+			estimator := quantizer.NewEstimator(vector)
+			all = all[:0]
+			for pi, p := range posts {
+				ids, codes := s.members[p], s.codes[p]
+				for i, id := range ids {
+					// A member the posting no longer holds is counted in
+					// the posting that does, once.
+					if uint32(id) == v || postingOf[id] != p {
+						continue
+					}
+					code, err := estimator.Distance(codes[i*words : (i+1)*words])
+					if err != nil {
+						failed.Store(&err)
+						return
+					}
+					exact, err := s.g.provider.SingleDist(vector, s.vec(uint32(id)))
+					if err != nil {
+						failed.Store(&err)
+						return
+					}
+					all = append(all, simCodeRecallCandidate{
+						code: code, exact: exact, own: pi == 0, posting: pi, block: simCodeRecallBlockOf(pi),
+					})
+				}
+			}
+			for si, set := range sets {
+				cands = cands[:0]
+				for _, c := range all {
+					if c.posting < set.Postings && (!set.Outside || !c.own) {
+						cands = append(cands, c)
+					}
+				}
+				if len(cands) < simCodeRecallTop {
+					continue
+				}
+				counted[si][n] = true
+				candidates[worker][si] += int64(len(cands))
+				perBlock := blockHits[si] != nil
+				order, places, blockPlaces = simCodeRecallRanks(cands, order, places, blockPlaces, perBlock)
+				for _, place := range places {
+					ranks[worker][si][min(place, simCodeRecallMaxRank-1)]++
+					for k, K := range simCodeRecallKs {
+						if place < K {
+							hits[si][k][n]++
+						}
+					}
+				}
+				for _, place := range blockPlaces {
+					blockRanks[worker][si][min(place, simCodeRecallMaxRank-1)]++
+					for k, K := range simCodeRecallKs {
+						if place < K {
+							blockHits[si][k][n]++
+						}
+					}
+				}
+			}
+		}
+	})
+	if err := failed.Load(); err != nil {
+		require.NoError(t, *err)
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+
+	// summarize gives the mean and the tenth percentile, by K, of the share
+	// of the counted vectors, and how many were counted.
+	summarize := func(si int, by [][]uint8) (map[string]float64, map[string]float64, int) {
+		share, p10, vectors := map[string]float64{}, map[string]float64{}, 0
+		for k, K := range simCodeRecallKs {
+			var shares []float64
+			for n := range sample {
+				if counted[si][n] {
+					shares = append(shares, float64(by[k][n])/simCodeRecallTop)
+				}
+			}
+			vectors = len(shares)
+			if len(shares) == 0 {
+				continue
+			}
+			sum := 0.0
+			for _, x := range shares {
+				sum += x
+			}
+			slices.Sort(shares)
+			key := strconv.Itoa(K)
+			share[key], p10[key] = sum/float64(len(shares)), shares[len(shares)/10]
+		}
+		return share, p10, vectors
+	}
+	for si := range sets {
+		set := &sets[si]
+		set.Ranks = make([]int64, simCodeRecallMaxRank)
+		var cands int64
+		for w := range workers {
+			for r, c := range ranks[w][si] {
+				set.Ranks[r] += c
+			}
+			cands += candidates[w][si]
+		}
+		set.Share, set.P10, set.Vectors = summarize(si, hits[si])
+		set.Candidates = float64(cands) / float64(max(set.Vectors, 1))
+		t.Logf("%s (%d postings, outside its own %v): %d vectors, %.0f candidates each | of the %d nearest by exact "+
+			"distance, among the first 16 by code %.4f (p10 %.4f), 32 %.4f (p10 %.4f), 64 %.4f, 128 %.4f, 256 %.4f",
+			set.Name, set.Postings, set.Outside, set.Vectors, set.Candidates, simCodeRecallTop, set.Share["16"],
+			set.P10["16"], set.Share["32"], set.P10["32"], set.Share["64"], set.Share["128"], set.Share["256"])
+		if blockHits[si] == nil {
+			continue
+		}
+		set.PerBlockRanks = make([]int64, simCodeRecallMaxRank)
+		for w := range workers {
+			for r, c := range blockRanks[w][si] {
+				set.PerBlockRanks[r] += c
+			}
+		}
+		set.PerBlockShare, set.PerBlockP10, _ = summarize(si, blockHits[si])
+		t.Logf("%s, the first K by code of their own block (the intermediate alternative): 16 %.4f, 24 %.4f, "+
+			"32 %.4f (p10 %.4f), 48 %.4f, 64 %.4f", set.Name, set.PerBlockShare["16"], set.PerBlockShare["24"],
+			set.PerBlockShare["32"], set.PerBlockP10["32"], set.PerBlockShare["48"], set.PerBlockShare["64"])
+	}
+	writeNightJSON(t, out, map[string]any{
+		"dir": dir, "dense": dense, "meta": s.g.meta, "livePostings": len(s.live), "aliveVectors": len(alive),
+		"sample": len(sample), "seed": seed, "top": simCodeRecallTop, "ks": simCodeRecallKs, "codeWords": words,
+		"dims": s.dims, "gomaxprocs": workers, "sets": sets, "lookSeconds": time.Since(looking).Seconds(),
+		"cpuUserSeconds": float64(after.UserNs-usage.UserNs) / 1e9, "seconds": time.Since(begin).Seconds(),
+	})
+}
+
+// TestSimCodeRecallRanks checks the places by code over candidates made by
+// hand: it opens no index.
+func TestSimCodeRecallRanks(t *testing.T) {
+	var cands []simCodeRecallCandidate
+	// Exact order 0, 1, ..., 19; the code turns it around but for the last
+	// four, and two candidates tie by code.
+	for i := 0; i < 20; i++ {
+		cands = append(cands, simCodeRecallCandidate{exact: float32(i), code: float32(19 - i)})
+	}
+	cands[16].code, cands[17].code, cands[18].code, cands[19].code = -4, -3, -2, -2
+	_, places, blockPlaces := simCodeRecallRanks(cands, nil, nil, nil, false)
+	require.Len(t, places, simCodeRecallTop)
+	require.Empty(t, blockPlaces)
+	// The nearest by exact distance, 0, has code 19: after the four with
+	// negative codes and the 15 others, place 19.
+	require.Equal(t, 19, places[0])
+	// 15 by exact distance has code 4: after the four negative and 0..3 of
+	// code, place 4.
+	require.Equal(t, 4, places[15])
+
+	// By block: the even candidates in block 0 and the odd ones in block 1.
+	// The nearest, 0, has code 19 and is in block 0: before it by code are
+	// the even ones of 1..15 by exact distance (2, 4, ..., 14: 7) and the
+	// even ones of the four negative (16 and 18: 2), place 9 in its block.
+	for i := range cands {
+		cands[i].block = i % 2
+	}
+	_, places, blockPlaces = simCodeRecallRanks(cands, nil, nil, nil, true)
+	require.Len(t, blockPlaces, simCodeRecallTop)
+	require.Equal(t, 19, places[0])
+	require.Equal(t, 9, blockPlaces[0])
+	// 15, code 4, block 1: before it the odd ones of the four negative (17
+	// and 19), place 2.
+	require.Equal(t, 2, blockPlaces[15])
+
+	// Ties by code go by the order of the list.
+	cands = []simCodeRecallCandidate{}
+	for i := 0; i < simCodeRecallTop; i++ {
+		cands = append(cands, simCodeRecallCandidate{exact: float32(i), code: 1})
+	}
+	_, places, _ = simCodeRecallRanks(cands, nil, nil, nil, false)
+	for i, place := range places {
+		require.Equal(t, i, place)
+	}
+}
+
+// TestSimCodeRecallBlockOf checks the blocks of a seed's pass: the seed and
+// its 15 nearest in the first, and 15 new ones in each after.
+func TestSimCodeRecallBlockOf(t *testing.T) {
+	for posting, block := range map[int]int{0: 0, 15: 0, 16: 1, 30: 1, 31: 2, 45: 2, 46: 3, 60: 3} {
+		require.Equal(t, block, simCodeRecallBlockOf(posting), "posting %d", posting)
+	}
+}

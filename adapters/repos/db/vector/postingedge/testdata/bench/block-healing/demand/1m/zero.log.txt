@@ -1,0 +1,15 @@
+=== RUN   TestSimZero
+    bench_sim_demand_test.go:1437: 4107 postings loaded in 768ms
+    bench_sim_demand_test.go:1437: the distances of the edges in 1.093s
+    bench_sim_demand_test.go:1437: the nearest postings of every posting in 853ms
+    bench_sim_demand_test.go:1444: the copy by blocks: 990000 vectors (990000 listed in the postings, 990000 live in the index) in 4107 postings, 360 the largest, in 6ms
+    bench_sim_demand_test.go:1445: the lists of today: 58 of 990000 are not in the order of the exact distances of their edges; the worst of a list is its farthest entry, wherever it is
+    bench_sim_demand_test.go:1445: the edges a vector has today, by tenth of the order of arrival, the oldest first: 7.62 8.24 8.62 8.91 9.08 9.25 9.35 9.46 9.52 9.59
+    bench_sim_demand_test.go:1477: today: 8873952 edges, 47508 vectors with none, 0 notices | 0.95: ef 20, 18.51 loads | 0.99: ef 154, 69.60 loads | ef 20: 0.9503, 18.51 | ef 160: 0.9901, 71.46 | the highest recall 0.9989, at ef 2048 with 447.12 loads (15s)
+    bench_sim_demand_test.go:1477: noEdges: 0 edges, 990000 vectors with none, 0 notices | 0.95: not reached | 0.99: not reached | ef 20: 0.4122, 1.00 | ef 160: 0.4122, 1.00 | the highest recall 0.4122, at ef 10 with 1.00 loads (1s)
+    bench_sim_demand_test.go:1477: provisional5: 8940575 edges, 47667 vectors with none, 775204 notices | 0.95: ef 22, 19.16 loads | 0.99: ef 154, 69.53 loads | ef 20: 0.9479, 18.34 | ef 160: 0.9901, 71.42 | the highest recall 0.9993, at ef 2048 with 447.12 loads (20s)
+    bench_sim_demand_test.go:1477: bare5: 8165371 edges, 96977 vectors with none, 0 notices | 0.95: ef 24, 20.09 loads | 0.99: ef 234, 90.19 loads | ef 20: 0.9440, 18.02 | ef 160: 0.9872, 69.54 | the highest recall 0.9989, at ef 2048 with 436.80 loads (16s)
+    bench_sim_demand_test.go:1477: provisional10: 9028756 edges, 47864 vectors with none, 1552714 notices | 0.95: ef 22, 19.30 loads | 0.99: ef 168, 73.71 loads | ef 20: 0.9474, 18.34 | ef 160: 0.9899, 71.38 | the highest recall 0.9993, at ef 2048 with 446.80 loads (22s)
+    bench_sim_demand_test.go:1477: bare10: 7476042 edges, 146502 vectors with none, 0 notices | 0.95: ef 29, 21.92 loads | 0.99: ef 308, 106.65 loads | ef 20: 0.9364, 17.55 | ef 160: 0.9843, 67.62 | the highest recall 0.9987, at ef 2048 with 425.99 loads (15s)
+--- PASS: TestSimZero (103.43s)
+PASS

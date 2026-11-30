@@ -1,0 +1,2945 @@
+{
+  "concentratedAreVectorsOfTheIndex": false,
+  "concentratedQueries": 476,
+  "cpuMarksMs": [
+    0.25,
+    0.5,
+    1,
+    1.5,
+    2,
+    3,
+    4,
+    6,
+    8
+  ],
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "datasetQueries": 10000,
+  "dense": true,
+  "dir": "/Volumes/v40bench/sim1m/clonedemand/index",
+  "efOf95": 20,
+  "exact": false,
+  "gomaxprocs": 10,
+  "healingRule": {
+    "bootKeptByCodeAVector": 32,
+    "bootPostingsABlock": 16,
+    "centroidGraphEf": 8,
+    "coverServesWith": 12,
+    "narrow": {
+      "nearestPostings": 16,
+      "uncoveredAtMost": 4,
+      "exhaustedAfterBlocks": 8
+    },
+    "nearestPostingsFoundAVector": 16,
+    "oldRuleEntriesUnder": 2,
+    "wide": {
+      "nearestPostings": 64,
+      "uncoveredAtMost": 16,
+      "exhaustedAfterBlocks": 16
+    }
+  },
+  "k": 10,
+  "keptByCodeAVector": 64,
+  "limits": {
+    "cpuMsAVectorArrived": 9.4,
+    "percentOverTodayAt95": 5,
+    "percentOverTodayAt99": 10
+  },
+  "livePostings": 4107,
+  "maxBlocks": 0,
+  "maxQueries": 0,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 1536,
+    "keys": 1099499,
+    "scanCodeWords": 25,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 8171,
+    "splits": 4064,
+    "splitsFailed": 0,
+    "live": 990000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 4,
+    "vectorsLaidOut": 640320,
+    "refreshedAt": 10000
+  },
+  "notStarted": null,
+  "regions": {
+    "measuringQueriesInside": 57,
+    "measuringQueriesOutside": 943,
+    "postingsARegion": 21,
+    "postingsInAll": 208,
+    "seeds": [
+      3602,
+      4909,
+      8138,
+      7697,
+      5823,
+      4408,
+      6583,
+      5958,
+      7115,
+      6282
+    ]
+  },
+  "runs": [
+    {
+      "run": "r10:both:p95",
+      "config": {
+        "run": "r10:both:p95",
+        "start": "r10",
+        "recentShare": 0.1,
+        "kind": "both",
+        "efOfTheOwnSearches": 20,
+        "ownSearchesAtTheEfOf95": true,
+        "coverNearestPostings": 16,
+        "coverUncoveredAtMost": 4,
+        "coverExhaustedAfterBlocks": 8
+      },
+      "recentVectorsOfTheStart": 99000,
+      "startFromRecent": {
+        "removal": {
+          "vectors": 99000,
+          "edgesLost": 448507,
+          "entriesOfTheSamePostingLost": 0,
+          "seconds": 0.0296275
+        },
+        "arrival": {
+          "vectors": 99000,
+          "postingsReopened": 4106,
+          "provisional": {
+            "companions": 16,
+            "vectors": 99000,
+            "companionsScoredByCode": 23898196,
+            "endpointsScoredByCode": 9756651,
+            "edges": 1552714,
+            "vectorsLeftWithNone": 362,
+            "notices": 1552714,
+            "vectorsWithNotices": 489762,
+            "mostNoticesOnAVector": 68,
+            "seconds": 6.583119084,
+            "cpuSeconds": 6.620686042
+          },
+          "seconds": 6.594128458,
+          "cpuSeconds": 6.63170075
+        }
+      },
+      "querySet": "healing",
+      "queriesOfTheSet": 9000,
+      "checkpoints": [
+        {
+          "index": 0,
+          "label": "start",
+          "queriesRun": 0,
+          "queriesThatTriggered": 0,
+          "ownSearches": 0,
+          "queriesRunSince": 0,
+          "queriesThatTriggeredSince": 0,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9176,
+                "loads": 12.704
+              },
+              {
+                "ef": 20,
+                "recall": 0.9474,
+                "loads": 18.344
+              },
+              {
+                "ef": 40,
+                "recall": 0.9701,
+                "loads": 28.288
+              },
+              {
+                "ef": 80,
+                "recall": 0.9802,
+                "loads": 44.268
+              },
+              {
+                "ef": 160,
+                "recall": 0.9899,
+                "loads": 71.38
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.392
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.304
+              },
+              {
+                "target": 0.99,
+                "ef": 168,
+                "recall": 0.99,
+                "loads": 73.708
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 99000,
+            "edges": 9028756,
+            "edgesInherited": 7476042,
+            "edgesProvisional": 1552714,
+            "edgesByBlocks": 0,
+            "shareOfEdgesByBlocks": 0,
+            "entriesOfTheSamePosting": 0,
+            "holes": 448507,
+            "listsWithHoles": 329060,
+            "vectorsWithNoEdge": 47864,
+            "notices": 1552714
+          },
+          "edgesOverTodayPercent": 1.744476418173102,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 0,
+            "stillRecent": 99000,
+            "stillOnNotices": 99000,
+            "shareHealed": 0
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 0,
+            "healedCovered": 0,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 0,
+            "edgesACoveredVector": 0,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 0,
+            "blocksCrossedAHealedVector": 0
+          },
+          "badlyConnected": 95767,
+          "cost": {
+            "crossCpuSeconds": 0,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 0,
+            "vectorsCrossedABlock": 0,
+            "codeDistances": 0,
+            "exactDistances": 0,
+            "entriesEntered": 0,
+            "entriesOfTheSamePosting": 0,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 0,
+          "blocksSince": {
+            "blocks": 0,
+            "postingsABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "recentThatCrossABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 0
+          },
+          "hidIdleSeconds": 7086.380996375,
+          "unix": 1796078097.37,
+          "seconds": 37.993073875
+        },
+        {
+          "index": 1,
+          "label": "0.25 ms",
+          "queriesRun": 71,
+          "queriesThatTriggered": 71,
+          "ownSearches": 0,
+          "queriesRunSince": 71,
+          "queriesThatTriggeredSince": 71,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9153,
+                "loads": 12.592
+              },
+              {
+                "ef": 20,
+                "recall": 0.9461,
+                "loads": 18.292
+              },
+              {
+                "ef": 40,
+                "recall": 0.9695,
+                "loads": 28.171
+              },
+              {
+                "ef": 80,
+                "recall": 0.9798,
+                "loads": 44.015
+              },
+              {
+                "ef": 160,
+                "recall": 0.9887,
+                "loads": 71.029
+              },
+              {
+                "ef": 320,
+                "recall": 0.9931,
+                "loads": 114.713
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 23,
+                "recall": 0.9512,
+                "loads": 19.8
+              },
+              {
+                "target": 0.99,
+                "ef": 179,
+                "recall": 0.99,
+                "loads": 76.629
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 97240,
+            "edges": 8851901,
+            "edgesInherited": 7428169,
+            "edgesProvisional": 1101974,
+            "edgesByBlocks": 321758,
+            "shareOfEdgesByBlocks": 0.03634902830476753,
+            "entriesOfTheSamePosting": 282382,
+            "holes": 336477,
+            "listsWithHoles": 249402,
+            "vectorsWithNoEdge": 52198,
+            "notices": 1101974
+          },
+          "edgesOverTodayPercent": -0.2484913148053991,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 1760,
+            "stillRecent": 97240,
+            "stillOnNotices": 70581,
+            "shareHealed": 0.017777777777777778
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 1760,
+            "healedCovered": 1760,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 10.052840909090909,
+            "edgesACoveredVector": 10.052840909090909,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 74,
+            "blocksCrossedAHealedVector": 1.6170454545454545
+          },
+          "badlyConnected": 73949,
+          "cost": {
+            "crossCpuSeconds": 24.894191752999994,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 71,
+            "vectorsCrossedABlock": 56537,
+            "codeDistances": 433546593,
+            "exactDistances": 3618368,
+            "entriesEntered": 912821,
+            "entriesOfTheSamePosting": 878625,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 34577,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 0.2514564823535353,
+          "blocksSince": {
+            "blocks": 71,
+            "postingsABlock": {
+              "mean": 19.422535211267604,
+              "median": 13,
+              "p90": 37,
+              "max": 85
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 796.2957746478874,
+              "median": 631,
+              "p90": 1435,
+              "max": 2638
+            },
+            "recentThatCrossABlock": {
+              "mean": 487,
+              "median": 350,
+              "p90": 897,
+              "max": 2073
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 350.62241905633795
+          },
+          "hidIdleSeconds": 7101.442802166,
+          "unix": 1796078112.432,
+          "seconds": 53.054851083
+        },
+        {
+          "index": 2,
+          "label": "0.5 ms",
+          "queriesRun": 184,
+          "queriesThatTriggered": 184,
+          "ownSearches": 0,
+          "queriesRunSince": 113,
+          "queriesThatTriggeredSince": 113,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9152,
+                "loads": 12.584
+              },
+              {
+                "ef": 20,
+                "recall": 0.9454,
+                "loads": 18.304
+              },
+              {
+                "ef": 40,
+                "recall": 0.9671,
+                "loads": 27.999
+              },
+              {
+                "ef": 80,
+                "recall": 0.9783,
+                "loads": 43.891
+              },
+              {
+                "ef": 160,
+                "recall": 0.9884,
+                "loads": 70.661
+              },
+              {
+                "ef": 320,
+                "recall": 0.9927,
+                "loads": 114.325
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 24,
+                "recall": 0.9506,
+                "loads": 20.244
+              },
+              {
+                "target": 0.99,
+                "ef": 186,
+                "recall": 0.99,
+                "loads": 78.417
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 95145,
+            "edges": 8722960,
+            "edgesInherited": 7378665,
+            "edgesProvisional": 701330,
+            "edgesByBlocks": 642965,
+            "shareOfEdgesByBlocks": 0.07370949769344351,
+            "entriesOfTheSamePosting": 507424,
+            "holes": 231210,
+            "listsWithHoles": 174345,
+            "vectorsWithNoEdge": 55037,
+            "notices": 701330
+          },
+          "edgesOverTodayPercent": -1.701519232919002,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 3855,
+            "stillRecent": 95145,
+            "stillOnNotices": 45291,
+            "shareHealed": 0.03893939393939394
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 3855,
+            "healedCovered": 3855,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.870557717250325,
+            "edgesACoveredVector": 9.870557717250325,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 140,
+            "blocksCrossedAHealedVector": 1.9073929961089495
+          },
+          "badlyConnected": 54161,
+          "cost": {
+            "crossCpuSeconds": 49.71455545600002,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 184,
+            "vectorsCrossedABlock": 121358,
+            "codeDistances": 846790915,
+            "exactDistances": 7766912,
+            "entriesEntered": 1804378,
+            "entriesOfTheSamePosting": 1669193,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 79491,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 0.5021672268282831,
+          "blocksSince": {
+            "blocks": 113,
+            "postingsABlock": {
+              "mean": 16.398230088495577,
+              "median": 13,
+              "p90": 33,
+              "max": 85
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 573.637168141593,
+              "median": 448,
+              "p90": 1088,
+              "max": 2213
+            },
+            "recentThatCrossABlock": {
+              "mean": 397.46902654867256,
+              "median": 315,
+              "p90": 772,
+              "max": 1888
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 219.64923630973445
+          },
+          "hidIdleSeconds": 7115.629895125,
+          "unix": 1796078126.619,
+          "seconds": 67.242007042
+        },
+        {
+          "index": 3,
+          "label": "1 ms",
+          "queriesRun": 403,
+          "queriesThatTriggered": 403,
+          "ownSearches": 0,
+          "queriesRunSince": 219,
+          "queriesThatTriggeredSince": 219,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9161,
+                "loads": 12.608
+              },
+              {
+                "ef": 20,
+                "recall": 0.9454,
+                "loads": 18.26
+              },
+              {
+                "ef": 40,
+                "recall": 0.968,
+                "loads": 28.059
+              },
+              {
+                "ef": 80,
+                "recall": 0.9801,
+                "loads": 43.943
+              },
+              {
+                "ef": 160,
+                "recall": 0.9893,
+                "loads": 70.552
+              },
+              {
+                "ef": 320,
+                "recall": 0.9929,
+                "loads": 114.016
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 23,
+                "recall": 0.95,
+                "loads": 19.824
+              },
+              {
+                "target": 0.99,
+                "ef": 171,
+                "recall": 0.99,
+                "loads": 73.852
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 84469,
+            "edges": 8653178,
+            "edgesInherited": 7301769,
+            "edgesProvisional": 311823,
+            "edgesByBlocks": 1039586,
+            "shareOfEdgesByBlocks": 0.12013921359297128,
+            "entriesOfTheSamePosting": 630626,
+            "holes": 121305,
+            "listsWithHoles": 94196,
+            "vectorsWithNoEdge": 55876,
+            "notices": 311823
+          },
+          "edgesOverTodayPercent": -2.487888147242623,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 14531,
+            "stillRecent": 84469,
+            "stillOnNotices": 20535,
+            "shareHealed": 0.14677777777777778
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 14531,
+            "healedCovered": 14445,
+            "healedExhausted": 86,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 10.033239281536027,
+            "edgesACoveredVector": 10.01993769470405,
+            "edgesAnExhaustedVector": 12.267441860465116,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 351,
+            "blocksCrossedAHealedVector": 2.6842612346018857
+          },
+          "badlyConnected": 30914,
+          "cost": {
+            "crossCpuSeconds": 99.04178727399999,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 403,
+            "vectorsCrossedABlock": 236576,
+            "codeDistances": 1685801052,
+            "exactDistances": 15140864,
+            "entriesEntered": 2886490,
+            "entriesOfTheSamePosting": 2461148,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 171178,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 1.0004220936767676,
+          "blocksSince": {
+            "blocks": 219,
+            "postingsABlock": {
+              "mean": 19.246575342465754,
+              "median": 17,
+              "p90": 37,
+              "max": 109
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 526.1095890410959,
+              "median": 444,
+              "p90": 973,
+              "max": 2942
+            },
+            "recentThatCrossABlock": {
+              "mean": 418.662100456621,
+              "median": 330,
+              "p90": 819,
+              "max": 1956
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 225.23850145205483
+          },
+          "hidIdleSeconds": 7131.935159041,
+          "unix": 1796078142.924,
+          "seconds": 83.5472055
+        },
+        {
+          "index": 4,
+          "label": "1.5 ms",
+          "queriesRun": 759,
+          "queriesThatTriggered": 759,
+          "ownSearches": 0,
+          "queriesRunSince": 356,
+          "queriesThatTriggeredSince": 356,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9174,
+                "loads": 12.613
+              },
+              {
+                "ef": 20,
+                "recall": 0.945,
+                "loads": 18.225
+              },
+              {
+                "ef": 40,
+                "recall": 0.9678,
+                "loads": 28.129
+              },
+              {
+                "ef": 80,
+                "recall": 0.9805,
+                "loads": 44.026
+              },
+              {
+                "ef": 160,
+                "recall": 0.9893,
+                "loads": 70.711
+              },
+              {
+                "ef": 320,
+                "recall": 0.9932,
+                "loads": 114.344
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 23,
+                "recall": 0.9509,
+                "loads": 19.889
+              },
+              {
+                "target": 0.99,
+                "ef": 171,
+                "recall": 0.99,
+                "loads": 73.867
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 69094,
+            "edges": 8659705,
+            "edgesInherited": 7236535,
+            "edgesProvisional": 103275,
+            "edgesByBlocks": 1319895,
+            "shareOfEdgesByBlocks": 0.1524180096204201,
+            "entriesOfTheSamePosting": 601878,
+            "holes": 56368,
+            "listsWithHoles": 45207,
+            "vectorsWithNoEdge": 54418,
+            "notices": 103275
+          },
+          "edgesOverTodayPercent": -2.41433579987812,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 29906,
+            "stillRecent": 69094,
+            "stillOnNotices": 7072,
+            "shareHealed": 0.30208080808080806
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 29906,
+            "healedCovered": 28199,
+            "healedExhausted": 1707,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.95703203370561,
+            "edgesACoveredVector": 9.907762686620092,
+            "edgesAnExhaustedVector": 10.7709431751611,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 612,
+            "blocksCrossedAHealedVector": 3.51491339530529
+          },
+          "badlyConnected": 14439,
+          "cost": {
+            "crossCpuSeconds": 148.6350029299999,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 759,
+            "vectorsCrossedABlock": 363125,
+            "codeDistances": 2540946123,
+            "exactDistances": 23240000,
+            "entriesEntered": 3606468,
+            "entriesOfTheSamePosting": 2927828,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 280925,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 1.501363665959595,
+          "blocksSince": {
+            "blocks": 356,
+            "postingsABlock": {
+              "mean": 17.43820224719101,
+              "median": 13,
+              "p90": 33,
+              "max": 97
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 355.4747191011236,
+              "median": 289,
+              "p90": 674,
+              "max": 1859
+            },
+            "recentThatCrossABlock": {
+              "mean": 308.2780898876405,
+              "median": 256,
+              "p90": 606,
+              "max": 1698
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 139.30678555056187
+          },
+          "hidIdleSeconds": 7148.5105995,
+          "unix": 1796078159.5,
+          "seconds": 100.122973042
+        },
+        {
+          "index": 5,
+          "label": "2 ms",
+          "queriesRun": 1263,
+          "queriesThatTriggered": 1262,
+          "ownSearches": 0,
+          "queriesRunSince": 504,
+          "queriesThatTriggeredSince": 503,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9194,
+                "loads": 12.613
+              },
+              {
+                "ef": 20,
+                "recall": 0.9479,
+                "loads": 18.316
+              },
+              {
+                "ef": 40,
+                "recall": 0.9692,
+                "loads": 28.217
+              },
+              {
+                "ef": 80,
+                "recall": 0.9807,
+                "loads": 44.07
+              },
+              {
+                "ef": 160,
+                "recall": 0.9894,
+                "loads": 70.848
+              },
+              {
+                "ef": 320,
+                "recall": 0.9936,
+                "loads": 114.432
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9511,
+                "loads": 19.364
+              },
+              {
+                "target": 0.99,
+                "ef": 170,
+                "recall": 0.99,
+                "loads": 73.776
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 47771,
+            "edges": 8713452,
+            "edgesInherited": 7187829,
+            "edgesProvisional": 36388,
+            "edgesByBlocks": 1489235,
+            "shareOfEdgesByBlocks": 0.17091217120378926,
+            "entriesOfTheSamePosting": 433111,
+            "holes": 27886,
+            "listsWithHoles": 22773,
+            "vectorsWithNoEdge": 51482,
+            "notices": 36388
+          },
+          "edgesOverTodayPercent": -1.8086642794551966,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 51229,
+            "stillRecent": 47771,
+            "stillOnNotices": 2657,
+            "shareHealed": 0.5174646464646465
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 51229,
+            "healedCovered": 43158,
+            "healedExhausted": 8071,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.59784497062211,
+            "edgesACoveredVector": 9.570160804485843,
+            "edgesAnExhaustedVector": 9.745880312228968,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 1205,
+            "blocksCrossedAHealedVector": 4.459407757324953
+          },
+          "badlyConnected": 7663,
+          "cost": {
+            "crossCpuSeconds": 198.02443283099967,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 1262,
+            "vectorsCrossedABlock": 481572,
+            "codeDistances": 3410701036,
+            "exactDistances": 30820608,
+            "entriesEntered": 4029310,
+            "entriesOfTheSamePosting": 3082530,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 391993,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 2.000246796272724,
+          "blocksSince": {
+            "blocks": 503,
+            "postingsABlock": {
+              "mean": 19.679920477137177,
+              "median": 17,
+              "p90": 37,
+              "max": 129
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 235.48111332007952,
+              "median": 183,
+              "p90": 495,
+              "max": 1899
+            },
+            "recentThatCrossABlock": {
+              "mean": 220.81113320079524,
+              "median": 171,
+              "p90": 458,
+              "max": 1792
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 98.18972147316106
+          },
+          "hidIdleSeconds": 7166.195593458,
+          "unix": 1796078177.185,
+          "seconds": 117.807919875
+        },
+        {
+          "index": 6,
+          "label": "6 ms",
+          "queriesRun": 2843,
+          "queriesThatTriggered": 2667,
+          "ownSearches": 0,
+          "queriesRunSince": 1580,
+          "queriesThatTriggeredSince": 1405,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9179,
+                "loads": 12.604
+              },
+              {
+                "ef": 20,
+                "recall": 0.947,
+                "loads": 18.371
+              },
+              {
+                "ef": 40,
+                "recall": 0.9697,
+                "loads": 28.282
+              },
+              {
+                "ef": 80,
+                "recall": 0.9811,
+                "loads": 44.231
+              },
+              {
+                "ef": 160,
+                "recall": 0.9896,
+                "loads": 70.981
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.133
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9502,
+                "loads": 19.359
+              },
+              {
+                "target": 0.99,
+                "ef": 168,
+                "recall": 0.99,
+                "loads": 73.433
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 6585,
+            "edges": 8772328,
+            "edgesInherited": 7139753,
+            "edgesProvisional": 1603,
+            "edgesByBlocks": 1630972,
+            "shareOfEdgesByBlocks": 0.18592236861184397,
+            "entriesOfTheSamePosting": 69649,
+            "holes": 9608,
+            "listsWithHoles": 8173,
+            "vectorsWithNoEdge": 48701,
+            "notices": 1603
+          },
+          "edgesOverTodayPercent": -1.145194384643955,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 92415,
+            "stillRecent": 6585,
+            "stillOnNotices": 258,
+            "shareHealed": 0.9334848484848485
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 92415,
+            "healedCovered": 68368,
+            "healedExhausted": 24047,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.918476437807715,
+            "edgesACoveredVector": 8.914433653171074,
+            "edgesAnExhaustedVector": 8.929970474487462,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 3495,
+            "blocksCrossedAHealedVector": 5.402402207433858
+          },
+          "badlyConnected": 2647,
+          "cost": {
+            "crossCpuSeconds": 610.5358483769999,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 2667,
+            "vectorsCrossedABlock": 622582,
+            "codeDistances": 11346663137,
+            "exactDistances": 39845248,
+            "entriesEntered": 4383838,
+            "entriesOfTheSamePosting": 3170495,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 525692,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 6.167028771484847,
+          "blocksSince": {
+            "blocks": 1405,
+            "postingsABlock": {
+              "mean": 20.801423487544483,
+              "median": 13,
+              "p90": 37,
+              "max": 2917
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 100.36298932384342,
+              "median": 67,
+              "p90": 214,
+              "max": 9935
+            },
+            "recentThatCrossABlock": {
+              "mean": 95.1594306049822,
+              "median": 64,
+              "p90": 202,
+              "max": 9436
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 293.6024309935943
+          },
+          "hidIdleSeconds": 7225.345027833,
+          "unix": 1796078236.334,
+          "seconds": 176.957209083
+        },
+        {
+          "index": 7,
+          "label": "lap",
+          "queriesRun": 9000,
+          "queriesThatTriggered": 3830,
+          "ownSearches": 0,
+          "queriesRunSince": 6157,
+          "queriesThatTriggeredSince": 1163,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9185,
+                "loads": 12.61
+              },
+              {
+                "ef": 20,
+                "recall": 0.9472,
+                "loads": 18.373
+              },
+              {
+                "ef": 40,
+                "recall": 0.9699,
+                "loads": 28.294
+              },
+              {
+                "ef": 80,
+                "recall": 0.9814,
+                "loads": 44.249
+              },
+              {
+                "ef": 160,
+                "recall": 0.9897,
+                "loads": 71.008
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.131
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.353
+              },
+              {
+                "target": 0.99,
+                "ef": 166,
+                "recall": 0.99,
+                "loads": 72.832
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 789,
+            "edges": 8775225,
+            "edgesInherited": 7136750,
+            "edgesProvisional": 144,
+            "edgesByBlocks": 1638331,
+            "shareOfEdgesByBlocks": 0.18669960029514912,
+            "entriesOfTheSamePosting": 10677,
+            "holes": 8892,
+            "listsWithHoles": 7596,
+            "vectorsWithNoEdge": 48464,
+            "notices": 144
+          },
+          "edgesOverTodayPercent": -1.112548276123193,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 98211,
+            "stillRecent": 789,
+            "stillOnNotices": 9,
+            "shareHealed": 0.992030303030303
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 98211,
+            "healedCovered": 70902,
+            "healedExhausted": 27309,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.732433230493529,
+            "edgesACoveredVector": 8.787622351978788,
+            "edgesAnExhaustedVector": 8.58914643524113,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 4480,
+            "blocksCrossedAHealedVector": 5.50589037887813
+          },
+          "badlyConnected": 61,
+          "cost": {
+            "crossCpuSeconds": 616.1392264080001,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 3830,
+            "vectorsCrossedABlock": 644670,
+            "codeDistances": 11438933136,
+            "exactDistances": 41258880,
+            "entriesEntered": 4400994,
+            "entriesOfTheSamePosting": 3179104,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 544209,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 6.223628549575759,
+          "blocksSince": {
+            "blocks": 1163,
+            "postingsABlock": {
+              "mean": 17.76440240756664,
+              "median": 13,
+              "p90": 33,
+              "max": 173
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 18.99226139294927,
+              "median": 12,
+              "p90": 39,
+              "max": 698
+            },
+            "recentThatCrossABlock": {
+              "mean": 15.921754084264832,
+              "median": 10,
+              "p90": 36,
+              "max": 195
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 4.818037859845225
+          },
+          "hidIdleSeconds": 7246.418012916,
+          "unix": 1796078257.407,
+          "seconds": 198.030078417
+        },
+        {
+          "index": 8,
+          "label": "end",
+          "queriesRun": 9000,
+          "queriesThatTriggered": 3830,
+          "ownSearches": 149,
+          "queriesRunSince": 0,
+          "queriesThatTriggeredSince": 0,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9185,
+                "loads": 12.61
+              },
+              {
+                "ef": 20,
+                "recall": 0.9472,
+                "loads": 18.373
+              },
+              {
+                "ef": 40,
+                "recall": 0.9699,
+                "loads": 28.294
+              },
+              {
+                "ef": 80,
+                "recall": 0.9814,
+                "loads": 44.249
+              },
+              {
+                "ef": 160,
+                "recall": 0.9897,
+                "loads": 71.004
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.135
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.353
+              },
+              {
+                "target": 0.99,
+                "ef": 166,
+                "recall": 0.99,
+                "loads": 72.828
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 0,
+            "edges": 8775395,
+            "edgesInherited": 7136644,
+            "edgesProvisional": 0,
+            "edgesByBlocks": 1638751,
+            "shareOfEdgesByBlocks": 0.18674384457907592,
+            "entriesOfTheSamePosting": 0,
+            "holes": 8826,
+            "listsWithHoles": 7551,
+            "vectorsWithNoEdge": 48431,
+            "notices": 0
+          },
+          "edgesOverTodayPercent": -1.1106325569486986,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 99000,
+            "stillRecent": 0,
+            "stillOnNotices": 0,
+            "shareHealed": 1
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 99000,
+            "healedCovered": 70951,
+            "healedExhausted": 28038,
+            "leftUncovered": 11,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.683555555555555,
+            "edgesACoveredVector": 8.784400501754732,
+            "edgesAnExhaustedVector": 8.430487195948356,
+            "edgesAVectorLeftUncovered": 3.272727272727273,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 4780,
+            "blocksCrossedAHealedVector": 5.5248888888888885
+          },
+          "badlyConnected": 226,
+          "cost": {
+            "crossCpuSeconds": 616.4197616920001,
+            "ownSearchCpuSeconds": 0.11975245200000005,
+            "blocks": 3979,
+            "vectorsCrossedABlock": 647560,
+            "codeDistances": 11441883999,
+            "exactDistances": 41443840,
+            "entriesEntered": 4401911,
+            "entriesOfTheSamePosting": 3179456,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 546964,
+            "nearestPostingsSeconds": 18.490063667,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.382587957
+            }
+          },
+          "healingCpuMsARecentVector": 6.227671860040404,
+          "blocksSince": {
+            "blocks": 149,
+            "postingsABlock": {
+              "mean": 4.771812080536913,
+              "median": 5,
+              "p90": 9,
+              "max": 29
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 19.395973154362416,
+              "median": 14,
+              "p90": 45,
+              "max": 128
+            },
+            "recentThatCrossABlock": {
+              "mean": 18.48993288590604,
+              "median": 14,
+              "p90": 38,
+              "max": 128
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 149,
+            "cpuMsAnOwnSearch": 0.8037077315436245,
+            "cpuMsACrossing": 1.8827871409395969
+          },
+          "hidIdleSeconds": 7254.795210708,
+          "unix": 1796078265.785,
+          "seconds": 206.407290875
+        }
+      ],
+      "ended": "healed",
+      "startUnix": 1796078059.386,
+      "startHidIdleSeconds": 7048.426097875,
+      "seconds": 206.408062917
+    },
+    {
+      "run": "r10:both:80",
+      "config": {
+        "run": "r10:both:80",
+        "start": "r10",
+        "recentShare": 0.1,
+        "kind": "both",
+        "efOfTheOwnSearches": 80,
+        "coverNearestPostings": 16,
+        "coverUncoveredAtMost": 4,
+        "coverExhaustedAfterBlocks": 8
+      },
+      "recentVectorsOfTheStart": 99000,
+      "startFromRecent": {
+        "removal": {
+          "vectors": 99000,
+          "edgesLost": 448507,
+          "entriesOfTheSamePostingLost": 0,
+          "seconds": 0.0371105
+        },
+        "arrival": {
+          "vectors": 99000,
+          "postingsReopened": 4106,
+          "provisional": {
+            "companions": 16,
+            "vectors": 99000,
+            "companionsScoredByCode": 23898196,
+            "endpointsScoredByCode": 9756651,
+            "edges": 1552714,
+            "vectorsLeftWithNone": 362,
+            "notices": 1552714,
+            "vectorsWithNotices": 489762,
+            "mostNoticesOnAVector": 68,
+            "seconds": 6.660168791,
+            "cpuSeconds": 6.715810583
+          },
+          "seconds": 6.671051209,
+          "cpuSeconds": 6.73102
+        }
+      },
+      "querySet": "healing",
+      "queriesOfTheSet": 9000,
+      "checkpoints": [
+        {
+          "index": 0,
+          "label": "start",
+          "queriesRun": 0,
+          "queriesThatTriggered": 0,
+          "ownSearches": 0,
+          "queriesRunSince": 0,
+          "queriesThatTriggeredSince": 0,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9176,
+                "loads": 12.704
+              },
+              {
+                "ef": 20,
+                "recall": 0.9474,
+                "loads": 18.344
+              },
+              {
+                "ef": 40,
+                "recall": 0.9701,
+                "loads": 28.288
+              },
+              {
+                "ef": 80,
+                "recall": 0.9802,
+                "loads": 44.268
+              },
+              {
+                "ef": 160,
+                "recall": 0.9899,
+                "loads": 71.38
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.392
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.304
+              },
+              {
+                "target": 0.99,
+                "ef": 168,
+                "recall": 0.99,
+                "loads": 73.708
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 99000,
+            "edges": 9028756,
+            "edgesInherited": 7476042,
+            "edgesProvisional": 1552714,
+            "edgesByBlocks": 0,
+            "shareOfEdgesByBlocks": 0,
+            "entriesOfTheSamePosting": 0,
+            "holes": 448507,
+            "listsWithHoles": 329060,
+            "vectorsWithNoEdge": 47864,
+            "notices": 1552714
+          },
+          "edgesOverTodayPercent": 1.744476418173102,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 0,
+            "stillRecent": 99000,
+            "stillOnNotices": 99000,
+            "shareHealed": 0
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 0,
+            "healedCovered": 0,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 0,
+            "edgesACoveredVector": 0,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 0,
+            "blocksCrossedAHealedVector": 0
+          },
+          "badlyConnected": 95767,
+          "cost": {
+            "crossCpuSeconds": 0,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 0,
+            "vectorsCrossedABlock": 0,
+            "codeDistances": 0,
+            "exactDistances": 0,
+            "entriesEntered": 0,
+            "entriesOfTheSamePosting": 0,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 0,
+          "blocksSince": {
+            "blocks": 0,
+            "postingsABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "recentThatCrossABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 0
+          },
+          "hidIdleSeconds": 7274.703373583,
+          "unix": 1796078285.693,
+          "seconds": 19.907482542
+        },
+        {
+          "index": 1,
+          "label": "0.25 ms",
+          "queriesRun": 73,
+          "queriesThatTriggered": 73,
+          "ownSearches": 0,
+          "queriesRunSince": 73,
+          "queriesThatTriggeredSince": 73,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9153,
+                "loads": 12.592
+              },
+              {
+                "ef": 20,
+                "recall": 0.9462,
+                "loads": 18.296
+              },
+              {
+                "ef": 40,
+                "recall": 0.9695,
+                "loads": 28.167
+              },
+              {
+                "ef": 80,
+                "recall": 0.9798,
+                "loads": 44.031
+              },
+              {
+                "ef": 160,
+                "recall": 0.9887,
+                "loads": 71.017
+              },
+              {
+                "ef": 320,
+                "recall": 0.9931,
+                "loads": 114.697
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 23,
+                "recall": 0.9513,
+                "loads": 19.808
+              },
+              {
+                "target": 0.99,
+                "ef": 179,
+                "recall": 0.99,
+                "loads": 76.625
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 97240,
+            "edges": 8849510,
+            "edgesInherited": 7427529,
+            "edgesProvisional": 1096214,
+            "edgesByBlocks": 325767,
+            "shareOfEdgesByBlocks": 0.03681186867973481,
+            "entriesOfTheSamePosting": 286255,
+            "holes": 334995,
+            "listsWithHoles": 248324,
+            "vectorsWithNoEdge": 52239,
+            "notices": 1096214
+          },
+          "edgesOverTodayPercent": -0.27543534154793603,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 1760,
+            "stillRecent": 97240,
+            "stillOnNotices": 70221,
+            "shareHealed": 0.017777777777777778
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 1760,
+            "healedCovered": 1760,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 10.052840909090909,
+            "edgesACoveredVector": 10.052840909090909,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 74,
+            "blocksCrossedAHealedVector": 1.6170454545454545
+          },
+          "badlyConnected": 73607,
+          "cost": {
+            "crossCpuSeconds": 24.821402545999998,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 73,
+            "vectorsCrossedABlock": 57407,
+            "codeDistances": 436012288,
+            "exactDistances": 3674048,
+            "entriesEntered": 923958,
+            "entriesOfTheSamePosting": 890245,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 35103,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 0.2507212378383838,
+          "blocksSince": {
+            "blocks": 73,
+            "postingsABlock": {
+              "mean": 19.19178082191781,
+              "median": 13,
+              "p90": 37,
+              "max": 85
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 786.3972602739726,
+              "median": 630,
+              "p90": 1435,
+              "max": 2638
+            },
+            "recentThatCrossABlock": {
+              "mean": 480.86301369863014,
+              "median": 350,
+              "p90": 897,
+              "max": 2073
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 340.01921295890406
+          },
+          "hidIdleSeconds": 7290.583251208,
+          "unix": 1796078301.573,
+          "seconds": 35.787167209
+        },
+        {
+          "index": 2,
+          "label": "0.5 ms",
+          "queriesRun": 188,
+          "queriesThatTriggered": 188,
+          "ownSearches": 0,
+          "queriesRunSince": 115,
+          "queriesThatTriggeredSince": 115,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9152,
+                "loads": 12.572
+              },
+              {
+                "ef": 20,
+                "recall": 0.9456,
+                "loads": 18.3
+              },
+              {
+                "ef": 40,
+                "recall": 0.9672,
+                "loads": 28.003
+              },
+              {
+                "ef": 80,
+                "recall": 0.9785,
+                "loads": 43.911
+              },
+              {
+                "ef": 160,
+                "recall": 0.9883,
+                "loads": 70.665
+              },
+              {
+                "ef": 320,
+                "recall": 0.9928,
+                "loads": 114.341
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 24,
+                "recall": 0.9508,
+                "loads": 20.248
+              },
+              {
+                "target": 0.99,
+                "ef": 186,
+                "recall": 0.9901,
+                "loads": 78.421
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 95090,
+            "edges": 8721744,
+            "edgesInherited": 7377448,
+            "edgesProvisional": 690514,
+            "edgesByBlocks": 653782,
+            "shareOfEdgesByBlocks": 0.07496000799840032,
+            "entriesOfTheSamePosting": 512072,
+            "holes": 227406,
+            "listsWithHoles": 171700,
+            "vectorsWithNoEdge": 55002,
+            "notices": 690514
+          },
+          "edgesOverTodayPercent": -1.7152222594848388,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 3910,
+            "stillRecent": 95090,
+            "stillOnNotices": 44615,
+            "shareHealed": 0.03949494949494949
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 3910,
+            "healedCovered": 3910,
+            "healedExhausted": 0,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.861636828644501,
+            "edgesACoveredVector": 9.861636828644501,
+            "edgesAnExhaustedVector": 0,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 143,
+            "blocksCrossedAHealedVector": 1.921994884910486
+          },
+          "badlyConnected": 53917,
+          "cost": {
+            "crossCpuSeconds": 49.54907883500001,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 188,
+            "vectorsCrossedABlock": 123439,
+            "codeDistances": 858596502,
+            "exactDistances": 7900096,
+            "entriesEntered": 1833995,
+            "entriesOfTheSamePosting": 1690333,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 81323,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 0.5004957458080809,
+          "blocksSince": {
+            "blocks": 115,
+            "postingsABlock": {
+              "mean": 16.547826086956523,
+              "median": 13,
+              "p90": 33,
+              "max": 85
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 574.1913043478261,
+              "median": 449,
+              "p90": 1088,
+              "max": 2213
+            },
+            "recentThatCrossABlock": {
+              "mean": 401.9130434782609,
+              "median": 315,
+              "p90": 772,
+              "max": 1888
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 215.02327207826076
+          },
+          "hidIdleSeconds": 7305.607882083,
+          "unix": 1796078316.598,
+          "seconds": 50.811687375
+        },
+        {
+          "index": 3,
+          "label": "1 ms",
+          "queriesRun": 414,
+          "queriesThatTriggered": 414,
+          "ownSearches": 0,
+          "queriesRunSince": 226,
+          "queriesThatTriggeredSince": 226,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9168,
+                "loads": 12.612
+              },
+              {
+                "ef": 20,
+                "recall": 0.9454,
+                "loads": 18.288
+              },
+              {
+                "ef": 40,
+                "recall": 0.9679,
+                "loads": 28.055
+              },
+              {
+                "ef": 80,
+                "recall": 0.98,
+                "loads": 43.931
+              },
+              {
+                "ef": 160,
+                "recall": 0.9892,
+                "loads": 70.572
+              },
+              {
+                "ef": 320,
+                "recall": 0.9929,
+                "loads": 113.996
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 24,
+                "recall": 0.9515,
+                "loads": 20.36
+              },
+              {
+                "target": 0.99,
+                "ef": 175,
+                "recall": 0.99,
+                "loads": 75.04
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 83629,
+            "edges": 8650713,
+            "edgesInherited": 7297677,
+            "edgesProvisional": 295139,
+            "edgesByBlocks": 1057897,
+            "shareOfEdgesByBlocks": 0.12229015111239963,
+            "entriesOfTheSamePosting": 633067,
+            "holes": 116785,
+            "listsWithHoles": 90911,
+            "vectorsWithNoEdge": 55902,
+            "notices": 295139
+          },
+          "edgesOverTodayPercent": -2.515666075272893,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 15371,
+            "stillRecent": 83629,
+            "stillOnNotices": 19483,
+            "shareHealed": 0.15526262626262627
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 15371,
+            "healedCovered": 15285,
+            "healedExhausted": 86,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 10.054062845618372,
+            "edgesACoveredVector": 10.041609421000981,
+            "edgesAnExhaustedVector": 12.267441860465116,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 370,
+            "blocksCrossedAHealedVector": 2.735020493136426
+          },
+          "badlyConnected": 30011,
+          "cost": {
+            "crossCpuSeconds": 100.33194904000001,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 414,
+            "vectorsCrossedABlock": 242698,
+            "codeDistances": 1745169377,
+            "exactDistances": 15532672,
+            "entriesEntered": 2938249,
+            "entriesOfTheSamePosting": 2494176,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 176371,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 1.0134540307070707,
+          "blocksSince": {
+            "blocks": 226,
+            "postingsABlock": {
+              "mean": 19.495575221238937,
+              "median": 13,
+              "p90": 37,
+              "max": 109
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 527.6946902654868,
+              "median": 443,
+              "p90": 978,
+              "max": 2942
+            },
+            "recentThatCrossABlock": {
+              "mean": 420.56637168141594,
+              "median": 329,
+              "p90": 828,
+              "max": 1956
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 224.70296550884962
+          },
+          "hidIdleSeconds": 7323.835404958,
+          "unix": 1796078334.825,
+          "seconds": 69.039277667
+        },
+        {
+          "index": 4,
+          "label": "1.5 ms",
+          "queriesRun": 775,
+          "queriesThatTriggered": 775,
+          "ownSearches": 0,
+          "queriesRunSince": 361,
+          "queriesThatTriggeredSince": 361,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9178,
+                "loads": 12.613
+              },
+              {
+                "ef": 20,
+                "recall": 0.9452,
+                "loads": 18.205
+              },
+              {
+                "ef": 40,
+                "recall": 0.9681,
+                "loads": 28.169
+              },
+              {
+                "ef": 80,
+                "recall": 0.9807,
+                "loads": 44.042
+              },
+              {
+                "ef": 160,
+                "recall": 0.9893,
+                "loads": 70.727
+              },
+              {
+                "ef": 320,
+                "recall": 0.9932,
+                "loads": 114.308
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 23,
+                "recall": 0.9509,
+                "loads": 19.873
+              },
+              {
+                "target": 0.99,
+                "ef": 171,
+                "recall": 0.99,
+                "loads": 73.879
+              }
+            ]
+          },
+          "qualityInside": false,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 68281,
+            "edges": 8661499,
+            "edgesInherited": 7233104,
+            "edgesProvisional": 95274,
+            "edgesByBlocks": 1333121,
+            "shareOfEdgesByBlocks": 0.153913427687286,
+            "entriesOfTheSamePosting": 597290,
+            "holes": 53821,
+            "listsWithHoles": 43202,
+            "vectorsWithNoEdge": 54139,
+            "notices": 95274
+          },
+          "edgesOverTodayPercent": -2.394119328118971,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 30719,
+            "stillRecent": 68281,
+            "stillOnNotices": 6549,
+            "shareHealed": 0.3102929292929293
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 30719,
+            "healedCovered": 28895,
+            "healedExhausted": 1824,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.9311501025424,
+            "edgesACoveredVector": 9.885931822114554,
+            "edgesAnExhaustedVector": 10.647478070175438,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 638,
+            "blocksCrossedAHealedVector": 3.553338324815261
+          },
+          "badlyConnected": 13390,
+          "cost": {
+            "crossCpuSeconds": 148.52982836599995,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 775,
+            "vectorsCrossedABlock": 369125,
+            "codeDistances": 2576027250,
+            "exactDistances": 23624000,
+            "entriesEntered": 3639116,
+            "entriesOfTheSamePosting": 2943578,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 285849,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 1.500301296626262,
+          "blocksSince": {
+            "blocks": 361,
+            "postingsABlock": {
+              "mean": 17.277008310249307,
+              "median": 13,
+              "p90": 33,
+              "max": 97
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 350.21329639889194,
+              "median": 298,
+              "p90": 659,
+              "max": 1859
+            },
+            "recentThatCrossABlock": {
+              "mean": 303.2631578947368,
+              "median": 254,
+              "p90": 590,
+              "max": 1698
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 133.51213109695297
+          },
+          "hidIdleSeconds": 7340.15526775,
+          "unix": 1796078351.145,
+          "seconds": 85.359227959
+        },
+        {
+          "index": 5,
+          "label": "2 ms",
+          "queriesRun": 1314,
+          "queriesThatTriggered": 1313,
+          "ownSearches": 0,
+          "queriesRunSince": 539,
+          "queriesThatTriggeredSince": 538,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9186,
+                "loads": 12.585
+              },
+              {
+                "ef": 20,
+                "recall": 0.9475,
+                "loads": 18.328
+              },
+              {
+                "ef": 40,
+                "recall": 0.9691,
+                "loads": 28.226
+              },
+              {
+                "ef": 80,
+                "recall": 0.9806,
+                "loads": 44.059
+              },
+              {
+                "ef": 160,
+                "recall": 0.9894,
+                "loads": 70.877
+              },
+              {
+                "ef": 320,
+                "recall": 0.9936,
+                "loads": 114.517
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9508,
+                "loads": 19.372
+              },
+              {
+                "target": 0.99,
+                "ef": 171,
+                "recall": 0.9901,
+                "loads": 74.097
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 45988,
+            "edges": 8716184,
+            "edgesInherited": 7185134,
+            "edgesProvisional": 34002,
+            "edgesByBlocks": 1497048,
+            "shareOfEdgesByBlocks": 0.1717549790137519,
+            "entriesOfTheSamePosting": 419710,
+            "holes": 26803,
+            "listsWithHoles": 21921,
+            "vectorsWithNoEdge": 51401,
+            "notices": 34002
+          },
+          "edgesOverTodayPercent": -1.777877545427331,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 53012,
+            "stillRecent": 45988,
+            "stillOnNotices": 2476,
+            "shareHealed": 0.5354747474747474
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 53012,
+            "healedCovered": 44345,
+            "healedExhausted": 8667,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 9.581868256243869,
+            "edgesACoveredVector": 9.558168902920285,
+            "edgesAnExhaustedVector": 9.703126802815277,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 1246,
+            "blocksCrossedAHealedVector": 4.51735456123142
+          },
+          "badlyConnected": 6986,
+          "cost": {
+            "crossCpuSeconds": 198.02578669400006,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 1313,
+            "vectorsCrossedABlock": 489977,
+            "codeDistances": 3453182156,
+            "exactDistances": 31358528,
+            "entriesEntered": 4049511,
+            "entriesOfTheSamePosting": 3088903,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 399680,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 2.000260471656566,
+          "blocksSince": {
+            "blocks": 538,
+            "postingsABlock": {
+              "mean": 19.319702602230482,
+              "median": 17,
+              "p90": 37,
+              "max": 129
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 224.63197026022306,
+              "median": 176,
+              "p90": 466,
+              "max": 1899
+            },
+            "recentThatCrossABlock": {
+              "mean": 211.5817843866171,
+              "median": 165,
+              "p90": 444,
+              "max": 1792
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 91.99992254275094
+          },
+          "hidIdleSeconds": 7356.8659395,
+          "unix": 1796078367.856,
+          "seconds": 102.069761625
+        },
+        {
+          "index": 6,
+          "label": "6 ms",
+          "queriesRun": 2843,
+          "queriesThatTriggered": 2667,
+          "ownSearches": 0,
+          "queriesRunSince": 1529,
+          "queriesThatTriggeredSince": 1354,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9179,
+                "loads": 12.604
+              },
+              {
+                "ef": 20,
+                "recall": 0.947,
+                "loads": 18.371
+              },
+              {
+                "ef": 40,
+                "recall": 0.9697,
+                "loads": 28.282
+              },
+              {
+                "ef": 80,
+                "recall": 0.9811,
+                "loads": 44.231
+              },
+              {
+                "ef": 160,
+                "recall": 0.9896,
+                "loads": 70.981
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.133
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9502,
+                "loads": 19.359
+              },
+              {
+                "target": 0.99,
+                "ef": 168,
+                "recall": 0.99,
+                "loads": 73.433
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 6585,
+            "edges": 8772328,
+            "edgesInherited": 7139753,
+            "edgesProvisional": 1603,
+            "edgesByBlocks": 1630972,
+            "shareOfEdgesByBlocks": 0.18592236861184397,
+            "entriesOfTheSamePosting": 69649,
+            "holes": 9608,
+            "listsWithHoles": 8173,
+            "vectorsWithNoEdge": 48701,
+            "notices": 1603
+          },
+          "edgesOverTodayPercent": -1.145194384643955,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 92415,
+            "stillRecent": 6585,
+            "stillOnNotices": 258,
+            "shareHealed": 0.9334848484848485
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 92415,
+            "healedCovered": 68368,
+            "healedExhausted": 24047,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.918476437807715,
+            "edgesACoveredVector": 8.914433653171074,
+            "edgesAnExhaustedVector": 8.929970474487462,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 3495,
+            "blocksCrossedAHealedVector": 5.402402207433858
+          },
+          "badlyConnected": 2647,
+          "cost": {
+            "crossCpuSeconds": 599.732301254,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 2667,
+            "vectorsCrossedABlock": 622582,
+            "codeDistances": 11346663137,
+            "exactDistances": 39845248,
+            "entriesEntered": 4383838,
+            "entriesOfTheSamePosting": 3170495,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 525692,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 6.057902032868688,
+          "blocksSince": {
+            "blocks": 1354,
+            "postingsABlock": {
+              "mean": 21.003692762186116,
+              "median": 13,
+              "p90": 37,
+              "max": 2917
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 97.9357459379616,
+              "median": 65,
+              "p90": 209,
+              "max": 9935
+            },
+            "recentThatCrossABlock": {
+              "mean": 93.06646971935007,
+              "median": 63,
+              "p90": 197,
+              "max": 9436
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 296.6813253766618
+          },
+          "hidIdleSeconds": 7413.594340583,
+          "unix": 1796078424.585,
+          "seconds": 158.798079459
+        },
+        {
+          "index": 7,
+          "label": "lap",
+          "queriesRun": 9000,
+          "queriesThatTriggered": 3830,
+          "ownSearches": 0,
+          "queriesRunSince": 6157,
+          "queriesThatTriggeredSince": 1163,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9185,
+                "loads": 12.61
+              },
+              {
+                "ef": 20,
+                "recall": 0.9472,
+                "loads": 18.373
+              },
+              {
+                "ef": 40,
+                "recall": 0.9699,
+                "loads": 28.294
+              },
+              {
+                "ef": 80,
+                "recall": 0.9814,
+                "loads": 44.249
+              },
+              {
+                "ef": 160,
+                "recall": 0.9897,
+                "loads": 71.008
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.131
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.353
+              },
+              {
+                "target": 0.99,
+                "ef": 166,
+                "recall": 0.99,
+                "loads": 72.832
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 789,
+            "edges": 8775225,
+            "edgesInherited": 7136750,
+            "edgesProvisional": 144,
+            "edgesByBlocks": 1638331,
+            "shareOfEdgesByBlocks": 0.18669960029514912,
+            "entriesOfTheSamePosting": 10677,
+            "holes": 8892,
+            "listsWithHoles": 7596,
+            "vectorsWithNoEdge": 48464,
+            "notices": 144
+          },
+          "edgesOverTodayPercent": -1.112548276123193,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 98211,
+            "stillRecent": 789,
+            "stillOnNotices": 9,
+            "shareHealed": 0.992030303030303
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 98211,
+            "healedCovered": 70902,
+            "healedExhausted": 27309,
+            "leftUncovered": 0,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.732433230493529,
+            "edgesACoveredVector": 8.787622351978788,
+            "edgesAnExhaustedVector": 8.58914643524113,
+            "edgesAVectorLeftUncovered": 0,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 4480,
+            "blocksCrossedAHealedVector": 5.50589037887813
+          },
+          "badlyConnected": 61,
+          "cost": {
+            "crossCpuSeconds": 605.2485252830004,
+            "ownSearchCpuSeconds": 0,
+            "blocks": 3830,
+            "vectorsCrossedABlock": 644670,
+            "codeDistances": 11438933136,
+            "exactDistances": 41258880,
+            "entriesEntered": 4400994,
+            "entriesOfTheSamePosting": 3179104,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 544209,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 6.113621467505055,
+          "blocksSince": {
+            "blocks": 1163,
+            "postingsABlock": {
+              "mean": 17.76440240756664,
+              "median": 13,
+              "p90": 33,
+              "max": 173
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 18.99226139294927,
+              "median": 12,
+              "p90": 39,
+              "max": 698
+            },
+            "recentThatCrossABlock": {
+              "mean": 15.921754084264832,
+              "median": 10,
+              "p90": 36,
+              "max": 195
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 0,
+            "cpuMsAnOwnSearch": 0,
+            "cpuMsACrossing": 4.74309890713672
+          },
+          "hidIdleSeconds": 7433.99553775,
+          "unix": 1796078444.986,
+          "seconds": 179.19924775
+        },
+        {
+          "index": 8,
+          "label": "end",
+          "queriesRun": 9000,
+          "queriesThatTriggered": 3830,
+          "ownSearches": 133,
+          "queriesRunSince": 0,
+          "queriesThatTriggeredSince": 0,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.9185,
+                "loads": 12.61
+              },
+              {
+                "ef": 20,
+                "recall": 0.9472,
+                "loads": 18.373
+              },
+              {
+                "ef": 40,
+                "recall": 0.9699,
+                "loads": 28.294
+              },
+              {
+                "ef": 80,
+                "recall": 0.9814,
+                "loads": 44.249
+              },
+              {
+                "ef": 160,
+                "recall": 0.9897,
+                "loads": 71.004
+              },
+              {
+                "ef": 320,
+                "recall": 0.9939,
+                "loads": 115.135
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 22,
+                "recall": 0.9504,
+                "loads": 19.353
+              },
+              {
+                "target": 0.99,
+                "ef": 166,
+                "recall": 0.99,
+                "loads": 72.828
+              }
+            ]
+          },
+          "qualityInside": true,
+          "lists": {
+            "vectors": 990000,
+            "recentVectors": 0,
+            "edges": 8775446,
+            "edgesInherited": 7136632,
+            "edgesProvisional": 0,
+            "edgesByBlocks": 1638814,
+            "shareOfEdgesByBlocks": 0.18674993840768891,
+            "entriesOfTheSamePosting": 0,
+            "holes": 8803,
+            "listsWithHoles": 7531,
+            "vectorsWithNoEdge": 48426,
+            "notices": 0
+          },
+          "edgesOverTodayPercent": -1.1100578411963435,
+          "coverage": {
+            "recentVectorsOfTheStart": 99000,
+            "healed": 99000,
+            "stillRecent": 0,
+            "stillOnNotices": 0,
+            "shareHealed": 1
+          },
+          "healing": {
+            "rule": "coverage",
+            "healed": 99000,
+            "healedCovered": 71010,
+            "healedExhausted": 27980,
+            "leftUncovered": 10,
+            "healedByTheOldRule": 0,
+            "edgesAHealedVector": 8.683838383838383,
+            "edgesACoveredVector": 8.781396986339953,
+            "edgesAnExhaustedVector": 8.438491779842744,
+            "edgesAVectorLeftUncovered": 2.4,
+            "edgesAVectorHealedByTheOldRule": 0,
+            "healedWithNoEdge": 4776,
+            "blocksCrossedAHealedVector": 5.52369696969697
+          },
+          "badlyConnected": 163,
+          "cost": {
+            "crossCpuSeconds": 605.7433377360003,
+            "ownSearchCpuSeconds": 0.20729400399999992,
+            "blocks": 3963,
+            "vectorsCrossedABlock": 647501,
+            "codeDistances": 11444362677,
+            "exactDistances": 41440064,
+            "entriesEntered": 4402102,
+            "entriesOfTheSamePosting": 3179460,
+            "ownSearchesThatDidNotLoadTheirPosting": 0,
+            "recentVectorsThatCrossed": 546846,
+            "nearestThroughTheCentroidGraph": {
+              "searches": 99000,
+              "postingsByBruteForce": 1584000,
+              "postingsAlsoByTheGraph": 1516674,
+              "cpuSeconds": 8.247109749000002
+            }
+          },
+          "healingCpuMsARecentVector": 6.120713451919196,
+          "blocksSince": {
+            "blocks": 133,
+            "postingsABlock": {
+              "mean": 10.68421052631579,
+              "median": 5,
+              "p90": 25,
+              "max": 93
+            },
+            "vectorsThatCrossABlock": {
+              "mean": 21.285714285714285,
+              "median": 14,
+              "p90": 48,
+              "max": 128
+            },
+            "recentThatCrossABlock": {
+              "mean": 19.827067669172934,
+              "median": 14,
+              "p90": 48,
+              "max": 128
+            },
+            "recentThatWaitABlock": {
+              "mean": 0,
+              "median": 0,
+              "p90": 0,
+              "max": 0
+            },
+            "ownSearches": 133,
+            "cpuMsAnOwnSearch": 1.5586015338345858,
+            "cpuMsACrossing": 3.720394383458645
+          },
+          "hidIdleSeconds": 7441.977528333,
+          "unix": 1796078452.968,
+          "seconds": 187.181214625
+        }
+      ],
+      "ended": "healed",
+      "startUnix": 1796078265.786,
+      "startHidIdleSeconds": 7254.837912916,
+      "seconds": 187.182163709
+    }
+  ],
+  "split": {
+    "sizeCase": "1M",
+    "measuringQueries": 1000,
+    "healingQueries": 9000,
+    "syntheticQueries": 20000,
+    "checkpointsOfTheQueries": [
+      0,
+      100,
+      200,
+      500,
+      1000,
+      2000,
+      5000,
+      9000,
+      18000,
+      27000
+    ],
+    "checkpointsOfTheSyntheticSet": [
+      0,
+      500,
+      1000,
+      2000,
+      5000,
+      10000,
+      20000
+    ]
+  },
+  "startHidIdleSeconds": 7048.387271875,
+  "startUnix": 1796078059.341,
+  "syntheticQueries": 20000,
+  "today": {
+    "edges": 8873952,
+    "search": {
+      "grid": [
+        {
+          "ef": 10,
+          "recall": 0.9185,
+          "loads": 12.578
+        },
+        {
+          "ef": 20,
+          "recall": 0.9503,
+          "loads": 18.514
+        },
+        {
+          "ef": 40,
+          "recall": 0.9711,
+          "loads": 28.552
+        },
+        {
+          "ef": 80,
+          "recall": 0.9812,
+          "loads": 44.472
+        },
+        {
+          "ef": 160,
+          "recall": 0.9901,
+          "loads": 71.46
+        },
+        {
+          "ef": 320,
+          "recall": 0.9941,
+          "loads": 115.876
+        }
+      ],
+      "points": [
+        {
+          "target": 0.95,
+          "ef": 20,
+          "recall": 0.9503,
+          "loads": 18.514
+        },
+        {
+          "target": 0.99,
+          "ef": 154,
+          "recall": 0.99,
+          "loads": 69.604
+        }
+      ]
+    },
+    "vectorsWithNoEdge": 47508
+  },
+  "vectors": 990000
+}

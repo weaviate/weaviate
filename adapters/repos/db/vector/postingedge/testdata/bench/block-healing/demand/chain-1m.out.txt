@@ -1,0 +1,34 @@
+== 20:30:03 waiting for 900 s of idle (now 1883 s)
+== 2026-11-30 20:30:03 idle for 1883 s
+== no deadline
+== 2026-11-30 20:30:05 demand-r5: r5:centroid:16,r5:centroid:32,r5:own:p95,r5:own:80,r5:own:160,r5:own:p95:old,r5:own:80:cover,r5:own:p95:wide,r5:own:80:wide,r5:own:160:wide,r5:queries,r5:queries:wide,r5:both:p95,r5:both:80,r5:both:160,r5:concentrated,r5:synthetic (idle 1885 s)
+demand-r5 exit 0
+    bench_sim_demand_test.go:1583: r5:own:80:wide: cut, stall, at 0.5 ms, with 0.520 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r5:own:80:wide: cut, stall, at 0.5 ms, 3 checkpoints in 36s
+    bench_sim_demand_test.go:1583: r5:own:160:wide: cut, stall, at 0.5 ms, with 0.585 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r5:own:160:wide: cut, stall, at 0.5 ms, 3 checkpoints in 35s
+--- PASS: TestSimDemand (2198.89s)
+PASS
+== 2026-11-30 21:06:44 demand-r10: r10:centroid:16,r10:centroid:32,r10:own:p95,r10:own:80,r10:own:160,r10:own:80:cover,r10:own:p95:wide,r10:own:80:wide,r10:own:160:wide,r10:queries,r10:queries:wide,r10:both:p95,r10:both:80,r10:both:160,r10:concentrated,r10:synthetic (idle 4084 s)
+demand-r10 exit 0
+    bench_sim_demand_test.go:1583: r10:own:p95:wide: cut, stall, at 0.5 ms, with 0.505 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r10:own:p95:wide: cut, stall, at 0.5 ms, 3 checkpoints in 49s
+    bench_sim_demand_test.go:1583: r10:own:160:wide: cut, stall, at 1 ms, with 1.100 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r10:own:160:wide: cut, stall, at 1 ms, 4 checkpoints in 1m4s
+    bench_sim_demand_test.go:1583: r10:queries:wide: cut, stall, at q200, with 0.534 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r10:queries:wide: cut, stall, at q200, 3 checkpoints in 48s
+    bench_sim_demand_test.go:1583: r10:concentrated: cut, stall, at q18000, with 2.633 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: r10:concentrated: cut, stall, at q18000, 9 checkpoints in 2m58s
+--- PASS: TestSimDemand (2355.17s)
+PASS
+== 2026-11-30 21:45:59 demand-z: z:centroid:16,z:centroid:32,z:own:p95,z:own:80,z:own:160,z:queries,z:boot+own:p95,z:boot+own:80,z:boot+own:160,z:boot+own:80:wide,z:boot+queries (idle 548 s)
+demand-z exit 0
+    bench_sim_demand_test.go:1583: z:queries: cut, stall, at q200, with 0.003 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: z:queries: cut, stall, at q200, 3 checkpoints in 12s
+    bench_sim_demand_test.go:1583: z:boot+own:80:wide: cut, cost, at 9.4 ms, with 17.427 ms of CPU of healing a recent vector
+    bench_sim_demand_test.go:2052: z:boot+own:80:wide: cut, cost, at 9.4 ms, 8 checkpoints in 33m28s
+--- PASS: TestSimDemand (6260.72s)
+PASS
+reader exit 0 (    2043 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/demand.md)
+touched: r10:both:p95,r10:both:80
+== 2026-11-30 23:30:20 1M, run1m done (idle 6809 s)

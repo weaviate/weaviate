@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, y el veredicto de la parte 2 a las 20:05.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, y la variante por demanda y la mirada barata el 1 de diciembre a las 00:11.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -37,6 +37,7 @@
 - **En tiempo estimado en esta máquina,** una ráfaga de un millón sobre el índice de 10M queda insertada en 3.2 minutos, a un 10 % de las cargas de hoy entre los 6 y los 9 minutos con 8 trabajadores, y asentada en 15. HFresh tarda 3.7 minutos hasta el último insert y 5.5 hasta vaciar sus colas; el insert de hoy, 62.
 - **Construir el índice entero por bloques no llega:** a 10M queda un 37 % y un 185 % por encima en cargas tras cruzar cada posting con sus 256 vecinos.
 - **En régimen sostenido, a 1M, el sanado por bloques completa la calidad con dos formas** (la investigación del 30, partes 1 y 2). Los bloques por centroide solos se quedan entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Completan las dos formas que miran alrededor de cada vector. La regla del lote para todos los recientes cuesta 5.8 ms de CPU por vector y carga tanto como un insert de hoy. Los votos por aristas con umbral 0, más completar a los mal cubiertos, cuestan 6.8 ms y cargan un quinto. Las búsquedas propias del trabajador no completan con menos CPU que un insert de hoy.
+- **La variante por demanda, a 1M, no gana a los bloques por centroide** (1 de diciembre). Desde el 5 % y el 10 % reciente todas acaban dentro de la puerta, y los bloques por centroide acaban con menos CPU, 2.2 ms por vector. Desde cero no llega ninguna. Las queries reales solas sanan el 99 % en una vuelta, pero un puñado de búsquedas desbocadas se lleva la mayor parte de su CPU. **La mirada barata deja cruzar por código:** a 1M, 32 por código recogen el 0.9691 de los 16 más cercanos, y corren los cuatro brazos.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -53,13 +54,15 @@
 - **Un lote devuelve sin error con vectores aún en un búfer** (indexado síncrono, desde v1.15.0). Con vectores con nombre pierde los vectores; con coordenadas, también las coordenadas.
 - **El put y el merge de un objeto suelto no vuelcan el índice de las coordenadas:** tras una caída, el objeto está y ningún filtro por rango lo encuentra. Encontrado el 29.
 - **El borrado de un objeto suelto con índice flat deja su vector:** el último borrado antes de la caída. Encontrado el 29.
+- **Fuera de la PR #14089, del índice de posting-edge: una búsqueda de un vector lejos de todo carga casi todo el índice** con el código de rutado de 512 bits (63 vectores y una query de dbpedia, de 1 509 a 2 925 postings de 4 107). Test rojo en `feat/posting-edge-heal` (`248f9b6721`), sin arreglar: la base está congelada y el arreglo cambia la búsqueda. Encontrado el 1 de diciembre.
 
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos, y la investigación sigue con la variante por demanda y las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
-4. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
-5. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
+3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide; siguen los cuatro brazos de cruzar por código y las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
+4. **Las búsquedas desbocadas de los vectores lejos de todo:** qué arreglo, y si entra en la base congelada o solo en el prototipo.
+5. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
+6. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
 ## Resumen de una página, al 2026-11-22
 
@@ -6649,6 +6652,276 @@ El 3 va en la sección del veredicto, añadido con su hora.
 **Qué espero** (*mío*; reemplaza lo dicho sobre cuatro bloques).
 - **A 1M, sobre cuatro bloques con K = 32:** entre 0.91 y 0.97. **La alternativa intermedia con 32 por bloque:** entre 0.95 y 0.99, casi lo del bloque solo, porque la mayoría de los 16 más cercanos están en el primer bloque.
 - **A 10M:** entre 0.80 y 0.90 sobre cuatro bloques con K = 32, y entre 0.85 y 0.93 con la intermedia.
+
+#### Sanado por bloques, variante por demanda a 1M: desde los recientes el punto de partida ya está dentro de la puerta y nadie gana por milisegundo; acaban dentro todas las que acaban, y la más barata es la de bloques por centroide. Desde cero no llega ninguna. Las queries reales solas sanan el 99 % en una vuelta (1 de diciembre a las 00:11; cadena del 30 de 20:30 a 23:30, y dos corridas tocadas repetidas de 23:34 a 23:40)
+
+**Estado: hecha a 1M, con las 44 corridas pre-registradas** (17 desde el 5 % reciente, 16 desde el 10 % y 11 desde cero).
+- **Dos corridas se tocaron:** `r10:both:p95` y `r10:both:80`. Se repitieron con el mismo binario, sin uso del Mac (`demand-again.sh`).
+  - **Dan las mismas listas y las mismas búsquedas** que la primera vez en las 4 medidas con el mismo trabajo hecho, la final entre ellas (`demand.py --same`), y una CPU de sanar un 2.1 y un 1.0 % mayor.
+  - **Las tablas llevan la repetición.**
+- **El binario es el de la parte 2,** del código de `cb31e76b01` de la rama local de diagnóstico.
+- **Los datos,** en `testdata/bench/block-healing/demand/`.
+
+**Lo que sale.**
+- **Desde el 5 % y el 10 % reciente, la regla pre-registrada no decide.** Gana por milisegundo la que entra antes en la puerta, y el punto de partida ya está dentro: +3.5 y −0.1 %, y +4.3 y +5.9 %, como el punto cero de las 12:02.
+  - **Casi todas salen de la puerta mientras sanan** y vuelven a entrar: lo peor va de +7.1 a +10.0 % a 0.95, y hasta +16.9 % a 0.99 desde el 10 %. Es lo que vio la pasada pequeña de las 20:29: un reciente suelta su lista provisional y sus avisos al entrar en su primer bloque, antes de quedar sanado.
+  - **No salen nunca tres:** la de bloques por centroide con G = 32 desde el 5 % (lo peor, +4.4 y +6.5 %), y la de solo los cubiertos desde los dos puntos de partida.
+  - **Acaban dentro todas las que acaban enteras con la regla de cobertura.** La regla vieja acaba fuera, con +6.9 y +12.4 %, como se vio a las 11:58. Lo que separa a las demás (*mío*, no pre-registrado) es la CPU para acabar y dónde acaban.
+  - **La más barata en acabar es la de bloques por centroide:** 2.20 y 2.17 ms por reciente con G = 16, y 2.78 y 2.72 con G = 32, que además acaba mejor (+1.9 y −7.5 %, y +1.7 y −0.4 %).
+  - **Las búsquedas propias cuestan de 8.5 a 9.8 ms desde el 5 %, y de 2.5 a 5.9 desde el 10 %.** Las queries reales, solas o seguidas de búsquedas propias, de 6.1 a 6.4.
+  - **Casi todo lo que separa esas cifras de los bloques por centroide es un puñado de búsquedas que cargan casi todo el índice** (abajo, y su sección propia). Sin ellas (*mío*, una estimación), las búsquedas propias con ef 20 costarían unos 2.5 ms y las queries reales entre 2.5 y 2.7. Los bloques por centroide siguen siendo los más baratos, por poco.
+- **Desde cero no entra ninguna.**
+  - **A 2 ms, la más cercana es la de bloques por centroide con G = 32:** +26.0 y +65.5 %.
+  - **A 4 ms** (*mío*: una corrida que acabó antes cuenta con lo que dejó), la de G = 32, acabada en 2.34 ms con +18.1 y +46.8 %, y la de arranque y búsquedas propias con ef 80, con +22.6 y +47.5 %, casi empatan. El lector, que solo cuenta las que tienen una medida a 4 ms, da la segunda.
+  - **Sin el arranque por centroide, las búsquedas no arrancan:** las queries reales se estancan sin sanar nada, porque una búsqueda en un índice sin aristas carga un solo posting; las búsquedas propias acaban con un 39 a un 43 % menos de aristas que hoy y sin llegar a 0.95 con ningún ef.
+  - **Con el arranque y la regla ancha** se llega más cerca, a +7.6 y +8.7 %, pero con 17.4 ms por vector: se corta por coste.
+- **La automejora vale como mecanismo único desde los recientes,** por la regla pre-registrada: las queries reales, sin búsquedas propias, dejan sanado el 99.1 y el 99.2 % de los recientes en una vuelta de 9 000 queries. Con tres matices:
+  - **Tras 1 000 queries, solo el 41 %.**
+  - **El 28 y el 29 % de los sanados lo son por agotamiento:** 8 bloques sin quedar cubiertos.
+  - **Su CPU, 6.4 y 6.1 ms, es en su mayor parte de una sola query** de las 9 000 (abajo).
+- **Desde cero, las queries solas no valen:** no arrancan sin el arranque por centroide, y con él sanan el 99.2 % en una vuelta, pero quedan en +22.1 y +50.1 %.
+
+**Las tablas.** «Lo peor durante el sanado» es la medida de más cargas a 0.95 y a 0.99 de toda la corrida. «Estancada» es el corte por estancamiento pre-registrado: dos medidas seguidas que ni bajan las cargas un 2 % ni suben la cobertura un punto, estando fuera.
+
+**Desde el 5 % reciente.**
+
+| corrida | acabó | CPU de sanar al acabar, ms por reciente | 0.95 frente a hoy al acabar | 0.99 | lo peor durante el sanado, 0.95 y 0.99 | recall con ef 20 y con ef 160 frente a hoy, al acabar | sanados: por cobertura, agotados, sin cubrir | aristas frente a hoy | tocada |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A. por centroide, G = 16 (`r5:centroid:16`) | entera | 2.20 | +1.6 % | −4.3 % | +7.8 % y +7.0 % | −0.0010 y +0.0005 | – | −0.2 % | no |
+| A. por centroide, G = 32 (`r5:centroid:32`) | entera | 2.78 | +1.9 % | −7.5 % | +4.4 % y +6.5 % | −0.0004 y +0.0006 | – | −0.2 % | no |
+| B. búsquedas propias, ef 20 (`r5:own:p95`) | entera | 9.84 | +1.8 % | −1.7 % | +7.3 % y +9.3 % | −0.0011 y +0.0001 | 37 611, 11 758, 131 | −0.5 % | no |
+| B. búsquedas propias, ef 80 (`r5:own:80`) | entera | 8.45 | +2.0 % | −0.6 % | +7.4 % y +1.0 % | −0.0008 y +0.0003 | 44 522, 4 929, 49 | −0.5 % | no |
+| B. búsquedas propias, ef 160 (`r5:own:160`) | entera | 8.47 | +1.9 % | −0.2 % | +7.3 % y +3.0 % | −0.0012 y +0.0004 | 46 402, 3 075, 23 | −0.4 % | no |
+| B. ef 20, regla vieja (`r5:own:p95:old`) | entera | 1.22 | +6.9 % | +12.4 % | +7.3 % y +12.4 % | −0.0034 y −0.0012 | 49 500 por la regla vieja | −3.1 % | no |
+| B. ef 80, solo los cubiertos (`r5:own:80:cover`) | entera | 12.02 | +4.6 % | +5.2 % | +4.6 % y +5.2 % | −0.0019 y −0.0006 | 48 038, 0, 1 462 | −0.3 % | no |
+| B. ef 20, regla ancha (`r5:own:p95:wide`) | entera | 15.34 | +1.9 % | −0.8 % | +7.4 % y +6.8 % | −0.0010 y +0.0004 | 29 657, 19 033, 810 | −0.2 % | no |
+| B. ef 80, regla ancha (`r5:own:80:wide`) | estancada | 0.52 | +7.2 % | −0.5 % | +7.2 % y −0.1 % | −0.0032 y +0.0000 | 74, 0, 0 | −0.1 % | no |
+| B. ef 160, regla ancha (`r5:own:160:wide`) | estancada | 0.59 | +7.3 % | −0.8 % | +7.3 % y +0.8 % | −0.0030 y +0.0003 | 255, 0, 0 | +0.1 % | no |
+| C. queries reales (`r5:queries`) | entera | 6.44 | +4.6 % | +0.5 % | +7.7 % y +6.3 % | −0.0018 y +0.0000 | 35 206, 14 206, 0 | −0.6 % | no |
+| C. queries reales, regla ancha (`r5:queries:wide`) | entera | 19.00 | +1.9 % | −1.4 % | +7.7 % y +6.3 % | −0.0012 y +0.0005 | 35 387, 13 806, 0 | −0.2 % | no |
+| D. queries y después ef 20 (`r5:both:p95`) | entera | 6.39 | +4.6 % | +0.5 % | +7.7 % y +6.4 % | −0.0018 y +0.0000 | 35 247, 14 237, 16 | −0.6 % | no |
+| D. queries y después ef 80 (`r5:both:80`) | entera | 6.34 | +4.6 % | +0.5 % | +7.7 % y +6.4 % | −0.0018 y +0.0000 | 35 273, 14 213, 14 | −0.6 % | no |
+| D. queries y después ef 160 (`r5:both:160`) | entera | 6.36 | +4.6 % | +0.5 % | +7.7 % y +6.4 % | −0.0018 y +0.0000 | 35 377, 14 118, 5 | −0.6 % | no |
+| E. concentradas (`r5:concentrated`) | entera | 2.71 | +4.3 % | +3.6 % | +7.5 % y +4.7 % | −0.0027 y −0.0002 | 7 012, 23 379, 0 | −0.9 % | no |
+| F. sintético (`r5:synthetic`) | entera | 2.95 | +4.4 % | +0.5 % | +7.7 % y +6.8 % | −0.0035 y +0.0003 | 32 622, 16 813, 0 | −0.7 % | no |
+
+**Desde el 10 % reciente.**
+
+| corrida | acabó | CPU de sanar al acabar, ms por reciente | 0.95 frente a hoy al acabar | 0.99 | lo peor durante el sanado, 0.95 y 0.99 | recall con ef 20 y con ef 160 frente a hoy, al acabar | sanados: por cobertura, agotados, sin cubrir | aristas frente a hoy | tocada |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A. por centroide, G = 16 (`r10:centroid:16`) | entera | 2.17 | +4.8 % | +0.8 % | +7.4 % y +13.0 % | −0.0032 y +0.0001 | – | −0.4 % | no |
+| A. por centroide, G = 32 (`r10:centroid:32`) | entera | 2.72 | +1.7 % | −0.4 % | +7.8 % y +10.3 % | −0.0018 y +0.0004 | – | −0.3 % | no |
+| B. búsquedas propias, ef 20 (`r10:own:p95`) | entera | 2.50 | +4.0 % | +6.8 % | +7.2 % y +15.8 % | −0.0033 y −0.0004 | 63 138, 35 813, 49 | −1.1 % | no |
+| B. búsquedas propias, ef 80 (`r10:own:80`) | entera | 4.37 | +4.0 % | +0.4 % | +7.3 % y +16.9 % | −0.0028 y −0.0001 | 84 356, 14 615, 29 | −0.9 % | no |
+| B. búsquedas propias, ef 160 (`r10:own:160`) | entera | 5.93 | +1.5 % | +0.5 % | +7.1 % y +8.9 % | −0.0008 y +0.0000 | 91 414, 7 583, 3 | −0.7 % | no |
+| B. ef 80, solo los cubiertos (`r10:own:80:cover`) | entera | 7.25 | +1.7 % | +4.4 % | +4.9 % y +8.7 % | −0.0021 y −0.0002 | 97 082, 0, 1 918 | −0.7 % | no |
+| B. ef 20, regla ancha (`r10:own:p95:wide`) | estancada | 0.50 | +6.9 % | +16.2 % | +6.9 % y +16.2 % | −0.0038 y −0.0015 | 7, 0, 0 | −2.0 % | no |
+| B. ef 80, regla ancha (`r10:own:80:wide`) | entera | 8.06 | +1.6 % | −0.3 % | +7.2 % y +14.2 % | −0.0013 y +0.0003 | 78 852, 19 956, 192 | −0.3 % | no |
+| B. ef 160, regla ancha (`r10:own:160:wide`) | estancada | 1.10 | +7.2 % | +6.7 % | +7.2 % y +7.0 % | −0.0041 y −0.0008 | 918, 0, 0 | −0.4 % | no |
+| C. queries reales (`r10:queries`) | entera | 6.08 | +4.5 % | +4.6 % | +9.7 % y +12.6 % | −0.0031 y −0.0004 | 70 906, 27 897, 0 | −1.1 % | no |
+| C. queries reales, regla ancha (`r10:queries:wide`) | estancada | 0.53 | +9.5 % | +12.6 % | +9.5 % y +12.6 % | −0.0049 y −0.0017 | 349, 0, 0 | −1.8 % | no |
+| D. queries y después ef 20 (`r10:both:p95`) | entera | 6.23 | +4.5 % | +4.6 % | +9.3 % y +12.7 % | −0.0031 y −0.0004 | 70 951, 28 038, 11 | −1.1 % | no |
+| D. queries y después ef 80 (`r10:both:80`) | entera | 6.12 | +4.5 % | +4.6 % | +10.0 % y +12.7 % | −0.0031 y −0.0004 | 71 010, 27 980, 10 | −1.1 % | no |
+| D. queries y después ef 160 (`r10:both:160`) | entera | 6.06 | +4.5 % | +4.6 % | +10.0 % y +12.7 % | −0.0031 y −0.0004 | 71 089, 27 907, 4 | −1.1 % | no |
+| E. concentradas (`r10:concentrated`) | estancada | 2.63 | +7.3 % | +8.7 % | +7.4 % y +8.7 % | −0.0036 y −0.0013 | 14 052, 45 972, 0 | −1.5 % | no |
+| F. sintético (`r10:synthetic`) | entera | 2.82 | +4.3 % | +0.7 % | +7.3 % y +7.3 % | −0.0036 y −0.0001 | 65 370, 33 512, 0 | −1.2 % | no |
+
+**Desde cero.** A 2 y a 4 ms, la primera medida con esa CPU o más; la que acabó antes, con lo que dejó al acabar (marcado).
+
+| corrida | acabó | a 2 ms: 0.95 y 0.99 frente a hoy | a 4 ms | al acabar: CPU, ms por vector | 0.95 | 0.99 | recall con ef 20 y con ef 160 frente a hoy | aristas frente a hoy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A. por centroide, G = 16 (`z:centroid:16`) | entera | +25.4 % y +114.3 % (acabó en 1.75 ms) | +25.4 % y +114.3 % (acabó en 1.75 ms) | 1.75 | +25.4 % | +114.3 % | −0.0167 y −0.0102 | +4.7 % |
+| A. por centroide, G = 32 (`z:centroid:32`) | entera | +26.0 % y +65.5 % | +18.1 % y +46.8 % (acabó en 2.34 ms) | 2.34 | +18.1 % | +46.8 % | −0.0132 y −0.0046 | +6.4 % |
+| B. búsquedas propias, ef 20 (`z:own:p95`) | entera | no llega y no llega (acabó en 1.14 ms) | no llega y no llega (acabó en 1.14 ms) | 1.14 | no llega | no llega | −0.2153 y −0.1704 | −43.2 % |
+| B. búsquedas propias, ef 80 (`z:own:80`) | entera | no llega y no llega (acabó en 1.85 ms) | no llega y no llega (acabó en 1.85 ms) | 1.85 | no llega | no llega | −0.1591 y −0.1426 | −38.8 % |
+| B. búsquedas propias, ef 160 (`z:own:160`) | entera | no llega y no llega | no llega y no llega (acabó en 2.42 ms) | 2.42 | no llega | no llega | −0.1636 y −0.1457 | −39.7 % |
+| C. queries reales (`z:queries`) | estancada | no llega y no llega (acabó en 0.00 ms) | no llega y no llega (acabó en 0.00 ms) | 0.00 | no llega | no llega | −0.5381 y −0.5779 | −100.0 % |
+| B. arranque y ef 20 (`z:boot+own:p95`) | entera | +54.4 % y +127.4 % | +41.2 % y +85.4 % (acabó en 2.94 ms) | 2.94 | +41.2 % | +85.4 % | −0.0193 y −0.0107 | +4.4 % |
+| B. arranque y ef 80 (`z:boot+own:80`) | entera | +58.9 % y +142.4 % | +22.6 % y +47.5 % | 4.25 | +15.3 % | +38.1 % | −0.0109 y −0.0047 | +5.7 % |
+| B. arranque y ef 160 (`z:boot+own:160`) | entera | +67.0 % y +127.6 % | +38.9 % y +86.3 % | 5.48 | +18.0 % | +39.3 % | −0.0122 y −0.0040 | +6.4 % |
+| B. arranque y ef 80, regla ancha (`z:boot+own:80:wide`) | por coste | +61.0 % y +142.6 % | +35.5 % y +78.8 % | 17.43 | +7.6 % | +8.7 % | −0.0058 y −0.0005 | +7.8 % |
+| C. arranque y queries reales (`z:boot+queries`) | entera | +54.2 % y +151.4 % | +24.3 % y +50.0 % | 6.28 | +22.1 % | +50.1 % | −0.0136 y −0.0067 | +5.1 % |
+
+**Automejora** (C, E y F): tras 1 000 queries, tras 9 000 (una vuelta al juego de sanar; el concentrado se repite cada 476, y el sintético, de 20 000, se lee a 10 000), y al acabar.
+
+| corrida | tras 1 000: sanados, 0.95 y 0.99 frente a hoy | tras 9 000 (el sintético, 10 000): sanados, 0.95 y 0.99 | disparan en el último tramo | al acabar: sanados, 0.95, 0.99, CPU de sanar |
+| --- | --- | --- | --- | --- |
+| C. queries reales (`r5:queries`) | 41.0 %, +4.1 %, +2.1 % | 99.1 %, +4.6 %, +0.5 % | 359 de 4 000 | 99.8 %, +4.6 %, +0.5 %, 6.44 ms |
+| C. queries reales, regla ancha (`r5:queries:wide`) | 9.3 %, +4.2 %, +2.0 % | 96.2 %, +1.9 %, −1.4 % | 1 588 de 4 000 | 99.4 %, +1.9 %, −1.4 %, 19.00 ms |
+| E. concentradas (`r5:concentrated`) | 26.4 %, +4.3 %, +3.6 % | 61.4 %, +4.3 %, +3.6 % | 0 de 4 000 | 61.4 %, +4.3 %, +3.6 %, 2.71 ms |
+| F. sintético (`r5:synthetic`) | 41.5 %, +4.3 %, +2.0 % | 98.9 %, +4.4 %, +0.5 % | 630 de 5 000 | 99.9 %, +4.4 %, +0.5 %, 2.95 ms |
+| C. queries reales (`r10:queries`) | 41.0 %, +4.4 %, +6.3 % | 99.2 %, +4.5 %, +4.6 % | 399 de 4 000 | 99.8 %, +4.5 %, +4.6 %, 6.08 ms |
+| C. queries reales, regla ancha (`r10:queries:wide`) | – | – | – | 0.4 %, +9.5 %, +12.6 %, 0.53 ms |
+| E. concentradas (`r10:concentrated`) | 26.4 %, +7.3 %, +8.7 % | 60.6 %, +7.3 %, +8.7 % | 0 de 4 000 | 60.6 %, +7.3 %, +8.7 %, 2.63 ms |
+| F. sintético (`r10:synthetic`) | 41.1 %, +7.0 %, +6.0 % | 98.9 %, +4.4 %, +4.2 % | 680 de 5 000 | 99.9 %, +4.3 %, +0.7 %, 2.82 ms |
+| C. queries reales (`z:queries`) | – | – | – | 0.0 %, no llega, no llega, 0.00 ms |
+| C. arranque y queries reales (`z:boot+queries`) | 44.0 %, +54.2 %, +151.4 % | 99.2 %, +22.1 %, +50.1 % | 498 de 4 000 | 99.9 %, +22.1 %, +50.1 %, 6.28 ms |
+
+**Las búsquedas que cargan casi todo el índice.** Lo que se vio en la cadena:
+- **Algunos bloques tienen entre 2 000 y 3 350 postings,** de 4 107. Una búsqueda con ef 20 carga 18.5 de media.
+  - **Una query del juego de sanar,** la 3842, cargó 2 917 en cada vuelta, en todas las corridas con queries reales.
+  - **Algunas búsquedas propias** desde recientes hicieron lo mismo, y algunos vectores del juego sintético.
+- **El diagnóstico está en su sección propia, la siguiente.** Esas búsquedas son las de vectores lejos de todo el índice; las desboca el código de rutado de 512 bits; hay un test rojo, y no se arregla aquí.
+- **Lo que pesa en la CPU de las corridas, estimado** (*mío*). En cada tramo entre dos medidas con un bloque de más de 1 000 postings, tomo como suyo ese bloque mayor: sus distancias por código son las de sus vectores que cruzan por los miembros de sus postings. De ahí, su parte de la CPU del tramo.
+
+| corrida | CPU de sanar al acabar, ms por reciente | de ella, en los bloques de más de 1 000 postings | lo demás |
+| --- | --- | --- | --- |
+| `r5:own:p95` | 9.84 | 7.36 | 2.48 |
+| `r5:own:80` | 8.45 | 4.12 | 4.34 |
+| `r5:own:160` | 8.47 | 2.55 | 5.92 |
+| `r5:queries` | 6.44 | 3.78 | 2.66 |
+| `r5:both:80` | 6.34 | 3.71 | 2.62 |
+| `r5:synthetic` | 2.95 | 0.23 | 2.72 |
+| `r10:own:160` | 5.93 | 1.12 | 4.82 |
+| `r10:queries` | 6.08 | 3.54 | 2.54 |
+| `r10:both:80` | 6.12 | 3.59 | 2.53 |
+| `z:boot+queries` | 6.28 | 3.22 | 3.06 |
+
+- **Es una cota gruesa:** supone un solo bloque grande por tramo, y no resta la búsqueda que lo carga, que es poca CPU al lado de su cruce.
+- **Las corridas sin bloques así,** como `r10:own:p95` (2.50 ms) y las de bloques por centroide, no cambian.
+
+**El ef de las búsquedas propias en las partes 3 y 4.** La regla de la enmienda de las 09:54: el que llegue antes a la puerta en CPU por reciente; si ninguno llega, el que quede más cerca a 2 y a 4 ms.
+- **Desde los recientes, ninguno llega,** porque ya están dentro al empezar.
+- **Desde cero, con el arranque:** a 2 ms queda más cerca el ef de 0.95 (+54.4 y +127.4 %, frente a +58.9 y +142.4 % con 80); a 4 ms, el 80 (+22.6 y +47.5 %; el de 0.95 había acabado en 2.94 ms con +41.2 y +85.4 %).
+- **La regla no dice qué hacer si los dos puntos no coinciden. Elijo el 80** (*mío*):
+  - a 4 ms la diferencia es grande, y a 2 ms pequeña;
+  - acaba el mejor de los tres desde cero (+15.3 y +38.1 %);
+  - y desde el 10 % reciente acaba con +0.4 % a 0.99, donde el de 0.95 acaba con +6.8 %.
+- **En la parte 4,** la política por demanda lleva el arranque por centroide, como dijo la enmienda de las 11:58.
+
+**La latencia estimada del punto cero, al lado de la de HFresh al mismo recall.**
+- **La nuestra:** las cargas del punto cero de las 12:02, con la recta de la parte 4 (en caliente 0.20 ms más 0.059 por carga; en frío 2.21 más 0.123).
+- **La de HFresh:** medida, p50 con 1 hilo, como en un nodo, a 1M (enmienda 7, cronometrada la noche del 19 al 20, primera ronda).
+
+| estado | 0.95, en caliente | en frío | 0.99, en caliente | en frío |
+| --- | --- | --- | --- | --- |
+| el índice de hoy | 1.29 ms | 4.49 ms | 4.31 ms | 10.77 ms |
+| el 5 % reciente solo con lista provisional y avisos | 1.33 | 4.57 | 4.30 | 10.76 |
+| el 10 % reciente solo con lista provisional y avisos | 1.34 | 4.58 | 4.55 | 11.28 |
+| el 5 % reciente sin lista ni avisos | 1.39 | 4.68 | 5.52 | 13.30 |
+| el 10 % reciente sin lista ni avisos | 1.49 | 4.91 | 6.49 | 15.33 |
+| sin ninguna arista ni aviso | no llega | no llega | no llega | no llega |
+| **HFresh, postings uno a uno** | **3.40** | **51.96** | **15.21** | **182.11** |
+| HFresh leyendo de 8 en 8, que no es producto | 2.75 | 14.57 | 11.70 | 47.07 |
+
+- **Con avisos, el índice a medio sanar quedaría entre 2.5 y 3.5 veces por debajo de HFresh en caliente, y entre 11 y 17 veces en frío,** el mismo orden que el índice de hoy.
+- **Sin ninguna arista no llega a 0.95:** se queda en 0.41 de recall.
+- **No es comparable del todo:**
+  - **La nuestra es estimada** con una recta por dos puntos del índice crecido, y fuera de su tramo de cargas extrapola; la de HFresh, medida.
+  - **Las queries no son las mismas:** las 1 000 de siempre aquí, y las 5 000 con que HFresh comprobó su recall.
+
+**La enmienda de los avisos, redactada a las 21:22, no se corre.**
+- **Su condición:** que, de las 14 corridas por búsqueda con la regla estrecha desde el 5 % y el 10 % (las búsquedas propias con los tres ef, las queries y las combinadas), más de la mitad se cortaran por estancamiento en sus tres primeras medidas tras salir de la puerta.
+- **No se cortó ninguna de las 14.** Se cortaron por estancamiento cinco de regla ancha, las concentradas desde el 10 % y, desde cero, las queries solas.
+
+**Frente a lo que esperaba** (pre-registro de las 08:24).
+- **«Con recientes, por milisegundo gana la búsqueda, con entre un 30 y un 50 % menos de CPU que los bloques por centroide»:** no. No hay a dónde llegar desde dentro de la puerta. Y en CPU para acabar, los bloques por centroide gastan menos, también sin las búsquedas desbocadas.
+- **«Desde cero también gana, y sigue lejos de hoy a 4 ms»:** lejos, sí: a 4 ms, de +18 a +39 % a 0.95. Que gane, no: a 2 ms queda más cerca la de bloques por centroide, y a 4 ms casi empatan.
+- **«Automejora a 1M: tras 1 000 queries, entre el 80 y el 95 % sanado»:** no, el 41 %.
+- **«Las queries dejan de disparar casi todas tras una vuelta»:** sí. En la segunda vuelta disparan 127 de 9 000, y en la tercera 30.
+- **«Las regiones que nadie consulta se quedan sobre avisos»:** a medias.
+  - **Con las queries concentradas,** lo de dentro de las regiones queda sanado desde la query 2 000. Lo de fuera, al 59 y al 58 %: los bloques de las búsquedas de dentro se derraman fuera.
+  - **Siguen sobre avisos** 18 667 recientes desde el 5 % y 37 459 desde el 10 %.
+  - **Desde el 5 % la corrida acaba dentro** (+4.3 y +3.6 %). **Desde el 10 % se estanca fuera** (+7.3 y +8.7 %).
+  - **Que las búsquedas propias las cubran a un coste parecido** no se midió así: las concentradas no llevan búsquedas propias.
+
+**Lo que no es comparable.**
+- **La CPU de las corridas por búsqueda lleva dentro las búsquedas desbocadas.** La cifra sin ellas es una estimación mía.
+- **Una tirada por corrida.** No sé cuánto se mueve la CPU de una tirada a otra; la repetición de las dos tocadas se movió un 1 y un 2 %.
+- **El tiempo de buscar los postings más cercanos de cada reciente** (fuerza bruta sobre los centroides) va fuera de toda CPU, como se pre-registró.
+
+**Lo que sigue.**
+- **Los cuatro brazos de cruzar por código,** que la mirada barata deja correr (dos secciones más abajo). Se pre-registran antes de compilar.
+- **Las partes 3 y 4** con la política por demanda, con ef 80 en las búsquedas propias y, en la 4, el arranque.
+- **La variante a 10M,** en la fase de 10M: corre lo que a 1M no se cortó por coste.
+- **Las búsquedas desbocadas:** escaladas al usuario, con un test rojo. El arreglo es decisión suya.
+
+#### Búsquedas que cargan casi todo el índice: las de vectores lejos de todo, desbocadas por el código de rutado de 512 bits. Un test rojo, sin arreglar (1 de diciembre a las 00:11)
+
+**Cómo salió.** En la cadena de la variante por demanda, algunos bloques tenían entre 2 000 y 3 350 postings, de 4 107, donde una búsqueda con ef 20 carga 18.5. Por la regla de no dejar fallos fuera, lo diagnostico antes de seguir.
+
+**Qué se midió** (`TestSimSearchOutliers`, sin cronometrar, sobre una copia del índice de 1M de las partes 1 y 2).
+- **Cada query del dataset (10 000) y cada vector del índice (990 000) como query,** buscados en el índice de hoy con la búsqueda del índice (`fetchedSearch.run`), con ef 20. Las queries también con 80 y 160, y los vectores con 80.
+- **De cada búsqueda que carga 200 postings o más:** cómo es su vector. Su norma y sus coordenadas a 0, sus distancias exactas a todo el índice, su recall, y sus postings de entrada.
+
+| con ef 20 | búsquedas | postings cargados, media | sin las de 200 o más | p50 | p99 | p99.9 | máximo | de 200 o más | de 1 000 o más |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| las queries del dataset | 10 000 | 19.00 | 18.69 | 13 | 77 | 121 | 2 925 | 2 | 1 |
+| los vectores del índice | 990 000 | 17.86 | 17.71 | 13 | 73 | 117 | 2 801 | 84 | 63 |
+
+**Hay dos poblaciones.**
+- **La cola de las normales llega a 245:** 21 vectores y una query, sin ninguna coordenada a 0, con su décimo vecino a una distancia coseno de 0.17 a 0.20.
+- **Las desbocadas, de 1 509 a 2 925 postings: 63 vectores y la query 3842,** que es del juego de sanar. Todas comparten tres rasgos:
+  - **Tienen de 176 a 225 coordenadas exactamente a 0,** de 1 536. Las normales, ninguna.
+  - **Están lejos de todo el índice:** su vecino más cercano a una distancia coseno de 0.87 a 0.98, y la mediana a 0.94–1.06, casi ortogonales a todo. Un vector normal tiene su décimo vecino a 0.1–0.2.
+  - **50 de los 63 viven en el mismo posting, el 2041** (252 miembros), y entran por él.
+- **Con ef 80 y 160** son las mismas: de 1 000 postings o más, 65 vectores con ef 80, y la query 3842 con los tres ef (3 329 y 3 513).
+
+**El mecanismo, reproducido en un test.**
+- **Para una query casi ortogonal a todo, todas las distancias caen en una banda estrecha.** La 3842 tiene su vecino más cercano a 0.871, el milésimo a 0.899 y la mediana a 0.937.
+- **Los extremos de las aristas se puntúan con el código de rutado,** de 512 bits a 1 536 dimensiones en este índice. Su error es mayor que la banda es ancha.
+- **Cada posting cargado trae miles de extremos nuevos,** y alguno parece siempre más cerca que el candidato ef-ésimo. La regla de parada (ningún posting sin cargar tiene un extremo más cerca que el ef-ésimo) no se cumple hasta que se acaba la frontera.
+- **El test, `TestSearchOfAFarQueryLoadsAboutWhatANearOneDoes`,** en `feat/posting-edge-heal` (`248f9b6721`):
+  - **El índice:** 20 000 vectores de 1 536 dimensiones sobre un subespacio de 16, inclinados hacia una dirección común, como los embeddings reales. **Las queries:** 50 cercanas, sacadas igual, y 20 al azar en todo el espacio.
+  - **Con el código completo,** una query lejana carga 33 postings como mucho, y una cercana 21.
+  - **Con el código de rutado de 512 bits,** una lejana carga 185 de 200, y una cercana 33.
+  - **Lo que exige:** que una lejana no cargue más de 4 veces lo que carga como mucho una cercana. Pasa con el código completo y **falla con el de 512 bits: está rojo a propósito.**
+
+**Por qué importa** (*mío*).
+- **Es la búsqueda del índice,** la misma regla de parada en memoria y en disco, y la base a 1M lleva rutado de 512 bits.
+- **Una query basura lee casi todo el índice.** Con la recta de la parte 4, en frío serían unos 360 ms donde una normal tarda 4.5, y en disco son unas 2 900 lecturas de posting.
+- **Insertar un vector basura cuesta lo mismo,** porque su búsqueda de aristas es igual.
+- **En el sanado por demanda** es la mayor parte de la CPU de las corridas por búsqueda (sección anterior).
+- **No es un artefacto de la simulación:** la query 3842 es del juego de queries del dataset, y los 63 vectores son suyos.
+- **A 10M no lo he mirado.**
+
+**El arreglo no lo aplico: la base está congelada, y cambia la búsqueda.** Opciones (*mías*, sin probar):
+1. **Un tope de postings cargados por búsqueda,** como múltiplo de ef. Por encima del p99.9 de hoy (121 con ef 20, 373 con ef 160) no toca a las búsquedas normales y acota el peor caso.
+2. **Parar cuando unas rondas seguidas no meten nada en los ef mejores.**
+3. **Exigir al extremo un margen bajo el ef-ésimo** del tamaño del error del código de rutado.
+4. **Detectar al insertar los vectores lejos de todo** y tratarlos aparte. No arregla las queries.
+
+**Los datos,** en `testdata/bench/block-healing/outliers/`. Un aviso: en la primera corrida, un fallo mío del diagnóstico dejó sin mirar los vectores de los índices más altos. Una rama del código tomaba la query por su índice en el juego de queries también para los vectores del índice, y su trabajador paraba en silencio. La segunda corrida, solo con ef 20 y ya arreglada, es la de la tabla de vectores; de la primera quedan las cifras con ef 80 y 160.
+
+#### Sanado por bloques, la mirada barata: a 1M, los 32 primeros por código sobre cuatro bloques recogen el 0.9691 de los 16 más cercanos por distancia exacta, y corren los cuatro brazos; a 10M, el 0.8521 (1 de diciembre a las 00:11; corridas del 30 de 23:57 a 00:00)
+
+**Estado: hecha, con la regla enmendada por el usuario antes de compilar.**
+- **Sin cronometrar,** sobre clones: la copia de 1M de las partes 1 y 2 y el índice crecido de 10M.
+- **La muestra:** 10 000 vectores vivos, con semilla 1.
+- **Antes, el humo a 100k:** 0.9527 sobre cuatro bloques con K = 32.
+- **Código, datos y lector** en `testdata/bench/block-healing/coderecall/`.
+
+**A 1M, el código de 1 600 bits (1 536 dimensiones).** Cada celda: la media de la fracción de los 16 más cercanos por distancia exacta que cae entre los K primeros por código, y entre paréntesis el percentil 10 por vector.
+
+| candidatos | por vector | K = 16 | K = 24 | K = 32 | K = 48 | K = 64 | K que llega a 0.94 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **sus cuatro primeros bloques (su posting y los 60 más cercanos): decide** | 15 160 | 0.8100 (0.69) | 0.9293 (0.81) | **0.9691** (0.88) | 0.9923 (0.94) | 0.9972 (1.00) | 26 |
+| el bloque de su semilla (16 postings) | 4 001 | 0.8105 (0.69) | 0.9294 (0.81) | 0.9695 (0.88) | 0.9923 (0.94) | 0.9974 (1.00) | 26 |
+| el mismo bloque, sin los de su posting | 3 743 | 0.7865 (0.69) | 0.9121 (0.81) | 0.9591 (0.88) | 0.9885 (0.94) | 0.9959 (1.00) | 28 |
+
+- **La alternativa intermedia,** 32 por código en cada bloque y leídos exactos al asentarse: 0.9851 (percentil 10, 0.94), con 128 lecturas por reciente. Llega a 0.94 con 21 por bloque, 84 lecturas.
+- **Por la regla del usuario, enmendada: con K = 32 sobre los cuatro bloques se recoge el 0.9691 de media, 0.94 o más. Corren los cuatro brazos:** la regla del lote al 100 % y los votos con umbral 0 más completar, cada uno con las formas (i) y (ii) de las 21:22. Se pre-registran en la sección siguiente, antes de compilar.
+
+**A 10M, solo informa: el código de 832 bits (768 dimensiones).**
+
+| candidatos | por vector | K = 16 | K = 32 | K = 64 | K = 128 | K = 256 | K que llega a 0.94 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sus cuatro primeros bloques | 15 593 | 0.6717 (0.50) | 0.8521 (0.69) | 0.9470 (0.81) | 0.9850 (0.94) | 0.9969 (1.00) | 60 |
+| el bloque de su semilla | 4 104 | 0.6691 (0.50) | 0.8554 (0.69) | 0.9524 (0.88) | 0.9893 (0.94) | 0.9985 (1.00) | 57 |
+| el mismo bloque, sin los de su posting | 3 842 | 0.6391 (0.50) | 0.8313 (0.69) | 0.9416 (0.81) | 0.9871 (0.94) | 0.9984 (1.00) | 64 |
+
+- **La alternativa intermedia:** 0.9344 con 32 por bloque (128 lecturas). Llega a 0.94 con 34 por bloque, 136 lecturas.
+
+**Cómo se lee** (*mío*).
+- **A 1M, guardar 32 por código en toda la pasada no pierde casi nada frente a guardarlos por bloque:** 0.9691 frente a 0.9695 del primer bloque solo. Los 16 más cercanos de los cuatro bloques están casi todos en el primero.
+- **Lo que pierde la forma (ii) con K = 32 es el 3 % de los 16 más cercanos de un cruce,** y la (i), que se queda con los 16 primeros por código, el 19 %. Cuánto de eso llega a las cargas lo dirán los cuatro brazos.
+- **A 10M el código ordena peor,** porque tiene la mitad de bits. Con K = 32 se pierde el 15 %, y hace falta K = 60 para el 0.94.
+
+**Frente a lo que esperaba.**
+- **A 1M, sobre cuatro bloques con K = 32, entre 0.91 y 0.97:** 0.9691, dentro, arriba.
+- **La alternativa intermedia, entre 0.95 y 0.99:** 0.9851, dentro.
+- **En un bloque con K = 16, entre 0.80 y 0.90:** 0.8105, dentro.
+- **A 10M, sobre cuatro bloques con K = 32, entre 0.80 y 0.90:** 0.8521, dentro. **La intermedia, entre 0.85 y 0.93:** 0.9344, algo por encima. **El K que llega a 0.94, entre 48 y 128:** 60, dentro.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

@@ -1,0 +1,98 @@
+#!/bin/bash
+# The cheap look of the 30th: of the 16 nearest by exact distance among the
+# candidates of a crossing, how many fall among the first K by code
+# (bench-report.md, pre-registered at 21:43). Not timed: counts. It runs only
+# with no timed measure on, and is never run next to one.
+# Usage: coderecall.sh <step> [...]
+#   build    gofmt, vet, the no-index test, and a binary of its own
+#            (heal/coderecall.test), so heal/heal.test stays the binary the
+#            chains ran with
+#   smoke    over a clone of the index of 100k, a sample of 500, and the reader
+#   run1m    over a clone of the copy of 1M, the sample of 10 000; it decides
+#   run10m   over a clone of the grown index of 10M, the sample of 10 000; it
+#            informs only
+# Over clones, removed at the end; no index is opened itself.
+#   CODERECALL_SAMPLE   10000   the sample of run1m and run10m
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/coderecall.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+SAMPLE=${CODERECALL_SAMPLE:-10000}
+
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+look() { # out-json index dense sample
+  local out=$1 index=$2 dense=$3 sample=$4
+  date "+== %Y-%m-%d %H:%M:%S the look over $index, a sample of $sample"
+  : > $out
+  (cd $P && env -u PE_DENSE PE_DIR=$index PE_OUT=$out PE_CODERECALL=$sample PE_NOMAINTENANCE=1 \
+    ${dense:+PE_DENSE=1} $B -test.run '^TestSimCodeRecall$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "look exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|coderecall_test.go' ${out%.json}.log
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ &&
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/coderecall-build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/coderecall-build.log) lines in $W/coderecall-build.log)"
+    (cd $P && $B -test.run '^TestSimCodeRecallRanks$' -test.v > $W/coderecall-pieces.log 2>&1)
+    echo "pieces exit $?"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke-coderecall/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-coderecall/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke-coderecall/clone/index || exit 3
+    look $W/smoke-coderecall/coderecall.json $W/smoke-coderecall/clone/index "" 500
+    python3 -I -B $W/coderecall.py $W/smoke-coderecall/coderecall.json --size 100k --decides > $W/smoke-coderecall/coderecall.md 2>&1
+    echo "reader exit $?"
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-coderecall/clone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run1m)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/clonecoderecall
+    find /Volumes/v40bench/sim1m/clonecoderecall -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonecoderecall/index; then
+      look $W/1m/coderecall.json /Volumes/v40bench/sim1m/clonecoderecall/index 1 $SAMPLE
+      python3 -I -B $W/coderecall.py $W/1m/coderecall.json --size 1M --decides > $W/1m/coderecall.md 2>&1
+      echo "reader exit $?"
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/clonecoderecall -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M done"
+    ;;
+  run10m)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/10m /Volumes/v40bench/grow10m/clones/coderecall
+    find /Volumes/v40bench/grow10m/clones/coderecall -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/coderecall/index; then
+      look $W/10m/coderecall.json /Volumes/v40bench/grow10m/clones/coderecall/index "" $SAMPLE
+      python3 -I -B $W/coderecall.py $W/10m/coderecall.json --size 10M > $W/10m/coderecall.md 2>&1
+      echo "reader exit $?"
+    else
+      echo "== 10M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/grow10m/clones/coderecall -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 10M done"
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

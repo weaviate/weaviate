@@ -1,0 +1,66 @@
+#!/bin/bash
+# The searches that load far more postings than the rest (TestSimSearchOutliers):
+# every query of the dataset and every vector of the index searched over the
+# index of today, and what the vectors of the searches over the threshold look
+# like. Not timed: counts. It runs only with no timed measure on. It uses the
+# binary of coderecall.sh build (heal/coderecall.test), the same package.
+# Usage: outlier.sh <step> [...]
+#   smoke    over a clone of the index of 100k, threshold 60
+#   run1m    over a clone of the copy of 1M, threshold 200
+# Over clones, removed at the end; no index is opened itself.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/coderecall.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+look() { # out-json dataset index dense threshold vector-efs
+  local out=$1 data=$2 index=$3 dense=$4 min=$5 vefs=$6
+  date "+== %Y-%m-%d %H:%M:%S the outliers over $index"
+  : > $out
+  (cd $P && env -u PE_DENSE PE_DATASET=$data PE_DIR=$index PE_OUT=$out PE_OUTLIER_MIN=$min PE_OUTLIER_VECTOR_EFS=$vefs \
+    PE_NOMAINTENANCE=1 ${dense:+PE_DENSE=1} $B -test.run '^TestSimSearchOutliers$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "outliers exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|at ef [0-9]+:' ${out%.json}.log
+}
+
+for step in "$@"; do
+  case $step in
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke-outlier/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-outlier/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke-outlier/clone/index || exit 3
+    look $W/smoke-outlier/outlier.json $D10 $W/smoke-outlier/clone/index "" 60 20
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-outlier/clone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run1m)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/cloneoutlier
+    find /Volumes/v40bench/sim1m/cloneoutlier -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/cloneoutlier/index; then
+      look $W/1m/outlier.json $D1 /Volumes/v40bench/sim1m/cloneoutlier/index 1 200 20,80
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/cloneoutlier -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M done"
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

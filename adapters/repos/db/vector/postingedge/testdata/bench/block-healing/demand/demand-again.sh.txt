@@ -1,0 +1,47 @@
+#!/bin/bash
+# Runs again, timed, the runs of the demand chain at 1M (the chain of 20:30 of
+# the 30th) the machine was used during: by the standing rule, what is touched
+# is repeated. It calls demand.sh run1m as it is, with only the group r10 and
+# its two touched runs; the first outputs are kept apart before
+# (heal/1m/demand-first), the outputs of the repeat go to demand-r10-again.*
+# after, the first ones are put back, and the group r10 is merged (the runs
+# repeated in place of the touched) and read with the rest.
+# Run it under caffeinate -i -s.
+#   AGAIN_RUNS   r10:both:p95,r10:both:80
+#   AGAIN_HEAL, AGAIN_DEMAND   for its smoke only: the folder demand.sh writes
+#                in (heal) and the demand.sh it calls
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+H=${AGAIN_HEAL:-$W}
+O=$H/1m
+F=$O/demand-first
+RUNS=${AGAIN_RUNS:-r10:both:p95,r10:both:80}
+DSH=${AGAIN_DEMAND:-$W/demand.sh}
+
+mkdir -p $F
+for f in demand-r5.json demand-r5.log demand-r10.json demand-r10.log demand-z.json demand-z.log demand.md demand-points.json; do
+  cp -p $O/$f $F/$f || { echo "could not keep $f"; exit 3; }
+done
+cp -p $H/demand-1m.out $H/end-demand-1m.txt $F/ || exit 3
+date "+== %Y-%m-%d %H:%M:%S the first outputs kept in $F; again: $RUNS"
+
+DEMAND_1M_GROUPS=r10 DEMAND_1M_R10=$RUNS bash $DSH run1m
+echo "demand.sh exit $?"
+
+mv $O/demand-r10.json $O/demand-r10-again.json
+mv $O/demand-r10.log $O/demand-r10-again.log
+mv $O/demand.md $O/demand-again.md
+mv $O/demand-points.json $O/demand-again-points.json
+mv $H/end-demand-1m.txt $H/end-demand-again-1m.txt
+for f in demand-r10.json demand-r10.log demand.md demand-points.json; do
+  cp -p $F/$f $O/$f
+done
+cp -p $F/end-demand-1m.txt $H/end-demand-1m.txt
+echo "touched again: $(python3 -I -B $W/demand.py $O/demand-r10-again.json --touched)"
+python3 -I -B $W/demand-merge.py $O/demand-r10.json $O/demand-r10-again.json $O/demand-r10-merged.json
+echo "merge exit $?"
+python3 -I -B $W/demand.py $O/demand-r5.json $O/demand-r10-merged.json $O/demand-z.json --zero $O/zero.json --size 1M \
+  --warm 0.20,0.059 --cold 2.21,0.123 --dump $O/demand-final-points.json > $O/demand-final.md 2>&1
+echo "reader exit $? ($(wc -l < $O/demand-final.md) lines in $O/demand-final.md)"
+date "+== %Y-%m-%d %H:%M:%S again done" | tee $H/end-demand-again-done.txt

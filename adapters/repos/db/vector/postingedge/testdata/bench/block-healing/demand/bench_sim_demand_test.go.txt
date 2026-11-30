@@ -1,0 +1,2270 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"context"
+	"math"
+	"math/bits"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+)
+
+// The healing by blocks, the variant by demand: the block is chosen by a
+// search, a simulation (bench-report.md of feat/posting-edge-index, "Sanado
+// por bloques, variante por demanda: el bloque lo elige una búsqueda",
+// pre-registered on 2026-11-30 by the user's order, with the user's amendment
+// of the same morning: the worker's own searches run with three ef). When a
+// search of the index ends, the postings it loaded are noted, and a worker
+// crosses afterwards the recent and the badly connected vectors of those
+// postings against everything loaded, with the rules of the lists of part 1
+// (bench_sim_heal_test.go). Two triggers: the real queries, and searches of
+// the worker's own from the recent vector that has waited longest. The search
+// itself does not change: it neither loads more nor waits for the crossing.
+// Everything happens in the copy in memory; nothing of the index is written.
+//
+// The blocks go one after another. In each, every vector that crosses ranks
+// in parallel, with nothing of the lists read, and the offers are applied
+// afterwards on one thread, in the order of the members of the block: the
+// result does not depend on how the goroutines were scheduled.
+
+// simDemandKeep is the candidates a vector keeps by code in the crossing of
+// what a search loaded, with the kernel of today.
+const simDemandKeep = 64
+
+// simDemandHealed is the entries a crossing has to put into the list of a
+// recent vector for it to stay recent: with fewer it is healed. It is the rule
+// as first written, which runs now only as a comparison (simDemandSpec.Old).
+const simDemandHealed = 2
+
+// The rule of the amendment of 2026-11-30, 11:58 (bench-report.md, "Sanado
+// por bloques: la parte 2 y el punto cero corren a 1M, y una enmienda a la
+// variante por demanda"), by which a recent vector is healed in a run by
+// search and in the arms of part 2 by own searches. It is covered when, of the
+// Nearest postings nearest to it by its own distance to the centroids, its
+// own among them when it is, at most Uncovered have not been in some block in
+// which it crossed; it is exhausted when it has crossed in Exhausted blocks
+// without being covered. Either heals it: its list becomes its edges, as
+// before. The narrow rule is 16, 4 and 8; the wide one, of the order of
+// 13:43 ("la cobertura con un alcance mayor"), 64, 16 and 16.
+type simDemandRule struct {
+	Nearest   int `json:"nearestPostings"`
+	Uncovered int `json:"uncoveredAtMost"`
+	Exhausted int `json:"exhaustedAfterBlocks"`
+}
+
+// simDemandRuleOf is the narrow rule of coverage, or with wide the wide one.
+func simDemandRuleOf(wide bool) simDemandRule {
+	if wide {
+		return simDemandRule{Nearest: 64, Uncovered: 16, Exhausted: 16}
+	}
+	return simDemandRule{Nearest: 16, Uncovered: 4, Exhausted: 8}
+}
+
+// simDemandServes is, in a run with cover, how many of its 16 nearest
+// postings a record must hold for a recent vector to cross in it; the others
+// wait for a record that serves them. Cover goes with the narrow rule only.
+const simDemandServes = 12
+
+// simDemandNoPosting fills the nearest postings of a vector when the copy has
+// fewer live postings than the rule looks at.
+const simDemandNoPosting = math.MaxUint32
+
+// How a recent vector of the start was healed (simDemand.how): not yet, by
+// the rule of coverage (covered, exhausted, or left uncovered when no recent
+// vector is left that has not been the query of an own search), or by the
+// rule as first written; and, with cover, left uncovered still on its
+// provisional list, which no block served (simDemand.keepProvisional).
+const (
+	simDemandHowNone uint8 = iota
+	simDemandHowCovered
+	simDemandHowExhausted
+	simDemandHowLeft
+	simDemandHowOld
+	simDemandHowLeftProvisional
+)
+
+// simDemandKeptProvisional is the origin of an edge that was of the
+// provisional list of a vector settled on it, in a run with cover (the
+// origins of part 1 are simHealInherited...). The tally counts it with those
+// made by blocks; healing counts the vectors apart.
+const simDemandKeptProvisional = simHealByBlocks + 1
+
+// The start of a run from scratch by search with a boot (simDemandSpec.Boot):
+// one pass of blocks by centroid of simDemandBootG postings, with the kernel
+// of today and simDemandBootKeep kept, as part 1 runs them.
+const (
+	simDemandBootG    = 16
+	simDemandBootKeep = 32
+)
+
+// simDemandMarks are the CPU of healing, in ms a recent vector of the start,
+// at which a run measured against CPU is searched.
+var simDemandMarks = []float64{0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8}
+
+// The kinds of a run (simDemandSpec).
+const (
+	simDemandCentroid     = "centroid"
+	simDemandOwn          = "own"
+	simDemandQueries      = "queries"
+	simDemandBoth         = "both"
+	simDemandConcentrated = "concentrated"
+	simDemandSynthetic    = "synthetic"
+)
+
+// The words of a run that are not a kind: the boot before the kind, and the
+// rule as first written, only the covered crossing or the wide rule of
+// coverage after the ef of own (the wide rule after queries too).
+const (
+	simDemandBoot  = "boot+"
+	simDemandOld   = "old"
+	simDemandCover = "cover"
+	simDemandWide  = "wide"
+)
+
+// simDemandSpec is one run, start:[boot+]kind[:x][:old|:cover|:wide]:
+//
+//	start  rX: the index of today with the X % of its vectors that came last
+//	       made recent again, on their provisional lists and their notices;
+//	       z: from scratch, every vector recent and no edge anywhere
+//	kind   centroid:G     the blocks by centroid of part 1, of G postings,
+//	                      threshold 0.5 and the kernel of today
+//	       own:ef         searches of the worker's own from the recent vector
+//	                      that has waited longest among those that have not
+//	                      been the query of one yet, each vector once; then
+//	                      those still recent are settled, left uncovered
+//	       queries        the real queries of the healing set
+//	       both:ef        one lap of the real queries, and then own searches
+//	       concentrated   as queries, with those that fall in ten regions
+//	       synthetic      as queries, with vectors of the index drawn at
+//	                      random
+//	ef     the ef of the own searches: a number, or p95 for the smallest ef
+//	       that gives 0.95 on the index of today, measured in the invocation
+//	boot+  from scratch, before own or queries: one pass of blocks by
+//	       centroid in which every posting is the seed of one block
+//	       (simDemandRun.boot)
+//	old    after the ef of own: the rule as first written, a recent vector
+//	       healed when a crossing puts fewer than simDemandHealed entries into
+//	       its list, and the worker taking the same vector again until then
+//	cover  after the ef of own: only the recent vectors a block covers cross
+//	       in it (simDemandServes)
+//	wide   after the ef of own, or after queries: the wide rule of coverage
+//
+// From scratch only centroid, own and queries run. Every run by search but
+// one with old heals by the rule of coverage (simDemandRule), whose numbers
+// are those of the run: CoverNearest, CoverUncovered, CoverExhausted.
+type simDemandSpec struct {
+	Name  string  `json:"run"`
+	Start string  `json:"start"`
+	Share float64 `json:"recentShare,omitempty"`
+	Kind  string  `json:"kind"`
+	G     int     `json:"postingsABlock,omitempty"`
+	EF    int     `json:"efOfTheOwnSearches,omitempty"`
+	EF95  bool    `json:"ownSearchesAtTheEfOf95,omitempty"`
+	Boot  bool    `json:"bootFirst,omitempty"`
+	Old   bool    `json:"oldHealingRule,omitempty"`
+	Cover bool    `json:"onlyTheCoveredCross,omitempty"`
+	Wide  bool    `json:"wideCoverage,omitempty"`
+	// The numbers of the rule of coverage of a run by search.
+	CoverNearest   int `json:"coverNearestPostings,omitempty"`
+	CoverUncovered int `json:"coverUncoveredAtMost,omitempty"`
+	CoverExhausted int `json:"coverExhaustedAfterBlocks,omitempty"`
+}
+
+func parseSimDemandSpec(t *testing.T, name string) simDemandSpec {
+	t.Helper()
+	parts := strings.Split(name, ":")
+	require.True(t, len(parts) >= 2 && len(parts) <= 4, "run %s: start:[boot+]kind[:x][:old|:cover|:wide]", name)
+	sp := simDemandSpec{Name: name, Start: parts[0], Kind: parts[1]}
+	if kind, boot := strings.CutPrefix(sp.Kind, simDemandBoot); boot {
+		sp.Kind, sp.Boot = kind, true
+	}
+	switch {
+	case sp.Start == "z":
+	case strings.HasPrefix(sp.Start, "r"):
+		percent, err := strconv.ParseFloat(sp.Start[1:], 64)
+		require.NoError(t, err, "run %s", name)
+		require.True(t, percent > 0 && percent < 100, "run %s: the share of recent vectors", name)
+		sp.Share = percent / 100
+	default:
+		t.Fatalf("run %s: the start is z or rX", name)
+	}
+	switch sp.Kind {
+	case simDemandCentroid:
+		require.Len(t, parts, 3, "run %s: the postings of a block", name)
+		g, err := strconv.Atoi(parts[2])
+		require.NoError(t, err, "run %s", name)
+		require.True(t, g >= 2 && g <= simBlockMaxG, "run %s: a block has 2 to %d postings", name, simBlockMaxG)
+		sp.G = g
+	case simDemandOwn, simDemandBoth:
+		require.True(t, len(parts) == 3 || (sp.Kind == simDemandOwn && len(parts) == 4),
+			"run %s: the ef of the own searches, and after it old, cover or wide for own", name)
+		if len(parts) == 4 {
+			switch parts[3] {
+			case simDemandOld:
+				sp.Old = true
+			case simDemandCover:
+				sp.Cover = true
+			case simDemandWide:
+				sp.Wide = true
+			default:
+				t.Fatalf("run %s: the word after the ef is old, cover or wide", name)
+			}
+		}
+		if parts[2] == "p95" {
+			sp.EF95 = true
+			break
+		}
+		ef, err := strconv.Atoi(parts[2])
+		require.NoError(t, err, "run %s", name)
+		require.Positive(t, ef, "run %s: the ef of the own searches", name)
+		sp.EF = ef
+	case simDemandQueries:
+		require.True(t, len(parts) == 2 || (len(parts) == 3 && parts[2] == simDemandWide),
+			"run %s: queries takes nothing after it but wide", name)
+		sp.Wide = len(parts) == 3
+	case simDemandConcentrated, simDemandSynthetic:
+		require.Len(t, parts, 2, "run %s: this kind takes nothing after it", name)
+	default:
+		t.Fatalf("run %s: the kind is one of centroid, own, queries, both, concentrated, synthetic", name)
+	}
+	if sp.Kind != simDemandCentroid {
+		rule := simDemandRuleOf(sp.Wide)
+		sp.CoverNearest, sp.CoverUncovered, sp.CoverExhausted = rule.Nearest, rule.Uncovered, rule.Exhausted
+	}
+	if sp.Start == "z" {
+		require.True(t, sp.Kind == simDemandCentroid || sp.Kind == simDemandOwn || sp.Kind == simDemandQueries,
+			"run %s: from scratch only centroid, own and queries run", name)
+	}
+	if sp.Boot {
+		require.True(t, sp.Start == "z" && (sp.Kind == simDemandOwn || sp.Kind == simDemandQueries),
+			"run %s: only a run from scratch by own searches or by queries boots", name)
+	}
+	return sp
+}
+
+// simDemandSplit is how the queries of a dataset are split, and when the
+// runs by queries are searched, told by how many queries the dataset has.
+// With 10 000 (the dataset of the 1M index): the first 1 000 measure and the
+// other 9 000 heal, in their order. With fewer (1 000, the dataset of the
+// 10M index): the first half measures and the other heals. Synthetic is the
+// vectors of the index drawn at random as queries.
+type simDemandSplit struct {
+	Size      string `json:"sizeCase"`
+	Measure   int    `json:"measuringQueries"`
+	Heal      int    `json:"healingQueries"`
+	Synthetic int    `json:"syntheticQueries"`
+	// QueriesAt and SyntheticAt are the queries run after which a run by
+	// queries, and one with the synthetic set, are searched.
+	QueriesAt   []int `json:"checkpointsOfTheQueries"`
+	SyntheticAt []int `json:"checkpointsOfTheSyntheticSet"`
+}
+
+func simDemandSplitOf(queries int) simDemandSplit {
+	if queries >= 10000 {
+		return simDemandSplit{
+			Size: "1M", Measure: 1000, Heal: queries - 1000, Synthetic: 20000,
+			QueriesAt:   []int{0, 100, 200, 500, 1000, 2000, 5000, 9000, 18000, 27000},
+			SyntheticAt: []int{0, 500, 1000, 2000, 5000, 10000, 20000},
+		}
+	}
+	return simDemandSplit{
+		Size: "10M", Measure: queries / 2, Heal: queries - queries/2, Synthetic: 50000,
+		QueriesAt:   []int{0, 50, 100, 250, 500, 1000, 2000, 4000},
+		SyntheticAt: []int{0, 500, 1000, 2000, 5000, 10000, 20000, 50000},
+	}
+}
+
+// simDemandCapped is a schedule of checkpoints cut at most queries: those up
+// to it, and most itself as the last. With no most, the schedule as it is.
+func simDemandCapped(schedule []int, most int) []int {
+	if most <= 0 || most >= schedule[len(schedule)-1] {
+		return schedule
+	}
+	var out []int
+	for _, at := range schedule {
+		if at < most {
+			out = append(out, at)
+		}
+	}
+	return append(out, most)
+}
+
+// simDemandCand is a candidate a vector that crosses kept and compared
+// exactly: its place among the members of the block, and the distance.
+type simDemandCand struct {
+	at   int32
+	dist float32
+}
+
+// simDemandBlock is what the crossing of one record did: the postings of the
+// record and their members, the vectors that crossed, those of them that
+// were recent, the recent that did not cross because the record does not
+// cover them (only in a run with cover), the recent it left healed and the
+// badly connected it left alone, the distances by code and exact, the entries
+// it put into a list between two postings and those of the same posting,
+// whether the posting of the vector an own search started from had to be
+// added to what the search loaded, and the CPU of the own search and of the
+// crossing, in seconds, user and system, with the system part of that of the
+// crossing apart. With it a driver can advance a clock by the block.
+type simDemandBlock struct {
+	Postings    int
+	Members     int
+	Crossing    int
+	Recent      int
+	Waited      int
+	Healed      int
+	Calmed      int
+	CodeDists   int64
+	ExactDists  int64
+	Entered     int64
+	OwnEntered  int64
+	OwnAdded    bool
+	SearchCPU   float64
+	CrossCPU    float64
+	CrossSystem float64
+}
+
+// simDemand is the state of the variant by demand over the engine of part 1.
+type simDemand struct {
+	h   *simHeal
+	ctx context.Context
+	k   int
+	// limits are the early stops of every run; maxBlocks and maxQueries,
+	// when positive, end a run after so many blocks and cut the schedule of a
+	// run by queries at so many: the caps of a smoke.
+	limits     simHealLimits
+	maxBlocks  int
+	maxQueries int
+
+	// split is how the queries of the dataset are split. queries and truth
+	// measure; today is the index of today searched with them, the reference
+	// of every run, todayEdges its edges and ef95 the smallest ef that gives
+	// it 0.95.
+	split      simDemandSplit
+	queries    [][]float32
+	truth      [][]uint64
+	today      simCurve
+	todayEdges int64
+	ef95       int
+	// healing is the queries that heal; concentrated those of them that fall
+	// in a region, or vectors of the index drawn from the regions
+	// (concentratedDrawn), and synthetic vectors of the index drawn at
+	// random.
+	healing           [][]float32
+	concentrated      [][]float32
+	concentratedDrawn bool
+	synthetic         [][]float32
+	// inRegion tells, by posting, those of the ten regions; regionSeeds are
+	// their seeds and regionSize the postings of each. insideQ and outsideQ
+	// are the measuring queries whose nearest centroid is in a region and
+	// those whose is not, with their neighbors.
+	inRegion    []bool
+	regionSeeds []uint32
+	regionSize  int
+	regionAll   int
+	insideQ     [][]float32
+	insideT     [][]uint64
+	outsideQ    [][]float32
+	outsideT    [][]uint64
+
+	// calm tells, by doc id, the old vectors a crossing put no entry into
+	// the list of: they are badly connected no more, for as long as their
+	// list does not lose an entry. It holds the entries the list had then,
+	// and one more; 0 for a vector that is not left alone. waiting is the
+	// recent vectors of the start in the order they came, and cursor the
+	// first of them that may still be recent.
+	calm    []uint8
+	waiting []uint32
+	cursor  int
+
+	// The rule a recent vector is healed by in a crossing: oldRule tells the
+	// rule as first written (simDemandHealed), and without it the rule of
+	// coverage, with the numbers of rule; coverOnly tells that only the
+	// recent vectors a record covers cross in it (simDemandServes).
+	oldRule   bool
+	coverOnly bool
+	rule      simDemandRule
+	// nearest has, by doc id, the width live postings nearest to the vector
+	// by its own distance to the centroids, nearest first, once known tells
+	// it is found: the centroids and the vectors do not change, so it is
+	// found once an invocation (findNearest). width is the widest rule of the
+	// invocation: a narrower one reads the first of them. detectSeconds is
+	// the time of finding them since the run began, which is in no CPU;
+	// unknown is the working list of those to find; graph is the same looked
+	// for through the centroid graph since the run began, counters only.
+	nearest       []uint32
+	known         []bool
+	width         int
+	detectSeconds float64
+	unknown       []uint32
+	graph         simNearestGraph
+	// seen has, by doc id, a bit for each of the nearest postings of a
+	// recent vector that has been in a block it crossed in; crossings counts
+	// those blocks, and how tells how it was healed (simDemandHowNone...).
+	// They hold for the recent vectors of the start since prepare.
+	seen      []uint64
+	crossings []uint8
+	how       []uint8
+
+	// The record at hand: stamp holds gen for its postings; posts are they,
+	// each once; doc, post and fresh are, by place in the block, the doc id
+	// of a member, the place of its posting and whether it is recent; start
+	// and codes, by posting, where its members begin and their codes;
+	// crossers the places of the vectors that cross; cands and candN what
+	// each kept and compared exactly; put the entries that went into the list
+	// of each member; tops the working memory of the workers.
+	stamp    []uint32
+	gen      uint32
+	posts    []uint32
+	doc      []uint32
+	post     []int32
+	fresh    []bool
+	start    []int
+	codes    [][]uint64
+	crossers []int32
+	cands    []simDemandCand
+	candN    []int32
+	put      []int32
+	tops     []topK
+}
+
+// simDemandArrival is the start of a run from recent vectors: what taking
+// them out and bringing them back did.
+type simDemandArrival struct {
+	Removal simHealRemoval `json:"removal"`
+	Arrival simHealArrival `json:"arrival"`
+}
+
+// begin leaves the copy as a run finds it. From rX: the index of today with
+// the X % of its vectors that came last taken out and brought back, as a
+// round of turnover of part 1 leaves them before it heals: recent, on their
+// provisional lists, with their notices, and the lists that held them with
+// the holes they left. From z: every vector recent, with no list and no
+// notice, and no edge anywhere. A run by search has its rule set, and the
+// record of the healing of its recent vectors ready (prepare).
+func (d *simDemand) begin(t *testing.T, sp simDemandSpec) *simDemandArrival {
+	t.Helper()
+	h, s := d.h, d.h.s
+	arm := simHealArm{Name: sp.Name, Theta: 0.5, Kernel: "hoy", G: 8, Keep: simDemandKeep, Holes: simHealHolesEdges}
+	if sp.Kind == simDemandCentroid {
+		arm.G, arm.Keep = sp.G, 32
+	}
+	if sp.Boot {
+		// The G of the plan of the boot pass; nothing else of a run by
+		// search looks at it.
+		arm.G = simDemandBootG
+	}
+	h.start(arm, s.count)
+	clear(d.calm)
+	d.cursor = 0
+	d.oldRule, d.coverOnly, d.detectSeconds, d.graph = sp.Old, sp.Cover, 0, simNearestGraph{}
+	d.rule = simDemandRule{Nearest: sp.CoverNearest, Uncovered: sp.CoverUncovered, Exhausted: sp.CoverExhausted}
+	bySearch := sp.Kind != simDemandCentroid
+	if sp.Start == "z" {
+		clear(s.deg)
+		clear(h.held)
+		d.waiting = append(d.waiting[:0], h.byPlace...)
+		for _, v := range h.byPlace {
+			h.recent[v], h.capacity[v] = true, simNeighbors
+		}
+		for _, p := range s.live {
+			if n := len(s.members[p]); n > 0 {
+				h.recents[p] = uint32(n)
+				h.open++
+			}
+		}
+		if bySearch {
+			d.graph = d.prepare(t, d.waiting)
+		}
+		return nil
+	}
+	n := int(math.Round(sp.Share * float64(s.count)))
+	require.True(t, n > 0 && n < s.count, "run %s: the recent vectors of the start", sp.Name)
+	ids := h.byPlace[s.count-n:]
+	d.waiting = append(d.waiting[:0], ids...)
+	out := &simDemandArrival{Removal: h.remove(ids)}
+	out.Arrival = h.arrive(t, ids)
+	if bySearch {
+		d.graph = d.prepare(t, d.waiting)
+	}
+	return out
+}
+
+// prepare gets the record of the healing of the given recent vectors ready:
+// none has crossed in a block or is healed; and, under the rule of coverage,
+// the nearest postings of each are found, those not found before, and looked
+// for through the centroid graph too, all of them, with as many as the rule
+// looks at: what that took is given back, counters only.
+func (d *simDemand) prepare(t *testing.T, ids []uint32) simNearestGraph {
+	t.Helper()
+	s := d.h.s
+	if d.how == nil {
+		d.seen, d.crossings, d.how = make([]uint64, s.keys), make([]uint8, s.keys), make([]uint8, s.keys)
+	}
+	for _, v := range ids {
+		d.seen[v], d.crossings[v], d.how[v] = 0, 0, simDemandHowNone
+	}
+	if d.oldRule {
+		return simNearestGraph{}
+	}
+	require.True(t, d.rule.Nearest >= 1 && d.rule.Nearest <= d.width && d.rule.Nearest <= 64,
+		"the rule of coverage looks at %d postings, with %d found a vector", d.rule.Nearest, d.width)
+	d.findNearest(ids)
+	return s.graphNearest(t, ids, d.rule.Nearest, func(i int) []uint32 {
+		return d.nearestOf(ids[i])
+	})
+}
+
+// nearestOf is the postings nearest to v that the rule of the run looks at.
+func (d *simDemand) nearestOf(v uint32) []uint32 {
+	return d.nearest[int(v)*d.width : int(v)*d.width+d.rule.Nearest]
+}
+
+// findNearest finds, for those of the given vectors not found before, the
+// width live postings nearest to each by its own distance to the centroids,
+// its own among them when it is: by going through every live centroid, as
+// the completions of part 2 do (simHeal.complete). Its time goes to
+// detectSeconds and to no CPU of healing: an insert has those distances when
+// it assigns the vector.
+func (d *simDemand) findNearest(ids []uint32) {
+	s := d.h.s
+	if d.known == nil {
+		d.nearest, d.known = make([]uint32, s.keys*d.width), make([]bool, s.keys)
+	}
+	d.unknown = d.unknown[:0]
+	for _, v := range ids {
+		if !d.known[v] {
+			d.unknown = append(d.unknown, v)
+		}
+	}
+	if len(d.unknown) == 0 {
+		return
+	}
+	began := time.Now()
+	dot := distancer.NewCosineDistanceProvider()
+	s.parallelBy(len(d.unknown), 16, func(worker, from, to int) {
+		top := &d.tops[worker]
+		for i := from; i < to; i++ {
+			v := d.unknown[i]
+			vector := s.vec(v)
+			top.reset(d.width)
+			for _, q := range s.live {
+				if dist, _ := dot.SingleDist(vector, s.centroids[q]); dist < top.worst() {
+					top.push(uint64(q), dist)
+				}
+			}
+			row := d.nearest[int(v)*d.width : (int(v)+1)*d.width]
+			for j := range row {
+				row[j] = simDemandNoPosting
+			}
+			for j, near := range top.sorted() {
+				row[j] = uint32(near.id)
+			}
+			d.known[v] = true
+		}
+	})
+	d.detectSeconds += time.Since(began).Seconds()
+}
+
+// inBlock has a bit for each of the nearest postings of v the rule looks at
+// that the record at hand holds.
+func (d *simDemand) inBlock(v uint32) uint64 {
+	var mask uint64
+	for i, q := range d.nearestOf(v) {
+		if q != simDemandNoPosting && d.stamp[q] == d.gen {
+			mask |= 1 << uint(i)
+		}
+	}
+	return mask
+}
+
+// serves tells whether the record at hand covers the recent vector v, in a
+// run where only those cross: it holds simDemandServes of its nearest
+// postings or more.
+func (d *simDemand) serves(t *testing.T, v uint32) bool {
+	if !d.known[v] {
+		t.Fatalf("doc id %d: a recent vector whose nearest postings were not found", v)
+	}
+	return bits.OnesCount64(d.inBlock(v)) >= simDemandServes
+}
+
+// judge is the rule of coverage for a recent vector that has just crossed in
+// the record at hand, with its crossings counted already: it notes which of
+// its nearest postings the record holds, and tells how the crossing heals it,
+// covered or exhausted, or simDemandHowNone while it stays recent.
+func (d *simDemand) judge(v uint32) uint8 {
+	d.seen[v] |= d.inBlock(v)
+	switch {
+	case bits.OnesCount64(d.seen[v]) >= d.rule.Nearest-d.rule.Uncovered:
+		return simDemandHowCovered
+	case int(d.crossings[v]) >= d.rule.Exhausted:
+		return simDemandHowExhausted
+	}
+	return simDemandHowNone
+}
+
+// settleLeft settles the recent vectors of the start that are still recent
+// once none is left that has not been the query of an own search: each as a
+// crossing that heals it leaves it, its list its edges, left uncovered. With
+// cover, one that no block served is still on its provisional list, and that
+// list becomes its edges (keepProvisional). It tells how many they were.
+// Under the rule as first written there is none: the own searches go on until
+// no vector is recent.
+func (d *simDemand) settleLeft() int {
+	h := d.h
+	left := 0
+	for _, v := range d.waiting {
+		if !h.recent[v] {
+			continue
+		}
+		how := simDemandHowLeft
+		switch {
+		case h.prov[v] && d.coverOnly:
+			d.keepProvisional(v)
+			how = simDemandHowLeftProvisional
+		case h.prov[v]:
+			// Never with own searches but with cover: the search of a vector
+			// has its posting crossed, which drops the provisional lists of
+			// the posting. As a crossing would, then.
+			h.enter(h.b.postingOf[v])
+		}
+		d.healed(v)
+		d.how[v] = how
+		left++
+	}
+	return left
+}
+
+// enterOne has one recent vector that is still on its provisional list drop
+// it, and its notices with it, as simHeal.enter does for all of those of a
+// posting: in a run with cover, when it crosses in a record that serves it.
+// Its list is made by crossings from here on, of 16 entries.
+func (d *simDemand) enterOne(v uint32) {
+	h, s := d.h, d.h.s
+	for _, u := range s.edges(v) {
+		h.unnotice(u, v)
+	}
+	s.deg[v], h.held[v], h.capacity[v], h.prov[v] = 0, 0, simNeighbors, false
+	h.provLeft[h.b.postingOf[v]]--
+	if len(s.notices) == 0 {
+		s.notices = nil
+	}
+}
+
+// keepProvisional settles off its provisional list a recent vector that no
+// record served, in a run with cover, once the own searches are over: its
+// provisional entries, which are what has kept it findable, become its edges,
+// marked simDemandKeptProvisional, and the notices it left go, as for any
+// vector no longer on a provisional list. The caller heals it after.
+func (d *simDemand) keepProvisional(v uint32) {
+	h, s := d.h, d.h.s
+	for _, u := range s.edges(v) {
+		h.unnotice(u, v)
+	}
+	base := int(v) * simNeighbors
+	for e := 0; e < int(s.deg[v]); e++ {
+		h.origin[base+e] = simDemandKeptProvisional
+	}
+	h.prov[v] = false
+	h.provLeft[h.b.postingOf[v]]--
+	if len(s.notices) == 0 {
+		s.notices = nil
+	}
+}
+
+// bad tells whether a vector is badly connected: old, with no edge or with
+// holes of a quarter of its capacity or more, and no crossing has yet put
+// nothing into its list.
+func (d *simDemand) bad(v uint32) bool {
+	h := d.h
+	if left := d.calm[v]; h.recent[v] || (left != 0 && h.held[v] >= left-1) {
+		return false
+	}
+	limit, n := int(h.capacity[v]), int(h.held[v])
+	return h.s.deg[v] == 0 || 4*(limit-n) >= limit
+}
+
+// somebody tells whether what a search loaded holds somebody to cross: a
+// recent vector or a badly connected one.
+func (d *simDemand) somebody(record []uint32) bool {
+	h, s := d.h, d.h.s
+	for _, p := range record {
+		if h.recents[p] > 0 {
+			return true
+		}
+	}
+	for _, p := range record {
+		for _, id := range s.members[p] {
+			if d.bad(uint32(id)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// search runs the search of the index over the copy, as a query does, at the
+// given ef, and gives the record of the postings it loaded, in the order it
+// loaded them. Nothing of the search changes.
+func (d *simDemand) search(t *testing.T, vector []float32, ef int) []uint32 {
+	t.Helper()
+	s := d.h.s
+	search := &fetchedSearch{
+		ix: s.g.ix, st: s.g.st, rounds: &s.rounds, fetch: s.fetch, grown: true,
+		haloWords: s.g.meta.RoutingCodeWords, ef: ef,
+	}
+	stats := diskSearchStats{KeepLoaded: true}
+	_, _, err := search.run(d.ctx, vector, d.k, nil, &stats)
+	require.NoError(t, err)
+	return stats.Loaded
+}
+
+// healed leaves one recent vector old, as settle leaves those of a posting:
+// its list becomes its edges alone, with the edges it has for capacity.
+func (d *simDemand) healed(v uint32) {
+	h := d.h
+	p := h.b.postingOf[v]
+	h.recent[v] = false
+	if h.arm.Holes == simHealHolesEdges {
+		h.held[v], h.capacity[v] = h.s.deg[v], h.s.deg[v]
+	}
+	h.recents[p]--
+	if h.recents[p] == 0 {
+		h.open--
+	}
+}
+
+// crossRecord crosses a record of postings, those a search loaded: of their
+// members, the recent vectors and the badly connected ones rank with the
+// kernel all the members of all the postings of the record, keep the best,
+// compare them exactly, and every pair compared is offered to the lists of
+// the two, by the rules of the lists of part 1 (simHeal.offer). With
+// coverOnly a recent vector the record does not cover does not cross, and
+// waits on its provisional list and notices if it is still on them, taking
+// no offer; one that crosses drops them alone (enterOne). A recent vector the crossing covers or exhausts (judge) is healed,
+// and old from there on; under the rule as first written, one into whose list
+// the crossing puts fewer than simDemandHealed entries. A badly connected one
+// into whose list it puts none is left alone. The ranking is done on every
+// processor, with no list read; the offers are applied after it on one
+// thread, in the order of the members of the record. It tells what it did,
+// with its CPU.
+func (d *simDemand) crossRecord(t *testing.T, record []uint32) simDemandBlock {
+	t.Helper()
+	h, s := d.h, d.h.s
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+
+	// The postings of the record, each once, and their members. Whoever is
+	// still on a provisional list drops it, with its notices: it ranks here.
+	// With coverOnly only the recent vectors that cross drop theirs, one by
+	// one below: one that waits keeps them, and takes no offer while it is on
+	// them.
+	d.gen++
+	d.posts = d.posts[:0]
+	for _, p := range record {
+		if d.stamp[p] == d.gen || len(s.members[p]) == 0 {
+			continue
+		}
+		d.stamp[p] = d.gen
+		d.posts = append(d.posts, p)
+		if h.provLeft[p] > 0 && !d.coverOnly {
+			h.enter(p)
+		}
+	}
+	d.doc, d.post, d.fresh, d.crossers = d.doc[:0], d.post[:0], d.fresh[:0], d.crossers[:0]
+	d.start, d.codes = d.start[:0], d.codes[:0]
+	blk := simDemandBlock{Postings: len(d.posts)}
+	for j, p := range d.posts {
+		d.start, d.codes = append(d.start, len(d.doc)), append(d.codes, s.codes[p])
+		for _, id := range s.members[p] {
+			v := uint32(id)
+			fresh := h.recent[v]
+			cross := fresh || d.bad(v)
+			if fresh && d.coverOnly {
+				switch {
+				case !d.serves(t, v):
+					// The record does not cover it: it waits for one that
+					// does, on its provisional list if it is still on it.
+					cross = false
+					blk.Waited++
+				case h.prov[v]:
+					d.enterOne(v)
+				}
+			}
+			if cross {
+				d.crossers = append(d.crossers, int32(len(d.doc)))
+			}
+			d.doc, d.post, d.fresh = append(d.doc, v), append(d.post, int32(j)), append(d.fresh, fresh)
+		}
+	}
+	d.start = append(d.start, len(d.doc))
+	blk.Members, blk.Crossing = len(d.doc), len(d.crossers)
+
+	if len(d.crossers) > 0 {
+		// The ranking: every vector that crosses on its own, nothing written
+		// but what it kept.
+		keep, words, quantizer := h.keep, s.words, h.b.quantizer
+		d.cands = resized(d.cands, len(d.crossers)*keep)
+		d.candN = resized(d.candN, len(d.crossers))
+		var failed atomic.Pointer[error]
+		var codeDists, exactDists atomic.Int64
+		inf := float32(math.Inf(1))
+		s.parallelBy(len(d.crossers), 4, func(worker, from, to int) {
+			top := &d.tops[worker]
+			var ranked, compared int64
+			for i := from; i < to; i++ {
+				if failed.Load() != nil {
+					return
+				}
+				la := int(d.crossers[i])
+				j := int(d.post[la])
+				vector := s.vec(d.doc[la])
+				top.reset(keep)
+				worst := inf
+				var mine []uint64
+				var estimator codeEstimator
+				if h.cc {
+					mine = d.codes[j][(la-d.start[j])*words+1 : (la-d.start[j]+1)*words]
+				} else {
+					estimator = quantizer.NewEstimator(vector)
+				}
+				for other := range d.posts {
+					codes, base := d.codes[other], d.start[other]
+					size := d.start[other+1] - base
+					for m := 0; m < size; m++ {
+						if base+m == la {
+							continue
+						}
+						var dist float32
+						if h.cc {
+							dist = compressionhelpers.HammingDistSIMD(mine, codes[m*words+1:(m+1)*words])
+						} else {
+							var err error
+							if dist, err = estimator.Distance(codes[m*words : (m+1)*words]); err != nil {
+								failed.Store(&err)
+								return
+							}
+						}
+						if dist <= worst {
+							top.push(uint64(base+m), dist)
+							worst = top.worst()
+						}
+					}
+				}
+				ranked += int64(len(d.doc) - 1)
+				kept := d.cands[i*keep : i*keep : (i+1)*keep]
+				for _, candidate := range top.items {
+					dist, err := s.g.provider.SingleDist(vector, s.vec(d.doc[candidate.id]))
+					if err != nil {
+						failed.Store(&err)
+						return
+					}
+					kept = append(kept, simDemandCand{at: int32(candidate.id), dist: dist})
+				}
+				d.candN[i] = int32(len(kept))
+				compared += int64(len(kept))
+			}
+			codeDists.Add(ranked)
+			exactDists.Add(compared)
+		})
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		blk.CodeDists, blk.ExactDists = codeDists.Load(), exactDists.Load()
+
+		// The offers, one vector that crosses after another.
+		d.put = resized(d.put, len(d.doc))
+		clear(d.put)
+		for i, at := range d.crossers {
+			la := int(at)
+			j, a := d.post[la], d.doc[la]
+			for _, candidate := range d.cands[i*keep : i*keep+int(d.candN[i])] {
+				lb := int(candidate.at)
+				u := d.doc[lb]
+				// A candidate that waits on its provisional list, with
+				// coverOnly, takes no offer: that list is dropped whole when
+				// it crosses. Without coverOnly no member is on one here.
+				takes := !d.coverOnly || !h.prov[u]
+				if d.post[lb] == j {
+					// Two vectors of one posting are no edge of each other:
+					// the pair only takes a place in the list of a recent one.
+					if d.fresh[la] && h.offer(a, u, candidate.dist, true) {
+						d.put[la]++
+						blk.OwnEntered++
+					}
+					if d.fresh[lb] && takes && h.offer(u, a, candidate.dist, true) {
+						d.put[lb]++
+						blk.OwnEntered++
+					}
+					continue
+				}
+				if h.offer(a, u, candidate.dist, false) {
+					d.put[la]++
+					blk.Entered++
+				}
+				if takes && h.offer(u, a, candidate.dist, false) {
+					d.put[lb]++
+					blk.Entered++
+				}
+			}
+		}
+
+		// Who stops crossing.
+		for _, at := range d.crossers {
+			la := int(at)
+			v := d.doc[la]
+			switch {
+			case d.fresh[la]:
+				blk.Recent++
+				if d.crossings[v] < math.MaxUint8 {
+					d.crossings[v]++
+				}
+				if d.oldRule {
+					if d.put[la] < simDemandHealed {
+						d.healed(v)
+						d.how[v] = simDemandHowOld
+						blk.Healed++
+					}
+					break
+				}
+				if !d.known[v] {
+					t.Fatalf("doc id %d: a recent vector whose nearest postings were not found", v)
+				}
+				if how := d.judge(v); how != simDemandHowNone {
+					d.healed(v)
+					d.how[v] = how
+					blk.Healed++
+				}
+			case d.put[la] == 0:
+				d.calm[v] = h.held[v] + 1
+				blk.Calmed++
+			}
+		}
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	blk.CrossCPU = float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+	blk.CrossSystem = float64(after.SystemNs-before.SystemNs) / 1e9
+	return blk
+}
+
+// ownSearch launches a search of the worker's own from the recent vector
+// that has waited longest among those that have not been the query of one
+// yet, at the given ef, and crosses what it loaded, with the posting of the
+// vector if the search did not load it. Each recent vector is the query of
+// one own search at most: one its search did not heal stays recent, and other
+// blocks may still heal it. Under the rule as first written the worker takes
+// the same vector again until it is healed. It tells what the crossing did,
+// with the CPU of the search and of the crossing, and false when no recent
+// vector is left to start from.
+func (d *simDemand) ownSearch(t *testing.T, ef int) (simDemandBlock, bool) {
+	t.Helper()
+	h, s := d.h, d.h.s
+	for d.cursor < len(d.waiting) && !h.recent[d.waiting[d.cursor]] {
+		d.cursor++
+	}
+	if d.cursor == len(d.waiting) {
+		return simDemandBlock{}, false
+	}
+	v := d.waiting[d.cursor]
+	if !d.oldRule {
+		d.cursor++
+	}
+	before, err := readDiagRusage()
+	require.NoError(t, err)
+	record := d.search(t, slices.Clone(s.vec(v)), ef)
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+	own := h.b.postingOf[v]
+	added := !slices.Contains(record, own)
+	if added {
+		record = append(record, own)
+	}
+	blk := d.crossRecord(t, record)
+	blk.OwnAdded = added
+	blk.SearchCPU = float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+	return blk, true
+}
+
+// nearestPosting gives, for every vector, the live posting whose centroid is
+// nearest to it, by the cosine of the centroids the copy holds.
+func (d *simDemand) nearestPosting(vectors [][]float32) []uint32 {
+	s := d.h.s
+	out := make([]uint32, len(vectors))
+	dot := distancer.NewCosineDistanceProvider()
+	s.parallelBy(len(vectors), 8, func(_, from, to int) {
+		for i := from; i < to; i++ {
+			best, bestDist := uint32(0), float32(math.Inf(1))
+			for _, q := range s.live {
+				dist, _ := dot.SingleDist(vectors[i], s.centroids[q])
+				if dist < bestDist {
+					best, bestDist = q, dist
+				}
+			}
+			out[i] = best
+		}
+	})
+	return out
+}
+
+// sets lays out the regions, the concentrated set and the synthetic one.
+// Ten regions: each a seed posting and its nearest postings by centroid, up
+// to 0.5 % of the live postings; the seeds are the postings nearest to ten
+// healing queries taken at equal steps through the healing set. The
+// concentrated set is the healing queries whose nearest centroid is in a
+// region, in their order; with the dataset of few queries they would be a
+// handful, and it is vectors of the index drawn at random from the postings
+// of the regions instead. The synthetic set is vectors of the index drawn at
+// random. Both draws have a fixed seed.
+func (d *simDemand) sets(t *testing.T) {
+	t.Helper()
+	h, s := d.h, d.h.s
+	nearest := d.nearestPosting(d.healing)
+	d.inRegion = make([]bool, len(s.members))
+	d.regionSize = max(1, int(math.Round(0.005*float64(len(s.live)))))
+	for i := 0; i < 10; i++ {
+		seed := nearest[i*len(d.healing)/10]
+		d.regionSeeds = append(d.regionSeeds, seed)
+		d.inRegion[seed] = true
+		for _, p := range s.near[seed][:min(d.regionSize-1, len(s.near[seed]))] {
+			d.inRegion[p] = true
+		}
+	}
+	var pool []uint32
+	for _, p := range s.live {
+		if !d.inRegion[p] {
+			continue
+		}
+		d.regionAll++
+		pool = append(pool, h.b.ids[p]...)
+	}
+	if d.split.Size == "1M" {
+		for i, p := range nearest {
+			if d.inRegion[p] {
+				d.concentrated = append(d.concentrated, d.healing[i])
+			}
+		}
+	} else {
+		d.concentratedDrawn = true
+		rng := rand.New(rand.NewPCG(43, 11))
+		rng.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+		most := d.split.QueriesAt[len(d.split.QueriesAt)-1]
+		for _, v := range pool[:min(most, len(pool))] {
+			d.concentrated = append(d.concentrated, slices.Clone(s.vec(v)))
+		}
+	}
+	require.NotEmpty(t, d.concentrated, "the concentrated set")
+
+	for i, p := range d.nearestPosting(d.queries) {
+		if d.inRegion[p] {
+			d.insideQ, d.insideT = append(d.insideQ, d.queries[i]), append(d.insideT, d.truth[i])
+		} else {
+			d.outsideQ, d.outsideT = append(d.outsideQ, d.queries[i]), append(d.outsideT, d.truth[i])
+		}
+	}
+
+	drawn := slices.Clone(h.byPlace)
+	rng := rand.New(rand.NewPCG(41, 7))
+	rng.Shuffle(len(drawn), func(i, j int) { drawn[i], drawn[j] = drawn[j], drawn[i] })
+	for _, v := range drawn[:min(d.split.Synthetic, len(drawn))] {
+		d.synthetic = append(d.synthetic, slices.Clone(s.vec(v)))
+	}
+}
+
+// simDemandCoverage is the recent vectors of the start, counted: those
+// healed, those still recent, and of these those still on their provisional
+// list and their notices.
+type simDemandCoverage struct {
+	Vectors   int     `json:"recentVectorsOfTheStart"`
+	Healed    int     `json:"healed"`
+	Recent    int     `json:"stillRecent"`
+	OnNotices int     `json:"stillOnNotices"`
+	Share     float64 `json:"shareHealed"`
+}
+
+func (c *simDemandCoverage) add(recent, prov bool) {
+	c.Vectors++
+	switch {
+	case !recent:
+		c.Healed++
+	case prov:
+		c.Recent++
+		c.OnNotices++
+	default:
+		c.Recent++
+	}
+}
+
+func (c *simDemandCoverage) share() {
+	if c.Vectors > 0 {
+		c.Share = float64(c.Healed) / float64(c.Vectors)
+	}
+}
+
+// coverage counts the recent vectors of the start: all of them, and those of
+// the postings of the regions and of the others.
+func (d *simDemand) coverage() (all, inside, outside simDemandCoverage) {
+	h := d.h
+	for _, v := range d.waiting {
+		recent, prov := h.recent[v], h.prov[v]
+		all.add(recent, prov)
+		if d.inRegion[h.b.postingOf[v]] {
+			inside.add(recent, prov)
+		} else {
+			outside.add(recent, prov)
+		}
+	}
+	all.share()
+	inside.share()
+	outside.share()
+	return all, inside, outside
+}
+
+// badlyConnected counts the old vectors of the copy that are badly
+// connected.
+func (d *simDemand) badlyConnected() int {
+	s := d.h.s
+	workers := runtime.GOMAXPROCS(0)
+	counts := make([]int, workers)
+	s.parallelBy(len(s.live), 16, func(worker, from, to int) {
+		for i := from; i < to; i++ {
+			for _, id := range s.members[s.live[i]] {
+				if d.bad(uint32(id)) {
+					counts[worker]++
+				}
+			}
+		}
+	})
+	total := 0
+	for _, n := range counts {
+		total += n
+	}
+	return total
+}
+
+// simDemandCost is what the healing of a run took so far: the CPU of the
+// crossings and of the worker's own searches, in seconds, user and system;
+// the blocks crossed; the vectors that crossed, counted once a block; the
+// distances by code and exact; the entries put into the lists, between two
+// postings and of the same posting; and the own searches that did not load
+// the posting of the vector they started from. In a run by search, also: the
+// recent vectors that crossed and, with cover, those that waited, summed over
+// the blocks; and the seconds of finding the nearest postings of the recent
+// vectors, in no CPU. In a run with a boot, the CPU and the blocks of the
+// boot pass, which are in those above too.
+type simDemandCost struct {
+	CrossCPU      float64 `json:"crossCpuSeconds"`
+	SearchCPU     float64 `json:"ownSearchCpuSeconds"`
+	Blocks        int64   `json:"blocks"`
+	Crossed       int64   `json:"vectorsCrossedABlock"`
+	CodeDists     int64   `json:"codeDistances"`
+	ExactDists    int64   `json:"exactDistances"`
+	Entered       int64   `json:"entriesEntered"`
+	OwnEntered    int64   `json:"entriesOfTheSamePosting"`
+	OwnAdded      int64   `json:"ownSearchesThatDidNotLoadTheirPosting"`
+	RecentCrossed int64   `json:"recentVectorsThatCrossed,omitempty"`
+	RecentWaited  int64   `json:"recentVectorsThatWaited,omitempty"`
+	DetectSeconds float64 `json:"nearestPostingsSeconds,omitempty"`
+	BootCPU       float64 `json:"bootCpuSeconds,omitempty"`
+	BootBlocks    int64   `json:"bootBlocks,omitempty"`
+	// The nearest postings of the recent vectors looked for through the
+	// centroid graph too, counters only.
+	Graph *simNearestGraph `json:"nearestThroughTheCentroidGraph,omitempty"`
+}
+
+// simDemandHealing is how the recent vectors of the start that are no longer
+// recent were healed, in a run by search, counted at a checkpoint: by the rule
+// as first written (OldRule), or by the rule of coverage, covered, exhausted
+// after simDemandExhausted blocks, or left uncovered when no recent vector was
+// left that had not been the query of an own search. Of each, the edges a
+// vector has now, in the mean; Edges is that of all of them, NoEdge how many
+// have none, and Crossings the blocks a healed vector crossed in, in the mean.
+type simDemandHealing struct {
+	Rule           string  `json:"rule"`
+	Healed         int     `json:"healed"`
+	Covered        int     `json:"healedCovered"`
+	Exhausted      int     `json:"healedExhausted"`
+	Left           int     `json:"leftUncovered"`
+	OldRule        int     `json:"healedByTheOldRule"`
+	Edges          float64 `json:"edgesAHealedVector"`
+	EdgesCovered   float64 `json:"edgesACoveredVector"`
+	EdgesExhausted float64 `json:"edgesAnExhaustedVector"`
+	EdgesLeft      float64 `json:"edgesAVectorLeftUncovered"`
+	EdgesOld       float64 `json:"edgesAVectorHealedByTheOldRule"`
+	NoEdge         int     `json:"healedWithNoEdge"`
+	Crossings      float64 `json:"blocksCrossedAHealedVector"`
+	// LeftProvisional is those of Left that no record served, in a run with
+	// cover: their provisional lists became their edges.
+	LeftProvisional int `json:"leftUncoveredOnTheirProvisionalList,omitempty"`
+}
+
+// healedSoFar counts how the recent vectors of the start were healed so far.
+func (d *simDemand) healedSoFar() *simDemandHealing {
+	h, s := d.h, d.h.s
+	out := &simDemandHealing{Rule: "coverage"}
+	if d.oldRule {
+		out.Rule = "fewerThan2Entries"
+	}
+	var edges [simDemandHowLeftProvisional + 1]int64
+	var counts [simDemandHowLeftProvisional + 1]int
+	var all, crossings int64
+	for _, v := range d.waiting {
+		if h.recent[v] || !h.present[v] {
+			continue
+		}
+		how, deg := d.how[v], int64(s.deg[v])
+		counts[how]++
+		edges[how] += deg
+		all += deg
+		crossings += int64(d.crossings[v])
+		out.Healed++
+		if deg == 0 {
+			out.NoEdge++
+		}
+	}
+	mean := func(sum int64, n int) float64 {
+		if n == 0 {
+			return 0
+		}
+		return float64(sum) / float64(n)
+	}
+	out.Covered, out.Exhausted = counts[simDemandHowCovered], counts[simDemandHowExhausted]
+	out.OldRule, out.LeftProvisional = counts[simDemandHowOld], counts[simDemandHowLeftProvisional]
+	out.Left = counts[simDemandHowLeft] + out.LeftProvisional
+	out.Edges, out.Crossings = mean(all, out.Healed), mean(crossings, out.Healed)
+	out.EdgesCovered = mean(edges[simDemandHowCovered], out.Covered)
+	out.EdgesExhausted = mean(edges[simDemandHowExhausted], out.Exhausted)
+	out.EdgesLeft = mean(edges[simDemandHowLeft]+edges[simDemandHowLeftProvisional], out.Left)
+	out.EdgesOld = mean(edges[simDemandHowOld], out.OldRule)
+	return out
+}
+
+// simDemandSpread is a count a block, over the blocks since the checkpoint
+// before.
+type simDemandSpread struct {
+	Mean   float64 `json:"mean"`
+	Median int     `json:"median"`
+	P90    int     `json:"p90"`
+	Max    int     `json:"max"`
+}
+
+func simDemandSpreadOf(values []int) simDemandSpread {
+	if len(values) == 0 {
+		return simDemandSpread{}
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	sum := 0
+	for _, v := range sorted {
+		sum += v
+	}
+	n := len(sorted)
+	return simDemandSpread{
+		Mean: float64(sum) / float64(n), Median: sorted[n/2], P90: sorted[min(n-1, n*9/10)], Max: sorted[n-1],
+	}
+}
+
+// simDemandBlocks is the blocks crossed since the checkpoint before: how
+// many, the postings of each and the vectors that crossed in each, and the
+// CPU of an own search and of a crossing, in ms, in the mean. In a run by
+// search also the recent vectors that crossed in each, and those that waited
+// (only with cover).
+type simDemandBlocks struct {
+	Blocks         int              `json:"blocks"`
+	Postings       simDemandSpread  `json:"postingsABlock"`
+	Crossing       simDemandSpread  `json:"vectorsThatCrossABlock"`
+	RecentCrossing *simDemandSpread `json:"recentThatCrossABlock,omitempty"`
+	RecentWaiting  *simDemandSpread `json:"recentThatWaitABlock,omitempty"`
+	OwnSearches    int              `json:"ownSearches"`
+	SearchMs       float64          `json:"cpuMsAnOwnSearch"`
+	CrossMs        float64          `json:"cpuMsACrossing"`
+}
+
+// simDemandRegion is the recall of the measuring queries of one side of the
+// regions: how many they are, and their recall at ef 20 and 160.
+type simDemandRegion struct {
+	Queries int        `json:"queries"`
+	Points  []simPoint `json:"search,omitempty"`
+}
+
+// simDemandCheckpoint is the copy searched and counted at one moment of a
+// run. Label names it: "start"; "0.25 ms" and so on for a run measured
+// against the CPU of healing; "q100" for one measured against the queries
+// run; "lap" when the lap of real queries of a run with both triggers ends;
+// "end", or the early stop that ended the run. Queries, Triggered and
+// OwnSearches are the queries run, those that triggered a crossing and the
+// own searches, so far, and the Since ones since the checkpoint before.
+// Repeated tells that the queries have gone round their set. CPUMs is the CPU
+// of healing so far, crossings and own searches, a recent vector of the
+// start. EdgesOver is the edges of the copy over those of today, in per cent.
+// Inside and Outside are the coverage in the postings of the regions and in
+// the others, and RegionIn and RegionOut the recall of the measuring queries
+// of each side: only in a run with the concentrated set. Healing is how the
+// healed were healed, in a run by search; Boot marks the checkpoint at the
+// end of the boot pass ("boot"), which in a run by queries stands for the one
+// at no query.
+type simDemandCheckpoint struct {
+	Index          int                `json:"index"`
+	Label          string             `json:"label"`
+	Boot           bool               `json:"afterTheBootPass,omitempty"`
+	Queries        int                `json:"queriesRun"`
+	Triggered      int                `json:"queriesThatTriggered"`
+	OwnSearches    int                `json:"ownSearches"`
+	QueriesSince   int                `json:"queriesRunSince"`
+	TriggeredSince int                `json:"queriesThatTriggeredSince"`
+	Repeated       bool               `json:"queriesRepeat,omitempty"`
+	Curve          simCurve           `json:"search"`
+	Gate           bool               `json:"qualityInside"`
+	Lists          simHealLists       `json:"lists"`
+	EdgesOver      float64            `json:"edgesOverTodayPercent"`
+	Coverage       simDemandCoverage  `json:"coverage"`
+	Healing        *simDemandHealing  `json:"healing,omitempty"`
+	Bad            int                `json:"badlyConnected"`
+	Inside         *simDemandCoverage `json:"coverageInsideTheRegions,omitempty"`
+	Outside        *simDemandCoverage `json:"coverageOutsideTheRegions,omitempty"`
+	RegionIn       *simDemandRegion   `json:"measuringQueriesInside,omitempty"`
+	RegionOut      *simDemandRegion   `json:"measuringQueriesOutside,omitempty"`
+	Cost           simDemandCost      `json:"cost"`
+	CPUMs          float64            `json:"healingCpuMsARecentVector"`
+	Blocks         simDemandBlocks    `json:"blocksSince"`
+	Idle           float64            `json:"hidIdleSeconds"`
+	Unix           float64            `json:"unix"`
+	Seconds        float64            `json:"seconds"`
+}
+
+// simDemandCut tells why and where a run ended before its end: "cost" (the
+// CPU of healing a recent vector over the limit with the quality outside),
+// "stall" (two checkpoints in a row that neither lower the loads by 2 % nor
+// raise the coverage by a point, with the quality outside), "deadline", or
+// "cap" (the blocks of a smoke). At is its last checkpoint.
+type simDemandCut struct {
+	Reason string  `json:"reason"`
+	At     string  `json:"at"`
+	CPUMs  float64 `json:"healingCpuMsARecentVector"`
+}
+
+// simDemandResult is one run. Recents is the recent vectors of its start,
+// what its costs are given by. Set and SetQueries name the queries it ran and
+// how many they are before they repeat; Drawn tells that they are vectors of
+// the index and not queries of the dataset. Ended tells how it ended when
+// nothing cut it: "healed" (no recent vector left) or "queries" (the last
+// checkpoint of its queries). Unfinished tells that the invocation ended
+// before the run did. BootWork is what the boot pass did, in a run with one.
+type simDemandResult struct {
+	Name        string                `json:"run"`
+	Config      simDemandSpec         `json:"config"`
+	Recents     int                   `json:"recentVectorsOfTheStart"`
+	Start       *simDemandArrival     `json:"startFromRecent,omitempty"`
+	BootWork    *simHealWork          `json:"bootPass,omitempty"`
+	Set         string                `json:"querySet,omitempty"`
+	SetQueries  int                   `json:"queriesOfTheSet,omitempty"`
+	Drawn       bool                  `json:"queriesAreVectorsOfTheIndex,omitempty"`
+	Checkpoints []simDemandCheckpoint `json:"checkpoints"`
+	Reach       *simHealReach         `json:"reach,omitempty"`
+	Cut         *simDemandCut         `json:"cut,omitempty"`
+	Ended       string                `json:"ended,omitempty"`
+	Unfinished  bool                  `json:"unfinished,omitempty"`
+	StartUnix   float64               `json:"startUnix"`
+	StartIdle   float64               `json:"startHidIdleSeconds"`
+	Seconds     float64               `json:"seconds"`
+}
+
+// simDemandRun is one run at work.
+type simDemandRun struct {
+	d       *simDemand
+	sp      simDemandSpec
+	res     simDemandResult
+	publish func(*simDemandResult)
+	begin   time.Time
+	cost    simDemandCost
+	// queries, triggered and own are the queries run, those that triggered a
+	// crossing and the own searches; the last ones, those at the checkpoint
+	// before. setSize is the queries of the set before they repeat.
+	queries, triggered, own    int
+	lastQueries, lastTriggered int
+	setSize                    int
+	// The blocks since the checkpoint before; of the recent vectors, those
+	// that crossed and those that waited, only in a run by search.
+	sincePostings, sinceCrossing  []int
+	sinceRecent, sinceWaited      []int
+	sinceSearchCPU, sinceCrossCPU float64
+	sinceSearches                 int
+	// marks are the CPU a recent vector at which the run is searched, with
+	// the limit of the cost among them, and mark the next; stalled counts the
+	// checkpoints in a row that did not improve.
+	marks   []float64
+	mark    int
+	stalled int
+	// booted tells that the run had its boot pass, and bootBlocks the blocks
+	// of it, which the cap of blocks of a smoke does not count.
+	booted     bool
+	bootBlocks int64
+}
+
+// cpuMs is the CPU of healing so far, a recent vector of the start, in ms.
+func (r *simDemandRun) cpuMs() float64 {
+	return 1e3 * (r.cost.CrossCPU + r.cost.SearchCPU) / float64(max(len(r.d.waiting), 1))
+}
+
+// account adds a block to the run.
+func (r *simDemandRun) account(blk *simDemandBlock, search bool) {
+	r.cost.CrossCPU += blk.CrossCPU
+	r.cost.SearchCPU += blk.SearchCPU
+	r.cost.Blocks++
+	r.cost.Crossed += int64(blk.Crossing)
+	r.cost.CodeDists += blk.CodeDists
+	r.cost.ExactDists += blk.ExactDists
+	r.cost.Entered += blk.Entered
+	r.cost.OwnEntered += blk.OwnEntered
+	if blk.OwnAdded {
+		r.cost.OwnAdded++
+	}
+	r.cost.RecentCrossed += int64(blk.Recent)
+	r.cost.RecentWaited += int64(blk.Waited)
+	r.sincePostings = append(r.sincePostings, blk.Postings)
+	r.sinceCrossing = append(r.sinceCrossing, blk.Crossing)
+	r.sinceRecent = append(r.sinceRecent, blk.Recent)
+	r.sinceWaited = append(r.sinceWaited, blk.Waited)
+	r.sinceCrossCPU += blk.CrossCPU
+	if search {
+		r.sinceSearchCPU += blk.SearchCPU
+		r.sinceSearches++
+	}
+}
+
+// measure takes a checkpoint and publishes it. It tells the early stop the
+// run ends with after it, if any: by the cost or stalled.
+func (r *simDemandRun) measure(t *testing.T, label string) string {
+	t.Helper()
+	d, h, s := r.d, r.d.h, r.d.h.s
+	bySearch := r.sp.Kind != simDemandCentroid
+	r.cost.DetectSeconds = d.detectSeconds
+	if d.graph.Searches > 0 {
+		graph := d.graph
+		r.cost.Graph = &graph
+	}
+	cp := simDemandCheckpoint{
+		Index: len(r.res.Checkpoints), Label: label, Boot: label == "boot", Queries: r.queries, Triggered: r.triggered,
+		OwnSearches: r.own, QueriesSince: r.queries - r.lastQueries, TriggeredSince: r.triggered - r.lastTriggered,
+		Repeated: r.setSize > 0 && r.queries > r.setSize, Cost: r.cost, CPUMs: r.cpuMs(),
+	}
+	all, inside, outside := d.coverage()
+	cp.Coverage, cp.Bad = all, d.badlyConnected()
+	if bySearch {
+		cp.Healing = d.healedSoFar()
+	}
+	cp.Lists = h.tally(t)
+	require.Equal(t, s.count, cp.Lists.Vectors, "%s, %s: the vectors of the copy", r.sp.Name, label)
+	require.Equal(t, cp.Lists.Recent, all.Recent, "%s, %s: the recent vectors are those of the start", r.sp.Name, label)
+	if d.todayEdges > 0 {
+		cp.EdgesOver = 100 * (float64(cp.Lists.Edges)/float64(d.todayEdges) - 1)
+	}
+	cp.Curve = s.curve(t, d.queries, d.truth)
+	cp.Gate = simHealInside(&cp.Curve, &d.today, &d.limits)
+	if r.sp.Kind == simDemandConcentrated {
+		cp.Inside, cp.Outside = &inside, &outside
+		cp.RegionIn, cp.RegionOut = &simDemandRegion{Queries: len(d.insideQ)}, &simDemandRegion{Queries: len(d.outsideQ)}
+		for _, ef := range []int{20, 160} {
+			if len(d.insideQ) > 0 {
+				cp.RegionIn.Points = append(cp.RegionIn.Points, s.eval(t, d.insideQ, d.insideT, ef))
+			}
+			if len(d.outsideQ) > 0 {
+				cp.RegionOut.Points = append(cp.RegionOut.Points, s.eval(t, d.outsideQ, d.outsideT, ef))
+			}
+		}
+	}
+	cp.Blocks = simDemandBlocks{
+		Blocks: len(r.sincePostings), Postings: simDemandSpreadOf(r.sincePostings),
+		Crossing: simDemandSpreadOf(r.sinceCrossing), OwnSearches: r.sinceSearches,
+	}
+	if cp.Blocks.Blocks > 0 {
+		cp.Blocks.CrossMs = 1e3 * r.sinceCrossCPU / float64(cp.Blocks.Blocks)
+	}
+	if r.sinceSearches > 0 {
+		cp.Blocks.SearchMs = 1e3 * r.sinceSearchCPU / float64(r.sinceSearches)
+	}
+	if bySearch {
+		recent, waited := simDemandSpreadOf(r.sinceRecent), simDemandSpreadOf(r.sinceWaited)
+		cp.Blocks.RecentCrossing, cp.Blocks.RecentWaiting = &recent, &waited
+	}
+	r.sinceRecent, r.sinceWaited = r.sinceRecent[:0], r.sinceWaited[:0]
+	r.sincePostings, r.sinceCrossing = r.sincePostings[:0], r.sinceCrossing[:0]
+	r.sinceSearchCPU, r.sinceCrossCPU, r.sinceSearches = 0, 0, 0
+	r.lastQueries, r.lastTriggered = r.queries, r.triggered
+	cp.Idle, cp.Unix, cp.Seconds = simHealIdle(), simHealNow(), time.Since(r.begin).Seconds()
+	r.res.Checkpoints = append(r.res.Checkpoints, cp)
+	r.res.Seconds = cp.Seconds
+	r.publish(&r.res)
+
+	against := ""
+	for _, target := range []float64{0.95, 0.99} {
+		if over, ok := simHealOver(&cp.Curve, &d.today, target); ok {
+			against += " " + strconv.FormatFloat(over, 'f', 1, 64) + " %"
+		} else {
+			against += " not reached"
+		}
+	}
+	quality := "outside"
+	if cp.Gate {
+		quality = "inside"
+	}
+	t.Logf("%s, %s: %.3f ms of CPU of healing a recent vector (own searches %.3f) | %d of %d healed (%.1f %%), %d on "+
+		"notices, %d badly connected | %d queries, %d triggered, %d own searches | since the last: %d blocks of %.1f "+
+		"postings and %.0f vectors that cross, %.2f ms a crossing, %.2f ms an own search | edges %.1f %% over today's%s "+
+		"| against today:%s, %s (%s)", r.sp.Name, label, cp.CPUMs,
+		1e3*r.cost.SearchCPU/float64(max(len(d.waiting), 1)), all.Healed, all.Vectors, 100*all.Share, all.OnNotices,
+		cp.Bad, r.queries, r.triggered, r.own, cp.Blocks.Blocks, cp.Blocks.Postings.Mean, cp.Blocks.Crossing.Mean,
+		cp.Blocks.CrossMs, cp.Blocks.SearchMs, cp.EdgesOver, simBlockLine(&cp.Curve), against, quality,
+		time.Since(r.begin).Round(time.Second))
+	if hl := cp.Healing; hl != nil {
+		t.Logf("%s, %s: healed by the rule of %s, %d: %d covered, %d exhausted after %d blocks, %d left uncovered, %d by "+
+			"the old rule | edges a healed vector %.2f (covered %.2f, exhausted %.2f, left %.2f, old rule %.2f), %d "+
+			"with none, %.2f blocks crossed a healed vector | recent vectors that crossed %d and waited %d, so far "+
+			"| %.1f s finding the nearest postings", r.sp.Name, label, hl.Rule, hl.Healed, hl.Covered, hl.Exhausted,
+			d.rule.Exhausted, hl.Left, hl.OldRule, hl.Edges, hl.EdgesCovered, hl.EdgesExhausted, hl.EdgesLeft,
+			hl.EdgesOld, hl.NoEdge, hl.Crossings, r.cost.RecentCrossed, r.cost.RecentWaited, r.cost.DetectSeconds)
+	}
+	if g := r.cost.Graph; g != nil && g.Searches > 0 {
+		t.Logf("%s, %s: the same %d postings through the centroid graph, counters only: %d searches, %.4f ms of CPU each, "+
+			"%.1f %% of the brute force's found", r.sp.Name, label, d.rule.Nearest, g.Searches,
+			1e3*g.CPU/float64(g.Searches), 100*float64(g.Agree)/float64(max(g.Asked, 1)))
+	}
+
+	// The early stops: over the cost with the quality outside, and stalled.
+	if d.limits.CPUMs > 0 && cp.CPUMs > d.limits.CPUMs && !cp.Gate {
+		return "cost"
+	}
+	if n := len(r.res.Checkpoints); n >= 2 {
+		prev := &r.res.Checkpoints[n-2]
+		improved := simBlockImproved(&prev.Curve, &cp.Curve) || cp.Coverage.Share-prev.Coverage.Share >= 0.01
+		if cp.Gate || improved {
+			r.stalled = 0
+		} else {
+			r.stalled++
+		}
+		if r.stalled >= 2 {
+			return "stall"
+		}
+	}
+	return ""
+}
+
+// cut notes that the run ended before its end.
+func (r *simDemandRun) cut(t *testing.T, reason string) {
+	at := ""
+	if n := len(r.res.Checkpoints); n > 0 {
+		at = r.res.Checkpoints[n-1].Label
+	}
+	r.res.Cut = &simDemandCut{Reason: reason, At: at, CPUMs: r.cpuMs()}
+	t.Logf("%s: cut, %s, at %s, with %.3f ms of CPU of healing a recent vector", r.sp.Name, reason, at, r.res.Cut.CPUMs)
+}
+
+// after is called after every block and every query: it takes the
+// checkpoint of the marks of CPU the run has passed, when it is measured
+// against them, and tells whether the run ends here: by an early stop of the
+// checkpoint, by the deadline or by the cap of blocks.
+func (r *simDemandRun) after(t *testing.T) bool {
+	t.Helper()
+	d := r.d
+	passed, ms := -1, r.cpuMs()
+	for r.mark < len(r.marks) && ms >= r.marks[r.mark] {
+		passed = r.mark
+		r.mark++
+	}
+	if passed >= 0 {
+		label := strconv.FormatFloat(r.marks[passed], 'g', -1, 64) + " ms"
+		if reason := r.measure(t, label); reason != "" {
+			r.cut(t, reason)
+			return true
+		}
+	}
+	if d.limits.late() {
+		r.measure(t, "deadline")
+		r.cut(t, "deadline")
+		return true
+	}
+	if d.maxBlocks > 0 && r.cost.Blocks-r.bootBlocks >= int64(d.maxBlocks) {
+		r.measure(t, "cap")
+		r.cut(t, "cap")
+		return true
+	}
+	return false
+}
+
+// query runs one query that heals: its search at the ef of 0.95 and, if
+// what it loaded holds somebody to cross, the crossing.
+func (r *simDemandRun) query(t *testing.T, vector []float32) {
+	t.Helper()
+	d := r.d
+	record := d.search(t, vector, d.ef95)
+	r.queries++
+	if !d.somebody(record) {
+		return
+	}
+	blk := d.crossRecord(t, record)
+	r.triggered++
+	r.account(&blk, false)
+}
+
+// byQueries runs the queries of a set, going round it, and takes a
+// checkpoint after each number of them of the schedule; the last ends the
+// run. After a boot pass, its checkpoint is the one at no query. It tells
+// whether the run got to its end.
+func (r *simDemandRun) byQueries(t *testing.T, set [][]float32, schedule []int) bool {
+	t.Helper()
+	r.setSize = len(set)
+	next := 0
+	for i := 0; ; i++ {
+		if i == schedule[next] && i == 0 && r.booted {
+			next++
+			if next == len(schedule) {
+				r.res.Ended = "queries"
+				return true
+			}
+		}
+		if i == schedule[next] {
+			reason := r.measure(t, "q"+strconv.Itoa(i))
+			next++
+			if next == len(schedule) {
+				r.res.Ended = "queries"
+				return true
+			}
+			if reason != "" {
+				r.cut(t, reason)
+				return false
+			}
+		}
+		r.query(t, set[i%len(set)])
+		if r.after(t) {
+			return false
+		}
+	}
+}
+
+// byOwn launches own searches until no recent vector is left to start from,
+// settles those still recent then, left uncovered, and takes the last
+// checkpoint. It tells whether the run got to its end.
+func (r *simDemandRun) byOwn(t *testing.T, ef int) bool {
+	t.Helper()
+	for {
+		blk, ok := r.d.ownSearch(t, ef)
+		if !ok {
+			break
+		}
+		r.own++
+		r.account(&blk, true)
+		if r.after(t) {
+			return false
+		}
+	}
+	if left := r.d.settleLeft(); left > 0 {
+		t.Logf("%s: every recent vector has been the query of an own search; %d still recent are settled as they are, "+
+			"left uncovered", r.sp.Name, left)
+	}
+	r.res.Ended = "healed"
+	r.measure(t, "end")
+	return true
+}
+
+// byCentroid heals by the blocks by centroid of part 1, a round of blocks
+// after another, until no posting is open, and takes the last checkpoint. It
+// tells whether the run got to its end.
+func (r *simDemandRun) byCentroid(t *testing.T) bool {
+	t.Helper()
+	h := r.d.h
+	work := &simHealWork{Vectors: len(r.d.waiting)}
+	for h.open > 0 {
+		open, spent := h.open, work.CPUUser+work.CPUSystem
+		blocks := h.roundOfBlocks(t, work)
+		require.True(t, blocks > 0 || h.open < open, "%s: a round with no block that settles nobody", r.sp.Name)
+		r.cost.CrossCPU = work.CPUUser + work.CPUSystem
+		r.cost.Blocks, r.cost.Crossed = work.Blocks, work.Estimators
+		r.cost.CodeDists, r.cost.ExactDists = work.CodeDists, work.ExactDists
+		r.cost.Entered, r.cost.OwnEntered = work.Entered, work.OwnEntered
+		if blocks > 0 {
+			for i := range h.tasks {
+				block := &h.tasks[i].block
+				r.sincePostings = append(r.sincePostings, int(block.Loads))
+				r.sinceCrossing = append(r.sinceCrossing, int(block.Estimators))
+			}
+			r.sinceCrossCPU += r.cost.CrossCPU - spent
+		}
+		if r.after(t) {
+			return false
+		}
+	}
+	reach := h.takeReach()
+	r.res.Reach = &reach
+	r.res.Ended = "healed"
+	r.measure(t, "end")
+	return true
+}
+
+// boot is the start of a run from scratch by search: one pass of blocks by
+// centroid in which every posting is the seed of exactly one block, with
+// itself and the simDemandBootG-1 nearest postings it is not crossed with yet,
+// near pairs only, the recent vectors against all, in rounds of blocks that
+// share no posting, as part 1 plans them (simHeal.plan), with the kernel of
+// today and simDemandBootKeep kept; and no stop rule: once every posting has
+// been a seed the pass ends. It gives the first edges, from which a search
+// loads more than one posting. No vector is healed by it, and its crossings
+// count for neither the coverage nor the exhaustion of a vector: those start
+// with the run by search. Its CPU is CPU of healing. It takes the checkpoint
+// "boot" at its end, and the marks of CPU it passed are not measured again.
+// It tells whether the run goes on: false when the deadline or an early stop
+// of its checkpoint cut it.
+func (r *simDemandRun) boot(t *testing.T) bool {
+	t.Helper()
+	d, h := r.d, r.d.h
+	keep, seeds := h.keep, h.seeds
+	h.keep = simDemandBootKeep
+	// The seeds of a round are the open postings that have not been one yet:
+	// a posting is a seed once, and its vectors stay recent.
+	h.seeds = func(h *simHeal, open []uint32) []uint32 {
+		return simHealMostRecent(h, slices.DeleteFunc(open, func(p uint32) bool { return h.selfDone[p] }))
+	}
+	defer func() { h.keep, h.seeds = keep, seeds }()
+	open := h.open
+	work := &simHealWork{Vectors: len(d.waiting)}
+	began, told := time.Now(), time.Now()
+	for {
+		planned := time.Now()
+		blocks := h.plan()
+		work.PlanSeconds += time.Since(planned).Seconds()
+		if blocks == 0 {
+			break
+		}
+		before, err := readDiagRusage()
+		require.NoError(t, err)
+		crossing := time.Now()
+		h.crossAll()
+		work.CrossSeconds += time.Since(crossing).Seconds()
+		after, err := readDiagRusage()
+		require.NoError(t, err)
+		if err := h.failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		cpu := float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+		work.CPUUser += float64(after.UserNs-before.UserNs) / 1e9
+		work.CPUSystem += float64(after.SystemNs-before.SystemNs) / 1e9
+		for i := range h.tasks {
+			task := &h.tasks[i]
+			var entered int64
+			for _, pair := range h.pairs[task.pairFirst : task.pairFirst+task.seedPairs] {
+				entered += int64(pair.entered)
+			}
+			work.add(&task.block, task.seedPairs, entered)
+			r.sincePostings = append(r.sincePostings, int(task.block.Loads))
+			r.sinceCrossing = append(r.sinceCrossing, int(task.block.Estimators))
+		}
+		work.Rounds++
+		r.sinceCrossCPU += cpu
+		// The run has crossed nothing before its boot: its cost so far is
+		// that of the pass.
+		r.cost.CrossCPU, r.cost.BootCPU = work.CPUUser+work.CPUSystem, work.CPUUser+work.CPUSystem
+		r.cost.Blocks, r.cost.BootBlocks, r.cost.Crossed = work.Blocks, work.Blocks, work.Estimators
+		r.cost.CodeDists, r.cost.ExactDists = work.CodeDists, work.ExactDists
+		r.cost.Entered, r.cost.OwnEntered = work.Entered, work.OwnEntered
+		r.bootBlocks = work.Blocks
+		if time.Since(told) >= time.Minute {
+			told = time.Now()
+			t.Logf("%s: the boot pass, %d blocks in %d rounds so far (%s)", r.sp.Name, work.Blocks, work.Rounds,
+				time.Since(began).Round(time.Second))
+		}
+		if d.limits.late() {
+			work.Seconds = time.Since(began).Seconds()
+			r.res.BootWork = work
+			r.measure(t, "deadline")
+			r.cut(t, "deadline")
+			return false
+		}
+	}
+	work.Seconds = time.Since(began).Seconds()
+	r.res.BootWork = work
+	r.booted = true
+	require.Equal(t, open, h.open, "%s: the boot pass heals no posting", r.sp.Name)
+	seeded := 0
+	for _, p := range d.h.s.live {
+		if h.selfDone[p] {
+			seeded++
+		}
+	}
+	n := float64(max(len(d.waiting), 1))
+	t.Logf("%s: the boot pass, %d blocks in %d rounds, %d postings seeds, %.3f ms of CPU of crossings a vector, %.2f "+
+		"postings loaded, %.0f by code and %.0f exact a vector, %.1f entries a vector, planning %.1f s (%s)", r.sp.Name,
+		work.Blocks, work.Rounds, seeded, 1e3*(work.CPUUser+work.CPUSystem)/n, float64(work.Loads)/n,
+		float64(work.CodeDists)/n, float64(work.ExactDists)/n, float64(work.Entered+work.OwnEntered)/n,
+		work.PlanSeconds, time.Since(began).Round(time.Second))
+	reason := r.measure(t, "boot")
+	for r.mark < len(r.marks) && r.cpuMs() >= r.marks[r.mark] {
+		r.mark++
+	}
+	if reason != "" {
+		r.cut(t, reason)
+		return false
+	}
+	return true
+}
+
+// run runs one run from its start. publish is given the run after every
+// checkpoint.
+func (d *simDemand) run(t *testing.T, sp simDemandSpec, publish func(*simDemandResult)) simDemandResult {
+	t.Helper()
+	r := &simDemandRun{d: d, sp: sp, publish: publish, begin: time.Now()}
+	r.res = simDemandResult{Name: sp.Name, Config: sp, Unfinished: true, StartUnix: simHealNow(), StartIdle: simHealIdle()}
+	r.res.Start = d.begin(t, sp)
+	r.res.Recents = len(d.waiting)
+	byCPU := sp.Kind == simDemandCentroid || sp.Kind == simDemandOwn || sp.Kind == simDemandBoth
+	if byCPU {
+		// The marks of CPU, and with them the limit of the cost, so that the
+		// run is searched when it goes over it.
+		r.marks = slices.Clone(simDemandMarks)
+		if limit := d.limits.CPUMs; limit > 0 && !slices.Contains(r.marks, limit) {
+			r.marks = append(r.marks, limit)
+			slices.Sort(r.marks)
+		}
+		if reason := r.measure(t, "start"); reason != "" {
+			r.cut(t, reason)
+			r.res.Unfinished = false
+			return r.res
+		}
+	}
+	if sp.Boot && !r.boot(t) {
+		r.res.Unfinished = false
+		r.res.Seconds = time.Since(r.begin).Seconds()
+		return r.res
+	}
+	switch sp.Kind {
+	case simDemandCentroid:
+		r.byCentroid(t)
+	case simDemandOwn:
+		r.byOwn(t, sp.EF)
+	case simDemandBoth:
+		// One lap of the real queries, and own searches for what is left.
+		r.res.Set, r.res.SetQueries = "healing", len(d.healing)
+		done := true
+		for _, vector := range d.healing {
+			r.query(t, vector)
+			if r.after(t) {
+				done = false
+				break
+			}
+		}
+		if done {
+			if reason := r.measure(t, "lap"); reason != "" {
+				r.cut(t, reason)
+			} else {
+				r.byOwn(t, sp.EF)
+			}
+		}
+	case simDemandQueries:
+		r.res.Set, r.res.SetQueries = "healing", len(d.healing)
+		r.byQueries(t, d.healing, simDemandCapped(d.split.QueriesAt, d.maxQueries))
+	case simDemandConcentrated:
+		r.res.Set, r.res.SetQueries, r.res.Drawn = "concentrated", len(d.concentrated), d.concentratedDrawn
+		r.byQueries(t, d.concentrated, simDemandCapped(d.split.QueriesAt, d.maxQueries))
+	case simDemandSynthetic:
+		r.res.Set, r.res.SetQueries, r.res.Drawn = "synthetic", len(d.synthetic), true
+		r.byQueries(t, d.synthetic, simDemandCapped(d.split.SyntheticAt, d.maxQueries))
+	}
+	r.res.Unfinished = false
+	r.res.Seconds = time.Since(r.begin).Seconds()
+	return r.res
+}
+
+// simDemandQueriesOf reads the queries of the dataset and their neighbors,
+// as TestSimHeal does: with dense, the neighbors are the places of the
+// vectors in the order of arrival.
+func simDemandQueriesOf(t *testing.T, datasetDir string, k int, dense bool) (queries [][]float32, truth [][]uint64, rows int) {
+	t.Helper()
+	queries, truth, rows = readNightQueries(t, datasetDir, k)
+	if dense {
+		placeOf := make([]uint64, rows)
+		for at, row := range simOrder(rows) {
+			placeOf[row] = uint64(at)
+		}
+		for q := range truth {
+			for i, row := range truth[q] {
+				truth[q][i] = placeOf[row]
+			}
+		}
+	}
+	return queries, truth, rows
+}
+
+// TestSimDemand runs the runs of PE_DEMAND (simDemandSpec, separated by
+// commas) over the copy in memory of the index of PE_DIR, each from its
+// start, and writes PE_OUT after every checkpoint. The queries of the dataset
+// are split by how many it has (simDemandSplit): some measure, the others
+// heal. Before the runs it searches the index of today with the measuring
+// queries: the reference of every run, and the ef that gives it 0.95, which
+// is the ef of the queries that heal and of the own searches at p95.
+//
+// A run measured against the CPU of healing (centroid, own, both) is searched
+// at its start, when that CPU, a recent vector of the start, passes each of
+// simDemandMarks, and at its end; a run by queries, after each number of
+// queries of the schedule of its set. PE_DATASET, PE_DENSE and PE_EXACT are
+// those of TestSimHeal. The early stops (simDemandCut): PE_HEAL_CPU_MS, the
+// CPU of healing a recent vector over which a run with the quality outside is
+// cut (0, the default: never); PE_HEAL_OVER_95 and PE_HEAL_OVER_99, the per
+// cent of loads over those of today from which the quality is outside (5 and
+// 10); two checkpoints in a row that do not improve, with the quality
+// outside; and PE_DEADLINE, in unix seconds, after which no run begins and
+// one at work is cut after its block. PE_DEMAND_MAX_BLOCKS and
+// PE_DEMAND_MAX_QUERIES, for a smoke, end a run after so many blocks and cut
+// the schedule of a run by queries at so many.
+func TestSimDemand(t *testing.T) {
+	datasetDir, dir, out, spec := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_DEMAND")
+	if datasetDir == "" || dir == "" || out == "" || spec == "" {
+		t.Skip("no PE_DATASET, PE_DIR, PE_OUT and PE_DEMAND given")
+	}
+	const k = 10
+	var specs []simDemandSpec
+	for _, name := range strings.Split(spec, ",") {
+		specs = append(specs, parseSimDemandSpec(t, strings.TrimSpace(name)))
+	}
+	dense, exact := os.Getenv("PE_DENSE") != "", os.Getenv("PE_EXACT") != ""
+	all, truth, trainRows := simDemandQueriesOf(t, datasetDir, k, dense)
+	split := simDemandSplitOf(len(all))
+	require.Positive(t, split.Measure, "the measuring queries")
+	require.Positive(t, split.Heal, "the healing queries")
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	queries, healing := all[:split.Measure], all[split.Measure:]
+	if exact {
+		truth = s.exactTruth(queries, k)
+	} else {
+		require.Equal(t, trainRows, s.count, "the index holds every row of the dataset")
+		truth = truth[:split.Measure]
+	}
+	b := newSimBlockBase(t, s)
+	h := newSimHeal(t, s, b)
+	d := &simDemand{
+		h: h, ctx: context.Background(), k: k,
+		limits: simHealLimits{
+			CPUMs: simBlockEnvFloat(t, "PE_HEAL_CPU_MS", 0), Over95: simBlockEnvFloat(t, "PE_HEAL_OVER_95", 5),
+			Over99: simBlockEnvFloat(t, "PE_HEAL_OVER_99", 10), Deadline: nightEnvInt(t, "PE_DEADLINE", 0),
+		},
+		maxBlocks: int(nightEnvInt(t, "PE_DEMAND_MAX_BLOCKS", 0)), maxQueries: int(nightEnvInt(t, "PE_DEMAND_MAX_QUERIES", 0)),
+		split: split, queries: queries, truth: truth, healing: healing,
+		calm: make([]uint8, s.keys), stamp: make([]uint32, len(s.members)), tops: make([]topK, runtime.GOMAXPROCS(0)),
+	}
+	// The nearest postings found for a vector are as many as the widest rule
+	// of the invocation looks at; a narrower rule reads the first of them.
+	d.width = simDemandRuleOf(false).Nearest
+	for _, sp := range specs {
+		d.width = max(d.width, sp.CoverNearest)
+	}
+
+	// The index of today with the measuring queries: the reference, and the
+	// ef of 0.95.
+	d.today = s.curve(t, queries, truth)
+	todayNone := 0
+	d.todayEdges, todayNone, _ = simBlockTally(s, nil)
+	for _, point := range d.today.Points {
+		if point.Target == 0.95 {
+			d.ef95 = point.EF
+		}
+	}
+	require.Positive(t, d.ef95, "the index of today reaches 0.95 with the measuring queries")
+	for i := range specs {
+		if specs[i].EF95 {
+			specs[i].EF = d.ef95
+		}
+	}
+	d.sets(t)
+	t.Logf("today, %d measuring queries: %d edges, %d vectors with none%s | the ef of 0.95 is %d | %d queries heal; %d "+
+		"regions of %d postings, %d postings in all, with %d of the measuring queries inside; the concentrated set has "+
+		"%d (drawn from the index: %t), the synthetic %d", len(queries), d.todayEdges, todayNone, simBlockLine(&d.today),
+		d.ef95, len(healing), len(d.regionSeeds), d.regionSize, d.regionAll, len(d.insideQ), len(d.concentrated),
+		d.concentratedDrawn, len(d.synthetic))
+
+	result := map[string]any{
+		"dir": dir, "dataset": datasetDir, "dense": dense, "exact": exact, "meta": s.g.meta, "livePostings": len(s.live),
+		"k": k, "gomaxprocs": runtime.GOMAXPROCS(0), "vectors": s.count, "datasetQueries": len(all), "split": split,
+		"efOf95": d.ef95, "limits": d.limits, "keptByCodeAVector": simDemandKeep, "cpuMarksMs": simDemandMarks,
+		"maxBlocks": d.maxBlocks, "maxQueries": d.maxQueries, "startUnix": simHealNow(),
+		"startHidIdleSeconds": simHealIdle(),
+		"today":               map[string]any{"search": d.today, "edges": d.todayEdges, "vectorsWithNoEdge": todayNone},
+		"regions": map[string]any{
+			"seeds": d.regionSeeds, "postingsARegion": d.regionSize, "postingsInAll": d.regionAll,
+			"measuringQueriesInside": len(d.insideQ), "measuringQueriesOutside": len(d.outsideQ),
+		},
+		"concentratedQueries": len(d.concentrated), "concentratedAreVectorsOfTheIndex": d.concentratedDrawn,
+		"syntheticQueries": len(d.synthetic),
+		"healingRule": map[string]any{
+			"narrow": simDemandRuleOf(false), "wide": simDemandRuleOf(true), "nearestPostingsFoundAVector": d.width,
+			"coverServesWith": simDemandServes, "oldRuleEntriesUnder": simDemandHealed,
+			"bootPostingsABlock": simDemandBootG, "bootKeptByCodeAVector": simDemandBootKeep,
+			"centroidGraphEf": centroidEF,
+		},
+	}
+	var results []simDemandResult
+	var notStarted []string
+	write := func(current *simDemandResult) {
+		runs := results
+		if current != nil {
+			runs = append(slices.Clone(results), *current)
+		}
+		result["runs"], result["notStarted"] = runs, notStarted
+		writeNightJSON(t, out, result)
+	}
+	write(nil)
+	for i, sp := range specs {
+		if d.limits.late() {
+			for _, left := range specs[i:] {
+				notStarted = append(notStarted, left.Name)
+			}
+			t.Logf("past the deadline: not started, %s", strings.Join(notStarted, ", "))
+			break
+		}
+		res := d.run(t, sp, write)
+		results = append(results, res)
+		write(nil)
+		ended := res.Ended
+		if res.Cut != nil {
+			ended = "cut, " + res.Cut.Reason + ", at " + res.Cut.At
+		}
+		t.Logf("%s: %s, %d checkpoints in %s", sp.Name, ended, len(res.Checkpoints),
+			time.Duration(res.Seconds*float64(time.Second)).Round(time.Second))
+	}
+	write(nil)
+}
+
+// TestSimDemandSpec checks, with no index, the runs of the variant by demand
+// as they are read, and the rules of coverage over records made by hand.
+func TestSimDemandSpec(t *testing.T) {
+	narrow, wide := simDemandRuleOf(false), simDemandRuleOf(true)
+	withRule := func(sp simDemandSpec, rule simDemandRule) simDemandSpec {
+		sp.CoverNearest, sp.CoverUncovered, sp.CoverExhausted = rule.Nearest, rule.Uncovered, rule.Exhausted
+		return sp
+	}
+	runs := []struct {
+		name string
+		want simDemandSpec
+	}{
+		{name: "r5:centroid:16", want: simDemandSpec{Start: "r5", Share: 0.05, Kind: simDemandCentroid, G: 16}},
+		{name: "r5:own:p95", want: withRule(simDemandSpec{Start: "r5", Share: 0.05, Kind: simDemandOwn, EF95: true}, narrow)},
+		{name: "r5:own:p95:old", want: withRule(simDemandSpec{
+			Start: "r5", Share: 0.05, Kind: simDemandOwn, EF95: true, Old: true,
+		}, narrow)},
+		{name: "r10:own:80:cover", want: withRule(simDemandSpec{
+			Start: "r10", Share: 0.1, Kind: simDemandOwn, EF: 80, Cover: true,
+		}, narrow)},
+		{name: "r5:own:80:wide", want: withRule(simDemandSpec{
+			Start: "r5", Share: 0.05, Kind: simDemandOwn, EF: 80, Wide: true,
+		}, wide)},
+		{name: "r5:both:160", want: withRule(simDemandSpec{Start: "r5", Share: 0.05, Kind: simDemandBoth, EF: 160}, narrow)},
+		{name: "r10:synthetic", want: withRule(simDemandSpec{Start: "r10", Share: 0.1, Kind: simDemandSynthetic}, narrow)},
+		{name: "r5:queries:wide", want: withRule(simDemandSpec{
+			Start: "r5", Share: 0.05, Kind: simDemandQueries, Wide: true,
+		}, wide)},
+		{name: "z:queries", want: withRule(simDemandSpec{Start: "z", Kind: simDemandQueries}, narrow)},
+		{name: "z:boot+own:p95", want: withRule(simDemandSpec{Start: "z", Kind: simDemandOwn, EF95: true, Boot: true}, narrow)},
+		{name: "z:boot+own:160", want: withRule(simDemandSpec{Start: "z", Kind: simDemandOwn, EF: 160, Boot: true}, narrow)},
+		{name: "z:boot+own:80:wide", want: withRule(simDemandSpec{
+			Start: "z", Kind: simDemandOwn, EF: 80, Boot: true, Wide: true,
+		}, wide)},
+		{name: "z:boot+queries", want: withRule(simDemandSpec{Start: "z", Kind: simDemandQueries, Boot: true}, narrow)},
+	}
+	for _, test := range runs {
+		test.want.Name = test.name
+		require.Equal(t, test.want, parseSimDemandSpec(t, test.name), test.name)
+	}
+	require.Equal(t, simDemandRule{Nearest: 16, Uncovered: 4, Exhausted: 8}, narrow)
+	require.Equal(t, simDemandRule{Nearest: 64, Uncovered: 16, Exhausted: 16}, wide)
+
+	// The narrow rule, record after record, on doc id 1, with 64 postings
+	// found a vector as when a wide run shares the invocation: its nearest
+	// are 0 to 14, with no sixteenth, and after them 40 to 87, which the
+	// narrow rule does not look at.
+	d := &simDemand{
+		nearest: make([]uint32, 2*wide.Nearest), known: []bool{false, true}, stamp: make([]uint32, 128),
+		seen: make([]uint64, 2), crossings: make([]uint8, 2), width: wide.Nearest, rule: narrow,
+	}
+	row := d.nearest[wide.Nearest:]
+	for i := range row {
+		row[i] = uint32(40 + i - 16)
+		if i < 16 {
+			row[i] = uint32(i)
+		}
+	}
+	row[15] = simDemandNoPosting
+	record := func(postings ...uint32) {
+		d.gen++
+		for _, q := range postings {
+			d.stamp[q] = d.gen
+		}
+	}
+	cross := func(postings ...uint32) uint8 {
+		record(postings...)
+		d.crossings[1]++
+		return d.judge(1)
+	}
+	require.Equal(t, simDemandHowNone, cross(0, 1, 2, 3, 20, 21, 40, 41), "4 of its nearest")
+	require.Equal(t, uint64(0x000f), d.seen[1], "the postings 20, 21, 40 and 41 are not among its 16 nearest")
+	require.Equal(t, simDemandHowNone, cross(4, 5, 6, 7, 8, 9, 10), "11: 5 have not been in a block it crossed in")
+	require.Equal(t, simDemandHowCovered, cross(3, 11), "12: 4 have not")
+	d.seen[1], d.crossings[1] = 0, 0
+	for i := 1; i < narrow.Exhausted; i++ {
+		require.Equal(t, simDemandHowNone, cross(uint32(i)), "block %d, %d of its nearest", i, i)
+	}
+	require.Equal(t, simDemandHowExhausted, cross(30), "the eighth block, 7 of its nearest")
+	d.seen[1], d.crossings[1] = 0, 0
+	require.Equal(t, simDemandHowCovered, cross(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), "all 15 in one block")
+
+	// With cover, a record serves a recent vector when it holds 12 of its 16
+	// nearest or more.
+	record(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 40)
+	require.False(t, d.serves(t, 1), "11 of its nearest")
+	record(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14)
+	require.True(t, d.serves(t, 1), "12 of its nearest")
+
+	// The wide rule on the same vector: 63 postings, 48 of them needed.
+	d.rule = wide
+	d.seen[1], d.crossings[1] = 0, 0
+	all := make([]uint32, 0, 64)
+	for _, q := range row {
+		if q != simDemandNoPosting {
+			all = append(all, q)
+		}
+	}
+	require.Equal(t, simDemandHowNone, cross(all[:47]...), "47 of its 64: 17 have not been in a block it crossed in")
+	require.Equal(t, simDemandHowCovered, cross(all[47]), "48: 16 have not")
+	d.seen[1], d.crossings[1] = 0, 0
+	for i := 1; i < wide.Exhausted; i++ {
+		require.Equal(t, simDemandHowNone, cross(all[i]), "block %d", i)
+	}
+	require.Equal(t, simDemandHowExhausted, cross(120), "the sixteenth block")
+}
+
+// simZeroState is one state of the copy with nothing healed, searched: the
+// curve, the search at larger ef than its grid, and Best, the highest recall
+// it reaches at any of them, with the ef and the loads of it.
+type simZeroState struct {
+	Name    string     `json:"state"`
+	Share   float64    `json:"recentShare,omitempty"`
+	Edges   int64      `json:"edges"`
+	NoEdge  int        `json:"vectorsWithNoEdge"`
+	Notices int64      `json:"notices"`
+	Curve   simCurve   `json:"search"`
+	Beyond  []simPoint `json:"searchBeyondTheGrid"`
+	Best    simPoint   `json:"highestRecall"`
+	Seconds float64    `json:"seconds"`
+}
+
+// TestSimZero measures the zero point of the variant by demand, with PE_ZERO
+// given, over the copy in memory of the index of PE_DIR, with the first
+// PE_QUERIES queries of the dataset (1 000), and writes PE_OUT. Nothing heals
+// here. The states: the index of today; the index with no edge and no notice
+// anywhere; the 5 % and the 10 % of the vectors that came last on a
+// provisional list and their notices only; and the same vectors with no list
+// and no notice at all, out of the lists of the others too, which was the
+// start of the round of the blocks. Of each: the curve (the recall and the
+// loads at 0.95 and at 0.99 when it reaches them, and the grid at fixed ef),
+// and the highest recall it reaches, up to ef 2048.
+func TestSimZero(t *testing.T) {
+	datasetDir, dir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if datasetDir == "" || dir == "" || out == "" || os.Getenv("PE_ZERO") == "" {
+		t.Skip("no PE_DATASET, PE_DIR, PE_OUT and PE_ZERO given")
+	}
+	const k = 10
+	dense, exact := os.Getenv("PE_DENSE") != "", os.Getenv("PE_EXACT") != ""
+	queries, truth, trainRows := simDemandQueriesOf(t, datasetDir, k, dense)
+	if limit := int(nightEnvInt(t, "PE_QUERIES", 1000)); limit > 0 && limit < len(queries) {
+		queries, truth = queries[:limit], truth[:limit]
+	}
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	if exact {
+		truth = s.exactTruth(queries, k)
+	} else {
+		require.Equal(t, trainRows, s.count, "the index holds every row of the dataset")
+	}
+	b := newSimBlockBase(t, s)
+	h := newSimHeal(t, s, b)
+	arm := simHealArm{Name: "zero", Theta: 0.5, Kernel: "hoy", G: 8, Keep: simDemandKeep, Holes: simHealHolesEdges}
+
+	result := map[string]any{
+		"dir": dir, "dataset": datasetDir, "dense": dense, "exact": exact, "meta": s.g.meta, "livePostings": len(s.live),
+		"queries": len(queries), "k": k, "vectors": s.count, "startUnix": simHealNow(),
+		"startHidIdleSeconds": simHealIdle(),
+	}
+	var states []simZeroState
+	measure := func(name string, share float64) {
+		began := time.Now()
+		st := simZeroState{Name: name, Share: share}
+		st.Edges, st.NoEdge, _ = simBlockTally(s, nil)
+		for _, list := range s.notices {
+			st.Notices += int64(len(list))
+		}
+		st.Curve = s.curve(t, queries, truth)
+		for _, ef := range []int{640, 1280, 2048} {
+			st.Beyond = append(st.Beyond, s.eval(t, queries, truth, ef))
+		}
+		for _, points := range [][]simPoint{st.Curve.Grid, st.Curve.Points, st.Beyond} {
+			for _, point := range points {
+				if point.Recall > st.Best.Recall {
+					st.Best = point
+				}
+			}
+		}
+		st.Best.Target = 0
+		st.Seconds = time.Since(began).Seconds()
+		states = append(states, st)
+		result["states"], result["endUnix"], result["endHidIdleSeconds"] = states, simHealNow(), simHealIdle()
+		writeNightJSON(t, out, result)
+		t.Logf("%s: %d edges, %d vectors with none, %d notices%s | the highest recall %.4f, at ef %d with %.2f loads (%s)",
+			name, st.Edges, st.NoEdge, st.Notices, simBlockLine(&st.Curve), st.Best.Recall, st.Best.EF, st.Best.Loads,
+			time.Since(began).Round(time.Second))
+	}
+
+	measure("today", 0)
+	// No edge and no notice anywhere.
+	h.start(arm, s.count)
+	clear(s.deg)
+	measure("noEdges", 0)
+	for _, share := range []float64{0.05, 0.10} {
+		n := int(math.Round(share * float64(s.count)))
+		ids := h.byPlace[s.count-n:]
+		percent := strconv.FormatFloat(100*share, 'g', -1, 64)
+		// On a provisional list and their notices only.
+		h.start(arm, s.count)
+		h.remove(ids)
+		h.arrive(t, ids)
+		measure("provisional"+percent, share)
+		// With no list and no notice, and out of the lists of the others.
+		h.start(arm, s.count)
+		clear(h.mark)
+		for _, v := range ids {
+			h.mark[v] = true
+		}
+		s.strip(h.mark)
+		clear(h.mark)
+		measure("bare"+percent, share)
+	}
+}

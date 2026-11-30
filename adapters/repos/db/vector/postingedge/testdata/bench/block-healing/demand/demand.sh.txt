@@ -1,0 +1,280 @@
+#!/bin/bash
+# The healing by blocks, the variant by demand: the block is chosen by a
+# search, a simulation (bench-report.md of feat/posting-edge-index, "Sanado
+# por bloques, variante por demanda: el bloque lo elige una búsqueda",
+# pre-registered on 2026-11-30 by the user's order, with the user's amendment
+# of the same morning: the worker's own searches run with three ef).
+# Usage: demand.sh <step> [...]
+#   build    gofmt, vet and build the diagnostic branch (heal/heal.test, the
+#            binary of heal.sh too); not timed, refused while a timed measure
+#            is on
+#   smoke    every invocation of the chain in small, over a clone of the index
+#            of 100k: the pieces that need no index, a run of every kind from
+#            r5 (with :old and :cover), those that run from scratch with a cap
+#            of blocks (with and without the boot), the zero point, every
+#            early stop forced once, the reader, and the runs that must not
+#            have changed (the centroid runs, and :old against the own run of
+#            then) against the smoke kept from before the amendment
+#            (heal/smoke-demand-before-amend); not timed, refused while a
+#            timed measure is on
+#   zero1m   the zero point at 1M, timed: marker, idle wait
+#   run1m    the timed chain at 1M: marker, idle wait, the groups of runs one
+#            after another, the reader. Run it under caffeinate -i -s.
+#            Refused while a timed measure is on, or with DEMAND_WAIT=1 it
+#            waits for it to end
+#   zero10m, run10m   the same at 10M
+# Over clones, removed at the end; no index is opened itself.
+#
+# The script is never edited while it is queued or running: everything a run
+# may need to change is a variable of the environment with a default. A run
+# is start:[boot+]kind[:x][:old|:cover] (simDemandSpec): start rX or z; kind
+# centroid:G, own:ef, queries, both:ef, concentrated, synthetic; ef a number or
+# p95. Every run by search heals a recent vector by the rule of coverage of
+# the amendment of 11:58 (covered, or exhausted after 8 blocks; with own, each
+# recent vector the query of one search at most, and those left at the end
+# settled as left uncovered); :old after own:ef is the rule as first written,
+# :cover after own:ef has only the recent vectors a block covers cross in it;
+# boot+ before own or queries, from z only, is one pass of blocks by centroid
+# (G = 16, every posting the seed of one block) before the run.
+#   DEMAND_1M_GROUPS   r5 r10 z     the groups of the chain, in order; the
+#                                   deadline cuts between them and inside them
+#   DEMAND_1M_R5, DEMAND_1M_R10, DEMAND_1M_Z      the runs of each group
+#   DEMAND_10M_GROUPS, DEMAND_10M_R5, DEMAND_10M_R10, DEMAND_10M_Z
+#   DEMAND_1M_CPU_MS   9.4   DEMAND_10M_CPU_MS  17.3   ms of CPU of an insert
+#                            of today: the cost stop, a recent vector
+#   DEMAND_DEADLINE          no group and no run begins after it, and a run at
+#                            work is cut after its block: HH:MM, the next one
+#                            after the chain starts, or unix seconds; none
+#                            without it. The test gets it as PE_DEADLINE
+#   DEMAND_WARM, DEMAND_COLD   a,b: the line of the estimated latency for the
+#                            reader, a ms and b ms a load (none without them)
+#   DEMAND_SMOKE_CUT   20    seconds into its invocation at which the smoke
+#                            sets the deadline that cuts a run
+#   DEMAND_D1, DEMAND_D10    the datasets
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/heal.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=${DEMAND_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+D10=${DEMAND_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+GROUPS_1M=${DEMAND_1M_GROUPS:-r5 r10 z}
+R5_1M=${DEMAND_1M_R5:-r5:centroid:16,r5:centroid:32,r5:own:p95,r5:own:80,r5:own:160,r5:own:p95:old,r5:own:80:cover,r5:own:p95:wide,r5:own:80:wide,r5:own:160:wide,r5:queries,r5:queries:wide,r5:both:p95,r5:both:80,r5:both:160,r5:concentrated,r5:synthetic}
+R10_1M=${DEMAND_1M_R10:-r10:centroid:16,r10:centroid:32,r10:own:p95,r10:own:80,r10:own:160,r10:own:80:cover,r10:own:p95:wide,r10:own:80:wide,r10:own:160:wide,r10:queries,r10:queries:wide,r10:both:p95,r10:both:80,r10:both:160,r10:concentrated,r10:synthetic}
+Z_1M=${DEMAND_1M_Z:-z:centroid:16,z:centroid:32,z:own:p95,z:own:80,z:own:160,z:queries,z:boot+own:p95,z:boot+own:80,z:boot+own:160,z:boot+own:80:wide,z:boot+queries}
+GROUPS_10M=${DEMAND_10M_GROUPS:-r5 r10 z}
+R5_10M=${DEMAND_10M_R5:-r5:centroid:16,r5:centroid:8,r5:own:p95,r5:own:80,r5:own:160,r5:own:p95:old,r5:own:80:cover,r5:own:p95:wide,r5:own:80:wide,r5:own:160:wide,r5:queries,r5:queries:wide,r5:both:p95,r5:both:80,r5:both:160,r5:concentrated,r5:synthetic}
+R10_10M=${DEMAND_10M_R10:-r10:centroid:16,r10:centroid:8,r10:own:p95,r10:own:80,r10:own:160,r10:own:80:cover,r10:own:p95:wide,r10:own:80:wide,r10:own:160:wide,r10:queries,r10:queries:wide,r10:both:p95,r10:both:80,r10:both:160,r10:concentrated,r10:synthetic}
+Z_10M=${DEMAND_10M_Z:-z:centroid:16,z:centroid:8,z:own:p95,z:own:80,z:own:160,z:queries,z:boot+own:p95,z:boot+own:80,z:boot+own:160,z:boot+own:80:wide,z:boot+queries}
+CPU_1M=${DEMAND_1M_CPU_MS:-9.4}
+CPU_10M=${DEMAND_10M_CPU_MS:-17.3}
+DEADLINE_AT=${DEMAND_DEADLINE:-}
+DEADLINE=0
+WARM=${DEMAND_WARM:+--warm $DEMAND_WARM}
+COLD=${DEMAND_COLD:+--cold $DEMAND_COLD}
+SMOKE_CUT=${DEMAND_SMOKE_CUT:-20}
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+marker() { # what
+  printf '%s (heal/demand.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  idle_wait
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+begin() { # what: the gates of a timed chain, its deadline and its marker
+  [ -x $B ] || { echo "no $B"; exit 4; }
+  if busy; then
+    [ -n "${DEMAND_WAIT:-}" ] || quiet
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+  if [ -n "$DEADLINE_AT" ]; then
+    DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+  fi
+  marker "$1"
+  if [ "$DEADLINE" -gt 0 ]; then
+    date -r $DEADLINE "+== the deadline: no group and no run begins after %Y-%m-%d %H:%M:%S"
+  else
+    echo "== no deadline"
+  fi
+}
+due() { # size what: whether it still runs, not past the deadline
+  if [ "$DEADLINE" -gt 0 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    date "+== %Y-%m-%d %H:%M:%S past the deadline: $1, $2 is NOT run"
+    return 1
+  fi
+  return 0
+}
+clean_env="-u PE_DENSE -u PE_EXACT -u PE_QUERIES -u PE_HEAL -u PE_BLOCKS -u PE_SIM -u PE_JOINT -u PE_HEAL_CPU_MS -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 -u PE_DEMAND_MAX_BLOCKS -u PE_DEMAND_MAX_QUERIES -u PE_DEMAND -u PE_ZERO"
+demand() { # dir-of-results name dataset index runs [env...]
+  local out=$1 name=$2 data=$3 index=$4 runs=$5
+  shift 5
+  date "+== %Y-%m-%d %H:%M:%S $name: $runs (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env $clean_env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_DEMAND="$runs" \
+    PE_DEADLINE=$DEADLINE "$@" $B -test.run '^TestSimDemand$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started|WARNING' $out/$name.log
+}
+zero() { # dir-of-results name dataset index [env...]
+  local out=$1 name=$2 data=$3 index=$4
+  shift 4
+  date "+== %Y-%m-%d %H:%M:%S $name: the zero point (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env $clean_env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_ZERO=1 PE_QUERIES=1000 \
+    "$@" $B -test.run '^TestSimZero$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)' $out/$name.log
+}
+chain() { # dir-of-results size dataset index groups runs-r5 runs-r10 runs-z [env...]: the groups, and the reader
+  local out=$1 size=$2 data=$3 index=$4 groups=$5 r5=$6 r10=$7 z=$8 group runs files=""
+  shift 8
+  for group in $groups; do
+    case $group in
+    r5) runs=$r5 ;;
+    r10) runs=$r10 ;;
+    z) runs=$z ;;
+    *)
+      echo "== no group $group"
+      continue
+      ;;
+    esac
+    due $size "group $group" || continue
+    demand $out demand-$group $data $index "$runs" "$@"
+    files="$files $out/demand-$group.json"
+  done
+  [ -n "$files" ] || return 0
+  [ -s $out/zero.json ] && files="$files --zero $out/zero.json"
+  python3 -I -B $W/demand.py $files --size $size $WARM $COLD --dump $out/demand-points.json > $out/demand.md 2>&1
+  echo "reader exit $? ($(wc -l < $out/demand.md) lines in $out/demand.md)"
+  echo "touched: $(python3 -I -B $W/demand.py $files --touched)"
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ && \
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/build.log) lines in $W/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke-demand/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-demand -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke-demand/clone/index || exit 3
+    index=$W/smoke-demand/clone/index
+    out=$W/smoke-demand
+    small="PE_EXACT=1 PE_DEADLINE=0"
+    # The pieces that need no index: the runs as they are read, and the rule
+    # of coverage over records made by hand.
+    (cd $P && $B -test.run '^TestSimDemandSpec$' -test.v > $out/pieces.log 2>&1)
+    echo "pieces exit $?"
+    # The zero point.
+    zero $out zero $D10 $index PE_EXACT=1
+    # a: a run of every kind from the 5 % recent, with the rule as first
+    # written and with only the covered crossing; the runs by queries cut at
+    # 1 000 queries: past the 500 of the healing set, so they repeat.
+    demand $out a $D10 $index "r5:centroid:16,r5:own:p95,r5:own:p95:old,r5:own:80,r5:own:80:cover,r5:own:160,r5:own:80:wide,r5:queries,r5:queries:wide,r5:both:p95,r5:concentrated,r5:synthetic" $small PE_HEAL_CPU_MS=$CPU_1M PE_DEMAND_MAX_QUERIES=1000
+    # b: those that run from scratch, without and with the boot, each ended by
+    # the cap of blocks, which does not count the blocks of the boot pass.
+    demand $out b $D10 $index "z:centroid:16,z:own:p95,z:queries,z:boot+own:p95,z:boot+own:80:wide,z:boot+queries" $small PE_HEAL_CPU_MS=$CPU_1M PE_DEMAND_MAX_BLOCKS=60 PE_DEMAND_MAX_QUERIES=200
+    # The early stops, each forced once, with a quality nothing is inside of.
+    # c: by the cost, at the first block. d: stalled, once the queries have
+    # nothing left to heal: with the synthetic set, whose schedule goes on
+    # long after that. e: the deadline before the first run. f: the deadline
+    # inside a run.
+    demand $out c $D10 $index "r5:own:p95" $small PE_HEAL_CPU_MS=0.000001 PE_HEAL_OVER_95=-50 PE_HEAL_OVER_99=-50
+    demand $out d $D10 $index "r5:synthetic" $small PE_HEAL_OVER_95=-50 PE_HEAL_OVER_99=-50
+    demand $out e $D10 $index "r5:queries" $small PE_DEADLINE=1
+    demand $out f $D10 $index "r10:own:160,r10:queries" $small PE_DEADLINE=$(($(date +%s) + SMOKE_CUT))
+    for name in a b c d e f; do
+      python3 -I -B $W/demand.py $out/$name.json --size 100k --dump $out/$name-points.json > $out/$name.md 2>&1
+      echo "reader of $name exit $? ($(wc -l < $out/$name.md) lines in $out/$name.md)"
+    done
+    python3 -I -B $W/demand.py $out/a.json $out/b.json --zero $out/zero.json --size 100k --warm 0.20,0.059 --cold 2.21,0.123 > $out/all.md 2>&1
+    echo "reader of a, b and the zero point exit $? ($(wc -l < $out/all.md) lines in $out/all.md)"
+    echo "touched in a: $(python3 -I -B $W/demand.py $out/a.json --touched)"
+    # What must not have changed: the centroid runs, and a run with :old
+    # against the run of the same name without it in the smoke of then.
+    for name in a b; do
+      echo "$name against the smoke kept from before the amendment:"
+      python3 -I -B $W/demand.py $out/$name.json --same $W/smoke-demand-before-amend/$name.json
+    done
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-demand -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  zero1m | run1m)
+    begin "the variant by demand of the healing by blocks, at 1M ($step)"
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/clonedemand
+    find /Volumes/v40bench/sim1m/clonedemand -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonedemand/index; then
+      find /Volumes/v40bench/sim1m/clonedemand/index -type f -exec cat {} + > /dev/null
+      if [ $step = zero1m ]; then
+        zero $W/1m zero $D1 /Volumes/v40bench/sim1m/clonedemand/index PE_DENSE=1
+        python3 -I -B $W/demand.py --zero $W/1m/zero.json --size 1M $WARM $COLD > $W/1m/zero.md 2>&1
+        echo "reader exit $? ($(wc -l < $W/1m/zero.md) lines in $W/1m/zero.md)"
+      else
+        chain $W/1m 1M $D1 /Volumes/v40bench/sim1m/clonedemand/index "$GROUPS_1M" "$R5_1M" "$R10_1M" "$Z_1M" PE_DENSE=1 PE_HEAL_CPU_MS=$CPU_1M
+      fi
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/clonedemand -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M, $step done (idle $(hid_idle) s)" | tee $W/end-demand-1m.txt
+    unmark
+    ;;
+  zero10m | run10m)
+    begin "the variant by demand of the healing by blocks, at 10M ($step)"
+    mkdir -p $W/10m /Volumes/v40bench/grow10m/clones/demand
+    find /Volumes/v40bench/grow10m/clones/demand -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/demand/index; then
+      find /Volumes/v40bench/grow10m/clones/demand/index -type f -exec cat {} + > /dev/null
+      if [ $step = zero10m ]; then
+        zero $W/10m zero $D10 /Volumes/v40bench/grow10m/clones/demand/index
+        python3 -I -B $W/demand.py --zero $W/10m/zero.json --size 10M $WARM $COLD > $W/10m/zero.md 2>&1
+        echo "reader exit $? ($(wc -l < $W/10m/zero.md) lines in $W/10m/zero.md)"
+      else
+        chain $W/10m 10M $D10 /Volumes/v40bench/grow10m/clones/demand/index "$GROUPS_10M" "$R5_10M" "$R10_10M" "$Z_10M" PE_HEAL_CPU_MS=$CPU_10M
+      fi
+    else
+      echo "== 10M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/grow10m/clones/demand -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 10M, $step done (idle $(hid_idle) s)" | tee $W/end-demand-10m.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

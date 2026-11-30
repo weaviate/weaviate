@@ -1,0 +1,28 @@
+== 2026-11-30 23:57:54 the look over /Volumes/v40bench/sim1m/clonecoderecall/index, a sample of 10000
+look exit 0
+    bench_sim_coderecall_test.go:162: 4107 postings loaded in 867ms
+    bench_sim_coderecall_test.go:162: the distances of the edges in 3.576s
+    bench_sim_coderecall_test.go:162: the nearest postings of every posting in 754ms
+    bench_sim_coderecall_test.go:183: 990000 vectors alive in 4107 postings; a sample of 10000, code of 25 words, 1536 dims (6s to open)
+    bench_sim_coderecall_test.go:346: fourBlocks (61 postings, outside its own false): 10000 vectors, 15160 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.8100 (p10 0.6875), 32 0.9691 (p10 0.8750), 64 0.9972, 128 0.9998, 256 1.0000
+    bench_sim_coderecall_test.go:360: fourBlocks, the first K by code of their own block (the intermediate alternative): 16 0.8853, 24 0.9622, 32 0.9851 (p10 0.9375), 48 0.9968, 64 0.9991
+    bench_sim_coderecall_test.go:346: block (16 postings, outside its own false): 10000 vectors, 4001 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.8105 (p10 0.6875), 32 0.9695 (p10 0.8750), 64 0.9974, 128 0.9999, 256 1.0000
+    bench_sim_coderecall_test.go:346: blockOutside (16 postings, outside its own true): 10000 vectors, 3743 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.7865 (p10 0.6875), 32 0.9591 (p10 0.8750), 64 0.9959, 128 0.9998, 256 1.0000
+--- PASS: TestSimCodeRecall (21.76s)
+PASS
+reader exit 0
+== 2026-11-30 23:58:16 1M done
+== 2026-11-30 23:58:16 the look over /Volumes/v40bench/grow10m/clones/coderecall/index, a sample of 10000
+look exit 0
+    bench_sim_coderecall_test.go:162: 40284 postings loaded in 8.514s
+    bench_sim_coderecall_test.go:162: the distances of the edges in 38.623s
+    bench_sim_coderecall_test.go:162: the nearest postings of every posting in 1m3.243s
+    bench_sim_coderecall_test.go:183: 10000000 vectors alive in 40284 postings; a sample of 10000, code of 13 words, 768 dims (1m59s to open)
+    bench_sim_coderecall_test.go:346: fourBlocks (61 postings, outside its own false): 10000 vectors, 15593 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.6717 (p10 0.5000), 32 0.8521 (p10 0.6875), 64 0.9470, 128 0.9850, 256 0.9969
+    bench_sim_coderecall_test.go:360: fourBlocks, the first K by code of their own block (the intermediate alternative): 16 0.8155, 24 0.8958, 32 0.9344 (p10 0.8125), 48 0.9692, 64 0.9829
+    bench_sim_coderecall_test.go:346: block (16 postings, outside its own false): 10000 vectors, 4104 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.6691 (p10 0.5000), 32 0.8554 (p10 0.6875), 64 0.9524, 128 0.9893, 256 0.9985
+    bench_sim_coderecall_test.go:346: blockOutside (16 postings, outside its own true): 10000 vectors, 3842 candidates each | of the 16 nearest by exact distance, among the first 16 by code 0.6391 (p10 0.5000), 32 0.8313 (p10 0.6875), 64 0.9416, 128 0.9871, 256 0.9984
+--- PASS: TestSimCodeRecall (136.72s)
+PASS
+reader exit 0
+== 2026-12-01 00:00:34 10M done

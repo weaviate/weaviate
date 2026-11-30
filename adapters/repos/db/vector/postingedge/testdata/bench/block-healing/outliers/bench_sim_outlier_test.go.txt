@@ -1,0 +1,366 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"context"
+	"math"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// The searches that load far more postings than the rest. The chain of the
+// variant by demand at 1M of the 30th had blocks of 2 000 to 3 300 postings,
+// of 4 107, where a search at ef 20 loads 18.5: one query of the healing set
+// loaded 2 917 at every lap, and some own searches from recent vectors and
+// some vectors of the index drawn as queries did the same. This searches the
+// index of today, the copy as it opens, with every query of the dataset and
+// with every vector of the index, at the given ef, tells the spread of the
+// postings loaded, and for every search over a threshold what its vector
+// looks like: its length, its distances to the whole index, and the
+// distances by code of the members of its entry postings, NaN counted. It
+// counts: nothing is timed, and the copy is not changed.
+
+// simOutlierEFs parses a list of ef separated by commas.
+func simOutlierEFs(t *testing.T, name, def string) []int {
+	t.Helper()
+	text := os.Getenv(name)
+	if text == "" {
+		text = def
+	}
+	var out []int
+	for _, part := range strings.Split(text, ",") {
+		ef, err := strconv.Atoi(strings.TrimSpace(part))
+		require.NoError(t, err, name)
+		require.Positive(t, ef, name)
+		out = append(out, ef)
+	}
+	return out
+}
+
+// simOutlierSpread is the postings the searches of a set loaded.
+type simOutlierSpread struct {
+	Set      string  `json:"set"`
+	EF       int     `json:"ef"`
+	Searches int     `json:"searches"`
+	Mean     float64 `json:"mean"`
+	P50      int     `json:"p50"`
+	P99      int     `json:"p99"`
+	P999     int     `json:"p999"`
+	Max      int     `json:"max"`
+	Over     int     `json:"overTheThreshold"`
+	// MeanWithout is the mean without the searches over the threshold.
+	MeanWithout float64 `json:"meanWithout"`
+}
+
+// simOutlierSearch is one search over the threshold.
+type simOutlierSearch struct {
+	Set     string `json:"set"`
+	Index   int    `json:"index"`
+	EF      int    `json:"ef"`
+	Loads   int    `json:"loads"`
+	Rounds  int    `json:"rounds"`
+	Members int    `json:"members"`
+	// Found and FoundDists are what it returned; FirstLoaded the first
+	// postings it loaded, in order.
+	Found       []uint64  `json:"found"`
+	FoundDists  []float32 `json:"foundDists"`
+	FirstLoaded []uint32  `json:"firstLoaded"`
+}
+
+// simOutlierVector is what the vector of a search looks like.
+type simOutlierVector struct {
+	Set   string `json:"set"`
+	Index int    `json:"index"`
+	// DocID and Posting are those of a vector of the index; -1 for a query.
+	DocID   int64   `json:"docID"`
+	Posting int64   `json:"posting"`
+	Norm    float64 `json:"norm"`
+	// Zeros counts the coordinates that are 0.
+	Zeros int `json:"zeros"`
+	// Exact is its exact distance to every vector alive, sorted: the 1st,
+	// 10th, 100th, 1 000th and the median, and how many are within 1e-6 of
+	// the first and under 1e-4.
+	Exact1, Exact10, Exact100, Exact1000, ExactMedian float32
+	TiesAtTheNearest                                  int `json:"tiesAtTheNearest"`
+	Duplicates                                        int `json:"duplicates"`
+	// Recall is how many of its 10 nearest by brute force the search at the
+	// first ef of its set found.
+	Recall int `json:"recall"`
+	// The entry postings, their members, and the distances by code of those
+	// members: the least, the 20th, the median and the largest, and how many
+	// are NaN or infinite.
+	Entries    []uint64 `json:"entries"`
+	EntryMembs int      `json:"entryMembers"`
+	Code1      float32  `json:"code1"`
+	Code20     float32  `json:"code20"`
+	CodeMedian float32  `json:"codeMedian"`
+	CodeMax    float32  `json:"codeMax"`
+	CodeNaN    int      `json:"codeNaN"`
+	CodeInf    int      `json:"codeInf"`
+}
+
+func TestSimSearchOutliers(t *testing.T) {
+	datasetDir, dir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if datasetDir == "" || dir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR and PE_OUT given")
+	}
+	const k = 10
+	dense := os.Getenv("PE_DENSE") != ""
+	queryEFs := simOutlierEFs(t, "PE_OUTLIER_EFS", "20,80,160")
+	vectorEFs := simOutlierEFs(t, "PE_OUTLIER_VECTOR_EFS", "20,80")
+	threshold := int(nightEnvInt(t, "PE_OUTLIER_MIN", 200))
+	most := int(nightEnvInt(t, "PE_OUTLIER_LOOK", 200))
+	begin := time.Now()
+
+	all, _, _ := simDemandQueriesOf(t, datasetDir, k, dense)
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	ctx := context.Background()
+	st := s.g.st
+	quantizer := st.scanQuantizer
+	if quantizer == nil {
+		quantizer = st.quantizer
+	}
+	var alive []uint32
+	for _, q := range s.live {
+		for _, id := range s.members[q] {
+			if st.side.postingOf[id] == q {
+				alive = append(alive, uint32(id))
+			}
+		}
+	}
+	t.Logf("%d queries, %d vectors alive in %d postings (%s to open)", len(all), len(alive), len(s.live),
+		time.Since(begin).Round(time.Second))
+
+	usage, err := readDiagRusage()
+	require.NoError(t, err)
+	var spreads []simOutlierSpread
+	var outliers []simOutlierSearch
+	var mu sync.Mutex
+	// sweep searches every vector of a set at one ef.
+	sweep := func(set string, n int, vector func(i int) []float32, ef int) {
+		loads := make([]int32, n)
+		var failed atomic.Pointer[error]
+		clock := time.Now()
+		s.parallel(n, func(_, from, to int) {
+			search := &fetchedSearch{
+				ix: s.g.ix, st: st, rounds: &s.rounds, fetch: s.fetch, grown: true,
+				haloWords: s.g.meta.RoutingCodeWords, ef: ef,
+			}
+			for i := from; i < to; i++ {
+				stats := diskSearchStats{KeepLoaded: true}
+				found, dists, err := search.run(ctx, vector(i), k, nil, &stats)
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				loads[i] = int32(stats.Postings)
+				if stats.Postings < threshold {
+					continue
+				}
+				o := simOutlierSearch{
+					Set: set, Index: i, EF: ef, Loads: stats.Postings, Rounds: stats.Rounds, Members: stats.Members,
+					Found: found, FoundDists: dists, FirstLoaded: stats.Loaded[:min(30, len(stats.Loaded))],
+				}
+				mu.Lock()
+				outliers = append(outliers, o)
+				mu.Unlock()
+			}
+		})
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		sorted := slices.Clone(loads)
+		slices.Sort(sorted)
+		sp := simOutlierSpread{Set: set, EF: ef, Searches: n}
+		var sum, without, kept float64
+		for _, l := range loads {
+			sum += float64(l)
+			if int(l) >= threshold {
+				sp.Over++
+				continue
+			}
+			without += float64(l)
+			kept++
+		}
+		if n > 0 {
+			sp.Mean, sp.P50, sp.Max = sum/float64(n), int(sorted[n/2]), int(sorted[n-1])
+			sp.P99, sp.P999 = int(sorted[min(n-1, n*99/100)]), int(sorted[min(n-1, n*999/1000)])
+		}
+		if kept > 0 {
+			sp.MeanWithout = without / kept
+		}
+		spreads = append(spreads, sp)
+		t.Logf("%s at ef %d: %d searches, %.2f postings each (%.2f without the %d over %d), p50 %d, p99 %d, p99.9 %d, "+
+			"max %d (%s)", set, ef, n, sp.Mean, sp.MeanWithout, sp.Over, threshold, sp.P50, sp.P99, sp.P999, sp.Max,
+			time.Since(clock).Round(time.Second))
+	}
+	query := func(i int) []float32 { return all[i] }
+	for _, ef := range queryEFs {
+		sweep("queries", len(all), query, ef)
+	}
+	index := func(i int) []float32 { return s.vec(alive[i]) }
+	for _, ef := range vectorEFs {
+		sweep("vectors", len(alive), index, ef)
+	}
+	after, err := readDiagRusage()
+	require.NoError(t, err)
+
+	// What the vectors of the searches over the threshold look like, each
+	// once, the first most of them; and, beside them, the first five queries
+	// of the healing set (from 1 000) that stayed under it, for reference.
+	type key struct {
+		set   string
+		index int
+	}
+	seen := map[key]bool{}
+	var look []key
+	firstEF := map[string]int{"queries": queryEFs[0], "vectors": vectorEFs[0]}
+	slices.SortFunc(outliers, func(a, b simOutlierSearch) int {
+		return b.Loads - a.Loads
+	})
+	for _, o := range outliers {
+		if kv := (key{o.Set, o.Index}); !seen[kv] && len(look) < most {
+			seen[kv] = true
+			look = append(look, kv)
+		}
+	}
+	for i := 1000; i < len(all) && i < 1005; i++ {
+		if kv := (key{"queries", i}); !seen[kv] {
+			seen[kv] = true
+			look = append(look, kv)
+		}
+	}
+	looks := make([]simOutlierVector, len(look))
+	var failed atomic.Pointer[error]
+	s.parallel(len(look), func(_, from, to int) {
+		for n := from; n < to; n++ {
+			kk := look[n]
+			var vector []float32
+			if kk.set == "vectors" {
+				vector = index(kk.index)
+			} else {
+				vector = query(kk.index)
+			}
+			v := simOutlierVector{Set: kk.set, Index: kk.index, DocID: -1, Posting: -1}
+			if kk.set == "vectors" {
+				v.DocID, v.Posting = int64(alive[kk.index]), int64(st.side.postingOf[alive[kk.index]])
+			}
+			for _, x := range vector {
+				v.Norm += float64(x) * float64(x)
+				if x == 0 {
+					v.Zeros++
+				}
+			}
+			v.Norm = math.Sqrt(v.Norm)
+			exact := make([]float32, 0, len(alive))
+			var best topK
+			best.reset(k)
+			for _, id := range alive {
+				d, err := s.g.provider.SingleDist(vector, s.vec(id))
+				if err != nil {
+					failed.Store(&err)
+					return
+				}
+				exact = append(exact, d)
+				best.push(uint64(id), d)
+			}
+			slices.Sort(exact)
+			v.Exact1, v.Exact10, v.Exact100, v.Exact1000 = exact[0], exact[9], exact[99], exact[999]
+			v.ExactMedian = exact[len(exact)/2]
+			for _, d := range exact {
+				if d-exact[0] <= 1e-6 {
+					v.TiesAtTheNearest++
+				}
+				if d < 1e-4 {
+					v.Duplicates++
+				}
+			}
+			search := &fetchedSearch{
+				ix: s.g.ix, st: st, rounds: &s.rounds, fetch: s.fetch, grown: true,
+				haloWords: s.g.meta.RoutingCodeWords, ef: firstEF[kk.set],
+			}
+			found, _, err := search.run(ctx, vector, k, nil, nil)
+			if err != nil {
+				failed.Store(&err)
+				return
+			}
+			for _, b := range best.sorted() {
+				if slices.Contains(found, b.id) {
+					v.Recall++
+				}
+			}
+			normalized := s.g.ix.normalized(vector)
+			v.Entries, err = st.centroids.nearest(ctx, normalized, max(int(s.g.ix.entryPostings.Load()), 1))
+			if err != nil {
+				failed.Store(&err)
+				return
+			}
+			estimator := quantizer.NewEstimator(normalized)
+			var codes []float32
+			for _, p := range v.Entries {
+				ids, cs := s.members[p], s.codes[p]
+				for i := range ids {
+					d, err := estimator.Distance(cs[i*s.words : (i+1)*s.words])
+					if err != nil {
+						failed.Store(&err)
+						return
+					}
+					switch {
+					case d != d:
+						v.CodeNaN++
+						continue
+					case math.IsInf(float64(d), 0):
+						v.CodeInf++
+						continue
+					}
+					codes = append(codes, d)
+				}
+				v.EntryMembs += len(ids)
+			}
+			slices.Sort(codes)
+			if len(codes) > 0 {
+				v.Code1, v.CodeMedian, v.CodeMax = codes[0], codes[len(codes)/2], codes[len(codes)-1]
+				v.Code20 = codes[min(19, len(codes)-1)]
+			}
+			looks[n] = v
+		}
+	})
+	if err := failed.Load(); err != nil {
+		require.NoError(t, *err)
+	}
+	for _, v := range looks {
+		t.Logf("%s %d: norm %.4f, %d zeros | exact 1st %.5f, 10th %.5f, 100th %.5f, 1000th %.5f, median %.5f, %d tied "+
+			"at the nearest, %d under 1e-4 | recall %d/10 | entries %v, %d members, code 1st %.5f, 20th %.5f, median "+
+			"%.5f, max %.5f, %d NaN, %d Inf", v.Set, v.Index, v.Norm, v.Zeros, v.Exact1, v.Exact10, v.Exact100,
+			v.Exact1000, v.ExactMedian, v.TiesAtTheNearest, v.Duplicates, v.Recall, v.Entries, v.EntryMembs, v.Code1,
+			v.Code20, v.CodeMedian, v.CodeMax, v.CodeNaN, v.CodeInf)
+	}
+	writeNightJSON(t, out, map[string]any{
+		"dir": dir, "dataset": datasetDir, "dense": dense, "meta": s.g.meta, "livePostings": len(s.live),
+		"aliveVectors": len(alive), "queries": len(all), "threshold": threshold, "gomaxprocs": runtime.GOMAXPROCS(0),
+		"spreads": spreads, "outliers": outliers, "looks": looks,
+		"cpuUserSeconds": float64(after.UserNs-usage.UserNs) / 1e9, "seconds": time.Since(begin).Seconds(),
+	})
+}
