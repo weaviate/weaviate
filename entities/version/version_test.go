@@ -104,6 +104,31 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestAtLeast(t *testing.T) {
+	release, garbage := Parse("1.41.0"), Parse("garbage")
+	tests := []struct {
+		name  string
+		pairs [][2]Version
+		want  bool
+	}{
+		{"equal", [][2]Version{{release, Parse("1.41.0")}}, true},
+		{"greater", [][2]Version{{Parse("1.41.1"), release}}, true},
+		{"lesser", [][2]Version{{Parse("1.40.9"), release}}, false},
+		{"pre-release is not at least its release", [][2]Version{{Parse("1.41.0-rc.0"), release}}, false},
+		{"release is at least its pre-release", [][2]Version{{release, Parse("1.41.0-rc.0")}}, true},
+		{"no version is never at least", [][2]Version{{Version{}, release}, {Version{}, Version{}}}, false},
+		{"unparseable is never at least", [][2]Version{{garbage, release}, {garbage, garbage}}, false},
+		{"non-parsed minimum", [][2]Version{{release, Version{}}, {release, garbage}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, p := range tt.pairs {
+				assert.Equal(t, tt.want, p[0].AtLeast(p[1]), "%#v vs %#v", p[0], p[1])
+			}
+		})
+	}
+}
+
 func TestString(t *testing.T) {
 	tests := []struct {
 		name string

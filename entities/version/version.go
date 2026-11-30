@@ -115,6 +115,13 @@ func (v Version) Compare(w Version) (c int, ok bool) {
 	return cmp.Compare(v.preNum, w.preNum), true
 }
 
+// AtLeast reports whether v is equal to or above min, using the order Compare
+// defines. It returns false when either side is not a parsed version.
+func (v Version) AtLeast(min Version) bool {
+	c, ok := v.Compare(min)
+	return ok && c >= 0
+}
+
 // String gives X.Y.Z or X.Y.Z-<pre>.N for a parsed version, "" for no
 // version, and "unparseable" for an unparseable one.
 func (v Version) String() string {
