@@ -189,7 +189,7 @@ func requireFullResults(t *testing.T, shard ShardLike, flavor consistencyFlavor,
 
 	for _, obj := range objs {
 		res, _, err := shard.ObjectVectorSearch(t.Context(), []models.Vector{flavor.get(obj)},
-			[]string{flavor.target}, 0, len(objs), nil, nil, nil, additional.Properties{}, nil, nil)
+			[]string{flavor.target}, 0, len(objs), nil, nil, nil, additional.Properties{}, nil, nil, nil)
 		require.NoError(t, err)
 		assert.Len(t, res, len(objs))
 	}
