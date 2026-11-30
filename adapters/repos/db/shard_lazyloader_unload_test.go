@@ -208,6 +208,10 @@ func TestLazyLoadShard_TryUnloadClauses(t *testing.T) {
 		{name: "not idle", req: UnloadRequest{IdleTTL: time.Hour}},
 		{name: "movement source", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() { return f.setMovement(true, false) }},
 		{name: "movement target", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() { return f.setMovement(false, true) }},
+		{name: "migration held unarmed", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			s.migrationMirrors.holdUnarmed([]*ShardReindexTaskGeneric{{}})
+			return s.migrationMirrors.releaseHeld
+		}},
 	}
 
 	for _, tt := range tests {
