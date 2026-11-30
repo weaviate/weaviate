@@ -944,7 +944,14 @@ func (index *flat) ListFiles(ctx context.Context, basePath string) ([]string, er
 
 func (index *flat) metadataRelPath(basePath string) (string, error) {
 	fullPath := filepath.Join(index.rootPath, index.getMetadataFile())
-	return filepath.Rel(basePath, fullPath)
+	relPath, err := filepath.Rel(basePath, fullPath)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsLocal(relPath) {
+		return "", fmt.Errorf("flat metadata %q is outside backup base %q", fullPath, basePath)
+	}
+	return relPath, nil
 }
 
 func (index *flat) GetKeys(id uint64) (uint64, uint64, error) {
