@@ -248,8 +248,12 @@ func TestDropUnloaded_DuringARebuild(t *testing.T) {
 			for _, id := range []string{"vectors_title", "vectors_a-b", "vectors_body"} {
 				plant(t, files(dir, id)...)
 			}
+			queueDir := filepath.Join(dir, "vectors_title.queue.d")
+			plant(t, queueDir)
 
 			require.NoError(t, DropUnloaded(dir, "title", []string{"body"}))
+			// without a record nothing names the queue, so it stays
+			assert.Equal(t, !recorded, pathExists(queueDir))
 
 			db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
 			require.NoError(t, err)
@@ -276,6 +280,24 @@ func TestDropUnloaded_DuringARebuild(t *testing.T) {
 			assert.Empty(t, tasks)
 		})
 	}
+}
+
+// An unreadable task section is refused before anything is deleted.
+func TestDropUnloaded_RefusesAnUnreadableTaskSection(t *testing.T) {
+	dir := t.TempDir()
+	m, db := openUnloaded(t, dir, "title")
+	require.NoError(t, m.tasks.ns.Put([]byte(formatVersionKey), []byte("2")))
+	require.NoError(t, db.Close())
+	plant(t, files(dir, "vectors_title")...)
+
+	err := DropUnloaded(dir, "title", nil)
+	require.ErrorContains(t, err, `unsupported format version "2"`)
+	for _, path := range files(dir, "vectors_title") {
+		assert.DirExists(t, path)
+	}
+	records, _, err := readUnloaded(dir, nil)
+	require.NoError(t, err)
+	assert.Contains(t, records, "title")
 }
 
 // A shard with tasks but no mapping is refused before anything is deleted.

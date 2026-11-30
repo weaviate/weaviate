@@ -638,6 +638,9 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 		removed  []string
 		// rewound is whether the chunks kept during the rebuild are served again
 		rewound bool
+		// queueGone is whether title's queue folder goes; without a record it
+		// stays, as for any vector gone from the schema
+		queueGone bool
 	}{
 		{
 			name: "the record names the source", record: func(r record) *record { return &r },
@@ -662,14 +665,14 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 		},
 		{
 			name: "dropping", record: func(r record) *record { r.State = "dropping"; return &r },
-			removed: []string{"vectors_title", "vectors_a-b"},
+			removed: []string{"vectors_title", "vectors_a-b"}, queueGone: true,
 		},
 		{
 			name: "dropping an index neither of them", record: func(r record) *record {
 				r.State, r.PhysicalID = "dropping", "c-d"
 				return &r
 			},
-			removed: []string{"vectors_title", "vectors_a-b", "vectors_c-d"},
+			removed: []string{"vectors_title", "vectors_a-b", "vectors_c-d"}, queueGone: true,
 		},
 		{
 			name: "no record and gone from the schema", record: func(record) *record { return nil },
@@ -725,8 +728,8 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 				assert.Equal(t, tt.kept, entries[1].StorageID)
 				assert.Equal(t, "vectors_title", entries[1].QueueID)
 			}
+			assert.Equal(t, !tt.queueGone, pathExists(chunk), "title's queue")
 			if tt.kept != "" {
-				assert.FileExists(t, chunk)
 				assert.Equal(t, !tt.rewound, pathExists(chunk+".processed"))
 			}
 			_, ok, err := m.tasks.Get("title")
@@ -949,6 +952,23 @@ func TestManifest_OpenRetriesARebuildItCouldNotFinish(t *testing.T) {
 	_, ok, err = m.tasks.Get("title")
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+// An unreadable task section fails the load before anything is deleted.
+func TestManifest_OpenRefusesAnUnreadableTaskSection(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	require.NoError(t, m.tasks.ns.Put([]byte(formatVersionKey), []byte("2")))
+	plant(t, files(dir, "vectors_title")...)
+
+	_, _, err := m.Open(t.Context(), schemaVectors{}, []string{"title"})
+	require.ErrorContains(t, err, `unsupported format version "2"`)
+	for _, path := range files(dir, "vectors_title") {
+		assert.DirExists(t, path)
+	}
+	_, ok, err := m.records.Get("title")
+	require.NoError(t, err)
+	assert.True(t, ok)
 }
 
 // A rewind that fails stops the load before the source goes, and keeps the
