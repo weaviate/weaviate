@@ -169,7 +169,7 @@ func requireSelfHits(t *testing.T, shard ShardLike, flavor consistencyFlavor, ob
 		vector := flavor.get(stored)
 		require.NotEmptyf(t, vector, "object %d is stored without its vector", i)
 		res, _, err := shard.ObjectVectorSearch(t.Context(), []models.Vector{vector}, targets, 0,
-			len(objs), nil, nil, nil, additional.Properties{}, nil, nil)
+			len(objs), nil, nil, nil, additional.Properties{}, nil, nil, nil)
 		require.NoError(t, err)
 
 		ids := make([]string, len(res))
@@ -789,7 +789,7 @@ func TestAsyncBatchReportsVectorErrorsOnTheirOwnObjects(t *testing.T) {
 	require.Eventually(t, func() bool {
 		for _, obj := range indexed {
 			res, _, err := shard.ObjectVectorSearch(t.Context(), []models.Vector{obj.Vector}, []string{""},
-				0, count, nil, nil, nil, additional.Properties{}, nil, nil)
+				0, count, nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			if err != nil || len(res) != len(indexed) {
 				return false
 			}
