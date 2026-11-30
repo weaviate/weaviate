@@ -9,110 +9,62 @@
 //  CONTACT: hello@weaviate.io
 //
 
-// Package version parses and orders Weaviate version strings of the forms
-// X.Y.Z and X.Y.Z-<pre>.N.
+// Package version parses and orders Weaviate version strings. A version
+// string is a Semantic Versioning 2.0.0 version without a leading v.
 package version
 
 import (
-	"cmp"
-	"strconv"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
-type state uint8
-
-const (
-	stateNone state = iota
-	stateUnparseable
-	stateParsed
-)
-
-// unparseable is what String returns for an unparseable Version. It matches
-// neither accepted form, so Parse turns it back into an unparseable Version.
+// unparseable is what String returns for an unparseable Version. It is not a
+// valid version, so Parse turns it back into an unparseable Version.
 const unparseable = "unparseable"
 
-// Version is a parsed version. The zero value means no version. Values are
-// comparable with ==. A release has an empty pre.
+// Version is a version as Parse reads it. The zero value means no version.
+// Values are comparable with ==, and two parsed values are equal exactly when
+// Compare gives 0.
 type Version struct {
-	state  state
-	major  uint32
-	minor  uint32
-	patch  uint32
-	pre    string
-	preNum uint32
+	// s is "" for no version, unparseable for an unparseable version, and
+	// otherwise the parsed version with a leading v and without build metadata,
+	// as semver.Compare takes it.
+	s string
 }
 
-// Parse reads s as X.Y.Z or X.Y.Z-<pre>.N. An empty s gives Version{};
-// any other string in neither form gives an unparseable Version.
+// Parse reads s as a Semantic Versioning 2.0.0 version without a leading v.
+// It drops build metadata. An empty s gives Version{}; any other string that
+// is not such a version gives an unparseable Version.
 func Parse(s string) Version {
 	if s == "" {
 		return Version{}
 	}
-	head, tail, isPre := strings.Cut(s, "-")
-	v, ok := parseRelease(head)
-	if !ok {
-		return Version{state: stateUnparseable}
+	vs := "v" + s
+	if !semver.IsValid(vs) {
+		return Version{s: unparseable}
 	}
-	if !isPre {
-		return v
+	// semver accepts the shorthands vX and vX.Y. Canonical pads them to
+	// vX.Y.Z, so this check rejects them.
+	c := semver.Canonical(vs)
+	if c+semver.Build(vs) != vs {
+		return Version{s: unparseable}
 	}
-	pre, num, found := strings.Cut(tail, ".")
-	if !found || pre == "" {
-		return Version{state: stateUnparseable}
-	}
-	n, err := strconv.ParseUint(num, 10, 32)
-	if err != nil {
-		return Version{state: stateUnparseable}
-	}
-	v.pre = pre
-	v.preNum = uint32(n)
-	return v
+	return Version{s: c}
 }
 
-func parseRelease(s string) (Version, bool) {
-	parts := strings.Split(s, ".")
-	if len(parts) != 3 {
-		return Version{}, false
-	}
-	var nums [3]uint32
-	for i, p := range parts {
-		n, err := strconv.ParseUint(p, 10, 32)
-		if err != nil {
-			return Version{}, false
-		}
-		nums[i] = uint32(n)
-	}
-	return Version{state: stateParsed, major: nums[0], minor: nums[1], patch: nums[2]}, true
+func (v Version) parsed() bool {
+	return v.s != "" && v.s != unparseable
 }
 
-// Compare returns -1, 0 or +1 when v is below, equal to or above w. It
-// returns 0, false when either side is not a parsed version. A release ranks
-// above any pre-release of the same X.Y.Z.
+// Compare returns -1, 0 or +1 when v is below, equal to or above w in
+// Semantic Versioning 2.0.0 precedence. It returns 0, false when either side
+// is not a parsed version.
 func (v Version) Compare(w Version) (c int, ok bool) {
-	if v.state != stateParsed || w.state != stateParsed {
+	if !v.parsed() || !w.parsed() {
 		return 0, false
 	}
-	if c := cmp.Compare(v.major, w.major); c != 0 {
-		return c, true
-	}
-	if c := cmp.Compare(v.minor, w.minor); c != 0 {
-		return c, true
-	}
-	if c := cmp.Compare(v.patch, w.patch); c != 0 {
-		return c, true
-	}
-	switch {
-	case v.pre == "" && w.pre == "":
-		return 0, true
-	case v.pre == "":
-		return 1, true
-	case w.pre == "":
-		return -1, true
-	}
-	if c := strings.Compare(v.pre, w.pre); c != 0 {
-		return c, true
-	}
-	return cmp.Compare(v.preNum, w.preNum), true
+	return semver.Compare(v.s, w.s), true
 }
 
 // AtLeast reports whether v is equal to or above min, using the order Compare
@@ -122,20 +74,8 @@ func (v Version) AtLeast(min Version) bool {
 	return ok && c >= 0
 }
 
-// String gives X.Y.Z or X.Y.Z-<pre>.N for a parsed version, "" for no
-// version, and "unparseable" for an unparseable one.
+// String gives a parsed version without its leading v or build metadata, ""
+// for no version, and "unparseable" for an unparseable one.
 func (v Version) String() string {
-	if v.state == stateNone {
-		return ""
-	}
-	if v.state == stateUnparseable {
-		return unparseable
-	}
-	s := strconv.FormatUint(uint64(v.major), 10) + "." +
-		strconv.FormatUint(uint64(v.minor), 10) + "." +
-		strconv.FormatUint(uint64(v.patch), 10)
-	if v.pre == "" {
-		return s
-	}
-	return s + "-" + v.pre + "." + strconv.FormatUint(uint64(v.preNum), 10)
+	return strings.TrimPrefix(v.s, "v")
 }
