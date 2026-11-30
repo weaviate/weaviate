@@ -2563,7 +2563,7 @@ func TestOverwriteObjects(t *testing.T) {
 			},
 		}
 
-		idx := repo.GetIndex(schema.ClassName(class.Class))
+		idx := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 		shd, err := idx.shardResolver.ResolveShardByObjectID(context.Background(), fresh.ID, "")
 		require.Nil(t, err)
 
@@ -2616,7 +2616,7 @@ func TestOverwriteObjects(t *testing.T) {
 			RawBytes:        rawBytes,
 		}}
 
-		idx := repo.GetIndex(schema.ClassName(class.Class))
+		idx := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 		shd, err := idx.shardResolver.ResolveShardByObjectID(context.Background(), id, "")
 		require.Nil(t, err)
 
@@ -2630,7 +2630,7 @@ func TestOverwriteObjects(t *testing.T) {
 	})
 
 	t.Run("does not resurrect an unloaded shard", func(t *testing.T) {
-		idx := repo.GetIndex(schema.ClassName(class.Class))
+		idx := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 		shd, err := idx.shardResolver.ResolveShardByObjectID(context.Background(), fresh.ID, "")
 		require.Nil(t, err)
 
@@ -2747,7 +2747,7 @@ func TestIndexDigestObjects(t *testing.T) {
 	})
 
 	t.Run("get digest object", func(t *testing.T) {
-		idx := repo.GetIndex(schema.ClassName(class.Class))
+		idx := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 		shd, err := idx.shardResolver.ResolveShardByObjectID(context.Background(), obj1.ID, "")
 		require.Nil(t, err)
 

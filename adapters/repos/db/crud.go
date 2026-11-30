@@ -43,7 +43,7 @@ func (db *DB) PutObject(ctx context.Context, obj *models.Object,
 	}
 
 	object := storobj.FromObject(obj, vector, vectors, multivectors)
-	idx := db.GetIndex(object.Class())
+	idx := db.GetIndex(ctx, object.Class())
 	if idx == nil {
 		return fmt.Errorf("import into non-existing index for %s", object.Class())
 	}
@@ -63,7 +63,7 @@ func (db *DB) DeleteObject(ctx context.Context, class string, id strfmt.UUID,
 		return err
 	}
 
-	idx := db.GetIndex(schema.ClassName(class))
+	idx := db.GetIndex(ctx, schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("delete from non-existing index for %s", class)
 	}
@@ -370,7 +370,7 @@ func (db *DB) Merge(ctx context.Context, merge objects.MergeDocument,
 		return err
 	}
 
-	idx := db.GetIndex(schema.ClassName(merge.Class))
+	idx := db.GetIndex(ctx, schema.ClassName(merge.Class))
 	if idx == nil {
 		return fmt.Errorf("merge from non-existing index for %s", merge.Class)
 	}

@@ -121,8 +121,8 @@ func assignShardsToNodes(shards map[string][]string) map[string][]string {
 // It returns true for RF ≤ 1 (irrelevant), false for a missing local index,
 // and for RF > 1 delegates to Index.IsAsyncReplicationEnabledOrIrrelevant —
 // true unless async replication is globally disabled.
-func (db *DB) IsAsyncReplicationEnabled(_ context.Context, className string) bool {
-	idx := db.GetIndex(schema.ClassName(className))
+func (db *DB) IsAsyncReplicationEnabled(ctx context.Context, className string) bool {
+	idx := db.GetIndex(ctx, schema.ClassName(className))
 	if idx == nil {
 		return false
 	}

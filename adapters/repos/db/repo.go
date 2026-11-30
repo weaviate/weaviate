@@ -192,7 +192,7 @@ func (db *DB) ShardPath(collection, shard string) string {
 
 // LoadLocalShard is the self-recovery promote callback: never creates a shard, wraps the *NotRegistered sentinels for the orchestrator.
 func (db *DB) LoadLocalShard(ctx context.Context, collection, shard string) error {
-	idx := db.GetIndex(schema.ClassName(collection))
+	idx := db.GetIndex(ctx, schema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("load local shard: index %q: %w", collection, enterrors.ErrIndexNotRegistered)
 	}
@@ -528,14 +528,13 @@ type Config struct {
 }
 
 // GetIndex returns className's index, or nil. On a miss for a class the local
-// schema holds, it first waits until this node has applied that class version;
-// a failed wait is logged and returns nil. Never call it from
-// SchemaManager.apply, which would wait for its own version: use
+// schema holds, it first waits until this node has applied that class version
+// or ctx is done; a failed wait is logged and returns nil. Inside
+// SchemaManager.apply the ctx is marked and the wait fails at once: use
 // registeredIndex there.
-func (db *DB) GetIndex(className schema.ClassName) *Index {
-	// TODO: take the caller's ctx so a cancelled request stops the wait, and
-	// return a failed wait instead of logging it.
-	index, err := db.indexForRead(context.Background(), className)
+func (db *DB) GetIndex(ctx context.Context, className schema.ClassName) *Index {
+	// TODO: return a failed wait instead of logging it.
+	index, err := db.indexForRead(ctx, className)
 	if err != nil {
 		db.logger.WithField("class", className).Warnf("look up index: %v", err)
 	}
@@ -668,7 +667,7 @@ func (db *DB) OpenLocalShardNames(collection string) ([]string, error) {
 		return nil, errIndexClosingForShutdown
 	}
 
-	index := db.GetIndex(schema.ClassName(collection))
+	index := db.GetIndex(context.Background(), schema.ClassName(collection))
 	if index == nil {
 		return nil, fmt.Errorf("%w: collection %q", clusterSchema.ErrClassNotFound, collection)
 	}
@@ -711,7 +710,7 @@ func (db *DB) UnloadShard(ctx context.Context, className, shardName string) (Sha
 		return ShardUnloadOutcomeIndexClosing, fmt.Errorf("%w: %w", ErrIndexClosing, errIndexShutdown)
 	}
 
-	index := db.GetIndex(schema.ClassName(className))
+	index := db.GetIndex(ctx, schema.ClassName(className))
 	if index == nil {
 		return ShardUnloadOutcomeFailed, fmt.Errorf("%w: collection %q", clusterSchema.ErrClassNotFound, className)
 	}

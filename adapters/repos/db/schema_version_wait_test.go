@@ -281,7 +281,7 @@ func newApplyingDB(t *testing.T, finishApply func(register func()) error) *DB {
 	obj := &models.Object{Class: applyingClass, ID: applyingObjectID, Properties: map[string]any{}}
 	require.NoError(t, db.PutObject(t.Context(), obj, []float32{1, 2, 3}, nil, nil, nil, 0))
 
-	idx := db.GetIndex(applyingClass)
+	idx := db.GetIndex(context.Background(), applyingClass)
 	require.NotNil(t, idx)
 	register := func() {
 		db.indexLock.Lock()
@@ -393,7 +393,7 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 		{
 			name: "GetIndex",
 			read: func(ctx context.Context, db *DB) (bool, error) {
-				return db.GetIndex(applyingClass) != nil, nil
+				return db.GetIndex(context.Background(), applyingClass) != nil, nil
 			},
 			waitErrReturned: false,
 		},

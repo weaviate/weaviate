@@ -100,9 +100,29 @@ func TestGetIndex(t *testing.T) {
 					}).Once()
 			}
 
-			require.Same(t, tt.want, db.GetIndex(class))
+			require.Same(t, tt.want, db.GetIndex(context.Background(), class))
 		})
 	}
+}
+
+// The wait runs on the caller's ctx, so a request that goes away stops it.
+func TestGetIndexWaitsOnTheCallersContext(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	schemaReader := local.NewMockSchemaReader(t)
+	db := &DB{logger: logger, indices: map[string]*Index{}, schemaReader: schemaReader}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var waitErr error
+	schemaReader.EXPECT().ReadOnlyVersionedClass("Article").Return(versioned.Class{Version: 7}).Once()
+	schemaReader.EXPECT().WaitForUpdate(mock.Anything, uint64(7)).
+		RunAndReturn(func(waitCtx context.Context, _ uint64) error {
+			waitErr = waitCtx.Err()
+			return waitErr
+		}).Once()
+
+	require.Nil(t, db.GetIndex(ctx, "Article"))
+	require.ErrorIs(t, waitErr, context.Canceled)
 }
 
 // TestIndexForIncoming checks a read another node sent waits for the asker's

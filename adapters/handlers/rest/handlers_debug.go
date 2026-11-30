@@ -92,7 +92,7 @@ func setupDebugHandlers(appState *state.State) {
 
 	http.HandleFunc("/debug/index/rebuild/vector", newRebuildVectorIndexHandler(logger, appState.DB.AsyncIndexingEnabled,
 		func(name schema.ClassName) debugVectorIndexResetter {
-			idx := appState.DB.GetIndex(name)
+			idx := appState.DB.GetIndex(context.Background(), name)
 			if idx == nil {
 				return nil
 			}
@@ -119,7 +119,7 @@ func setupDebugHandlers(appState *state.State) {
 			return
 		}
 
-		idx := appState.DB.GetIndex(schema.ClassName(colName))
+		idx := appState.DB.GetIndex(r.Context(), schema.ClassName(colName))
 		if idx == nil {
 			logger.WithField("collection", colName).Error("collection not found")
 			http.Error(w, "collection not found", http.StatusNotFound)
@@ -164,7 +164,7 @@ func setupDebugHandlers(appState *state.State) {
 			return
 		}
 
-		idx := appState.DB.GetIndex(schema.ClassName(colName))
+		idx := appState.DB.GetIndex(r.Context(), schema.ClassName(colName))
 		if idx == nil {
 			logger.WithField("collection", colName).Error("collection not found")
 			http.Error(w, "collection not found", http.StatusNotFound)
@@ -202,7 +202,7 @@ func setupDebugHandlers(appState *state.State) {
 	// curl -X POST "localhost:6060/debug/index/reassign/vector?collection=Foo&shard=abc123&vector=default"
 	// Omit shard to enqueue all local shards of the collection.
 	http.HandleFunc("/debug/index/reassign/vector", newHFreshReassignHandler(logger, func(name schema.ClassName) hfreshReassignIndex {
-		idx := appState.DB.GetIndex(name)
+		idx := appState.DB.GetIndex(context.Background(), name)
 		if idx == nil {
 			return nil
 		}
@@ -224,7 +224,7 @@ func setupDebugHandlers(appState *state.State) {
 			targetVector = parts[3]
 		}
 
-		idx := appState.DB.GetIndex(schema.ClassName(colName))
+		idx := appState.DB.GetIndex(r.Context(), schema.ClassName(colName))
 		if idx == nil {
 			logger.WithField("collection", colName).Error("collection not found")
 			http.Error(w, "collection not found", http.StatusNotFound)
@@ -438,7 +438,7 @@ func setupDebugHandlers(appState *state.State) {
 		}
 
 		className := schema.ClassName(colName)
-		idx := appState.DB.GetIndex(className)
+		idx := appState.DB.GetIndex(r.Context(), className)
 
 		if idx == nil {
 			logger.WithField("collection", colName).Error("collection not found or not ready")
@@ -695,7 +695,7 @@ func setupDebugHandlers(appState *state.State) {
 		switch r.Method {
 		case http.MethodPost:
 			// Resolve bucket
-			idx := appState.DB.GetIndex(schema.ClassName(colName))
+			idx := appState.DB.GetIndex(r.Context(), schema.ClassName(colName))
 			if idx == nil {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "collection not found"})
 				return

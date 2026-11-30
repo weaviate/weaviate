@@ -152,7 +152,7 @@ func newAddPropertyLazyFixture(t *testing.T, className string, shardState *shard
 	schemaClass := newClassWithWarmProp(className)
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{schemaClass}}}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	return &addPropertyLazyFixture{migrator: migrator, index: index, schemaClass: schemaClass}

@@ -204,7 +204,7 @@ func TestDropOrphanedClassNeverTouchesALiveClassOfDifferentCase(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, collided)
 
-	require.Same(t, liveIdx, db.GetIndex(schema.ClassName(live)), "live index was unloaded")
+	require.Same(t, liveIdx, db.GetIndex(context.Background(), schema.ClassName(live)), "live index was unloaded")
 	require.Never(t, func() bool {
 		_, err := os.Stat(dir)
 		return os.IsNotExist(err)
@@ -260,7 +260,7 @@ func TestDropClassNeverTouchesALiveClassOfDifferentCase(t *testing.T) {
 
 	require.NoError(t, m.DropClass(context.Background(), other, true))
 
-	require.Same(t, liveIdx, db.GetIndex(schema.ClassName(live)), "live index was unloaded")
+	require.Same(t, liveIdx, db.GetIndex(context.Background(), schema.ClassName(live)), "live index was unloaded")
 	_, err := os.Stat(dir)
 	require.NoError(t, err, "live class directory was removed")
 }

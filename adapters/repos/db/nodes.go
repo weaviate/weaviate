@@ -208,7 +208,7 @@ func (db *DB) localNodeShardStats(ctx context.Context,
 		}, nil
 	}
 
-	idx := db.GetIndex(schema.ClassName(className))
+	idx := db.GetIndex(ctx, schema.ClassName(className))
 	if idx == nil {
 		db.logger.WithField("action", "local_node_status_for_class").
 			Warningf("no index found for class %q", className)

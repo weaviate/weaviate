@@ -152,7 +152,7 @@ func (h *statusGaugeHarness) addClass(t *testing.T, class *models.Class) *Index 
 	require.NoError(t, h.migrator.AddClass(context.Background(), class))
 	h.schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
-	idx := h.repo.GetIndex(schema.ClassName(class.Class))
+	idx := h.repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 	require.NotNil(t, idx)
 	require.NotNil(t, idx.metrics.shardsCount)
 	h.shardsCount = idx.metrics.shardsCount

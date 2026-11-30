@@ -234,7 +234,7 @@ func TestMigratorAddClassFlattensRangeableInMemoryProps(t *testing.T) {
 
 			require.NoError(t, migrator.AddClass(ctx, newClassWithWarmProp(className)))
 
-			idx := repo.GetIndex(schema.ClassName(className))
+			idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 			require.NotNil(t, idx)
 			require.Equal(t, tt.want, idx.Config.IndexRangeableInMemoryProps)
 		})

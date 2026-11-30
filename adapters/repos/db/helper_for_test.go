@@ -384,7 +384,7 @@ func getSingleShardNameFromRepo(repo *DB, className string) string {
 		log.Printf("Vector dimensions tracking is disabled, returning 0")
 		return shardName
 	}
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	index.ForEachShard(func(name string, shard ShardLike) error {
 		shardName = shard.Name()
 		return nil
