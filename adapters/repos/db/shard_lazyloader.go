@@ -87,8 +87,10 @@ type LazyLoadShard struct {
 	loadWaiters atomic.Int32
 	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
 	unloadMarkedHook func()
-	// manualReadOnly carries a user-set READONLY across a TryUnload to the next load; guarded by mutex.
-	manualReadOnly bool
+	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
+	idleUnloaded atomic.Bool
+	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
+	savedManualReadOnly atomic.Bool
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
@@ -281,7 +283,7 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		return nil, false, errors.New(msg)
 	}
 
-	if l.manualReadOnly {
+	if l.idleUnloaded.Load() && l.savedManualReadOnly.Load() {
 		// Before publishing, so the write that triggered the reload is refused.
 		if err := shard.SetStatusReadonly(statusReasonManualUpdate); err != nil {
 			l.shardOpts.promMetrics.FailLoadingShard()
@@ -291,7 +293,6 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 			}
 			return nil, false, fmt.Errorf("restore READONLY on shard %s: %w", l.shardOpts.name, err)
 		}
-		l.manualReadOnly = false
 	}
 
 	l.shardOpts.promMetrics.FinishLoadingShard()
@@ -354,14 +355,16 @@ func (l *LazyLoadShard) GetStatus() storagestate.Status {
 		}
 	}
 	if !l.lockUnlessTearing() {
-		return storagestate.StatusLazyLoading
+		status, _ := l.coldStatus(false)
+		return status
 	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {
 		return shard.GetStatus()
 	}
-	return storagestate.StatusLazyLoading
+	status, _ := l.coldStatus(false)
+	return status
 }
 
 func (l *LazyLoadShard) GetStatusReason() string {
@@ -371,14 +374,35 @@ func (l *LazyLoadShard) GetStatusReason() string {
 		}
 	}
 	if !l.lockUnlessTearing() {
-		return storagestate.StatusLazyLoading.String()
+		_, reason := l.coldStatus(false)
+		return reason
 	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {
 		return shard.GetStatusReason()
 	}
-	return storagestate.StatusLazyLoading.String()
+	_, reason := l.coldStatus(false)
+	return reason
+}
+
+// coldStatus is the status and reason of a shard that is not loaded. A shard an
+// idle unload closed reports what a reload would give it back: the saved manual
+// READONLY, else the resource-pressure READONLY a load inherits, else READY.
+// Any other cold shard was never loaded since startup and reports LAZY_LOADING.
+// idleBefore is idleUnloaded as read before the caller saw the shard cold, so a
+// reload that publishes and clears the flag in between does not read as never loaded.
+func (l *LazyLoadShard) coldStatus(idleBefore bool) (storagestate.Status, string) {
+	switch {
+	case !idleBefore && !l.idleUnloaded.Load():
+		return storagestate.StatusLazyLoading, storagestate.StatusLazyLoading.String()
+	case l.savedManualReadOnly.Load():
+		return storagestate.StatusReadOnly, statusReasonManualUpdate
+	case l.shardOpts.index.db.resourcePressureReadOnly():
+		return storagestate.StatusReadOnly, statusReasonResourcePressure
+	default:
+		return storagestate.StatusReady, statusReasonNotifyReady
+	}
 }
 
 func (l *LazyLoadShard) UpdateStatus(status, reason string) error {

@@ -115,13 +115,6 @@ func (s *Shard) GetStatusReason() string {
 	return s.status.Reason
 }
 
-// manuallyReadOnly reports a READONLY a user set, which nothing re-derives at load.
-func (s *Shard) manuallyReadOnly() bool {
-	s.statusLock.Lock()
-	defer s.statusLock.Unlock()
-	return s.status.Status == storagestate.StatusReadOnly && s.status.Reason == statusReasonManualUpdate
-}
-
 // isReadOnly returns an error if shard is readOnly and nil otherwise
 func (s *Shard) isReadOnly() error {
 	s.statusLock.Lock()
@@ -176,6 +169,7 @@ func (s *Shard) updateStatusUnlocked(in, reason string) error {
 	oldStatus := s.status.Status
 	s.status.Status = targetStatus
 	s.status.Reason = reason
+	s.manualReadOnly.Store(targetStatus == storagestate.StatusReadOnly && reason == statusReasonManualUpdate)
 
 	logger := s.index.logger.WithFields(logrus.Fields{
 		"action": "update_shard_status",

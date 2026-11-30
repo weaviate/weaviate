@@ -347,7 +347,9 @@ type Shard struct {
 	// countedStatus is the weaviate_index_shards_total bucket this shard is in, ""
 	// if uncounted. Separate from status.Status so a failed update cannot make
 	// release decrement a bucket never entered. Guarded by statusLock.
-	countedStatus       string
+	countedStatus string
+	// manualReadOnly mirrors a user-set READONLY in status, so an unload reads it without statusLock.
+	manualReadOnly      atomic.Bool
 	statusLock          sync.RWMutex
 	propertyIndicesLock sync.RWMutex
 	// geoInitLock serializes initGeoProp so a prop never has two indexes under

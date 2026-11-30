@@ -4858,66 +4858,80 @@ func localFirst(nodes []string, localNode string) []string {
 }
 
 func (i *Index) IncomingGetShardQueueSize(ctx context.Context, shardName string) (int64, error) {
-	shard, cold, release, err := i.shardForStatusRead(shardName)
-	if err != nil || cold {
+	var size int64
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard == nil {
+			return fmt.Errorf("local %s shard not found", shardName)
+		}
+		if err := i.ensureShardLocallyReady(shard); err != nil {
+			return err
+		}
+		size = shardQueueSize(shard)
+		return nil
+	})
+	if err != nil || cold != "" {
 		return 0, err
 	}
-	defer release()
-
-	if shard == nil {
-		return 0, fmt.Errorf("local %s shard not found", shardName)
-	}
-
-	if err := i.ensureShardLocallyReady(shard); err != nil {
-		return 0, err
-	}
-	return shardQueueSize(shard), nil
+	return size, nil
 }
 
 var errShardBusy = stderrors.New("shard is busy")
 
-// shardForStatusRead pins the local shard for a status or queue-size read without loading it or waiting on its
-// locks. cold reports a lazy shard that is not loaded yet, also while it loads, and a loaded shard held by an unload or freeze is errShardBusy.
-func (i *Index) shardForStatusRead(shardName string) (shard ShardLike, cold bool, release func(), err error) {
+// shardForStatusRead runs read for a status or queue-size read of the local
+// shard, without loading it or waiting on its locks. read gets the pinned shard,
+// or nil when there is none. A lazy shard that is not loaded, also while it
+// loads or an idle unload tears it down, skips read and returns its coldStatus
+// instead; an idle-unloaded one queues nothing, as TryUnload refuses while a
+// queue holds records. A loaded shard held by an unload or freeze is errShardBusy.
+func (i *Index) shardForStatusRead(shardName string, read func(shard ShardLike) error) (cold storagestate.Status, err error) {
 	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
-		return nil, false, func() {}, err
+		return "", err
 	}
 	if err := i.enterRead(); err != nil {
-		return nil, false, func() {}, fmt.Errorf("local shard %q: %w", shardName, err)
+		return "", fmt.Errorf("local shard %q: %w", shardName, err)
 	}
 	defer i.exitRead()
 	// Every unload holds this lock for write, so a shard loaded under it stays loaded.
 	if !i.shardCreateLocks.TryRLock(shardName) {
 		// A warm-up or activation holds the lock for the whole load; the shard is read, not pinned.
-		if lazy, ok := i.shards.Load(shardName).(*LazyLoadShard); ok && lazy.currentShard() == nil {
-			return nil, true, func() {}, nil
+		if lazy, ok := i.shards.Load(shardName).(*LazyLoadShard); ok {
+			idle := lazy.idleUnloaded.Load()
+			if lazy.currentShard() == nil {
+				cold, _ = lazy.coldStatus(idle)
+				return cold, nil
+			}
 		}
 		// a 422, so the caller asks another replica
-		return nil, false, func() {}, enterrors.NewErrUnprocessable(fmt.Errorf("local %s shard: %w", shardName, errShardBusy))
+		return "", enterrors.NewErrUnprocessable(fmt.Errorf("local %s shard: %w", shardName, errShardBusy))
 	}
 	defer i.shardCreateLocks.RUnlock(shardName)
 
-	shard = i.shards.Load(shardName)
+	shard := i.shards.Load(shardName)
 	if lazy, ok := shard.(*LazyLoadShard); ok {
+		// Read before the shard: a reload that clears it after leaves the shard published, never cold.
+		idle := lazy.idleUnloaded.Load()
 		// TryUnload releases the create lock once the shard is shut, so its teardown reads as cold.
 		// Phase first: a teardown ending between the two reads leaves nil, never its shut shard.
 		if lazy.unloadPhase.Load() == unloadPhaseTearing {
-			return nil, true, func() {}, nil
+			cold, _ = lazy.coldStatus(idle)
+			return cold, nil
 		}
 		loaded := lazy.currentShard()
 		if loaded == nil {
-			return nil, true, func() {}, nil
+			cold, _ = lazy.coldStatus(idle)
+			return cold, nil
 		}
 		shard = loaded // a vector-index drop holds the lazy mutex for the whole drop
 	}
 	if shard == nil {
-		return nil, false, func() {}, nil
+		return "", read(nil)
 	}
-	release, err = shard.preventShutdown()
+	release, err := shard.preventShutdown()
 	if err != nil {
-		return nil, false, func() {}, recoveringAsUnprocessable(fmt.Errorf("local shard %q, no shutdown: %w", shardName, err))
+		return "", recoveringAsUnprocessable(fmt.Errorf("local shard %q, no shutdown: %w", shardName, err))
 	}
-	return shard, false, release, nil
+	defer release()
+	return "", read(shard)
 }
 
 // shardQueueSize sums the vector and geo queues GetStatus looks at, so a shard
@@ -5032,16 +5046,22 @@ func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[
 // localShardStatus returns "" when the local shard can't serve reads. A cold
 // shard reports its status without being loaded.
 func (i *Index) localShardStatus(ctx context.Context, shardName string) (string, error) {
-	shard, cold, release, err := i.shardForStatusRead(shardName)
-	defer release()
+	var status string
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard != nil {
+			status = shard.GetStatus().String()
+		}
+		return nil
+	})
 	if enterrors.IsShardRecovering(err) {
 		return storagestate.StatusRecovering.String(), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if cold {
-		return storagestate.StatusLazyLoading.String(), nil
+	// A never-loaded shard keeps reporting LAZY_LOADING ahead of the eligibility check.
+	if cold == storagestate.StatusLazyLoading {
+		return cold.String(), nil
 	}
 	// Only a tenant's copy is checked for read eligibility, a single-tenant copy reports its storage status.
 	if r := i.getReplicationFSMReader(); r != nil && i.partitioningEnabled {
@@ -5050,33 +5070,34 @@ func (i *Index) localShardStatus(ctx context.Context, shardName string) (string,
 			return "", nil
 		}
 	}
-	if shard == nil {
-		return "", nil
+	if cold != "" {
+		return cold.String(), nil
 	}
-	return shard.GetStatus().String(), nil
+	return status, nil
 }
 
 func (i *Index) IncomingGetShardStatus(ctx context.Context, shardName string) (string, error) {
-	shard, cold, release, err := i.shardForStatusRead(shardName)
+	var status string
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard == nil {
+			return fmt.Errorf("local %s shard not found", shardName)
+		}
+		if err := i.ensureShardLocallyReady(shard); err != nil {
+			return err
+		}
+		status = shard.GetStatus().String()
+		return nil
+	})
 	if enterrors.IsShardRecovering(err) {
 		return storagestate.StatusRecovering.String(), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	defer release()
-	if cold {
-		return storagestate.StatusLazyLoading.String(), nil
+	if cold != "" {
+		return cold.String(), nil
 	}
-
-	if shard == nil {
-		return "", fmt.Errorf("local %s shard not found", shardName)
-	}
-
-	if err := i.ensureShardLocallyReady(shard); err != nil {
-		return "", err
-	}
-	return shard.GetStatus().String(), nil
+	return status, nil
 }
 
 func (i *Index) updateShardStatus(ctx context.Context, shardName, targetStatus string) error {

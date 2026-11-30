@@ -74,6 +74,8 @@ func (l *LazyLoadShard) stampAccess(tick uint32) {
 // markLoaded registers a load that just published shard, records how long it
 // stayed unloaded, and stamps access unless it ran for background work; callers hold l.mutex.
 func (l *LazyLoadShard) markLoaded(u ShardUnloader, shard *Shard, access bool) {
+	// Only once shard is published, so a status read never sees it cold and not idle-unloaded.
+	l.idleUnloaded.Store(false)
 	if ns := l.unloadedAt.Swap(0); ns != 0 {
 		l.shardOpts.promMetrics.ObserveLazyShardReloadAfterUnload(time.Since(time.Unix(0, ns)))
 	}
@@ -183,25 +185,25 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		// Checked where no pin can start: only a load re-derives the hold, and queued records would wait for the next load.
 		return len(shard.migrationMirrors.heldUnarmed()) == 0 && !shard.indexQueuesHoldWork()
 	}
-	var manualReadOnly bool
 	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, func() {
+		// Shut, so no pin can change the status; published before Tearing, which sends status reads to coldStatus.
+		l.savedManualReadOnly.Store(shard.manualReadOnly.Load())
+		l.idleUnloaded.Store(true)
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
 		releaseRead()
-		// Shut and under l.mutex, so no pin can change the status; read after admission is released, as statusLock blocks.
-		manualReadOnly = shard.manuallyReadOnly()
 		if l.unloadMarkedHook != nil {
 			l.unloadMarkedHook()
 		}
 	})
 	switch {
 	case unloaded:
-		l.manualReadOnly = manualReadOnly
 		l.shard.Store(nil)
 		l.markUnloaded()
 		l.unloadedAt.Store(time.Now().UnixNano())
 	case err != nil:
 		// The torn pointer stays published as the last reference to its handles, like shardTeardownError.
+		l.idleUnloaded.Store(false)
 		l.markUnloaded()
 		idx.logger.WithField("action", "lazy_shard_unload").WithField("shard", name).
 			Errorf("teardown failed mid-way; torn shard retained (unavailable until restart): %v", err)
