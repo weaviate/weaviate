@@ -5892,6 +5892,48 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 
 **La cadena,** ocho brazos, lanzada a las 10:24 con la máquina 59 500 segundos sin tocar. Con la parada por deriva, un brazo que queda fuera tres medidas seguidas se corta tras la segunda ronda, en unos 10 minutos.
 
+#### Sanado por bloques, parte 2: qué completa la calidad (pre-registro, 30 de noviembre a las 10:26; corre solo si la cadena de 1M de la parte 1 confirma la deriva; antes de escribir su código)
+
+**El encargo** (del usuario). Solo si la parte 1 deriva: qué completa la calidad. Medir coste y efecto de seguir cruzando hasta que las pasadas no cambien aristas; de elegir las parejas siguiendo las aristas ya hechas, vecinos de vecinos, en vez de la distancia entre centroides; y de completar por vector, con la regla del lote, solo los mal cubiertos, diciendo cómo se detectan. Y, añadido después, una cuarta forma: que el bloque lo elija una búsqueda.
+
+**Lo que he visto al escribir esto.** El humo de la invocación de 1M, con el brazo que decide: fuera de la puerta tras la décima ráfaga (+15.3 % y +40.5 %). No he visto ningún otro brazo: ni los umbrales 1.0 y 0.25, ni G = 8 y 32, ni el prefiltro.
+
+**El régimen es el de la parte 1,** a 1M: la mitad más antigua, diez ráfagas del 5 %, y rondas de recambio, con sus dos medidas por ráfaga, sus referencias y sus paradas. Bloques de 16 con el núcleo de hoy y la regla de huecos enmendada, salvo donde se diga.
+
+**a. Seguir cruzando.** El mecanismo de la parte 1 con umbrales más bajos: 0.25, que ya corre en la parte 1, y 0.1, 0.03 y 0. Con 0 un posting solo se asienta cuando un bloque suyo no mete ninguna entrada, o cuando se le acaban los 320 vecinos que guarda la copia. Da la curva de calidad contra coste al bajar el umbral.
+
+**b. Parejas por aristas, vecinos de vecinos** (*mío* el detalle).
+- **Los votos de un posting abierto:** cada reciente suyo vota por los postings donde están las entradas de su lista, la provisional al principio, y por los postings donde están las entradas de esas entradas. Dos saltos.
+- **El bloque** es la semilla y los G − 1 postings con más votos con los que no se ha cruzado desde su último cambio; a igualdad, el más cercano por centroide. Si no hay bastantes con votos, se completa con los más cercanos por centroide.
+- **Parejas que no son de la semilla:** como en la parte 1, solo si a alguno de los dos le tocaría el otro en su bloque siguiente, ahora por sus votos.
+- **La parada,** la misma, con umbrales 0.5 y 0.25.
+
+**c. Completar por vector los mal cubiertos, con la regla del lote** (*mío* cómo se detectan).
+- **Cómo se detecta.** Cuando un posting se asienta con la regla de la parte 1 (umbral 0.5), se mira cada uno de sus vectores recién asentados: los N postings más cercanos a él, por su propia distancia a los centroides, y con cuántos de ellos se ha cruzado su posting. Está mal cubierto si le faltan al menos m. La distancia de un vector a los centroides ya se calcula al asignarlo: no cuesta una lectura.
+- **Cómo se completa.** Los mal cubiertos de un posting van juntos: se cargan los postings que le faltan a alguno, y cada mal cubierto ordena con el núcleo a los miembros de los que le faltan a él, se queda con los C mejores, los compara exactos y se ofrece en las dos direcciones, con las reglas de siempre. Es la regla del lote, que mira alrededor del vector y no del centroide, solo para quien lo necesita.
+- **Brazos:** N = 16 con m = 4; N = 16 con m = 1, que es cualquier falta; y N = 32 con m = 8.
+- **Se mide además:** qué fracción de los vectores sale mal cubierta, y la CPU y las cargas por vector completado y por vector llegado.
+
+**d. El bloque lo elige una búsqueda.** En este régimen, tras cada ráfaga el trabajador sana con búsquedas propias desde los recientes, como en la variante por demanda, en vez de con bloques por centroide. Con los tres ef de esa variante: el de 0.95, 80 y 160.
+
+**Qué se mide,** en cada brazo: lo de la parte 1, y el coste acumulado por vector llegado en CPU y en postings cargados.
+
+**Cómo se lee** (*mío*).
+- **Una forma completa la calidad** si de la décima ráfaga en adelante no quedan dos medidas seguidas fuera del 5 % y del 10 %, durante las 20 rondas, con una CPU acumulada por vector por debajo de la de un insert de hoy, 9.4 ms a 1M.
+- **Entre las que completan,** la que menos CPU gasta; al lado, sus cargas por vector y lo que deja escrito.
+- **Si ninguna completa,** digo cuál queda más cerca y a qué coste, y el mecanismo no aguanta a 1M: por el encargo, ahí paro y lo digo, sin seguir con el prototipo.
+- **A 10M** corren las que completen a 1M, y la más barata de las que no, para ver cómo cambia con el tamaño.
+
+**Paradas tempranas,** las de la parte 1: tres medidas seguidas fuera; la CPU por encima de la de un insert de hoy en dos medidas seguidas; y la hora.
+
+**Qué espero.**
+- **a. Seguir cruzando no basta:** con umbral 0 los postings llegan a sus 320 vecinos, la CPU pasa de 6 ms por vector y la calidad mejora sin entrar, porque lo que le falta a un vector no está alrededor de su centroide. La tanda anterior ya lo decía desde cero.
+- **b. Los votos mejoran a los centroides** al mismo coste, entre un tercio y la mitad de la distancia a la puerta, sin entrar con 0.5.
+- **c. Completar a los mal cubiertos entra en la puerta** con N = 16 y m = 1, con entre el 40 y el 70 % de los vectores completados y entre 1 y 2 ms más por vector llegado; con m = 4 se queda cerca.
+- **d. Las búsquedas propias entran en la puerta** con ef 80, por entre 3 y 5 ms por vector, y son la forma más barata de las que entran.
+
+**Lo que no es comparable, dicho antes.** Lo de la parte 1. Y que en c y en d el trabajador carga postings por vector o por búsqueda, no por bloque de vecinos: las cargas por vector suben, y son lecturas que en frío pesan más que la CPU. La simulación las cuenta y no las cronometra.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
