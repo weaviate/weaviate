@@ -5564,6 +5564,72 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **La rama del prototipo,** `feat/posting-edge-heal`, está creada desde `feat/posting-edge-next` (`b50c8362af`) y subida. Otro subagente escribe en ella lo común de la parte 5: primero una nota de diseño sobre el código real, y después la llegada sin búsqueda con avisos, el trabajador de bloques y la parada por aristas cambiadas, detrás de un modo apagado por defecto. Solo compila cuando no corre nada cronometrado.
 - **Las partes 3 y 4** las pre-registro mientras corre la parte 1 a 1M, antes de que su código exista.
 
+#### Sanado por bloques, partes 3 y 4: el comportamiento en el tiempo y la comparación con HFresh desde cero (pre-registro, 30 de noviembre a las 08:08, por encargo del usuario; antes de escribir su código y antes de que la parte 1 haya corrido)
+
+**De qué depende.** El mecanismo es el de la parte 1, con la forma que salga de las partes 1 y 2: si allí cambia el umbral, qué parejas se cruzan o cómo se completa, aquí cambia con ello, y lo anoto como enmienda antes de compilar. Lo que queda fijado ahora es el reloj, lo que se mide, los juegos de queries, las políticas y lo que se entrega.
+
+**El reloj simulado** (*mío*).
+- **Lo que tarda un bloque** es lo que tarda su cruce medido dentro de la simulación, con no más de 8 bloques a la vez.
+- **Un paso con W trabajadores:** los 8 × W postings abiertos de más prioridad según la política, con bloques que no comparten posting, se cruzan; el reloj avanza la suma de lo que tardaron entre W. Después llegan los vectores que tocan hasta esa hora.
+- **La llegada no gasta reloj de los trabajadores:** la hacen los llamadores. Cada vector queda encontrable al llegar, con su lista provisional y sus avisos.
+- **Lo que el sanado puede absorber** con W trabajadores es W entre la CPU de los cruces por vector hasta asentar, la que mida la parte 1 a ese tamaño. Los tres ritmos de llegada son 0.5, 1 y 2 veces eso.
+
+**Parte 3: qué se corre.**
+- **Punto de partida,** el de la parte 1: la mitad más antigua del índice de hoy. La otra mitad llega a ritmo constante, en su orden de llegada, mientras los trabajadores sanan. Al acabar las llegadas, los trabajadores siguen hasta que no queda ningún posting abierto.
+- **Trabajadores:** 1, 4 y 8. **Ritmos:** 0.5, 1 y 2. **Políticas** de qué posting va primero:
+  - **más recientes:** el abierto con más vectores recientes;
+  - **pendientes más antiguos:** el abierto cuyo reciente más viejo lleva más tiempo esperando;
+  - **los que tocan las queries:** el abierto que más han cargado las queries de un tráfico aparte. En cada paso corren 16 queries de tráfico y se cuenta qué postings cargan; el contador se divide por dos cada vez que el tráfico da una vuelta entera a su juego.
+- **A 1M, las 27 combinaciones.** A 10M, las 9 de W = 8, y W = 1 y 4 escalando el reloj, si a 1M se confirma que W solo cambia la escala: para cada ritmo y política, las tres curvas de 1M contra el reloj multiplicado por W no se separan más de 0.002 de recall a ef 20 ni de un punto en la fracción pendiente. Si se separan, a 10M corren las 27.
+
+**Los juegos de queries** (*mío*).
+- **Calidad global:** las 1 000 de siempre. La verdad en cada instante son los 10 más cercanos entre los vectores presentes, sacados de los 100 que trae el dataset; si una query tiene menos de 10 presentes entre sus 100, se calcula exacta.
+- **Queries cuyos vecinos son recientes:** en cada punto de control, las queries que tienen al menos un vector reciente entre sus 10 más cercanos presentes. Reciente es llegado y aún sin asentar. De ellas doy cuántas son, su recall a ef 20 y a ef 160, y el recall de recientes: de sus vecinos verdaderos que son recientes, qué parte vuelve.
+- **A 1M** el dataset trae 10 000 queries: las 1 000 primeras miden la calidad global, de la 1 000 a la 5 999 se sacan las de vecinos recientes, y de la 6 000 a la 9 999 son el tráfico.
+- **A 10M** solo trae 1 000: las 500 primeras miden las dos cosas y las otras 500 son el tráfico. Las medidas del final de cada corrida, que se comparan con el índice de hoy, van además con las 1 000.
+
+**Qué se mide en cada punto de control.** Cada 10 % de las llegadas, y durante el vaciado cada 10 % del atraso que quedaba al acabar de llegar, hasta asentar.
+- **Calidad global:** recall y cargas a 0.95 y a 0.99, y a ef 20 y 160.
+- **Las queries de vecinos recientes,** como arriba.
+- **Atraso:** vectores recientes, postings abiertos, y lo que lleva esperando el reciente más viejo.
+- **Por vector asentado:** cuánto pasó de su llegada a que su posting se asentara: mediana, percentil 90 y 99.
+- **Coste:** CPU y cargas de los cruces por vector.
+
+**Qué se entrega,** por tamaño, trabajadores, ritmo y política.
+- **Tiempo hasta encontrable:** el de la llegada, que es una estimación de otras medidas (0.88 ms por insert de llamador a 1M y 1.53 a 10M) y no sale de esta simulación. Lo que sí mide es cuánto se encuentra a un vector mientras está sobre avisos: el recall de recientes.
+- **Tiempo hasta bueno:** desde que acaban las llegadas hasta que las cargas a 0.95 y a 0.99 quedan a un 20 % y a un 10 % de las del índice asentado de esa corrida. Si nunca salieron de ahí, cero.
+- **Tiempo hasta asentado:** desde que acaban las llegadas hasta que no queda posting abierto; y la espera por vector.
+- **El ritmo máximo que aguanta sin perder calidad:** al acabar las llegadas el conjunto es el entero y se compara con el índice de hoy sin más. Un ritmo aguanta si en ese instante, con el atraso que deja, las cargas están dentro del 5 % a 0.95 y del 10 % a 0.99. Doy entre qué dos ritmos cae el máximo, sin interpolar.
+- **Qué política gana:** la que deja mejor recall de recientes y menos atraso a igual ritmo; lo digo solo si la diferencia pasa de lo que se mueve una repetición, que mido repitiendo una combinación a 1M.
+
+**Paradas tempranas de la parte 3.**
+- **Por atraso:** a ritmo 2 el atraso crece sin techo, y es lo esperado: no se corta por eso. Se corta una corrida si el vaciado pasa de 4 veces lo que duraron las llegadas.
+- **Por la hora** de la cadena. **A 10M** no corre una combinación cuyo par de 1M se haya cortado.
+
+**Parte 4, exploratoria: desde cero, a igual tiempo que HFresh.** No decide nada.
+- **Qué se corre:** el índice vacío, con la partición de hoy ya puesta. Todos los vectores llegan sin búsqueda al ritmo estimado de la llegada con 8 llamadores (9 058 por segundo a 1M y 5 244 a 10M), y el sanado corre a la vez con 4 y con 8 trabajadores, con la política que gane la parte 3, o «más recientes» si ninguna gana.
+- **Dos lecturas del reloj:** con procesadores propios para llamadores y trabajadores, y con los 10 de esta máquina repartidos. Los llamadores ocupan unos 6 a ese ritmo; con 8 trabajadores hacen falta 14, y en la segunda lectura todo va 1.4 veces más lento mientras dura la llegada.
+- **Cuándo se mide:** en los dos instantes de HFresh a ese tamaño, el último insert y las colas vacías (136 s y 198 s a 1M; 37.5 y 54.9 minutos a 10M), y a 2 y 4 veces cada uno. La corrida acaba en el último, o antes si se asienta.
+- **Qué se mide:** vectores presentes y pendientes, recall y cargas a 0.95 y a 0.99 sobre los presentes, y la latencia estimada.
+- **La conversión a latencia** (*mía*): una recta por los dos puntos medidos del índice crecido de ese tamaño, a 0.95 y a 0.99, p50 con 1 hilo.
+  - 1M, en caliente: 0.20 ms más 0.059 por carga (1.30 ms con 18.7 cargas y 4.46 con 72.4). En frío: 2.21 más 0.123 (4.52 y 11.14 ms).
+  - 10M, en caliente: 0.42 más 0.072 (1.83 ms con 19.5 cargas y 4.96 con 62.9). En frío: 3.09 más 0.182 (6.64 y 14.53 ms).
+  - Fuera de ese tramo de cargas la recta es una extrapolación, y desde cero las cargas serán varias veces mayores: lo digo en cada fila.
+- **Al lado, la latencia medida de HFresh al mismo recall,** de las sesiones en que se midió. A 10M en frío con 1 hilo: 92.62 ms a 0.95 y 595.74 a 0.99 en serie, y 35.62 a 0.95 leyendo de 8 en 8. Las de caliente y las de 1M las tomo de sus secciones al escribir el resultado, y digo de cuál.
+- **La pregunta:** cuando HFresh termina, ¿hay ya un índice tan bueno como el suyo, y cómo sigue mejorando después?
+
+**Qué espero** (*mío*).
+- **Parte 3, ritmo 0.5:** el atraso se queda en menos de un 2 % de los vectores y la calidad no se distingue de la del índice asentado. **Ritmo 1:** el atraso crece despacio y aguanta al acabar las llegadas. **Ritmo 2:** la mitad de lo llegado queda pendiente, un cuarto del índice, y al acabar las llegadas no aguanta.
+- **El recall de recientes sobre avisos:** entre 0.85 y 0.95 a ef 160, y bastante menos a ef 20.
+- **Políticas:** «más recientes» deja menos atraso en vectores; «pendientes más antiguos», menos espera en el percentil 99; «los que tocan las queries» gana en recall de recientes a ritmo 2 y empata en lo demás.
+- **W solo cambia la escala del reloj.**
+- **Parte 4:** en los instantes de HFresh no hay un índice comparable al de hoy; las cargas a 0.95 son varias veces las de hoy y a 0.99 no se llega. Frente a HFresh, que lee cientos de postings por query, la latencia estimada en frío puede quedar por debajo de la suya aun así a 0.95. A 4 veces el tiempo sigue lejos del índice de hoy, como dijo la tanda anterior.
+
+**Lo que no es comparable, dicho antes.**
+- **El reloj** es de cruces medidos en una simulación en memoria: sin escrituras, sin lecturas en frío, sin splits, y con los trabajadores sin competir con llamadores ni queries salvo en la segunda lectura de la parte 4.
+- **Desde cero con la partición de hoy** no es construir desde cero de verdad: los centroides ya están donde acabarán.
+- **Las latencias de la parte 4 son estimadas,** y las de HFresh, medidas.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
