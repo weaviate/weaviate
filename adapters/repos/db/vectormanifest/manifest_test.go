@@ -639,8 +639,8 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 		removed  []string
 		// rewound is whether the chunks kept during the rebuild are served again
 		rewound bool
-		// queueGone is whether title's queue folder goes; without a record it
-		// stays, as for any vector gone from the schema
+		// queueGone is whether title's queue folder goes. Without a record it
+		// stays, as for any vector gone from the schema.
 		queueGone bool
 	}{
 		{
@@ -965,7 +965,7 @@ func TestManifest_OpenRefusesAnUnreadableTaskSection(t *testing.T) {
 }
 
 // A rewind that fails stops the load before the source goes, and keeps the
-// task: the kept writes would be lost with it.
+// task, without which the kept writes would be lost.
 func TestManifest_OpenKeepsARebuildItCouldNotRewind(t *testing.T) {
 	dir := t.TempDir()
 	m := loaded(t, dir, "title")

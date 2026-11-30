@@ -301,8 +301,9 @@ func (m *Manifest) reconcile(ctx context.Context, schema map[string]schemaConfig
 	return toBuild, nil
 }
 
-// rebuildResolution is how a load ends one interrupted rebuild: the indexes
-// that go, and whether the writes kept during the rebuild are served again.
+// rebuildResolution is how a load ends one interrupted rebuild. It holds the
+// indexes that go, and whether the writes kept during the rebuild are served
+// again.
 type rebuildResolution struct {
 	retired []taskIndex
 	rewind  bool
@@ -656,7 +657,7 @@ func (m *Manifest) Get(name string) (Entry, bool, error) {
 }
 
 // refuseIndexTypeChange fails when name's record and schema config name
-// different index types: the index is built from the schema's config.
+// different index types, because the index is built from the schema's config.
 func refuseIndexTypeChange(name string, rec record, cfg schemaConfig.VectorIndexConfig) error {
 	if rec.IndexType != cfg.IndexType() {
 		return fmt.Errorf("vector %q: the mapping records a %s index at %q but the schema says %s",

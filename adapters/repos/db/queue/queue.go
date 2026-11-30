@@ -795,7 +795,7 @@ func (q *DiskQueue) Retain() error {
 
 // Rewind serves every kept chunk again, in order, ahead of what is still
 // queued. The queue must be initialized, retained, not held by a backup, and
-// paused with no batch left: a batch finishing after the rewind would
+// paused with no batch left. A batch finishing after the rewind would
 // tombstone its chunk out of the replay. A folder no queue opened yet is
 // rewound with RewindDir. Doing it twice replays at most what a backup kept in
 // between. The retention stays until ReleaseRetention,

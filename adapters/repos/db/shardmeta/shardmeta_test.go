@@ -346,7 +346,7 @@ func TestNamespace_Update(t *testing.T) {
 }
 
 func TestUpdate_SeveralNamespaces(t *testing.T) {
-	// seeded is a DB whose two namespaces each hold title, 1 and 2
+	// seeded opens a DB whose two namespaces hold title as 1 and 2
 	seeded := func(t *testing.T) (db *DB, mapping, tasks *Namespace) {
 		t.Helper()
 		db = openTestDB(t, t.TempDir())
