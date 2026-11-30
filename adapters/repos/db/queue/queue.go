@@ -823,9 +823,9 @@ func (q *DiskQueue) Rewind() error {
 	if live {
 		refFor = q.keptChunkRef
 	}
-	refs, err := rewindDir(q.dir, refFor)
+	refs, listed, err := rewindDir(q.dir, refFor)
 
-	if live {
+	if live && listed {
 		added := q.r.rewind(refs)
 		q.m.Lock()
 		for _, ref := range added {
@@ -842,22 +842,22 @@ func (q *DiskQueue) Rewind() error {
 // RewindDir is Rewind for the queue folder dir before any queue opens it:
 // the kept chunks become ordinary ones, which Init would delete otherwise.
 func RewindDir(dir string) error {
-	_, err := rewindDir(dir, nil)
+	_, _, err := rewindDir(dir, nil)
 	return err
 }
 
 // rewindDir removes dir's tombstones, durably. With refFor, it also returns
-// what each kept chunk that still holds tasks counts for.
-func rewindDir(dir string, refFor func(path string) (chunkRef, bool, error)) ([]chunkRef, error) {
+// what each kept chunk that still holds tasks counts for. listed is false
+// when dir is missing or could not be read, so nothing was rewound.
+func rewindDir(dir string, refFor func(path string) (chunkRef, bool, error)) (refs []chunkRef, listed bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if stderrors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, errors.Wrap(err, "failed to read directory during rewind")
+		return nil, false, errors.Wrap(err, "failed to read directory during rewind")
 	}
 
-	var refs []chunkRef
 	var errs []error
 	for _, entry := range entries {
 		if !processedChunkFilePattern.MatchString(entry.Name()) {
@@ -898,7 +898,7 @@ func rewindDir(dir string, refFor func(path string) (chunkRef, bool, error)) ([]
 	if err != nil {
 		errs = append(errs, errors.Wrap(err, "failed to sync directory"))
 	}
-	return refs, stderrors.Join(errs...)
+	return refs, true, stderrors.Join(errs...)
 }
 
 // keptChunkRef reads what a kept chunk counts for. ok is false when it holds
