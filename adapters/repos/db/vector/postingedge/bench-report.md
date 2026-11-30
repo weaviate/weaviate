@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. La simulación de la mejora incremental por bloques corre desde las 00:12 del 30, con corte a las 07:30; su resultado entra aquí al acabar.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; le falta un grupo de 10M, que no decide su puerta.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -33,6 +33,9 @@
 - **En inserts gana un 6 % a 1M y un 12 % a 10M,** casi todo de la marca por posting: 11.6 % medido contra la base del mismo binario, y entre 10.5 y 12.4 % en los millones en que ninguna de las dos lee apenas del disco. El 20.7 % de la primera medida llevaba dentro una noche con menos caché de disco para la base.
 - **El índice que deja es el mismo:** a igual ef, las mismas cargas y el recall dentro de lo que se mueve una tirada.
 - **El insert en dos tiempos queda sin puerta pasada, tres de tres.** La última, eventos con la regla del lote: la calidad pasa (a 1M mejora al índice de hoy, a 10M lo iguala) y la CPU no, 2.0 veces la fase de aristas del lote con el límite en 1.5; tampoco ahorra cargas a 10M.
+- **La mejora incremental por bloques pasa su puerta, la primera de cuatro, y por poco.** El insert solo asigna y escribe, y un trabajador de fondo cruza cada posting con sus vecinos, los recientes contra todos. Con el 5 % y el 10 % reciente, a 1M y a 10M, el índice vuelve a dentro del 5 % de cargas a 0.95 y del 10 % a 0.99 con entre un 10 y un 29 % de la CPU del insert de hoy y entre un 1 y un 3 % de sus cargas. A 10M con el 10 % pasa por 0.01 cargas a 0.95.
+- **En tiempo estimado en esta máquina,** una ráfaga de un millón sobre el índice de 10M queda insertada en 3.2 minutos, a un 10 % de las cargas de hoy entre los 6 y los 9 minutos con 8 trabajadores, y asentada en 15. HFresh tarda 3.7 minutos hasta el último insert y 5.5 hasta vaciar sus colas; el insert de hoy, 62.
+- **Construir el índice entero por bloques no llega:** a 10M queda un 37 % y un 185 % por encima en cargas tras cruzar cada posting con sus 256 vecinos.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -42,6 +45,7 @@
 - **La arista que guarda el posting de su extremo:** solo diseño.
 - **Cuánto se mueve de una tirada a otra el índice crecido con 1 llamador:** sin medir. Lo publicado el 28, que con 1 llamador crece un índice mejor, descansa en una tirada y la del 29 no lo repite.
 - **La regla del lote de una vez a 10M,** al lado de la última simulación: sin correr.
+- **De la mejora por bloques, lo que la simulación no mide:** la llegada como insert con sus escrituras (es una estimación), el trabajador compitiendo con inserts y queries, las lecturas en frío, los splits de un posting a medio cruzar, y un recorte de las listas de los antiguos que sesga contra el mecanismo. Qué mediría el prototipo está anotado en su sección.
 - **El coste de los volcados que añade la PR #14089:** sin medir.
 
 **Fallos del producto encontrados por el camino, este fin de semana.** Todos en la PR #14089, en borrador, con test rojo y arreglo cada uno.
@@ -52,8 +56,9 @@
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
-4. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
+3. **La mejora por bloques:** prototipo o no, ahora que su puerta pasa. No hay un K que cumpla en los cuatro casos, así que el prototipo tendría que parar por las aristas que cambia cada cruce y no por un K fijo.
+4. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
+5. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
 ## Resumen de una página, al 2026-11-22
 
@@ -4837,6 +4842,546 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 - **Si la bajada total es de menos de un 2 %,** digo que no hay mejora que repartir, en vez de repartir ruido.
 
 **4. Para el prototipo:** la nota va en la sección del resultado.
+
+#### Mejora incremental por bloques: la puerta pasa con los recientes contra todos, a 1M y a 10M, y por poco; construir desde cero por bloques no llega (30 de noviembre a las 06:40; cadena desde las 00:12; el quinto grupo de 10M sigue corriendo)
+
+**Qué hay y qué falta.** 1M entero (de las 00:12 a la 01:40) y los cuatro grupos de 10M que deciden la puerta (hasta las 06:34). Falta el quinto de 10M, el barrido de G con el bloque entero desde cero, que corre desde las 06:34 y no decide nada; lo añado al acabar. La presentación es la que pidió el usuario a las 06:25: curva y no total, con los supuestos escritos antes de leer.
+
+**El veredicto.**
+- **La puerta pasa, la primera de cuatro.** Dos configuraciones cumplen calidad, CPU y cargas con el 5 % y con el 10 % reciente, a 1M y a 10M: bloques de 8, solo las parejas cercanas, recientes contra todos, con el núcleo de hoy y con el prefiltro.
+- **Pasa por poco en la calidad a 0.95.** A 10M con el 10 % reciente quedan 20.50 y 20.48 cargas contra un límite de 20.51. Un paso de ef son 0.5 cargas, y la misma corrida con bloques de 16 da 20.51 y no pasa.
+- **No hay un K que valga para los cuatro casos** (*mío*; la puerta no lo pide). K = 64 no basta para el 10 % a 10M, y K = 128 se pasa del tercio de CPU a 1M: de 4.0 a 5.0 ms con la llegada, contra 3.13.
+- **Construir desde cero por bloques no llega.** A 1M se corta por coste con las cargas entre un 16 y un 21 % por encima a 0.95 y entre un 39 y un 66 % a 0.99. A 10M, cruzado todo hasta K = 256, queda un 37 % y un 185 % por encima.
+- **La mitad del trabajo compra casi toda la mejora.** A 10M, con los recientes, el primer cuarto de la CPU compra tres cuartos de la bajada de cargas a 0.99 y la primera mitad el 97 %.
+
+**La puerta, caso por caso.** El primer K en que cumplen las tres cosas. Umbrales: 3.13 ms y 12.4 cargas a 1M, 5.77 ms y 21.8 a 10M; calidad, +5 % a 0.95 y +10 % a 0.99 sobre el índice de hoy.
+
+| | 1M, el 5 % | 1M, el 10 % | 10M, el 5 % | 10M, el 10 % |
+| --- | --- | --- | --- | --- |
+| **G = 8, núcleo de hoy:** K | 32 | 64 | 64 | 128 |
+| cargas a 0.95 y a 0.99 frente a hoy | +4.3 % y +2.9 % | +4.2 % y +8.3 % | +2.3 % y +7.6 % | +5.0 % y +8.9 % |
+| CPU con la llegada, ms por vector | 1.70 | 2.74 | 2.57 | 3.93 |
+| postings cargados por vector | 1.61 | 1.75 | 3.28 | 3.38 |
+| **G = 8, prefiltro:** K | 32 | 64 | 32 | 128 |
+| cargas a 0.95 y a 0.99 frente a hoy | +4.2 % y +2.9 % | +4.1 % y +8.4 % | +4.6 % y +9.3 % | +4.9 % y +9.4 % |
+| CPU con la llegada, ms por vector | 1.45 | 2.24 | 1.75 | 3.50 |
+| postings cargados por vector | 1.61 | 1.75 | 1.54 | 3.38 |
+| **G = 16, núcleo de hoy:** K | 32 | 64 | 128 | no cumple |
+| cargas a 0.95 y a 0.99 frente a hoy | +4.3 % y +0.7 % | +4.2 % y +8.0 % | +2.5 % y +4.5 % | en K = 128, +5.0 % y +9.5 %: 20.51 cargas, fuera por 0.004 |
+| CPU con la llegada, ms por vector | 1.58 | 2.50 | 3.70 | cortada por CPU dentro de K = 256 |
+
+- **Frente al insert de hoy,** en los puntos que cumplen: entre un 15 y un 29 % de su CPU a 1M (de 9.4 ms) y entre un 10 y un 23 % a 10M (de 17.3), y entre un 1 y un 3 % de sus cargas (62 y 109).
+- **Contra los umbrales alternativos** (un tercio de 7.7 ms a 1M y de 19.3 a 10M): a 1M el núcleo de hoy con G = 8 queda fuera con el 10 % (2.74 ms contra 2.57); el prefiltro y G = 16 siguen dentro. A 10M no cambia nada.
+- **El prefiltro guarda 64 por vector y bloque y pierde más de un 2 % de los vecinos** (abajo, en el núcleo). Por la regla del pre-registro sus corridas son una cota inferior de lo que daría guardando más. En las curvas da el mismo índice que el núcleo de hoy, dentro de lo que se mueve una tirada, con entre un 13 y un 25 % menos de CPU.
+- **Todos contra todos con recientes** (la referencia, a 1M) cuesta 19 veces más y no da un índice mejor: 167 ms por reciente hasta K = 256 contra 8.8, para acabar en +4.7 % y −1.0 % contra +1.9 % y −3.2 %.
+
+**Lo fina que es la calidad a 0.95.**
+- **En los puntos que cumplen, el índice con recientes necesita uno o dos pasos más de ef que el de hoy.** A 1M el de hoy llega a 0.95 con ef 20 (recall 0.9503, por tres diezmilésimas), y los de recientes con ef 22. A 10M, ef 24 contra 25 o 26.
+- **Dos pasos de ef son entre un 4.1 y un 5.2 % de cargas,** y el umbral es un 5 %. Por eso los puntos de 0.95 saltan entre +2 % y +5 % sin orden al crecer K.
+- **A ef fijo** la diferencia es pequeña y baja despacio. Recall con ef 20 frente al de hoy, en el punto que cumple: −0.0027 y −0.0032 a 1M, −0.0024 y −0.0040 a 10M. Con ef 160: −0.0002, −0.0008, −0.0011 y −0.0014.
+- **Queda un resto que K no quita.** Cruzado todo hasta K = 256, el recall con ef 20 sigue entre 0.0007 y 0.0028 por debajo del de hoy.
+
+**Qué se cortó y en qué punto.**
+
+| tamaño | configuración | corte | dónde | cómo quedaba |
+| --- | --- | --- | --- | --- |
+| 1M | desde cero, solo cercanas, núcleo de hoy, G = 8 | por coste, la CPU (4.70 ms con la llegada) | dentro de K = 128, con 175 329 de 191 437 parejas | +20.6 % y +65.8 % |
+| 1M | desde cero, solo cercanas, núcleo de hoy, G = 16 | por coste, la CPU | dentro de K = 256, con 39 178 de 382 957 | +18.0 % y +47.8 % |
+| 1M | desde cero, solo cercanas, prefiltro, G = 8 | por coste, la CPU | dentro de K = 256, con 117 744 de 382 957 | +16.3 % y +38.8 % |
+| 1M | desde cero, bloque entero, núcleo de hoy, G = 8, hasta 256 | por coste, la CPU | dentro de K = 128, con 97 355 de 154 557 | +18.6 % y +59.3 % |
+| 10M | desde cero, solo cercanas, núcleo de hoy, G = 8 | por coste, la CPU (5.775 ms) | dentro de K = 256, con 2 405 416 de 3 568 425 | +45.3 % y +276.6 % |
+| 10M | el 10 % reciente, núcleo de hoy, G = 16 | por coste, la CPU (5.773 ms) | dentro de K = 256, con 2 993 864 de 3 568 425 | +5.2 % y +9.0 % |
+
+- **Ninguna se cortó por estancamiento, por cargas ni por la hora.**
+- **Las de recientes llegaron todas a K = 256** salvo esa: cuando pasaron del umbral de CPU ya tenían la calidad dentro, y la regla solo corta con la calidad fuera.
+- **A 1M el corte iba a 1.5 veces el umbral** (4.70 ms), como decía la enmienda; a 10M, al umbral.
+- **10M se corrió** porque a 1M tres configuraciones pasan; la cadena lo decidió sola.
+- **Sin correr:** nada hasta ahora. El quinto grupo de 10M empezó a las 06:34, antes del corte de las 07:30.
+
+**Tiempo estimado, lo principal** (bloques de 8, núcleo de hoy). Desde que la ráfaga empieza a llegar, con la inserción delante de los cruces. Los supuestos son los de la nota de las 06:28; las tablas enteras, con 1, 4 y 8 trabajadores para cada configuración, van abajo.
+
+| | 1M, ráfaga del 5 % (49 500) | 1M, del 10 % (99 000) | 10M, del 5 % (500 000) | 10M, del 10 % (1 000 000) |
+| --- | --- | --- | --- | --- |
+| insertado y encontrable (estimado) | 5 s | 11 s | 95 s | 3.2 min |
+| a un 20 % de las cargas de hoy, 8 trabajadores | menos de 8 s | entre 17 y 23 s | entre 116 s y 2.3 min | entre 4.6 y 6.1 min |
+| a un 10 %, 8 trabajadores | menos de 8 s | entre 23 y 36 s | entre 2.3 y 3.1 min | entre 6.1 y 9.1 min |
+| asentado (K = 256), 8 trabajadores | 61 s | 117 s | 7.9 min | 15.1 min |
+| asentado, 4 trabajadores | 115 s | 3.7 min | 14.0 min | 26.9 min |
+| asentado, 1 trabajador | 7.3 min | 14.3 min | 51.0 min | 97.8 min |
+| HFresh: hasta el último insert, y hasta vaciar sus colas | 7 s y 10 s | 14 s y 20 s | 112 s y 2.7 min | 3.7 y 5.5 min |
+| el insert de hoy, 8 llamadores | 75 s | 2.5 min | 31.0 min | 62.1 min |
+
+- **La ráfaga queda insertada en algo menos de lo que tarda HFresh** (estimado, no medido). Con 8 trabajadores queda a un 10 % de las cargas de hoy en entre lo mismo y 1.7 veces lo que tarda HFresh en vaciar sus colas.
+- **A 10M, asentar con 8 trabajadores cuesta 4 veces menos reloj que el insert de hoy,** y con 4 trabajadores algo más de la mitad. **A 1M la ventaja es poca:** 1.2 a 1.3 veces menos con 8, y con 4 ya tarda más que el insert de hoy.
+- **Con 1 trabajador** asentar tarda más que el insert de hoy con sus 8 llamadores, en los dos tamaños.
+- **Desde cero no hay tiempo que dar hasta el 20 %:** no se llega. A 1M son más de 10 minutos con 8 trabajadores hasta el corte; a 10M, 2.1 horas hasta K = 256, para quedar a +37 % y +185 %. HFresh construye en 2.3 y 3.3 minutos a 1M y en 37.5 y 54.9 a 10M; el insert de hoy, en 24.9 minutos y en 8.2 horas.
+- **Lo que mide la simulación sobre el supuesto de la escala:** con sus 10 hilos la CPU de los cruces fue entre 0.86 y 0.97 veces diez veces el reloj en las corridas de solo cercanas. Los bloques sin postings en común apenas dejan procesadores parados. Con el bloque entero y G = 16 o 32 baja a 0.82 y 0.74.
+
+**Qué fracción del trabajo compra qué fracción de la mejora** (bloques de 8, núcleo de hoy; el trabajo es la CPU de los cruces hasta K = 256, y la mejora la bajada de cargas desde K = 16).
+
+| | bajada a 0.99, de K = 16 a 256 | con el primer cuarto del trabajo (K = 64) | con la mitad (K = 128) | bajada a 0.95 |
+| --- | --- | --- | --- | --- |
+| 1M, el 5 % | 75.70 → 67.35 cargas (−11.0 %) | el 59 % | el 65 % | −5.2 %; con el cuarto el 57 %, con la mitad toda |
+| 1M, el 10 % | 85.42 → 67.05 (−21.5 %) | el 56 % | el 84 % | −1.9 %: sin mejora que repartir |
+| 10M, el 5 % | 76.14 → 64.98 (−14.6 %) | el 77 % | el 97 % | −0.1 %: sin mejora que repartir |
+| 10M, el 10 % | 101.11 → 67.63 (−33.1 %) | el 79 % | el 97 % | −9.9 %; con el cuarto el 77 %, con la mitad el 74 % |
+
+- **La última mitad del trabajo,** de K = 128 a 256, compra a 10M un 3 % de la mejora a 0.99 (de 65.31 a 64.98 cargas, y de 68.50 a 67.63). A 1M compra más: entre un 16 y un 35 %.
+- **Las cargas por vector se doblan con cada etapa,** como la CPU: de 0.7 postings por reciente en K = 16 a 14 en K = 256 con el 5 %.
+- **Desde cero** el primer cuarto de lo medido compra el 60 % de la bajada a 0.95 y el 40 % a 0.99 a 1M, y el 81 % a 0.95 a 10M; pero lo que queda por bajar es lo que no llega.
+- **No hay punto en K = 0.** Lo que mejora entre no tener aristas y K = 16 no está en estas fracciones.
+
+**Aristas que cambia cada etapa, para el umbral de parada.** Por cada cien vectores por conectar de las parejas cruzadas en la etapa (los recientes son el 5 o el 10 % de los vectores de la pareja, y divido por eso).
+
+| | K = 16 | 32 | 64 | 128 | 256 |
+| --- | --- | --- | --- | --- | --- |
+| 1M, el 5 % reciente | 109 | 14 | 6.0 | 2.4 | 0.8 |
+| 1M, el 10 % | 109 | 14 | 5.7 | 2.2 | 0.8 |
+| 10M, el 5 % | 134 | 22 | 9.6 | 4.0 | 1.6 |
+| 10M, el 10 % | 134 | 22 | 9.3 | 3.8 | 1.5 |
+| 1M, desde cero | 109 | 8.7 | 3.3 | 1.2 | 0.55 (parcial) |
+| 10M, desde cero, prefiltro | 171 | 16 | 6.2 | 2.4 | 0.9 |
+
+- **Tras la primera, cada etapa cambia entre 2.2 y 3 veces menos aristas que la anterior,** y cuesta el doble.
+- **Un umbral de 2 aristas por cada cien vectores por conectar** deja fuera la etapa K = 256 en los dos tamaños; uno de 5, también la de 128 (*mía* la lectura). El primero deja el índice asentado en lo que mide la búsqueda a 10M; a 1M deja sin hacer una etapa que aún baja un 4 % las cargas a 0.99.
+- **Por cada cien vectores de la pareja,** que era como lo había escrito, los recientes ya cambian menos de una arista desde K = 32 o 64, según el tamaño y la fracción: como umbral no sirve, porque depende de cuántos recientes hay.
+
+**El barrido de G con el bloque entero** (1M, desde cero, núcleo de hoy, hasta K = 64; 10M está corriendo).
+
+| G | parejas cruzadas | de ellas, lejanas | aportan alguna arista: de la semilla | cercanas | lejanas | todas | CPU hasta K = 64, ms | cargas a 0.95 y a 0.99 frente a hoy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 | 238 185 | 29 % | 90.8 % | 97.3 % | 66.6 % | 84.3 % | 2.54 | +36.3 % y +126.7 % |
+| 8 | 303 405 | 48 % | 89.7 % | 97.1 % | 63.1 % | 77.6 % | 2.41 | +34.2 % y +110.2 % |
+| 16 | 375 208 | 60 % | 88.9 % | 96.5 % | 59.1 % | 71.8 % | 2.46 | +24.5 % y +88.3 % |
+| 32 | 434 187 | 66 % | 88.9 % | 95.7 % | 55.3 % | 67.5 % | 2.61 | +24.8 % y +79.9 % |
+
+- **Las lejanas aportan poco cada una:** entre 2.2 y 2.9 aristas por cada cien vectores, contra 19 a 26 las de la semilla y 74 a 94 las cercanas.
+- **Solo las cercanas, a igual K, queda peor y cuesta menos:** con G = 8 en K = 64, +45.1 % y +133.0 % por 2.04 ms. **A igual CPU dan lo mismo:** cortadas las dos en 4.0 ms, +20.6 % y +65.8 % solo cercanas contra +18.6 % y +59.3 % el bloque entero.
+- **Con solo las cercanas, hasta K = 256,** aportan alguna arista entre el 73 y el 82 % de las parejas de la semilla y entre el 77 y el 89 % de las cercanas desde cero; con recientes, entre el 24 y el 34 % y entre el 30 y el 42 % a 1M, y entre el 36 y el 51 % y entre el 41 y el 55 % a 10M.
+
+**El núcleo por bloques** (dos postings en memoria contigua, un hilo; 64 semillas).
+
+| | 1M, 1 536 dimensiones | 10M, 768 |
+| --- | --- | --- |
+| el núcleo de hoy, por distancia, con la creación del estimador | 82.7 ns | 44.9 ns |
+| el prefiltro, código contra código, por pareja | 9.9 ns | 6.9 ns |
+| el cuantizador entre dos códigos, por pareja | 27.7 ns | 19.1 ns |
+| la distancia exacta | 121.8 ns | 64.4 ns |
+
+Qué parte de los vecinos de un vector queda entre los C mejores guardados, en bloques de 8:
+
+| | C = 16 | 32 | 64 | 128 | 256 |
+| --- | --- | --- | --- | --- | --- |
+| 1M, sus 16 más cercanos del bloque: núcleo de hoy | 77.7 % | 95.5 % | 99.6 % | 100.0 % | 100.0 % |
+| 1M, lo mismo: prefiltro | 65.6 % | 84.9 % | 95.2 % | 99.0 % | 99.9 % |
+| 1M, los que mejoran su peor arista de hoy: núcleo de hoy | 96.3 % | 99.1 % | 99.8 % | 100.0 % | 100.0 % |
+| 1M, lo mismo: prefiltro | 91.9 % | 96.9 % | 99.1 % | 99.8 % | 100.0 % |
+| 10M, sus 16 más cercanos del bloque: núcleo de hoy | 62.8 % | 82.9 % | 94.7 % | 99.1 % | 99.9 % |
+| 10M, lo mismo: prefiltro | 46.9 % | 64.4 % | 80.1 % | 91.4 % | 97.5 % |
+| 10M, los que mejoran su peor arista de hoy: núcleo de hoy | 92.9 % | 97.5 % | 99.3 % | 99.9 % | 100.0 % |
+| 10M, lo mismo: prefiltro | 81.8 % | 90.3 % | 95.7 % | 98.5 % | 99.6 % |
+
+- **Cuántos guardar con el prefiltro para no perder más de un 2 %:** de los que acabarían en la lista, 64 a 1M y 128 a 10M. De los 16 más cercanos del bloque, 128 a 1M, y a 10M ni con 256 (pierde un 2.5 %).
+- **El prefiltro es entre 6.5 y 8.4 veces más barato por pareja** que el núcleo de hoy por distancia, y una cuenta sirve a las dos direcciones.
+- **Con bloques de 16** las partes bajan algo, hasta 3.4 puntos.
+- **El cuantizador entre dos códigos** no estaba en el pre-registro; lo midió el código de paso. Ordena algo mejor que el prefiltro por tres veces su precio.
+
+**Frente a lo que esperaba** (pre-registro de las 17:04 del 29).
+- **Cargas por vector.** Desde cero, menos de 1: sí, entre 0.3 y 0.7. Con el 5 % reciente a K = 256, entre 5 y 12: salieron 14.6 y 13.8, por encima. La mitad con el 10 %: sí.
+- **Calidad desde cero, cruzar el umbral entre K = 64 y 128:** no. No lo cruza nunca; a 10M en K = 256 queda a +37 % y +185 %.
+- **Calidad con recientes, dentro en K = 16 o 32 a 1M:** el 5 % sí, en 32; el 10 % en 64. **A 10M el 10 % necesita 64 o 128:** sí, 128.
+- **CPU desde cero hasta K = 256 con el núcleo de hoy,** unos 3.2 ms a 1M y 3.7 a 10M: no. A 1M son 3.7 ms solo hasta K = 128; a 10M, 4.6 con dos tercios de la última etapa.
+- **CPU con recientes contra todos, el doble por reciente que desde cero:** no, entre 1.0 y 1.2 veces.
+- **El prefiltro entre 5 y 10 ns:** sí. **El núcleo de hoy entre 35 y 50:** a 10M sí; a 1M son 83. **Entre 64 y 128 guardados:** vale para los que acabarían en la lista, no para los 16 más cercanos a 10M.
+- **Parejas que aportan alguna arista:** casi todas las de la semilla, sí. Menos de la mitad de las lejanas con G = 32: no, el 55 %.
+- **El umbral de parada, menos de una arista por cada cien vectores más allá del vecino 128:** desde cero sí (0.5 y 0.9). Con recientes la cuenta por vector de la pareja no sirve, como va arriba.
+
+**Lo que no es comparable y lo que sesga** (*mío*).
+- **El punto de partida quita aristas que un índice real conservaría.** Al empezar se quitan las aristas de los antiguos hacia los recientes, y un antiguo no recupera el hueco: su lista no crece. El índice acaba con un 2.7 y un 5.2 % menos de aristas que el de hoy a 1M, y un 2.8 y un 5.4 % a 10M, casi las mismas que las inversas quitadas (232 506 y 448 507 a 1M; 3.1 y 6.0 millones a 10M). En un índice al que el reciente aún no hubiera llegado, el antiguo tendría ahí su arista anterior. Sesga contra el mecanismo; no he medido cuánto del resto a ef 20 es esto.
+- **Las cargas por reciente dependen de cuántos recientes hay cuando pasa el trabajador.** Con el 5 % son el doble que con el 10 %, porque se carga el mismo posting para la mitad de vectores. Por esa cuenta el quinto de las cargas de hoy se alcanzaría en K = 128 con un 2.9 % de recientes a 1M y un 1.6 % a 10M. Es aritmética sobre lo medido, no una medida.
+- **La CPU del insert de hoy lleva escrituras, diario, splits y concurrencia;** la de los cruces, no. La llegada es una estimación.
+- **No mide:** escrituras, lecturas en frío, el trabajador compitiendo con inserts y queries, splits de un posting a medio cruzar, borrados, ni la búsqueda mientras se cruza.
+- **1 000 queries:** un paso de ef a 0.95 son más de dos puntos de cargas, y la puerta a 0.95 se decide en ese grano.
+
+**Para el prototipo: qué habría que medir** (del usuario el qué; *mío* el detalle).
+- **Recall a ef fijo cada pocos minutos,** durante un crecimiento con los trabajadores en marcha y después de él hasta que se asiente. Con dos ef, 20 y 160, que son los de las mallas de estas tablas, y las cargas por query al lado.
+- **Para el índice entero:** las 1 000 queries de siempre contra los vecinos exactos de lo insertado hasta ese momento. Hace falta la verdad por prefijo: una pasada que guarde, para cada query, en qué insert entra cada vecino de su lista.
+- **Para las queries cuyos vecinos son recientes:** un segundo juego de queries sacado de los propios vectores recién insertados (los últimos minutos, o el último 1 %), y el recall contado solo sobre los vecinos exactos que son recientes. Es donde se ve lo que tarda un vector en ser encontrable de verdad, que la simulación no mide.
+- **El retraso del trabajador:** parejas abiertas y vectores sin cruzar en cada lectura, y cuántos recientes tiene un posting cuando le toca, que fija las cargas por reciente.
+- **Los inserts por segundo con los trabajadores al lado,** y la CPU de cada uno, con 1, 4 y 8 trabajadores: aquí están estimados con procesadores propios.
+- **La espera de una query por el índice** mientras se inserta y se cruza, p99 y máximo, como en las medidas de `next`.
+- **Lo que hoy es supuesto:** la llegada con sus escrituras, las lecturas de postings desde disco frío, los splits de un posting abierto, y las listas de los antiguos, que en el prototipo no empiezan recortadas.
+- **Después del crecimiento:** cuánto tarda en volver a las cargas del índice de hoy, y si el resto de 0.002 a 0.003 de recall a ef 20 sigue ahí cuando las listas no se recortan.
+
+**Todos los puntos, configuración por configuración.** Lo que sigue lo escribe el lector de curvas sobre los ficheros de la cadena, sin tocar.
+
+**1M: 990 000 vectores, 4 107 postings, 1000 queries. El índice de hoy, en la misma corrida: 18.51 cargas a 0.95 y 69.60 a 0.99.**
+
+##### 1M: las curvas, punto a punto
+
+K* es un punto parcial, medido donde la corrida se cortó dentro de la etapa. La CPU es la de los cruces, acumulada desde el principio, por vector por conectar.
+
+**desde cero, solo cercanas, núcleo de hoy, G = 8**: 990 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 128, con 175 329 de sus 191 437 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.460 | 1.150 | 0.03 | 67.15 | +262.7 % | 352.26 | +406.1 % | 11 % | 0 % | 0 % | 50 s |
+| 32 | 0.981 | 1.671 | 0.08 | 40.72 | +119.9 % | 259.09 | +272.2 % | 24 % | 59 % | 39 % | 107 s |
+| 64 | 2.039 | 2.729 | 0.18 | 26.86 | +45.1 % | 162.17 | +133.0 % | 51 % | 90 % | 80 % | 3.7 min |
+| 128* | 4.007 | 4.697 | 0.34 | 22.33 | +20.6 % | 115.44 | +65.8 % | 100 % | 100 % | 100 % | 7.2 min |
+
+**desde cero, solo cercanas, núcleo de hoy, G = 16**: 990 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 256, con 39 178 de sus 382 957 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.384 | 1.074 | 0.03 | 67.19 | +262.9 % | 352.09 | +405.8 % | 10 % | 0 % | 0 % | 43 s |
+| 32 | 0.859 | 1.549 | 0.07 | 40.73 | +120.0 % | 258.47 | +271.3 % | 21 % | 58 % | 38 % | 98 s |
+| 64 | 1.805 | 2.495 | 0.15 | 26.88 | +45.2 % | 162.17 | +133.0 % | 45 % | 89 % | 76 % | 3.5 min |
+| 128 | 3.680 | 4.370 | 0.30 | 21.84 | +18.0 % | 114.21 | +64.1 % | 92 % | 100 % | 95 % | 7.0 min |
+| 256* | 4.012 | 4.702 | 0.32 | 21.84 | +18.0 % | 102.85 | +47.8 % | 100 % | 100 % | 100 % | 7.6 min |
+
+**desde cero, solo cercanas, prefiltro, G = 8**: 990 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 256, con 117 744 de sus 382 957 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.326 | 1.016 | 0.03 | 67.99 | +267.2 % | 349.46 | +402.1 % | 8 % | 0 % | 0 % | 35 s |
+| 32 | 0.698 | 1.388 | 0.08 | 40.77 | +120.2 % | 259.65 | +273.0 % | 17 % | 59 % | 36 % | 76 s |
+| 64 | 1.460 | 2.150 | 0.18 | 26.88 | +45.2 % | 162.15 | +133.0 % | 36 % | 89 % | 74 % | 2.6 min |
+| 128 | 3.009 | 3.699 | 0.36 | 21.87 | +18.1 % | 114.23 | +64.1 % | 75 % | 99 % | 93 % | 5.4 min |
+| 256* | 4.006 | 4.696 | 0.46 | 21.54 | +16.3 % | 96.62 | +38.8 % | 100 % | 100 % | 100 % | 7.1 min |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8**: 49 500 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.460 | 1.150 | 0.69 | 19.90 | +7.5 % | 75.70 | +8.8 % | 5 % | 0 % | 0 % | 3 s |
+| 32 | 1.007 | 1.697 | 1.61 | 19.31 | +4.3 % | 71.64 | +2.9 % | 11 % | 57 % | 49 % | 6 s |
+| 64 | 2.117 | 2.807 | 3.49 | 19.33 | +4.4 % | 70.77 | +1.7 % | 24 % | 55 % | 59 % | 12 s |
+| 128 | 4.356 | 5.046 | 7.24 | 18.80 | +1.6 % | 70.28 | +1.0 % | 50 % | 105 % | 65 % | 24 s |
+| 256 | 8.778 | 9.468 | 14.59 | 18.86 | +1.9 % | 67.35 | −3.2 % | 100 % | 100 % | 100 % | 48 s |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8**: 99 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.450 | 1.140 | 0.34 | 19.77 | +6.8 % | 85.42 | +22.7 % | 5 % | – | 0 % | 5 s |
+| 32 | 0.977 | 1.667 | 0.81 | 19.80 | +6.9 % | 77.83 | +11.8 % | 11 % | – | 41 % | 11 s |
+| 64 | 2.051 | 2.741 | 1.75 | 19.28 | +4.2 % | 75.40 | +8.3 % | 24 % | – | 55 % | 22 s |
+| 128 | 4.223 | 4.913 | 3.62 | 19.35 | +4.5 % | 70.05 | +0.6 % | 50 % | – | 84 % | 46 s |
+| 256 | 8.528 | 9.218 | 7.29 | 19.40 | +4.8 % | 67.05 | −3.7 % | 100 % | – | 100 % | 92 s |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16**: 49 500 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.394 | 1.084 | 0.53 | 19.88 | +7.4 % | 74.12 | +6.5 % | 5 % | 0 % | 0 % | 2 s |
+| 32 | 0.885 | 1.575 | 1.34 | 19.32 | +4.3 % | 70.08 | +0.7 % | 12 % | 55 % | 59 % | 5 s |
+| 64 | 1.862 | 2.552 | 2.93 | 19.33 | +4.4 % | 70.19 | +0.8 % | 24 % | 54 % | 57 % | 11 s |
+| 128 | 3.819 | 4.509 | 6.02 | 18.82 | +1.6 % | 69.32 | −0.4 % | 50 % | 105 % | 70 % | 22 s |
+| 256 | 7.631 | 8.321 | 11.96 | 18.86 | +1.9 % | 67.29 | −3.3 % | 100 % | 100 % | 100 % | 44 s |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16**: 99 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.386 | 1.076 | 0.27 | 19.69 | +6.4 % | 84.34 | +21.2 % | 5 % | – | 0 % | 4 s |
+| 32 | 0.863 | 1.553 | 0.67 | 19.78 | +6.8 % | 76.82 | +10.4 % | 12 % | – | 43 % | 10 s |
+| 64 | 1.813 | 2.503 | 1.46 | 19.29 | +4.2 % | 75.20 | +8.0 % | 25 % | – | 53 % | 21 s |
+| 128 | 3.707 | 4.397 | 3.01 | 19.36 | +4.6 % | 69.44 | −0.2 % | 50 % | – | 86 % | 43 s |
+| 256 | 7.387 | 8.077 | 5.98 | 19.36 | +4.6 % | 67.04 | −3.7 % | 100 % | – | 100 % | 86 s |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8**: 49 500 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.354 | 1.044 | 0.69 | 19.90 | +7.5 % | 75.67 | +8.7 % | 5 % | 0 % | 0 % | 2 s |
+| 32 | 0.764 | 1.454 | 1.61 | 19.30 | +4.2 % | 71.64 | +2.9 % | 11 % | 58 % | 48 % | 4 s |
+| 64 | 1.590 | 2.280 | 3.49 | 19.32 | +4.3 % | 70.77 | +1.7 % | 24 % | 56 % | 59 % | 9 s |
+| 128 | 3.318 | 4.008 | 7.24 | 18.80 | +1.6 % | 70.25 | +0.9 % | 49 % | 105 % | 65 % | 19 s |
+| 256 | 6.743 | 7.433 | 14.59 | 18.86 | +1.8 % | 67.34 | −3.2 % | 100 % | 100 % | 100 % | 38 s |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8**: 99 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.348 | 1.038 | 0.34 | 20.21 | +9.1 % | 85.40 | +22.7 % | 5 % | 0 % | 0 % | 4 s |
+| 32 | 0.743 | 1.433 | 0.81 | 19.77 | +6.8 % | 77.85 | +11.8 % | 12 % | 51 % | 41 % | 8 s |
+| 64 | 1.547 | 2.237 | 1.75 | 19.28 | +4.1 % | 75.42 | +8.4 % | 24 % | 108 % | 54 % | 17 s |
+| 128 | 3.173 | 3.863 | 3.62 | 19.31 | +4.3 % | 70.02 | +0.6 % | 50 % | 104 % | 84 % | 35 s |
+| 256 | 6.405 | 7.095 | 7.29 | 19.35 | +4.5 % | 67.05 | −3.7 % | 100 % | 100 % | 100 % | 70 s |
+
+**el 5 % reciente, todos contra todos, solo cercanas, núcleo de hoy, G = 8** (referencia, fuera de la puerta): 49 500 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 8.784 | 9.474 | 0.69 | 19.94 | +7.7 % | 79.25 | +13.9 % | 5 % | 0 % | 0 % | 47 s |
+| 32 | 19.199 | 19.889 | 1.61 | 19.88 | +7.4 % | 75.27 | +8.1 % | 11 % | 10 % | 39 % | 104 s |
+| 64 | 40.357 | 41.047 | 3.49 | 19.42 | +4.9 % | 73.18 | +5.1 % | 24 % | 94 % | 59 % | 3.6 min |
+| 128 | 83.012 | 83.702 | 7.24 | 18.82 | +1.7 % | 70.78 | +1.7 % | 50 % | 204 % | 82 % | 7.5 min |
+| 256 | 167.339 | 168.029 | 14.59 | 19.39 | +4.7 % | 68.94 | −1.0 % | 100 % | 100 % | 100 % | 15.0 min |
+
+**desde cero, bloque entero, núcleo de hoy, G = 4, hasta K = 64**: 990 000 vectores por conectar; completa hasta K = 64.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.600 | 1.290 | 0.05 | 61.91 | +234.4 % | 318.38 | +357.4 % | 24 % | 0 % | 0 % | 64 s |
+| 32 | 1.227 | 1.917 | 0.10 | 38.62 | +108.6 % | 239.90 | +244.7 % | 48 % | 64 % | 49 % | 2.2 min |
+| 64 | 2.539 | 3.229 | 0.21 | 25.23 | +36.3 % | 157.79 | +126.7 % | 100 % | 100 % | 100 % | 4.5 min |
+
+**desde cero, bloque entero, núcleo de hoy, G = 8, hasta K = 64**: 990 000 vectores por conectar; completa hasta K = 64.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.543 | 1.233 | 0.03 | 55.81 | +201.4 % | 312.92 | +349.6 % | 22 % | 0 % | 0 % | 59 s |
+| 32 | 1.146 | 1.836 | 0.07 | 35.65 | +92.5 % | 211.82 | +204.3 % | 47 % | 65 % | 61 % | 2.1 min |
+| 64 | 2.412 | 3.102 | 0.16 | 24.85 | +34.2 % | 146.30 | +110.2 % | 100 % | 100 % | 100 % | 4.4 min |
+
+**desde cero, bloque entero, núcleo de hoy, G = 16, hasta K = 64**: 990 000 vectores por conectar; completa hasta K = 64.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.506 | 1.196 | 0.03 | 54.92 | +196.7 % | 316.96 | +355.4 % | 21 % | 0 % | 0 % | 59 s |
+| 32 | 1.124 | 1.814 | 0.06 | 33.39 | +80.3 % | 194.92 | +180.0 % | 46 % | 68 % | 66 % | 2.3 min |
+| 64 | 2.461 | 3.151 | 0.13 | 23.05 | +24.5 % | 131.05 | +88.3 % | 100 % | 100 % | 100 % | 5.0 min |
+
+**desde cero, bloque entero, núcleo de hoy, G = 32, hasta K = 64**: 990 000 vectores por conectar; completa hasta K = 64.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.510 | 1.200 | 0.03 | 53.46 | +188.8 % | 311.53 | +347.6 % | 20 % | 0 % | 0 % | 58 s |
+| 32 | 1.122 | 1.812 | 0.06 | 32.94 | +77.9 % | 194.19 | +179.0 % | 43 % | 68 % | 63 % | 2.2 min |
+| 64 | 2.605 | 3.295 | 0.12 | 23.11 | +24.8 % | 125.19 | +79.9 % | 100 % | 100 % | 100 % | 5.8 min |
+
+**desde cero, bloque entero, núcleo de hoy, G = 8**: 990 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 128, con 97 355 de sus 154 557 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.549 | 1.239 | 0.03 | 55.81 | +201.4 % | 312.92 | +349.6 % | 14 % | 0 % | 0 % | 59 s |
+| 32 | 1.152 | 1.842 | 0.07 | 35.65 | +92.5 % | 211.82 | +204.3 % | 29 % | 60 % | 50 % | 2.1 min |
+| 64 | 2.413 | 3.103 | 0.16 | 24.85 | +34.2 % | 146.30 | +110.2 % | 60 % | 91 % | 82 % | 4.4 min |
+| 128* | 4.007 | 4.697 | 0.25 | 21.95 | +18.6 % | 110.89 | +59.3 % | 100 % | 100 % | 100 % | 7.2 min |
+
+##### 1M: tiempo estimado en esta máquina
+
+La inserción va con 8 llamadores a 9 058 inserts por segundo (la llegada, 0.69 ms de CPU, por 1.28). Cada tiempo de los cruces lleva delante la inserción. «a → b» es del punto medido anterior al primero que cumple; «<» es que ya cumple el primer punto medido; «>» es que la corrida acabó sin cumplirlo.
+
+| configuración | insertado | a un 20 % de hoy: K | 1 trabajador | 4 | 8 | a un 10 %: K | 1 | 4 | 8 | asentado (K = 256): 1 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 109 s | no llega (hasta K = 128*) | > 67.9 min | > 18.4 min | > 10.1 min | no llega (hasta K = 128*) | > 67.9 min | > 18.4 min | > 10.1 min | > 67.9 min (K = 128*) | > 18.4 min (K = 128*) | > 10.1 min (K = 128*) |
+| desde cero, solo cercanas, núcleo de hoy, G = 16 | 109 s | no llega (hasta K = 256*) | > 68.0 min | > 18.4 min | > 10.1 min | no llega (hasta K = 256*) | > 68.0 min | > 18.4 min | > 10.1 min | > 68.0 min (K = 256*) | > 18.4 min (K = 256*) | > 10.1 min (K = 256*) |
+| desde cero, solo cercanas, prefiltro, G = 8 | 109 s | no llega (hasta K = 256*) | > 67.9 min | > 18.4 min | > 10.1 min | no llega (hasta K = 256*) | > 67.9 min | > 18.4 min | > 10.1 min | > 67.9 min (K = 256*) | > 18.4 min (K = 256*) | > 10.1 min (K = 256*) |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 5 s | 16 | < 28 s | < 11 s | < 8 s | 16 | < 28 s | < 11 s | < 8 s | 7.3 min | 115 s | 61 s |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 11 s | 16 → 32 | 55 s → 108 s | 22 s → 35 s | 17 s → 23 s | 32 → 64 | 108 s → 3.6 min | 35 s → 62 s | 23 s → 36 s | 14.3 min | 3.7 min | 117 s |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 5 s | 16 | < 25 s | < 10 s | < 8 s | 16 | < 25 s | < 10 s | < 8 s | 6.4 min | 101 s | 54 s |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 11 s | 16 → 32 | 49 s → 96 s | 21 s → 32 s | 16 s → 22 s | 32 → 64 | 96 s → 3.2 min | 32 s → 56 s | 22 s → 34 s | 12.4 min | 3.2 min | 103 s |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 5 s | 16 | < 23 s | < 10 s | < 8 s | 16 | < 23 s | < 10 s | < 8 s | 5.7 min | 90 s | 48 s |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 11 s | 16 → 32 | 45 s → 85 s | 20 s → 29 s | 15 s → 20 s | 32 → 64 | 85 s → 2.7 min | 29 s → 49 s | 20 s → 30 s | 10.8 min | 2.8 min | 91 s |
+| el 5 % reciente, todos contra todos, solo cercanas, núcleo de hoy, G = 8 (referencia) | 5 s | 16 | < 7.3 min | < 114 s | < 60 s | 16 → 32 | 7.3 min → 15.9 min | 114 s → 4.1 min | 60 s → 2.1 min | 2.3 h | 34.6 min | 17.4 min |
+| desde cero, bloque entero, núcleo de hoy, G = 4, hasta K = 64 | 109 s | no llega (hasta K = 64) | > 43.7 min | > 12.3 min | > 7.1 min | no llega (hasta K = 64) | > 43.7 min | > 12.3 min | > 7.1 min | > 43.7 min (K = 64) | > 12.3 min (K = 64) | > 7.1 min (K = 64) |
+| desde cero, bloque entero, núcleo de hoy, G = 8, hasta K = 64 | 109 s | no llega (hasta K = 64) | > 41.6 min | > 11.8 min | > 6.8 min | no llega (hasta K = 64) | > 41.6 min | > 11.8 min | > 6.8 min | > 41.6 min (K = 64) | > 11.8 min (K = 64) | > 6.8 min (K = 64) |
+| desde cero, bloque entero, núcleo de hoy, G = 16, hasta K = 64 | 109 s | no llega (hasta K = 64) | > 42.4 min | > 12.0 min | > 6.9 min | no llega (hasta K = 64) | > 42.4 min | > 12.0 min | > 6.9 min | > 42.4 min (K = 64) | > 12.0 min (K = 64) | > 6.9 min (K = 64) |
+| desde cero, bloque entero, núcleo de hoy, G = 32, hasta K = 64 | 109 s | no llega (hasta K = 64) | > 44.8 min | > 12.6 min | > 7.2 min | no llega (hasta K = 64) | > 44.8 min | > 12.6 min | > 7.2 min | > 44.8 min (K = 64) | > 12.6 min (K = 64) | > 7.2 min (K = 64) |
+| desde cero, bloque entero, núcleo de hoy, G = 8 | 109 s | no llega (hasta K = 128*) | > 67.9 min | > 18.4 min | > 10.1 min | no llega (hasta K = 128*) | > 67.9 min | > 18.4 min | > 10.1 min | > 67.9 min (K = 128*) | > 18.4 min (K = 128*) | > 10.1 min (K = 128*) |
+
+| al lado | vectores | HFresh, hasta el último insert | HFresh, hasta vaciar sus colas | el insert de hoy, 8 llamadores |
+| --- | --- | --- | --- | --- |
+| desde cero | 990 000 | 2.3 min | 3.3 min | 24.9 min |
+| ráfaga | 99 000 | 14 s | 20 s | 2.5 min |
+| ráfaga | 49 500 | 7 s | 10 s | 75 s |
+
+##### 1M: qué compra el primer cuarto y la primera mitad del trabajo
+
+Leído sobre la recta entre los dos puntos medidos que encierran esa fracción de la CPU de los cruces. La mejora es la bajada de las cargas del primer punto medido (K = 16) al último.
+
+| configuración | trabajo total, ms por vector | cargas a 0.95: primer punto → último | con el 25 % | con el 50 % | cargas a 0.99: primer punto → último | con el 25 % | con el 50 % |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 4.007 | 67.15 → 22.33 (−66.7 %) | 40.45 cargas: el 60 % de la mejora | 27.33 cargas: el 89 % de la mejora | 352.26 → 115.44 (−67.2 %) | 257.19 cargas: el 40 % de la mejora | 165.44 cargas: el 79 % de la mejora |
+| desde cero, solo cercanas, núcleo de hoy, G = 16 | 4.012 | 67.19 → 21.84 (−67.5 %) | 38.62 cargas: el 63 % de la mejora | 26.34 cargas: el 90 % de la mejora | 352.09 → 102.85 (−70.8 %) | 243.81 cargas: el 43 % de la mejora | 157.03 cargas: el 78 % de la mejora |
+| desde cero, solo cercanas, prefiltro, G = 8 | 4.006 | 67.99 → 21.54 (−68.3 %) | 35.24 cargas: el 71 % de la mejora | 25.12 cargas: el 92 % de la mejora | 349.46 → 96.62 (−72.4 %) | 220.84 cargas: el 51 % de la mejora | 145.36 cargas: el 81 % de la mejora |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 8.778 | 19.90 → 18.86 (−5.2 %) | 19.31 cargas: el 57 % de la mejora | 18.80 cargas: el 105 % de la mejora | 75.70 → 67.35 (−11.0 %) | 70.76 cargas: el 59 % de la mejora | 70.26 cargas: el 65 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 8.528 | 19.77 → 19.40 (−1.9 %) | sin mejora que repartir | sin mejora que repartir | 85.42 → 67.05 (−21.5 %) | 75.20 cargas: el 56 % de la mejora | 70.02 cargas: el 84 % de la mejora |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 7.631 | 19.88 → 18.86 (−5.1 %) | 19.32 cargas: el 55 % de la mejora | 18.82 cargas: el 105 % de la mejora | 74.12 → 67.29 (−9.2 %) | 70.17 cargas: el 58 % de la mejora | 69.32 cargas: el 70 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 7.387 | 19.69 → 19.36 (−1.7 %) | sin mejora que repartir | sin mejora que repartir | 84.34 → 67.04 (−20.5 %) | 75.10 cargas: el 53 % de la mejora | 69.48 cargas: el 86 % de la mejora |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 6.743 | 19.90 → 18.86 (−5.2 %) | 19.29 cargas: el 59 % de la mejora | 18.80 cargas: el 105 % de la mejora | 75.67 → 67.34 (−11.0 %) | 70.74 cargas: el 59 % de la mejora | 70.20 cargas: el 66 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 6.405 | 20.21 → 19.35 (−4.2 %) | 19.28 cargas: el 108 % de la mejora | 19.31 cargas: el 104 % de la mejora | 85.40 → 67.05 (−21.5 %) | 75.23 cargas: el 55 % de la mejora | 70.00 cargas: el 84 % de la mejora |
+| el 5 % reciente, todos contra todos, solo cercanas, núcleo de hoy, G = 8 (referencia) | 167.339 | 19.94 → 19.39 (−2.7 %) | 19.40 cargas: el 98 % de la mejora | 18.83 cargas: el 203 % de la mejora | 79.25 → 68.94 (−13.0 %) | 73.10 cargas: el 60 % de la mejora | 70.76 cargas: el 82 % de la mejora |
+| desde cero, bloque entero, núcleo de hoy, G = 4, hasta K = 64 | 2.539 | 61.91 → 25.23 (−59.3 %) | 60.61 cargas: el 4 % de la mejora | 38.18 cargas: el 65 % de la mejora | 318.38 → 157.79 (−50.4 %) | 313.98 cargas: el 3 % de la mejora | 237.21 cargas: el 51 % de la mejora |
+| desde cero, bloque entero, núcleo de hoy, G = 8, hasta K = 64 | 2.412 | 55.81 → 24.85 (−55.5 %) | 53.79 cargas: el 7 % de la mejora | 35.13 cargas: el 67 % de la mejora | 312.92 → 146.30 (−53.2 %) | 302.79 cargas: el 6 % de la mejora | 208.70 cargas: el 63 % de la mejora |
+| desde cero, bloque entero, núcleo de hoy, G = 16, hasta K = 64 | 2.461 | 54.92 → 23.05 (−58.0 %) | 51.10 cargas: el 12 % de la mejora | 32.56 cargas: el 70 % de la mejora | 316.96 → 131.05 (−58.7 %) | 295.31 cargas: el 12 % de la mejora | 189.81 cargas: el 68 % de la mejora |
+| desde cero, bloque entero, núcleo de hoy, G = 32, hasta K = 64 | 2.605 | 53.46 → 23.11 (−56.8 %) | 48.72 cargas: el 16 % de la mejora | 31.74 cargas: el 72 % de la mejora | 311.53 → 125.19 (−59.8 %) | 284.41 cargas: el 15 % de la mejora | 185.78 cargas: el 67 % de la mejora |
+| desde cero, bloque entero, núcleo de hoy, G = 8 | 4.007 | 55.81 → 21.95 (−60.7 %) | 40.67 cargas: el 45 % de la mejora | 28.35 cargas: el 81 % de la mejora | 312.92 → 110.89 (−64.6 %) | 237.01 cargas: el 38 % de la mejora | 167.56 cargas: el 72 % de la mejora |
+
+##### 1M: aristas que cambia cada etapa, por cada cien vectores de las parejas cruzadas
+
+Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y así), las de la semilla y las cercanas juntas; entre paréntesis, la parte de esos cruces que cambia alguna arista. Las parejas lejanas del bloque entero van aparte, en el barrido de G.
+
+| configuración | K = 16 | 32 | 64 | 128 | 256 | primera etapa por debajo de 1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 108.85 (99 %) | 8.72 (96 %) | 3.33 (87 %) | 1.23 (71 %)* | – | ninguna de las medidas |
+| desde cero, solo cercanas, núcleo de hoy, G = 16 | 108.87 (99 %) | 8.74 (96 %) | 3.34 (87 %) | 1.19 (69 %) | 0.55 (57 %)* | K = 256 |
+| desde cero, solo cercanas, prefiltro, G = 8 | 144.42 (99 %) | 8.73 (96 %) | 3.33 (87 %) | 1.19 (69 %) | 0.53 (55 %)* | K = 256 |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 5.46 (92 %) | 0.71 (67 %) | 0.30 (44 %) | 0.12 (24 %) | 0.04 (10 %) | K = 32 |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 10.89 (96 %) | 1.38 (80 %) | 0.57 (59 %) | 0.22 (35 %) | 0.08 (17 %) | K = 64 |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 5.33 (92 %) | 0.71 (67 %) | 0.30 (44 %) | 0.12 (24 %) | 0.04 (10 %) | K = 32 |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 10.64 (96 %) | 1.38 (80 %) | 0.57 (59 %) | 0.22 (35 %) | 0.08 (17 %) | K = 64 |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 7.52 (93 %) | 0.72 (67 %) | 0.30 (44 %) | 0.12 (24 %) | 0.04 (10 %) | K = 32 |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 15.00 (96 %) | 1.38 (80 %) | 0.57 (59 %) | 0.22 (35 %) | 0.08 (17 %) | K = 64 |
+| el 5 % reciente, todos contra todos, solo cercanas, núcleo de hoy, G = 8 (referencia) | 15.57 (98 %) | 1.60 (85 %) | 0.67 (67 %) | 0.26 (43 %) | 0.10 (23 %) | K = 64 |
+| desde cero, bloque entero, núcleo de hoy, G = 4, hasta K = 64 | 106.94 (99 %) | 8.26 (95 %) | 3.17 (85 %) | – | – | ninguna de las medidas |
+| desde cero, bloque entero, núcleo de hoy, G = 8, hasta K = 64 | 106.01 (99 %) | 7.93 (95 %) | 3.04 (84 %) | – | – | ninguna de las medidas |
+| desde cero, bloque entero, núcleo de hoy, G = 16, hasta K = 64 | 104.46 (99 %) | 7.86 (95 %) | 2.94 (84 %) | – | – | ninguna de las medidas |
+| desde cero, bloque entero, núcleo de hoy, G = 32, hasta K = 64 | 103.28 (99 %) | 7.86 (95 %) | 2.93 (84 %) | – | – | ninguna de las medidas |
+| desde cero, bloque entero, núcleo de hoy, G = 8 | 106.01 (99 %) | 7.93 (95 %) | 3.04 (84 %) | 1.27 (72 %)* | – | ninguna de las medidas |
+
+**10M: 10 000 000 vectores, 40 284 postings, 1000 queries. El índice de hoy, en la misma corrida: 19.53 cargas a 0.95 y 62.90 a 0.99.**
+
+##### 10M: las curvas, punto a punto
+
+K* es un punto parcial, medido donde la corrida se cortó dentro de la etapa. La CPU es la de los cruces, acumulada desde el principio, por vector por conectar.
+
+**desde cero, solo cercanas, prefiltro, G = 8**: 10 000 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.250 | 1.380 | 0.03 | 199.75 | +922.9 % | no llega | – | 6 % | 0 % | – | 4.3 min |
+| 32 | 0.532 | 1.662 | 0.08 | 102.12 | +423.0 % | no llega | – | 12 % | 56 % | – | 9.2 min |
+| 64 | 1.091 | 2.221 | 0.17 | 60.14 | +208.0 % | 551.07 | +776.2 % | 24 % | 81 % | – | 18.9 min |
+| 128 | 2.211 | 3.341 | 0.34 | 37.51 | +92.1 % | 404.58 | +543.3 % | 49 % | 94 % | – | 38.3 min |
+| 256 | 4.476 | 5.606 | 0.69 | 26.76 | +37.0 % | 179.54 | +185.4 % | 100 % | 100 % | – | 77.5 min |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8**: 500 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.323 | 1.453 | 0.65 | 20.43 | +4.6 % | 76.14 | +21.1 % | 5 % | – | 0 % | 17 s |
+| 32 | 0.698 | 1.828 | 1.54 | 19.96 | +2.2 % | 69.73 | +10.9 % | 12 % | – | 57 % | 37 s |
+| 64 | 1.444 | 2.574 | 3.28 | 19.97 | +2.3 % | 67.65 | +7.6 % | 24 % | – | 76 % | 78 s |
+| 128 | 2.924 | 4.054 | 6.77 | 19.99 | +2.4 % | 65.31 | +3.8 % | 49 % | – | 97 % | 2.6 min |
+| 256 | 5.908 | 7.038 | 13.79 | 20.42 | +4.6 % | 64.98 | +3.3 % | 100 % | – | 100 % | 5.3 min |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8**: 1 000 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.312 | 1.442 | 0.33 | 22.13 | +13.3 % | 101.11 | +60.8 % | 6 % | 0 % | 0 % | 33 s |
+| 32 | 0.670 | 1.800 | 0.77 | 21.44 | +9.8 % | 90.86 | +44.5 % | 12 % | 31 % | 31 % | 70 s |
+| 64 | 1.378 | 2.508 | 1.64 | 20.44 | +4.7 % | 74.96 | +19.2 % | 24 % | 77 % | 78 % | 2.4 min |
+| 128 | 2.797 | 3.927 | 3.38 | 20.50 | +5.0 % | 68.50 | +8.9 % | 49 % | 74 % | 97 % | 5.0 min |
+| 256 | 5.666 | 6.796 | 6.90 | 19.93 | +2.1 % | 67.63 | +7.5 % | 100 % | 100 % | 100 % | 10.0 min |
+
+**desde cero, solo cercanas, núcleo de hoy, G = 8**: 10 000 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 256, con 2 405 416 de sus 3 568 425 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.305 | 1.435 | 0.03 | 207.39 | +962.0 % | no llega | – | 7 % | 0 % | – | 5.2 min |
+| 32 | 0.651 | 1.781 | 0.08 | 105.02 | +437.8 % | no llega | – | 14 % | 57 % | – | 11.2 min |
+| 64 | 1.338 | 2.468 | 0.17 | 60.41 | +209.4 % | 546.09 | +768.2 % | 29 % | 82 % | – | 23.1 min |
+| 128 | 2.720 | 3.850 | 0.34 | 37.52 | +92.1 % | 398.86 | +534.2 % | 59 % | 95 % | – | 47.0 min |
+| 256* | 4.645 | 5.775 | 0.57 | 28.38 | +45.3 % | 236.88 | +276.6 % | 100 % | 100 % | – | 80.2 min |
+
+**desde cero, solo cercanas, prefiltro, G = 16**: 10 000 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.219 | 1.349 | 0.03 | 201.71 | +932.9 % | no llega | – | 6 % | 0 % | – | 3.8 min |
+| 32 | 0.475 | 1.605 | 0.07 | 102.67 | +425.8 % | no llega | – | 12 % | 57 % | – | 8.3 min |
+| 64 | 0.974 | 2.104 | 0.14 | 61.38 | +214.3 % | 543.54 | +764.2 % | 25 % | 80 % | – | 17.0 min |
+| 128 | 1.966 | 3.096 | 0.29 | 37.52 | +92.2 % | 404.79 | +543.6 % | 50 % | 94 % | – | 34.3 min |
+| 256 | 3.956 | 5.086 | 0.58 | 26.76 | +37.0 % | 179.51 | +185.4 % | 100 % | 100 % | – | 69.3 min |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16**: 500 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.287 | 1.417 | 0.52 | 20.42 | +4.6 % | 76.52 | +21.7 % | 6 % | – | 0 % | 15 s |
+| 32 | 0.626 | 1.756 | 1.30 | 20.45 | +4.7 % | 69.72 | +10.8 % | 12 % | – | 59 % | 33 s |
+| 64 | 1.282 | 2.412 | 2.77 | 20.53 | +5.1 % | 67.65 | +7.6 % | 25 % | – | 76 % | 69 s |
+| 128 | 2.574 | 3.704 | 5.65 | 20.02 | +2.5 % | 65.76 | +4.5 % | 50 % | – | 93 % | 2.4 min |
+| 256 | 5.182 | 6.312 | 11.42 | 20.45 | +4.7 % | 64.92 | +3.2 % | 100 % | – | 100 % | 4.8 min |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16**: 1 000 000 vectores por conectar; cortada por coste, la CPU, dentro de la etapa K = 256, con 2 993 864 de sus 3 568 425 parejas cruzadas.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.276 | 1.406 | 0.26 | 21.48 | +10.0 % | 103.00 | +63.8 % | 6 % | 0 % | 0 % | 29 s |
+| 32 | 0.605 | 1.735 | 0.65 | 21.44 | +9.8 % | 90.90 | +44.5 % | 13 % | 5 % | 35 % | 64 s |
+| 64 | 1.240 | 2.370 | 1.38 | 20.49 | +4.9 % | 75.46 | +20.0 % | 27 % | 106 % | 80 % | 2.2 min |
+| 128 | 2.500 | 3.630 | 2.83 | 20.51 | +5.0 % | 68.88 | +9.5 % | 54 % | 104 % | 99 % | 4.4 min |
+| 256* | 4.643 | 5.773 | 5.12 | 20.55 | +5.2 % | 68.58 | +9.0 % | 100 % | 100 % | 100 % | 8.2 min |
+
+**el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8**: 500 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.287 | 1.417 | 0.65 | 20.41 | +4.5 % | 76.14 | +21.1 % | 6 % | – | 0 % | 15 s |
+| 32 | 0.616 | 1.746 | 1.54 | 20.42 | +4.6 % | 68.72 | +9.3 % | 12 % | – | 66 % | 33 s |
+| 64 | 1.264 | 2.394 | 3.28 | 20.53 | +5.1 % | 67.52 | +7.4 % | 24 % | – | 77 % | 67 s |
+| 128 | 2.555 | 3.685 | 6.77 | 19.95 | +2.2 % | 65.29 | +3.8 % | 50 % | – | 97 % | 2.3 min |
+| 256 | 5.160 | 6.290 | 13.79 | 20.44 | +4.7 % | 64.94 | +3.3 % | 100 % | – | 100 % | 4.6 min |
+
+**el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8**: 1 000 000 vectores por conectar; completa hasta K = 256.
+
+| K | CPU de los cruces, ms | con la llegada | postings cargados | 0.95: cargas | frente a hoy | 0.99: cargas | frente a hoy | del trabajo | de la mejora a 0.95 | a 0.99 | reloj con 10 hilos |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 0.266 | 1.396 | 0.33 | 21.49 | +10.1 % | 105.54 | +67.8 % | 6 % | 0 % | 0 % | 28 s |
+| 32 | 0.569 | 1.699 | 0.77 | 22.08 | +13.0 % | 93.49 | +48.6 % | 12 % | −58 % | 30 % | 60 s |
+| 64 | 1.170 | 2.300 | 1.64 | 20.46 | +4.8 % | 81.78 | +30.0 % | 24 % | 104 % | 59 % | 2.1 min |
+| 128 | 2.367 | 3.497 | 3.38 | 20.48 | +4.9 % | 68.84 | +9.4 % | 49 % | 101 % | 91 % | 4.2 min |
+| 256 | 4.789 | 5.919 | 6.90 | 20.49 | +4.9 % | 65.14 | +3.6 % | 100 % | 100 % | 100 % | 8.5 min |
+
+##### 10M: tiempo estimado en esta máquina
+
+La inserción va con 8 llamadores a 5 244 inserts por segundo (la llegada, 1.13 ms de CPU, por 1.35). Cada tiempo de los cruces lleva delante la inserción. «a → b» es del punto medido anterior al primero que cumple; «<» es que ya cumple el primer punto medido; «>» es que la corrida acabó sin cumplirlo.
+
+| configuración | insertado | a un 20 % de hoy: K | 1 trabajador | 4 | 8 | a un 10 %: K | 1 | 4 | 8 | asentado (K = 256): 1 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, prefiltro, G = 8 | 31.8 min | no llega (hasta K = 256) | > 13.0 h | > 3.6 h | > 2.1 h | no llega (hasta K = 256) | > 13.0 h | > 3.6 h | > 2.1 h | 13.0 h | 3.6 h | 2.1 h |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 95 s | 16 → 32 | 4.3 min → 7.4 min | 2.3 min → 3.1 min | 116 s → 2.3 min | 32 → 64 | 7.4 min → 13.7 min | 3.1 min → 4.6 min | 2.3 min → 3.1 min | 51.0 min | 14.0 min | 7.9 min |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 3.2 min | 32 → 64 | 14.4 min → 26.2 min | 6.0 min → 8.9 min | 4.6 min → 6.1 min | 64 → 128 | 26.2 min → 49.8 min | 8.9 min → 14.9 min | 6.1 min → 9.1 min | 97.8 min | 26.9 min | 15.1 min |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 31.8 min | no llega (hasta K = 256*) | > 13.4 h | > 3.8 h | > 2.1 h | no llega (hasta K = 256*) | > 13.4 h | > 3.8 h | > 2.1 h | > 13.4 h (K = 256*) | > 3.8 h (K = 256*) | > 2.1 h (K = 256*) |
+| desde cero, solo cercanas, prefiltro, G = 16 | 31.8 min | no llega (hasta K = 256) | > 11.5 h | > 3.3 h | > 114.4 min | no llega (hasta K = 256) | > 11.5 h | > 3.3 h | > 114.4 min | 11.5 h | 3.3 h | 114.4 min |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 95 s | 16 → 32 | 4.0 min → 6.8 min | 2.2 min → 2.9 min | 114 s → 2.3 min | 32 → 64 | 6.8 min → 12.3 min | 2.9 min → 4.3 min | 2.3 min → 3.0 min | 44.9 min | 12.6 min | 7.2 min |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 3.2 min | 32 → 64 | 13.3 min → 23.9 min | 5.7 min → 8.4 min | 4.5 min → 5.8 min | 64 → 128 | 23.9 min → 44.9 min | 8.4 min → 13.7 min | 5.8 min → 8.5 min | > 80.7 min (K = 256*) | > 22.7 min (K = 256*) | > 13.0 min (K = 256*) |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 95 s | 16 → 32 | 4.0 min → 6.7 min | 2.2 min → 2.9 min | 114 s → 2.2 min | 16 → 32 | 4.0 min → 6.7 min | 2.2 min → 2.9 min | 114 s → 2.2 min | 44.7 min | 12.5 min | 7.1 min |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 3.2 min | 64 → 128 | 22.7 min → 42.7 min | 8.1 min → 13.1 min | 5.6 min → 8.2 min | 64 → 128 | 22.7 min → 42.7 min | 8.1 min → 13.1 min | 5.6 min → 8.2 min | 83.1 min | 23.3 min | 13.3 min |
+
+| al lado | vectores | HFresh, hasta el último insert | HFresh, hasta vaciar sus colas | el insert de hoy, 8 llamadores |
+| --- | --- | --- | --- | --- |
+| desde cero | 10 000 000 | 37.5 min | 54.9 min | 8.2 h |
+| ráfaga | 1 000 000 | 3.7 min | 5.5 min | 62.1 min |
+| ráfaga | 500 000 | 112 s | 2.7 min | 31.0 min |
+
+##### 10M: qué compra el primer cuarto y la primera mitad del trabajo
+
+Leído sobre la recta entre los dos puntos medidos que encierran esa fracción de la CPU de los cruces. La mejora es la bajada de las cargas del primer punto medido (K = 16) al último.
+
+| configuración | trabajo total, ms por vector | cargas a 0.95: primer punto → último | con el 25 % | con el 50 % | cargas a 0.99: primer punto → último | con el 25 % | con el 50 % |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, prefiltro, G = 8 | 4.476 | 199.75 → 26.76 (−86.6 %) | 59.57 cargas: el 81 % de la mejora | 37.38 cargas: el 94 % de la mejora | algún extremo no llega | – | – |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 5.908 | 20.43 → 20.42 (−0.1 %) | sin mejora que repartir | sin mejora que repartir | 76.14 → 64.98 (−14.6 %) | 67.60 cargas: el 77 % de la mejora | 65.31 cargas: el 97 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 5.666 | 22.13 → 19.93 (−9.9 %) | 20.45 cargas: el 77 % de la mejora | 20.50 cargas: el 74 % de la mejora | 101.11 → 67.63 (−33.1 %) | 74.79 cargas: el 79 % de la mejora | 68.49 cargas: el 97 % de la mejora |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 4.645 | 207.39 → 28.38 (−86.3 %) | 71.90 cargas: el 76 % de la mejora | 44.11 cargas: el 91 % de la mejora | algún extremo no llega | – | – |
+| desde cero, solo cercanas, prefiltro, G = 16 | 3.956 | 201.71 → 26.76 (−86.7 %) | 61.01 cargas: el 80 % de la mejora | 37.46 cargas: el 94 % de la mejora | algún extremo no llega | – | – |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 5.182 | 20.42 → 20.45 (+0.1 %) | sin mejora que repartir | sin mejora que repartir | 76.52 → 64.92 (−15.2 %) | 67.63 cargas: el 77 % de la mejora | 65.75 cargas: el 93 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 4.643 | 21.48 → 20.55 (−4.3 %) | 20.61 cargas: el 94 % de la mejora | 20.51 cargas: el 104 % de la mejora | 103.00 → 68.58 (−33.4 %) | 77.38 cargas: el 74 % de la mejora | 69.81 cargas: el 96 % de la mejora |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 5.160 | 20.41 → 20.44 (+0.2 %) | sin mejora que repartir | sin mejora que repartir | 76.14 → 64.94 (−14.7 %) | 67.47 cargas: el 77 % de la mejora | 65.28 cargas: el 97 % de la mejora |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 4.789 | 21.49 → 20.49 (−4.7 %) | 20.46 cargas: el 104 % de la mejora | 20.48 cargas: el 101 % de la mejora | 105.54 → 65.14 (−38.3 %) | 81.49 cargas: el 60 % de la mejora | 68.79 cargas: el 91 % de la mejora |
+
+##### 10M: aristas que cambia cada etapa, por cada cien vectores de las parejas cruzadas
+
+Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y así), las de la semilla y las cercanas juntas; entre paréntesis, la parte de esos cruces que cambia alguna arista. Las parejas lejanas del bloque entero van aparte, en el barrido de G.
+
+| configuración | K = 16 | 32 | 64 | 128 | 256 | primera etapa por debajo de 1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| desde cero, solo cercanas, prefiltro, G = 8 | 170.53 (100 %) | 15.51 (99 %) | 6.19 (96 %) | 2.36 (87 %) | 0.87 (66 %) | K = 256 |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 6.70 (97 %) | 1.12 (83 %) | 0.48 (61 %) | 0.20 (37 %) | 0.08 (19 %) | K = 64 |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 8 | 13.40 (99 %) | 2.17 (92 %) | 0.93 (77 %) | 0.38 (53 %) | 0.15 (29 %) | K = 64 |
+| desde cero, solo cercanas, núcleo de hoy, G = 8 | 132.54 (100 %) | 15.19 (99 %) | 6.10 (96 %) | 2.34 (87 %) | 0.94 (70 %)* | K = 256 |
+| desde cero, solo cercanas, prefiltro, G = 16 | 173.18 (100 %) | 15.74 (99 %) | 6.24 (97 %) | 2.38 (87 %) | 0.87 (66 %) | K = 256 |
+| el 5 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 6.52 (97 %) | 1.12 (83 %) | 0.48 (61 %) | 0.20 (37 %) | 0.08 (19 %) | K = 64 |
+| el 10 % reciente, recientes contra todos, solo cercanas, núcleo de hoy, G = 16 | 13.09 (99 %) | 2.18 (92 %) | 0.93 (77 %) | 0.38 (53 %) | 0.15 (31 %)* | K = 64 |
+| el 5 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 8.88 (97 %) | 1.13 (83 %) | 0.49 (61 %) | 0.20 (37 %) | 0.08 (19 %) | K = 64 |
+| el 10 % reciente, recientes contra todos, solo cercanas, prefiltro, G = 8 | 17.73 (99 %) | 2.19 (92 %) | 0.93 (77 %) | 0.38 (53 %) | 0.15 (29 %) | K = 64 |
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
