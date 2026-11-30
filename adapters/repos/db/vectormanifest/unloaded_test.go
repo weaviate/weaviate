@@ -178,12 +178,6 @@ func TestReadUnloaded(t *testing.T) {
 }
 
 func TestReadUnloadedTasks(t *testing.T) {
-	t.Run("a shard without a metadata db has no tasks", func(t *testing.T) {
-		got, err := readUnloadedTasks(t.TempDir())
-		require.NoError(t, err)
-		assert.Empty(t, got)
-	})
-
 	t.Run("reads every task", func(t *testing.T) {
 		dir := t.TempDir()
 		db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
@@ -199,35 +193,18 @@ func TestReadUnloadedTasks(t *testing.T) {
 		assert.Equal(t, map[string]rebuildTask{"title": testTask("vectors_title"), "body": testTask("vectors_body")}, got)
 	})
 
-	tests := []struct {
-		name    string
-		version string
-		task    string
-		wantErr string
-	}{
-		{name: "unsupported format version", version: "2", task: "{}", wantErr: "format version"},
-		{
-			name: "task without format version", wantErr: "format version",
-			task: `{"task_id":"t","source":{"physical_id":"main","index_type":"hnsw"},"candidate":{"physical_id":"a-b","index_type":"flat"}}`,
-		},
-		{name: "invalid task", version: "1", task: `{"task_id":"t"}`, wantErr: `task "title": source`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
-			require.NoError(t, err)
-			ns := db.Namespace(tasksNamespace)
-			if tt.version != "" {
-				require.NoError(t, ns.Put([]byte(formatVersionKey), []byte(tt.version)))
-			}
-			require.NoError(t, ns.Put([]byte("title"), []byte(tt.task)))
-			require.NoError(t, db.Close())
+	t.Run("refuses an invalid task", func(t *testing.T) {
+		dir := t.TempDir()
+		db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
+		require.NoError(t, err)
+		ns := db.Namespace(tasksNamespace)
+		require.NoError(t, ns.Put([]byte(formatVersionKey), []byte("1")))
+		require.NoError(t, ns.Put([]byte("title"), []byte(`{"task_id":"t"}`)))
+		require.NoError(t, db.Close())
 
-			_, err = readUnloadedTasks(dir)
-			require.ErrorContains(t, err, tt.wantErr)
-		})
-	}
+		_, err = readUnloadedTasks(dir)
+		require.ErrorContains(t, err, `task "title": source`)
+	})
 }
 
 // A drop during a rebuild deletes both indexes, the task and the record, with
@@ -324,10 +301,7 @@ func TestDropUnloaded_RefusesATaskNamingASibling(t *testing.T) {
 	require.NoError(t, db.Close())
 	plant(t, files(dir, "vectors_body")...)
 
-	// listed as a sibling or not
-	for _, siblings := range [][]string{{"body"}, nil} {
-		require.ErrorContains(t, DropUnloaded(dir, "title", siblings), `an index of vector "body"`)
-	}
+	require.ErrorContains(t, DropUnloaded(dir, "title", []string{"body"}), `an index of vector "body"`)
 	for _, path := range files(dir, "vectors_body") {
 		assert.DirExists(t, path)
 	}

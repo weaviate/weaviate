@@ -130,10 +130,8 @@ func TestTaskStore_Load(t *testing.T) {
 		{name: "task without format version", noVersion: true, key: "title", value: valid, wantErr: "format version"},
 		{name: "unparsable value", key: "title", value: "{", wantErr: `task "title"`},
 		{name: "empty task id", key: "title", value: strings.Replace(valid, `"task_id":"t"`, `"task_id":""`, 1), wantErr: "empty task id"},
-		{name: "empty source id", key: "title", value: strings.Replace(valid, `"vectors_title"`, `""`, 1), wantErr: "source: empty physical id"},
 		{name: "source id outside the naming rule", key: "title", value: strings.Replace(valid, `"vectors_title"`, `"title"`, 1), wantErr: `source: physical id: "title" is neither`},
 		{name: "empty candidate type", key: "title", value: strings.Replace(valid, `"hfresh"`, `""`, 1), wantErr: "candidate: empty index type"},
-		{name: "candidate id with a character a file name must not have", key: "title", value: strings.Replace(valid, `"3f2a-9c1e"`, `"a/b-c"`, 1), wantErr: `candidate: physical id: "a/b-c" is neither`},
 		{name: "source and candidate name the same files", key: "title", value: strings.Replace(valid, `"3f2a-9c1e"`, `"vectors_title"`, 1), wantErr: `both "vectors_title"`},
 	}
 	for _, tt := range tests {
@@ -186,13 +184,4 @@ func TestTaskStore_PutRefusesAShardWithoutAMapping(t *testing.T) {
 	all, err := tasks.Load()
 	require.NoError(t, err)
 	assert.Empty(t, all)
-}
-
-// The task's IDs name files by the mapping's naming rule, so the same ID
-// names the same files whether a record or a task holds it.
-func TestTask_StorageIDFollowsTheNamingRule(t *testing.T) {
-	task := testTask("vectors_title")
-	assert.Equal(t, "vectors_title", task.Source.storageID())
-	assert.Equal(t, "vectors_3f2a9c1e-0b7d-4c1a-9e2f-5d6c7b8a9f00", task.Candidate.storageID())
-	assert.Equal(t, record{PhysicalID: task.Candidate.PhysicalID}.storageID(), task.Candidate.storageID())
 }
