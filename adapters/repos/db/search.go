@@ -392,50 +392,46 @@ func (db *DB) objectSearch(ctx context.Context, offset, limit int,
 	totalLimit := offset + limit
 	// TODO: Search in parallel, rather than sequentially or this will be
 	// painfully slow on large schemas
-	// wrapped in func to unlock mutex within defer
-	if err := func() error {
-		db.indexLock.RLock()
-		defer db.indexLock.RUnlock()
-
-		for _, index := range db.indices {
-			// TODO support all additional props
-			props := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)).Properties
-			propsNames := make([]string, len(props))
-			for i, prop := range props {
-				propsNames[i] = prop.Name
-			}
-
-			res, _, err := index.objectSearch(ctx, totalLimit,
-				filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
-			if err != nil {
-				// Multi tenancy specific errors
-				if errors.As(err, &objects.ErrMultiTenancy{}) {
-					// validation failed (either MT class without tenant or non-MT class with tenant)
-					if strings.Contains(err.Error(), "has multi-tenancy enabled, but request was without tenant") ||
-						strings.Contains(err.Error(), "has multi-tenancy disabled, but request was with tenant") {
-						continue
-					}
-					// tenant not added to class
-					if strings.Contains(err.Error(), "no tenant found with key") {
-						continue
-					}
-					// tenant does belong to this class
-					if errors.Is(err, enterrors.ErrTenantNotFound) {
-						continue // tenant does belong to this class
-					}
-				}
-				return errors.Wrapf(err, "search index %s", index.ID())
-			}
-
-			found = append(found, res...)
-			if len(found) >= totalLimit {
-				// we are done
-				break
-			}
+	// Not under indexLock: a remote read can wait on a lagging peer, and a
+	// queued collection create/drop then blocks every lookup on this node.
+	for _, index := range db.copyIndices() {
+		// TODO support all additional props
+		props := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)).Properties
+		propsNames := make([]string, len(props))
+		for i, prop := range props {
+			propsNames[i] = prop.Name
 		}
-		return nil
-	}(); err != nil {
-		return nil, err
+
+		res, _, err := index.objectSearch(ctx, totalLimit,
+			filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
+		if err != nil {
+			// Multi tenancy specific errors
+			if errors.As(err, &objects.ErrMultiTenancy{}) {
+				// validation failed (either MT class without tenant or non-MT class with tenant)
+				if strings.Contains(err.Error(), "has multi-tenancy enabled, but request was without tenant") ||
+					strings.Contains(err.Error(), "has multi-tenancy disabled, but request was with tenant") {
+					continue
+				}
+				// tenant not added to class
+				if strings.Contains(err.Error(), "no tenant found with key") {
+					continue
+				}
+				// tenant does belong to this class
+				if errors.Is(err, enterrors.ErrTenantNotFound) {
+					continue // tenant does belong to this class
+				}
+			}
+			if ctx.Err() == nil && index.beingDropped() {
+				continue
+			}
+			return nil, errors.Wrapf(err, "search index %s", index.ID())
+		}
+
+		found = append(found, res...)
+		if len(found) >= totalLimit {
+			// we are done
+			break
+		}
 	}
 
 	return db.getSearchResults(storobj.SearchResults(found, additional, tenant), offset, limit), nil
