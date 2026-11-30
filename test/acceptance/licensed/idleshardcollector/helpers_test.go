@@ -206,6 +206,48 @@ func loadedShards(ctx context.Context, cl *apiclient.Weaviate, class, node strin
 	return shards, nil
 }
 
+// shardReport is what the shards status endpoint and the verbose nodes API report for a single-shard collection's shard on node.
+type shardReport struct {
+	Status      string
+	ObjectCount int64
+	Loaded      bool
+}
+
+func singleShardReport(ctx context.Context, cl *apiclient.Weaviate, class, node string) (shardReport, error) {
+	statuses, err := cl.Schema.SchemaObjectsShardsGet(schema.NewSchemaObjectsShardsGetParams().WithContext(ctx).WithClassName(class), nil)
+	if err != nil {
+		return shardReport{}, err
+	}
+	if len(statuses.Payload) != 1 {
+		return shardReport{}, fmt.Errorf("%s has %d shards, want 1", class, len(statuses.Payload))
+	}
+	out := verbosity.OutputVerbose
+	resp, err := cl.Nodes.NodesGetClass(nodes.NewNodesGetClassParams().WithContext(ctx).WithClassName(class).WithOutput(&out), nil)
+	if err != nil {
+		return shardReport{}, err
+	}
+	r := shardReport{Status: statuses.Payload[0].PerNodeStatus[node]}
+	for _, n := range resp.Payload.Nodes {
+		for _, s := range n.Shards {
+			if n.Name == node && s.Name == statuses.Payload[0].Name {
+				r.ObjectCount, r.Loaded = s.ObjectCount, s.Loaded
+			}
+		}
+	}
+	return r, nil
+}
+
+func setShardStatus(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, class, status string) {
+	t.Helper()
+	statuses, err := cl.Schema.SchemaObjectsShardsGet(schema.NewSchemaObjectsShardsGetParams().WithContext(ctx).WithClassName(class), nil)
+	require.NoError(t, err)
+	for _, s := range statuses.Payload {
+		_, err := cl.Schema.SchemaObjectsShardsUpdate(schema.NewSchemaObjectsShardsUpdateParams().WithContext(ctx).
+			WithClassName(class).WithShardName(s.Name).WithBody(&models.ShardStatus{Status: status}), nil)
+		require.NoError(t, err)
+	}
+}
+
 func tenantNames(n int) []string {
 	names := make([]string, n)
 	for i := range names {

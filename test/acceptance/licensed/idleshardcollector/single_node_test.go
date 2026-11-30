@@ -91,6 +91,16 @@ func TestManyTenantsUnloadOnceIdle(t *testing.T) {
 	polls.Store(0)
 	eventuallyLoaded(ctx, t, compose, 1, 0, "idle shards unload although the verbose nodes API reads them continuously")
 	require.GreaterOrEqual(t, polls.Load(), int64(15), "the poll ran across the idle ttl")
+	for _, single := range singles {
+		r, err := singleShardReport(ctx, cl, single, node.Name())
+		require.NoError(t, err)
+		require.Equal(t, shardReport{Status: "READY", ObjectCount: 6}, r, "an idle-unloaded shard reports what a reload would")
+	}
+	setShardStatus(ctx, t, cl, singles[0], "READONLY")
+	eventuallyLoaded(ctx, t, compose, 1, 0, "the shard set READONLY unloads again")
+	r, err := singleShardReport(ctx, cl, singles[0], node.Name())
+	require.NoError(t, err)
+	require.Equal(t, shardReport{Status: "READONLY", ObjectCount: 6}, r, "a manual READONLY outlives an idle unload")
 	grpcTenants := tenants[:grpcReloadTenants]
 	verifyGRPC(ctx, t, newGRPCClient(t, node.GrpcURI()), l, class, grpcTenants)
 	shards, err := loadedShards(ctx, cl, class, node.Name())
