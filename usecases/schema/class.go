@@ -280,23 +280,13 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the first factor entries of candidateHomeNodes, or
-// every storage candidate on NS-disabled clusters.
+// namespaceCandidates returns the first factor HomeNodes entries that are storage
+// candidates, or every storage candidate on NS-disabled clusters. It warns when it
+// skips one of the first factor entries, and refuses when fewer than factor remain.
 func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
 	}
-	present, err := h.candidateHomeNodes(qualifiedClass, factor)
-	if err != nil {
-		return nil, err
-	}
-	return present[:max(factor, 1)], nil
-}
-
-// candidateHomeNodes returns the HomeNodes entries that are storage candidates, in
-// HomeNodes order. It warns when it skips one of the first factor entries, and
-// refuses when fewer than factor remain.
-func (h *Handler) candidateHomeNodes(qualifiedClass string, factor int64) ([]string, error) {
 	factor = max(factor, 1)
 	ns := namespacing.NamespaceFromQualified(qualifiedClass)
 	if ns == "" {
@@ -314,9 +304,10 @@ func (h *Handler) candidateHomeNodes(qualifiedClass string, factor int64) ([]str
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
 	}
-	candidates := h.membership.StorageCandidates()
-	missing := got.MissingHomeNodes(candidates)
-	present := got.PlacementNodes(candidates, len(got.HomeNodes))
+	missing := got.MissingHomeNodes(h.membership.StorageCandidates())
+	present := slices.DeleteFunc(slices.Clone(got.HomeNodes), func(node string) bool {
+		return slices.Contains(missing, node)
+	})
 	if int64(len(present)) < factor {
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
 			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
@@ -324,12 +315,13 @@ func (h *Handler) candidateHomeNodes(qualifiedClass string, factor int64) ([]str
 				"replace them in its home_nodes",
 			len(present), len(got.HomeNodes), factor))
 	}
-	if !slices.Equal(present[:factor], got.HomeNodes[:factor]) {
+	placed := present[:factor]
+	if !slices.Equal(placed, got.HomeNodes[:factor]) {
 		logger.WithField("home_nodes", missing).Warnf(
 			"placing shards on the other home nodes: %d home node(s) of the namespace are not storage candidates",
 			len(missing))
 	}
-	return present, nil
+	return placed, nil
 }
 
 // checkNamespaceFactor refuses a factor above the HomeNodes count of ns.

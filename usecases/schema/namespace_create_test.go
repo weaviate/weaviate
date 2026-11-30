@@ -562,9 +562,9 @@ func TestAddClass_ShardCapAppliesAfterOverride(t *testing.T) {
 	}
 }
 
-// TestAddTenants_PinsShardsToNamespaceHomeNode checks that a tenant create sends
-// every home node that is a storage candidate, in stored order, and refuses fewer
-// of them than this node's factor. With namespaces off it sends every storage candidate.
+// TestAddTenants_PinsShardsToNamespaceHomeNode checks that a tenant create
+// sends the first RF home nodes that are storage candidates on NS-enabled
+// clusters, and every storage candidate on NS-disabled clusters.
 func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -574,26 +574,19 @@ func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 		name      string
 		disabled  bool // namespaces off, with a global principal
 		exister   fakeNamespacesExister
-		factor    int // this node's factor; 0 where it has not applied the class
+		factor    int
 		wantNodes []string
 		wantErr   string
 	}{
 		{name: "NS enabled: ClusterNodes is the home node", exister: homeNodes("node-2"), factor: 1, wantNodes: []string{"node-2"}},
 		{
-			name:    "NS enabled: RF=2 sends every home node in stored order, which covers a raise this node has not applied",
-			exister: homeNodes("node-3", "node-1", "node-2"), factor: 2, wantNodes: []string{"node-3", "node-1", "node-2"},
+			name:    "NS enabled: RF=2 sends the first two home nodes in stored order",
+			exister: homeNodes("node-3", "node-1", "node-2"), factor: 2, wantNodes: []string{"node-3", "node-1"},
 		},
+		{name: "NS enabled: a factor of 0 sends the first home node", exister: homeNodes("node-2", "node-1"), wantNodes: []string{"node-2"}},
 		{
 			name:    "NS enabled: fewer home nodes among the storage candidates than RF is refused",
 			exister: homeNodes("node-1", "node-9"), factor: 2, wantErr: "only 1 of the namespace's 2 home node(s) are storage candidates",
-		},
-		{
-			name:    "NS enabled: a class this node has not applied leaves out a home node that is no storage candidate",
-			exister: homeNodes("node-3", "node-9", "node-1"), wantNodes: []string{"node-3", "node-1"},
-		},
-		{
-			name:    "NS enabled: a class this node has not applied, with no home node among the storage candidates, is refused",
-			exister: homeNodes("node-9"), wantErr: "only 0 of the namespace's 1 home node(s) are storage candidates",
 		},
 		{name: "NS disabled: ClusterNodes is the full candidate set", disabled: true, wantNodes: allCandidates},
 	}
@@ -608,7 +601,7 @@ func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 			handler, sm := newTestHandlerWithNamespaces(t, !tt.disabled)
 			sm.storageCandidates = allCandidates
 			handler.namespacesExister = tt.exister
-			sm.On("ClassInfo", mock.Anything).Return(clusterSchema.ClassInfo{Exists: tt.factor > 0, ReplicationFactor: tt.factor}).Maybe()
+			sm.On("ClassInfo", mock.Anything).Return(clusterSchema.ClassInfo{ReplicationFactor: tt.factor}).Maybe()
 
 			var captured *cmd.AddTenantsRequest
 			sm.On("AddTenants", mock.Anything, mock.MatchedBy(func(req *cmd.AddTenantsRequest) bool {
@@ -645,8 +638,8 @@ func (*offloadModuleConfig) GetByName(name string) modulecapabilities.Module {
 }
 
 // TestUpdateTenants_PinsShardsToNamespaceHomeNode checks that a namespaced
-// unfreeze runs the home-node check and sends the home nodes that are storage
-// candidates, and any other namespaced update sends nil ClusterNodes.
+// unfreeze runs the home-node check and sends the first RF home nodes that are
+// storage candidates, and any other namespaced update sends nil ClusterNodes.
 func TestUpdateTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -717,7 +710,7 @@ func TestUpdateTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 			if tt.offload {
 				handler.moduleConfig = &offloadModuleConfig{}
 			}
-			sm.On("ClassInfo", mock.Anything).Return(clusterSchema.ClassInfo{Exists: true, ReplicationFactor: 1}).Maybe()
+			sm.On("ClassInfo", mock.Anything).Return(clusterSchema.ClassInfo{ReplicationFactor: 1}).Maybe()
 
 			held := make(map[string]string, len(tt.tenants))
 			local := make(map[string]string, len(tt.tenants))

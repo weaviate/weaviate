@@ -115,11 +115,8 @@ func (h *Handler) AddTenants(ctx context.Context,
 	return h.schemaManager.AddTenants(ctx, class, &request)
 }
 
-// tenantClusterNodes returns candidateHomeNodes at this node's factor, or every
-// storage candidate on NS-disabled clusters. For a namespaced class, a leader
-// running SchemaManager.WriteTenantNodes replaces the list. Leaders without it, such
-// as v1.40.x and v1.41.0, append it as sent. Upgraded nodes then place tenants on its
-// first entries up to the factor they apply with, which can be above this node's.
+// tenantClusterNodes returns namespaceCandidates at the replication factor of
+// qualifiedClass.
 func (h *Handler) tenantClusterNodes(qualifiedClass string) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
@@ -128,7 +125,7 @@ func (h *Handler) tenantClusterNodes(qualifiedClass string) ([]string, error) {
 	// SchemaManager.WriteTenantNodes. An older leader appends nil, which apply
 	// fills from HomeNodes without skipping home nodes that are not storage candidates.
 	factor := h.schemaReader.ClassInfo(qualifiedClass).ReplicationFactor
-	return h.candidateHomeNodes(qualifiedClass, int64(factor))
+	return h.namespaceCandidates(qualifiedClass, int64(factor))
 }
 
 // updateTenantsClusterNodes returns tenantClusterNodes for a tenant update. For a
