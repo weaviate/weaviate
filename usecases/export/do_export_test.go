@@ -14,6 +14,7 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -291,6 +292,43 @@ func TestSnapshotAllShards_Error(t *testing.T) {
 	_, _, err := p.snapshotAllShards(context.Background(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "store not found")
+}
+
+// A failure on a later class removes the snapshots of the earlier classes.
+func TestSnapshotAllShards_ErrorCleansEarlierClasses(t *testing.T) {
+	t.Parallel()
+	logger, _ := test.NewNullLogger()
+
+	store0, _ := createTestStore(t, 100)
+	defer store0.Shutdown(context.Background())
+
+	snapshotsRoot := t.TempDir()
+	selector := &fakeSelector{
+		shards: map[string]map[string]*testShard{
+			"Article": {"shard0": {store: store0, name: "shard0"}},
+			"Book":    {"shard0": {store: nil, name: "shard0"}},
+		},
+		snapshotsRoot: snapshotsRoot,
+	}
+
+	p := NewParticipant(selector, nil, logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+	req := &ExportRequest{
+		ID:       "test-export",
+		Backend:  "fake",
+		Classes:  []string{"Article", "Book"},
+		Shards:   map[string][]string{"Article": {"shard0"}, "Book": {"shard0"}},
+		Bucket:   "bucket",
+		Path:     "path",
+		NodeName: "node1",
+	}
+
+	snapshots, _, err := p.snapshotAllShards(context.Background(), req)
+	require.Error(t, err)
+	assert.Nil(t, snapshots)
+
+	entries, err := os.ReadDir(snapshotsRoot)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "snapshot directories left behind")
 }
 
 // Tenancy comes from the snapshot result, so it matches the index that was

@@ -761,7 +761,7 @@ func (p *Participant) snapshotAllShards(
 			// SnapshotShards cleans up any partial snapshot dirs on error,
 			// so we only need to return the error here. The defer handles
 			// cleanup of snapshots from previously successful classes.
-			return nil, nil, fmt.Errorf("snapshot class %s: %w", className, snapshotErr)
+			return snapshots, nil, fmt.Errorf("snapshot class %s: %w", className, snapshotErr)
 		}
 
 		for _, r := range results {
