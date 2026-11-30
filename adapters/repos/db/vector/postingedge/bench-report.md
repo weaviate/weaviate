@@ -5991,6 +5991,37 @@ En negrita, los dos que decidían. Todos con el núcleo de hoy salvo el que dice
 - **La parte 1 a 10M** corre en la fase de 10M, con G = 16 y G = 8: por la regla solo se saltaba si el brazo que decide se cortaba por coste, y se cortó por deriva.
 - **Archivado** en `testdata/bench/block-healing/part1/`: el código de la simulación, el guion y el lector, la salida de la cadena, y las tablas con todas las medidas de cada brazo (`1m/part1.md`), con las nueve ráfagas anteriores frente al índice de hoy recortado, que no deciden.
 
+#### Sanado por bloques: la parte 2 y el punto cero corren a 1M, y una enmienda a la variante por demanda antes de su primera corrida: cuándo queda sanado un vector, y cómo arranca desde cero (30 de noviembre a las 11:58)
+
+**Dónde está.** El código de la parte 2 y el de la variante por demanda compilaron a la primera los tres ficheros juntos y sus humos a 100k pasan (subagente). El brazo de la parte 1 da, tras el cambio, las mismas listas y las mismas búsquedas en las 27 medidas del humo. Está guardado en la rama local de diagnóstico (`aac647a9ba`).
+
+**Lo que corre desde las 11:58,** con ese binario: el punto cero a 1M, y detrás la parte 2 a 1M con sus nueve brazos por centroide: el de la parte 1 otra vez, primero, para comprobar a 1M que nada cambió; los umbrales 0.1, 0.03 y 0; los votos con 0.5 y 0.25; y completar a los mal cubiertos con 16 y 4, 16 y 1, y 32 y 8. Los tres brazos de búsquedas propias de la parte 2 esperan a la enmienda de abajo.
+
+**Lo que el humo enseñó de las búsquedas propias** (100k; no es una medida): con la regla como la escribí, dejan vectores con pocas aristas o con ninguna.
+- **Las cifras del humo,** en el régimen de la parte 1 con el ef de 0.95: tras la décima ráfaga el índice tiene un 22.8 % menos de aristas que el de hoy y 14 670 vectores sin ninguna, donde hoy hay 5 634. Con ef 80, un 17.1 % menos.
+- **Por qué.** Escribí que un reciente queda sanado cuando un cruce mete menos de 2 entradas en su lista. Un vector que cae en el borde del bloque de otra búsqueda ve postings que están cerca de quien buscó, no de él: llena su lista con los de su propio posting, el cruce siguiente le mete menos de 2, y queda sanado. Al asentarse solo se guardan sus aristas, y casi no tiene.
+- **Además,** el trabajador toma al reciente que más espera, que tras su primer cruce sigue siendo el mismo: la mitad de las búsquedas propias repiten la anterior solo para dar el bloque por sanado.
+
+**La regla enmendada** (*mía*), antes de la primera corrida cronometrada de la variante:
+- **Un reciente queda sanado cuando está cubierto:** de los 16 postings más cercanos a él por su propia distancia a los centroides, contando el suyo, a lo sumo 4 no han estado en algún bloque en el que él cruzó. Es la misma vara con que la parte 2 detecta a los mal cubiertos.
+- **O cuando se agota:** ha cruzado en 8 bloques sin quedar cubierto. Va contado aparte.
+- **Quién cruza no cambia:** los recientes y los mal conectados de lo que cargó la búsqueda, contra todo lo cargado, como dice el encargo.
+- **La regla como estaba escrita** corre de comparación, en las búsquedas propias con el ef de 0.95 desde el 5 % reciente.
+- **Un brazo más, que no decide** (*mío*): que en un bloque solo crucen los recientes a los que ese bloque cubre, es decir, que tiene cargados al menos 12 de sus 16 postings más cercanos; los demás esperan a un bloque que les sirva. Con ef 80, desde el 5 % y el 10 % reciente. Mide cuánto del cruce de un bloque se gasta en vectores a los que no les sirve.
+- **Los brazos de búsquedas propias de la parte 2** van con la regla enmendada.
+
+**Desde cero, los bloques por búsqueda no arrancan solos.**
+- **Lo que enseñó el humo:** una búsqueda sobre un índice sin aristas carga un solo posting, el del centroide más cercano, porque no hay arista que seguir. El punto cero del humo lo dice igual: recall 0.36 con una carga. Un bloque de un posting no da ninguna arista.
+- **Qué corro:**
+  - las corridas desde cero tal como estaban, que lo enseñarán a 1M y se cortarán por estancamiento;
+  - y, añadido (*mío*), con un arranque: primero un bloque por centroide por posting, la semilla consigo misma y con sus 15 más cercanos, que da las primeras aristas; después, los bloques por búsqueda, con búsquedas propias a los tres ef, y con las queries. La CPU del arranque cuenta como CPU de sanar.
+- **En la parte 4,** la política por demanda va con ese arranque.
+
+**Lo demás del humo de la variante, para situarse** (100k, 500 queries de medir; a ese tamaño el 5 % reciente sobre avisos ya está dentro de la puerta, así que no dice quién llega antes):
+- **Las queries reales:** tras una vuelta de 500 queries queda sanado el 97 % de los recientes con la regla vieja; disparan cruce 50 de las primeras 50 y 27 de las 500 de la segunda vuelta.
+- **Concentradas:** sanado todo lo de dentro de las regiones desde la query 250, y el 83 % de lo de fuera.
+- **En la parte 2,** a 100k, completar a los mal cubiertos es lo que más arregla por menos: con 16 y 1, un 31 % de los vectores mal cubiertos, 0.016 ms más de CPU y 0.6 postings más por vector. A 100k los 16 postings más cercanos son el 4 % del índice; a 1M, el 0.4 %: no vale de previsión.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
