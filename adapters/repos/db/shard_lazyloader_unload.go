@@ -196,6 +196,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		releaseCreateLock()
 		releaseRead()
 		l.coldCount.Store(l.countBeforeTeardown(ctx, shard))
+		l.savedCompressed.Store(isAnyVectorIndexCompressed(shard))
 		if l.unloadMarkedHook != nil {
 			l.unloadMarkedHook()
 		}

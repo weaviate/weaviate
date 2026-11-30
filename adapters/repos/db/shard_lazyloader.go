@@ -94,6 +94,8 @@ type LazyLoadShard struct {
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
 	savedManualReadOnly atomic.Bool
+	// savedCompressed is whether a vector index was compressed at the last TryUnload, which a load restores.
+	savedCompressed atomic.Bool
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
