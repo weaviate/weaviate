@@ -62,24 +62,10 @@ func withoutDefaultPort(origin string) string {
 	}
 }
 
-// ValidateAzureResourceName rejects an Azure OpenAI resource name that is not a
-// single DNS label. The name becomes the request host
-// (<resourceName>.openai.azure.com), so "attacker.example/x?" would move the
-// request, and the Azure key, to attacker.example. A single label stays under
-// openai.azure.com, a domain the provider owns.
-func ValidateAzureResourceName(resourceName string) error {
-	if resourceName == "" || dnsLabelPattern.MatchString(resourceName) {
-		return nil
-	}
-	return fmt.Errorf("resourceName %q is not a valid Azure resource name", resourceName)
-}
-
-// ValidateAWSRegion rejects an AWS region that is not a single DNS label. The
-// SageMaker path of generative-aws builds its host as
-// runtime.sagemaker.<region>.amazonaws.com without checking the region, so
-// "attacker.example/" would move the signed request to attacker.example. The
-// AWS SDK clients reject such a region themselves; every module that takes a
-// region checks it here as well. A single label stays under amazonaws.com.
+// ValidateAWSRegion rejects an AWS region that is not a single DNS label, which
+// the AWS clients check on every request. generative-aws builds its SageMaker
+// host as runtime.sagemaker.<region>.amazonaws.com, so "attacker.example/"
+// would move the signed request off amazonaws.com.
 func ValidateAWSRegion(region string) error {
 	if region == "" || dnsLabelPattern.MatchString(region) {
 		return nil

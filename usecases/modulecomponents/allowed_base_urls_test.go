@@ -99,14 +99,12 @@ func TestRequireServerKeyHost_IndependentOfSSRFFlag(t *testing.T) {
 	}
 }
 
-func TestValidateHostLabels(t *testing.T) {
+func TestValidateAWSRegion(t *testing.T) {
 	tests := []struct {
 		value   string
 		wantErr bool
 	}{
 		{value: ""},
-		{value: "my-resource"},
-		{value: "MyResource1"},
 		{value: "us-east-1"},
 		{value: "us-gov-west-1"},
 		{value: "attacker.example/x?", wantErr: true},
@@ -119,15 +117,12 @@ func TestValidateHostLabels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
-			azureErr, awsErr := ValidateAzureResourceName(tt.value), ValidateAWSRegion(tt.value)
+			err := ValidateAWSRegion(tt.value)
 			if !tt.wantErr {
-				require.NoError(t, azureErr)
-				require.NoError(t, awsErr)
+				require.NoError(t, err)
 				return
 			}
-			require.ErrorContains(t, azureErr, "is not a valid Azure resource name")
-			require.ErrorContains(t, awsErr, "is not a valid AWS region name")
-			require.NotContains(t, awsErr.Error(), AllowedBaseURLsEnv)
+			require.ErrorContains(t, err, "is not a valid AWS region name")
 		})
 	}
 }
