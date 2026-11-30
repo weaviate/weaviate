@@ -145,6 +145,7 @@ func TestTaskStore_Load(t *testing.T) {
 			put(t, db, tt.key, tt.value)
 			_, err := tasks.Load()
 			require.ErrorContains(t, err, tt.wantErr)
+			require.ErrorContains(t, err, `with the node stopped, deleting section "vector_index_tasks"`)
 		})
 	}
 }

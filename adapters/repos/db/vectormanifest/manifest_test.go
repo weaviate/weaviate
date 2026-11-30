@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -890,6 +891,35 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 			tasks, err := m.tasks.Load()
 			require.NoError(t, err)
 			assert.NotEmpty(t, tasks, "the tasks outlive the refusal")
+		})
+	}
+}
+
+// A refused task names itself and the way past it, and is logged with its IDs.
+func TestManifest_OpenRefusalNamesTheTaskAndTheWayOut(t *testing.T) {
+	tests := []struct {
+		name string
+		task rebuildTask
+	}{
+		{name: "the record names neither index", task: rebuildOf("c-d", "a-b")},
+		{name: "the candidate is another vector's index", task: rebuildOf("vectors_title", "vectors_body")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := loaded(t, t.TempDir(), "title", "body")
+			logger, hook := test.NewNullLogger()
+			m.logger = logger
+			require.NoError(t, m.tasks.Put("title", tt.task))
+
+			cfg := enthnsw.NewDefaultUserConfig()
+			_, _, err := m.Open(t.Context(), schemaVectors{"title": cfg, "body": cfg}, nil)
+			require.ErrorContains(t, err, `vector "title": rebuild task "task-1"`)
+			require.ErrorContains(t, err, `with the node stopped, deleting key "title" of section "vector_index_tasks"`)
+			entry := hook.LastEntry()
+			require.NotNil(t, entry)
+			assert.Equal(t, logrus.ErrorLevel, entry.Level)
+			assert.Equal(t, "title", entry.Data["target_vector"])
+			assert.Equal(t, "task-1", entry.Data["task_id"])
 		})
 	}
 }
