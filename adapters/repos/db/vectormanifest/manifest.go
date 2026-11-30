@@ -227,7 +227,7 @@ func (m *Manifest) reconcile(ctx context.Context, schema map[string]schemaConfig
 			c.records[name] = rec
 		}
 	}
-	err = m.finishRebuilds(ctx, schema, c)
+	err = m.resolveRebuilds(ctx, schema, c)
 	if err != nil {
 		return nil, err
 	}
@@ -295,55 +295,66 @@ func (m *Manifest) reconcile(ctx context.Context, schema map[string]schemaConfig
 	return toBuild, nil
 }
 
-// finishRebuilds finishes the rebuilds a restart interrupted: the index the
+// rebuildResolution is how a load ends one interrupted rebuild: the indexes
+// that go, and whether the writes kept during the rebuild are served again.
+type rebuildResolution struct {
+	retired []taskIndex
+	rewind  bool
+}
+
+// resolveRebuilds resolves the rebuilds a restart interrupted: the index the
 // record names stays, the others its task names go, then the task. It runs
 // before any queue opens, which deletes the chunks a rebuild kept. Every task
 // is checked before anything is deleted.
-func (m *Manifest) finishRebuilds(ctx context.Context, schema map[string]schemaConfig.VectorIndexConfig,
+func (m *Manifest) resolveRebuilds(ctx context.Context, schema map[string]schemaConfig.VectorIndexConfig,
 	c contents,
 ) error {
-	names := slices.Sorted(maps.Keys(c.tasks))
-	retired := make(map[string][]taskIndex, len(names))
-	for _, name := range names {
+	resolutions := make(map[string]rebuildResolution, len(c.tasks))
+	for _, name := range slices.Sorted(maps.Keys(c.tasks)) {
 		rec, recorded := c.records[name]
-		if _, ok := schema[name]; ok && !recorded {
+		cfg, live := schema[name]
+		if live && !recorded {
 			return fmt.Errorf("vector %q: a rebuild task but no record", name)
 		}
 		if recorded && rec.State == stateDropping {
 			continue // the drop takes both indexes
 		}
-		if cfg, ok := schema[name]; ok {
+		if live {
 			err := refuseIndexTypeChange(name, rec, cfg)
 			if err != nil {
 				return err
 			}
 		}
-		var err error
-		retired[name], err = c.tasks[name].retired(rec, recorded)
+		task := c.tasks[name]
+		retired, err := task.retired(rec, recorded)
 		if err != nil {
 			return fmt.Errorf("vector %q: %w", name, err)
 		}
+		// the record names the candidate, which has not read the kept writes
+		rewind := live && len(retired) == 1 && retired[0] == task.Source
+		resolutions[name] = rebuildResolution{retired: retired, rewind: rewind}
 	}
-	for _, name := range names {
-		rec, recorded := c.records[name]
-		if recorded && rec.State == stateDropping {
-			continue
+	for _, name := range slices.Sorted(maps.Keys(resolutions)) {
+		res, task := resolutions[name], c.tasks[name]
+		kept := "no index"
+		if rec, ok := c.records[name]; ok {
+			kept = fmt.Sprintf("%q", rec.recordedID())
 		}
-		task := c.tasks[name]
 		m.logger.WithFields(logrus.Fields{
 			"target_vector": name,
 			"task_id":       task.TaskID,
 			"task_version":  task.TaskVersion,
 			"source":        task.Source.recordedID(),
 			"candidate":     task.Candidate.recordedID(),
-		}).Infof("finishing a vector index rebuild interrupted by a restart, removing %v", retired[name])
-		if _, live := schema[name]; live && recorded && rec.storageID() == task.Candidate.storageID() {
-			err := queue.RewindDir(filepath.Join(m.shardDir, helpers.QueueDirName(rec.queueIDOrDefault())))
+		}).Infof("resolving a vector index rebuild interrupted by a restart, keeping %s, removing %v", kept, res.retired)
+		if res.rewind {
+			queueDir := filepath.Join(m.shardDir, helpers.QueueDirName(c.records[name].queueIDOrDefault()))
+			err := queue.RewindDir(queueDir)
 			if err != nil {
 				return fmt.Errorf("vector %q: serve the writes kept during the rebuild again: %w", name, err)
 			}
 		}
-		err := m.finishRebuild(ctx, name, retired[name], c)
+		err := m.resolveRebuild(ctx, name, res.retired, c)
 		if err != nil {
 			return err
 		}
@@ -352,9 +363,9 @@ func (m *Manifest) finishRebuilds(ctx context.Context, schema map[string]schemaC
 	return nil
 }
 
-// finishRebuild deletes the retired indexes of name's rebuild, then its task,
+// resolveRebuild deletes the retired indexes of name's rebuild, then its task,
 // so a failed cleanup is retried at the next load.
-func (m *Manifest) finishRebuild(ctx context.Context, name string, retired []taskIndex, c contents) error {
+func (m *Manifest) resolveRebuild(ctx context.Context, name string, retired []taskIndex, c contents) error {
 	others := c.otherStorageIDs(name)
 	if rec, ok := c.records[name]; ok {
 		others = append(others, rec.storageID())
