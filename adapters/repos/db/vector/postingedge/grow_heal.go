@@ -1,0 +1,959 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package postingedge
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pkg/errors"
+)
+
+// Healing by blocks, of an index that grows on disk (block-healing-design.md,
+// and bench-report.md of feat/posting-edge-index, "Sanado por bloques, la
+// investigación"). It is another way for a vector to come in, off unless the
+// index is opened with it (growOpen.heal):
+//
+//   - The vector arrives without a search (provisional, arrive): it goes to
+//     the posting the centroid graph gives it and is written there, with a
+//     provisional list of edges read from that posting alone, and it leaves a
+//     notice with every vector of that list: an inverse edge that waits in
+//     memory, which a search follows when it loads the posting of the noticed
+//     vector (withNotices). No list of another vector is written. The vector
+//     is recent.
+//   - A worker heals the lists afterwards, by blocks of postings
+//     (grow_heal_block.go): the recent vectors of a block rank its members,
+//     compare the best exactly, and every pair compared is offered to the
+//     lists of both. The blocks are chosen by the centroids, around the
+//     posting with the most recent vectors, and, where that is switched on,
+//     by what a search loaded (grow_heal_demand.go).
+//
+// This file has what the mode keeps, the arrival, the notices, and what the
+// rest of the index tells it of: a vector marked deleted or taken out, a list
+// that lost an edge, a posting split, merged or retired.
+//
+// What is on disk of it is one file of the index, with a byte for every doc
+// id: whether the vector is recent, the holes of its list, and whether a
+// crossing by demand tried it in vain. A byte is written through the journal
+// with the step that changes it. Everything else here is in memory and built
+// again when the index opens: the notices from the lists the recent vectors
+// have on disk, and the crossings from nothing.
+//
+// Whoever changes anything here writes alone, as for every write of the
+// index; whoever reads holds what a search holds. What the workers share
+// while they only read is under pickMu.
+
+const (
+	// growHealFile holds, for every doc id, its byte of the healing.
+	growHealFile = "heal.u8"
+)
+
+// growHealStats counts what the healing did since the index was opened. The
+// last fields are not counts: they tell what waits now.
+type growHealStats struct {
+	// The arrivals: the vectors that came without a search, the rows read for
+	// their provisional lists, the members scored by scan code and the
+	// endpoints scored by routing code for them, the edges of those lists,
+	// the notices they left, and the lists taken again under the lock because
+	// the posting had been split since.
+	Arrivals          int64  `json:"arrivals"`
+	ArrivalRows       growIO `json:"arrivalRowReads"`
+	Companions        int64  `json:"companionsScored"`
+	Endpoints         int64  `json:"endpointsScored"`
+	ProvisionalEdges  int64  `json:"provisionalEdges"`
+	Notices           int64  `json:"notices"`
+	ArrivalsReplanned int64  `json:"arrivalsReplanned"`
+
+	// The blocks applied, those dropped because the index changed under them,
+	// and the applied ones by who chose them.
+	Blocks         int64 `json:"blocks"`
+	BlocksAborted  int64 `json:"blocksAborted"`
+	CentroidBlocks int64 `json:"centroidBlocks"`
+	QueryBlocks    int64 `json:"queryBlocks"`
+	OwnBlocks      int64 `json:"ownSearchBlocks"`
+	// The pairs of postings the blocks of the centroids crossed: those of a
+	// seed, those of two postings near each other, and the postings crossed
+	// with themselves.
+	Pairs         int64 `json:"pairs"`
+	SeedPairs     int64 `json:"seedPairs"`
+	NearPairs     int64 `json:"nearPairs"`
+	SelfCrossings int64 `json:"selfCrossings"`
+	// What the blocks read and computed, those that were dropped too.
+	PostingsLoaded int64  `json:"postingsLoaded"`
+	RowsRead       growIO `json:"rowReads"`
+	VectorsRead    growIO `json:"vectorReads"`
+	DistsRead      growIO `json:"distReads"`
+	CodeDistances  int64  `json:"codeDistances"`
+	ExactDistances int64  `json:"exactDistances"`
+	GraphQueries   int64  `json:"centroidGraphQueries"`
+	// The entries the crossings of the blocks applied put into lists: Entered
+	// those of two vectors of different postings, into the list of a recent
+	// vector or of an old one, HolesFilled those of them that took a hole,
+	// and EnteredSelf those of two vectors of one posting, which are no
+	// edges.
+	Entered       int64 `json:"entered"`
+	EnteredRecent int64 `json:"enteredRecent"`
+	EnteredOld    int64 `json:"enteredOld"`
+	HolesFilled   int64 `json:"holesFilled"`
+	EnteredSelf   int64 `json:"enteredSelf"`
+	// What the blocks applied wrote: the lists, the bytes of the healing, the
+	// changes logged to what waits, the rows of edges written whole with
+	// their distances, and the records of the journal.
+	ListsWritten growIO `json:"listsWritten"`
+	MarksWritten growIO `json:"marksWritten"`
+	BlockPending growIO `json:"blockPendingLog"`
+	BlockRows    growIO `json:"blockRowWrites"`
+	BlockJournal growIO `json:"blockJournal"`
+	// The postings settled, the recent vectors that became old with them, and
+	// how far they went: the postings each crossed with since its last change,
+	// added up and the most, the blocks each was the seed of, and those
+	// settled because they crossed with as many as a seed may.
+	Settled         int64 `json:"settled"`
+	SettledVectors  int64 `json:"settledVectors"`
+	SettledPairs    int64 `json:"settledPairs"`
+	SettledPairsMax int64 `json:"settledPairsMax"`
+	SettledBlocks   int64 `json:"settledBlocks"`
+	SettledByCap    int64 `json:"settledByCap"`
+	// The searches: the postings loaded that held a notice, and the notices
+	// followed with them.
+	NoticedLoads int64 `json:"noticedLoads"`
+	NoticeEdges  int64 `json:"noticeEdges"`
+	// The blocks a search chose. The records the queries left, those dropped
+	// because too many waited, those a worker took, those of them with nobody
+	// to heal, and the queries whose record was crossed. The searches of the
+	// worker's own, the postings they loaded and what they took. The vectors
+	// that ranked, recent and badly connected, the recent ones healed, the
+	// badly connected ones tried in vain, and the entries those crossings put
+	// into lists.
+	RecordsQueued  int64         `json:"recordsQueued"`
+	RecordsDropped int64         `json:"recordsDropped"`
+	RecordsTaken   int64         `json:"recordsTaken"`
+	RecordsEmpty   int64         `json:"recordsEmpty"`
+	QueriesCrossed int64         `json:"queriesCrossed"`
+	OwnSearches    int64         `json:"ownSearches"`
+	OwnSearchLoads int64         `json:"ownSearchLoads"`
+	OwnSearchTime  time.Duration `json:"ownSearchNs"`
+	DemandRecent   int64         `json:"demandRecentRanked"`
+	DemandBad      int64         `json:"demandBadlyConnectedRanked"`
+	DemandHealed   int64         `json:"demandHealed"`
+	DemandTried    int64         `json:"demandTriedInVain"`
+	DemandEntered  int64         `json:"demandEntered"`
+
+	PickTime  time.Duration `json:"pickNs"`
+	LoadTime  time.Duration `json:"loadNs"`
+	RankTime  time.Duration `json:"rankNs"`
+	OfferTime time.Duration `json:"offerNs"`
+	ApplyTime time.Duration `json:"applyNs"`
+
+	// What waits now: the recent vectors, the open postings, the notices held
+	// in memory, the recent vectors that keep their nearest in memory, the
+	// old lists with holes that no crossing tried in vain, the records of
+	// queries in line, and how long ago the oldest recent vector came.
+	RecentVectors  int           `json:"recentVectors"`
+	OpenPostings   int           `json:"openPostings"`
+	NoticesHeld    int           `json:"noticesHeld"`
+	CandidateLists int           `json:"candidateLists"`
+	HoledLists     int           `json:"holedLists"`
+	RecordsWaiting int           `json:"recordsWaiting"`
+	OldestRecent   time.Duration `json:"oldestRecentNs"`
+}
+
+// add adds what a block counted to the counts.
+func (s *growHealStats) add(o *growHealStats) {
+	s.Blocks += o.Blocks
+	s.BlocksAborted += o.BlocksAborted
+	s.CentroidBlocks += o.CentroidBlocks
+	s.QueryBlocks += o.QueryBlocks
+	s.OwnBlocks += o.OwnBlocks
+	s.Pairs += o.Pairs
+	s.SeedPairs += o.SeedPairs
+	s.NearPairs += o.NearPairs
+	s.SelfCrossings += o.SelfCrossings
+	s.PostingsLoaded += o.PostingsLoaded
+	s.RowsRead.add(int(o.RowsRead.N), int(o.RowsRead.Bytes))
+	s.VectorsRead.add(int(o.VectorsRead.N), int(o.VectorsRead.Bytes))
+	s.DistsRead.add(int(o.DistsRead.N), int(o.DistsRead.Bytes))
+	s.CodeDistances += o.CodeDistances
+	s.ExactDistances += o.ExactDistances
+	s.GraphQueries += o.GraphQueries
+	s.Entered += o.Entered
+	s.EnteredRecent += o.EnteredRecent
+	s.EnteredOld += o.EnteredOld
+	s.HolesFilled += o.HolesFilled
+	s.EnteredSelf += o.EnteredSelf
+	s.ListsWritten.add(int(o.ListsWritten.N), int(o.ListsWritten.Bytes))
+	s.BlockPending.add(int(o.BlockPending.N), int(o.BlockPending.Bytes))
+	s.BlockRows.add(int(o.BlockRows.N), int(o.BlockRows.Bytes))
+	s.BlockJournal.add(int(o.BlockJournal.N), int(o.BlockJournal.Bytes))
+	s.Settled += o.Settled
+	s.SettledVectors += o.SettledVectors
+	s.SettledPairs += o.SettledPairs
+	s.SettledPairsMax = max(s.SettledPairsMax, o.SettledPairsMax)
+	s.SettledBlocks += o.SettledBlocks
+	s.SettledByCap += o.SettledByCap
+	s.RecordsTaken += o.RecordsTaken
+	s.RecordsEmpty += o.RecordsEmpty
+	s.QueriesCrossed += o.QueriesCrossed
+	s.OwnSearches += o.OwnSearches
+	s.OwnSearchLoads += o.OwnSearchLoads
+	s.OwnSearchTime += o.OwnSearchTime
+	s.DemandRecent += o.DemandRecent
+	s.DemandBad += o.DemandBad
+	s.DemandHealed += o.DemandHealed
+	s.DemandTried += o.DemandTried
+	s.DemandEntered += o.DemandEntered
+	s.PickTime += o.PickTime
+	s.LoadTime += o.LoadTime
+	s.RankTime += o.RankTime
+	s.OfferTime += o.OfferTime
+	s.ApplyTime += o.ApplyTime
+}
+
+// healRecord is what a query handed over: the postings its search loaded
+// (grow_heal_demand.go).
+type healRecord struct {
+	posts []uint32
+}
+
+// healArrival is the working memory of the provisional list of one vector.
+type healArrival struct {
+	dp        diskPosting
+	byCode    topK
+	nearest   topK
+	seen      map[uint32]struct{}
+	endpoints []uint32
+	dists     []float32
+}
+
+// growHeal is the healing by blocks of an index that grows on disk.
+type growHeal struct {
+	g   *growIndex
+	cfg healConfig
+	// file holds the byte of every doc id, and state has them in memory.
+	file  *os.File
+	state []uint8
+	// recents has what is kept of every recent vector, and postings of every
+	// open posting: the ones that hold a recent vector.
+	recents  map[uint32]*healRecent
+	postings map[uint32]*healPosting
+	// changes numbers the changes of the open postings (healPosting.change).
+	changes uint64
+	// notices has, by noticed doc, the recent vectors that left it a notice,
+	// and noticedIn, by posting, how many notices its members hold.
+	notices   map[uint32][]uint32
+	noticedIn map[uint32]int
+	// holedIn counts, by posting, its old vectors whose list has holes and
+	// that no crossing by demand tried in vain.
+	holedIn map[uint32]int
+	// parent has, by posting born of a split, the posting that was split:
+	// whoever crossed with the parent has crossed with it.
+	parent map[uint32]uint32
+	// demand counts the recent vectors and the old ones healWaits tells of: a
+	// query hands over what it loaded only while it is not zero.
+	demand atomic.Int64
+
+	// pickMu is for what the workers share while they hold what a search
+	// holds: the postings that are in a block in flight, the nearest postings
+	// of every open one, the line of the recent vectors that wait for a
+	// search of the worker, and whose turn it is.
+	pickMu sync.Mutex
+	busy   map[uint32]struct{}
+	line   []uint32
+	lineAt int
+	turn   uint64
+
+	// records has what the queries handed over and no worker took yet, and
+	// wake, when set, tells whoever runs the workers that one came.
+	records    chan *healRecord
+	recordPool sync.Pool
+	wake       func()
+
+	arrivals sync.Pool // *healArrival
+	blocks   sync.Pool // *healBlock
+
+	// statsMu is for stats. What the searches count is apart, since they run
+	// next to each other.
+	statsMu        sync.Mutex
+	stats          growHealStats
+	noticedLoads   atomic.Int64
+	noticeEdges    atomic.Int64
+	recordsQueued  atomic.Int64
+	recordsDropped atomic.Int64
+}
+
+// scanCodec is the codec of the codes the members of a posting carry.
+func scanCodec(st *state) codec {
+	if st.scanQuantizer != nil {
+		return st.scanQuantizer
+	}
+	return st.quantizer
+}
+
+// openHeal ends the opening of an index that heals by blocks: it reads the
+// byte of every doc id and builds what the healing keeps in memory. A nil
+// config leaves the index without it, as every index was.
+//
+// What a process that died left is taken as it is: the vectors that were
+// recent are recent, with the lists they have on disk and a notice for every
+// edge of them, and their postings are open with nothing crossed.
+func (g *growIndex) openHeal(cfg *healConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	switch {
+	case !g.consolidated():
+		return errors.New("the edges of the index are a value per list: it does not heal by blocks")
+	case g.haloed() || g.noCodes:
+		return errors.Wrap(ErrNotSupported, "healing by blocks of an index whose postings carry their halo")
+	case g.frozen:
+		return errors.New("the index was laid out again to be searched: it does not grow, nor heal")
+	}
+	h := &growHeal{
+		g: g, cfg: *cfg,
+		recents: make(map[uint32]*healRecent), postings: make(map[uint32]*healPosting),
+		notices: make(map[uint32][]uint32), noticedIn: make(map[uint32]int), holedIn: make(map[uint32]int),
+		parent: make(map[uint32]uint32), busy: make(map[uint32]struct{}),
+	}
+	if err := h.cfg.validate(); err != nil {
+		return errors.Wrap(err, "healing by blocks")
+	}
+	h.arrivals.New = func() any { return &healArrival{seen: make(map[uint32]struct{})} }
+	h.recordPool.New = func() any { return &healRecord{} }
+	if h.cfg.demandQueries {
+		h.records = make(chan *healRecord, h.cfg.records)
+	}
+
+	path := filepath.Join(g.dir, growHealFile)
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return errors.Wrap(err, "read the marks of the healing")
+	}
+	if h.file, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+		return errors.Wrap(err, "open the marks of the healing")
+	}
+	h.state = make([]uint8, len(g.live))
+	copy(h.state, raw)
+	now := h.cfg.now().UnixNano()
+	side := g.st.side
+	for docID, b := range h.state {
+		if b == 0 {
+			continue
+		}
+		if !g.live[docID] || (g.deleted != nil && g.deleted[docID]) {
+			// A doc that left while the index did not heal, or that was marked
+			// deleted in a step of its own that the step of its byte did not
+			// follow: it is neither recent nor does anybody fill its holes.
+			if _, err := h.file.WriteAt([]byte{0}, int64(docID)); err != nil {
+				_ = h.file.Close()
+				return errors.Wrapf(err, "clear the mark of doc %d", docID)
+			}
+			h.state[docID] = 0
+			continue
+		}
+		p := side.postingOf[docID]
+		if b&healRecentBit != 0 {
+			h.recents[uint32(docID)] = &healRecent{at: now}
+			hp := h.open(p)
+			hp.recent++
+			hp.oldest = now
+			h.line = append(h.line, uint32(docID))
+			h.demand.Add(1)
+		} else if healWaits(b) {
+			h.holedIn[p]++
+			h.demand.Add(1)
+		}
+	}
+	// The notices, from the lists the recent vectors have on disk: one row
+	// an open posting.
+	open := make([]uint32, 0, len(h.postings))
+	for p := range h.postings {
+		open = append(open, p)
+	}
+	slices.Sort(open)
+	for _, p := range open {
+		_, ids, lists, err := g.readEdges(p)
+		if err != nil {
+			_ = h.file.Close()
+			return err
+		}
+		for i, docID := range ids {
+			r := h.recents[uint32(docID)]
+			if r == nil {
+				continue
+			}
+			r.left = lists[i]
+			h.notice(uint32(docID), r.left)
+		}
+	}
+	g.heal = h
+	return nil
+}
+
+// open returns what is kept of an open posting, which it opens if it was not.
+func (h *growHeal) open(p uint32) *healPosting {
+	hp := h.postings[p]
+	if hp == nil {
+		h.changes++
+		hp = &healPosting{change: h.changes}
+		h.postings[p] = hp
+	}
+	return hp
+}
+
+// changed notes that an open posting changed: what it crossed with it has to
+// cross again.
+func (h *growHeal) changed(hp *healPosting) {
+	h.changes++
+	hp.change = h.changes
+	hp.crossed = hp.crossed[:0]
+	hp.self = false
+}
+
+// extend gives the bytes room for the doc ids [0, keys).
+func (h *growHeal) extend(keys int) {
+	if keys <= len(h.state) {
+		return
+	}
+	state := make([]uint8, keys)
+	copy(state, h.state)
+	h.state = state
+}
+
+// set gives a doc its byte, in memory and, with the step that runs, in its
+// file. The doc is in a posting.
+func (h *growHeal) set(docID uint32, b uint8) error {
+	old := h.state[docID]
+	if old == b {
+		return nil
+	}
+	if err := h.g.writeFile(growTargetHeal, []byte{b}, int64(docID)); err != nil {
+		return errors.Wrapf(err, "write the mark of the healing of doc %d", docID)
+	}
+	h.state[docID] = b
+	was, is := healWaits(old), healWaits(b)
+	if was != is {
+		p := h.g.st.side.postingOf[docID]
+		if is {
+			h.holedIn[p]++
+		} else if h.holedIn[p]--; h.holedIn[p] <= 0 {
+			delete(h.holedIn, p)
+		}
+	}
+	wanted, wants := was || old&healRecentBit != 0, is || b&healRecentBit != 0
+	switch {
+	case wants && !wanted:
+		h.demand.Add(1)
+	case wanted && !wants:
+		h.demand.Add(-1)
+	}
+	h.statsMu.Lock()
+	h.stats.MarksWritten.add(1, 1)
+	h.statsMu.Unlock()
+	return nil
+}
+
+// notice leaves a notice of a recent vector with each of the given ones.
+func (h *growHeal) notice(recent uint32, noticed []uint32) {
+	postingOf := h.g.st.side.postingOf
+	for _, u := range noticed {
+		h.notices[u] = append(h.notices[u], recent)
+		h.noticedIn[postingOf[u]]++
+	}
+}
+
+// dropNotices takes away the notices a recent vector left.
+func (h *growHeal) dropNotices(recent uint32, r *healRecent) {
+	if r == nil {
+		return
+	}
+	postingOf := h.g.st.side.postingOf
+	for _, u := range r.left {
+		list := h.notices[u]
+		at := slices.Index(list, recent)
+		if at < 0 {
+			// The noticed vector left the index, and its notices with it.
+			continue
+		}
+		if list = slices.Delete(list, at, at+1); len(list) == 0 {
+			delete(h.notices, u)
+		} else {
+			h.notices[u] = list
+		}
+		p := postingOf[u]
+		if h.noticedIn[p]--; h.noticedIn[p] <= 0 {
+			delete(h.noticedIn, p)
+		}
+	}
+	r.left = nil
+}
+
+// withNotices lays the edges of a posting a search fetched out again with the
+// notices its members hold after their own edges, if they hold any, and has
+// the posting the search visits read them from there: a notice is followed as
+// one more edge of the noticed vector. What the index holds of the edges of
+// the posting, which is what the writes read, stays as it was fetched. The
+// caller holds what a search holds.
+func (h *growHeal) withNotices(p uint32, dp *diskPosting) {
+	if h.noticedIn[p] == 0 {
+		return
+	}
+	n := len(dp.docIDs)
+	dp.noticedStart, dp.noticed = resized(dp.noticedStart, n+1), dp.noticed[:0]
+	dp.noticedStart[0] = 0
+	added := 0
+	for i, docID := range dp.docIDs {
+		dp.noticed = append(dp.noticed, dp.edges[dp.edgeStart[i]:dp.edgeStart[i+1]]...)
+		if list := h.notices[uint32(docID)]; len(list) > 0 {
+			dp.noticed = append(dp.noticed, list...)
+			added += len(list)
+		}
+		dp.noticedStart[i+1] = uint32(len(dp.noticed))
+	}
+	if added == 0 {
+		return
+	}
+	dp.post.edges, dp.post.edgeStart = dp.noticed, dp.noticedStart
+	h.noticedLoads.Add(1)
+	h.noticeEdges.Add(int64(added))
+}
+
+// provisional is the plan of a vector that arrives without a search, once
+// the centroid graph gave it its posting: the provisional list of its edges,
+// read from that posting alone. Of the members of the posting, the nearest
+// by their scan codes are its companions; of the endpoints of the edges of
+// its companions, the nearest by the routing codes the index keeps in memory
+// are the list, with the distance the code tells. No exact vector is read and
+// no other posting is loaded. It writes nothing, as every plan: the caller
+// holds what a search holds.
+func (h *growHeal) provisional(plan *growPlan) error {
+	g := h.g
+	st := g.st
+	p := uint32(plan.entry[0])
+	sc := h.arrivals.Get().(*healArrival)
+	defer h.arrivals.Put(sc)
+	dp := &sc.dp
+	dp.bytes = [3]int{}
+	if err := g.fetchMembers(p, dp); err != nil {
+		return err
+	}
+	if err := g.fetchLists(p, dp); err != nil {
+		return err
+	}
+	if err := g.joinLists(p, dp); err != nil {
+		return err
+	}
+	plan.arrival, plan.arrivalRows = p, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges]
+	plan.neighbors, plan.dists = plan.neighbors[:0], plan.dists[:0]
+	plan.companions, plan.endpoints = 0, 0
+
+	scan := scanCodec(st).NewEstimator(plan.vector)
+	words := g.meta.ScanCodeWords
+	sc.byCode.reset(h.cfg.companions)
+	for i, docID := range dp.docIDs {
+		if docID == plan.docID || !g.holds(docID) {
+			// A member that is marked deleted gives nobody its edges.
+			continue
+		}
+		dist, err := scan.Distance(dp.codes[i*words : (i+1)*words])
+		if err != nil {
+			return errors.Wrapf(err, "estimate the distance from doc %d to doc %d", plan.docID, docID)
+		}
+		sc.byCode.push(uint64(i), dist)
+		plan.companions++
+	}
+	clear(sc.seen)
+	sc.endpoints = sc.endpoints[:0]
+	side := st.side
+	for _, companion := range sc.byCode.items {
+		for _, endpoint := range dp.edgesOfMember(int(companion.id)) {
+			if _, twice := sc.seen[endpoint]; twice {
+				continue
+			}
+			sc.seen[endpoint] = struct{}{}
+			// A neighbor is a vector the index holds, outside the posting.
+			if uint64(endpoint) == plan.docID || !g.holds(uint64(endpoint)) || side.postingOf[endpoint] == p {
+				continue
+			}
+			sc.endpoints = append(sc.endpoints, endpoint)
+		}
+	}
+	plan.endpoints = len(sc.endpoints)
+	if len(sc.endpoints) == 0 {
+		return nil
+	}
+	routing := scan
+	if st.scanQuantizer != nil {
+		routing = st.quantizer.NewEstimator(plan.vector)
+	}
+	sc.dists = resized(sc.dists, len(sc.endpoints))
+	if err := side.score(routing, sc.endpoints, sc.dists); err != nil {
+		return err
+	}
+	sc.nearest.reset(g.meta.Neighbors)
+	for i, endpoint := range sc.endpoints {
+		sc.nearest.push(uint64(endpoint), sc.dists[i])
+	}
+	for _, neighbor := range sc.nearest.sorted() {
+		plan.neighbors, plan.dists = append(plan.neighbors, neighbor.id), append(plan.dists, neighbor.dist)
+	}
+	return nil
+}
+
+// arrive is the writes of a vector that arrives without a search, inside
+// their step: the vector in its posting, as an insert writes it
+// (growIndex.applyWrites), with its provisional list as its list of edges,
+// and the byte that tells it is recent. It enters the list of nobody: each
+// vector of its list holds a notice of it in memory instead. Then the split
+// of its posting and the rows of edges that are due, as for any insert.
+func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
+	g := h.g
+	st := g.st
+	docID, vector := plan.docID, plan.vector
+	p := uint32(plan.entry[0])
+	g.begin(plan)
+	replanned := plan.arrival != p
+	if replanned {
+		// An insert of its batch split the posting the plan read, and the
+		// vector goes to another: its list is taken from that one.
+		if err := h.provisional(plan); err != nil {
+			return err
+		}
+	}
+	g.stats.AssignTime += plan.assignTime
+	reads, bytes, err := g.counted()
+	if err != nil {
+		return err
+	}
+
+	clock := time.Now()
+	routingCode := st.quantizer.Encode(vector)
+	scanCode := routingCode
+	if st.scanQuantizer != nil {
+		scanCode = st.scanQuantizer.Encode(vector)
+	}
+	// Of its provisional list, those the index still holds, outside its
+	// posting. Their distances are the estimates of the code: its first
+	// crossing replaces the list, with exact ones.
+	edges := make([]uint32, 0, len(plan.neighbors))
+	edgeDists := make([]float32, 0, len(plan.neighbors))
+	for i, u := range plan.neighbors {
+		if !g.holds(u) || st.side.postingOf[u] == p {
+			continue
+		}
+		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, plan.dists[i])
+	}
+	member := growMemberValue(docID, scanCode)
+	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
+		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
+	}
+	if err := g.posts.Put(growDocKey(docID), growUint32Value(p)); err != nil {
+		return errors.Wrap(err, "write the posting map")
+	}
+	routingValue := growCodeValue(routingCode)
+	if err := g.routing.Put(growDocKey(docID), routingValue); err != nil {
+		return errors.Wrap(err, "write a routing code")
+	}
+	if err := g.edgeStore.add(p, docID, edges, edgeDists); err != nil {
+		return err
+	}
+	raw := make([]byte, 4*len(vector))
+	for i, x := range vector {
+		putFloat32(raw[4*i:], x)
+	}
+	at := docID
+	if g.meta.VectorGen > 0 {
+		at = uint64(g.nextSlot)
+	}
+	delete(g.prefetched, docID)
+	if err := g.writeVector(raw, int64(at)*int64(len(raw))); err != nil {
+		return errors.Wrapf(err, "write the vector of doc %d", docID)
+	}
+	if g.meta.VectorGen > 0 {
+		if err := g.takeSlot(docID); err != nil {
+			return err
+		}
+	}
+	g.stats.MemberRow.add(1, len(member))
+	g.stats.MemberMap.add(1, 4)
+	g.stats.MemberRouting.add(1, len(routingValue))
+	g.stats.MemberVector.add(1, len(raw))
+	words := st.side.codeWords
+	copy(st.side.codes[int(docID)*words:(int(docID)+1)*words], routingCode)
+	st.side.postingOf[docID] = p
+	g.live[docID] = true
+	g.size[p]++
+	g.meta.Live++
+	if err := g.setBuilt(docID, g.held()); err != nil {
+		return err
+	}
+	g.stats.Inserted++
+	g.lastPosting, g.lastEdges = p, edges
+	if err := h.came(p, uint32(docID), edges); err != nil {
+		return err
+	}
+	g.stats.WriteTime += time.Since(clock)
+	h.statsMu.Lock()
+	h.stats.Arrivals++
+	h.stats.ArrivalRows.add(2, plan.arrivalRows)
+	h.stats.Companions += int64(plan.companions)
+	h.stats.Endpoints += int64(plan.endpoints)
+	h.stats.ProvisionalEdges += int64(len(edges))
+	h.stats.Notices += int64(len(edges))
+	if replanned {
+		h.stats.ArrivalsReplanned++
+	}
+	h.statsMu.Unlock()
+
+	if int(g.size[p]) > g.meta.Threshold {
+		clock = time.Now()
+		if err := g.split(ctx, p); err != nil {
+			return errors.Wrapf(err, "split posting %d", p)
+		}
+		readsAfter, bytesAfter, err := g.counted()
+		if err != nil {
+			return err
+		}
+		g.stats.StoreSplit.add(int(readsAfter-reads), int(bytesAfter-bytes))
+		reads, bytes = readsAfter, bytesAfter
+		g.stats.SplitTime += time.Since(clock)
+	}
+	clock = time.Now()
+	if err := g.edgeStore.settle(); err != nil {
+		return err
+	}
+	readsAfter, bytesAfter, err := g.counted()
+	if err != nil {
+		return err
+	}
+	g.stats.StoreRows.add(int(readsAfter-reads), int(bytesAfter-bytes))
+	g.stats.RowTime += time.Since(clock)
+
+	if g.sinceCycle++; g.sinceCycle >= growCycleEvery {
+		clock = time.Now()
+		g.sinceCycle = 0
+		g.cycle()
+		g.stats.CycleTime += time.Since(clock)
+	}
+	return nil
+}
+
+// came notes that a vector arrived in posting p with the given provisional
+// list: it is recent, its posting is open and has changed, every vector of
+// its list holds a notice of it, and it is last in the line of those that
+// wait for a search of the worker.
+func (h *growHeal) came(p, docID uint32, edges []uint32) error {
+	now := h.cfg.now().UnixNano()
+	// The byte of a doc id is cleared when its vector leaves (forget): the
+	// doc id comes with nothing kept of whoever had it before.
+	if err := h.set(docID, healRecentBit); err != nil {
+		return err
+	}
+	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges)}
+	hp := h.open(p)
+	hp.recent++
+	if hp.oldest == 0 {
+		hp.oldest = now
+	}
+	h.changed(hp)
+	h.notice(docID, edges)
+	h.pickMu.Lock()
+	h.line = append(h.line, docID)
+	h.pickMu.Unlock()
+	return nil
+}
+
+// heal makes a recent vector old, with the given holes in its list: its bit
+// goes, with the step that runs, and so do its notices and its nearest in
+// memory. Its posting has one recent vector less, and is no longer open if
+// it has none.
+func (h *growHeal) heal(docID uint32, holes int) error {
+	if h.state[docID]&healRecentBit == 0 {
+		return nil
+	}
+	h.dropNotices(docID, h.recents[docID])
+	delete(h.recents, docID)
+	if err := h.set(docID, uint8(min(max(holes, 0), healMaxHoles))<<healHolesShift); err != nil {
+		return err
+	}
+	p := h.g.st.side.postingOf[docID]
+	if hp := h.postings[p]; hp != nil {
+		if hp.recent--; hp.recent <= 0 {
+			delete(h.postings, p)
+		}
+	}
+	return nil
+}
+
+// marked notes that a vector was marked deleted, with the step that runs.
+// One that was recent is old at once: nobody is given an edge to a marked
+// vector, and its own list is only where the substitutes of its edges come
+// from. One that had holes has none: nobody fills them.
+func (h *growHeal) marked(docID uint32) error {
+	if h.state[docID]&healRecentBit != 0 {
+		return h.heal(docID, 0)
+	}
+	return h.set(docID, 0)
+}
+
+// forget notes that a vector is being taken out of the index for good, while
+// it is still in its posting: the notices it held go, and its byte is
+// cleared, since its doc id is free to be given again. The nearest that the
+// recent vectors keep in memory may name it: they are built again from the
+// lists on disk, which the cleanup left without it (healList.seq).
+func (h *growHeal) forget(docID uint32) error {
+	if h.state[docID]&healRecentBit != 0 {
+		// It was marked first, which made it old: this is for a byte nobody
+		// expected.
+		if err := h.heal(docID, 0); err != nil {
+			return err
+		}
+	}
+	if list := h.notices[docID]; len(list) > 0 {
+		p := h.g.st.side.postingOf[docID]
+		if h.noticedIn[p] -= len(list); h.noticedIn[p] <= 0 {
+			delete(h.noticedIn, p)
+		}
+		delete(h.notices, docID)
+	}
+	return h.set(docID, 0)
+}
+
+// holed notes that the cleanup of the deleted vectors took edges out of the
+// list of a vector and gave them no substitute: the list of an old vector
+// has that many holes more, and may be tried again by a crossing by demand.
+// A recent vector takes whatever it is offered as it is.
+func (h *growHeal) holed(docID uint32, edges int) error {
+	b := h.state[docID]
+	if edges <= 0 || b&healRecentBit != 0 {
+		return nil
+	}
+	return h.set(docID, uint8(min(healHoles(b)+edges, healMaxHoles))<<healHolesShift)
+}
+
+// count tells what the healing keeps of the given members of a posting: how
+// many are recent and when the oldest of those came, how many notices they
+// hold, and how many are old with holes that wait.
+func (h *growHeal) count(members []uint64) (recent int, oldest int64, noticed, holed int) {
+	for _, docID := range members {
+		b := h.state[docID]
+		if b&healRecentBit != 0 {
+			recent++
+			if r := h.recents[uint32(docID)]; r != nil && (oldest == 0 || r.at < oldest) {
+				oldest = r.at
+			}
+		}
+		if healWaits(b) {
+			holed++
+		}
+		noticed += len(h.notices[uint32(docID)])
+	}
+	return recent, oldest, noticed, holed
+}
+
+// split notes that posting p was split into the two postings from first on,
+// whose members are the given ones: each half is open with the recent
+// vectors it got and nothing crossed, and remembers its parent.
+func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
+	h.retired(p)
+	for c := range uint32(2) {
+		child := first + c
+		recent, oldest, noticed, holed := h.count(halves[c])
+		if recent > 0 {
+			hp := h.open(child)
+			hp.recent, hp.oldest = recent, oldest
+		}
+		if noticed > 0 {
+			h.noticedIn[child] = noticed
+		}
+		if holed > 0 {
+			h.holedIn[child] = holed
+		}
+		h.parent[child] = p
+	}
+}
+
+// merged notes that the given members of posting p, which was retired, are
+// in posting target now: it is open if they brought recent vectors, and has
+// changed.
+func (h *growHeal) merged(target uint32, moved []uint64) {
+	recent, oldest, noticed, holed := h.count(moved)
+	if recent > 0 {
+		hp := h.open(target)
+		hp.recent += recent
+		if hp.oldest == 0 || oldest < hp.oldest {
+			hp.oldest = oldest
+		}
+		h.changed(hp)
+	}
+	if noticed > 0 {
+		h.noticedIn[target] += noticed
+	}
+	if holed > 0 {
+		h.holedIn[target] += holed
+	}
+}
+
+// retired notes that a posting holds no member any more.
+func (h *growHeal) retired(p uint32) {
+	delete(h.postings, p)
+	delete(h.noticedIn, p)
+	delete(h.holedIn, p)
+	if len(h.postings) == 0 {
+		// Nobody has crossed with anybody: whose child a posting is does not
+		// matter any more.
+		clear(h.parent)
+	}
+}
+
+// close lets go of the file of the healing.
+func (h *growHeal) close() error {
+	if h.file == nil {
+		return nil
+	}
+	return h.file.Close()
+}
+
+// snapshot returns the counts of the healing, with what waits now. The caller
+// holds what a search holds.
+func (h *growHeal) snapshot() growHealStats {
+	h.statsMu.Lock()
+	stats := h.stats
+	h.statsMu.Unlock()
+	stats.NoticedLoads, stats.NoticeEdges = h.noticedLoads.Load(), h.noticeEdges.Load()
+	stats.RecordsQueued, stats.RecordsDropped = h.recordsQueued.Load(), h.recordsDropped.Load()
+	stats.RecentVectors, stats.OpenPostings = len(h.recents), len(h.postings)
+	oldest := int64(0)
+	for _, r := range h.recents {
+		if r.cand != nil {
+			stats.CandidateLists++
+		}
+		if oldest == 0 || r.at < oldest {
+			oldest = r.at
+		}
+	}
+	for _, n := range h.noticedIn {
+		stats.NoticesHeld += n
+	}
+	for _, n := range h.holedIn {
+		stats.HoledLists += n
+	}
+	stats.RecordsWaiting = len(h.records)
+	if oldest != 0 {
+		stats.OldestRecent = time.Duration(h.cfg.now().UnixNano() - oldest)
+	}
+	return stats
+}

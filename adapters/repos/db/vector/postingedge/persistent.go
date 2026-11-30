@@ -333,6 +333,14 @@ type PersistentConfig struct {
 	// baseHook, in the tests, is called at every point of the build of the
 	// base and of what follows it, with what has just happened.
 	baseHook func(point string) error
+	// blockHeal, when set, has the index heal by blocks (grow_heal.go,
+	// block-healing-design.md): a vector comes in without a search for its
+	// edges, with a provisional list read from its posting alone, and workers
+	// in the background build the edges afterwards, by blocks of postings. It
+	// is off, nil, by default, and only the tests and the experiments set it:
+	// its zero value is the mechanism with its defaults. It is refused with
+	// rq.cacheMode none, with listEdges and with refreshEdges.
+	blockHeal *healConfig
 }
 
 func (c *PersistentConfig) validate() error {
@@ -380,6 +388,20 @@ func (c *PersistentConfig) validate() error {
 	if c.diskFree == nil {
 		c.diskFree = diskFree
 	}
+	if c.blockHeal != nil {
+		// A copy, with its defaults: whoever gave the config keeps its own.
+		heal := *c.blockHeal
+		if err := heal.validate(); err != nil {
+			return errors.Wrap(err, "blockHeal")
+		}
+		switch {
+		case c.listEdges:
+			return errors.New("blockHeal: an index heals by blocks with the edges of a posting in one row, not with listEdges")
+		case c.refreshEdges:
+			return errors.New("blockHeal: healing by blocks and the refresh of the edges both build the edges of a vector, and only one is on")
+		}
+		c.blockHeal = &heal
+	}
 	return nil
 }
 
@@ -398,6 +420,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	noCodes := uc.RQ.CacheMode == ent.CacheModeNone
 	if noCodes && cfg.listEdges {
 		return nil, errors.New("invalid config: an index with no codes in memory is not written with a value per list of edges")
+	}
+	if noCodes && cfg.blockHeal != nil {
+		return nil, errors.Wrap(ErrNotSupported, "invalid config: healing by blocks with rq.cacheMode none: a vector that "+
+			"arrives is ranked by the routing codes in memory")
 	}
 	p := &Persistent{
 		cfg: cfg,
@@ -495,6 +521,7 @@ func (p *Persistent) growOpen() growOpen {
 		// What waits of the edges takes at most its budget of heap, and no
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
+		heal:          p.cfg.blockHeal,
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,

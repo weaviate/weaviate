@@ -87,6 +87,9 @@ const (
 	growTargetSlots
 	growTargetBuilt
 	growTargetCentroids
+	// growTargetHeal is the file of the bytes of the healing by blocks
+	// (grow_heal.go), which only an index that heals has open.
+	growTargetHeal
 	growTargets
 )
 
@@ -535,6 +538,11 @@ func (g *growIndex) fileOf(target growTarget) *os.File {
 		return g.built
 	case growTargetCentroids:
 		return g.centroids
+	case growTargetHeal:
+		if g.heal != nil {
+			return g.heal.file
+		}
+		return nil
 	default:
 		// A bucket, or no target at all.
 		return nil
@@ -728,6 +736,9 @@ func replayGrowFiles(dir string, meta *growMeta, records []growRecord) (missing 
 		growTargetSlots:     growSlotsName(meta.VectorGen),
 		growTargetBuilt:     growBuiltFile,
 		growTargetCentroids: diskCentroidFile,
+		// Whatever the index is opened with: the bytes of the healing a step
+		// wrote are in their file once the journal is read.
+		growTargetHeal: growHealFile,
 	}
 	files := make(map[growTarget]*os.File)
 	defer func() {

@@ -347,6 +347,12 @@ type diskPosting struct {
 	// search reads it (grow_halo.go): its entries come in the order they
 	// were added, and not sorted as those of haloSlots.
 	halo growHalo
+	// noticed and noticedStart are, of a posting of an index that heals by
+	// blocks whose members hold notices, its edges with those notices after
+	// them, laid out by member as edges and edgeStart are, for the search to
+	// follow (growHeal.withNotices).
+	noticed      []uint32
+	noticedStart []uint32
 	// bytes is what the store returned for its blocks.
 	bytes [3]int
 	// took is what the read of each of its blocks took, from asking the

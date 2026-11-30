@@ -179,6 +179,9 @@ func (g *growIndex) retirePosting(p uint32) error {
 	g.size[p] = 0
 	// It holds no vector, marked or not.
 	g.remarkPosting(p, nil)
+	if g.heal != nil {
+		g.heal.retired(p)
+	}
 	return nil
 }
 
@@ -453,6 +456,12 @@ func (c *growClean) substitute() (bool, error) {
 		entered, enteredCodes = append(entered, subs...), append(enteredCodes, codes...)
 		c.stats.Substituted += len(subs)
 		c.stats.Without += without
+		if g.heal != nil {
+			// The edges it lost for good are the holes of its list.
+			if err := g.heal.holed(uint32(docID), without); err != nil {
+				return false, err
+			}
+		}
 		if len(subs) > 0 {
 			// The distance the index keeps for an edge is the exact one.
 			if c.raw, c.own, err = g.exact(docID, c.raw, c.own); err != nil {
@@ -656,6 +665,11 @@ func (c *growClean) remove() (bool, error) {
 // edges is the caller's to take out of the row of edges, and nothing may
 // lead to it any more. Its doc id is free to be given again.
 func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
+	if g.heal != nil {
+		if err := g.heal.forget(uint32(docID)); err != nil {
+			return err
+		}
+	}
 	key := growDocKey(docID)
 	if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockMembers), member); err != nil {
 		return errors.Wrapf(err, "take doc %d out of posting %d", docID, p)
@@ -815,6 +829,9 @@ func (c *growClean) join(p, target uint32) error {
 	g.size[target] += uint32(len(c.dp.docIDs))
 	// The vectors that came may be marked, as its own may.
 	g.remarkPosting(target, intoIDs)
+	if g.heal != nil {
+		g.heal.merged(target, c.dp.docIDs)
+	}
 	g.meta.Merges++
 	c.received[target] = true
 	c.stats.Merges++

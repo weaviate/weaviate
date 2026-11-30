@@ -581,6 +581,10 @@ type growIndex struct {
 	// edges. Without it that search runs with the ef of the index, as the
 	// queries do.
 	insertEF int
+	// heal, when set, has the vectors come in without a search and their
+	// edges healed by blocks afterwards (grow_heal.go): nil unless the index
+	// was opened to (growOpen.heal), and then everything is as it ever was.
+	heal *growHeal
 }
 
 // growPlan is what the search of an insert leaves for its writes: where the
@@ -631,6 +635,13 @@ type growPlan struct {
 	// haloSeq is the count of the writes the index had applied when the halo
 	// was read: one that was written whole since is read again.
 	haloSeq uint64
+	// Of a vector that arrives without a search (grow_heal.go): arrival is
+	// the posting its provisional list was read from, arrivalRows the bytes of
+	// the two rows read for it, and companions and endpoints the members and
+	// the endpoints scored by code for it.
+	arrival               uint32
+	arrivalRows           int
+	companions, endpoints int
 }
 
 func newGrowPlan() *growPlan {
@@ -832,6 +843,9 @@ type growOpen struct {
 	// its halo, and a write reads the codes it needs from their bucket. Only
 	// an index whose postings carry their halo opens so (growMeta.Halo).
 	noCodes bool
+	// heal, when set, opens the index to heal by blocks (grow_heal.go): its
+	// vectors come in without a search. Nil leaves the insert of always.
+	heal *healConfig
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -1547,6 +1561,9 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	if err != nil {
 		return nil, errors.Wrap(err, "configure the search")
 	}
+	if err := g.openHeal(opts.heal); err != nil {
+		return nil, err
+	}
 	if err := g.openJournal(ctx, opts, len(journaled)); err != nil {
 		return nil, err
 	}
@@ -1644,6 +1661,9 @@ func (g *growIndex) release(ctx context.Context) error {
 	}
 	if g.journal != nil && g.journal.file != nil {
 		keep(g.journal.file.Close())
+	}
+	if g.heal != nil {
+		keep(g.heal.close())
 	}
 	return first
 }
@@ -1922,6 +1942,10 @@ func (g *growIndex) fetch(round *diskRound, picks []scored) error {
 		}
 		dp.took[diskBlockEdges] += time.Since(clock)
 		dp.post = posting{docIDs: dp.docIDs, codes: dp.codes, edges: dp.edges, edgeStart: dp.edgeStart, byDocID: true}
+		if g.heal != nil {
+			// The notices its members hold are followed as their edges are.
+			g.heal.withNotices(uint32(pick.id), dp)
+		}
 	}
 	return nil
 }
@@ -2088,6 +2112,9 @@ func (g *growIndex) extend(keys int) error {
 		copy(deleted, g.deleted)
 		g.deleted = deleted
 	}
+	if g.heal != nil {
+		g.heal.extend(keys)
+	}
 	g.meta.Keys = keys
 	g.restate(side)
 	return nil
@@ -2175,6 +2202,11 @@ func (g *growIndex) remove(docID uint64) (bool, error) {
 	g.deleted[docID] = true
 	g.deletedCount++
 	g.markPosting(g.st.side.postingOf[docID])
+	if g.heal != nil {
+		if err := g.heal.marked(uint32(docID)); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
 }
 
@@ -2331,6 +2363,13 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	// The halo of its posting, which its search reads where the index has no
 	// codes in memory.
 	plan.haloOf, plan.haloKept, plan.wantHalo, plan.haloSeq = uint32(entry[0]), false, g.noCodes, g.seq
+	if g.heal != nil {
+		// It comes without a search: its provisional list is read from its
+		// posting alone, and its edges are healed afterwards.
+		plan.searched, plan.searchTime = diskSearchStats{}, 0
+		plan.codes, plan.codeReads = plan.codes[:0], growIO{}
+		return g.heal.provisional(plan)
+	}
 
 	clock = time.Now()
 	search := g.searcher()
@@ -2362,6 +2401,10 @@ func (g *growIndex) apply(ctx context.Context, plan *growPlan) error {
 
 // applyWrites is apply, inside its step.
 func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
+	if g.heal != nil {
+		// The writes of a vector that came without a search.
+		return g.heal.arrive(ctx, plan)
+	}
 	st := g.st
 	docID, vector := plan.docID, plan.vector
 	// A neighbor that was marked deleted since the search is not one.
@@ -3082,6 +3125,9 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	g.meta.Postings += 2
 	g.meta.Splits++
 	g.stats.Splits++
+	if g.heal != nil {
+		g.heal.split(p, first, &halfIDs)
+	}
 	if g.meta.Postings+2 > g.scratchPostings {
 		// The next split would give out postings the scratch of a search has
 		// no room for.
