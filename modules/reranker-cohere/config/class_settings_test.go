@@ -154,6 +154,11 @@ func Test_classSettings_ValidateBaseURL(t *testing.T) {
 			baseURL: "https://api.cohere.ai",
 			wantErr: false,
 		},
+		{
+			name:    "api.cohere.com is valid without a listing",
+			baseURL: "https://api.cohere.com",
+			wantErr: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

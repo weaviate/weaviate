@@ -25,7 +25,9 @@ import (
 // AllowedBaseURLsEnv holds comma-separated origins (scheme://host[:port]) that a
 // collection's module settings may point a module at, in addition to the
 // module's own defaults. A module attaches the server's provider key to every
-// request it sends, so only the operator may choose these hosts.
+// request it sends, so only the operator may choose these hosts. The list also
+// bounds the hosts RequireServerKeyHost lets a request carrying a server key
+// reach.
 const AllowedBaseURLsEnv = "MODULES_ALLOWED_BASE_URLS"
 
 // hostSettingNames are module setting names that choose, or take part in
@@ -82,20 +84,29 @@ func ValidateCollectionBaseURL(setting, baseURL string, defaults ...string) erro
 	if !ok || !hasASCIIHost(baseURL) {
 		return fmt.Errorf("%s %q is not a valid scheme://host[:port] URL", setting, baseURL)
 	}
-	allowed, _ := ParseAllowedOrigins(os.Getenv(AllowedBaseURLsEnv))
+	if originAllowed(origin, defaults) {
+		return nil
+	}
+	return fmt.Errorf("%s %q is not allowed: add %q to %s to let collections use it",
+		setting, baseURL, withoutDefaultPort(origin), AllowedBaseURLsEnv)
+}
+
+// originAllowed reports whether origin, without its default port, is the
+// origin of one of defaults or is listed in AllowedBaseURLsEnv.
+func originAllowed(origin string, defaults []string) bool {
 	want := withoutDefaultPort(origin)
 	for _, candidate := range defaults {
 		if defaultOrigin, ok := BaseURLOrigin(candidate); ok && withoutDefaultPort(defaultOrigin) == want {
-			return nil
+			return true
 		}
 	}
+	allowed, _ := ParseAllowedOrigins(os.Getenv(AllowedBaseURLsEnv))
 	for _, candidate := range allowed {
 		if withoutDefaultPort(candidate) == want {
-			return nil
+			return true
 		}
 	}
-	return fmt.Errorf("%s %q is not allowed: add %q to %s to let collections use it",
-		setting, baseURL, want, AllowedBaseURLsEnv)
+	return false
 }
 
 // withoutDefaultPort drops :443 from an https origin and :80 from an http one,

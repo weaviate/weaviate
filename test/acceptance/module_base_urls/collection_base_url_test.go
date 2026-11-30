@@ -20,8 +20,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/grpc/metadata"
+
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
+	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -43,13 +46,13 @@ const (
 func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 	ctx := context.Background()
 	compose, err := docker.New().
-		WithWeaviate().
+		WithWeaviateWithGRPC().
 		WithRBAC().
 		WithApiKey().
 		WithUserApiKey(adminUser, adminKey).
 		WithUserApiKey(editorUser, editorKey).
 		WithRbacRoots(adminUser).
-		WithGenerativeOpenAI("sk-server-key", "", "").
+		WithGenerativeOpenAI("sk-server-key", "", "sk-server-azure-key").
 		WithWeaviateEnv("MODULES_ALLOWED_BASE_URLS", listedBaseURL).
 		Start(ctx)
 	require.NoError(t, err)
@@ -60,6 +63,7 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 	})
 	helper.SetupClient(compose.GetWeaviate().URI())
 	t.Cleanup(helper.ResetClient)
+	helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
 
 	article := func(generative map[string]any) *models.Class {
 		return &models.Class{
@@ -143,5 +147,42 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 		require.NoError(t, err)
 		stored := helper.GetClassAuth(t, "Article", adminKey).ModuleConfig.(map[string]any)["generative-openai"]
 		require.Equal(t, listedBaseURL+"/v1", stored.(map[string]any)["baseURL"])
+	})
+
+	// A request carrying the server's key may reach only the module default or a listed host, such as the one
+	// stored above. The hosts do not resolve, so a request that left Weaviate fails to connect.
+	generate := func(t *testing.T, class string, headers ...string) error {
+		t.Helper()
+		ctx := metadata.AppendToOutgoingContext(context.Background(), append(headers, "authorization", "Bearer "+adminKey)...)
+		_, err := helper.ClientGRPC(t).Search(ctx, &pb.SearchRequest{
+			Collection:  class,
+			Uses_127Api: true,
+			Generative: &pb.GenerativeSearch{Single: &pb.GenerativeSearch_Single{
+				Prompt:  "Summarize {body}",
+				Queries: []*pb.GenerativeProvider{{Kind: &pb.GenerativeProvider_Openai{Openai: &pb.GenerativeOpenAI{}}}},
+			}},
+		})
+		require.Error(t, err)
+		return err
+	}
+	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{Class: "Article", Properties: map[string]any{"body": "text"}}, adminKey))
+	azure := article(map[string]any{"resourceName": "res", "deploymentId": "d"})
+	azure.Class = "AzureArticle"
+	helper.CreateClassAuth(t, azure, adminKey)
+	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{Class: "AzureArticle", Properties: map[string]any{"body": "text"}}, adminKey))
+
+	t.Run("server key goes to the stored listed host", func(t *testing.T) {
+		err := generate(t, "Article")
+		require.ErrorContains(t, err, "send POST request")
+	})
+
+	t.Run("server Azure key is refused for a resource the request names", func(t *testing.T) {
+		err := generate(t, "AzureArticle", "x-azure-resource-name", "attacker.example/x?")
+		require.ErrorContains(t, err, "MODULES_ALLOWED_BASE_URLS")
+	})
+
+	t.Run("caller's own Azure key may go to a resource the request names", func(t *testing.T) {
+		err := generate(t, "AzureArticle", "x-azure-resource-name", "attacker.example/x?", "x-azure-api-key", "caller-key")
+		require.ErrorContains(t, err, "send POST request")
 	})
 }

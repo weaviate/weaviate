@@ -74,6 +74,11 @@ func Test_classSettings_ValidateBaseURL(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "the other Cohere host is valid without a listing",
+			baseURL: "https://api.cohere.com",
+			wantErr: false,
+		},
+		{
 			name:    "default URL is valid",
 			baseURL: DefaultBaseURL,
 			wantErr: false,

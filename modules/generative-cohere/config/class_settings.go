@@ -16,6 +16,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/clients/cohere"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -52,7 +53,7 @@ func (ic *classSettings) Validate(class *models.Class) error {
 		// we would receive a nil-config on cross-class requests, such as Explore{}
 		return errors.New("empty config")
 	}
-	if err := modulecomponents.ValidateCollectionBaseURL("baseURL", ic.BaseURL(), DefaultBaseURL); err != nil {
+	if err := modulecomponents.ValidateCollectionBaseURL("baseURL", ic.BaseURL(), cohere.Origins...); err != nil {
 		return err
 	}
 	if err := ic.propertyValuesHelper.ValidateBaseURL(ic.BaseURL()); err != nil {
