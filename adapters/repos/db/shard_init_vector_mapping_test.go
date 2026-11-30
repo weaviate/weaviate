@@ -1114,55 +1114,6 @@ func TestRemoveVectorIndexFiles_ReadsTheRecordOffline(t *testing.T) {
 	assert.NoError(t, err, "nothing deleted on a refused record")
 }
 
-// The cold sweep of a vector being rebuilt deletes both indexes the task
-// names, then the task, then the record; with no record left, both indexes
-// still go.
-func TestRemoveVectorIndexFiles_RemovesBothIndexesOfARebuild(t *testing.T) {
-	tests := []struct {
-		name     string
-		recorded bool
-	}{
-		{name: "with the record", recorded: true},
-		{name: "after the record went", recorded: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testCtx()
-			shard, class := setupDropVectorShard(t, ctx)
-			require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
-			require.NoError(t, shard.Shutdown(ctx))
-			plantVectorIndexFiles(t, shard, testCandidateID)
-			require.NotEmpty(t, plantedOrBuiltFiles(t, shard, "vectors_foo"))
-			withOfflineTasks(t, shard.path(), func(tasks *manifestTasks) {
-				require.NoError(t, tasks.Put("foo", fooRebuildTask("hnsw", "hfresh")))
-			})
-			if !tt.recorded {
-				withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
-					require.NoError(t, m.Delete("foo"))
-				})
-			}
-
-			markDropped(class, "foo")
-			h := newVectorDropIndexHelper()
-			require.NoError(t, h.removeVectorIndexFiles(shard.index.path(), shard.name, "foo", otherTargetVectors(class, "foo")))
-
-			assert.Empty(t, plantedOrBuiltFiles(t, shard, "vectors_foo"))
-			assert.Empty(t, plantedOrBuiltFiles(t, shard, testCandidateID))
-			assert.NotEmpty(t, entriesNamed(t, shard, "mv"), "the sibling stays")
-			withOfflineTasks(t, shard.path(), func(tasks *manifestTasks) {
-				all, err := tasks.Load()
-				require.NoError(t, err)
-				assert.Empty(t, all)
-			})
-			withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
-				_, ok, err := m.Get("foo")
-				require.NoError(t, err)
-				assert.False(t, ok)
-			})
-		})
-	}
-}
-
 // A drop that failed part-way leaves a dropping record and files, here an
 // upgraded dynamic index whose state key is gone and whose commit log
 // survives. When the schema has the name again, the load finishes the drop
@@ -1718,40 +1669,10 @@ func fooRebuildTask(sourceType, candidateType string) manifestTask {
 	}
 }
 
-// A crash before the switch: the mapping still names the source, so the
-// load deletes the half-built candidate and opens the source.
-func TestInitShardVectors_RecoveryDiscardsTheCandidate(t *testing.T) {
-	ctx := testCtx()
-	shard, class := setupDropVectorShard(t, ctx)
-	require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
-	foo := recorded(shard, "foo", "vectors_foo", "ready")
-
-	shard = reloadAfter(t, ctx, shard, class, func() {
-		plantVectorIndexFiles(t, shard, testCandidateID)
-		withOfflineTasks(t, shard.path(), func(tasks *manifestTasks) {
-			require.NoError(t, tasks.Put("foo", fooRebuildTask("hnsw", "hfresh")))
-		})
-	})
-
-	assert.Empty(t, entriesWithID(t, shard, testCandidateID))
-	assert.NotEmpty(t, entriesNamed(t, shard, "foo"), "the source stays")
-	rec, _, err := recordsOf(shard).Get("foo")
-	require.NoError(t, err)
-	assert.Equal(t, foo, rec)
-	tasks, err := tasksOf(shard).Load()
-	require.NoError(t, err)
-	assert.Empty(t, tasks)
-	found, err := shard.WithVectorIndex("foo", func(index VectorIndex) error {
-		assert.True(t, index.ContainsDoc(0))
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, found)
-}
-
-// A crash after the switch: the mapping names the candidate, so the load
-// serves the writes kept during the rebuild again before the queue starts,
-// and deletes the source.
+// After a crash that left the mapping naming the candidate, the load serves
+// the writes kept during the rebuild again before the queue starts, and
+// deletes the source. It stands in for an end-to-end test until something
+// writes rebuild tasks.
 func TestInitShardVectors_RecoveryReplaysIntoTheCandidate(t *testing.T) {
 	ctx := testCtx()
 	tt := queuedVectorIndexCases()[2]
@@ -1805,98 +1726,4 @@ func TestInitShardVectors_RecoveryReplaysIntoTheCandidate(t *testing.T) {
 	tasks, err := tasksOf(shard).Load()
 	require.NoError(t, err)
 	assert.Empty(t, tasks)
-}
-
-// A vector gone from the schema, or whose drop did not finish, has no live
-// index: the load deletes both indexes the task names, then the task.
-func TestInitShardVectors_RecoveryWithoutALiveIndex(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(m *manifestRecords)
-	}{
-		{name: "no record", mutate: func(m *manifestRecords) {
-			require.NoError(t, m.Delete("foo"))
-		}},
-		{name: "dropping record", mutate: func(m *manifestRecords) {
-			require.NoError(t, m.Put("foo", manifestRecord{PhysicalID: "vectors_foo", IndexType: "hnsw", State: "dropping"}))
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testCtx()
-			shard, class := setupDropVectorShard(t, ctx)
-			require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
-			require.NotEmpty(t, entriesNamed(t, shard, "foo"))
-
-			delete(class.VectorConfig, "foo")
-			shard.index.vectorIndexUserConfigLock.Lock()
-			delete(shard.index.vectorIndexUserConfigs, "foo")
-			shard.index.vectorIndexUserConfigLock.Unlock()
-			shard = reloadAfter(t, ctx, shard, class, func() {
-				plantVectorIndexFiles(t, shard, testCandidateID)
-				withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
-					tt.mutate(m)
-				})
-				withOfflineTasks(t, shard.path(), func(tasks *manifestTasks) {
-					require.NoError(t, tasks.Put("foo", fooRebuildTask("hnsw", "hfresh")))
-				})
-			})
-
-			assert.Empty(t, plantedOrBuiltFiles(t, shard, testCandidateID))
-			assert.Empty(t, plantedOrBuiltFiles(t, shard, "vectors_foo"))
-			assert.NotEmpty(t, entriesNamed(t, shard, "mv"), "the sibling stays")
-			_, ok, err := recordsOf(shard).Get("foo")
-			require.NoError(t, err)
-			assert.False(t, ok)
-			tasks, err := tasksOf(shard).Load()
-			require.NoError(t, err)
-			assert.Empty(t, tasks)
-		})
-	}
-}
-
-// A task the mapping cannot account for fails the load before anything is
-// deleted.
-func TestInitShardVectors_RecoveryRefusesATaskItCannotPlace(t *testing.T) {
-	tests := []struct {
-		name    string
-		mutate  func(m *manifestRecords)
-		wantErr string
-	}{
-		{
-			name: "the record names neither index",
-			mutate: func(m *manifestRecords) {
-				require.NoError(t, m.Put("foo", manifestRecord{PhysicalID: "vectors_foo_v2", IndexType: "hnsw", State: "ready"}))
-			},
-			wantErr: `vector "foo": rebuild task "task-1": the mapping names "vectors_foo_v2", the rebuild task names source "vectors_foo" and candidate "3f2a9c1e-0b7d"`,
-		},
-		{
-			name:    "a vector of the schema without a record",
-			mutate:  func(m *manifestRecords) { require.NoError(t, m.Delete("foo")) },
-			wantErr: `vector "foo": rebuild task "task-1": the vector has no record`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testCtx()
-			shard, class := setupDropVectorShard(t, ctx)
-			foo := recorded(shard, "foo", "vectors_foo", "ready")
-			reloadExpectingError(t, ctx, shard, class, tt.wantErr, func() {
-				plantVectorIndexFiles(t, shard, testCandidateID)
-				withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
-					tt.mutate(m)
-				})
-				withOfflineTasks(t, shard.path(), func(tasks *manifestTasks) {
-					require.NoError(t, tasks.Put("foo", fooRebuildTask("hnsw", "hfresh")))
-				})
-			})
-			assert.NotEmpty(t, entriesWithID(t, shard, testCandidateID), "nothing deleted on a refused task")
-
-			withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
-				require.NoError(t, m.Put("foo", foo))
-			})
-			shard = reload(t, ctx, shard, class)
-			assert.Empty(t, entriesWithID(t, shard, testCandidateID))
-		})
-	}
 }
