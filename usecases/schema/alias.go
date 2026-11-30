@@ -192,10 +192,16 @@ func (h *Handler) aliasNotFound(aliasName string) error {
 // lookupAlias returns the alias, or nil when it does not exist.
 func (h *Handler) lookupAlias(ctx context.Context, aliasName string) (*models.Alias, error) {
 	a, err := h.schemaManager.GetAlias(ctx, aliasName)
-	if errors.Is(err, cschema.ErrAliasNotFound) {
+	if h.isAliasNotFound(err) {
 		return nil, nil
 	}
 	return a, err
+}
+
+// isAliasNotFound reports a missing alias. A follower gets the error from the
+// leader over RPC, which keeps only ErrNotFound.
+func (h *Handler) isAliasNotFound(err error) bool {
+	return errors.Is(err, cschema.ErrAliasNotFound) || errors.Is(err, ErrNotFound)
 }
 
 // authorizeAlias checks verb on alias a, or, when a is nil because the alias
@@ -240,7 +246,7 @@ func (h *Handler) DeleteAlias(ctx context.Context, principal *models.Principal, 
 	}
 
 	if _, err := h.schemaManager.DeleteAlias(ctx, aliasName); err != nil {
-		if errors.Is(err, cschema.ErrAliasNotFound) {
+		if h.isAliasNotFound(err) {
 			return h.aliasNotFound(aliasName)
 		}
 		if errors.Is(err, cschema.ErrBadRequest) {

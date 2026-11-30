@@ -83,6 +83,10 @@ var (
 	errAuthorizerBroken = errors.New("rbac: enforce policy: broken")
 	errLookupBroken     = errors.New("query leader: broken")
 	errMutationBroken   = errors.New("apply alias change: broken")
+	// errFollowerAliasNotFound is a missing alias as a follower gets it from the
+	// leader: the RPC error keeps only ErrNotFound.
+	errFollowerAliasNotFound = fmt.Errorf("failed to execute query: %w", errors.Join(
+		errors.New("rpc error: code = NotFound desc = resolve alias: PublicView, alias not found"), ErrNotFound))
 )
 
 // callerScope is the alias permission a caller holds for one verb.
@@ -216,6 +220,8 @@ func TestGetAliasAnswersForbiddenWithoutPermission(t *testing.T) {
 		{name: "existing alias, no permission", exists: true, want: wantForbidden, wantAudited: onTarget, wantSilent: onAny},
 		{name: "existing alias, permission in its collection", exists: true, scope: scopeTarget, want: wantOK, wantAudited: onTarget},
 		{name: "existing alias, permission in every collection", exists: true, scope: scopeAnyCollection, want: wantOK, wantAudited: onTarget},
+		{name: "missing alias on a follower, no permission", lookupErr: errFollowerAliasNotFound, want: wantForbidden, wantAudited: onAny},
+		{name: "missing alias on a follower, permission in every collection", scope: scopeAnyCollection, lookupErr: errFollowerAliasNotFound, want: wantNotFound, wantAudited: onAny},
 		{name: "lookup fails", lookupErr: errLookupBroken, want: wantErr},
 		{name: "missing alias, authorizer fails", authzErr: errAuthorizerBroken, want: wantErr, wantAudited: onAny},
 		{name: "existing alias, authorizer fails", exists: true, authzErr: errAuthorizerBroken, want: wantErr, wantAudited: onTarget},
@@ -267,12 +273,18 @@ func TestDeleteAliasAnswersForbiddenWithoutPermission(t *testing.T) {
 		{name: "existing alias, no permission", exists: true, want: wantForbidden, wantAudited: onTarget, wantSilent: onAny},
 		{name: "existing alias, permission in its collection", exists: true, scope: scopeTarget, want: wantOK, wantAudited: onTarget},
 		{name: "existing alias, permission in every collection", exists: true, scope: scopeAnyCollection, want: wantOK, wantAudited: onTarget},
+		{name: "missing alias on a follower, no permission", lookupErr: errFollowerAliasNotFound, want: wantForbidden, wantAudited: onAny},
+		{name: "missing alias on a follower, permission in every collection", scope: scopeAnyCollection, lookupErr: errFollowerAliasNotFound, want: wantNotFound, wantAudited: onAny},
 		{name: "lookup fails", lookupErr: errLookupBroken, want: wantErr, wantErr: errLookupBroken},
 		{name: "missing alias, authorizer fails", authzErr: errAuthorizerBroken, want: wantErr, wantErr: errAuthorizerBroken, wantAudited: onAny},
 		{name: "existing alias, authorizer fails", exists: true, authzErr: errAuthorizerBroken, want: wantErr, wantErr: errAuthorizerBroken, wantAudited: onTarget},
 		{
 			name: "alias gone before the delete applies", exists: true, scope: scopeTarget,
 			deleteErr: cschema.ErrAliasNotFound, want: wantNotFound, wantAudited: onTarget,
+		},
+		{
+			name: "alias gone before the delete applies, on a follower", exists: true, scope: scopeTarget,
+			deleteErr: errFollowerAliasNotFound, want: wantNotFound, wantAudited: onTarget,
 		},
 		{
 			name: "delete rejected as a bad request", exists: true, scope: scopeTarget, deleteErr: cschema.ErrBadRequest,
