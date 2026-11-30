@@ -5858,6 +5858,21 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **Con bloques de 32 algunos postings se quedan sin vecinos que cruzar:** la copia guarda los 320 más cercanos de cada uno. A 100k es esperable; a 1M lo vigilo.
 - **El alcance crece con los huecos:** un posting cruza más vecinos cuando sus antiguos tienen huecos que llenar, porque cada hueco llenado cuenta como entrada cambiada.
 
+#### Sanado por bloques, variante por demanda: las búsquedas propias del trabajador, con tres ef (enmienda del usuario del 30 de noviembre a las 09:54; antes de escribir su código)
+
+**La enmienda** (del usuario). Las búsquedas propias del trabajador se corren con tres ef: el de 0.95, 80 y 160. Se comparan por CPU gastada en sanar, como el resto. Las queries reales siguen con su ef de siempre.
+
+**Cómo queda** (*mío* lo que la enmienda no fija).
+- **El ef de 0.95** es el del índice de hoy a cada tamaño: 20 a 1M y 24 a 10M. Los otros dos, 80 y 160, son los mismos en los dos tamaños.
+- **Corrida B,** búsquedas propias hasta que no queda reciente por sanar: tres brazos, uno por ef, desde cada punto de partida, el 5 % y el 10 % reciente con avisos y desde cero.
+- **Corrida D,** las queries reales primero y búsquedas propias para lo que quede: también con los tres ef en su segunda parte. Las queries reales, con el ef de 0.95.
+- **Corridas C, E y F,** que solo llevan queries: no cambian.
+- **La comparación** es la de la medida 1: cargas a 0.95 y a 0.99 y recall a ef fijo contra la CPU de sanar por reciente, con la CPU de la búsqueda propia dentro. Un ef mayor carga más postings por búsqueda: el bloque es mayor, cada búsqueda cuesta más y sana a más vectores de una vez. Doy, por brazo, los postings y los vectores por bloque y la CPU por búsqueda y por cruce.
+- **Qué ef pasa a las partes 3 y 4** en la política «por demanda»: el que llegue antes a la puerta en CPU por reciente; si ninguno llega, el que quede más cerca a 2 y a 4 ms. Lo digo al cerrar la variante.
+- **En el prototipo** el ef de las búsquedas propias ya es configuración.
+
+**Qué espero.** Con ef 80 y 160 cada bloque tiene entre 3 y 6 veces más postings que con el ef de 0.95, y la CPU por reciente hasta la puerta sale parecida o algo menor con 80: menos búsquedas, y cada reciente ve más candidatos en un solo cruce. Con 160 espero que sobre trabajo: postings lejanos que no aportan aristas.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
