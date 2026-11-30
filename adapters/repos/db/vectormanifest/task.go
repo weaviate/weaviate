@@ -89,17 +89,22 @@ func (t rebuildTask) validate() error {
 // retired lists the indexes that go once the rebuild ends: the one rec does not
 // name, or both for a vector without a record.
 func (t rebuildTask) retired(rec record, recorded bool) ([]taskIndex, error) {
-	switch {
-	case !recorded:
+	if !recorded {
 		return []taskIndex{t.Source, t.Candidate}, nil
-	case rec.storageID() == t.Source.storageID():
-		return []taskIndex{t.Candidate}, nil
-	case rec.storageID() == t.Candidate.storageID():
-		return []taskIndex{t.Source}, nil
-	default:
-		return nil, fmt.Errorf("the mapping names %q, the rebuild task names source %q and candidate %q",
-			rec.recordedID(), t.Source.recordedID(), t.Candidate.recordedID())
 	}
+	for _, pair := range [][2]taskIndex{{t.Source, t.Candidate}, {t.Candidate, t.Source}} {
+		kept, retired := pair[0], pair[1]
+		if rec.storageID() != kept.storageID() {
+			continue
+		}
+		if rec.IndexType != kept.IndexType {
+			return nil, fmt.Errorf("the mapping records a %s index at %q, the rebuild task records %s there",
+				rec.IndexType, rec.recordedID(), kept.IndexType)
+		}
+		return []taskIndex{retired}, nil
+	}
+	return nil, fmt.Errorf("the mapping names %q, the rebuild task names source %q and candidate %q",
+		rec.recordedID(), t.Source.recordedID(), t.Candidate.recordedID())
 }
 
 // taskStore is the shard's task section in index.db.

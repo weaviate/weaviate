@@ -802,7 +802,7 @@ func TestManifest_OpenRefusesATask(t *testing.T) {
 				require.NoError(t, m.records.Put("title", switched))
 				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
 			},
-			wantErr: `vector "title": the mapping records a hnsw index at "a-b", the rebuild task an hfresh one`,
+			wantErr: `vector "title": the mapping records a hnsw index at "a-b", the rebuild task records hfresh there`,
 		},
 		{
 			name: "the record names neither index",
