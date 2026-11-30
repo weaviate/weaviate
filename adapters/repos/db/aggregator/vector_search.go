@@ -48,8 +48,8 @@ func (a *Aggregator) searchByVector(ctx context.Context, searchVector models.Vec
 			i++
 		}
 
-		return idsFound[:i], dists, nil
-
+		// trim the distances with the ids: callers pair dists[i] with idsFound[i]
+		return idsFound[:i], dists[:i], nil
 	}
 	return idsFound, dists, nil
 }
@@ -81,7 +81,9 @@ func (a *Aggregator) objectVectorSearch(ctx context.Context, searchVector models
 	if bucket == nil {
 		return nil, nil, fmt.Errorf("objects bucket not available (store shutting down)")
 	}
-	objs, err := storobj.ObjectsByDocID(bucket, ids, additional.Properties{}, nil, a.logger)
+	// hybrid fusion pairs objs[i] with dists[i], so a doc ID the index still
+	// knows but the bucket no longer has must take its distance with it
+	objs, dists, err := storobj.ObjectsByDocIDWithDists(ctx, bucket, ids, dists, additional.Properties{}, nil, a.logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get objects by doc id: %w", err)
 	}
@@ -119,7 +121,7 @@ func (a *Aggregator) performVectorSearch(ctx context.Context,
 		if err != nil {
 			return nil, nil, err
 		}
-		idsFound, dists, err := a.vectorIndex.SearchByVector(ctx, vec, limit, ids)
+		idsFound, dists, err := a.vectorIndex.SearchByVector(ctx, vec, limit, ids, nil)
 		if err != nil {
 			return idsFound, nil, err
 		}
@@ -129,7 +131,7 @@ func (a *Aggregator) performVectorSearch(ctx context.Context,
 		if err != nil {
 			return nil, nil, err
 		}
-		idsFound, dists, err := multiIndex.SearchByMultiVector(ctx, vec, limit, ids)
+		idsFound, dists, err := multiIndex.SearchByMultiVector(ctx, vec, limit, ids, nil)
 		if err != nil {
 			return idsFound, nil, err
 		}
@@ -148,13 +150,13 @@ func (a *Aggregator) performVectorDistanceSearch(ctx context.Context,
 		if err != nil {
 			return nil, nil, err
 		}
-		return a.vectorIndex.SearchByVectorDistance(ctx, vec, targetDist, maxLimit, ids)
+		return a.vectorIndex.SearchByVectorDistance(ctx, vec, targetDist, maxLimit, ids, nil)
 	case [][]float32:
 		multiIndex, err := a.multiVectorIndex()
 		if err != nil {
 			return nil, nil, err
 		}
-		return multiIndex.SearchByMultiVectorDistance(ctx, vec, targetDist, maxLimit, ids)
+		return multiIndex.SearchByMultiVectorDistance(ctx, vec, targetDist, maxLimit, ids, nil)
 	default:
 		return nil, nil, fmt.Errorf("perform vector distance search: unrecognized search vector type: %T", searchVector)
 	}

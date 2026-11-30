@@ -26,7 +26,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/raft"
 	raftbolt "github.com/hashicorp/raft-boltdb/v2"
-	"github.com/jonboulle/clockwork"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sirupsen/logrus"
@@ -45,9 +44,10 @@ import (
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
+	entreplication "github.com/weaviate/weaviate/entities/replication"
 	entsync "github.com/weaviate/weaviate/entities/sync"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -140,6 +140,7 @@ type Config struct {
 	BootstrapExpect int
 
 	// ConsistencyWaitTimeout is the duration we will wait for a schema version to land on that node
+	// and the default bound on a follower's task-list query, including its leader lookup.
 	ConsistencyWaitTimeout time.Duration
 	// NodeSelector is the memberlist interface to RAFT
 	NodeSelector cluster.NodeSelector
@@ -179,15 +180,17 @@ type Config struct {
 	// WipedJoinerBarrierTimeout bounds the no-progress wait; 0 ⇒ wipedJoinerNoProgressTimeout.
 	WipedJoinerBarrierTimeout time.Duration
 
-	// 	AuthzController to manage RBAC commands and apply it to casbin
-	AuthzController authorization.Controller
-	AuthNConfig     config.Authentication
-	RBAC            *rbac.Manager
+	AuthNConfig config.Authentication
+	RBAC        *rbac.Manager
 
 	DynamicUserController *apikey.DBUser
 
 	NamespacesController *usecasesNamespaces.Controller
 	NamespacesEnabled    bool
+
+	// Replication bounds the home-node lists Raft.AddNamespace and
+	// Raft.UpdateNamespace propose.
+	Replication entreplication.GlobalConfig
 
 	// ReplicaCopier copies shard replicas between nodes
 	ReplicaCopier replicationTypes.ReplicaCopier
@@ -195,19 +198,15 @@ type Config struct {
 	// ReplicationEngineMaxWorkers is the maximum number of workers for the replication engine
 	ReplicationEngineMaxWorkers int
 
-	// DistributedTasks is the configuration for the distributed task manager.
-	DistributedTasks config.DistributedTasksConfig
-
-	// DistributedTaskCollectionExtractors are registered on the
-	// distributed-task Manager at FSM construction time, BEFORE RAFT
-	// replay runs, so the DELETE_CLASS cascade fires on catchup-replay
-	// (schemaOnly) apply too. Late post-construction registration would
-	// miss tasks resurrected by replay. See [distributedtask.CollectionExtractor]
-	// and weaviate/0-weaviate-issues#231.
-	DistributedTaskCollectionExtractors map[string]distributedtask.CollectionExtractor
-	// DistributedTaskTargetVectorExtractors mirror the collection extractors for
-	// per-target cascade deletion (drop-vector marker introduction).
 	DistributedTaskTargetVectorExtractors map[string]distributedtask.TargetVectorExtractor
+	// DistributedTaskConflictDetectors and DistributedTaskSchemaMutationDetectors
+	// reach the Manager when NewFSM runs, before RAFT replay, like the
+	// extractors. See [distributedtask.ManagerParameters].
+	DistributedTaskConflictDetectors       map[string]distributedtask.ConflictDetector
+	DistributedTaskSchemaMutationDetectors map[string]distributedtask.SchemaMutationDetector
+	// DistributedTaskShardReplicasExtractors let admitTaskReplicas refuse a task
+	// whose units no longer match the current replicas of the shards they name.
+	DistributedTaskShardReplicasExtractors map[string]distributedtask.ShardReplicasExtractor
 
 	// DrainSleep is the time the node will wait for the cluster to process any ongoing
 	// operations before shutting down.
@@ -232,6 +231,16 @@ type Config struct {
 	ReplicaMovementCleanupMaxAge           *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupInterval         *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupIncludeCancelled *runtime.DynamicValue[bool]
+
+	// The rebalance planner runs only when both flags are on. It re-reads them
+	// on every pass, but a pass fires only on a wake: enabling a flag later
+	// does not retry a plan whose wake was consumed while a flag was off.
+	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
+	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
+
+	// NewRebalancePlanner builds the rebalance planner. It is nil on a node
+	// that may not run the planner, and such a node completes no planning run.
+	NewRebalancePlanner func(RebalancePlannerDeps) (RebalancePlanner, error)
 
 	// DBLoadProgress reports local shard-loading progress (loaded,
 	// total) while the DB is being restored on startup.
@@ -327,15 +336,14 @@ type Store struct {
 
 	// tenantAddLocks serializes AddTenants per class on the leader so the
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
-	tenantAddLocks *entsync.KeyLocker
+	tenantAddLocks *evictingKeyRWLocker
 
 	// collectionAddLocks serializes AddClass per namespace on the leader so the
 	// pre-commit collection-cap check cannot race the apply that increments the
 	// count.
 	collectionAddLocks *entsync.KeyLocker
 
-	// authZController is the authz controller for the store
-	authZController authorization.Controller
+	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
 
@@ -427,8 +435,8 @@ func newStoreMetrics(nodeID string, reg prometheus.Registerer) *storeMetrics {
 	}
 }
 
-func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus.Registerer) Store {
-	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, reg, cfg.Logger)
+func NewFSM(cfg Config, reg prometheus.Registerer) Store {
+	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, cfg.NamespacesController, reg, cfg.Logger)
 	schemaManager.SetMetadataOnly(cfg.MetadataOnlyVoters)
 	replicationManager := replication.NewManager(schemaManager.NewSchemaReader(), cfg.NodeSelector, reg)
 	schemaManager.SetReplicationFSM(replicationManager.GetReplicationFSM())
@@ -446,23 +454,19 @@ func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus
 
 	// Two-way wiring: mutation-guard (prevents schema↔reindex races) and
 	// cascade-delete (weaviate/0-weaviate-issues#231).
+	schemaReader := schemaManager.NewSchemaReader()
 	distributedTasksManager := distributedtask.NewManager(distributedtask.ManagerParameters{
-		Clock:            clockwork.NewRealClock(),
-		CompletedTaskTTL: cfg.DistributedTasks.CompletedTaskTTL,
-		Logger:           cfg.Logger,
+		Logger:                  cfg.Logger,
+		ConflictDetectors:       cfg.DistributedTaskConflictDetectors,
+		SchemaMutationDetectors: cfg.DistributedTaskSchemaMutationDetectors,
+		ReadOnlyClass: func(collection string) *models.Class {
+			return schemaReader.ReadOnlyVersionedClass(collection).Class
+		},
 	})
 
 	schemaManager.SetMutationGuard(distributedTasksManager)
 	schemaManager.SetDistributedTaskManager(distributedTasksManager)
 
-	// Register collection extractors BEFORE RAFT.Apply replay can fire.
-	// The DELETE_CLASS cascade lives in updateSchema (runs even on
-	// schemaOnly replay), but with no extractor registered for the
-	// reindex namespace the cascade is a no-op and the resurrected task
-	// records survive. weaviate/0-weaviate-issues#231.
-	for namespace, extractor := range cfg.DistributedTaskCollectionExtractors {
-		distributedTasksManager.RegisterCollectionExtractor(namespace, extractor)
-	}
 	for namespace, extractor := range cfg.DistributedTaskTargetVectorExtractors {
 		distributedTasksManager.RegisterTargetVectorExtractor(namespace, extractor)
 	}
@@ -491,9 +495,9 @@ func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus
 			LocalAddress:       net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.RaftPort)),
 		}),
 		schemaManager:           schemaManager,
-		tenantAddLocks:          entsync.NewKeyLocker(),
+		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
-		authZController:         authZController,
+		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
 		namespaceManager:        namespaces.NewManager(cfg.NamespacesController, NewSchemaNamespaceLister(schemaManager.NewSchemaReader()), dynusersLister, rbacLister, monitoring.GetMetrics(), cfg.Logger),
@@ -513,24 +517,6 @@ func (st *Store) ID() string    { return st.cfg.NodeID }
 // exist, from MakeAppState's wiring.
 func (st *Store) SetDistributedTaskSchedulerNotifier(notifier distributedtask.SchedulerNotifier) {
 	st.distributedTasksManager.SetSchedulerNotifier(notifier)
-}
-
-// SetDistributedTaskConflictDetectors installs the per-namespace
-// conflict-detection hooks on the distributed task FSM Manager. Called
-// once at startup from MakeAppState. See
-// [distributedtask.ConflictDetector] for the contract.
-func (st *Store) SetDistributedTaskConflictDetectors(detectors map[string]distributedtask.ConflictDetector) {
-	st.distributedTasksManager.SetConflictDetectors(detectors)
-}
-
-// SetDistributedTaskSchemaMutationDetectors installs the per-namespace
-// detectors consulted from the schema FSM's UpdateProperty apply path
-// via the Manager's CheckPropertyUpdate method. Called once at startup
-// from MakeAppState, after the providers exist. See
-// [distributedtask.SchemaMutationDetector] for the FSM-determinism
-// contract and motivating failure mode.
-func (st *Store) SetDistributedTaskSchemaMutationDetectors(detectors map[string]distributedtask.SchemaMutationDetector) {
-	st.distributedTasksManager.SetSchemaMutationDetectors(detectors)
 }
 
 // LocalUnrecognizedDistributedTasks backs
@@ -554,6 +540,10 @@ func (st *Store) ForceSnapshot() error {
 		return fmt.Errorf("raft not initialised")
 	}
 	return rn.Snapshot().Error()
+}
+
+func (st *Store) LocalTaskStatuses(namespace, shard string) []distributedtask.TaskStatusEntry {
+	return st.distributedTasksManager.LocalTaskStatuses(namespace, shard)
 }
 
 // lastIndex returns the last index in stable storage,
@@ -1514,7 +1504,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	recoveryConfig.DB = nil
 	// we don't use actual registry here, because we don't want to register metrics, it's already registered
 	// in actually FSM and this is FSM is temporary for recovery.
-	tempFSM := NewFSM(recoveryConfig, st.authZController, prometheus.NewPedanticRegistry())
+	tempFSM := NewFSM(recoveryConfig, prometheus.NewPedanticRegistry())
 	if err := raft.RecoverCluster(st.raftConfig(),
 		&tempFSM,
 		st.logCache,

@@ -29,6 +29,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
+	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/replication/copier/types"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -208,6 +209,18 @@ func (c *Copier) CopyReplicaFilesToLocalShard(ctx context.Context, opID strfmt.U
 		return fmt.Errorf("failed to validate local folder: %w", err)
 	}
 
+	// A retry drops files the source doesn't list, renamed records included,
+	// so this re-adopts them.
+	refusal, err := db.AdoptArrivedMigrationRecordsInDir(path.Join(c.rootDataPath, strings.ToLower(collectionName)),
+		localShard, shardName, c.nodeName, srcNodeId)
+	if err != nil {
+		return fmt.Errorf("adopt the migration records copied from %s: %w", srcNodeId, err)
+	}
+	if refusal != "" {
+		c.logger.WithField("collection", collectionName).WithField("shard", shardName).Warnf(
+			"the migration records copied from %s stay set aside: %s", srcNodeId, refusal)
+	}
+
 	return nil
 }
 
@@ -317,6 +330,16 @@ func (c *Copier) downloadWorker(ctx context.Context, client FileReplicationServi
 			}
 		}
 
+		// filepath.IsLocal refuses an empty name and an absolute name. It also
+		// refuses a name whose cleaned form starts with a ".." element, such as
+		// "../shard/fileA", even though that name comes back into the shard
+		// directory. IsLocal accepts a name that cleans to ".". That name is the
+		// shard directory itself, and its ".tmp" file would sit beside the
+		// directory, so the check refuses it too. The check reads only the
+		// name's text, because the shard directory may not exist yet.
+		if !filepath.IsLocal(meta.FileName) || filepath.Clean(meta.FileName) == "." {
+			return fmt.Errorf("file name %q from source node is not a path inside the shard directory", meta.FileName)
+		}
 		localFilePath := filepath.Join(shardBase, meta.FileName)
 
 		_, checksum, err := integrity.CRC32(localFilePath)

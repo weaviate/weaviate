@@ -189,6 +189,16 @@ weaviate_shards{state="loaded",registration="lazy"}
 | `weaviate_replication_engine_producer_running_status` | Replication engine producer running status (0:not running, 1:running) | `Gauge` | `node` | - Low 
 | `weaviate_replication_engine_consumer_running_status` | Replication engine consumer running status (0:not running, 1:running) | `Gauge` | `node` | - Low 
 
+#### Replication Coordinator Metrics
+A write aborted only because replicas refused it at the object cap (`MAXIMUM_ALLOWED_OBJECTS_COUNT`) increments none of the three write counters but is still observed in `weaviate_replication_coordinator_writes_duration_seconds`. So the three counters sum to the histogram's `_count` minus those refusals.
+
+| Name | Description | Type | Labels | High Cardinality |
+|---|---|---|---|---|
+| `weaviate_replication_coordinator_writes_succeed_all` | Replicated writes every write replica committed | `Counter` | `-` | - Low 
+| `weaviate_replication_coordinator_writes_succeed_some` | Replicated writes some but not all write replicas committed | `Counter` | `-` | - Low 
+| `weaviate_replication_coordinator_writes_failed` | Replicated writes no replica committed, excluding writes refused only at the object cap | `Counter` | `-` | - Low 
+| `weaviate_replication_coordinator_writes_duration_seconds` | Duration of every replicated write, writes refused at the object cap included; buckets ~1ms to ~136s | `Histogram` | `-` | - Low 
+
 #### Self-Recovery Metrics
 Registered only on a node with `SELF_RECOVERY_ENABLED=true` and a well-formed Weaviate license key (`LICENSE_KEY` or `LICENSE_KEY_FILE`); a node with the flag off or without a license exposes none of them. No metric carries collection or shard labels, so a wiped node with many shards adds no series per shard. See `docs/self-recovery.md`.
 
@@ -229,6 +239,8 @@ Checkpoints of unloaded shards, answered from their persisted hashtree, are coun
 | `http_request_size_bytes` | Size (in bytes) of the request received | `Histogram` | `method, route` | ❌ High 
 | `http_response_size_bytes` | Size (in bytes) of the response sent | `Histogram` | `method, route` | ❌ High 
 | `http_requests_inflight` | Current number of inflight requests | `Gauge` | `method, route` | ❌ High 
+| `objects_list_without_class_requests_total` | Number of `GET /v1/objects` requests without a `class`, which list objects across all collections. Listing without a class is deprecated, so a non-zero rate means a client still relies on it. Rejected requests count too, such as the 410 answered while namespaces are enabled. `http_request_duration_seconds` cannot show this: its `route` is `/objects` with or without `class`. | `Counter` | `-` | - Low (1 series) |
+| `multi_target_references_without_class_total` | Number of beacons without a class sent for a reference property with several target classes, through the reference endpoints, object properties (REST, gRPC, MCP) or batch references (REST, gRPC). `POST /v1/objects/validate` counts too, so a client that validates before it writes counts each beacon twice. A non-zero rate means a client still relies on them. Adding one by ID or inside an object's properties makes the existence check search every collection. `DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS` refuses them. Refused beacons count too, such as those refused while namespaces are enabled, but a refused request or object counts only its first. | `Counter` | `-` | - Low (1 series) |
 
 #### gRPC Server Metrics
 | Name | Description | Type | Labels | High Cardinality |

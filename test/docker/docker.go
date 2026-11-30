@@ -17,7 +17,10 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -38,6 +41,8 @@ type DockerCompose struct {
 	network    *testcontainers.DockerNetwork
 	netOctet   int // second octet of this cluster's subnet (10.<netOctet>.0.0/16)
 	containers []*DockerContainer
+	// weaviate nodes mount a data volume, see WithWeaviateDataVolumes
+	dataVolumes bool
 }
 
 func (d *DockerCompose) Containers() []*DockerContainer {
@@ -183,7 +188,8 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	stoppedHostname := stoppedNode.name
 	var survivorURI string
 	for i, c := range d.containers {
-		if i != nodeIndex {
+		// Sidecars such as MinIO have an HTTP endpoint too, but no /v1/nodes.
+		if i != nodeIndex && strings.HasPrefix(c.name, "weaviate") {
 			if uri, ok := c.endpoints[HTTP]; ok {
 				survivorURI = uri.uri
 				break
@@ -198,7 +204,10 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %s, ctx err: %w)",
 					stoppedHostname, survivorURI, pollCtx.Err())
 			}
-			if !isNodeHealthy(survivorURI, stoppedHostname) {
+			if !isNodeHealthy(pollCtx, survivorURI, stoppedHostname) {
+				if pollCtx.Err() != nil {
+					continue // cut off by the timeout, not detected as down
+				}
 				break
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -211,8 +220,13 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 // isNodeHealthy checks whether a node is reported as HEALTHY via /v1/nodes on
 // a surviving node. Returns false if the node is missing, unhealthy, or the
 // request fails.
-func isNodeHealthy(survivorURI, nodeName string) bool {
-	resp, err := http.Get(fmt.Sprintf("http://%s/v1/nodes", survivorURI))
+func isNodeHealthy(ctx context.Context, survivorURI, nodeName string) bool {
+	u := url.URL{Scheme: "http", Host: survivorURI, Path: "/v1/nodes"}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -371,6 +385,47 @@ func (d *DockerCompose) StartNode(ctx context.Context, n int) error {
 		return err
 	}
 	return d.StartAt(ctx, idx)
+}
+
+// ReplaceNodeWithEnv replaces the weaviate node named weaviate-<n> (0-based
+// name suffix, unlike GetWeaviateNode which is 1-based) with a new container,
+// like a Kubernetes rolling update. As at cluster start, the image comes from
+// TEST_WEAVIATE_IMAGE. If that variable is unset, the image is rebuilt from
+// the Dockerfile. The new container gets the old env with set applied on
+// top. It keeps the old hostname, IP, and data volume, so the node keeps its
+// data and Raft identity. The cluster must be built with
+// WithWeaviateDataVolumes. Files and the host gateway are not carried over.
+func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[string]string) error {
+	if !d.dataVolumes {
+		return errors.New("ReplaceNodeWithEnv: cluster not built with WithWeaviateDataVolumes")
+	}
+	idx, err := d.weaviateNodeIndex(n)
+	if err != nil {
+		return err
+	}
+	old := d.containers[idx]
+	if err := d.StopAt(ctx, idx, nil); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: stop: %w", old.name, err)
+	}
+	// Remove the old container first: the new one reuses its hostname alias
+	// and static IP. Removing a container keeps its named volumes.
+	if err := testcontainers.TerminateContainer(old.container, testcontainers.StopContext(ctx)); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: remove old container: %w", old.name, err)
+	}
+
+	env := maps.Clone(old.envSettings)
+	maps.Copy(env, set)
+	_, hasGRPC := old.endpoints[GRPC]
+	_, hasDebug := old.endpoints[DEBUG]
+	// Modules are not passed: the cloned env already carries ENABLE_MODULES.
+	c, err := startWeaviate(ctx, nil /* enableModules */, env,
+		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug,
+		false /* tmpfsData */, "/v1/.well-known/ready" /* wellKnownEndpoint */, nil /* files */, false /* hostGateway */, true /* dataVolume */)
+	if err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
+	}
+	d.containers[idx] = c
+	return nil
 }
 
 // EnsureRunning starts the weaviate node named weaviate-<n> (0-based name

@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -90,7 +91,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier)
+		principal, m.qualifier, m.metrics)
 	targetRef, err := input.validate(validator, class)
 	if err != nil {
 		if errors.As(err, &ErrMultiTenancy{}) {
@@ -116,12 +117,13 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	// NS-enabled: classless beacon on a multi-target prop would reach
-	// Exists with Class=="" → DB.anyExists scans every namespace's
-	// indices, and the stored beacon would be wildcard-deletable.
-	if m.config.Config.Namespaces.Enabled && targetRef.Class == "" {
-		err := fmt.Errorf("multi-target references require the class name in the target beacon url")
-		return &Error{err.Error(), StatusBadRequest, err}
+	// A classless beacon on a multi-target prop would reach Exists with
+	// Class=="", which scans every collection; with NAMESPACES_ENABLED,
+	// DB.anyExists refuses that lookup, so refuse the beacon as a bad request.
+	if targetRef.Class == "" {
+		if err := validation.CheckMultiTargetRefWithoutClass(m.config, m.metrics); err != nil {
+			return &Error{err.Error(), StatusBadRequest, err}
+		}
 	}
 
 	if targetRef.Class != "" {
@@ -141,6 +143,9 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		return &Error{err.Error(), StatusForbidden, err}
 	}
 	if err := input.validateExistence(ctx, validator, tenant, targetRef); err != nil {
+		if errors.Is(err, replicaerrors.ErrReplicas) {
+			return &Error{"validate existence", StatusInternalServerError, err}
+		}
 		return &Error{"validate existence", StatusBadRequest, err}
 	}
 

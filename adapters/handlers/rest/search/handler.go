@@ -35,6 +35,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -68,6 +69,10 @@ type HandlerConfig struct {
 	Qualifier      namespacing.Qualifier
 	DefaultLimit   int64
 	MaximumResults int64
+	// MaxSearchEF is HNSW_MAX_SEARCH_EF.
+	MaxSearchEF int64
+	// MaxSearchProbe is HFRESH_MAX_SEARCH_PROBE.
+	MaxSearchProbe int64
 	// CrossRefDepthLimit is QUERY_CROSS_REFERENCE_DEPTH_LIMIT; the handler
 	// rejects deeper returnReferences nesting than the traverser would.
 	CrossRefDepthLimit int
@@ -83,6 +88,8 @@ type Handler struct {
 	qualifier          namespacing.Qualifier
 	defaultLimit       int64
 	maximumResults     int64
+	maxSearchEF        int64
+	maxSearchProbe     int64
 	crossRefDepthLimit int
 	logger             logrus.FieldLogger
 }
@@ -95,6 +102,8 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		qualifier:          cfg.Qualifier,
 		defaultLimit:       cfg.DefaultLimit,
 		maximumResults:     cfg.MaximumResults,
+		maxSearchEF:        cfg.MaxSearchEF,
+		maxSearchProbe:     cfg.MaxSearchProbe,
 		crossRefDepthLimit: cfg.CrossRefDepthLimit,
 		logger:             cfg.Logger,
 	}
@@ -269,6 +278,14 @@ func (h *Handler) logAPIError(op, collection string, apiErr *APIError) {
 		entry.Errorf("%s failed: %v", op, apiErr.Cause())
 		return
 	}
+
+	var precondition enterrors.ErrModulePrecondition
+	missingPrecondition := errors.As(apiErr.Cause(), &precondition)
+	overloaded := errors.Is(apiErr.Cause(), queryadmission.ErrOverloaded)
+	if missingPrecondition || overloaded {
+		entry.Warnf("%s rejected: %v", op, apiErr.Cause())
+		return
+	}
 	entry.Debugf("%s rejected: %v", op, apiErr.Cause())
 }
 
@@ -368,10 +385,10 @@ const errClassNotFoundMarker = "could not find class"
 // errors.Is/As. This relies on the wrap chain staying %w/Wrapf (never
 // %v/%s), or the typed matches silently degrade to 500.
 //
-// ORDERING: ErrNoVectorizerModule (422), ErrSourceObjectNotFound (400),
-// ErrSourceObjectNoVector (422) and ErrDirtyReadOfDeletedObject (400) must
-// precede ErrQueryVectorization (500) — each arrives wrapped inside the
-// latter.
+// ORDERING: ErrNoVectorizerModule (422), ErrModulePrecondition (422),
+// ErrSourceObjectNotFound (400), ErrSourceObjectNoVector (422) and
+// ErrDirtyReadOfDeletedObject (400) must come before ErrQueryVectorization
+// (500), because each one arrives wrapped inside it.
 func statusFromError(err error) *APIError {
 	var forbidden autherrs.Forbidden
 	if errors.As(err, &forbidden) {
@@ -381,10 +398,15 @@ func statusFromError(err error) *APIError {
 	if errors.As(err, &rateLimit) {
 		return &APIError{Status: http.StatusTooManyRequests, Err: err}
 	}
+	if errors.Is(err, queryadmission.ErrOverloaded) {
+		// server too busy: answer 429 like GraphQL, logAPIError keeps the shard detail in log
+		return &APIError{Status: http.StatusTooManyRequests, Err: enterrors.NewErrRateLimit(), cause: err}
+	}
 
 	var (
 		multiTenancy  objects.ErrMultiTenancy
 		noVectorizer  enterrors.ErrNoVectorizerModule
+		precondition  enterrors.ErrModulePrecondition
 		srcNotFound   enterrors.ErrSourceObjectNotFound
 		srcNoVector   enterrors.ErrSourceObjectNoVector
 		dirtyRead     objects.ErrDirtyReadOfDeletedObject
@@ -405,6 +427,9 @@ func statusFromError(err error) *APIError {
 	case errors.As(err, &noVectorizer):
 		// must stay above ErrQueryVectorization (see func doc)
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
+	case errors.As(err, &precondition):
+		// the module's sentence only; the chain goes to the log
+		return &APIError{Status: http.StatusUnprocessableEntity, Err: precondition, cause: err}
 	case errors.As(err, &srcNotFound):
 		// near-object: the id names no object — a bad body value, like an
 		// unknown targetVector (must stay above ErrQueryVectorization)
@@ -420,7 +445,8 @@ func statusFromError(err error) *APIError {
 	case errors.As(err, &certainty):
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
 	case errors.As(err, &missingIndex):
-		// filter on a property whose inverted index is disabled
+		// filter on a property whose inverted index is disabled, or whose
+		// range index this shard does not serve yet
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
 	case errors.Is(err, distancer.ErrVectorLength):
 		// the query vector (supplied or vectorized) does not have the

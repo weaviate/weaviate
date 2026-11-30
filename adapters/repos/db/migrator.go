@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/flat"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
+	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/router"
 	clusterschema "github.com/weaviate/weaviate/cluster/schema"
@@ -203,7 +204,6 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			}(),
 			LazyLoadShardWarmupMinObjects:       m.db.config.LazyLoadShardWarmupMinObjects,
 			ForceFullReplicasSearch:             m.db.config.ForceFullReplicasSearch,
-			TransferInactivityTimeout:           m.db.config.TransferInactivityTimeout,
 			HaltForTransferTimeout:              m.db.config.HaltForTransferTimeout,
 			LSMEnableSegmentsChecksumValidation: m.db.config.LSMEnableSegmentsChecksumValidation,
 			SkipWriteClassNameOnDisk:            m.db.config.LSMSkipWriteClassNameEnabled,
@@ -941,23 +941,18 @@ func (m *Migrator) ValidateVectorIndexConfigsUpdate(old, updated map[string]sche
 	// file names derive from the name, so "compressed" next to the legacy
 	// vector shares its quantized bucket. Checked here, before the schema
 	// commits; the shard checks again against its own records.
-	owners := make(map[string]string, len(old))
+	var existing, added []string
 	for name, cfg := range old {
 		if vectorIndexHasStorage(cfg) {
-			owners[name] = vectorIndexID(name)
+			existing = append(existing, name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(updated)) {
-		if _, existed := old[name]; existed || !vectorIndexHasStorage(updated[name]) {
-			continue
+		if _, existed := old[name]; !existed && vectorIndexHasStorage(updated[name]) {
+			added = append(added, name)
 		}
-		collisions := vectorIndexCollisionsWith(owners, name, vectorIndexID(name))
-		if len(collisions) > 0 {
-			return vectorIndexCollisionError(name, collisions)
-		}
-		owners[name] = vectorIndexID(name)
 	}
-	return nil
+	return vectormanifest.RefuseCollidingNames(existing, added)
 }
 
 func (m *Migrator) ValidateInvertedIndexConfigUpdate(old, updated *models.InvertedIndexConfig,
