@@ -6149,6 +6149,40 @@ Todos con G = 16, el núcleo de hoy y la regla de huecos enmendada; las completa
 
 **Lo que no es comparable, dicho antes.** Lo de la parte 2. Y que la regla del lote carga 256 postings por vector completado. Los completados de un posting los comparten, pero son lecturas que la simulación cuenta y no cronometra.
 
+#### Sanado por bloques: el coste completo de los votos, con contarlos y con buscar los postings más cercanos a cada vector, y las filas que leería un índice real (pre-registro, 30 de noviembre a las 13:47, por encargo del usuario; antes de escribir su código)
+
+**El encargo** (del usuario, poco después de las 13:43). Si los votos o su combinación con completar quedan dentro de la puerta o cerca, dar su coste completo: CPU y cargas por vector, incluyendo contar los votos (leer las listas de los vecinos y de los vecinos de sus vecinos) y buscar los postings más cercanos a cada vector, que el simulador da aparte. Y decir cuántas filas leería eso en un índice real.
+
+**Lo que el simulador da hoy, leído en el código.**
+- **Contar los votos** va en el tiempo del plan (`planSeconds`): segundos de reloj, en paralelo, mezclados con planificar los bloques y asentar. No entra en ninguna CPU.
+- **Además,** cada ronda recuenta los votos de todos los postings abiertos, también de los que no son semilla en esa ronda. Un trabajador real solo los contaría para la semilla que va a cruzar.
+- **Los postings más cercanos a un vector,** para detectar a los mal cubiertos y para la regla de cobertura, se buscan por fuerza bruta contra todos los centroides. Van en segundos de reloj aparte (`completionDetectSeconds`, `ownNearestPostingsSeconds`), en ninguna CPU. El índice real no hace eso: busca en su grafo de centroides (`centroidIndex.nearest`, con ef 8).
+
+**Cuándo se da** (*mío* qué es «cerca»). Para los brazos con votos que tras la segunda ronda queden dentro de la puerta o a menos de 3 puntos de su límite a 0.95 y de 5 a 0.99. Los votos con umbral 0.25 ya cumplen eso: +7.3 % y +11.6 %. Así que se da, como mínimo, para ellos.
+
+**Qué se añade al simulador.** Solo contadores: ninguna decisión cambia. Las listas y las búsquedas tienen que salir iguales que en la cadena de las 13:35, y lo compruebo con el lector antes de leer nada.
+1. **La CPU de contar los votos,** de usuario y de sistema, aparte de la del plan. Además, qué parte de esos recuentos llegó a planificar un bloque: la CPU que se suma al coste es la de esos, en proporción a las listas que leyeron.
+2. **Las listas leídas para votar,** en el primer salto: las de los recientes, que en el prototipo están en la memoria del trabajador y no se leen, y las de los antiguos, que están en disco.
+3. **Las filas de aristas que eso lee:** los postings distintos de las entradas antiguas del primer salto, por recuento. También los distintos en toda la pasada de una semilla hasta que se asienta, por si el trabajador las guarda entre sus bloques, y cuántas son de postings que el bloque carga de todos modos.
+4. **Buscar los postings más cercanos a cada vector como lo haría el índice:** una búsqueda en el grafo de centroides del índice, con su ef 8 y límite k, cronometrada en CPU y aparte. k es 16 o 32 en la detección, 64 en la regla de cobertura ancha y 256 en la regla del lote. Con cuántos de los k coincide con la fuerza bruta, que es la que sigue decidiendo para que las corridas no cambien.
+
+**El modelo de filas, el del índice tal como está** (`disk-design.md`, v5.0 y v5.3; *mío* aplicarlo aquí).
+- **Cada posting tiene dos filas** en un bucket Set: la de miembros (id y código, 208 B por miembro, unos 49 KB a 1M) y la de aristas (id y aristas por miembro, unos 9.4 KB a 1M). Desde v5.3 la de aristas va contigua a la de miembros.
+- **El mapa vector→posting está en memoria:** saber en qué posting está una arista no lee nada.
+- **Cargar un posting son dos filas,** las de miembros y aristas, en un bloque, en una completación o en una búsqueda. Votar lee solo la fila de aristas de cada posting distinto del primer salto.
+
+**El coste completo, por vector llegado:**
+- **CPU:** la llegada (0.69 ms), los cruces, las completaciones, contar los votos (los recuentos usados) y las búsquedas de los postings más cercanos.
+- **Lecturas:** los postings cargados (bloques y completaciones), y las filas: dos por posting cargado, más las de aristas que leen los votos de postings que no se cargan. Se da en dos casos: si el trabajador no guarda nada entre bloques, y si guarda las filas de la pasada de una semilla.
+- **En bytes,** con los tamaños de fila de arriba.
+
+**Qué corre** (*mío*). Los dos brazos de votos de la parte 2, otra vez, con los contadores: `0.5:hoy:16:votes` y `0.25:hoy:16:votes`. Van al final de la cadena de la parte 2 a 1M, detrás de las dos combinaciones, que llevan ya los contadores.
+
+**Qué espero** (*mío*).
+- **Contar los votos** cuesta entre 0.05 y 0.2 ms de CPU por vector llegado. Buscar 16 o 32 postings en el grafo de centroides, entre 0.03 y 0.1 ms por vector; 256, entre 0.3 y 1 ms. Coinciden con la fuerza bruta en más del 90 %.
+- **Con eso, los votos con umbral 0.25** pasan de 3.3 a entre 3.4 y 3.7 ms por vector. La combinación con completar, a entre 3.5 y 3.9.
+- **Las filas de aristas que leen los votos** son entre 20 y 60 por recuento de una semilla, de 3 a 5 por vector llegado y recuento. Sin guardar nada entre bloques, entre 10 y 30 por vector llegado: entre una y tres veces las filas de los bloques (de 9 a 11 por vector, con 4.3 a 5.6 postings cargados). Guardándolas en la pasada de una semilla, entre un 30 y un 60 % más que las de los bloques. Son filas de 9.4 KB: una carga entera, con sus dos filas, pesa seis veces más.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
