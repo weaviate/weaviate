@@ -356,38 +356,34 @@ func TestUpdate_SeveralNamespaces(t *testing.T) {
 		return db, mapping, tasks
 	}
 
-	t.Run("writes to every namespace land together", func(t *testing.T) {
+	t.Run("writes to every namespace land together, each in its own", func(t *testing.T) {
 		_, mapping, tasks := seeded(t)
 		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
 			if err := batches[0].Put([]byte("body"), []byte{3}); err != nil {
 				return err
 			}
+			if err := batches[1].Put([]byte("only-tasks"), []byte{4}); err != nil {
+				return err
+			}
 			return batches[1].Delete([]byte("title"))
 		})
 		require.NoError(t, err)
-		v, err := mapping.Get([]byte("body"))
-		require.NoError(t, err)
-		assert.Equal(t, []byte{3}, v)
-		v, err = tasks.Get([]byte("title"))
-		require.NoError(t, err)
-		assert.Nil(t, v)
-	})
-
-	t.Run("each batch reaches its own namespace only", func(t *testing.T) {
-		_, mapping, tasks := seeded(t)
-		require.NoError(t, mapping.Put([]byte("body"), []byte{3}))
-		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
-			v, err := batches[1].Get([]byte("body"))
-			if err != nil {
-				return err
-			}
-			assert.Nil(t, v)
-			return batches[1].Put([]byte("only-tasks"), []byte{4})
-		})
-		require.NoError(t, err)
-		v, err := mapping.Get([]byte("only-tasks"))
-		require.NoError(t, err)
-		assert.Nil(t, v)
+		for _, tt := range []struct {
+			ns   *Namespace
+			key  string
+			want []byte
+		}{
+			{ns: mapping, key: "body", want: []byte{3}},
+			{ns: mapping, key: "title", want: []byte{1}},
+			{ns: mapping, key: "only-tasks"},
+			{ns: tasks, key: "only-tasks", want: []byte{4}},
+			{ns: tasks, key: "title"},
+			{ns: tasks, key: "body"},
+		} {
+			v, err := tt.ns.Get([]byte(tt.key))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, v, tt.key)
+		}
 	})
 
 	t.Run("an error rolls back every namespace", func(t *testing.T) {
