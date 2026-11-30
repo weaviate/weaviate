@@ -951,6 +951,31 @@ func TestManifest_OpenRetriesARebuildItCouldNotFinish(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// A rewind that fails stops the load before the source goes, and keeps the
+// task: the kept writes would be lost with it.
+func TestManifest_OpenKeepsARebuildItCouldNotRewind(t *testing.T) {
+	dir := t.TempDir()
+	m := loaded(t, dir, "title")
+	rec, _, err := m.records.Get("title")
+	require.NoError(t, err)
+	rec.PhysicalID, rec.IndexType, rec.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+	require.NoError(t, m.records.Put("title", rec))
+	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+	plant(t, append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...)...)
+	queueDir := filepath.Join(dir, "vectors_title.queue.d")
+	require.NoError(t, os.RemoveAll(queueDir))
+	require.NoError(t, os.WriteFile(queueDir, nil, 0o600))
+
+	_, _, err = m.Open(t.Context(), schemaVectors{"title": enthfresh.NewDefaultUserConfig()}, nil)
+	require.ErrorContains(t, err, "serve the writes kept during the rebuild again")
+	for _, path := range append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...) {
+		assert.DirExists(t, path)
+	}
+	_, ok, err := m.tasks.Get("title")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
 // A refused task stops the load before the valid tasks sorted ahead of it
 // delete anything.
 func TestManifest_OpenRefusesATaskBeforeFinishingAny(t *testing.T) {
