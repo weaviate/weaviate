@@ -651,6 +651,15 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 			kept: "vectors_a-b", removed: []string{"vectors_title"}, rewound: true,
 		},
 		{
+			// the record goes and its storage stays, so the kept writes must not
+			// be served to the next index created under its queue
+			name: "the record names the candidate, gone from the schema", record: func(r record) *record {
+				r.PhysicalID, r.IndexType, r.Config = "a-b", "hfresh", enthfresh.NewDefaultUserConfig()
+				return &r
+			},
+			kept: "vectors_a-b", removed: []string{"vectors_title"},
+		},
+		{
 			name: "dropping", record: func(r record) *record { r.State = "dropping"; return &r },
 			removed: []string{"vectors_title", "vectors_a-b"},
 		},
@@ -711,9 +720,11 @@ func TestManifest_OpenFinishesARebuild(t *testing.T) {
 					assert.DirExists(t, path)
 				}
 			}
-			if tt.kept != "" {
+			if tt.kept != "" && tt.inSchema {
 				assert.Equal(t, tt.kept, entries[1].StorageID)
 				assert.Equal(t, "vectors_title", entries[1].QueueID)
+			}
+			if tt.kept != "" {
 				assert.FileExists(t, chunk)
 				assert.Equal(t, !tt.rewound, pathExists(chunk+".processed"))
 			}
