@@ -6491,6 +6491,100 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Va bajo `caffeinate`,** con la espera de 15 minutos sin uso y la marca puesta.
 - **Cuánto dura** (*mío*): las del 5 % y el 10 % que se corten por estancamiento, un minuto o dos cada una; las de por centroide y las que no se corten, más. Desde cero, entre 20 y 40 minutos cada una. En total, entre 5 y 8 horas.
 
+#### Sanado por bloques: cómo se leen los vectores exactos, una estimación de cruzar solo con el código, una enmienda redactada a los avisos, y de dónde sale cada tiempo de HFresh a 10M (30 de noviembre a las 21:22, por encargo del usuario)
+
+**El encargo** (del usuario, sobre `5fea2ed980`):
+1. Antes de dar el coste con lecturas, decir si los vectores exactos de los cruces se leen uno a uno o como tramo contiguo de un posting con la disposición actual, y dar las lecturas por vector en los dos casos.
+2. Si son uno a uno, estimar cuánta calidad se pierde y cuántas lecturas se ahorran cruzando con el código completo de las filas y leyendo exactos solo para las aristas que se quedan. Solo la estimación, sin lanzar nada.
+3. Redactar, sin aplicarla, una enmienda a la variante por demanda: el aviso de un reciente se quita cuando queda cubierto.
+4. Decir de qué corrida sale cada tiempo de HFresh a 10M y cuál es la limpia.
+
+**1. Con el código de la base, uno a uno.**
+- **Cada vector exacto se lee con su propia lectura posicional:** `exact` en `grow.go`, en `8ed921ed59`, lee 4 × dims bytes en su slot del fichero de vectores. No hay ninguna lectura del tramo de un posting.
+- **La disposición** (`grow_layout.go`) reescribe el fichero con los vectores de cada posting seguidos, en una pasada. Los que llegan después van al final del fichero, en orden de llegada. Con ella, las lecturas de un mismo posting caen cerca en el disco, pero siguen siendo una por vector; y los recientes no están en el tramo de su posting hasta la pasada siguiente.
+
+**Las lecturas por vector llegado, a 1M, acumuladas en las 30 medidas sanadas,** de los contadores de la cadena de las 14:42. Entre paréntesis, con la caché de la pasada de una semilla para las filas de aristas de los votos.
+
+| | la regla del lote al 100 % | votos con umbral 0 y completar |
+| --- | --- | --- |
+| filas de posting, `routing` | 122.6 | 58.0 (27.5) |
+| filas de posting, `none` | 183.9 | 69.7 (39.1) |
+| **uno a uno, como hoy:** vectores exactos de los cruces | 272.9 | 685.7 |
+| de las completaciones | 64.0 | 7.1 |
+| **total en `routing`** | **459.5** | **750.8 (720.2)** |
+| total en `none` | 520.8 | 762.4 (731.9) |
+| bytes en `routing` | 5.7 MB | 5.3 MB (5.0) |
+| **por tramos:** un tramo por posting cruzado en un bloque | 3.9 | 11.2 |
+| completaciones, uno a uno | 64.0 | 7.1 |
+| **total en `routing`** | **190.5** | **76.3 (45.7)** |
+| total en `none` | 251.8 | 88.0 (57.4) |
+| bytes en `routing` | 9.7 MB | 17.7 MB (17.4) |
+
+- **Lo que supone el caso por tramos** (*mío*):
+  - **Un tramo** son los vectores de todos los miembros de un posting, unos 241 a 1M y 1.48 MB, de una vez. Su latencia no está medida.
+  - **Las completaciones se quedan uno a uno:** la regla del lote compara 64 vectores repartidos en 57 postings, y leer sus tramos serían 85 MB.
+  - **Los vectores de los recientes están en la memoria del trabajador.** Una ráfaga del 5 % son 304 MB a 1M, y 1.5 GB a 10M con 768 dimensiones.
+- **Lo que hace falta para el caso por tramos y no existe:**
+  - **Una lectura del tramo,** que el código no tiene.
+  - **Los vectores colocados:** en régimen sostenido, parte de ellos no lo están hasta la pasada siguiente, y la pasada reescribe el fichero entero, que no está contado.
+- **Qué cambia de un caso a otro.**
+  - **Uno a uno,** la regla del lote hace menos lecturas que los votos: 460 frente a 751.
+  - **Por tramos,** al revés: 191 frente a 76. Los votos leen entonces 1.8 veces los bytes, porque cruzan 11 postings por vector y la regla del lote 4.
+  - **Con el código de hoy vale el primer caso.**
+
+**2. Cruzar con el código completo y leer exactos solo para las aristas que se quedan: se puede simular; la estimación es mía y no hay medida que la respalde de cerca.**
+- **El cruce ya calcula la distancia por código** de cada candidato (`estimator.Distance`, con el código completo de la fila, 1 600 bits a 1M). Hoy compara exactos los 32 mejores por código de cada reciente en cada bloque.
+- **La variante, en dos formas:**
+  - **(i)** Las ofertas van con la distancia por código. Cuando la lista de un reciente se asienta, se leen sus entradas para guardar su distancia exacta, sin cambiar quién se queda.
+  - **(ii)** Como el rescore de una query: la lista guarda 32 por código mientras cruza, y al asentarse lee esos 32 y se queda con los 16 mejores por exacta.
+  - **En las dos,** las ofertas inversas a las listas de los antiguos van por código, y cada entrada que se queda lee un vector exacto.
+- **Las lecturas que ahorra.** Los exactos de los cruces pasarían de 273 y 686 por vector llegado a unos 20 a 40: de 16 a 32 por reciente al asentarse, más las entradas inversas que se quedan.
+  - **La regla del lote** pasaría de 460 lecturas a unas 215, un 53 % menos. Le quedan sus 64 exactos de completar y sus 123 filas.
+  - **Los votos con umbral 0 más completar** pasarían de 751 a unas 95, un 87 % menos, y a unas 65 con la caché.
+  - **Con eso, los votos leerían más de dos veces menos que la regla del lote,** también uno a uno.
+- **La calidad que pierde: no hay medida por debajo de R = 64, ni de aristas a 1 536 dimensiones.** Lo que hay:
+  - **A 1 536 dimensiones, con el código completo, 64 exactos bastan para las queries.** Un rescore de 64 da el mismo recall que uno de 512 (0.9511 frente a 0.9512 con ef 20). La búsqueda plana con R = 64 da 0.99 o más en todos los filtros: el top 10 verdadero cae casi siempre dentro de los 64 primeros por código.
+  - **Para las aristas, el barrido de R del lote es a 768 dimensiones.** A 1M, con P = 256, el recall de arista es 0.9461 con R = 64 y 0.9774 con R = 256. A 10M hace falta R = 256 para 0.94: el código de 768 bits ordena peor.
+- **Mi estimación:**
+  - **A 1M, con la forma (ii):** de 0 a +3 % de cargas a 0.95 y de 0 a +6 % a 0.99. **Con la (i),** de +2 a +6 % y de +4 a +12 %.
+  - **A 10M, más:** con la (i) espero que salga de la puerta, y con la (ii) que quede en el borde.
+  - **El margen de los votos con umbral 0 a 0.95 es de 2.2 puntos:** una pérdida del tamaño que estimo para la (ii) puede dejarlos en el borde. La regla del lote tiene 4.7.
+- **Cómo se mediría** (propuesta, no lanzado):
+  - **Primero, una mirada barata sin cadena:** sobre la copia de 1M, para una muestra de vectores, cuántos de los 16 que elige el código entre los candidatos de sus bloques coinciden con los 16 por exacta, con 16 y con 32 por código. Unos 10 minutos.
+  - **Después, si vale la pena,** la forma con un sufijo del brazo, para los dos que completan, con las formas (i) y (ii) a 1M. Cuatro brazos, unas 2.5 horas cronometradas, con su humo antes.
+  - **No cambia nada de lo ya corrido.**
+
+**3. Enmienda redactada, no aplicada: el aviso de un reciente se quita cuando queda sanado, no al entrar en su primer bloque.**
+- **Hoy, leído en el código** (`bench_sim_demand_test.go`):
+  - **Sin `:cover`,** cuando una búsqueda carga un posting, todos sus recientes que siguen en lista provisional la sueltan con sus avisos (`enter`), los cubra o no la búsqueda.
+  - **Con `:cover`,** solo los que cruzan (`enterOne`).
+  - **Por eso, en la pasada pequeña,** a los 0.5 ms del 5 %, 14 746 recientes ya no tenían avisos y solo 74 estaban sanados.
+- **La enmienda:**
+  - **Los avisos de un reciente** (los que su lista provisional dejó en las listas de sus vecinos) **se quedan hasta que queda sanado:** cubierto, agotado o, al final, sin cubrir; con `:old`, cuando lo sana la regla vieja.
+  - **La lista provisional se suelta como hoy, al entrar en su primer bloque,** y desde ahí la hacen los cruces. Para poder quitar los avisos después, el reciente guarda aparte a quién se los dejó.
+  - **Se aplica a todas las corridas de la variante,** también las de bloques por centroide, para que la comparación siga siendo con la misma regla (*mío*).
+  - **Desde cero (`z`):** solo si sus vectores llegan con avisos; lo compruebo al aplicarla.
+  - **Va detrás de una variable,** para que lo ya corrido salga igual, y eso lo compruebo con el lector (`--same`) en el humo.
+- **Cuándo se corre** (*mío* qué es «se estanca igual»). Si en la cadena de esta noche, de las 14 corridas por búsqueda con la regla estrecha desde el 5 % y el 10 % (las búsquedas propias con los tres ef, las queries y las combinadas), más de la mitad se cortan por estancamiento en sus tres primeras medidas, tras salir de la puerta.
+  - **Entonces:** los grupos del 5 % y el 10 % a 1M otra vez, con la enmienda, tras su humo.
+  - **Si no:** no se corre, y lo digo.
+- **Lo que se ve ya en la salida de la cadena,** sin leer sus tablas: el grupo del 5 % acabó a las 21:06. Solo se cortaron por estancamiento dos corridas, las de regla ancha con ef 80 y 160; las otras quince acabaron enteras.
+- **Qué espero si se corre** (*mío*): el punto de partida se queda dentro de la puerta mientras sana, porque los recientes siguen encontrables por sus avisos. Las corridas no se cortan por estancamiento, y la CPU de sanar casi no cambia.
+
+**4. HFresh a 10M: de qué corrida sale cada cifra, y cuál es la limpia.**
+
+| cifra | corrida | escritores | condiciones |
+| --- | --- | --- | --- |
+| **79 min: 48 de inserts y 31 de mantenimiento** | el build de la sesión de v4.0, archivado el 22 (`a4ba4607bd`; `testdata/bench/v4.0/10m/wikidpr-10m-hfresh-build-manifest.json`), con `TestHFreshDiskBuild` | 10 | **con otra sesión usando la máquina,** dicho al publicarla: vale como orden de magnitud |
+| **37.5 min hasta el último insert y 54.9 con las colas vacías** | el arnés de inserts del 28, de 18:55 a 19:55 (`TestHFreshDiskInserts`; `testdata/bench/hfresh-10m-inserts/`), pre-registrada a las 14:42 y publicada a las 23:23 | 8 | **limpia:** la marca puesta, la espera de 15 minutos sin uso y `caffeinate`. Al acabar, el Mac llevaba 31 284 s sin uso, y el registro de `pmset` no tiene ningún sueño ni despertar en esa hora. |
+
+- **La limpia es la del 28:** 37 min 27 s (4 450 inserts por segundo) y 54 min 53 s (3 036 por segundo). Es además la del mismo arnés y los mismos 8 llamadores que nuestro crecimiento.
+- **Tampoco serían iguales con la máquina libre:**
+  - **El build de v4.0** usaba 10 escritores, y su mantenimiento cuenta también las rondas de búsqueda que su arnés repite hasta que no queda ningún merge.
+  - **El del 28** deja el grafo de centroides sin limpiar: 146 015 marcas de borrado.
+  - **En los dos,** los vectores exactos se escriben antes de arrancar el reloj. El 28 eso fueron 207 s; contándolos, salen 4 074 y 2 857 por segundo.
+- **El RFC y el deck no los tengo aquí, y no los he tocado.** La cifra limpia para ellos es la del 28, con su nota de que los vectores exactos van fuera del reloj.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
