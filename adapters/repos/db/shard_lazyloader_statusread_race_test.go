@@ -36,8 +36,7 @@ type statusReadHits struct {
 }
 
 func (h *statusReadHits) record(op string, err error, status string) {
-	if errors.Is(err, errShardBusy) ||
-		(err == nil && (status == storagestate.StatusReady.String() || status == storagestate.StatusLazyLoading.String())) {
+	if errors.Is(err, errShardBusy) || (err == nil && status == storagestate.StatusReady.String()) {
 		return
 	}
 	h.hits.Add(1)
