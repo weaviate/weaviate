@@ -23,6 +23,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
@@ -66,7 +67,7 @@ func forceLoad(t *testing.T, f *unloadFixture) {
 	release()
 }
 
-func newColdStatusFixture(t *testing.T, multiTenant, collector bool) *unloadFixture {
+func newColdStatusFixture(t *testing.T, multiTenant, collector bool, classOpts ...func(*models.Class)) *unloadFixture {
 	t.Helper()
 	const className = "ColdStatus"
 	u := newFakeShardUnloader()
@@ -79,6 +80,10 @@ func newColdStatusFixture(t *testing.T, multiTenant, collector bool) *unloadFixt
 		state = NewMultiTenantShardingStateBuilder().WithTenant("tenant1", models.TenantActivityStatusHOT).Build()
 		class.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
 		schemaClass.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+	}
+	for _, opt := range classOpts {
+		opt(class)
+		opt(schemaClass)
 	}
 	repo, migrator, schemaGetter := newLazyLoadRepo(t, state, opts...)
 	t.Cleanup(func() {
@@ -491,4 +496,35 @@ func TestUsageLimitCountsIdleUnloadedShards(t *testing.T) {
 	var limitErr *usagelimits.LimitExceededError
 	require.ErrorAs(t, err, &limitErr)
 	require.False(t, full.lazy.isLoaded())
+}
+
+func flatBQ(class *models.Class) {
+	cfg := entflat.NewDefaultUserConfig()
+	cfg.BQ.Enabled = true
+	class.VectorIndexType = "flat"
+	class.VectorIndexConfig = cfg
+}
+
+func TestIdleUnloadedShardReportsCompressionAsAReloadWould(t *testing.T) {
+	tests := []struct {
+		name     string
+		class    []func(*models.Class)
+		wantComp bool
+	}{
+		{name: "uncompressed"},
+		{name: "compressed", class: []func(*models.Class){flatBQ}, wantComp: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, false, true, tt.class...)
+			f.put(t)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			cold, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			require.False(t, cold.Loaded)
+			forceLoad(t, f)
+			live, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			require.Equal(t, tt.wantComp, live.Compressed)
+			require.Equal(t, live.Compressed, cold.Compressed)
+		})
+	}
 }
