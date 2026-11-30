@@ -270,4 +270,22 @@ func TestRealIndexUnloadsIdleShards(t *testing.T) {
 	r.requireTenantsUnchanged(t)
 }
 
+func TestRealIndexCountsUnloadedShards(t *testing.T) {
+	logger, _ := logrustest.NewNullLogger()
+	idle := runtime.NewDynamicValue(time.Duration(0))
+	u := New(Config{Logger: logger, Knobs: realKnobs(func(k *testKnobs) { k.idleTTL = idle })})
+	r := newRealDB(t, u, 4)
+	for _, tenant := range r.tenants {
+		r.put(t, tenant)
+	}
+	set(t, idle, time.Second)
+	u.RefreshConfig()
+	require.Eventually(t, func() bool { return r.loaded(t) == 0 }, 30*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		n, err := r.repo.LocalObjectCount(context.Background(), "")
+		return err == nil && n == 4
+	}, 10*time.Second, 20*time.Millisecond, "the usage limit counts the objects of unloaded shards")
+	require.Zero(t, r.loaded(t))
+}
+
 var _ db.ShardUnloader = (*Collector)(nil)

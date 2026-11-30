@@ -23,6 +23,8 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
+	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
 // statusSurfaces is every read of a shard's status that must not load it.
@@ -374,4 +376,121 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 			require.Equal(t, live, got)
 		})
 	}
+}
+
+type countSurfaces struct {
+	NodeCount, NodeTotal, Local int64
+}
+
+func readCountSurfaces(t *testing.T, f *unloadFixture) countSurfaces {
+	t.Helper()
+	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	local, err := f.index.db.LocalObjectCount(testCtx(), "")
+	require.NoError(t, err)
+	return countSurfaces{NodeCount: node.ObjectCount, NodeTotal: total, Local: local}
+}
+
+func putN(t *testing.T, f *unloadFixture, n int) {
+	t.Helper()
+	for range n {
+		f.put(t)
+	}
+}
+
+func primeColdCount(t *testing.T, f *unloadFixture) {
+	t.Helper()
+	_, err := f.lazy.ObjectCountAsync(testCtx())
+	require.NoError(t, err)
+}
+
+func TestIdleUnloadedShardCountsWhatAReloadWould(t *testing.T) {
+	tests := []struct {
+		name        string
+		multiTenant bool
+		arm         func(t *testing.T, f *unloadFixture)
+	}{
+		{name: "plain"},
+		{name: "plain, multi tenant", multiTenant: true},
+		{name: "manual READONLY", arm: setManualStatus(storagestate.StatusReadOnly)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, tt.multiTenant, true)
+			putN(t, f, 5)
+			if tt.arm != nil {
+				tt.arm(t, f)
+			}
+			for range 2 {
+				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+				primeColdCount(t, f)
+				cold := readCountSurfaces(t, f)
+				require.Equal(t, countSurfaces{NodeCount: 5, NodeTotal: 5, Local: 5}, cold)
+				forceLoad(t, f)
+				require.Equal(t, readCountSurfaces(t, f), cold)
+			}
+		})
+	}
+}
+
+func TestShardNotIdleUnloadedIsNotCountedCold(t *testing.T) {
+	tests := []struct {
+		name      string
+		collector bool
+		run       func(t *testing.T, f *unloadFixture)
+	}{
+		{name: "never loaded", collector: true, run: func(*testing.T, *unloadFixture) {}},
+		{name: "shut down, not idle unloaded", collector: true, run: func(t *testing.T, f *unloadFixture) {
+			putN(t, f, 5)
+			require.NoError(t, f.lazy.Shutdown(testCtx()))
+			primeColdCount(t, f)
+		}},
+		{name: "collector off, shut down", run: func(t *testing.T, f *unloadFixture) {
+			putN(t, f, 5)
+			require.NoError(t, f.lazy.Shutdown(testCtx()))
+			primeColdCount(t, f)
+		}},
+		{name: "idle unloaded, count not read yet", collector: true, run: func(t *testing.T, f *unloadFixture) {
+			putN(t, f, 5)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+		}},
+		{name: "count read, then a copy renamed in", collector: true, run: func(t *testing.T, f *unloadFixture) {
+			putN(t, f, 5)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			primeColdCount(t, f)
+			f.lazy.blockLoad(errors.New("copy in progress"))
+			f.lazy.clearLoadBlock()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, false, tt.collector)
+			tt.run(t, f)
+			require.False(t, f.lazy.isLoaded())
+			require.Equal(t, countSurfaces{}, readCountSurfaces(t, f))
+		})
+	}
+}
+
+func TestUsageLimitCountsIdleUnloadedShards(t *testing.T) {
+	u := newFakeShardUnloader()
+	f := newAddPropertyLazyFixture(t, "UsageLimit", multiShardState(), withShardUnloader(u))
+	var names []string
+	shards := f.coldShards(t)
+	for name := range shards {
+		names = append(names, name)
+	}
+	full := &unloadFixture{addPropertyLazyFixture: f, unloader: u, name: names[0], lazy: shards[names[0]]}
+	other := &unloadFixture{addPropertyLazyFixture: f, unloader: u, name: names[1], lazy: shards[names[1]]}
+	putN(t, full, 5)
+	require.True(t, full.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	primeColdCount(t, full)
+	f.index.usageLimits = usagelimits.NewManager(usagelimits.Config{MaxObjectsCount: runtime.NewDynamicValue(5)}, f.index.db)
+
+	shard, release, err := f.index.GetShard(testCtx(), other.name)
+	require.NoError(t, err)
+	defer release()
+	err = shard.PutObject(testCtx(), testObject(f.index.Config.ClassName.String()))
+	var limitErr *usagelimits.LimitExceededError
+	require.ErrorAs(t, err, &limitErr)
+	require.False(t, full.lazy.isLoaded())
 }
