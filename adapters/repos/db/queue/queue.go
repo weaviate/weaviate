@@ -794,12 +794,11 @@ func (q *DiskQueue) Retain() error {
 }
 
 // Rewind serves every kept chunk again, in order, ahead of what is still
-// queued. A running queue must be retained, not held by a backup, and paused
-// with no batch left: a batch finishing after the rewind would tombstone its
-// chunk out of the replay. On a queue not initialized yet it only
-// makes the kept chunks ordinary ones for Init, which would delete them
-// otherwise; that is how a restart resumes one. Doing it twice replays at most
-// what a backup kept in between. The retention stays until ReleaseRetention,
+// queued. The queue must be initialized, retained, not held by a backup, and
+// paused with no batch left. A batch finishing after the rewind would
+// tombstone its chunk out of the replay. A folder no queue opened yet is
+// rewound with RewindDir. Doing it twice replays at most what a backup kept in
+// between. The retention stays until ReleaseRetention,
 // which must not overlap it: a release deleting would take what it re-queues,
 // so the retention's one owner calls them in sequence.
 func (q *DiskQueue) Rewind() error {
@@ -807,33 +806,65 @@ func (q *DiskQueue) Rewind() error {
 	q.rmLock.Lock()
 	defer q.rmLock.Unlock()
 
-	live := q.r != nil
-	if live && !q.retained {
+	if q.r == nil {
+		return errors.New("queue not initialized, use RewindDir")
+	}
+	if !q.retained {
 		return errors.New("queue not retained")
 	}
-	if live && !q.scheduler.IsQueueIdle(q.id) {
+	if !q.scheduler.IsQueueIdle(q.id) {
 		return errors.New("queue not paused, or a batch is still running")
 	}
 	// a backup may be copying the chunks this would move or re-queue
-	if live && q.maintenanceMode.Load() {
+	if q.maintenanceMode.Load() {
 		return errors.New("queue in maintenance mode")
 	}
 
-	entries, err := os.ReadDir(q.dir)
+	refs, listed, err := rewindDir(q.dir, q.keptChunkRef)
+	if listed {
+		q.countRewound(q.r.rewind(refs))
+	}
+	return err
+}
+
+// countRewound adds the chunks a rewind put back to the queue's size and disk
+// usage.
+func (q *DiskQueue) countRewound(added []chunkRef) {
+	q.m.Lock()
+	defer q.m.Unlock()
+	for _, ref := range added {
+		q.recordCount += ref.count
+		q.diskUsage += int64(ref.size)
+	}
+	q.metrics.DiskUsage(q.diskUsage)
+	q.metrics.Size(q.recordCount)
+}
+
+// RewindDir is Rewind for the queue folder dir before any queue opens it:
+// the kept chunks become ordinary ones, which Init would delete otherwise.
+func RewindDir(dir string) error {
+	_, _, err := rewindDir(dir, nil)
+	return err
+}
+
+// rewindDir removes dir's tombstones, durably. With refFor, it also returns
+// what each kept chunk that still holds tasks counts for. listed is false
+// when dir is missing or could not be read, so nothing was rewound.
+func rewindDir(dir string, refFor func(path string) (chunkRef, bool, error)) (refs []chunkRef, listed bool, err error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if stderrors.Is(err, fs.ErrNotExist) {
-			return nil
+			return nil, false, nil
 		}
-		return errors.Wrap(err, "failed to read directory during rewind")
+		return nil, false, errors.Wrap(err, "failed to read directory during rewind")
 	}
 
-	var refs []chunkRef
 	var errs []error
 	for _, entry := range entries {
 		if !processedChunkFilePattern.MatchString(entry.Name()) {
 			continue
 		}
-		tombstonePath := filepath.Join(q.dir, entry.Name())
+		tombstonePath := filepath.Join(dir, entry.Name())
 		path := strings.TrimSuffix(tombstonePath, ".processed")
 		// a hard link from quarantineKeptChunk would make the rename of the
 		// chunk's next quarantine a no-op, leaving it to break a later Init
@@ -847,8 +878,8 @@ func (q *DiskQueue) Rewind() error {
 		}
 		var ref chunkRef
 		var ok bool
-		if live {
-			ref, ok, err = q.keptChunkRef(path)
+		if refFor != nil {
+			ref, ok, err = refFor(path)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -864,23 +895,11 @@ func (q *DiskQueue) Rewind() error {
 		}
 	}
 	// a tombstone back after a crash would delete a chunk not replayed yet
-	err = diskio.Fsync(q.dir)
+	err = diskio.Fsync(dir)
 	if err != nil {
 		errs = append(errs, errors.Wrap(err, "failed to sync directory"))
 	}
-
-	if live {
-		added := q.r.rewind(refs)
-		q.m.Lock()
-		for _, ref := range added {
-			q.recordCount += ref.count
-			q.diskUsage += int64(ref.size)
-		}
-		q.metrics.DiskUsage(q.diskUsage)
-		q.metrics.Size(q.recordCount)
-		q.m.Unlock()
-	}
-	return stderrors.Join(errs...)
+	return refs, true, stderrors.Join(errs...)
 }
 
 // keptChunkRef reads what a kept chunk counts for. ok is false when it holds
