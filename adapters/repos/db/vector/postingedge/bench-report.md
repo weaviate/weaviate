@@ -6923,6 +6923,63 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **En un bloque con K = 16, entre 0.80 y 0.90:** 0.8105, dentro.
 - **A 10M, sobre cuatro bloques con K = 32, entre 0.80 y 0.90:** 0.8521, dentro. **La intermedia, entre 0.85 y 0.93:** 0.9344, algo por encima. **El K que llega a 0.94, entre 48 y 128:** 60, dentro.
 
+#### Sanado por bloques, cruzar por código: los cuatro brazos (pre-registro, 1 de diciembre a las 00:15; la mirada barata los deja correr; antes de escribir su código)
+
+**El encargo** (del usuario, el 30 a las 21:3x, con su enmienda de las 21:51). Si con K = 32 sobre los cuatro bloques se recupera al menos el 0.94 de los 16 más cercanos por distancia exacta a 1M, corren los cuatro brazos: la regla del lote al 100 % y los votos con umbral 0 más completar, cada uno con las formas (i) y (ii) de las 21:22. Se recuperó el 0.9691.
+
+**Qué se corre, a 1M,** en el régimen de la parte 2, el de la cadena b de las 14:42: los mismos bloques, ráfagas, rondas, medidas, paradas y referencias.
+
+| brazo | qué es |
+| --- | --- |
+| `0.5:hoy:16:batch=100:code32` | la regla del lote al 100 %, forma (ii) |
+| `0.5:hoy:16:batch=100:code16` | la regla del lote al 100 %, forma (i) |
+| `0:hoy:16:votes:complete=16/1:code32` | votos con umbral 0 más completar, forma (ii) |
+| `0:hoy:16:votes:complete=16/1:code16` | votos con umbral 0 más completar, forma (i) |
+
+**Las dos formas,** como se escribieron a las 21:22, con lo que aquella definición no fija (*mío*):
+- **Solo cruzan los recientes,** como hoy. Cada reciente que cruza ordena por código los candidatos del bloque y se queda con los 32 primeros, como hoy, pero no compara ninguno exacto.
+- **Lo que se ofrece a un reciente va a su depósito, no a su lista:**
+  - el depósito es de K por distancia por código, con K = 16 en la forma (i) y 32 en la (ii);
+  - se vacía al llegar el vector;
+  - no repite vectores, y uno nuevo entra si queda sitio o si está más cerca que el peor, al que sustituye.
+- **Lo que se ofrece a un antiguo va a su lista** y se decide por la distancia por código frente a las exactas de la lista. Si entra, se lee su vector exacto (una lectura) y se guarda con su distancia exacta.
+- **Al asentarse un reciente,** antes de completar con la regla del lote donde la hay, se lee exacto cada vector de su depósito (una lectura cada uno) y se ofrece a su lista por su distancia exacta. Lo demás del asentado no cambia.
+  - **En la forma (ii)** la lista se queda con los 16 mejores por exacta de los 32: es el rescore de una query.
+  - **En la (i)** entran los mismos 16 que eligió el código, ya con su distancia exacta.
+- **La distancia por código de un par** es la del vector que cruza contra el código del otro, y vale para las dos direcciones.
+- **Los votos leen el depósito de un reciente en lugar de su lista,** entero: 32 entradas en la forma (ii).
+- **La regla de parada** cuenta como entradas las que entran en un depósito, como hoy cuenta las que entran en una lista.
+- **La CPU de sanar** lleva dentro las lecturas al asentarse, medidas con `getrusage` alrededor de ellas, como la de completar.
+- **Contadores nuevos,** por vector llegado: las lecturas exactas al asentarse y las de las entradas inversas. Con ellos, las lecturas uno a uno: filas de posting más exactos de los cruces más exactos de completar, como en la sección de las 21:22.
+
+**Sin brazos de control** (*mío*).
+- **Los brazos exactos son los de la cadena b,** del mismo binario salvo el código nuevo.
+- **En el humo a 100k,** con `part2.py --same`, los brazos sin sufijo tienen que dar las mismas listas y búsquedas que antes del cambio, en todas las medidas.
+- **No es la misma sesión:** la CPU se compara con la de las 14:42, y lo digo al leerla.
+
+**Cómo se lee.**
+- **Una forma completa** con la regla de la parte 2: ninguna pareja de medidas sanadas seguidas fuera del 5 % a 0.95 y del 10 % a 0.99, desde b10 hasta las 20 rondas, con una CPU acumulada por vector por debajo de los 9.4 ms de un insert de hoy.
+- **De cada brazo:**
+  - su CPU por vector llegado, y sus lecturas uno a uno por vector llegado, en `routing` y en `none`;
+  - cargas a 0.95 y a 0.99 y recall con ef fijo, ronda a ronda, frente a hoy y frente a su brazo exacto de la cadena b.
+- **Responde a la pregunta del usuario de las 21:2x:** cuánta calidad pierde cada forma y cuántas lecturas ahorra.
+- **Para la recomendación de forma,** al cerrar las partes 1 a 4: una forma que complete entra como candidata con su coste con lecturas, no pre-registrado, como se dijo a las 20:29.
+- **A 10M,** en la fase de 10M, corren las formas que completen a 1M. La mirada barata ya dice que allí, con K = 32, se pierde un 15 % de los 16 más cercanos.
+
+**Qué espero** (*mío*).
+- **Forma (ii):** completa con los dos brazos. Cargas a 0.95 de 0 a +3 % sobre su brazo exacto en las rondas, y el recall con ef 20 a menos de 0.002.
+- **Forma (i):**
+  - **Con la regla del lote, completa:** tiene 4.7 puntos de margen a 0.95.
+  - **Con los votos, en el borde:** de +2 a +6 % sobre su brazo exacto, con 2.2 puntos de margen.
+- **Lecturas uno a uno:**
+  - **la regla del lote,** de 460 a unas 215 con la (i) y unas 230 con la (ii);
+  - **los votos,** de 751 a unas 95 y unas 110.
+- **CPU:** parecida a la de su brazo exacto. Hoy las comparaciones exactas son una parte pequeña del cruce, y la forma (ii), con depósitos de 32, mete más entradas y tarda más en asentarse: de −10 a +20 %.
+
+**Coste y orden.** Los cuatro brazos uno tras otro en una cadena, unas 3 horas por lo que tardaron sus brazos exactos (45 y 51 minutos):
+- **antes,** el humo a 100k y la invocación exacta en pequeño a 1M;
+- **la cadena,** con la marca puesta, la espera de 15 minutos sin uso y `caffeinate`. Lo tocado se repite.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
