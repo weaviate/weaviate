@@ -101,15 +101,27 @@ func (f *fakeSchemaManager) GetClass(ctx context.Context, principal *models.Prin
 	name string,
 ) (*models.Class, error) {
 	f.GetClassCalls = append(f.GetClassCalls, name)
+	return f.findClass(name), f.GetschemaErr
+}
+
+func schemaWithClasses(names ...string) schema.Schema {
+	classes := make([]*models.Class, len(names))
+	for i, name := range names {
+		classes[i] = &models.Class{Class: name}
+	}
+	return schema.Schema{Objects: &models.Schema{Classes: classes}}
+}
+
+func (f *fakeSchemaManager) findClass(name string) *models.Class {
 	if f.GetSchemaResponse.Objects == nil {
-		return nil, f.GetschemaErr
+		return nil
 	}
 	for _, class := range f.GetSchemaResponse.Objects.Classes {
 		if class.Class == name {
-			return class, f.GetschemaErr
+			return class
 		}
 	}
-	return nil, f.GetschemaErr
+	return nil
 }
 
 func (f *fakeSchemaManager) GetConsistentClass(ctx context.Context, principal *models.Principal,
@@ -146,12 +158,9 @@ func (f *fakeSchemaManager) GetCachedClassNoAuth(ctx context.Context, names ...s
 	return f.GetCachedClass(ctx, nil, names...)
 }
 
+// ReadOnlyClass ignores GetschemaErr, as the local schema read it stands in for cannot fail.
 func (f *fakeSchemaManager) ReadOnlyClass(name string) *models.Class {
-	c, err := f.GetClass(context.TODO(), nil, name)
-	if err != nil {
-		return nil
-	}
-	return c
+	return f.findClass(name)
 }
 
 func (f *fakeSchemaManager) AddClass(ctx context.Context, principal *models.Principal,
