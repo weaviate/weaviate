@@ -4799,7 +4799,7 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Lo que no es comparable.** Las tres corridas son de tres noches, con memoria de la máquina distinta en cada una; solo los millones de la regla comparan código con código. El índice de esta noche queda en disco (38.7 GB) y no se ha abierto para nada más.
 
-#### Mejora incremental por bloques: cómo se presenta el resultado, y con qué supuestos se traduce a tiempo (orden del usuario del 30 de noviembre a las 06:25; escrito a las 06:35, antes de leer los resultados)
+#### Mejora incremental por bloques: cómo se presenta el resultado, y con qué supuestos se traduce a tiempo (orden del usuario del 30 de noviembre a las 06:25; escrito a las 06:28, antes de leer los resultados)
 
 **Dónde está la cadena al escribir esto.** 1M acabó a la 01:40 y 10M va por su cuarto grupo. De los resultados solo he visto una línea del fichero de decisión de 1M (bloques de 8, prefiltro, el 5 % reciente). Los supuestos de abajo se escriben sin haber leído ninguna curva.
 
