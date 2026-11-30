@@ -30,7 +30,7 @@ Four things of it matter below:
 
 ## Where the new mode departs
 
-The mode is in the index that grows (`growIndex.heal`: `grow_heal.go` for its state and the arrival, `grow_heal_block.go` for the crossing and its apply, `grow_heal_demand.go` for the blocks a search chooses), and what drives it in the index a shard opens (`persistent_heal.go`), as the cleanup and the refresh are split today.
+The mode is in the index that grows (`growIndex.heal`: `grow_heal_rules.go` for its config and the rules of the lists, `grow_heal.go` for its state and the arrival, `grow_heal_block.go` for the crossing and its apply, `grow_heal_demand.go` for the blocks a search chooses), and what drives it in the index a shard opens (`persistent_heal.go`), as the cleanup and the refresh are split today.
 
 | step | today | with block healing |
 |---|---|---|
@@ -108,12 +108,12 @@ A block (`healBlock`) is a set of postings, who of their members ranks, and whom
 
 | step | lock | what |
 |---|---|---|
-| pick | `mu` for reading, and `growHeal.pickMu` | the postings of the block; they are taken (`busy`), so that no other block in flight has them |
+| pick | `mu` for reading, and `growHeal.pickMu` | `growHeal.pickAny`: the postings of the block; they are taken (`busy`), so that no other block in flight has them |
 | load | `mu` for reading, a few postings a hold (`healLoadStep`) | `healBlock.loadSome`: the rows of the postings, and of every member a copy of what the crossing reads of it: its list, whether it is recent or marked deleted, its holes, its 16 nearest if it has them |
 | read | `mu` for reading, a few hundred vectors a hold (`healReadStep`) | `healBlock.readSome`: the exact vectors the kernel asks for, and after it those of the candidates it kept, with the distances of the edges of the old ones among them |
 | rank | **none** | `healBlock.rank`: the kernel, over what was loaded |
 | offer | **none** | `healBlock.offer`: the exact comparisons, and the offers, over the copies of the lists |
-| apply | `writeMu`, then `mu` for writing | `growHeal.apply`: the block is checked against what changed since it was picked and, if nothing did, one step of the journal writes the lists that changed and the bytes of `heal.u8` that changed; then what the block did is noted in memory |
+| apply | `writeMu`, then `mu` for writing | `growHeal.apply`: the block is checked against what changed since it was picked and, if nothing did, one step of the journal writes the lists that changed and the bytes of `heal.u8` that changed; then what the block did is noted in memory. It is one hold of the index, as that of a batch of inserts (`beginHold`): the rows it writes because what waits is past its budget have the quota of one |
 | release | `pickMu` | its postings are free again |
 
 - **The block holds `mu` only while it reads the index, and never for long.** The kernel and the exact comparisons, which are nearly all its CPU, run over its own copies with no lock: next to the searches, the plans of the arrivals, their writes, and the other workers.
@@ -201,7 +201,7 @@ A query triggered a crossing if its record had somebody to rank once loaded (`Qu
 
 ### The searches of the worker's own
 
-`growHeal.pickOwn`: the recent vector that waits longest (`growHeal.line`, in the order they came; after a restart, in the order of their doc ids) is the query of the ordinary search of the index (`growIndex.searcher`), with `healConfig.demandEF` as its ef if it is set, and no rescore: its answer is not used, only what it loaded (`diskSearchStats.Loaded`). That is the block, and from there it is a record like any other. A vector that is still recent after its crossing goes to the end of the line.
+`growHeal.pickOwn`: the recent vector that waits longest (`growHeal.line`, in the order they came; after a restart, in the order of their doc ids) is the query of the ordinary search of the index (`growIndex.searcher`), with `healConfig.demandEF` as its ef if it is set, and no rescore: its answer is not used, only what it loaded (`diskSearchStats.Loaded`). That is the block, with the posting of the vector itself whatever the search loaded (*mine*: the vector is healed by what it ranks, and a search that did not load its posting would leave it waiting for ever), and from there it is a record like any other. A vector that is still recent after its crossing goes to the end of the line.
 
 **Its locks:** the search runs in the goroutine of the worker with `mu` held for reading, exactly as a query does, for as long as a query holds it, and writes nothing. It lets go of `mu` before the block is loaded: the index may change between the two, and the block then holds the postings of the search that are still live. Reading the vector of the query is one read of the file of the vectors under that same hold.
 
@@ -294,7 +294,7 @@ And by pass, for every block applied:
 | how far a posting went before it settled | `Settled`, `SettledVectors`, `SettledPairs`, `SettledPairsMax`, `SettledBlocks`, `SettledByCap`; `healConfig.onSettle` gives each, for a distribution |
 | the arrival | `Companions`, `Endpoints`, `ProvisionalEdges`, `Notices`, `ArrivalsReplanned`, `ArrivalRows` |
 | the search | `NoticedLoads`, `NoticeEdges` |
-| records taken and dropped | `RecordsQueued`, `RecordsDropped`, `RecordsTaken`, `RecordsEmpty` |
+| records taken and dropped | `RecordsQueued`, `RecordsDropped`, `RecordsTaken`, `RecordsEmpty`, and `RecordsWaiting` for those in line now |
 | queries that triggered a crossing | `QueriesCrossed` |
 | the searches of the worker | `OwnSearches`, `OwnSearchLoads`, `OwnSearchTime` |
 | vectors crossed and healed by demand | `DemandRecent`, `DemandBad` for those that ranked; `DemandHealed`, `DemandTried` for the recent ones healed and the badly connected ones tried in vain; `DemandEntered` |
@@ -311,7 +311,7 @@ What reading the code and the report did not settle.
 5. **The nearest postings are those of the centroid graph:** approximate, by squared L2, kept by posting and stale after the splits around it. A posting the graph misses is never crossed with. The simulation has the exact ranks.
 6. **A split crosses again more than it needs.** The halves start with nothing crossed, and their parent is remembered only on the side of whoever crossed it. A merge moves members that were crossed and are crossed again.
 7. **The pick is a scan of the open postings under a mutex,** and asks the centroid graph inside it. With 40 000 open postings and 8 workers it is tens of milliseconds a second of one core, by count; `PickTime` tells. A heap by the policy would take it away.
-8. **The apply of a block writes rows with the index held for writing,** as an insert does when a posting reaches its 64 changes, and a block can fill several postings at once: a block by demand, of dozens of postings, the more so. What a query waits for the index then is the measure of `next` ("la parada de 345 ms"), and is not measured here. A quota of rows a hold is there for the budget (`budgetRows`) and not for this.
+8. **The apply of a block writes rows with the index held for writing,** as an insert does when a posting reaches its 64 changes, and a block can fill several postings at once: a block by demand, of dozens of postings, the more so. What a query waits for the index then is the measure of `next` ("la parada de 345 ms"), and is not measured here. The quota of rows a hold (`budgetRows`) holds for those the budget asks for, and not for these.
 9. **A block that is dropped is computed again, whole.** Every mark of a member of a block in flight, every step of the cleanup over one of its postings and every split of one drops it. A block of the centroids is in flight for tens of milliseconds; one by demand, with a thousand vectors ranking over ten thousand, for a second or more, by the kernel times of the report, over dozens of postings: under an ingest that splits a posting every few milliseconds it may rarely get to its apply. Nothing bounds it, and `BlocksAborted` tells. A block by demand cut into parts by its ranking vectors is the fix at hand.
 10. **The distances of a provisional list are estimates,** in the bucket where every other distance is exact. Nothing compares against them while the vector is recent, and its first crossing replaces them. The cleanup appends substitutes with exact distances after them, and a vector that is marked deleted while provisional keeps them for as long as it stays: only a substitute is ever taken from its list.
 11. **The holes are an approximation of the capacity of the simulation.** They exist only from the day the mode is on, a list of today that was short from its insert has none, six bits hold up to 63, and whether a list made by blocks should count its entries of its own posting towards its 16 once it is old is my reading of "sus 16 entradas".
@@ -324,5 +324,5 @@ What reading the code and the report did not settle.
 18. **Nobody flushes after the worker** but the worker: it flushes the index every `healFlushEvery` blocks and when it has no work, as the passes of today do. The journal holds every block until then.
 19. **An old vector with no edge is found only by the way.** The index knows, without reading a row, which postings hold a recent vector and which a list with holes; it does not know which hold an old vector whose list is empty. Such a vector ranks when a record that has somebody else to heal loads its posting, and a query that loads only postings of old vectors with no edge triggers nothing. Counting them by posting means reading every row once, when the index opens.
 20. **A query pays for the record while anything waits to be healed,** and what it pays is not measured. A record is the postings of one query: two queries that load the same postings are two blocks, and the second finds less to do, at the price of loading them.
-21. **What a pass takes when more than one kind of block is on is mine,** and so is not counting a crossing by demand as a crossing of pairs. The simulations of the variant measure each kind alone, and then the queries first and the worker's searches for the rest.
+21. **What a pass takes when more than one kind of block is on is mine,** and so is not counting a crossing by demand as a crossing of pairs. The simulations of the variant measure each kind alone, and then the queries first and the worker's searches for the rest. The third policy of the investigation, the open posting the queries load most, is not coded: it needs a count by posting kept up on the way of every query, which the records could feed.
 22. **The search of the worker runs with no rescore.** What it loads is what the ordinary search loads, since the rescore comes after the last posting; what it costs is less than what a query costs, and the CPU the simulation counts for it is that of a whole search.

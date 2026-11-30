@@ -1053,10 +1053,31 @@ type healHold func(do func() error) error
 func healDirect(do func() error) error { return do() }
 
 // pickAny returns the next block a worker crosses, nil if there is nothing
-// to cross now: a block of the centroids. The caller holds what a search
-// holds.
+// to cross now. What a query handed over goes first. Otherwise a block of the
+// centroids, or a search of the worker's own where those are on: in turns,
+// each taking the place of the other when it has nothing. The caller holds
+// what a search holds.
 func (h *growHeal) pickAny(ctx context.Context) (*healBlock, error) {
-	return h.pick(ctx)
+	if b := h.pickRecord(); b != nil {
+		return b, nil
+	}
+	if !h.cfg.demandSearches {
+		return h.pick(ctx)
+	}
+	h.pickMu.Lock()
+	h.turn++
+	own := h.turn%2 == 1
+	h.pickMu.Unlock()
+	if own {
+		if b, err := h.pickOwn(ctx); b != nil || err != nil {
+			return b, err
+		}
+		return h.pick(ctx)
+	}
+	if b, err := h.pick(ctx); b != nil || err != nil {
+		return b, err
+	}
+	return h.pickOwn(ctx)
 }
 
 // run takes one block from its pick to its apply, and tells whether there

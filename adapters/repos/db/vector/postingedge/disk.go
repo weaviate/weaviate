@@ -472,6 +472,14 @@ type fetchedSearch struct {
 	// index: the search of an insert for its edges has its own
 	// (efConstruction), next to the queries.
 	ef int
+	// record, when set, is called once the search has loaded its last
+	// posting, with the postings it loaded, which are only valid during the
+	// call: whoever heals by what the queries load takes them from there
+	// (growHeal.record). noRescore has the search return what its scans
+	// estimated, with no exact vector read: for whoever wants only what it
+	// loaded.
+	record    func(loaded []uint32)
+	noRescore bool
 }
 
 // run searches from the given entry postings. Without any it asks the
@@ -611,8 +619,11 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 		stats.Work.Rounds = stats.Rounds
 	}
 
+	if f.record != nil {
+		f.record(sc.touched)
+	}
 	candidates := sc.pool.sorted()
-	if rescoreLimit == 0 {
+	if rescoreLimit == 0 || f.noRescore {
 		return topResults(candidates, k)
 	}
 	clock := time.Now()

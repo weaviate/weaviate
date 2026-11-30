@@ -684,6 +684,10 @@ func (p *Persistent) openGrown(ctx context.Context) error {
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
+	if g.heal != nil {
+		// A query that hands over what it loaded tells the workers.
+		g.heal.wake = p.wakeHeal
+	}
 	p.dims.Store(int32(g.meta.Dims))
 	p.g = g
 	return nil
@@ -1255,7 +1259,13 @@ func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int
 		return nil, nil, nil
 	}
 	if p.g != nil {
-		ids, dists, err := p.g.searcher().run(ctx, vector, k, nil, nil)
+		search := p.g.searcher()
+		if heal := p.g.heal; heal != nil && heal.cfg.demandQueries {
+			// Where the index heals by what its queries load, the search
+			// hands that over when it ends: it does not wait for it.
+			search.record = heal.record
+		}
+		ids, dists, err := search.run(ctx, vector, k, nil, nil)
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}
