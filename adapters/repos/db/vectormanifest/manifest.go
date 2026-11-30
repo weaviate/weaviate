@@ -265,9 +265,9 @@ func (m *Manifest) reconcile(ctx context.Context, schema map[string]schemaConfig
 			}
 			owners[name] = ownerOf(rec)
 		}
-		if rec.IndexType != cfg.IndexType() {
-			return nil, fmt.Errorf("vector %q: the mapping records a %s index at %q but the schema says %s",
-				name, rec.IndexType, rec.recordedID(), cfg.IndexType())
+		err := refuseIndexTypeChange(name, rec, cfg)
+		if err != nil {
+			return nil, err
 		}
 		if rec.State == stateReady {
 			exists, err := m.hasStorage(rec.IndexType, rec.storageID())
@@ -312,6 +312,12 @@ func (m *Manifest) finishRebuilds(ctx context.Context, schema map[string]schemaC
 		}
 		if recorded && rec.State == stateDropping {
 			continue // the drop takes both indexes
+		}
+		if cfg, ok := schema[name]; ok {
+			err := refuseIndexTypeChange(name, rec, cfg)
+			if err != nil {
+				return err
+			}
 		}
 		var err error
 		retired[name], err = c.tasks[name].retired(rec, recorded)
@@ -631,6 +637,16 @@ func (m *Manifest) Get(name string) (Entry, bool, error) {
 		return Entry{}, false, err
 	}
 	return entryOf(name, rec, rec.Config), true, nil
+}
+
+// refuseIndexTypeChange fails when name's record and schema config name
+// different index types: the index is built from the schema's config.
+func refuseIndexTypeChange(name string, rec record, cfg schemaConfig.VectorIndexConfig) error {
+	if rec.IndexType != cfg.IndexType() {
+		return fmt.Errorf("vector %q: the mapping records a %s index at %q but the schema says %s",
+			name, rec.IndexType, rec.recordedID(), cfg.IndexType())
+	}
+	return nil
 }
 
 // refuseDropping fails for a vector whose drop has not finished.
