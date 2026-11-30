@@ -1,8 +1,8 @@
 # Posting-edge index: healing by blocks on the real index
 
-**Status:** design of the prototype (2026-11-30), written before its code, from a reading of the index as it is in `feat/posting-edge-next` (`b50c8362af`). The mechanism is the one the user ordered and the simulations are measuring (`bench-report.md` of `feat/posting-edge-index`, "Sanado por bloques, la investigación", "Mejora incremental por bloques", the amendment that makes the block size a parameter and the stop a rule by pair, and "Sanado por bloques, variante por demanda"): a vector arrives without a search, and a worker in the background heals the lists of edges by blocks of postings, chosen by the centroids or by what a search loaded. This note says how that mechanism sits on the real index: where it departs from the insert of today, what it keeps in memory and on disk, how it is locked, and what a crash leaves. It ends with what could not be settled by reading.
+**Status:** design of the prototype (2026-11-30), written before its code and brought up to what the code ended as, from a reading of the index as it is in `feat/posting-edge-next` (`b50c8362af`). The mechanism is the one the user ordered and the simulations are measuring (`bench-report.md` of `feat/posting-edge-index`, "Sanado por bloques, la investigación", "Mejora incremental por bloques", the amendment that makes the block size a parameter and the stop a rule by pair, and "Sanado por bloques, variante por demanda"): a vector arrives without a search, and a worker in the background heals the lists of edges by blocks of postings, chosen by the centroids or by what a search loaded. This note says how that mechanism sits on the real index: where it departs from the insert of today, what it keeps in memory and on disk, how it is locked, and what a crash leaves. It ends with what could not be settled by reading.
 
-Nothing here is measured. Every figure of cost is either a count taken from the code or arithmetic over figures of the report, and says which. What is a choice of mine, where the mechanism is silent, is marked *mine*.
+Nothing here is measured but one table of counts over a toy index, which says so. Every other figure of cost is either a count taken from the code or arithmetic over figures of the report, and says which. What is a choice of mine, where the mechanism is silent, is marked *mine*.
 
 The mode is off by default (`PersistentConfig.blockHeal == nil`). With it off no file is created, no goroutine starts, and every hook in the code of today is behind `g.heal != nil`. The variant by demand has two switches of its own inside the mode, both off by default.
 
@@ -279,6 +279,23 @@ And by pass, for every block applied:
 - **The arrival writes less than the insert of today:** the lists of the neighbors, and the rows they fill, are not written.
 - **The passes may write more than the insert saved** (*mine*; arithmetic over the simulation, not measured). The simulation counts, for every hundred recent vectors of a pair crossed, 109 to 134 entries in the stage of the 16 nearest postings, 14 to 22 in the next, 6 to 10, 2.4 to 4: some 23 to 27 entries a recent vector up to the 128 nearest, in its own list and in those of old vectors. A list is written once a block however many entries it took, so the lists written a recent vector are fewer than its entries, and I cannot say by how much: between the 5.5 an insert writes today and four times that. The changes that fill the rows of the postings grow with them. The counters below tell (`ListsWritten`, `BlockRows`), and it is the first thing to measure against the criterion of the order, a write per vector no larger than that of the base.
 
+### First counts, on a toy index (2026-11-30, once the code ran)
+
+*Not a benchmark and not timed: the counters of the index itself, in a test that is not kept, over an index of 600 vectors of base and 600 arrivals of 144 dimensions, 9 postings, with one caller and no worker in the background. The vector of every arrival, 576 B to its file, is in no column. At this size a block of 8 is nearly the whole index, and the recall at 10 is 0.97 with the mode off and on: it says nothing of the quality at a real size.*
+
+| by arrival | journal | log of what waits | rows of edges | lists the blocks wrote | postings the blocks loaded |
+|---|---:|---:|---:|---:|---:|
+| the insert of today | 1 892 B | 334 B | 343 B, 0.092 rows | its own and 4.8 inverse | 5.0, by its search |
+| the arrival alone | 795 B | 129 B | 90 B, 0.018 rows | | none but its own |
+| arrival and healing, the 600 arrive and then are healed | 1 330 B | 267 B | 158 B, 0.036 rows | 2.7 | 0.05 |
+| in groups of 100, each healed before the next | 1 996 B | 411 B | 296 B, 0.082 rows | 5.1 | 0.18 |
+| in groups of 20 | 2 522 B | 507 B | 419 B, 0.112 rows | 6.6 | 0.84 |
+| in groups of 5 | 2 900 B | 529 B | 468 B, 0.125 rows | 7.0 | 2.51 |
+
+- **What the healing writes goes with how many recent vectors a block finds.** Healed all at once, an arrival and its healing write 0.7 times the journal of an insert of today. With a worker that keeps up, a few arrivals a block, 1.05 to 1.5 times: the list of a recent vector is written again in every block that changes it, 5 to 7 lists an arrival where the insert of today writes 5.8.
+- **The entries are the same however they come:** 20 to 22 an arrival, 14 to 17 into the lists of recent vectors and 4 to 6 into those of old ones, for 900 to 1 200 code distances and 42 to 68 exact ones.
+- **So the question of the write per vector is open in the direction it was feared** ("Open questions", 2), and the regime the investigation calls sustained is the expensive one. Writing the list of a recent vector once, when it is healed, is what these counts point at.
+
 ## Counters
 
 `growHealStats`, read with `Persistent.HealStats`, next to those of the index (`growStats`), which go on counting the member, the vector and the rows.
@@ -305,7 +322,7 @@ And by pass, for every block applied:
 What reading the code and the report did not settle.
 
 1. **An arrival into an open posting starts its crossings again** (*mine*; the simulations of the report never interleave the two). Its recent vectors that were crossed already cross again and change nothing, so `e / (n × p)` is diluted by them, and the vector that just came may be settled with fewer neighbors than it would reach alone. Under a steady ingest a posting may also be reopened faster than it settles. Two fixes are at hand and neither is coded: count in `n` only the recent vectors that came since the crossings last started, or keep by pair the count of arrivals it was crossed at. Part 3 of the investigation is where it shows.
-2. **The write per vector may exceed that of the base** (above). If it does: write the list of a recent vector once, when it is healed, and keep it in memory until then (a crash already starts those again); or count the changes of a block as one for the rule of the rows.
+2. **The write per vector may exceed that of the base** (above, and the first counts on a toy index: 1.05 to 1.5 times the journal of an insert of today when the worker keeps up, 0.7 times when it heals a burst at once). If it does at a real size: write the list of a recent vector once, when it is healed, and keep it in memory until then (a crash already starts those again); or count the changes of a block as one for the rule of the rows.
 3. **A crash costs the crossings of the backlog again.** With a backlog of hours that is hours. Keeping the crossings on disk is the alternative, with the hole of the stop rule said above.
 4. **`rq.cacheMode: none` is refused.** It needs: the halo of its own posting read at the arrival, a third row, since the endpoints of its companions are in it; the routing code of every recent vector in memory for as long as it has notices, and `scoreEndpoints` falling back to it; and the halo of every posting kept up when a block changes a list (`addHalo`), with the codes read from their bucket.
 5. **The nearest postings are those of the centroid graph:** approximate, by squared L2, kept by posting and stale after the splits around it. A posting the graph misses is never crossed with. The simulation has the exact ranks.
