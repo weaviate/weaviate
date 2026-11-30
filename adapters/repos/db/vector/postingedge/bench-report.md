@@ -4799,6 +4799,45 @@ Las dos primeras filas son las de la sección anterior. Ninguno de los seis crec
 
 **Lo que no es comparable.** Las tres corridas son de tres noches, con memoria de la máquina distinta en cada una; solo los millones de la regla comparan código con código. El índice de esta noche queda en disco (38.7 GB) y no se ha abierto para nada más.
 
+#### Mejora incremental por bloques: cómo se presenta el resultado, y con qué supuestos se traduce a tiempo (orden del usuario del 30 de noviembre a las 06:25; escrito a las 06:35, antes de leer los resultados)
+
+**Dónde está la cadena al escribir esto.** 1M acabó a la 01:40 y 10M va por su cuarto grupo. De los resultados solo he visto una línea del fichero de decisión de 1M (bloques de 8, prefiltro, el 5 % reciente). Los supuestos de abajo se escriben sin haber leído ninguna curva.
+
+**El encargo** (del usuario; solo lectura y redacción: no cambia la cadena ni la puerta). El resultado va como curva y no como un total:
+1. Para cada configuración, calidad (cargas a 0.95 y a 0.99 frente a hoy) contra coste acumulado por vector, con todos los puntos medidos hasta el corte.
+2. Traducido a tiempo estimado en esta máquina, a 1M y a 10M, con 1, 4 y 8 trabajadores de fondo. Tres tiempos: hasta tener todo insertado y encontrable, hasta quedar a un 20 % y a un 10 % de las cargas de hoy, y hasta asentarse. Con los supuestos dichos, y al lado los dos tiempos de HFresh y el del insert de hoy.
+3. Qué fracción del trabajo total compra qué fracción de la mejora.
+4. Para el prototipo, anotado qué habría que medir: recall a ef fijo cada pocos minutos durante un crecimiento y después de él, para el índice entero y para las queries cuyos vecinos son recientes.
+
+**1. La curva** (*mía* la forma). Una fila por punto medido, las etapas completas y el punto parcial de un corte: K, la CPU de los cruces por vector conectado acumulada desde el principio (sin la llegada, y con ella), los postings cargados por vector, y las cargas a 0.95 y a 0.99 con su diferencia frente al índice de hoy medido en la misma corrida.
+
+**2. La traducción a tiempo** (*míos* todos los supuestos).
+- **Hasta tener todo insertado y encontrable:** vectores × la CPU de la llegada (0.69 ms a 1M y 1.13 a 10M) × lo que tarda un llamador de hoy por cada milisegundo de CPU del insert, entre 8 llamadores. Esa razón es 1.28 a 1M (12.07 ms de llamador por insert a 663 por segundo, contra 9.4 de CPU) y 1.35 a 10M (23.5 contra 17.44). Sale a unos 9 060 inserts por segundo a 1M y 5 240 a 10M.
+  - **Es una estimación, no una medida:** la llegada nunca ha corrido sola como insert, con sus escrituras. No lleva los splits.
+  - **«Encontrable» no lo mide la simulación** para la construcción desde cero: su primer punto es K = 16. Para los recientes, el punto de partida sobre avisos se midió el 29 sobre otro índice.
+- **Los cruces con W trabajadores:** vectores por conectar × la CPU de los cruces por vector hasta el punto, entre W, más el tiempo de planificar las rondas, que es de un solo hilo y está medido.
+  - **Los trabajadores tienen W procesadores para ellos,** sin inserts ni queries al lado.
+  - **Escala lineal:** siempre encuentran W bloques que no comparten posting. Al lado va el tiempo de reloj que tardó la simulación con sus 10 hilos, que dice cuánto se aleja eso de lo medido.
+  - **La CPU por vector es la medida con 10 hilos,** 8 en núcleos de rendimiento y 2 en núcleos de eficiencia. Con 1 o 4 trabajadores sería algo menos; no lo corrijo.
+  - **Todo desde memoria,** como en la simulación: sin lecturas en frío y sin escribir las listas.
+  - **Las fases van una detrás de otra:** el tiempo hasta un punto es la inserción más los cruces hasta él. Con los trabajadores en marcha durante la inserción sería menos de reloj, compartiendo procesadores con los llamadores.
+- **A un 20 % y a un 10 % de las cargas de hoy:** el primer punto medido con las cargas a 0.95 y a 0.99 no más de un 20 % (o un 10 %) por encima de las de hoy. Doy el tiempo de ese punto y el del punto medido anterior: el cruce está entre los dos. No interpolo.
+- **Hasta asentarse:** la última etapa, K = 256, completa. Aparte, la primera etapa a partir de la cual los cruces cambian menos de una arista por cada cien vectores de la pareja, si llega antes. Una configuración cortada antes no tiene tiempo de asentarse: doy «más de» su tiempo en el corte.
+- **Para los recientes:** los mismos tres tiempos para una ráfaga de ese tamaño que llega a un índice ya hecho: 49 500 y 99 000 vectores a 1M, 500 000 y 1 000 000 a 10M.
+- **Al lado:**
+  - HFresh, los vectores entre sus dos velocidades, hasta el último insert y hasta vaciar sus colas: 7 289 y 5 002 por segundo a 1M, 4 450 y 3 036 a 10M.
+  - El insert de hoy con 8 llamadores: 663 por segundo a 1M y 340.3 a 10M de media, 268.6 en el último millón.
+  - Para las ráfagas uso las medias, salvo el insert de hoy a 10M, que va con la del último millón.
+
+**3. Fracción del trabajo y de la mejora** (*mía* la definición).
+- **El trabajo** es la CPU de los cruces por vector acumulada hasta el último punto medido de la configuración, K = 256 o el corte.
+- **La mejora** es lo que bajan las cargas desde el primer punto medido (K = 16) hasta el último, a 0.95 y a 0.99.
+- **Para cada punto medido** doy su fracción del trabajo y la de la mejora. El primer cuarto y la mitad del trabajo los leo sobre la recta entre los dos puntos medidos que los encierran, y lo digo.
+- **No hay punto en K = 0:** lo que mejora antes de K = 16 no entra en el reparto.
+- **Si la bajada total es de menos de un 2 %,** digo que no hay mejora que repartir, en vez de repartir ruido.
+
+**4. Para el prototipo:** la nota va en la sección del resultado.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
