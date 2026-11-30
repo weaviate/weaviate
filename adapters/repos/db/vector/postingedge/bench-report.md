@@ -5558,6 +5558,12 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **La partición es la de hoy y no cambia:** sin splits ni merges.
 - **No mide:** escrituras, lecturas en frío, ni el trabajador compitiendo con inserts y queries. El tiempo va en la parte 3.
 
+#### Sanado por bloques: en marcha a las 08:10 del 30 de noviembre
+
+- **El código de la simulación de la parte 1** lo escribe un subagente sobre el pre-registro de arriba, en el árbol de diagnóstico. Puede compilar y pasar el humo sobre el índice de 100k; la cadena cronometrada la lanzo yo al revisarlo, primero a 1M.
+- **La rama del prototipo,** `feat/posting-edge-heal`, está creada desde `feat/posting-edge-next` (`b50c8362af`) y subida. Otro subagente escribe en ella lo común de la parte 5: primero una nota de diseño sobre el código real, y después la llegada sin búsqueda con avisos, el trabajador de bloques y la parada por aristas cambiadas, detrás de un modo apagado por defecto. Solo compila cuando no corre nada cronometrado.
+- **Las partes 3 y 4** las pre-registro mientras corre la parte 1 a 1M, antes de que su código exista.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
