@@ -187,6 +187,7 @@ func TestReadUnloadedTasks(t *testing.T) {
 		dir := t.TempDir()
 		db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
 		require.NoError(t, err)
+		require.NoError(t, newRecordStore(db).Initialize(nil))
 		tasks := newTaskStore(db)
 		require.NoError(t, tasks.Put("title", testTask("vectors_title")))
 		require.NoError(t, tasks.Put("body", testTask("vectors_body")))
@@ -268,7 +269,7 @@ func TestDropUnloaded_RefusesTasksWithoutAMapping(t *testing.T) {
 	dir := t.TempDir()
 	db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
 	require.NoError(t, err)
-	require.NoError(t, newTaskStore(db).Put("title", rebuildOf("vectors_title", "a-b")))
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "a-b"))
 	require.NoError(t, db.Close())
 	plant(t, append(files(dir, "vectors_title"), files(dir, "vectors_a-b")...)...)
 

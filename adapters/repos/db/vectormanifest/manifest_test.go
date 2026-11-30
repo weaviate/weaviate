@@ -965,9 +965,13 @@ func TestManifest_OpenFinishesARebuildWithItsDynamicState(t *testing.T) {
 }
 
 func TestManifest_OpenRefusesTasksWithoutRecords(t *testing.T) {
-	m := openTestManifest(t, t.TempDir())
-	require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
-	_, _, err := m.Open(t.Context(), nil, nil)
+	dir := t.TempDir()
+	db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
+	require.NoError(t, err)
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "a-b"))
+	require.NoError(t, db.Close())
+	m := openTestManifest(t, dir)
+	_, _, err = m.Open(t.Context(), nil, nil)
 	require.ErrorContains(t, err, "rebuild tasks without a vector index mapping")
 }
 

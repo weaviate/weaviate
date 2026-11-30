@@ -22,12 +22,22 @@ import (
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 )
 
+// newTestTaskStore is the task section of a shard whose mapping is initialized.
 func newTestTaskStore(t *testing.T) (*taskStore, *shardmeta.DB) {
 	t.Helper()
 	db, err := shardmeta.Open(t.TempDir(), entlsmkv.BoltFlockTimeout)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
+	require.NoError(t, newRecordStore(db).Initialize(nil))
 	return newTaskStore(db), db
+}
+
+// putUncheckedTask writes a task without the mapping check Put makes.
+func putUncheckedTask(t *testing.T, db *shardmeta.DB, name string, task rebuildTask) {
+	t.Helper()
+	require.NoError(t, db.Namespace(tasksNamespace).Update(func(b *shardmeta.Batch) error {
+		return putTask(b, name, task)
+	}))
 }
 
 // testTask is a rebuild of a vector from hnsw at its name-derived
@@ -159,6 +169,19 @@ func TestTaskStore_PutGetDelete(t *testing.T) {
 
 	require.NoError(t, tasks.Delete("title"))
 	require.NoError(t, tasks.Delete("title"), "a missing task is already deleted")
+	all, err := tasks.Load()
+	require.NoError(t, err)
+	assert.Empty(t, all)
+}
+
+// A task on a shard without a mapping would refuse every later load.
+func TestTaskStore_PutRefusesAShardWithoutAMapping(t *testing.T) {
+	db, err := shardmeta.Open(t.TempDir(), entlsmkv.BoltFlockTimeout)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	tasks := newTaskStore(db)
+
+	require.ErrorIs(t, tasks.Put("title", testTask("vectors_title")), errUninitialized)
 	all, err := tasks.Load()
 	require.NoError(t, err)
 	assert.Empty(t, all)
