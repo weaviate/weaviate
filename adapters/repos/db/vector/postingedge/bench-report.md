@@ -5476,6 +5476,88 @@ Las parejas cuyo vecino cae en la banda de la etapa (del 17 al 32 en K = 32, y a
 - **Archivado** en `testdata/bench/two-step-sim/round4/`: el código de la simulación, los guiones de los dos tramos, los dos lectores, las salidas de la cadena y los resultados de 1M y de 10M, con lo que dejó la corrida parada (`10m/e2.json` y su registro).
 - **La espera de reposo no habría cambiado nada:** al arrancar el segundo tramo la máquina llevaba 49 236 segundos sin tocar, más de trece horas. La salvedad de arriba sobre la CPU de este tramo no aplica.
 
+#### Sanado por bloques, la investigación: el encargo, el mecanismo común y el pre-registro de la parte 1, el régimen sostenido (30 de noviembre a las 08:05, por encargo del usuario; antes de escribir el código)
+
+**El encargo** (del usuario, a las 07:53; entero y literal en las notas de la sesión). Una investigación completa del sanado por bloques, sin presión de tiempo, 1M primero y 10M después. Cada parte se pre-registra antes de compilar, cada invocación pasa su humo, las paradas tempranas se mantienen, y si el usuario usa el Mac durante una corrida se repite lo tocado.
+- **Parte 1, régimen sostenido:** la mitad más antigua del índice de hoy, el resto en 10 ráfagas del 5 %, y después recambio (borrar un 5 % e insertar un 5 %) hasta que al menos el 90 % de las aristas venga de bloques. Decide si aguanta o deriva.
+- **Parte 2, solo si deriva:** qué completa la calidad.
+- **Parte 3, comportamiento en el tiempo:** llegadas y pasadas intercaladas, con 1, 4 y 8 trabajadores, tres ritmos de llegada y tres políticas de qué posting va primero.
+- **Parte 4, exploratoria:** desde cero, a igual tiempo que HFresh.
+- **Parte 5, prototipo** sobre el índice real, con la forma que salga de las partes 1 y 2, en una rama nueva desde `feat/posting-edge-next`. La base sigue congelada y `next` como está.
+- **Criterio final, provisional:** encontrable en no más de 1.5 veces el «último insert» de HFresh; bueno (a un 10 % de su calidad final) en no más de 2 veces sus «colas vacías»; calidad final dentro del 5 % y del 10 % del índice de hoy, sin deriva tras un recambio completo; p99 de las queries durante la ingesta no peor que en `next`, y escritura por vector no mayor que la base.
+
+**El mecanismo común** (del usuario). El vector llega sin búsqueda: asignar, escribir, avisos. Un trabajador de fondo sana por bloques: G = 8, solo parejas cercanas, recientes contra todos, aristas inversas, y los antiguos pueden recuperar huecos. Para por aristas cambiadas, no por K fijo.
+
+**Cómo lo leo en la simulación** (*mío* todo lo que el encargo no fija).
+- **La llegada** es la de las simulaciones del 28 y del 29, que ya está medida (0.69 ms de CPU a 1M y 1.13 a 10M):
+  - el vector va al posting que tiene en la partición de hoy; los splits no se simulan;
+  - toma una lista provisional sin leer más que su posting: los extremos de las aristas de sus 16 compañeros más cercanos por código, ordenados por el código que el índice guarda en memoria, y se queda con 16;
+  - deja un aviso a cada uno de esos 16: una arista inversa que espera en memoria, y que una búsqueda sigue cuando carga el posting del avisado.
+- **Un vector es reciente** desde que llega hasta que su posting queda asentado. Los demás son antiguos.
+- **El trabajador, una pasada:** elige de semilla el posting abierto con más recientes (a igualdad, el de menor número) y carga con él sus 7 postings más cercanos, por distancia entre centroides, con los que no se ha cruzado desde su último cambio. El primer bloque de un posting lo cruza también consigo mismo.
+- **Solo parejas cercanas:** dentro del bloque, una pareja que no es de la semilla se cruza solo si a alguno de los dos le tocaría en su bloque siguiente: el otro está entre sus 7 siguientes vecinos por cruzar. Las demás se saltan.
+- **Cruzar una pareja,** recientes contra todos: cada reciente de un posting ordena con el núcleo a los miembros del otro, se queda con los C mejores de todo el bloque, los compara exactos, y cada par comparado se ofrece a las listas de los dos. En las dos direcciones. Una pareja sin recientes en ninguno de los dos no se cruza.
+- **Las listas:**
+  - **un reciente** guarda los 16 más cercanos de cuanto se le ha ofrecido, contando a los de su propio posting; sus aristas son los de fuera. Al entrar en su primer bloque suelta la lista provisional y sus avisos;
+  - **un antiguo** recibe la oferta como arista inversa: entra si mejora a la peor;
+  - **los huecos:** cada lista tiene una capacidad. La de una lista heredada es el número de aristas que tenía en el índice de hoy; la de una hecha por bloques, sus 16 entradas. Una lista por debajo de su capacidad acepta la oferta aunque no mejore a la peor. Los huecos los dejan los borrados, y el recorte del punto de partida.
+- **Parar por aristas cambiadas.** Al acabar cada bloque de una semilla se cuentan las entradas que sus cruces han metido en alguna lista, por cada reciente de la semilla. Si son menos que el umbral, el posting queda asentado: sus recientes pasan a antiguos y no se le forman más bloques hasta que cambie.
+  - **El umbral principal es 0.5** entradas por reciente y bloque. Sale de las curvas de la tanda anterior: es lo que cambia un bloque hacia el vecino 64 a 1M y hacia el 128 a 10M, que es donde la calidad entraba en la puerta en cada tamaño.
+  - **Al lado, 1.0 y 0.25,** para ver cuánto cuesta y cuánto da moverlo.
+- **Reabrir:** un posting se reabre cuando recibe vectores. Sus parejas vuelven a estar por cruzar, y solo los recientes cruzan.
+- **Un borrado** quita el vector de su posting y de todas las listas que lo tenían, que quedan con hueco. No abre ninguna pasada por sí solo: con recientes contra todos no hay quien cruce. Los huecos los rellenan las ofertas de los que lleguen después.
+- **El núcleo:** el de hoy, con C = 32 por vector y bloque. El prefiltro, con C = 64, va como brazo aparte a 1M; a 10M solo si a 1M da el mismo índice.
+
+**Parte 1: qué se corre.**
+- **Punto de partida:** el índice de hoy sin su mitad más reciente por orden de llegada. Las listas de la mitad antigua pierden las entradas hacia los que se van, y quedan con hueco.
+- **Diez ráfagas del 5 %** de los vectores, en el orden en que llegaron al índice de hoy: 49 500 cada una a 1M y 500 000 a 10M. Cada ráfaga llega entera, y después el trabajador sana hasta que no queda ningún posting abierto.
+- **Después, recambio:** cada ronda borra el 5 % que lleva más tiempo en el índice y lo inserta de nuevo como recién llegado. Son los mismos vectores, y así el conjunto vuelve a ser el entero en cada medida y se compara con el índice de hoy sin más.
+- **Hasta dónde:** el encargo pide al menos el 90 % de las aristas hechas por bloques. Sigo hasta 20 rondas: en la décima toda la mitad heredada se ha recambiado, que es un recambio completo de lo heredado, y las diez siguientes recambian lo que entró en las ráfagas, para ver un índice hecho entero por bloques que sigue girando.
+- **Brazos:** el umbral 0.5 con el núcleo de hoy, que decide. A 1M, además, los umbrales 1.0 y 0.25 y el prefiltro con 0.5. A 10M, el que decide, y de los otros los que a 1M aguanten.
+
+**Qué se mide.**
+- **Tras cada ráfaga y cada ronda, dos veces:** al acabar de llegar, con los recientes sobre avisos, y al acabar de sanar.
+  - recall y cargas a 0.95 y a 0.99, y la malla a ef fijo (10, 20, 40, 80, 160 y 320), con las 1 000 queries de siempre;
+  - la fracción de las aristas hechas por bloques; al lado, las heredadas y las provisionales;
+  - por vector de la ráfaga: CPU de la llegada y de los cruces, postings cargados, vectores leídos, distancias por código y exactas;
+  - hasta qué vecino llegó cada posting antes de asentarse: media, mediana, percentil 90 y máximo. Es el K que sale de la parada;
+  - aristas totales, vectores sin ninguna, y huecos que quedan.
+- **Frente a hoy:**
+  - desde la décima ráfaga el conjunto es el entero, y la referencia es el índice de hoy medido en la misma corrida;
+  - en las nueve primeras la referencia es el índice de hoy recortado a los mismos vectores, con sus huecos. Es una referencia peor que el índice de hoy de verdad a ese tamaño, que no existe: favorece al mecanismo, lo digo en cada fila y no decide nada.
+- **En las medidas que deciden** (la décima ráfaga y las rondas 5, 10, 15 y 20), además, el recall a ef 20 y a ef 160 con todas las queries del dataset, para el índice sanado y para el de hoy: el punto de 0.95 se mueve a saltos de un paso de ef, y con 1 000 queries dos pasos ya son un 5 %.
+
+**Cómo se decide** (del usuario la regla; *mía* la lectura).
+- **Aguanta** si de la décima ráfaga en adelante las cargas tras sanar siguen dentro del 5 % a 0.95 y del 10 % a 0.99 de las de hoy.
+- **Deriva** si dos medidas seguidas quedan fuera.
+- **Una sola medida fuera** entre dos dentro la doy como salto de ef, la cuento y no decide.
+- **Además doy la tendencia a ef fijo:** la pendiente del recall a ef 20 y a ef 160 a lo largo de las rondas. Si, aguantando por la regla, lo que pierde en un recambio completo pasa de 0.003 a ef 20 o de 0.0015 a ef 160, lo digo como «aguanta con tendencia» y corro la parte 2 igualmente.
+- **Decide el umbral 0.5 con el núcleo de hoy,** y tiene que aguantar a 1M y a 10M.
+
+**Paradas tempranas.**
+- **Por deriva:** tres medidas seguidas fuera, con el conjunto entero. El brazo se corta: ya ha contestado.
+- **Por coste:** si la CPU acumulada por vector llegado, llegada más cruces, pasa de la de un insert de hoy (9.4 ms a 1M, 17.3 a 10M) en dos medidas seguidas.
+- **Por estancamiento:** si la fracción de aristas hechas por bloques sube menos de un punto en dos rondas seguidas antes de llegar al 90 %.
+- **Por la hora** de cada cadena.
+- **10M** se corre al acabar de leer 1M, salvo que el brazo que decide se haya cortado allí por coste.
+
+**Si el usuario usa el Mac.** Cada medida apunta los segundos de reposo de la máquina. Si entre dos medidas hubo actividad, la corrida queda marcada como tocada y se repite entera al acabar la cadena. La calidad no depende de la máquina y debe salir igual; lo que se sustituye son los costes.
+
+**Qué espero.**
+- **Tras las diez ráfagas:** dentro de la puerta a los dos tamaños, y mejor que en la tanda anterior, porque los antiguos ya no pierden los huecos: a 0.95 entre +1 y +4 %, y a 0.99 por debajo de +5 %.
+- **En el recambio:** una pérdida pequeña y que se frena, no una deriva. El recall a ef 20 baja entre 0.001 y 0.003 en el primer recambio completo y menos de 0.001 en el segundo.
+- **El 90 % de aristas hechas por bloques** se alcanza entre las rondas 8 y 10.
+- **El K que sale de la parada:** mediana entre 56 y 84 a 1M y entre 98 y 140 a 10M, con el umbral 0.5.
+- **Coste por vector con el umbral 0.5:** entre 2.5 y 3.5 ms a 1M y entre 3.5 y 4.5 a 10M, llegada incluida, y entre 3 y 7 postings cargados.
+- **Sobre avisos, recién llegada la ráfaga:** entre un 3 y un 10 % por encima en cargas, como las medidas del 29.
+- **Los umbrales:** 1.0 queda fuera a 10M a 0.99; 0.25 da lo mismo que 0.5 a 10M y algo mejor a 1M, por casi el doble de CPU.
+
+**Lo que no es comparable, dicho antes.**
+- **El punto de partida** no es el índice de hoy cuando tenía la mitad de los vectores: es el de hoy recortado, con huecos.
+- **El recambio inserta los mismos vectores que borra.** Un recambio de verdad trae vectores nuevos, y los huecos de un borrado solo se rellenan si llega alguien cerca.
+- **La partición es la de hoy y no cambia:** sin splits ni merges.
+- **No mide:** escrituras, lecturas en frío, ni el trabajador compitiendo con inserts y queries. El tiempo va en la parte 3.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
