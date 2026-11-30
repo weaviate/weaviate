@@ -176,7 +176,11 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	}
 
 	stillIdle := func() bool {
-		return req.IdleTTL <= 0 || AccessClockIdle(AccessClockNow(), l.lastAccess.Load(), req.IdleTTL)
+		if req.IdleTTL > 0 && !AccessClockIdle(AccessClockNow(), l.lastAccess.Load(), req.IdleTTL) {
+			return false
+		}
+		// Checked where no pin can start; only a load re-derives the hold, so no cold read could report it.
+		return len(shard.migrationMirrors.heldUnarmed()) == 0
 	}
 	var manualReadOnly bool
 	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, func() {
