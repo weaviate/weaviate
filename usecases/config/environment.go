@@ -1338,6 +1338,10 @@ func FromEnv(config *Config) error {
 		config.DisableTelemetry = true
 	}
 
+	if v := os.Getenv("REDACT_INTERNALS"); v != "" {
+		config.RedactInternals = entcfg.Enabled(v)
+	}
+
 	// Telemetry URL override (useful for local development with telemetry dashboard)
 	if v := os.Getenv("TELEMETRY_URL"); v != "" {
 		config.TelemetryURL = v
@@ -2206,6 +2210,7 @@ func parseClusterConfig() (cluster.Config, error) {
 		BasicAuth: cluster.BasicAuth{
 			Username: basicAuthUsername,
 			Password: basicAuthPassword,
+			SendOnly: entcfg.Enabled(os.Getenv("CLUSTER_BASIC_AUTH_SEND_ONLY")),
 		},
 	}
 
