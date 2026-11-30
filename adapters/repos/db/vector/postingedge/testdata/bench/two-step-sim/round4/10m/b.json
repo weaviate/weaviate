@@ -1,0 +1,1617 @@
+{
+  "dataset": "/Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin",
+  "dense": false,
+  "dir": "/Volumes/v40bench/grow10m/clones/sim6/index",
+  "gomaxprocs": 10,
+  "k": 10,
+  "limits": {
+    "cpuMsAVector": 5.77,
+    "postingsLoadedAVector": 21.8,
+    "arrivalMs": 1.13,
+    "slack": 1,
+    "deadlineUnix": 1796020200
+  },
+  "livePostings": 40284,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "notStarted": null,
+  "queries": 1000,
+  "runs": [
+    {
+      "spec": "z:all:near:cc:8:256",
+      "config": {
+        "spec": "z:all:near:cc:8:256",
+        "start": "z",
+        "mode": "all",
+        "variant": "near",
+        "kernel": "cc",
+        "postingsABlock": 8,
+        "lastStage": 256,
+        "keptByCodeAVector": 64
+      },
+      "vectorsToConnect": 10000000,
+      "ownEdgesTakenAway": 114809099,
+      "inverseEdgesTakenAway": 0,
+      "checkpoints": [
+        {
+          "index": 0,
+          "stage": 16,
+          "pairsOfTheStage": 420366,
+          "pairsOfTheStageCrossed": 420366,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.7208,
+                "loads": 11.572
+              },
+              {
+                "ef": 20,
+                "recall": 0.7681,
+                "loads": 16.9
+              },
+              {
+                "ef": 40,
+                "recall": 0.8219,
+                "loads": 26.536
+              },
+              {
+                "ef": 80,
+                "recall": 0.8638,
+                "loads": 42.784
+              },
+              {
+                "ef": 160,
+                "recall": 0.8985,
+                "loads": 70.828
+              },
+              {
+                "ef": 320,
+                "recall": 0.9283,
+                "loads": 120.736
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 611,
+                "recall": 0.9505,
+                "loads": 199.752
+              }
+            ],
+            "missed": [
+              0.99
+            ]
+          },
+          "qualityInside": false,
+          "edges": 102309445,
+          "vectorsWithNoEdge": 160525,
+          "connectedWithAnEdge": 9839475,
+          "rounds": 47,
+          "cost": {
+            "blocks": 57892,
+            "postingsLoaded": 329800,
+            "exactVectorsRead": 82557488,
+            "exactVectorsUsed": 82557488,
+            "codeDistances": 55823515380,
+            "codePairsOfASymmetricKernel": 27911757690,
+            "exactDistances": 5283591133,
+            "estimators": 0,
+            "pairCrossings": 420366,
+            "selfCrossings": 40284,
+            "entriesEntered": 360720748,
+            "entriesOfTheSamePosting": 215269597
+          },
+          "crossCpuUserSeconds": 2493.2981063340007,
+          "crossCpuSystemSeconds": 6.494843789999997,
+          "crossSeconds": 258.355773751,
+          "planSeconds": 0.26002345500000007,
+          "seconds": 290.549071459,
+          "cpuMsAVectorWithArrival": 1.3799792950124,
+          "postingsLoadedAVector": 0.03298,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "1-16",
+              "crossings": 271908,
+              "crossingsThatChangedAnEdge": 271342,
+              "edgesChanged": 193979783,
+              "vectors": 139587177
+            },
+            {
+              "class": "near",
+              "ranks": "1-16",
+              "crossings": 148458,
+              "crossingsThatChangedAnEdge": 148323,
+              "edgesChanged": 166740965,
+              "vectors": 71947085
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "stage": 32,
+          "pairsOfTheStage": 430260,
+          "pairsOfTheStageCrossed": 430260,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.777,
+                "loads": 11.644
+              },
+              {
+                "ef": 20,
+                "recall": 0.8269,
+                "loads": 17.032
+              },
+              {
+                "ef": 40,
+                "recall": 0.872,
+                "loads": 26.98
+              },
+              {
+                "ef": 80,
+                "recall": 0.9101,
+                "loads": 44.984
+              },
+              {
+                "ef": 160,
+                "recall": 0.9389,
+                "loads": 76.252
+              },
+              {
+                "ef": 320,
+                "recall": 0.9581,
+                "loads": 131.184
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 233,
+                "recall": 0.9501,
+                "loads": 102.124
+              }
+            ],
+            "missed": [
+              0.99
+            ]
+          },
+          "qualityInside": false,
+          "edges": 109095659,
+          "vectorsWithNoEdge": 130974,
+          "connectedWithAnEdge": 9869026,
+          "rounds": 136,
+          "cost": {
+            "blocks": 129921,
+            "postingsLoaded": 776305,
+            "exactVectorsRead": 195617535,
+            "exactVectorsUsed": 195617535,
+            "codeDistances": 110153481028,
+            "codePairsOfASymmetricKernel": 55076740514,
+            "exactDistances": 12519337451,
+            "estimators": 0,
+            "pairCrossings": 850626,
+            "selfCrossings": 40284,
+            "entriesEntered": 394260210,
+            "entriesOfTheSamePosting": 215269597
+          },
+          "crossCpuUserSeconds": 5302.721285461005,
+          "crossCpuSystemSeconds": 13.546744127999993,
+          "crossSeconds": 550.4148040819999,
+          "planSeconds": 0.6611192410000003,
+          "seconds": 608.817712084,
+          "cpuMsAVectorWithArrival": 1.6616268029589003,
+          "postingsLoadedAVector": 0.0776305,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "17-32",
+              "crossings": 374476,
+              "crossingsThatChangedAnEdge": 370878,
+              "edgesChanged": 29297228,
+              "vectors": 189111350
+            },
+            {
+              "class": "near",
+              "ranks": "17-32",
+              "crossings": 55784,
+              "crossingsThatChangedAnEdge": 55385,
+              "edgesChanged": 4242234,
+              "vectors": 27152422
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "stage": 64,
+          "pairsOfTheStage": 870295,
+          "pairsOfTheStageCrossed": 870295,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8174,
+                "loads": 11.464
+              },
+              {
+                "ef": 20,
+                "recall": 0.8756,
+                "loads": 17.252
+              },
+              {
+                "ef": 40,
+                "recall": 0.9142,
+                "loads": 27.496
+              },
+              {
+                "ef": 80,
+                "recall": 0.9422,
+                "loads": 46.448
+              },
+              {
+                "ef": 160,
+                "recall": 0.9572,
+                "loads": 79.568
+              },
+              {
+                "ef": 320,
+                "recall": 0.971,
+                "loads": 138.376
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 112,
+                "recall": 0.9503,
+                "loads": 60.144
+              },
+              {
+                "target": 0.99,
+                "ef": 1846,
+                "recall": 0.9901,
+                "loads": 551.072
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 113581526,
+          "vectorsWithNoEdge": 116494,
+          "connectedWithAnEdge": 9883506,
+          "rounds": 347,
+          "cost": {
+            "blocks": 255303,
+            "postingsLoaded": 1654562,
+            "exactVectorsRead": 417793677,
+            "exactVectorsUsed": 417793677,
+            "codeDistances": 219859846926,
+            "codePairsOfASymmetricKernel": 109929923463,
+            "exactDistances": 26738468980,
+            "estimators": 0,
+            "pairCrossings": 1720921,
+            "selfCrossings": 40284,
+            "entriesEntered": 421297789,
+            "entriesOfTheSamePosting": 215269597
+          },
+          "crossCpuUserSeconds": 10879.55277454604,
+          "crossCpuSystemSeconds": 26.99545883400019,
+          "crossSeconds": 1130.2718486200001,
+          "planSeconds": 1.5907076970000003,
+          "seconds": 1278.329677375,
+          "cpuMsAVectorWithArrival": 2.2206548233380037,
+          "postingsLoadedAVector": 0.1654562,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "33-64",
+              "crossings": 752875,
+              "crossingsThatChangedAnEdge": 724395,
+              "edgesChanged": 23514684,
+              "vectors": 379928518
+            },
+            {
+              "class": "near",
+              "ranks": "33-64",
+              "crossings": 117420,
+              "crossingsThatChangedAnEdge": 115016,
+              "edgesChanged": 3522895,
+              "vectors": 57116452
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "stage": 128,
+          "pairsOfTheStage": 1758734,
+          "pairsOfTheStageCrossed": 1758734,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8506,
+                "loads": 11.464
+              },
+              {
+                "ef": 20,
+                "recall": 0.9043,
+                "loads": 17.284
+              },
+              {
+                "ef": 40,
+                "recall": 0.937,
+                "loads": 27.74
+              },
+              {
+                "ef": 80,
+                "recall": 0.9587,
+                "loads": 47.408
+              },
+              {
+                "ef": 160,
+                "recall": 0.9719,
+                "loads": 82.52
+              },
+              {
+                "ef": 320,
+                "recall": 0.9809,
+                "loads": 143.912
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 59,
+                "recall": 0.9506,
+                "loads": 37.508
+              },
+              {
+                "target": 0.99,
+                "ef": 1191,
+                "recall": 0.99,
+                "loads": 404.584
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 116494994,
+          "vectorsWithNoEdge": 109070,
+          "connectedWithAnEdge": 9890930,
+          "rounds": 832,
+          "cost": {
+            "blocks": 489516,
+            "postingsLoaded": 3406419,
+            "exactVectorsRead": 860626438,
+            "exactVectorsUsed": 860626438,
+            "codeDistances": 441353931410,
+            "codePairsOfASymmetricKernel": 220676965705,
+            "exactDistances": 55079458696,
+            "estimators": 0,
+            "pairCrossings": 3479655,
+            "selfCrossings": 40284,
+            "entriesEntered": 442164597,
+            "entriesOfTheSamePosting": 215269597
+          },
+          "crossCpuUserSeconds": 22053.92536229902,
+          "crossCpuSystemSeconds": 53.54929405200008,
+          "crossSeconds": 2291.9256261600017,
+          "planSeconds": 3.755695276000002,
+          "seconds": 2500.52317475,
+          "cpuMsAVectorWithArrival": 3.340747465635102,
+          "postingsLoadedAVector": 0.3406419,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "65-128",
+              "crossings": 1517644,
+              "crossingsThatChangedAnEdge": 1306433,
+              "edgesChanged": 18111961,
+              "vectors": 765698665
+            },
+            {
+              "class": "near",
+              "ranks": "65-128",
+              "crossings": 241090,
+              "crossingsThatChangedAnEdge": 220212,
+              "edgesChanged": 2754847,
+              "vectors": 117076796
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "stage": 256,
+          "pairsOfTheStage": 3568425,
+          "pairsOfTheStageCrossed": 3568425,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8702,
+                "loads": 11.46
+              },
+              {
+                "ef": 20,
+                "recall": 0.9186,
+                "loads": 17.112
+              },
+              {
+                "ef": 40,
+                "recall": 0.9535,
+                "loads": 27.86
+              },
+              {
+                "ef": 80,
+                "recall": 0.9703,
+                "loads": 48.164
+              },
+              {
+                "ef": 160,
+                "recall": 0.9813,
+                "loads": 84.54
+              },
+              {
+                "ef": 320,
+                "recall": 0.9887,
+                "loads": 147.732
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 38,
+                "recall": 0.9504,
+                "loads": 26.756
+              },
+              {
+                "target": 0.99,
+                "ef": 408,
+                "recall": 0.99,
+                "loads": 179.536
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 118366499,
+          "vectorsWithNoEdge": 105106,
+          "connectedWithAnEdge": 9894894,
+          "rounds": 2044,
+          "cost": {
+            "blocks": 946421,
+            "postingsLoaded": 6939744,
+            "exactVectorsRead": 1753176002,
+            "exactVectorsUsed": 1753176002,
+            "codeDistances": 890474774778,
+            "codePairsOfASymmetricKernel": 445237387389,
+            "exactDistances": 112202040708,
+            "estimators": 0,
+            "pairCrossings": 7048080,
+            "selfCrossings": 40284,
+            "entriesEntered": 457738727,
+            "entriesOfTheSamePosting": 215269597
+          },
+          "crossCpuUserSeconds": 44646.37996625535,
+          "crossCpuSystemSeconds": 108.74918412400052,
+          "crossSeconds": 4638.511295727984,
+          "planSeconds": 8.802533936999978,
+          "seconds": 4881.464191625,
+          "cpuMsAVectorWithArrival": 5.605512915037934,
+          "postingsLoadedAVector": 0.6939744,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "129-256",
+              "crossings": 3076420,
+              "crossingsThatChangedAnEdge": 1998218,
+              "edgesChanged": 13480217,
+              "vectors": 1551673556
+            },
+            {
+              "class": "near",
+              "ranks": "129-256",
+              "crossings": 492005,
+              "crossingsThatChangedAnEdge": 358283,
+              "edgesChanged": 2093913,
+              "vectors": 238846337
+            }
+          ]
+        }
+      ],
+      "seconds": 4881.466271209
+    },
+    {
+      "spec": "r5:rec:near:hoy:8:256",
+      "config": {
+        "spec": "r5:rec:near:hoy:8:256",
+        "start": "r5",
+        "recentShare": 0.05,
+        "mode": "rec",
+        "variant": "near",
+        "kernel": "hoy",
+        "postingsABlock": 8,
+        "lastStage": 256,
+        "keptByCodeAVector": 32
+      },
+      "vectorsToConnect": 500000,
+      "ownEdgesTakenAway": 5883169,
+      "inverseEdgesTakenAway": 3106578,
+      "checkpoints": [
+        {
+          "index": 0,
+          "stage": 16,
+          "pairsOfTheStage": 420366,
+          "pairsOfTheStageCrossed": 420366,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8857,
+                "loads": 11.236
+              },
+              {
+                "ef": 20,
+                "recall": 0.9363,
+                "loads": 17.176
+              },
+              {
+                "ef": 40,
+                "recall": 0.9685,
+                "loads": 28.3
+              },
+              {
+                "ef": 80,
+                "recall": 0.9837,
+                "loads": 49.204
+              },
+              {
+                "ef": 160,
+                "recall": 0.9909,
+                "loads": 87.004
+              },
+              {
+                "ef": 320,
+                "recall": 0.9944,
+                "loads": 152.492
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 26,
+                "recall": 0.9512,
+                "loads": 20.432
+              },
+              {
+                "target": 0.99,
+                "ef": 136,
+                "recall": 0.9901,
+                "loads": 76.136
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 110730349,
+          "vectorsWithNoEdge": 140329,
+          "connectedWithAnEdge": 491951,
+          "rounds": 49,
+          "cost": {
+            "blocks": 57854,
+            "postingsLoaded": 326599,
+            "exactVectorsRead": 82610952,
+            "exactVectorsUsed": 37179952,
+            "codeDistances": 2742595292,
+            "codePairsOfASymmetricKernel": 2675146943,
+            "exactDistances": 125158624,
+            "estimators": 3911207,
+            "pairCrossings": 420366,
+            "selfCrossings": 40281,
+            "entriesEntered": 14176561,
+            "entriesOfTheSamePosting": 8763557
+          },
+          "crossCpuUserSeconds": 160.74769999602722,
+          "crossCpuSystemSeconds": 0.8758751240000322,
+          "crossSeconds": 17.176605581,
+          "planSeconds": 0.25470216900000003,
+          "seconds": 30.316577708,
+          "cpuMsAVectorWithArrival": 1.4532471502400544,
+          "postingsLoadedAVector": 0.653198,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "1-16",
+              "crossings": 268745,
+              "crossingsThatChangedAnEdge": 259540,
+              "edgesChanged": 7755569,
+              "vectors": 136115337
+            },
+            {
+              "class": "near",
+              "ranks": "1-16",
+              "crossings": 151621,
+              "crossingsThatChangedAnEdge": 149528,
+              "edgesChanged": 6420992,
+              "vectors": 75418925
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "stage": 32,
+          "pairsOfTheStage": 430260,
+          "pairsOfTheStageCrossed": 430260,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8865,
+                "loads": 11.272
+              },
+              {
+                "ef": 20,
+                "recall": 0.938,
+                "loads": 17.24
+              },
+              {
+                "ef": 40,
+                "recall": 0.9697,
+                "loads": 28.488
+              },
+              {
+                "ef": 80,
+                "recall": 0.9838,
+                "loads": 49.344
+              },
+              {
+                "ef": 160,
+                "recall": 0.9913,
+                "loads": 87.272
+              },
+              {
+                "ef": 320,
+                "recall": 0.9949,
+                "loads": 152.956
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 25,
+                "recall": 0.9502,
+                "loads": 19.964
+              },
+              {
+                "target": 0.99,
+                "ef": 122,
+                "recall": 0.99,
+                "loads": 69.732
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 111089184,
+          "vectorsWithNoEdge": 138757,
+          "connectedWithAnEdge": 493523,
+          "rounds": 136,
+          "cost": {
+            "blocks": 129596,
+            "postingsLoaded": 770057,
+            "exactVectorsRead": 195635055,
+            "exactVectorsUsed": 78813336,
+            "codeDistances": 5406226233,
+            "codePairsOfASymmetricKernel": 5273523619,
+            "exactDistances": 295770240,
+            "estimators": 9242820,
+            "pairCrossings": 850626,
+            "selfCrossings": 40281,
+            "entriesEntered": 16598555,
+            "entriesOfTheSamePosting": 8763557
+          },
+          "crossCpuUserSeconds": 347.6587709960295,
+          "crossCpuSystemSeconds": 1.4663951600003031,
+          "crossSeconds": 36.64104199700001,
+          "planSeconds": 0.6473887930000003,
+          "seconds": 62.549426458,
+          "cpuMsAVectorWithArrival": 1.8282503323120594,
+          "postingsLoadedAVector": 1.540114,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "17-32",
+              "crossings": 371716,
+              "crossingsThatChangedAnEdge": 306100,
+              "edgesChanged": 2112416,
+              "vectors": 186868158
+            },
+            {
+              "class": "near",
+              "ranks": "17-32",
+              "crossings": 58544,
+              "crossingsThatChangedAnEdge": 49977,
+              "edgesChanged": 309578,
+              "vectors": 29395614
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "stage": 64,
+          "pairsOfTheStage": 870295,
+          "pairsOfTheStageCrossed": 870295,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8895,
+                "loads": 11.348
+              },
+              {
+                "ef": 20,
+                "recall": 0.9385,
+                "loads": 17.268
+              },
+              {
+                "ef": 40,
+                "recall": 0.9704,
+                "loads": 28.404
+              },
+              {
+                "ef": 80,
+                "recall": 0.9841,
+                "loads": 49.316
+              },
+              {
+                "ef": 160,
+                "recall": 0.9917,
+                "loads": 87.304
+              },
+              {
+                "ef": 320,
+                "recall": 0.9949,
+                "loads": 153.308
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 25,
+                "recall": 0.9501,
+                "loads": 19.972
+              },
+              {
+                "target": 0.99,
+                "ef": 117,
+                "recall": 0.99,
+                "loads": 67.652
+              }
+            ]
+          },
+          "qualityInside": true,
+          "edges": 111331560,
+          "vectorsWithNoEdge": 138009,
+          "connectedWithAnEdge": 494271,
+          "rounds": 335,
+          "cost": {
+            "blocks": 254325,
+            "postingsLoaded": 1642096,
+            "exactVectorsRead": 417543535,
+            "exactVectorsUsed": 156656827,
+            "codeDistances": 10789534959,
+            "codePairsOfASymmetricKernel": 10524853836,
+            "exactDistances": 631171584,
+            "estimators": 19724112,
+            "pairCrossings": 1720921,
+            "selfCrossings": 40281,
+            "entriesEntered": 18707719,
+            "entriesOfTheSamePosting": 8763557
+          },
+          "crossCpuUserSeconds": 717.1287981710047,
+          "crossCpuSystemSeconds": 4.973854166000308,
+          "crossSeconds": 76.03078458699999,
+          "planSeconds": 1.5693560409999991,
+          "seconds": 115.018457416,
+          "cpuMsAVectorWithArrival": 2.57420530467401,
+          "postingsLoadedAVector": 3.284192,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "33-64",
+              "crossings": 747310,
+              "crossingsThatChangedAnEdge": 453861,
+              "edgesChanged": 1833148,
+              "vectors": 375357870
+            },
+            {
+              "class": "near",
+              "ranks": "33-64",
+              "crossings": 122985,
+              "crossingsThatChangedAnEdge": 78082,
+              "edgesChanged": 276016,
+              "vectors": 61687100
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "stage": 128,
+          "pairsOfTheStage": 1758734,
+          "pairsOfTheStageCrossed": 1758734,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8868,
+                "loads": 11.248
+              },
+              {
+                "ef": 20,
+                "recall": 0.9378,
+                "loads": 17.172
+              },
+              {
+                "ef": 40,
+                "recall": 0.9701,
+                "loads": 28.464
+              },
+              {
+                "ef": 80,
+                "recall": 0.9846,
+                "loads": 49.396
+              },
+              {
+                "ef": 160,
+                "recall": 0.9922,
+                "loads": 87.452
+              },
+              {
+                "ef": 320,
+                "recall": 0.9952,
+                "loads": 153.46
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 25,
+                "recall": 0.9504,
+                "loads": 19.992
+              },
+              {
+                "target": 0.99,
+                "ef": 112,
+                "recall": 0.99,
+                "loads": 65.312
+              }
+            ]
+          },
+          "qualityInside": true,
+          "edges": 111490506,
+          "vectorsWithNoEdge": 137650,
+          "connectedWithAnEdge": 494630,
+          "rounds": 801,
+          "cost": {
+            "blocks": 487327,
+            "postingsLoaded": 3383147,
+            "exactVectorsRead": 860061023,
+            "exactVectorsUsed": 306933542,
+            "codeDistances": 21658559285,
+            "codePairsOfASymmetricKernel": 21127330800,
+            "exactDistances": 1301411392,
+            "estimators": 40669106,
+            "pairCrossings": 3479655,
+            "selfCrossings": 40281,
+            "entriesEntered": 20454220,
+            "entriesOfTheSamePosting": 8763557
+          },
+          "crossCpuUserSeconds": 1455.136125344019,
+          "crossCpuSystemSeconds": 6.832468800000555,
+          "crossSeconds": 153.02603178599995,
+          "planSeconds": 3.682914911999996,
+          "seconds": 206.263961041,
+          "cpuMsAVectorWithArrival": 4.053937188288039,
+          "postingsLoadedAVector": 6.766294,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "65-128",
+              "crossings": 1508049,
+              "crossingsThatChangedAnEdge": 552377,
+              "edgesChanged": 1516017,
+              "vectors": 757277585
+            },
+            {
+              "class": "near",
+              "ranks": "65-128",
+              "crossings": 250685,
+              "crossingsThatChangedAnEdge": 95731,
+              "edgesChanged": 230484,
+              "vectors": 125497876
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "stage": 256,
+          "pairsOfTheStage": 3568425,
+          "pairsOfTheStageCrossed": 3568425,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8873,
+                "loads": 11.24
+              },
+              {
+                "ef": 20,
+                "recall": 0.9386,
+                "loads": 17.16
+              },
+              {
+                "ef": 40,
+                "recall": 0.9697,
+                "loads": 28.42
+              },
+              {
+                "ef": 80,
+                "recall": 0.9847,
+                "loads": 49.368
+              },
+              {
+                "ef": 160,
+                "recall": 0.9924,
+                "loads": 87.568
+              },
+              {
+                "ef": 320,
+                "recall": 0.9952,
+                "loads": 153.604
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 26,
+                "recall": 0.9522,
+                "loads": 20.42
+              },
+              {
+                "target": 0.99,
+                "ef": 111,
+                "recall": 0.99,
+                "loads": 64.984
+              }
+            ]
+          },
+          "qualityInside": true,
+          "edges": 111593632,
+          "vectorsWithNoEdge": 137431,
+          "connectedWithAnEdge": 494849,
+          "rounds": 1989,
+          "cost": {
+            "blocks": 941645,
+            "postingsLoaded": 6895359,
+            "exactVectorsRead": 1751742062,
+            "exactVectorsUsed": 604357438,
+            "codeDistances": 43711386761,
+            "codePairsOfASymmetricKernel": 42639064021,
+            "exactDistances": 2655842400,
+            "estimators": 82995075,
+            "pairCrossings": 7048080,
+            "selfCrossings": 40281,
+            "entriesEntered": 21845975,
+            "entriesOfTheSamePosting": 8763557
+          },
+          "crossCpuUserSeconds": 2943.3098228540184,
+          "crossCpuSystemSeconds": 10.646233256000585,
+          "crossSeconds": 309.6835367599988,
+          "planSeconds": 8.593012200999986,
+          "seconds": 379.786026416,
+          "cpuMsAVectorWithArrival": 7.037912112220037,
+          "postingsLoadedAVector": 13.790718,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "129-256",
+              "crossings": 3057894,
+              "crossingsThatChangedAnEdge": 562129,
+              "edgesChanged": 1203926,
+              "vectors": 1535208006
+            },
+            {
+              "class": "near",
+              "ranks": "129-256",
+              "crossings": 510531,
+              "crossingsThatChangedAnEdge": 98646,
+              "edgesChanged": 187829,
+              "vectors": 255311887
+            }
+          ]
+        }
+      ],
+      "seconds": 379.786971125
+    },
+    {
+      "spec": "r10:rec:near:hoy:8:256",
+      "config": {
+        "spec": "r10:rec:near:hoy:8:256",
+        "start": "r10",
+        "recentShare": 0.1,
+        "mode": "rec",
+        "variant": "near",
+        "kernel": "hoy",
+        "postingsABlock": 8,
+        "lastStage": 256,
+        "keptByCodeAVector": 32
+      },
+      "vectorsToConnect": 1000000,
+      "ownEdgesTakenAway": 11760295,
+      "inverseEdgesTakenAway": 5984159,
+      "checkpoints": [
+        {
+          "index": 0,
+          "stage": 16,
+          "pairsOfTheStage": 420366,
+          "pairsOfTheStageCrossed": 420366,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.881,
+                "loads": 11.352
+              },
+              {
+                "ef": 20,
+                "recall": 0.9335,
+                "loads": 17.22
+              },
+              {
+                "ef": 40,
+                "recall": 0.9651,
+                "loads": 28.08
+              },
+              {
+                "ef": 80,
+                "recall": 0.981,
+                "loads": 48.56
+              },
+              {
+                "ef": 160,
+                "recall": 0.9891,
+                "loads": 85.92
+              },
+              {
+                "ef": 320,
+                "recall": 0.993,
+                "loads": 150.736
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 29,
+                "recall": 0.9517,
+                "loads": 22.128
+              },
+              {
+                "target": 0.99,
+                "ef": 196,
+                "recall": 0.99,
+                "loads": 101.112
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 106890317,
+          "vectorsWithNoEdge": 146904,
+          "connectedWithAnEdge": 984071,
+          "rounds": 44,
+          "cost": {
+            "blocks": 57763,
+            "postingsLoaded": 326284,
+            "exactVectorsRead": 82336542,
+            "exactVectorsUsed": 47791825,
+            "codeDistances": 5490439186,
+            "codePairsOfASymmetricKernel": 5220098291,
+            "exactDistances": 251705984,
+            "estimators": 7865812,
+            "pairCrossings": 420366,
+            "selfCrossings": 40284,
+            "entriesEntered": 28355758,
+            "entriesOfTheSamePosting": 17775883
+          },
+          "crossCpuUserSeconds": 310.5638234600192,
+          "crossCpuSystemSeconds": 1.1146683300001996,
+          "crossSeconds": 32.25710675299999,
+          "planSeconds": 0.258632167,
+          "seconds": 48.691797125,
+          "cpuMsAVectorWithArrival": 1.4416784917900194,
+          "postingsLoadedAVector": 0.326284,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "1-16",
+              "crossings": 268521,
+              "crossingsThatChangedAnEdge": 265166,
+              "edgesChanged": 15335528,
+              "vectors": 136301136
+            },
+            {
+              "class": "near",
+              "ranks": "1-16",
+              "crossings": 151845,
+              "crossingsThatChangedAnEdge": 151064,
+              "edgesChanged": 13020230,
+              "vectors": 75233126
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "stage": 32,
+          "pairsOfTheStage": 430260,
+          "pairsOfTheStageCrossed": 430260,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.887,
+                "loads": 11.432
+              },
+              {
+                "ef": 20,
+                "recall": 0.9353,
+                "loads": 17.268
+              },
+              {
+                "ef": 40,
+                "recall": 0.967,
+                "loads": 28.32
+              },
+              {
+                "ef": 80,
+                "recall": 0.9818,
+                "loads": 48.916
+              },
+              {
+                "ef": 160,
+                "recall": 0.9898,
+                "loads": 86.308
+              },
+              {
+                "ef": 320,
+                "recall": 0.9934,
+                "loads": 151.292
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 28,
+                "recall": 0.9502,
+                "loads": 21.44
+              },
+              {
+                "target": 0.99,
+                "ef": 171,
+                "recall": 0.99,
+                "loads": 90.864
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 107606304,
+          "vectorsWithNoEdge": 143851,
+          "connectedWithAnEdge": 987124,
+          "rounds": 129,
+          "cost": {
+            "blocks": 129595,
+            "postingsLoaded": 769940,
+            "exactVectorsRead": 195254082,
+            "exactVectorsUsed": 102582573,
+            "codeDistances": 10823702916,
+            "codePairsOfASymmetricKernel": 10291749315,
+            "exactDistances": 594858464,
+            "estimators": 18589327,
+            "pairCrossings": 850626,
+            "selfCrossings": 40284,
+            "entriesEntered": 33055170,
+            "entriesOfTheSamePosting": 17775883
+          },
+          "crossCpuUserSeconds": 667.9525583789873,
+          "crossCpuSystemSeconds": 1.9792213730004278,
+          "crossSeconds": 69.5009413299999,
+          "planSeconds": 0.6613789990000005,
+          "seconds": 101.697182958,
+          "cpuMsAVectorWithArrival": 1.7999317797519878,
+          "postingsLoadedAVector": 0.76994,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "17-32",
+              "crossings": 371824,
+              "crossingsThatChangedAnEdge": 342179,
+              "edgesChanged": 4093042,
+              "vectors": 187045675
+            },
+            {
+              "class": "near",
+              "ranks": "17-32",
+              "crossings": 58436,
+              "crossingsThatChangedAnEdge": 55266,
+              "edgesChanged": 606370,
+              "vectors": 29218097
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "stage": 64,
+          "pairsOfTheStage": 870295,
+          "pairsOfTheStageCrossed": 870295,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8872,
+                "loads": 11.352
+              },
+              {
+                "ef": 20,
+                "recall": 0.9382,
+                "loads": 17.368
+              },
+              {
+                "ef": 40,
+                "recall": 0.9681,
+                "loads": 28.404
+              },
+              {
+                "ef": 80,
+                "recall": 0.9827,
+                "loads": 49.06
+              },
+              {
+                "ef": 160,
+                "recall": 0.9903,
+                "loads": 86.596
+              },
+              {
+                "ef": 320,
+                "recall": 0.9936,
+                "loads": 152.108
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 26,
+                "recall": 0.9515,
+                "loads": 20.444
+              },
+              {
+                "target": 0.99,
+                "ef": 134,
+                "recall": 0.99,
+                "loads": 74.964
+              }
+            ]
+          },
+          "qualityInside": false,
+          "edges": 108089375,
+          "vectorsWithNoEdge": 142326,
+          "connectedWithAnEdge": 988649,
+          "rounds": 333,
+          "cost": {
+            "blocks": 254328,
+            "postingsLoaded": 1642069,
+            "exactVectorsRead": 416923471,
+            "exactVectorsUsed": 205320025,
+            "codeDistances": 21599426929,
+            "codePairsOfASymmetricKernel": 20538627655,
+            "exactDistances": 1269202912,
+            "estimators": 39662591,
+            "pairCrossings": 1720921,
+            "selfCrossings": 40284,
+            "entriesEntered": 37111797,
+            "entriesOfTheSamePosting": 17775883
+          },
+          "crossCpuUserSeconds": 1373.9101489219174,
+          "crossCpuSystemSeconds": 3.8779344960005346,
+          "crossSeconds": 143.240441836,
+          "planSeconds": 1.585731588,
+          "seconds": 189.455625333,
+          "cpuMsAVectorWithArrival": 2.507788083417918,
+          "postingsLoadedAVector": 1.642069,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "33-64",
+              "crossings": 747396,
+              "crossingsThatChangedAnEdge": 570879,
+              "edgesChanged": 3517642,
+              "vectors": 375723233
+            },
+            {
+              "class": "near",
+              "ranks": "33-64",
+              "crossings": 122899,
+              "crossingsThatChangedAnEdge": 99232,
+              "edgesChanged": 538985,
+              "vectors": 61321737
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "stage": 128,
+          "pairsOfTheStage": 1758734,
+          "pairsOfTheStageCrossed": 1758734,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8863,
+                "loads": 11.26
+              },
+              {
+                "ef": 20,
+                "recall": 0.9369,
+                "loads": 17.216
+              },
+              {
+                "ef": 40,
+                "recall": 0.9688,
+                "loads": 28.408
+              },
+              {
+                "ef": 80,
+                "recall": 0.9835,
+                "loads": 49.192
+              },
+              {
+                "ef": 160,
+                "recall": 0.9914,
+                "loads": 86.916
+              },
+              {
+                "ef": 320,
+                "recall": 0.9946,
+                "loads": 152.58
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 26,
+                "recall": 0.9522,
+                "loads": 20.504
+              },
+              {
+                "target": 0.99,
+                "ef": 119,
+                "recall": 0.99,
+                "loads": 68.504
+              }
+            ]
+          },
+          "qualityInside": true,
+          "edges": 108407582,
+          "vectorsWithNoEdge": 141580,
+          "connectedWithAnEdge": 989395,
+          "rounds": 809,
+          "cost": {
+            "blocks": 487227,
+            "postingsLoaded": 3383643,
+            "exactVectorsRead": 859131769,
+            "exactVectorsUsed": 403998541,
+            "codeDistances": 43357997300,
+            "codePairsOfASymmetricKernel": 41229074892,
+            "exactDistances": 2616702656,
+            "estimators": 81771958,
+            "pairCrossings": 3479655,
+            "selfCrossings": 40284,
+            "entriesEntered": 40445751,
+            "entriesOfTheSamePosting": 17775883
+          },
+          "crossCpuUserSeconds": 2787.741311303951,
+          "crossCpuSystemSeconds": 8.841673340999705,
+          "crossSeconds": 293.87032337699986,
+          "planSeconds": 3.7188610930000023,
+          "seconds": 354.255900583,
+          "cpuMsAVectorWithArrival": 3.9265829846449503,
+          "postingsLoadedAVector": 3.383643,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "65-128",
+              "crossings": 1508675,
+              "crossingsThatChangedAnEdge": 788038,
+              "edgesChanged": 2889659,
+              "vectors": 758273127
+            },
+            {
+              "class": "near",
+              "ranks": "65-128",
+              "crossings": 250059,
+              "crossingsThatChangedAnEdge": 139721,
+              "edgesChanged": 444295,
+              "vectors": 124502334
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "stage": 256,
+          "pairsOfTheStage": 3568425,
+          "pairsOfTheStageCrossed": 3568425,
+          "search": {
+            "grid": [
+              {
+                "ef": 10,
+                "recall": 0.8885,
+                "loads": 11.288
+              },
+              {
+                "ef": 20,
+                "recall": 0.9381,
+                "loads": 17.256
+              },
+              {
+                "ef": 40,
+                "recall": 0.9696,
+                "loads": 28.384
+              },
+              {
+                "ef": 80,
+                "recall": 0.9843,
+                "loads": 49.28
+              },
+              {
+                "ef": 160,
+                "recall": 0.992,
+                "loads": 87.128
+              },
+              {
+                "ef": 320,
+                "recall": 0.9949,
+                "loads": 152.944
+              }
+            ],
+            "points": [
+              {
+                "target": 0.95,
+                "ef": 25,
+                "recall": 0.95,
+                "loads": 19.932
+              },
+              {
+                "target": 0.99,
+                "ef": 117,
+                "recall": 0.9901,
+                "loads": 67.632
+              }
+            ]
+          },
+          "qualityInside": true,
+          "edges": 108613864,
+          "vectorsWithNoEdge": 141173,
+          "connectedWithAnEdge": 989802,
+          "rounds": 1983,
+          "cost": {
+            "blocks": 941576,
+            "postingsLoaded": 6896008,
+            "exactVectorsRead": 1750001080,
+            "exactVectorsUsed": 797005660,
+            "codeDistances": 87494381840,
+            "codePairsOfASymmetricKernel": 83198005569,
+            "exactDistances": 5337115552,
+            "estimators": 166784861,
+            "pairCrossings": 7048080,
+            "selfCrossings": 40284,
+            "entriesEntered": 43084093,
+            "entriesOfTheSamePosting": 17775883
+          },
+          "crossCpuUserSeconds": 5650.145221158062,
+          "crossCpuSystemSeconds": 16.147999409000136,
+          "crossSeconds": 592.2833620390006,
+          "planSeconds": 8.680971431999989,
+          "seconds": 669.18984475,
+          "cpuMsAVectorWithArrival": 6.796293220567063,
+          "postingsLoadedAVector": 6.896008,
+          "pairsByRank": [
+            {
+              "class": "seed",
+              "ranks": "129-256",
+              "crossings": 3058016,
+              "crossingsThatChangedAnEdge": 883647,
+              "edgesChanged": 2277223,
+              "vectors": 1536618564
+            },
+            {
+              "class": "near",
+              "ranks": "129-256",
+              "crossings": 510409,
+              "crossingsThatChangedAnEdge": 160231,
+              "edgesChanged": 361119,
+              "vectors": 253901329
+            }
+          ]
+        }
+      ],
+      "seconds": 669.192491708
+    }
+  ],
+  "today": {
+    "edges": 114809099,
+    "search": {
+      "grid": [
+        {
+          "ef": 10,
+          "recall": 0.8905,
+          "loads": 11.384
+        },
+        {
+          "ef": 20,
+          "recall": 0.9409,
+          "loads": 17.208
+        },
+        {
+          "ef": 40,
+          "recall": 0.9717,
+          "loads": 28.48
+        },
+        {
+          "ef": 80,
+          "recall": 0.9858,
+          "loads": 49.508
+        },
+        {
+          "ef": 160,
+          "recall": 0.9928,
+          "loads": 87.924
+        },
+        {
+          "ef": 320,
+          "recall": 0.9957,
+          "loads": 154.164
+        }
+      ],
+      "points": [
+        {
+          "target": 0.95,
+          "ef": 24,
+          "recall": 0.9514,
+          "loads": 19.528
+        },
+        {
+          "target": 0.99,
+          "ef": 106,
+          "recall": 0.9901,
+          "loads": 62.896
+        }
+      ]
+    },
+    "vectorsWithNoEdge": 134133
+  },
+  "vectors": 10000000,
+  "vectorsListed": 10000000
+}

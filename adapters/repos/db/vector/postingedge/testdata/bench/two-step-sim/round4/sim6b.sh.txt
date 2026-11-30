@@ -1,0 +1,91 @@
+#!/bin/bash
+# The second stretch of the fifth group of 10M of the simulation by blocks
+# (sim6/sim6.sh, group e: from scratch, the whole block, the prefilter, up to
+# K = 64). The chain's deadline of 07:30 is read once by the test when it
+# starts and cannot be moved while it runs; by the user's order of 2026-11-30
+# 07:22 what it left undone is run again at once, with the same binary
+# (sim6/sim6.test, not rebuilt), until 09:00.
+# Usage: sim6b.sh <smoke|run>
+#   smoke  the invocation of the run in small, over a clone of the index of
+#          100k; not timed, refused while a timed measure is on
+#   run    the timed stretch over a clone of the 10M index: marker, NO wait
+#          for idle (the order is to start at once; the idle seconds are
+#          printed), results in sim6/10m/e2.json and e2.log; run it under
+#          caffeinate. Refused while a timed measure is on.
+# The invocation of the test is that of blocks() and size_10m() of sim6.sh.
+# Never edited while it is queued or running:
+#   SIM6B_RUNS      the runs, in order (those never started first)
+#   SIM6B_DEADLINE  09:00, HH:MM of today
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/sim6
+B=$W/sim6.test
+P=$S/diag/src/adapters/repos/db/vector/postingedge
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+RUNS=${SIM6B_RUNS:-z:all:whole:cc:16:64,z:all:whole:cc:32:64,z:all:whole:cc:8:64}
+DEADLINE_AT=${SIM6B_DEADLINE:-09:00}
+GATE="PE_GATE_CPU_MS=5.77 PE_GATE_LOADS=21.8 PE_ARRIVAL_MS=1.13 PE_GATE_SLACK=1.0"
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+blocks() { # dir-of-results name dataset index runs queries deadline [env...]
+  local out=$1 name=$2 data=$3 index=$4 runs=$5 queries=$6 deadline=$7
+  shift 7
+  date "+== %Y-%m-%d %H:%M:%S $name: $runs (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_QUERIES=$queries PE_BLOCKS="$runs" \
+    PE_DEADLINE=$deadline "$@" $B -test.run '^TestSimBlocks$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+
+for step in "$@"; do
+  case $step in
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke2/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/smoke2 -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke2/clone/index || exit 3
+    blocks $W/smoke2 e2 $D10 $W/smoke2/clone/index "z:all:whole:cc:16:32,z:all:whole:cc:32:32,z:all:whole:cc:8:32" 300 $(($(date +%s) + 86400)) PE_EXACT=1 $GATE
+    grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started' $W/smoke2/e2.log
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/smoke2 -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    DEADLINE=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $DEADLINE_AT:00" +%s) || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+      echo "past the deadline $DEADLINE_AT: nothing is run"
+      exit 6
+    fi
+    printf '%s (sim6/sim6b.sh), timed, since %s; taken down by the experiments session\n' \
+      "the second stretch of the fifth group of 10M of the simulation by blocks, until $DEADLINE_AT" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    date "+== %Y-%m-%d %H:%M:%S the second stretch, with no wait for idle (idle $(hid_idle) s); no run and no stage begins after $DEADLINE_AT"
+    mkdir -p $W/10m /Volumes/v40bench/grow10m/clones/sim6b
+    find /Volumes/v40bench/grow10m/clones/sim6b -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/sim6b/index; then
+      find /Volumes/v40bench/grow10m/clones/sim6b/index -type f -exec cat {} + > /dev/null
+      blocks $W/10m e2 $D10 /Volumes/v40bench/grow10m/clones/sim6b/index "$RUNS" 1000 $DEADLINE $GATE
+      grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started' $W/10m/e2.log
+    else
+      echo "== the clone could not be made"
+    fi
+    find /Volumes/v40bench/grow10m/clones/sim6b -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S done (idle $(hid_idle) s)" | tee $W/end2.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

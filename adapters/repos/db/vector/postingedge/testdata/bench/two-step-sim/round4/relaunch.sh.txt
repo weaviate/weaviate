@@ -1,0 +1,46 @@
+#!/bin/bash
+# Waits for the chain of sim6.sh to end (its marker goes), then passes the
+# smoke of the second stretch (sim6b.sh) and, if it passes, runs the stretch
+# with what the fifth group of 10M left undone: the runs never started first,
+# and a run the deadline cut inside its last stage after them. Same binary,
+# nothing is built. By the user's order of 2026-11-30 07:22.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/sim6
+date "+== %Y-%m-%d %H:%M:%S waiting for the chain to end"
+while [ -e $S/timed-session.lock ]; do sleep 5; done
+sleep 5
+date "+== %Y-%m-%d %H:%M:%S the chain has ended"
+RUNS=$(python3 -I -B - <<'EOF'
+import json
+S = "/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad"
+group = ["z:all:whole:cc:4:64", "z:all:whole:cc:8:64", "z:all:whole:cc:16:64", "z:all:whole:cc:32:64"]
+state = {}
+try:
+    with open(S + "/sim6/10m/e.json") as f:
+        res = json.load(f)
+    for run in res.get("runs") or []:
+        cps = run.get("checkpoints") or []
+        whole = any(c["stage"] == 64 and not c.get("partial") for c in cps)
+        state[run["spec"]] = "done" if whole else "cut"
+except (OSError, ValueError, KeyError):
+    pass
+never = [s for s in group if s not in state]
+cut = [s for s in group if state.get(s) == "cut"]
+print(",".join(never + cut))
+EOF
+)
+echo "== the runs of the second stretch: $RUNS"
+if [ -z "$RUNS" ]; then
+  echo "== nothing is missing: the second stretch is not run"
+  exit 0
+fi
+bash $W/sim6b.sh smoke > $W/smoke2.out 2>&1
+cat $W/smoke2.out
+if [ "$(grep -c '^--- PASS' $W/smoke2.out)" -ge 1 ] && ! grep -q -E 'FAIL|panic' $W/smoke2.out; then
+  SIM6B_RUNS="$RUNS" bash $W/sim6b.sh run > $W/run2.out 2>&1
+  cat $W/run2.out
+else
+  echo "== the smoke did not pass: the second stretch is NOT launched"
+fi
+date "+== %Y-%m-%d %H:%M:%S the relaunch has ended"

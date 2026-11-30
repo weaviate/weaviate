@@ -1,0 +1,1731 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench
+
+package postingedge
+
+import (
+	"cmp"
+	"math"
+	"math/bits"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+)
+
+// The incremental improvement by blocks of postings, a simulation
+// (bench-report.md of feat/posting-edge-index, "Mejora incremental por
+// bloques de postings: simulación, y su puerta", pre-registered on 2026-11-29
+// by the user's order, with the user's two amendments of the same evening:
+// the recent vectors against all is the mechanism that decides the gate, and
+// a run stops early when it can no longer pass). The partition, the members,
+// the codes and the centroids are those of the index of today. The edges are
+// rebuilt in the copy in memory by a worker that takes a seed posting and its
+// nearest postings it has not crossed yet, ranks all against all inside the
+// block and offers every pair it compares exactly to the lists of both
+// vectors, with the rule of the insert. The search of the index is given the
+// copy after every stage. Nothing of the index is written.
+
+// simBlockMaxG is the most postings a block has.
+const simBlockMaxG = 32
+
+// simBlockRankWords is the words of the bits a posting keeps, one for each
+// of the nearest postings the copy holds of it: whether the two are crossed.
+const simBlockRankWords = (simGroupMax + 63) / 64
+
+// The classes of a pair of postings a block crosses: one of the two is the
+// seed of the block; neither is, and one is among the nearest of the other
+// that the stage looks at; neither is, and they are far.
+const (
+	simBlockSeed = iota
+	simBlockNear
+	simBlockFar
+	simBlockClassCount
+)
+
+// simBlockBuckets is the bands of neighbor rank a crossing is counted in:
+// those of simBlockRanks.
+const simBlockBuckets = 6
+
+// simBlockStages are the stages of a run: in stage K every posting is
+// crossed with its K nearest postings.
+var simBlockStages = []int{16, 32, 64, 128, 256}
+
+// simBlockRanks names the bands of neighbor rank, the least of the two
+// ranks of a pair, from 1: a band ends where a stage does, and the last is
+// the pairs where neither is among the 256 nearest of the other.
+var simBlockRanks = []string{"1-16", "17-32", "33-64", "65-128", "129-256", "beyond"}
+
+// simBlockClasses names the classes of a pair.
+var simBlockClasses = []string{"seed", "near", "far"}
+
+// simBlockKeeps are the numbers of candidates kept by code the kernel test
+// measures the neighbors lost for.
+var simBlockKeeps = []int{4, 8, 16, 32, 64, 128, 256}
+
+// simBlockBase is what the runs of an invocation share: the members of every
+// posting, each vector once, and the place of every posting among the
+// nearest of another.
+type simBlockBase struct {
+	s         *simIndex
+	postingOf []uint32
+	quantizer codec
+	// ids and codes are, by posting, the members the index has in it and
+	// their scan codes. A doc id counts in the posting the index has it in.
+	ids   [][]uint32
+	codes [][]uint64
+	// rankOf is, by posting, its nearest postings ordered by their number,
+	// each shifted 16 bits with its place among the nearest under it.
+	rankOf [][]uint64
+	// vectors and listed are the vectors counted and those the postings
+	// list, and most the members of the largest posting.
+	vectors, listed, most int
+}
+
+// newSimBlockBase lays out the members of the copy for the blocks.
+func newSimBlockBase(t *testing.T, s *simIndex) *simBlockBase {
+	t.Helper()
+	begin := time.Now()
+	b := &simBlockBase{
+		s: s, postingOf: s.g.st.side.postingOf, quantizer: s.g.st.scanQuantizer,
+		ids: make([][]uint32, len(s.members)), codes: make([][]uint64, len(s.members)),
+		rankOf: make([][]uint64, len(s.members)),
+	}
+	if b.quantizer == nil {
+		b.quantizer = s.g.st.quantizer
+	}
+	postingOf, words := b.postingOf, s.words
+	s.parallelBy(len(s.live), 16, func(_, from, to int) {
+		for i := from; i < to; i++ {
+			q := s.live[i]
+			members := s.members[q]
+			ids := make([]uint32, 0, len(members))
+			for _, id := range members {
+				if postingOf[id] == q {
+					ids = append(ids, uint32(id))
+				}
+			}
+			codes := s.codes[q]
+			if len(ids) != len(members) {
+				codes = make([]uint64, 0, len(ids)*words)
+				for m, id := range members {
+					if postingOf[id] == q {
+						codes = append(codes, s.codes[q][m*words:(m+1)*words]...)
+					}
+				}
+			}
+			rankOf := make([]uint64, len(s.near[q]))
+			for rank, other := range s.near[q] {
+				rankOf[rank] = uint64(other)<<16 | uint64(rank)
+			}
+			slices.Sort(rankOf)
+			b.ids[q], b.codes[q], b.rankOf[q] = ids, codes, rankOf
+		}
+	})
+	for _, q := range s.live {
+		b.listed += len(s.members[q])
+		b.vectors += len(b.ids[q])
+		b.most = max(b.most, len(b.ids[q]))
+	}
+	t.Logf("the copy by blocks: %d vectors (%d listed in the postings, %d live in the index) in %d postings, %d the "+
+		"largest, in %s", b.vectors, b.listed, s.count, len(s.live), b.most, time.Since(begin).Round(time.Millisecond))
+	return b
+}
+
+// rank is the place of posting q among the nearest of posting p, from 0, or
+// -1 when it is not among those the copy holds.
+func (b *simBlockBase) rank(p, q uint32) int {
+	list := b.rankOf[p]
+	at, _ := slices.BinarySearch(list, uint64(q)<<16)
+	if at < len(list) && list[at]>>16 == uint64(q) {
+		return int(list[at] & 0xffff)
+	}
+	return -1
+}
+
+// simBlockSpec is one run, start:mode:variant:kernel:G:Kmax, with a seventh
+// field for the candidates kept by code when it is not the default:
+//
+//	start    z: every list emptied, the construction from scratch; rX: the
+//	         X % most recent vectors with no edge, out or in
+//	mode     all: every member of the two postings of a pair ranks those of
+//	         the other; rec: only the vectors to connect do, against every
+//	         member of the other, in both directions
+//	variant  whole: every pair of the block not crossed yet is crossed;
+//	         near: of the pairs without the seed, only those where one is
+//	         among the K nearest of the other, K that of the stage
+//	kernel   hoy: the estimator of the index, the exact vector of one
+//	         against the code of the other, 32 kept; cc: the bits that
+//	         differ between the two codes, 64 kept
+//	G        the postings of a block
+//	Kmax     the last stage
+//
+// Reference tells the run that is no part of the gate and is never stopped
+// early: the recent vectors with all against all.
+type simBlockSpec struct {
+	Name      string  `json:"spec"`
+	Start     string  `json:"start"`
+	Share     float64 `json:"recentShare,omitempty"`
+	Mode      string  `json:"mode"`
+	Variant   string  `json:"variant"`
+	Kernel    string  `json:"kernel"`
+	G         int     `json:"postingsABlock"`
+	Kmax      int     `json:"lastStage"`
+	Keep      int     `json:"keptByCodeAVector"`
+	Reference bool    `json:"reference,omitempty"`
+}
+
+func parseSimBlockSpec(t *testing.T, name string) simBlockSpec {
+	t.Helper()
+	parts := strings.Split(name, ":")
+	require.True(t, len(parts) == 6 || len(parts) == 7, "run %s: start:mode:variant:kernel:G:Kmax[:kept]", name)
+	sp := simBlockSpec{Name: name, Start: parts[0], Mode: parts[1], Variant: parts[2], Kernel: parts[3], Keep: 32}
+	require.True(t, sp.Mode == "all" || sp.Mode == "rec", "run %s: the mode is all or rec", name)
+	require.True(t, sp.Variant == "whole" || sp.Variant == "near", "run %s: the variant is whole or near", name)
+	require.True(t, sp.Kernel == "hoy" || sp.Kernel == "cc", "run %s: the kernel is hoy or cc", name)
+	switch {
+	case sp.Start == "z":
+		require.Equal(t, "all", sp.Mode, "run %s: from scratch every vector is to connect", name)
+	case strings.HasPrefix(sp.Start, "r"):
+		percent, err := strconv.ParseFloat(sp.Start[1:], 64)
+		require.NoError(t, err, "run %s", name)
+		require.True(t, percent > 0 && percent < 100, "run %s: the share of recent vectors", name)
+		sp.Share = percent / 100
+	default:
+		t.Fatalf("run %s: the start is z or rX", name)
+	}
+	var err error
+	sp.G, err = strconv.Atoi(parts[4])
+	require.NoError(t, err, "run %s", name)
+	require.True(t, sp.G >= 2 && sp.G <= simBlockMaxG, "run %s: a block has 2 to %d postings", name, simBlockMaxG)
+	sp.Kmax, err = strconv.Atoi(parts[5])
+	require.NoError(t, err, "run %s", name)
+	require.True(t, slices.Contains(simBlockStages, sp.Kmax), "run %s: the last stage is one of %v", name, simBlockStages)
+	if sp.Kernel == "cc" {
+		sp.Keep = 64
+	}
+	if len(parts) == 7 {
+		sp.Keep, err = strconv.Atoi(parts[6])
+		require.NoError(t, err, "run %s", name)
+		require.Positive(t, sp.Keep, "run %s", name)
+	}
+	sp.Reference = sp.Share > 0 && sp.Mode == "all"
+	return sp
+}
+
+// simBlockLimits is what the environment sets for every run of an
+// invocation. What stops a run before its last stage (the user's amendment):
+// the CPU of the crossings with that of the arrival added, in ms, and the
+// postings loaded, both a vector to connect, which with the quality still
+// outside end it once they go over Slack times them (0: never); and the unix
+// time after which nothing more is started. And Loose, how a round makes its
+// blocks (plan).
+type simBlockLimits struct {
+	CPUMs    float64 `json:"cpuMsAVector"`
+	Loads    float64 `json:"postingsLoadedAVector"`
+	Arrival  float64 `json:"arrivalMs"`
+	Slack    float64 `json:"slack"`
+	Deadline int64   `json:"deadlineUnix,omitempty"`
+	Loose    bool    `json:"looseBlocks,omitempty"`
+}
+
+func (l *simBlockLimits) late() bool {
+	return l.Deadline > 0 && time.Now().Unix() >= l.Deadline
+}
+
+func simBlockEnvFloat(t *testing.T, name string, def float64) float64 {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	require.NoError(t, err, name)
+	return v
+}
+
+// simBlockCount is what the blocks did, summed: the blocks, the postings
+// they loaded (those of each block), the exact vectors they read (every
+// member of those postings) and those of them they used (the vectors that
+// ranked and the candidates they compared exactly, each once a block), the
+// distances by code (one for each vector that ranks and each candidate, and
+// the pairs a symmetric kernel would count once), the exact distances, the
+// estimators made, the pairs of postings crossed and the postings crossed
+// with themselves, and the entries that went into a list: edges, and members
+// of its own posting in the list of a vector that connects for the first
+// time.
+type simBlockCount struct {
+	Blocks        int64 `json:"blocks"`
+	Loads         int64 `json:"postingsLoaded"`
+	VectorsRead   int64 `json:"exactVectorsRead"`
+	VectorsUsed   int64 `json:"exactVectorsUsed"`
+	CodeDists     int64 `json:"codeDistances"`
+	CodePairs     int64 `json:"codePairsOfASymmetricKernel"`
+	ExactDists    int64 `json:"exactDistances"`
+	Estimators    int64 `json:"estimators"`
+	Crossings     int64 `json:"pairCrossings"`
+	SelfCrossings int64 `json:"selfCrossings"`
+	Entered       int64 `json:"entriesEntered"`
+	SelfEntered   int64 `json:"entriesOfTheSamePosting"`
+}
+
+func (c *simBlockCount) add(o *simBlockCount) {
+	c.Blocks += o.Blocks
+	c.Loads += o.Loads
+	c.VectorsRead += o.VectorsRead
+	c.VectorsUsed += o.VectorsUsed
+	c.CodeDists += o.CodeDists
+	c.CodePairs += o.CodePairs
+	c.ExactDists += o.ExactDists
+	c.Estimators += o.Estimators
+	c.Crossings += o.Crossings
+	c.SelfCrossings += o.SelfCrossings
+	c.Entered += o.Entered
+	c.SelfEntered += o.SelfEntered
+}
+
+// simBlockPairStat is the crossings of one class and one band of rank: how
+// many, how many put some entry into a list, the entries they put, and the
+// members of the two postings of each.
+type simBlockPairStat struct {
+	crossings, changed, edges, vectors int64
+}
+
+func (p *simBlockPairStat) add(o simBlockPairStat) {
+	p.crossings += o.crossings
+	p.changed += o.changed
+	p.edges += o.edges
+	p.vectors += o.vectors
+}
+
+// simBlockPairRow is simBlockPairStat as it is written.
+type simBlockPairRow struct {
+	Class     string `json:"class"`
+	Ranks     string `json:"ranks"`
+	Crossings int64  `json:"crossings"`
+	Changed   int64  `json:"crossingsThatChangedAnEdge"`
+	Edges     int64  `json:"edgesChanged"`
+	Vectors   int64  `json:"vectors"`
+}
+
+func simBlockPairRows(stats *[simBlockClassCount][simBlockBuckets]simBlockPairStat) []simBlockPairRow {
+	var rows []simBlockPairRow
+	for class := range stats {
+		for bucket := range stats[class] {
+			st := stats[class][bucket]
+			if st.crossings == 0 {
+				continue
+			}
+			rows = append(rows, simBlockPairRow{
+				Class: simBlockClasses[class], Ranks: simBlockRanks[bucket], Crossings: st.crossings,
+				Changed: st.changed, Edges: st.edges, Vectors: st.vectors,
+			})
+		}
+	}
+	return rows
+}
+
+// simBlockBucket is the band of rank of a pair: that of the least of the
+// places each has among the nearest of the other, -1 for one that is not
+// among those the copy holds.
+func simBlockBucket(rankPQ, rankQP int) uint8 {
+	rank := rankPQ
+	if rank < 0 || (rankQP >= 0 && rankQP < rank) {
+		rank = rankQP
+	}
+	if rank >= 0 {
+		for bucket, top := range simBlockStages {
+			if rank < top {
+				return uint8(bucket)
+			}
+		}
+	}
+	return simBlockBuckets - 1
+}
+
+// simBlockPair is a pair of postings a block crosses: their places in the
+// block, the first the smaller, its band of rank and its class.
+type simBlockPair struct {
+	a, b, bucket, class uint8
+}
+
+// simBlockTask is a block of a round: its postings, the seed first, are
+// posts[first:first+n] of the run, and the pairs it crosses
+// pairs[pairFirst:pairFirst+pairs]. self has a bit for each of its postings
+// that crosses with itself in it.
+type simBlockTask struct {
+	first, n, pairFirst, pairs int32
+	self                       uint32
+}
+
+// simBlockScratch is the working memory of one worker, and what it counted
+// in the round at hand.
+type simBlockScratch struct {
+	top topK
+	// doc, post and fresh are, by place in the block, the doc id of a
+	// member, the place of its posting in the block and whether it connects
+	// for the first time; used holds gen for those the block used.
+	doc   []uint32
+	post  []uint8
+	fresh []bool
+	used  []uint32
+	gen   uint32
+	// start, codes, cross and recent are, by posting of the block, where
+	// its members begin, their codes, a bit for each posting it is crossed
+	// with in the block, and how many of its members connect for the first
+	// time.
+	start  [simBlockMaxG + 1]int
+	codes  [simBlockMaxG][]uint64
+	cross  [simBlockMaxG]uint32
+	recent [simBlockMaxG]int
+	// entered counts, by posting and posting, the entries that went into
+	// the lists of the first with a vector of the second.
+	entered [simBlockMaxG * simBlockMaxG]int32
+	count   simBlockCount
+	pairs   [simBlockClassCount][simBlockBuckets]simBlockPairStat
+}
+
+// simBlockRun is the state of one run.
+type simBlockRun struct {
+	b    *simBlockBase
+	spec simBlockSpec
+	// rec, near and cc tell the mode, the variant and the kernel, and loose
+	// that a seed takes the postings that are free in the round (plan).
+	rec, near, cc, loose bool
+	// fresh tells, by doc id, the vectors that connect for the first time,
+	// held how many entries the list of each has, those of its own posting
+	// with them, and recent, by posting, how many of them it has.
+	fresh  []bool
+	held   []uint8
+	recent []uint32
+	// crossed has, by posting, a bit for each of its nearest postings: the
+	// two are crossed. extra has the postings it is crossed with that are
+	// not among them, in order. selfDone tells the postings that have been
+	// in a block.
+	crossed  []uint64
+	extra    [][]uint32
+	selfDone []bool
+	// stage is the K of the stage at hand, left, by posting, how many of
+	// its K nearest it has to cross with yet, and stagePairs and stageDone
+	// the pairs the stage had to cross when it began and those crossed.
+	stage                 int
+	left                  []int32
+	stagePairs, stageDone int64
+	// taken holds round for the postings in a block of the round at hand.
+	taken []uint32
+	round uint32
+	// The blocks of the round at hand.
+	order []uint32
+	posts []uint32
+	pairs []simBlockPair
+	tasks []simBlockTask
+
+	scratch []simBlockScratch
+	failed  atomic.Pointer[error]
+}
+
+// needed tells whether a pair of postings has anything to cross: one of the
+// two has vectors to connect. A pair with none is as it was.
+func (r *simBlockRun) needed(p, q uint32) bool {
+	return r.recent[p] > 0 || r.recent[q] > 0
+}
+
+// isCrossed tells whether p is crossed with q, rank the place of q among the
+// nearest of p.
+func (r *simBlockRun) isCrossed(p, q uint32, rank int) bool {
+	if rank >= 0 {
+		return r.crossed[int(p)*simBlockRankWords+rank/64]&(uint64(1)<<uint(rank%64)) != 0
+	}
+	_, found := slices.BinarySearch(r.extra[p], q)
+	return found
+}
+
+// setCrossed notes on the side of p that it is crossed with q.
+func (r *simBlockRun) setCrossed(p, q uint32, rank int) {
+	if rank >= 0 {
+		r.crossed[int(p)*simBlockRankWords+rank/64] |= uint64(1) << uint(rank%64)
+		if rank < r.stage {
+			r.left[p]--
+		}
+		return
+	}
+	at, found := slices.BinarySearch(r.extra[p], q)
+	if !found {
+		r.extra[p] = slices.Insert(r.extra[p], at, q)
+	}
+}
+
+// openStage begins the stage of the k nearest: what every posting has left
+// to cross, and the pairs of the stage, each once.
+func (r *simBlockRun) openStage(k int) {
+	s := r.b.s
+	r.stage, r.stagePairs, r.stageDone = k, 0, 0
+	for _, p := range s.live {
+		near := s.near[p]
+		left := int32(0)
+		for rank := 0; rank < min(k, len(near)); rank++ {
+			q := near[rank]
+			if !r.needed(p, q) || r.isCrossed(p, q, rank) {
+				continue
+			}
+			left++
+			// A pair where each is among the k nearest of the other counts
+			// on the side of the smaller.
+			if back := r.b.rank(q, p); back < 0 || back >= k || p < q {
+				r.stagePairs++
+			}
+		}
+		r.left[p] = left
+	}
+}
+
+// plan makes the blocks of a round and notes their pairs as crossed. The
+// postings with something left to cross go by the vectors they have to
+// connect, the most first, and then by their number. The block of one that
+// is free is itself and the nearest of its k nearest it is not crossed with,
+// up to the size of a block: fewer only when fewer are left. No posting is in
+// two blocks of a round, so a seed with one of those in a block already
+// waits for the next round: every block is the one a worker alone would
+// load, and the blocks of a round are those it would load one after another.
+// With loose, the seed takes instead the nearest that are free, and waits
+// only with none. It tells how many blocks there are.
+func (r *simBlockRun) plan() int {
+	s, k := r.b.s, r.stage
+	r.order = r.order[:0]
+	for _, p := range s.live {
+		if r.left[p] > 0 {
+			r.order = append(r.order, p)
+		}
+	}
+	slices.SortFunc(r.order, func(x, y uint32) int {
+		if r.recent[x] != r.recent[y] {
+			return cmp.Compare(r.recent[y], r.recent[x])
+		}
+		return cmp.Compare(x, y)
+	})
+	r.round++
+	r.posts, r.pairs, r.tasks = r.posts[:0], r.pairs[:0], r.tasks[:0]
+	var ranks [simBlockMaxG]int
+	for _, seed := range r.order {
+		if r.taken[seed] == r.round {
+			continue
+		}
+		near := s.near[seed]
+		first := len(r.posts)
+		r.posts = append(r.posts, seed)
+		// The bits of the seed that are not set, nearest first: the postings
+		// it is not crossed with.
+		limit, busy := min(k, len(near)), false
+	scan:
+		for word := 0; word*64 < limit; word++ {
+			open := ^r.crossed[int(seed)*simBlockRankWords+word]
+			if rest := limit - word*64; rest < 64 {
+				open &= uint64(1)<<uint(rest) - 1
+			}
+			for ; open != 0; open &= open - 1 {
+				rank := word*64 + bits.TrailingZeros64(open)
+				q := near[rank]
+				if !r.needed(seed, q) {
+					continue
+				}
+				if r.taken[q] == r.round {
+					if r.loose {
+						continue
+					}
+					busy = true
+					break scan
+				}
+				ranks[len(r.posts)-first] = rank
+				r.posts = append(r.posts, q)
+				if len(r.posts)-first == r.spec.G {
+					break scan
+				}
+			}
+		}
+		block := r.posts[first:]
+		if busy || len(block) == 1 {
+			r.posts = r.posts[:first]
+			continue
+		}
+		task := simBlockTask{first: int32(first), n: int32(len(block)), pairFirst: int32(len(r.pairs))}
+		for j, p := range block {
+			r.taken[p] = r.round
+			if !r.selfDone[p] {
+				r.selfDone[p] = true
+				if r.recent[p] > 0 {
+					task.self |= uint32(1) << uint(j)
+				}
+			}
+		}
+		for a := 0; a < len(block); a++ {
+			for c := a + 1; c < len(block); c++ {
+				p, q := block[a], block[c]
+				rankPQ, rankQP, class := ranks[c], r.b.rank(q, p), uint8(simBlockSeed)
+				if a > 0 {
+					rankPQ = r.b.rank(p, q)
+				}
+				// within tells a pair of the stage: one of the two is among
+				// the k nearest of the other.
+				within := (rankPQ >= 0 && rankPQ < k) || (rankQP >= 0 && rankQP < k)
+				if a > 0 {
+					if !r.needed(p, q) || r.isCrossed(p, q, rankPQ) {
+						continue
+					}
+					class = simBlockNear
+					if !within {
+						if r.near {
+							continue
+						}
+						class = simBlockFar
+					}
+				}
+				r.setCrossed(p, q, rankPQ)
+				r.setCrossed(q, p, rankQP)
+				if within {
+					r.stageDone++
+				}
+				r.pairs = append(r.pairs, simBlockPair{
+					a: uint8(a), b: uint8(c), bucket: simBlockBucket(rankPQ, rankQP), class: class,
+				})
+			}
+		}
+		task.pairs = int32(len(r.pairs)) - task.pairFirst
+		r.tasks = append(r.tasks, task)
+	}
+	return len(r.tasks)
+}
+
+// offerFresh offers u, at exact distance d, to the list of v, a vector that
+// connects for the first time: the list keeps the simNeighbors nearest of
+// everything offered to it, nearest first, those of its own posting with
+// them. It tells whether u went in.
+func (r *simBlockRun) offerFresh(v, u uint32, d float32) bool {
+	s := r.b.s
+	n := int(r.held[v])
+	row := s.to[int(v)*simNeighbors : (int(v)+1)*simNeighbors]
+	dists := s.dist[int(v)*simNeighbors : (int(v)+1)*simNeighbors]
+	if d != d || (n == simNeighbors && d >= dists[n-1]) {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if row[i] == u {
+			return false
+		}
+	}
+	at := n
+	if n == simNeighbors {
+		at = n - 1
+	} else {
+		r.held[v]++
+	}
+	for at > 0 && dists[at-1] > d {
+		row[at], dists[at] = row[at-1], dists[at-1]
+		at--
+	}
+	row[at], dists[at] = u, d
+	return true
+}
+
+// offerOld offers u, at exact distance d, to the list of v, a vector the
+// insert of today connected, as an inverse edge of an insert
+// (enterNeighbors, as events and loteEvents do it): the list does not grow,
+// u goes in if it is nearer than the worst, and an empty list takes nobody.
+// It tells whether u went in.
+func (r *simBlockRun) offerOld(v, u uint32, d float32) bool {
+	s := r.b.s
+	n := int(s.deg[v])
+	if n == 0 {
+		return false
+	}
+	list := s.to[int(v)*simNeighbors : int(v)*simNeighbors+n]
+	dists := s.dist[int(v)*simNeighbors : int(v)*simNeighbors+n]
+	if d != d || d >= dists[n-1] || slices.Contains(list, u) {
+		return false
+	}
+	at := n - 1
+	for at > 0 && dists[at-1] > d {
+		at--
+	}
+	copy(list[at+1:], list[at:n-1])
+	copy(dists[at+1:], dists[at:n-1])
+	list[at], dists[at] = u, d
+	return true
+}
+
+// cross runs one block: every vector that ranks, of every posting of the
+// block with something to cross in it, ranks by the kernel the members of
+// the postings its own is crossed with in the block, and of its own when the
+// posting crosses with itself, keeps the best of the whole block, compares
+// them exactly, and every pair compared is offered to the lists of the two.
+// Two vectors of one posting are no edge of each other: such a pair only
+// takes a place in the list of a vector that connects for the first time.
+// The block writes the lists of the members of its postings and no other.
+func (r *simBlockRun) cross(w *simBlockScratch, task *simBlockTask) error {
+	b, s := r.b, r.b.s
+	words := s.words
+	posts := r.posts[task.first : task.first+task.n]
+	pairs := r.pairs[task.pairFirst : task.pairFirst+task.pairs]
+	n := len(posts)
+
+	w.doc, w.post, w.fresh = w.doc[:0], w.post[:0], w.fresh[:0]
+	for j, q := range posts {
+		w.start[j], w.codes[j], w.cross[j] = len(w.doc), b.codes[q], 0
+		recent := 0
+		for _, id := range b.ids[q] {
+			fresh := r.fresh[id]
+			w.doc, w.post, w.fresh = append(w.doc, id), append(w.post, uint8(j)), append(w.fresh, fresh)
+			if fresh {
+				recent++
+			}
+		}
+		w.recent[j] = recent
+	}
+	w.start[n] = len(w.doc)
+	if len(w.used) < len(w.doc) {
+		w.used, w.gen = make([]uint32, len(w.doc)), 0
+	}
+	w.gen++
+	clear(w.entered[:n*simBlockMaxG])
+	for _, pair := range pairs {
+		w.cross[pair.a] |= uint32(1) << pair.b
+		w.cross[pair.b] |= uint32(1) << pair.a
+	}
+
+	count := &w.count
+	count.Blocks++
+	count.Loads += int64(n)
+	count.VectorsRead += int64(len(w.doc))
+	inf := float32(math.Inf(1))
+	for j := 0; j < n; j++ {
+		selfHere := task.self&(uint32(1)<<uint(j)) != 0
+		others := w.cross[j]
+		if others == 0 && !selfHere {
+			continue
+		}
+		for la := w.start[j]; la < w.start[j+1]; la++ {
+			fresh := w.fresh[la]
+			if !fresh && r.rec {
+				continue
+			}
+			mask := others
+			if fresh && selfHere {
+				mask |= uint32(1) << uint(j)
+			}
+			if mask == 0 {
+				continue
+			}
+			a := w.doc[la]
+			vector := s.vec(a)
+			w.top.reset(r.spec.Keep)
+			worst := inf
+			if r.cc {
+				// The bits that differ between the two codes: the words of a
+				// code after its header.
+				mine := w.codes[j][(la-w.start[j])*words+1 : (la-w.start[j]+1)*words]
+				for left := mask; left != 0; left &= left - 1 {
+					t := bits.TrailingZeros32(left)
+					codes, base := w.codes[t], w.start[t]
+					size := w.start[t+1] - base
+					for i := 0; i < size; i++ {
+						if base+i == la {
+							continue
+						}
+						d := compressionhelpers.HammingDistSIMD(mine, codes[i*words+1:(i+1)*words])
+						if d <= worst {
+							w.top.push(uint64(base+i), d)
+							worst = w.top.worst()
+						}
+					}
+					count.CodeDists += int64(size)
+					if t == j {
+						count.CodeDists--
+					}
+				}
+			} else {
+				estimator := b.quantizer.NewEstimator(vector)
+				count.Estimators++
+				for left := mask; left != 0; left &= left - 1 {
+					t := bits.TrailingZeros32(left)
+					codes, base := w.codes[t], w.start[t]
+					size := w.start[t+1] - base
+					for i := 0; i < size; i++ {
+						if base+i == la {
+							continue
+						}
+						d, err := estimator.Distance(codes[i*words : (i+1)*words])
+						if err != nil {
+							return err
+						}
+						if d <= worst {
+							w.top.push(uint64(base+i), d)
+							worst = w.top.worst()
+						}
+					}
+					count.CodeDists += int64(size)
+					if t == j {
+						count.CodeDists--
+					}
+				}
+			}
+			if w.used[la] != w.gen {
+				w.used[la] = w.gen
+				count.VectorsUsed++
+			}
+			for _, candidate := range w.top.items {
+				lb := int(candidate.id)
+				u := w.doc[lb]
+				d, err := s.g.provider.SingleDist(vector, s.vec(u))
+				if err != nil {
+					return err
+				}
+				count.ExactDists++
+				if w.used[lb] != w.gen {
+					w.used[lb] = w.gen
+					count.VectorsUsed++
+				}
+				t := int(w.post[lb])
+				if t == j {
+					if fresh && r.offerFresh(a, u, d) {
+						count.SelfEntered++
+					}
+					if w.fresh[lb] && r.offerFresh(u, a, d) {
+						count.SelfEntered++
+					}
+					continue
+				}
+				if r.offer(fresh, a, u, d) {
+					w.entered[j*simBlockMaxG+t]++
+				}
+				if r.offer(w.fresh[lb], u, a, d) {
+					w.entered[t*simBlockMaxG+j]++
+				}
+			}
+		}
+	}
+
+	// What the block counted of each of its pairs, and the pairs of vectors
+	// a kernel that serves both directions at once would have counted.
+	for _, pair := range pairs {
+		x, y := int(pair.a), int(pair.b)
+		sizeX, sizeY := w.start[x+1]-w.start[x], w.start[y+1]-w.start[y]
+		rankX, rankY := sizeX, sizeY
+		if r.rec {
+			rankX, rankY = w.recent[x], w.recent[y]
+		}
+		count.CodePairs += int64(rankX*sizeY + rankY*sizeX - rankX*rankY)
+		entered := int64(w.entered[x*simBlockMaxG+y]) + int64(w.entered[y*simBlockMaxG+x])
+		st := &w.pairs[pair.class][pair.bucket]
+		st.crossings++
+		if entered > 0 {
+			st.changed++
+		}
+		st.edges += entered
+		st.vectors += int64(sizeX + sizeY)
+		count.Entered += entered
+	}
+	count.Crossings += int64(len(pairs))
+	for j := 0; j < n; j++ {
+		if task.self&(uint32(1)<<uint(j)) == 0 {
+			continue
+		}
+		size, recent := w.start[j+1]-w.start[j], w.recent[j]
+		count.SelfCrossings++
+		count.CodePairs += int64(recent*(size-1) - recent*(recent-1)/2)
+	}
+	return nil
+}
+
+// offer offers u to the list of v by the rule of its kind.
+func (r *simBlockRun) offer(fresh bool, v, u uint32, d float32) bool {
+	if fresh {
+		return r.offerFresh(v, u, d)
+	}
+	return r.offerOld(v, u, d)
+}
+
+// crossAll runs the blocks of the round at hand, a block a worker.
+func (r *simBlockRun) crossAll() {
+	tasks := r.tasks
+	r.b.s.parallelBy(len(tasks), 1, func(worker, from, to int) {
+		w := &r.scratch[worker]
+		for i := from; i < to; i++ {
+			if r.failed.Load() != nil {
+				return
+			}
+			if err := r.cross(w, &tasks[i]); err != nil {
+				r.failed.Store(&err)
+				return
+			}
+		}
+	})
+}
+
+// settle leaves the lists of the vectors that connect for the first time as
+// a search reads them: the entries outside the posting of the vector first,
+// nearest first, which are its edges, and those of its own posting after
+// them, where no search looks.
+func (r *simBlockRun) settle() {
+	s, postingOf := r.b.s, r.b.postingOf
+	s.parallel(s.keys, func(_, from, to int) {
+		var ids [simNeighbors]uint32
+		var dists [simNeighbors]float32
+		for v := from; v < to; v++ {
+			if !r.fresh[v] {
+				continue
+			}
+			n := int(r.held[v])
+			row, ds := s.to[v*simNeighbors:v*simNeighbors+n], s.dist[v*simNeighbors:v*simNeighbors+n]
+			own, kept, aside := postingOf[v], 0, 0
+			for i, u := range row {
+				if postingOf[u] == own {
+					ids[aside], dists[aside] = u, ds[i]
+					aside++
+					continue
+				}
+				row[kept], ds[kept] = u, ds[i]
+				kept++
+			}
+			copy(row[kept:], ids[:aside])
+			copy(ds[kept:], dists[:aside])
+			s.deg[v] = uint8(kept)
+		}
+	})
+}
+
+// unsettle puts those lists back as the crossings keep them: every entry
+// nearest first.
+func (r *simBlockRun) unsettle() {
+	s := r.b.s
+	s.parallel(s.keys, func(_, from, to int) {
+		for v := from; v < to; v++ {
+			if !r.fresh[v] {
+				continue
+			}
+			n := int(r.held[v])
+			row, ds := s.to[v*simNeighbors:v*simNeighbors+n], s.dist[v*simNeighbors:v*simNeighbors+n]
+			for i := 1; i < n; i++ {
+				u, d := row[i], ds[i]
+				at := i
+				for at > 0 && ds[at-1] > d {
+					row[at], ds[at] = row[at-1], ds[at-1]
+					at--
+				}
+				row[at], ds[at] = u, d
+			}
+		}
+	})
+}
+
+// simBlockTally counts the edges of the copy, its vectors with none, and of
+// the vectors marked those with some.
+func simBlockTally(s *simIndex, mark []bool) (edges int64, none, withEdge int) {
+	for _, q := range s.live {
+		for _, id := range s.members[q] {
+			edges += int64(s.deg[id])
+			switch {
+			case s.deg[id] == 0:
+				none++
+			case mark != nil && mark[id]:
+				withEdge++
+			}
+		}
+	}
+	return edges, none, withEdge
+}
+
+// simBlockLoads is the postings a query loads at a target recall in a curve,
+// and whether the curve reached it.
+func simBlockLoads(curve *simCurve, target float64) (float64, bool) {
+	for _, point := range curve.Points {
+		if point.Target == target {
+			return point.Loads, true
+		}
+	}
+	return 0, false
+}
+
+// simBlockInside is the quality of the gate: the loads at 0.95 no more than
+// 5 % over those of today and at 0.99 no more than 10 %. A recall that is
+// not reached is outside.
+func simBlockInside(curve, today *simCurve) bool {
+	for _, limit := range [][2]float64{{0.95, 1.05}, {0.99, 1.10}} {
+		got, reached := simBlockLoads(curve, limit[0])
+		ref, known := simBlockLoads(today, limit[0])
+		if !reached || !known || got > ref*limit[1] {
+			return false
+		}
+	}
+	return true
+}
+
+// simBlockImproved tells whether a point of the curve improves on the one
+// before: the loads at 0.95 or at 0.99 went down by 2 % or more, or a recall
+// that was not reached is.
+func simBlockImproved(before, after *simCurve) bool {
+	for _, target := range []float64{0.95, 0.99} {
+		was, reachedBefore := simBlockLoads(before, target)
+		is, reached := simBlockLoads(after, target)
+		if reached && (!reachedBefore || is <= 0.98*was) {
+			return true
+		}
+	}
+	return false
+}
+
+// simBlockLine is a curve in a line of the log.
+func simBlockLine(curve *simCurve) string {
+	line := ""
+	for _, point := range curve.Points {
+		line += " | " + strconv.FormatFloat(point.Target, 'f', 2, 64) + ": ef " + strconv.Itoa(point.EF) + ", " +
+			strconv.FormatFloat(point.Loads, 'f', 2, 64) + " loads"
+	}
+	for _, target := range curve.Missed {
+		line += " | " + strconv.FormatFloat(target, 'f', 2, 64) + ": not reached"
+	}
+	for _, point := range curve.Grid {
+		if point.EF == 20 || point.EF == 160 {
+			line += " | ef " + strconv.Itoa(point.EF) + ": " + strconv.FormatFloat(point.Recall, 'f', 4, 64) + ", " +
+				strconv.FormatFloat(point.Loads, 'f', 2, 64)
+		}
+	}
+	return line
+}
+
+// simBlockCheckpoint is the copy searched at the end of a stage, or where a
+// run was cut inside one (Partial), with everything the run took up to it:
+// the cost and the times are since the start of the run. StagePairs and
+// StageDone are the pairs the stage had to cross and those crossed; Pairs is
+// the crossings of the stage alone, by class and band of rank. CPUMs is the
+// CPU of the crossings, user and system, with the arrival added, and
+// LoadsPer the postings loaded, both a vector to connect.
+type simBlockCheckpoint struct {
+	Index        int               `json:"index"`
+	K            int               `json:"stage"`
+	Partial      bool              `json:"partial,omitempty"`
+	StagePairs   int64             `json:"pairsOfTheStage"`
+	StageDone    int64             `json:"pairsOfTheStageCrossed"`
+	Curve        simCurve          `json:"search"`
+	Inside       bool              `json:"qualityInside"`
+	Edges        int64             `json:"edges"`
+	NoEdge       int               `json:"vectorsWithNoEdge"`
+	WithEdge     int               `json:"connectedWithAnEdge"`
+	Rounds       int               `json:"rounds"`
+	Cost         simBlockCount     `json:"cost"`
+	CPUUser      float64           `json:"crossCpuUserSeconds"`
+	CPUSystem    float64           `json:"crossCpuSystemSeconds"`
+	CrossSeconds float64           `json:"crossSeconds"`
+	PlanSeconds  float64           `json:"planSeconds"`
+	Seconds      float64           `json:"seconds"`
+	CPUMs        float64           `json:"cpuMsAVectorWithArrival"`
+	LoadsPer     float64           `json:"postingsLoadedAVector"`
+	Pairs        []simBlockPairRow `json:"pairsByRank"`
+}
+
+// simBlockCut tells why and where a run ended before its last stage:
+// "cost-cpu" or "cost-loads" (over the limit with the quality outside),
+// "stalled" (two points of the curve in a row that do not improve, with the
+// quality outside) or "deadline". K is the stage it was in, or the last it
+// ended; Partial tells that it was cut inside it. Checkpoint is its last
+// checkpoint, -1 with none.
+type simBlockCut struct {
+	Reason     string  `json:"reason"`
+	K          int     `json:"stage"`
+	Partial    bool    `json:"partial"`
+	CPUMs      float64 `json:"cpuMsAVectorWithArrival"`
+	LoadsPer   float64 `json:"postingsLoadedAVector"`
+	Checkpoint int     `json:"checkpoint"`
+}
+
+// simBlockResult is one run. Connected is the vectors to connect, what its
+// costs are given by: the recent ones, or every vector from scratch.
+// Unfinished tells that the invocation ended before the run did.
+type simBlockResult struct {
+	Name        string               `json:"spec"`
+	Config      simBlockSpec         `json:"config"`
+	Connected   int                  `json:"vectorsToConnect"`
+	OwnGone     int                  `json:"ownEdgesTakenAway"`
+	InvGone     int                  `json:"inverseEdgesTakenAway"`
+	Checkpoints []simBlockCheckpoint `json:"checkpoints"`
+	Cut         *simBlockCut         `json:"cut,omitempty"`
+	Unfinished  bool                 `json:"unfinished,omitempty"`
+	Seconds     float64              `json:"seconds"`
+}
+
+// run runs one spec over the copy as the index of today left it, stage after
+// stage, and searches it after each. publish is given the run after every
+// checkpoint.
+func (b *simBlockBase) run(t *testing.T, sp simBlockSpec, limits *simBlockLimits, today *simCurve, queries [][]float32,
+	truth [][]uint64, publish func(*simBlockResult),
+) simBlockResult {
+	t.Helper()
+	s := b.s
+	begin := time.Now()
+	share := sp.Share
+	if sp.Start == "z" {
+		share = 1
+	}
+	r := &simBlockRun{
+		b: b, spec: sp, rec: sp.Mode == "rec", near: sp.Variant == "near", cc: sp.Kernel == "cc", loose: limits.Loose,
+		fresh: s.recent(share), held: make([]uint8, s.keys), recent: make([]uint32, len(s.members)),
+		crossed: make([]uint64, len(s.members)*simBlockRankWords), extra: make([][]uint32, len(s.members)),
+		selfDone: make([]bool, len(s.members)), left: make([]int32, len(s.members)),
+		taken: make([]uint32, len(s.members)), scratch: make([]simBlockScratch, runtime.GOMAXPROCS(0)),
+	}
+	res := simBlockResult{Name: sp.Name, Config: sp, Unfinished: true}
+	res.OwnGone, res.InvGone = s.strip(r.fresh)
+	for _, q := range s.live {
+		recent := 0
+		for _, id := range b.ids[q] {
+			if r.fresh[id] {
+				recent++
+			}
+		}
+		r.recent[q] = uint32(recent)
+		res.Connected += recent
+	}
+	require.Positive(t, res.Connected, "run %s: vectors to connect", sp.Name)
+	t.Logf("%s: %d vectors to connect, %d edges of theirs and %d edges to them taken away", sp.Name, res.Connected,
+		res.OwnGone, res.InvGone)
+
+	var cost simBlockCount
+	var stage [simBlockClassCount][simBlockBuckets]simBlockPairStat
+	var cpuUser, cpuSystem, crossSeconds, planSeconds float64
+	rounds, done, inside := 0, 0, false
+	told := time.Now()
+	connected := float64(res.Connected)
+	perVector := func() (cpuMs, loads float64) {
+		return 1e3*(cpuUser+cpuSystem)/connected + limits.Arrival, float64(cost.Loads) / connected
+	}
+	cpu := func() (user, system float64) {
+		usage, err := readDiagRusage()
+		require.NoError(t, err)
+		return float64(usage.UserNs) / 1e9, float64(usage.SystemNs) / 1e9
+	}
+	measure := func(k int, partial bool) simBlockCheckpoint {
+		r.settle()
+		cp := simBlockCheckpoint{
+			Index: len(res.Checkpoints), K: k, Partial: partial, StagePairs: r.stagePairs, StageDone: r.stageDone,
+			Rounds: rounds, Cost: cost, CPUUser: cpuUser, CPUSystem: cpuSystem, CrossSeconds: crossSeconds,
+			PlanSeconds: planSeconds, Pairs: simBlockPairRows(&stage),
+		}
+		cp.Edges, cp.NoEdge, cp.WithEdge = simBlockTally(s, r.fresh)
+		cp.Curve = s.curve(t, queries, truth)
+		cp.Inside = simBlockInside(&cp.Curve, today)
+		cp.CPUMs, cp.LoadsPer = perVector()
+		r.unsettle()
+		cp.Seconds = time.Since(begin).Seconds()
+		res.Checkpoints = append(res.Checkpoints, cp)
+		res.Seconds = cp.Seconds
+		publish(&res)
+		part, quality := "", "outside"
+		if partial {
+			part = " (cut inside it, " + strconv.FormatInt(r.stageDone, 10) + " of its " +
+				strconv.FormatInt(r.stagePairs, 10) + " pairs crossed)"
+		}
+		if cp.Inside {
+			quality = "inside"
+		}
+		t.Logf("%s, stage %d%s: %d edges, %d vectors with none%s | quality %s | a vector: %.0f by code, %.0f exact, %.2f "+
+			"postings loaded, %.0f vectors read, %.3f ms of CPU in the crossings (system %.3f) | %d blocks in %d rounds, "+
+			"%d crossings (%s)", sp.Name, k, part, cp.Edges, cp.NoEdge, simBlockLine(&cp.Curve), quality,
+			float64(cost.CodeDists)/connected, float64(cost.ExactDists)/connected, float64(cost.Loads)/connected,
+			float64(cost.VectorsRead)/connected, 1e3*(cpuUser+cpuSystem)/connected, 1e3*cpuSystem/connected, cost.Blocks,
+			rounds, cost.Crossings, time.Since(begin).Round(time.Second))
+		return cp
+	}
+	stop := func(reason string, k int, partial bool) {
+		cpuMs, loads := perVector()
+		res.Cut = &simBlockCut{
+			Reason: reason, K: k, Partial: partial, CPUMs: cpuMs, LoadsPer: loads, Checkpoint: len(res.Checkpoints) - 1,
+		}
+		t.Logf("%s: cut, %s, at stage %d (inside it: %t), with %.3f ms of CPU with the arrival and %.2f postings loaded a "+
+			"vector", sp.Name, reason, k, partial, cpuMs, loads)
+	}
+
+stages:
+	for _, k := range simBlockStages {
+		if k > sp.Kmax {
+			break
+		}
+		if limits.late() {
+			stop("deadline", done, false)
+			break
+		}
+		r.openStage(k)
+		stage = [simBlockClassCount][simBlockBuckets]simBlockPairStat{}
+		for {
+			planned := time.Now()
+			blocks := r.plan()
+			planSeconds += time.Since(planned).Seconds()
+			if blocks == 0 {
+				break
+			}
+			user, system := cpu()
+			crossing := time.Now()
+			r.crossAll()
+			crossSeconds += time.Since(crossing).Seconds()
+			userAfter, systemAfter := cpu()
+			cpuUser, cpuSystem = cpuUser+userAfter-user, cpuSystem+systemAfter-system
+			if err := r.failed.Load(); err != nil {
+				require.NoError(t, *err)
+			}
+			rounds++
+			for worker := range r.scratch {
+				w := &r.scratch[worker]
+				cost.add(&w.count)
+				w.count = simBlockCount{}
+				for class := range w.pairs {
+					for bucket := range w.pairs[class] {
+						stage[class][bucket].add(w.pairs[class][bucket])
+						w.pairs[class][bucket] = simBlockPairStat{}
+					}
+				}
+			}
+			if time.Since(told) >= time.Minute {
+				told = time.Now()
+				t.Logf("%s, stage %d: %d of its %d pairs crossed, %d blocks in %d rounds since the start (%s)", sp.Name, k,
+					r.stageDone, r.stagePairs, cost.Blocks, rounds, time.Since(begin).Round(time.Second))
+			}
+			// The early stops, after every round: over the cost of the gate
+			// with the quality outside the run can no longer pass.
+			reason := ""
+			if cpuMs, loads := perVector(); !sp.Reference && !inside {
+				switch {
+				case limits.CPUMs > 0 && cpuMs > limits.CPUMs*limits.Slack:
+					reason = "cost-cpu"
+				case limits.Loads > 0 && loads > limits.Loads*limits.Slack:
+					reason = "cost-loads"
+				}
+			}
+			if reason == "" && limits.late() {
+				reason = "deadline"
+			}
+			if reason != "" {
+				partial := r.stageDone < r.stagePairs
+				measure(k, partial)
+				if partial || k < sp.Kmax {
+					stop(reason, k, partial)
+				}
+				break stages
+			}
+		}
+		require.Equal(t, r.stagePairs, r.stageDone, "run %s, stage %d: every pair of the stage is crossed", sp.Name, k)
+		cp := measure(k, false)
+		done, inside = k, cp.Inside
+		if n := len(res.Checkpoints); !sp.Reference && !inside && k < sp.Kmax && n >= 3 &&
+			!simBlockImproved(&res.Checkpoints[n-3].Curve, &res.Checkpoints[n-2].Curve) &&
+			!simBlockImproved(&res.Checkpoints[n-2].Curve, &res.Checkpoints[n-1].Curve) {
+			stop("stalled", k, false)
+			break
+		}
+	}
+	res.Unfinished = false
+	res.Seconds = time.Since(begin).Seconds()
+	return res
+}
+
+// TestSimBlocks runs the runs of PE_BLOCKS (simBlockSpec, separated by
+// commas) over the copy in memory of the index of PE_DIR, each from the
+// index as it is, and writes PE_OUT after every checkpoint. Before them it
+// searches the index of today once: the reference of the quality of every
+// run. PE_DATASET, PE_QUERIES, PE_DENSE and PE_EXACT are those of
+// TestSimTwoStep. The early stops (simBlockLimits) are PE_GATE_CPU_MS,
+// PE_GATE_LOADS, PE_ARRIVAL_MS and PE_GATE_SLACK (1 without it), and
+// PE_DEADLINE, in unix seconds: after it no run and no stage begins, and a
+// run in the middle of a stage is cut at the end of its round. With
+// PE_BLOCK_LOOSE a seed takes the postings that are free in its round (plan).
+func TestSimBlocks(t *testing.T) {
+	datasetDir, dir, out, spec := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_BLOCKS")
+	if datasetDir == "" || dir == "" || out == "" || spec == "" {
+		t.Skip("no PE_DATASET, PE_DIR, PE_OUT and PE_BLOCKS given")
+	}
+	const k = 10
+	var specs []simBlockSpec
+	for _, name := range strings.Split(spec, ",") {
+		specs = append(specs, parseSimBlockSpec(t, strings.TrimSpace(name)))
+	}
+	limits := simBlockLimits{
+		CPUMs: simBlockEnvFloat(t, "PE_GATE_CPU_MS", 0), Loads: simBlockEnvFloat(t, "PE_GATE_LOADS", 0),
+		Arrival: simBlockEnvFloat(t, "PE_ARRIVAL_MS", 0), Slack: simBlockEnvFloat(t, "PE_GATE_SLACK", 1),
+		Deadline: nightEnvInt(t, "PE_DEADLINE", 0), Loose: os.Getenv("PE_BLOCK_LOOSE") != "",
+	}
+	require.Positive(t, limits.Slack, "PE_GATE_SLACK")
+	dense := os.Getenv("PE_DENSE") != ""
+	queries, truth, trainRows := readNightQueries(t, datasetDir, k)
+	if dense {
+		placeOf := make([]uint64, trainRows)
+		for at, row := range simOrder(trainRows) {
+			placeOf[row] = uint64(at)
+		}
+		for q := range truth {
+			for i, row := range truth[q] {
+				truth[q][i] = placeOf[row]
+			}
+		}
+	}
+	if limit := int(nightEnvInt(t, "PE_QUERIES", 1000)); limit > 0 && limit < len(queries) {
+		queries, truth = queries[:limit], truth[:limit]
+	}
+	s := openSim(t, dir, dense)
+	defer s.close(t)
+	if os.Getenv("PE_EXACT") != "" {
+		truth = s.exactTruth(queries, k)
+	} else {
+		require.Equal(t, trainRows, s.count, "the index holds every row of the dataset")
+	}
+	b := newSimBlockBase(t, s)
+	pristine := s.snapshot()
+
+	todayCurve := s.curve(t, queries, truth)
+	todayEdges, todayNone, _ := simBlockTally(s, nil)
+	t.Logf("today: %d edges, %d vectors with none%s", todayEdges, todayNone, simBlockLine(&todayCurve))
+	result := map[string]any{
+		"dir": dir, "dataset": datasetDir, "dense": dense, "meta": s.g.meta, "livePostings": len(s.live),
+		"queries": len(queries), "k": k, "gomaxprocs": runtime.GOMAXPROCS(0), "vectors": b.vectors,
+		"vectorsListed": b.listed, "limits": limits,
+		"today": map[string]any{"search": todayCurve, "edges": todayEdges, "vectorsWithNoEdge": todayNone},
+	}
+	var runs []simBlockResult
+	var notStarted []string
+	write := func(current *simBlockResult) {
+		all := runs
+		if current != nil {
+			all = append(slices.Clone(runs), *current)
+		}
+		result["runs"], result["notStarted"] = all, notStarted
+		writeNightJSON(t, out, result)
+	}
+	write(nil)
+	for i, sp := range specs {
+		if limits.late() {
+			for _, left := range specs[i:] {
+				notStarted = append(notStarted, left.Name)
+			}
+			t.Logf("past the deadline: not started, %s", strings.Join(notStarted, ", "))
+			break
+		}
+		s.restore(pristine)
+		res := b.run(t, sp, &limits, &todayCurve, queries, truth, write)
+		runs = append(runs, res)
+		write(nil)
+	}
+	write(nil)
+}
+
+// simKernelTime is what the kernels took over pairs of postings at one
+// neighbor rank (0: over all of them), each pair copied to memory of its
+// own, codes and vectors, one thread: the estimator of today, the exact
+// vector of one against the code of the other, in both directions and with
+// the making of the estimator in; the bits that differ between two codes,
+// once a pair of vectors; the distance of the quantizer between two codes,
+// which reads their headers too, once a pair; and the exact distance, once a
+// pair.
+type simKernelTime struct {
+	Rank          int     `json:"neighborRank"`
+	Pairs         int     `json:"pairsOfPostings"`
+	TodayDists    int64   `json:"todayDistances"`
+	TodayNs       int64   `json:"todayNs"`
+	TodayEach     float64 `json:"todayNsADistance"`
+	CodeDists     int64   `json:"codeCodePairs"`
+	CodeNs        int64   `json:"codeCodeNs"`
+	CodeEach      float64 `json:"codeCodeNsAPair"`
+	BetweenDists  int64   `json:"quantizerCodeCodePairs"`
+	BetweenNs     int64   `json:"quantizerCodeCodeNs"`
+	BetweenEach   float64 `json:"quantizerCodeCodeNsAPair"`
+	ExactDists    int64   `json:"exactDistances"`
+	ExactNs       int64   `json:"exactNs"`
+	ExactEach     float64 `json:"exactNsADistance"`
+	EstimatorsNew int64   `json:"estimators"`
+}
+
+func (k *simKernelTime) add(o *simKernelTime) {
+	k.Pairs += o.Pairs
+	k.TodayDists, k.TodayNs = k.TodayDists+o.TodayDists, k.TodayNs+o.TodayNs
+	k.CodeDists, k.CodeNs = k.CodeDists+o.CodeDists, k.CodeNs+o.CodeNs
+	k.BetweenDists, k.BetweenNs = k.BetweenDists+o.BetweenDists, k.BetweenNs+o.BetweenNs
+	k.ExactDists, k.ExactNs = k.ExactDists+o.ExactDists, k.ExactNs+o.ExactNs
+	k.EstimatorsNew += o.EstimatorsNew
+}
+
+func (k *simKernelTime) each() {
+	per := func(ns, n int64) float64 {
+		if n == 0 {
+			return 0
+		}
+		return float64(ns) / float64(n)
+	}
+	k.TodayEach, k.CodeEach = per(k.TodayNs, k.TodayDists), per(k.CodeNs, k.CodeDists)
+	k.BetweenEach, k.ExactEach = per(k.BetweenNs, k.BetweenDists), per(k.ExactNs, k.ExactDists)
+}
+
+// simKernelKinds are the neighbors of a vector in a block the kernel test
+// asks a prefilter for: its simNeighbors nearest exact among the members of
+// the other postings of the block, and those of them nearer than the worst
+// edge the vector has in the index of today.
+var simKernelKinds = []string{"nearest16", "improveTheWorstEdge"}
+
+// simKernelNames are the prefilters: the estimator of today, the bits that
+// differ between two codes, and the distance of the quantizer between two
+// codes.
+var simKernelNames = []string{"hoy", "cc", "between"}
+
+// simKeepSum is, for the blocks of one seed, by kind of neighbor: the
+// vectors with some and how many they have; and by prefilter and number
+// kept, how many of them are among the best kept, and the sum over the
+// vectors of the share of theirs that are.
+type simKeepSum struct {
+	vectors, neighbors [2]int64
+	found              [2][3][7]int64
+	share              [2][3][7]float64
+}
+
+// simKernelKeep is simKeepSum over every seed, for one size of block, one
+// kind of neighbor and one prefilter.
+type simKernelKeep struct {
+	G         int       `json:"postingsABlock"`
+	Kind      string    `json:"neighbors"`
+	Kernel    string    `json:"kernel"`
+	Vectors   int64     `json:"vectors"`
+	Neighbors int64     `json:"neighborsInAll"`
+	Kept      []int     `json:"kept"`
+	Found     []int64   `json:"foundWithin"`
+	Mean      []float64 `json:"meanShareAVector"`
+	Pooled    []float64 `json:"shareOfAll"`
+}
+
+// simKeepScratch is the working memory of one worker of the kernel test.
+type simKeepScratch struct {
+	top   topK
+	posts []uint32
+	doc   []uint32
+	post  []uint8
+	codes []uint64
+	exact []float32
+	kd    [3][]float32
+	in    [2][]bool
+}
+
+// keepOf measures simKeepSum for the block of a seed and its g-1 nearest
+// postings: every vector of the block ranks the members of the other
+// postings of the block with each prefilter, and each of its neighbors is
+// found within the best c kept when fewer than c candidates rank before it.
+func (b *simBlockBase) keepOf(w *simKeepScratch, seed uint32, g int, sum *simKeepSum) error {
+	s := b.s
+	words := s.words
+	w.posts = append(w.posts[:0], seed)
+	w.posts = append(w.posts, s.near[seed][:min(g-1, len(s.near[seed]))]...)
+	w.doc, w.post, w.codes = w.doc[:0], w.post[:0], w.codes[:0]
+	for j, q := range w.posts {
+		for _, id := range b.ids[q] {
+			w.doc, w.post = append(w.doc, id), append(w.post, uint8(j))
+		}
+		w.codes = append(w.codes, b.codes[q]...)
+	}
+	n := len(w.doc)
+	if len(w.exact) < n {
+		w.exact = make([]float32, n)
+		for kernel := range w.kd {
+			w.kd[kernel] = make([]float32, n)
+		}
+		for kind := range w.in {
+			w.in[kind] = make([]bool, n)
+		}
+	}
+	for la, v := range w.doc {
+		j := w.post[la]
+		vector, code := s.vec(v), w.codes[la*words:(la+1)*words]
+		estimator := b.quantizer.NewEstimator(vector)
+		w.top.reset(simNeighbors)
+		candidates := 0
+		for lb, u := range w.doc {
+			if w.post[lb] == j {
+				continue
+			}
+			other := w.codes[lb*words : (lb+1)*words]
+			d, err := s.g.provider.SingleDist(vector, s.vec(u))
+			if err != nil {
+				return err
+			}
+			w.exact[lb] = d
+			if w.kd[0][lb], err = estimator.Distance(other); err != nil {
+				return err
+			}
+			w.kd[1][lb] = compressionhelpers.HammingDistSIMD(code[1:], other[1:])
+			if w.kd[2][lb], err = b.quantizer.between(code, other); err != nil {
+				return err
+			}
+			w.in[0][lb], w.in[1][lb] = false, false
+			w.top.push(uint64(lb), d)
+			candidates++
+		}
+		if candidates == 0 {
+			continue
+		}
+		var size [2]int
+		for _, item := range w.top.items {
+			w.in[0][item.id] = true
+		}
+		size[0] = len(w.top.items)
+		if deg := int(s.deg[v]); deg > 0 {
+			worst := float32(math.Inf(-1))
+			for _, d := range s.dist[int(v)*simNeighbors : int(v)*simNeighbors+deg] {
+				worst = max(worst, d)
+			}
+			for lb := range w.doc {
+				if w.post[lb] != j && w.exact[lb] < worst {
+					w.in[1][lb] = true
+					size[1]++
+				}
+			}
+		}
+		var found [2][3][7]int
+		for lb := range w.doc {
+			if w.post[lb] == j || !(w.in[0][lb] || w.in[1][lb]) {
+				continue
+			}
+			for kernel := range w.kd {
+				kd := w.kd[kernel]
+				mine, before := kd[lb], 0
+				for lc := range w.doc {
+					if w.post[lc] != j && (kd[lc] < mine || (kd[lc] == mine && lc < lb)) {
+						before++
+					}
+				}
+				for at, kept := range simBlockKeeps {
+					if before >= kept {
+						continue
+					}
+					if w.in[0][lb] {
+						found[0][kernel][at]++
+					}
+					if w.in[1][lb] {
+						found[1][kernel][at]++
+					}
+				}
+			}
+		}
+		for kind := range size {
+			if size[kind] == 0 {
+				continue
+			}
+			sum.vectors[kind]++
+			sum.neighbors[kind] += int64(size[kind])
+			for kernel := range w.kd {
+				for at := range simBlockKeeps {
+					sum.found[kind][kernel][at] += int64(found[kind][kernel][at])
+					sum.share[kind][kernel][at] += float64(found[kind][kernel][at]) / float64(size[kind])
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// TestSimBlockKernel measures the kernel of a block over the copy in memory
+// of the index of PE_DIR, for PE_KERNEL_SEEDS postings (64) picked at random
+// with a fixed seed, and writes PE_OUT:
+//
+//   - what the kernels take (simKernelTime), over each seed and its neighbor
+//     of rank 1, 8, 32 and 128, one thread;
+//   - how many candidates a prefilter has to keep not to lose neighbors
+//     (simKernelKeep), over the block of each seed and its 7 and its 15
+//     nearest postings, a block a processor.
+//
+// It runs with none of PE_BLOCKS, PE_SIM and PE_JOINT given: PE_OUT is then
+// of no other test.
+func TestSimBlockKernel(t *testing.T) {
+	dir, out := os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if dir == "" || out == "" || os.Getenv("PE_BLOCKS") != "" || os.Getenv("PE_SIM") != "" || os.Getenv("PE_JOINT") != "" {
+		t.Skip("no PE_DIR and PE_OUT given, or those of another test")
+	}
+	require.Len(t, simBlockKeeps, 7, "the numbers kept simKeepSum has room for")
+	s := openSim(t, dir, os.Getenv("PE_DENSE") != "")
+	defer s.close(t)
+	b := newSimBlockBase(t, s)
+	words, dims := s.words, s.dims
+	ranks := []int{1, 8, 32, 128}
+
+	rng := rand.New(rand.NewPCG(31, 5))
+	var seeds []uint32
+	for _, q := range s.live {
+		if len(b.ids[q]) > 0 && len(s.near[q]) >= ranks[len(ranks)-1] {
+			seeds = append(seeds, q)
+		}
+	}
+	rng.Shuffle(len(seeds), func(i, j int) { seeds[i], seeds[j] = seeds[j], seeds[i] })
+	wanted := int(nightEnvInt(t, "PE_KERNEL_SEEDS", 64))
+	require.Positive(t, wanted, "PE_KERNEL_SEEDS")
+	seeds = seeds[:min(wanted, len(seeds))]
+	require.NotEmpty(t, seeds, "postings with %d neighbors", ranks[len(ranks)-1])
+
+	// What the kernels take: two postings in memory of their own, one thread.
+	var codes []uint64
+	var vectors []float32
+	var sink float32
+	timeOf := func(p, q uint32, tm *simKernelTime) {
+		codes, vectors = codes[:0], vectors[:0]
+		for _, posting := range [2]uint32{p, q} {
+			codes = append(codes, b.codes[posting]...)
+			for _, id := range b.ids[posting] {
+				vectors = append(vectors, s.vec(id)...)
+			}
+		}
+		np := len(b.ids[p])
+		n := np + len(b.ids[q])
+		nq := n - np
+		tm.Pairs++
+
+		begin := time.Now()
+		for a := 0; a < n; a++ {
+			estimator := b.quantizer.NewEstimator(vectors[a*dims : (a+1)*dims])
+			from, to := np, n
+			if a >= np {
+				from, to = 0, np
+			}
+			for c := from; c < to; c++ {
+				d, err := estimator.Distance(codes[c*words : (c+1)*words])
+				if err != nil {
+					t.Fatal(err)
+				}
+				sink += d
+			}
+		}
+		tm.TodayNs += time.Since(begin).Nanoseconds()
+		tm.TodayDists += 2 * int64(np) * int64(nq)
+		tm.EstimatorsNew += int64(n)
+
+		begin = time.Now()
+		for a := 0; a < np; a++ {
+			mine := codes[a*words+1 : (a+1)*words]
+			for c := np; c < n; c++ {
+				sink += compressionhelpers.HammingDistSIMD(mine, codes[c*words+1:(c+1)*words])
+			}
+		}
+		tm.CodeNs += time.Since(begin).Nanoseconds()
+		tm.CodeDists += int64(np) * int64(nq)
+
+		begin = time.Now()
+		for a := 0; a < np; a++ {
+			mine := codes[a*words : (a+1)*words]
+			for c := np; c < n; c++ {
+				d, err := b.quantizer.between(mine, codes[c*words:(c+1)*words])
+				if err != nil {
+					t.Fatal(err)
+				}
+				sink += d
+			}
+		}
+		tm.BetweenNs += time.Since(begin).Nanoseconds()
+		tm.BetweenDists += int64(np) * int64(nq)
+
+		begin = time.Now()
+		for a := 0; a < np; a++ {
+			mine := vectors[a*dims : (a+1)*dims]
+			for c := np; c < n; c++ {
+				d, err := s.g.provider.SingleDist(mine, vectors[c*dims:(c+1)*dims])
+				if err != nil {
+					t.Fatal(err)
+				}
+				sink += d
+			}
+		}
+		tm.ExactNs += time.Since(begin).Nanoseconds()
+		tm.ExactDists += int64(np) * int64(nq)
+	}
+	// Once with no clock, for whatever the first pass of a kernel pays.
+	var warm simKernelTime
+	timeOf(seeds[0], s.near[seeds[0]][0], &warm)
+	times := make([]simKernelTime, len(ranks))
+	overall := simKernelTime{}
+	for at, rank := range ranks {
+		tm := &times[at]
+		tm.Rank = rank
+		for _, seed := range seeds {
+			timeOf(seed, s.near[seed][rank-1], tm)
+		}
+		overall.add(tm)
+		tm.each()
+		t.Logf("neighbor %d, %d pairs of postings: today %.1f ns a distance (%d estimators made in it), code against "+
+			"code %.1f ns a pair, the quantizer between two codes %.1f ns a pair, exact %.1f ns a distance", rank, tm.Pairs,
+			tm.TodayEach, tm.EstimatorsNew, tm.CodeEach, tm.BetweenEach, tm.ExactEach)
+	}
+	overall.each()
+	t.Logf("all the pairs: today %.1f ns a distance, code against code %.1f ns a pair, the quantizer between two codes "+
+		"%.1f ns a pair, exact %.1f ns a distance (sum of everything computed %g)", overall.TodayEach, overall.CodeEach,
+		overall.BetweenEach, overall.ExactEach, sink)
+
+	// How many to keep: the blocks of every seed, a block a processor.
+	var keeps []simKernelKeep
+	scratches := make([]simKeepScratch, runtime.GOMAXPROCS(0))
+	for _, g := range []int{8, 16} {
+		sums := make([]simKeepSum, len(seeds))
+		var failed atomic.Pointer[error]
+		begin := time.Now()
+		s.parallelBy(len(seeds), 1, func(worker, from, to int) {
+			for i := from; i < to; i++ {
+				if failed.Load() != nil {
+					return
+				}
+				if err := b.keepOf(&scratches[worker], seeds[i], g, &sums[i]); err != nil {
+					failed.Store(&err)
+					return
+				}
+			}
+		})
+		if err := failed.Load(); err != nil {
+			require.NoError(t, *err)
+		}
+		for kind, kindName := range simKernelKinds {
+			for kernel, kernelName := range simKernelNames {
+				keep := simKernelKeep{G: g, Kind: kindName, Kernel: kernelName, Kept: simBlockKeeps}
+				found, share := make([]int64, len(simBlockKeeps)), make([]float64, len(simBlockKeeps))
+				for i := range sums {
+					keep.Vectors += sums[i].vectors[kind]
+					keep.Neighbors += sums[i].neighbors[kind]
+					for at := range simBlockKeeps {
+						found[at] += sums[i].found[kind][kernel][at]
+						share[at] += sums[i].share[kind][kernel][at]
+					}
+				}
+				keep.Found = found
+				keep.Mean, keep.Pooled = make([]float64, len(found)), make([]float64, len(found))
+				line := ""
+				for at, kept := range simBlockKeeps {
+					if keep.Vectors > 0 {
+						keep.Mean[at] = share[at] / float64(keep.Vectors)
+						keep.Pooled[at] = float64(found[at]) / float64(keep.Neighbors)
+					}
+					line += " | " + strconv.Itoa(kept) + ": " + strconv.FormatFloat(100*keep.Mean[at], 'f', 2, 64) + " %"
+				}
+				keeps = append(keeps, keep)
+				t.Logf("blocks of %d, %s, %s: %d vectors with %.1f neighbors each, the mean share of them within the best "+
+					"kept%s", g, kindName, kernelName, keep.Vectors, float64(keep.Neighbors)/float64(max(keep.Vectors, 1)), line)
+			}
+		}
+		t.Logf("blocks of %d measured in %s", g, time.Since(begin).Round(time.Millisecond))
+	}
+
+	writeNightJSON(t, out, map[string]any{
+		"dir": dir, "dataset": os.Getenv("PE_DATASET"), "meta": s.g.meta, "livePostings": len(s.live),
+		"seeds": len(seeds), "dims": dims, "scanCodeWords": words, "signWords": words - 1,
+		"neighborsAVector": simNeighbors, "timing": times, "timingOverall": overall, "keep": keeps,
+	})
+}

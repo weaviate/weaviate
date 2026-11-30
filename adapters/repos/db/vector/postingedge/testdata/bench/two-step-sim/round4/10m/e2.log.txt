@@ -1,0 +1,27 @@
+=== RUN   TestSimBlocks
+    bench_sim_block_test.go:1287: 40284 postings loaded in 7.941s
+    bench_sim_block_test.go:1287: the distances of the edges in 7.163s
+    bench_sim_block_test.go:1287: the nearest postings of every posting in 58.142s
+    bench_sim_block_test.go:1294: the copy by blocks: 10000000 vectors (10000000 listed in the postings, 10000000 live in the index) in 40284 postings, 360 the largest, in 53ms
+    bench_sim_block_test.go:1299: today: 114809099 edges, 134133 vectors with none | 0.95: ef 24, 19.53 loads | 0.99: ef 106, 62.90 loads | ef 20: 0.9409, 17.21 | ef 160: 0.9928, 87.92
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64: 10000000 vectors to connect, 114809099 edges of theirs and 0 edges to them taken away
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 16: 123071 of its 420366 pairs crossed, 3132 blocks in 2 rounds since the start (1m11s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 16: 220311 of its 420366 pairs crossed, 9697 blocks in 5 rounds since the start (2m18s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 16: 299428 of its 420366 pairs crossed, 19018 blocks in 9 rounds since the start (3m23s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 16: 371468 of its 420366 pairs crossed, 32026 blocks in 15 rounds since the start (4m27s)
+    bench_sim_block_test.go:1146: z:all:whole:cc:16:64, stage 16: 105295407 edges, 153944 vectors with none | 0.95: ef 423, 156.51 loads | 0.99: not reached | ef 20: 0.7949, 16.92 | ef 160: 0.9158, 73.62 | quality outside | a vector: 10346 by code, 424 exact, 0.03 postings loaded, 7 vectors read, 0.302 ms of CPU in the crossings (system 0.001) | 41498 blocks in 39 rounds, 796834 crossings (5m46s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 14439 of its 315633 pairs crossed, 43263 blocks in 40 rounds since the start (6m2s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 67453 of its 315633 pairs crossed, 50004 blocks in 44 rounds since the start (7m3s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 126478 of its 315633 pairs crossed, 57662 blocks in 49 rounds since the start (8m11s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 187205 of its 315633 pairs crossed, 65818 blocks in 55 rounds since the start (9m20s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 244188 of its 315633 pairs crossed, 73344 blocks in 62 rounds since the start (10m26s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 32: 296377 of its 315633 pairs crossed, 79567 blocks in 72 rounds since the start (11m29s)
+    bench_sim_block_test.go:1146: z:all:whole:cc:16:64, stage 32: 111105330 edges, 128172 vectors with none | 0.95: ef 162, 78.76 loads | 0.99: ef 2249, 629.91 loads | ef 20: 0.8501, 16.97 | ef 160: 0.9492, 77.92 | quality outside | a vector: 22426 by code, 946 exact, 0.06 postings loaded, 15 vectors read, 0.653 ms of CPU in the crossings (system 0.002) | 81660 blocks in 101 rounds, 1729623 crossings (13m41s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 13258 of its 648753 pairs crossed, 82701 blocks in 102 rounds since the start (13m57s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 76372 of its 648753 pairs crossed, 87613 blocks in 107 rounds since the start (15m10s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 136155 of its 648753 pairs crossed, 92350 blocks in 112 rounds since the start (16m21s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 192158 of its 648753 pairs crossed, 96970 blocks in 117 rounds since the start (17m28s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 244621 of its 648753 pairs crossed, 101482 blocks in 122 rounds since the start (18m31s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 303984 of its 648753 pairs crossed, 106741 blocks in 128 rounds since the start (19m42s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 358909 of its 648753 pairs crossed, 111787 blocks in 134 rounds since the start (20m48s)
+    bench_sim_block_test.go:1326: z:all:whole:cc:16:64, stage 64: 409516 of its 648753 pairs crossed, 116425 blocks in 140 rounds since the start (21m50s)

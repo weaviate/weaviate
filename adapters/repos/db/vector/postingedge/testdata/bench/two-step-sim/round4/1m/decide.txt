@@ -1,0 +1,11 @@
+yes
+within 1.5 times of the thresholds, the recent vectors against all with the 5 % and the 10 %
+blocks of 8, only the near pairs, code against code, 64 kept, the 5 % most recent: holds at K = 16: 0.95 +7.5 %, 0.99 +8.7 %, 1.044 ms of CPU with the arrival, 0.69 postings loaded a vector
+blocks of 8, only the near pairs, code against code, 64 kept, the 10 % most recent: holds at K = 32: 0.95 +6.8 %, 0.99 +11.8 %, 1.433 ms of CPU with the arrival, 0.81 postings loaded a vector
+=> blocks of 8, only the near pairs, code against code, 64 kept: HOLDS with both
+blocks of 8, only the near pairs, the kernel of today, 32 kept, the 5 % most recent: holds at K = 16: 0.95 +7.5 %, 0.99 +8.8 %, 1.150 ms of CPU with the arrival, 0.69 postings loaded a vector
+blocks of 8, only the near pairs, the kernel of today, 32 kept, the 10 % most recent: holds at K = 32: 0.95 +6.9 %, 0.99 +11.8 %, 1.667 ms of CPU with the arrival, 0.81 postings loaded a vector
+=> blocks of 8, only the near pairs, the kernel of today, 32 kept: HOLDS with both
+blocks of 16, only the near pairs, the kernel of today, 32 kept, the 5 % most recent: holds at K = 16: 0.95 +7.4 %, 0.99 +6.5 %, 1.084 ms of CPU with the arrival, 0.53 postings loaded a vector
+blocks of 16, only the near pairs, the kernel of today, 32 kept, the 10 % most recent: holds at K = 32: 0.95 +6.8 %, 0.99 +10.4 %, 1.553 ms of CPU with the arrival, 0.67 postings loaded a vector
+=> blocks of 16, only the near pairs, the kernel of today, 32 kept: HOLDS with both

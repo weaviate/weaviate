@@ -1,0 +1,5 @@
+== 2026-11-30 07:31:21 the second stretch, with no wait for idle (idle 49236 s); no run and no stage begins after 09:00
+== 2026-11-30 07:31:27 e2: z:all:whole:cc:16:64,z:all:whole:cc:32:64 (idle 49241 s)
+/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/sim6b.sh: line 40:   489 Terminated: 15          env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_QUERIES=$queries PE_BLOCKS="$runs" PE_DEADLINE=$deadline "$@" $B -test.run '^TestSimBlocks$' -test.v -test.timeout 0 > $out/$name.log 2>&1
+e2 exit 143
+== 2026-11-30 07:54:52 done (idle 50646 s)

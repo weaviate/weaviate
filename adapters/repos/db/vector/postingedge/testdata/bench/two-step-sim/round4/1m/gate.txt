@@ -1,0 +1,651 @@
+b.json: /Volumes/v40bench/sim1m/clone6/index | 4107 live postings, 990000 vectors, 1000 queries | today: 0.95 ef 20, 18.51 loads | 0.99 ef 154, 69.60 loads
+  the early stops of the invocation: CPU 3.13 ms and 12.4 postings loaded a vector, 0.69 ms of arrival, slack 1.5, deadline 1796020200
+c.json: /Volumes/v40bench/sim1m/clone6/index | 4107 live postings, 990000 vectors, 1000 queries | today: 0.95 ef 20, 18.51 loads | 0.99 ef 154, 69.60 loads
+  the early stops of the invocation: CPU 3.13 ms and 12.4 postings loaded a vector, 0.69 ms of arrival, slack 1.5, deadline 1796020200
+d.json: /Volumes/v40bench/sim1m/clone6/index | 4107 live postings, 990000 vectors, 1000 queries | today: 0.95 ef 20, 18.51 loads | 0.99 ef 154, 69.60 loads
+  the early stops of the invocation: CPU 3.13 ms and 12.4 postings loaded a vector, 0.69 ms of arrival, slack 1.5, deadline 1796020200
+no data in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/1m/e.json ([Errno 2] No such file or directory: '/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/1m/e.json')
+
+== z:all:near:hoy:8:256 (b.json)
+  from scratch | all against all | only the near pairs | the kernel of today, 32 kept | blocks of 8 | up to K = 256 | 990000 vectors to connect
+  CUT, cost-cpu, inside stage 128 (175329 of its 191437 pairs crossed), checkpoint 3, with 4.697 ms of CPU with the arrival and 0.34 postings loaded a vector
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  196   67.15 (+262.7 %) ef 1894  352.26 (+406.1 %)        0.8656  16.51          0.9427  58.41  outside      8413135    52396
+     32  ef   81   40.72 (+119.9 %) ef 1143  259.09 (+272.2 %)        0.9025  17.61          0.9664  63.79  outside      8901351    45165
+     64  ef   39   26.86 ( +45.1 %) ef  565  162.17 (+133.0 %)        0.9269  17.96          0.9774  66.99  outside      9247615    41181
+   128*  ef   28   22.33 ( +20.6 %) ef  337  115.44 ( +65.8 %)        0.9364  18.15          0.9839  69.11  outside      9469441    39098
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5581         2790      269     0.034           8.4       8.4        6.078            5.67         0.458   0.001   0.460     1.150       88
+     32       10995         5498      637     0.081          19.9      19.9       13.599            5.97         0.978   0.003   0.981     1.671      170
+     64       22220        11110     1382     0.175          43.2      43.2       27.033            6.49         2.033   0.006   2.039     2.729      300
+   128*       43968        21984     2722     0.345          85.1      85.1       49.545            6.96         3.996   0.011   4.007     4.697      521
+  the gate: the quality is never inside => OUT
+
+== z:all:near:hoy:16:256 (b.json)
+  from scratch | all against all | only the near pairs | the kernel of today, 32 kept | blocks of 16 | up to K = 256 | 990000 vectors to connect
+  CUT, cost-cpu, inside stage 256 (39178 of its 382957 pairs crossed), checkpoint 4, with 4.702 ms of CPU with the arrival and 0.32 postings loaded a vector
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  196   67.19 (+262.9 %) ef 1894  352.09 (+405.8 %)        0.8657  16.53          0.9427  58.42  outside      8413279    52409
+     32  ef   81   40.73 (+120.0 %) ef 1139  258.47 (+271.3 %)        0.9024  17.59          0.9664  63.86  outside      8901812    45176
+     64  ef   39   26.88 ( +45.2 %) ef  565  162.17 (+133.0 %)        0.9268  17.96          0.9774  66.99  outside      9248184    41192
+    128  ef   27   21.84 ( +18.0 %) ef  331  114.21 ( +64.1 %)        0.9364  18.12          0.9844  69.23  outside      9478477    38966
+   256*  ef   27   21.84 ( +18.0 %) ef  285  102.85 ( +47.8 %)        0.9366  18.11          0.9851  69.31  outside      9500295    38805
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5581         2790      208     0.027           6.5       6.5        4.222            6.31         0.383   0.001   0.384     1.074       81
+     32       10995         5498      530     0.068          16.6      16.6        8.747            7.72         0.856   0.003   0.859     1.549      163
+     64       22220        11110     1161     0.147          36.3      36.3       15.658            9.41         1.800   0.005   1.805     2.495      289
+    128       45236        22618     2386     0.303          74.6      74.6       27.249           11.11         3.669   0.011   3.680     4.370      516
+   256*       50670        25335     2536     0.321          79.3      79.3       28.439           11.30         4.000   0.012   4.012     4.702      562
+  the gate: the quality is never inside => OUT
+
+== z:all:near:cc:8:256 (b.json)
+  from scratch | all against all | only the near pairs | code against code, 64 kept | blocks of 8 | up to K = 256 | 990000 vectors to connect
+  CUT, cost-cpu, inside stage 256 (117744 of its 382957 pairs crossed), checkpoint 4, with 4.696 ms of CPU with the arrival and 0.46 postings loaded a vector
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  200   67.99 (+267.2 %) ef 1877  349.46 (+402.1 %)        0.8659  16.54          0.9426  58.48  outside      8415516    52440
+     32  ef   81   40.77 (+120.2 %) ef 1147  259.65 (+273.0 %)        0.9025  17.61          0.9664  63.83  outside      8903662    45190
+     64  ef   39   26.88 ( +45.2 %) ef  565  162.15 (+133.0 %)        0.9269  17.98          0.9775  67.02  outside      9249518    41194
+    128  ef   27   21.87 ( +18.1 %) ef  331  114.23 ( +64.1 %)        0.9362  18.12          0.9844  69.19  outside      9479719    38970
+   256*  ef   26   21.54 ( +16.3 %) ef  257   96.62 ( +38.8 %)        0.9399  18.20          0.9860  69.76  outside      9544605    38475
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5581         2790      538     0.034           8.4       8.4        6.078            5.67         0.325   0.001   0.326     1.016       72
+     32       10995         5498     1274     0.081          19.9      19.9       13.599            5.97         0.696   0.002   0.698     1.388      137
+     64       22220        11110     2764     0.175          43.2      43.2       27.033            6.49         1.455   0.005   1.460     2.150      235
+    128       45236        22618     5727     0.364          89.5      89.5       52.121            6.97         2.999   0.010   3.009     3.699      413
+   256*       61806        30903     7250     0.457         113.3     113.3       64.025            7.14         3.992   0.014   4.006     4.696      526
+  the gate: the quality is never inside => OUT
+
+== r5:rec:near:hoy:8:256 (c.json)
+  the 5 % most recent | the recent against all | only the near pairs | the kernel of today, 32 kept | blocks of 8 | up to K = 256 | 49500 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.90 (  +7.5 %) ef  176   75.70 (  +8.8 %)        0.9459  18.27          0.9892  70.84  outside      8571154    50113
+     32  ef   22   19.31 (  +4.3 %) ef  162   71.64 (  +2.9 %)        0.9476  18.33          0.9899  71.00  inside       8596698    49739
+     64  ef   22   19.33 (  +4.4 %) ef  159   70.77 (  +1.7 %)        0.9483  18.32          0.9900  71.11  inside       8615337    49538
+    128  ef   21   18.80 (  +1.6 %) ef  157   70.28 (  +1.0 %)        0.9489  18.34          0.9903  71.17  inside       8627966    49441
+    256  ef   21   18.86 (  +1.9 %) ef  147   67.35 (  -3.2 %)        0.9496  18.38          0.9905  71.17  inside       8635713    49377
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 32
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5489         5354      257     0.685         168.5      73.7      120.727            5.67         0.458   0.002   0.460     1.150       10
+     32       10804        10539      608     1.615         398.4     157.6      271.354            5.95         1.003   0.003   1.007     1.697       21
+     64       21837        21301     1321     3.493         863.1     317.9      538.303            6.49         2.111   0.006   2.117     2.807       35
+    128       44465        43373     2746     7.241        1789.5     633.5     1038.929            6.97         4.343   0.013   4.356     5.046       54
+    256       89789        87583     5543    14.587        3603.5    1252.5     1989.414            7.33         8.754   0.025   8.778     9.468       84
+  the gate at K = 32: quality inside | CPU 1.697 ms with the arrival against 3.13, a third: inside (against 2.57: inside) | 1.61 postings loaded against 12.4, a fifth: inside => inside
+
+== r10:rec:near:hoy:8:256 (c.json)
+  the 10 % most recent | the recent against all | only the near pairs | the kernel of today, 32 kept | blocks of 8 | up to K = 256 | 99000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.77 (  +6.8 %) ef  213   85.42 ( +22.7 %)        0.9443  18.10          0.9879  70.19  outside      8286253    52840
+     32  ef   23   19.80 (  +6.9 %) ef  185   77.83 ( +11.8 %)        0.9459  18.21          0.9887  70.58  outside      8337726    52065
+     64  ef   22   19.28 (  +4.2 %) ef  176   75.40 (  +8.3 %)        0.9471  18.24          0.9893  70.75  inside       8374815    51644
+    128  ef   22   19.35 (  +4.5 %) ef  157   70.05 (  +0.6 %)        0.9474  18.33          0.9901  70.91  inside       8399641    51442
+    256  ef   22   19.40 (  +4.8 %) ef  147   67.05 (  -3.7 %)        0.9483  18.39          0.9906  71.06  inside       8415088    51309
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 64
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5490         5220      259     0.344          84.4      47.5       60.889            5.65         0.448   0.001   0.450     1.140       13
+     32       10807        10276      611     0.808         199.3     102.4      135.960            5.95         0.974   0.003   0.977     1.667       27
+     64       21829        20757     1325     1.748         431.7     207.9      269.465            6.49         2.046   0.005   2.051     2.741       46
+    128       44457        42273     2750     3.620         893.9     415.6      519.667            6.97         4.212   0.011   4.223     4.913       76
+    256       89797        85383     5553     7.291        1799.7     822.5      994.495            7.33         8.507   0.022   8.528     9.218      129
+  the gate at K = 64: quality inside | CPU 2.741 ms with the arrival against 3.13, a third: inside (against 2.57: OUT) | 1.75 postings loaded against 12.4, a fifth: inside => inside
+
+== r5:rec:near:hoy:16:256 (c.json)
+  the 5 % most recent | the recent against all | only the near pairs | the kernel of today, 32 kept | blocks of 16 | up to K = 256 | 49500 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.88 (  +7.4 %) ef  171   74.12 (  +6.5 %)        0.9460  18.29          0.9894  70.81  outside      8571089    50115
+     32  ef   22   19.32 (  +4.3 %) ef  157   70.08 (  +0.7 %)        0.9477  18.35          0.9901  70.96  inside       8596697    49741
+     64  ef   22   19.33 (  +4.4 %) ef  157   70.19 (  +0.8 %)        0.9484  18.35          0.9901  71.10  inside       8615347    49542
+    128  ef   21   18.82 (  +1.6 %) ef  154   69.32 (  -0.4 %)        0.9489  18.36          0.9904  71.11  inside       8627961    49445
+    256  ef   21   18.86 (  +1.9 %) ef  147   67.29 (  -3.3 %)        0.9496  18.39          0.9906  71.12  inside       8635683    49381
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 32
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5489         5354      198     0.528         129.7      55.0       84.424            6.25         0.393   0.001   0.394     1.084       10
+     32       10804        10539      502     1.337         330.3     117.9      174.970            7.64         0.882   0.003   0.885     1.575       20
+     64       21837        21301     1104     2.925         723.8     232.4      312.848            9.35         1.857   0.005   1.862     2.552       32
+    128       44465        43373     2280     6.023        1489.8     453.4      544.566           11.06         3.808   0.010   3.819     4.509       51
+    256       89789        87583     4541    11.965        2958.5     882.3      952.424           12.56         7.611   0.020   7.631     8.321       79
+  the gate at K = 32: quality inside | CPU 1.575 ms with the arrival against 3.13, a third: inside (against 2.57: inside) | 1.34 postings loaded against 12.4, a fifth: inside => inside
+
+== r10:rec:near:hoy:16:256 (c.json)
+  the 10 % most recent | the recent against all | only the near pairs | the kernel of today, 32 kept | blocks of 16 | up to K = 256 | 99000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.69 (  +6.4 %) ef  209   84.34 ( +21.2 %)        0.9442  18.06          0.9884  70.11  outside      8286235    52838
+     32  ef   23   19.78 (  +6.8 %) ef  181   76.82 ( +10.4 %)        0.9462  18.20          0.9891  70.60  outside      8337781    52059
+     64  ef   22   19.29 (  +4.2 %) ef  175   75.20 (  +8.0 %)        0.9473  18.23          0.9895  70.76  inside       8374886    51639
+    128  ef   22   19.36 (  +4.6 %) ef  155   69.44 (  -0.2 %)        0.9475  18.32          0.9903  70.94  inside       8399742    51438
+    256  ef   22   19.36 (  +4.6 %) ef  147   67.04 (  -3.7 %)        0.9485  18.38          0.9908  71.12  inside       8415174    51306
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 64
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5490         5220      199     0.265          65.1      35.3       42.030            6.31         0.385   0.001   0.386     1.076       13
+     32       10807        10276      505     0.670         165.4      77.5       87.354            7.67         0.860   0.002   0.863     1.553       26
+     64       21829        20757     1107     1.464         361.7     154.8      156.131            9.38         1.808   0.005   1.813     2.503       45
+    128       44457        42273     2281     3.008         743.4     304.6      271.859           11.06         3.698   0.010   3.707     4.397       74
+    256       89797        85383     4555     5.985        1479.0     594.1      476.374           12.56         7.368   0.019   7.387     8.077      124
+  the gate at K = 64: quality inside | CPU 2.503 ms with the arrival against 3.13, a third: inside (against 2.57: inside) | 1.46 postings loaded against 12.4, a fifth: inside => inside
+
+== r5:rec:near:cc:8:256 (c.json)
+  the 5 % most recent | the recent against all | only the near pairs | code against code, 64 kept | blocks of 8 | up to K = 256 | 49500 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.90 (  +7.5 %) ef  176   75.67 (  +8.7 %)        0.9459  18.29          0.9892  70.79  outside      8571101    50119
+     32  ef   22   19.30 (  +4.2 %) ef  162   71.64 (  +2.9 %)        0.9475  18.36          0.9899  71.01  inside       8596590    49742
+     64  ef   22   19.32 (  +4.3 %) ef  159   70.77 (  +1.7 %)        0.9483  18.34          0.9900  71.11  inside       8615315    49544
+    128  ef   21   18.80 (  +1.6 %) ef  157   70.25 (  +0.9 %)        0.9488  18.34          0.9903  71.16  inside       8627957    49449
+    256  ef   21   18.86 (  +1.8 %) ef  147   67.34 (  -3.2 %)        0.9495  18.38          0.9905  71.15  inside       8635692    49384
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 32
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5489         5354      514     0.685         168.5      97.4      120.727            5.67         0.354   0.001   0.354     1.044       10
+     32       10804        10539     1215     1.615         398.4     210.9      271.354            5.95         0.762   0.002   0.764     1.454       21
+     64       21837        21301     2642     3.493         863.1     427.8      538.303            6.49         1.585   0.004   1.590     2.280       33
+    128       44465        43373     5491     7.241        1789.5     855.7     1038.929            6.97         3.309   0.009   3.318     4.008       49
+    256       89789        87583    11085    14.587        3603.5    1696.0     1989.414            7.33         6.724   0.019   6.743     7.433       74
+  the gate at K = 32: quality inside | CPU 1.454 ms with the arrival against 3.13, a third: inside (against 2.57: inside) | 1.61 postings loaded against 12.4, a fifth: inside => inside
+
+== r10:rec:near:cc:8:256 (c.json)
+  the 10 % most recent | the recent against all | only the near pairs | code against code, 64 kept | blocks of 8 | up to K = 256 | 99000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   24   20.21 (  +9.1 %) ef  213   85.40 ( +22.7 %)        0.9442  18.04          0.9881  70.12  outside      8286411    52854
+     32  ef   23   19.77 (  +6.8 %) ef  185   77.85 ( +11.8 %)        0.9456  18.19          0.9887  70.52  outside      8337875    52075
+     64  ef   22   19.28 (  +4.1 %) ef  176   75.42 (  +8.4 %)        0.9470  18.25          0.9894  70.69  inside       8374971    51656
+    128  ef   22   19.31 (  +4.3 %) ef  157   70.02 (  +0.6 %)        0.9472  18.30          0.9901  70.89  inside       8399817    51455
+    256  ef   22   19.35 (  +4.5 %) ef  147   67.05 (  -3.7 %)        0.9481  18.35          0.9907  71.05  inside       8415262    51321
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 64
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        5490         5220      518     0.344          84.4      58.5       60.889            5.65         0.346   0.002   0.348     1.038       12
+     32       10807        10276     1223     0.808         199.3     129.0      135.960            5.95         0.740   0.003   0.743     1.433       25
+     64       21829        20757     2651     1.748         431.7     265.0      269.465            6.49         1.542   0.005   1.547     2.237       41
+    128       44457        42273     5501     3.620         893.9     533.8      519.667            6.97         3.163   0.010   3.173     3.863       65
+    256       89797        85383    11105     7.291        1799.7    1061.7      994.495            7.33         6.386   0.020   6.405     7.095      107
+  the gate at K = 64: quality inside | CPU 2.237 ms with the arrival against 3.13, a third: inside (against 2.57: inside) | 1.75 postings loaded against 12.4, a fifth: inside => inside
+
+== r5:all:near:hoy:8:256 (c.json)  [REFERENCE, no part of the gate, never stopped early]
+  the 5 % most recent | all against all | only the near pairs | the kernel of today, 32 kept | blocks of 8 | up to K = 256 | 49500 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef   23   19.94 (  +7.7 %) ef  190   79.25 ( +13.9 %)        0.9454  18.30          0.9886  70.36  outside      8571873    50105
+     32  ef   23   19.88 (  +7.4 %) ef  176   75.27 (  +8.1 %)        0.9445  18.24          0.9892  70.41  outside      8597274    49735
+     64  ef   22   19.42 (  +4.9 %) ef  168   73.18 (  +5.1 %)        0.9468  18.25          0.9898  70.74  inside       8615851    49534
+    128  ef   21   18.82 (  +1.7 %) ef  160   70.78 (  +1.7 %)        0.9481  18.27          0.9900  70.78  inside       8628450    49438
+    256  ef   22   19.39 (  +4.7 %) ef  154   68.94 (  -1.0 %)        0.9474  18.27          0.9903  70.92  inside       8636169    49374
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: K = 64
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16      106716        53478     5391     0.685         168.5     168.5      120.727            5.67         8.759   0.025   8.784     9.474       55
+     32      215006       107623    12747     1.615         398.4     398.4      271.354            5.95        19.146   0.053  19.199    19.889      120
+     64      439510       219875    27619     3.493         863.1     863.1      538.303            6.49        40.249   0.109  40.357    41.047      242
+    128      899811       450026    57265     7.241        1789.5    1789.5     1038.929            6.97        82.792   0.219  83.012    83.702      480
+    256     1821307       910774   115313    14.587        3603.5    3603.5     1989.414            7.33       166.894   0.445  167.339   168.029      941
+  the gate at K = 64: quality inside | CPU 41.047 ms with the arrival against 3.13, a third: OUT (against 2.57: OUT) | 3.49 postings loaded against 12.4, a fifth: inside => OUT
+
+== z:all:whole:hoy:4:64 (d.json)
+  from scratch | all against all | the whole block | the kernel of today, 32 kept | blocks of 4 | up to K = 64 | 990000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  169   61.91 (+234.4 %) ef 1620  318.38 (+357.4 %)        0.8758  16.88          0.9478  59.68  outside      8486555    51917
+     32  ef   73   38.62 (+108.6 %) ef 1017  239.90 (+244.7 %)        0.9079  17.82          0.9687  64.46  outside      8948890    44906
+     64  ef   35   25.23 ( +36.3 %) ef  540  157.79 (+126.7 %)        0.9300  17.96          0.9784  67.19  outside      9280671    41028
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        6998         3499      385     0.049          12.0      12.0       13.423            3.66         0.598   0.002   0.600     1.290      103
+     32       14071         7035      807     0.103          25.2      25.2       27.924            3.68         1.223   0.004   1.227     1.917      194
+     64       29085        14543     1675     0.213          52.3      52.3       56.556            3.77         2.531   0.008   2.539     3.229      348
+  the gate: the quality is never inside => OUT
+
+== z:all:whole:hoy:8:64 (d.json)
+  from scratch | all against all | the whole block | the kernel of today, 32 kept | blocks of 8 | up to K = 64 | 990000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  142   55.81 (+201.4 %) ef 1557  312.92 (+349.6 %)        0.8810  17.09          0.9525  60.50  outside      8556869    51359
+     32  ef   64   35.65 ( +92.5 %) ef  845  211.82 (+204.3 %)        0.9134  17.75          0.9710  64.95  outside      8998859    44700
+     64  ef   34   24.85 ( +34.2 %) ef  482  146.30 (+110.2 %)        0.9322  18.00          0.9800  67.64  outside      9317475    40915
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        8420         4210      269     0.034           8.4       8.4        6.078            5.67         0.541   0.002   0.543     1.233       93
+     32       17486         8743      587     0.075          18.4      18.4       12.771            5.85         1.142   0.004   1.146     1.836      183
+     64       37097        18549     1233     0.157          38.5      38.5       24.589            6.37         2.404   0.008   2.412     3.102      336
+  the gate: the quality is never inside => OUT
+
+== z:all:whole:hoy:16:64 (d.json)
+  from scratch | all against all | the whole block | the kernel of today, 32 kept | blocks of 16 | up to K = 64 | 990000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  136   54.92 (+196.7 %) ef 1570  316.96 (+355.4 %)        0.8829  17.10          0.9540  61.23  outside      8596664    50956
+     32  ef   57   33.39 ( +80.3 %) ef  748  194.92 (+180.0 %)        0.9152  17.90          0.9727  65.16  outside      9035452    44391
+     64  ef   30   23.05 ( +24.5 %) ef  409  131.05 ( +88.3 %)        0.9332  18.08          0.9807  68.18  outside      9352775    40707
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        9352         4676      208     0.027           6.5       6.5        4.222            6.31         0.504   0.002   0.506     1.196       96
+     32       20332        10166      479     0.061          15.0      15.0        8.377            7.28         1.120   0.004   1.124     1.814      194
+     64       45858        22929     1013     0.129          31.7      31.7       14.515            8.86         2.453   0.008   2.461     3.151      370
+  the gate: the quality is never inside => OUT
+
+== z:all:whole:hoy:32:64 (d.json)
+  from scratch | all against all | the whole block | the kernel of today, 32 kept | blocks of 32 | up to K = 64 | 990000 vectors to connect
+  complete
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  130   53.46 (+188.8 %) ef 1536  311.53 (+347.6 %)        0.8842  17.06          0.9542  61.22  outside      8602869    50929
+     32  ef   56   32.94 ( +77.9 %) ef  746  194.19 (+179.0 %)        0.9174  17.83          0.9726  65.22  outside      9035672    44396
+     64  ef   30   23.11 ( +24.8 %) ef  382  125.19 ( +79.9 %)        0.9339  18.00          0.9820  68.43  outside      9376294    40524
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        9474         4737      202     0.026           6.3       6.3        3.920            6.61         0.508   0.002   0.510     1.200       92
+     32       20360        10180      469     0.060          14.7      14.7        7.946            7.52         1.118   0.004   1.122     1.812      189
+     64       53107        26554      964     0.122          30.1      30.1       12.129           10.09         2.597   0.008   2.605     3.295      415
+  the gate: the quality is never inside => OUT
+
+== z:all:whole:hoy:8:256 (d.json)
+  from scratch | all against all | the whole block | the kernel of today, 32 kept | blocks of 8 | up to K = 256 | 990000 vectors to connect
+  CUT, cost-cpu, inside stage 128 (97355 of its 154557 pairs crossed), checkpoint 3, with 4.697 ms of CPU with the arrival and 0.25 postings loaded a vector
+  the curve (K* is a run cut inside the stage; against today in brackets):
+      K  0.95                      0.99                      ef 20: recall  loads  ef 160: recall  loads  quality        edges  no edge
+     16  ef  142   55.81 (+201.4 %) ef 1557  312.92 (+349.6 %)        0.8810  17.09          0.9525  60.50  outside      8556869    51359
+     32  ef   64   35.65 ( +92.5 %) ef  845  211.82 (+204.3 %)        0.9134  17.75          0.9710  64.95  outside      8998859    44700
+     64  ef   34   24.85 ( +34.2 %) ef  482  146.30 (+110.2 %)        0.9322  18.00          0.9800  67.64  outside      9317475    40915
+   128*  ef   27   21.95 ( +18.6 %) ef  316  110.89 ( +59.3 %)        0.9381  18.14          0.9850  69.38  outside      9476612    39352
+  today                                                           0.9503  18.51          0.9901  71.46
+  the first K with the loads within +5 % at 0.95 and +10 % at 0.99 of today: none
+  the cost a vector to connect, since the start of the run:
+      K     by code  (symmetric)    exact  postings  vectors read    (used)  blocks/1000  postings/block  CPU ms: user  system     all  +arrival   wall s
+     16        8420         4210      269     0.034           8.4       8.4        6.078            5.67         0.547   0.002   0.549     1.239       93
+     32       17486         8743      587     0.075          18.4      18.4       12.771            5.85         1.148   0.004   1.152     1.842      183
+     64       37097        18549     1233     0.157          38.5      38.5       24.589            6.37         2.404   0.008   2.413     3.103      336
+   128*       62461        31230     2001     0.253          62.5      62.5       37.392            6.76         3.993   0.014   4.007     4.697      513
+  the gate: the quality is never inside => OUT
+
+==== THE GATE AT THIS SIZE: the recent vectors against all, with the 5 % and with the 10 %, one same configuration
+     (quality +5 % at 0.95 and +10 % at 0.99 of today, CPU with the arrival 3.13 ms or less, 12.4 postings loaded or fewer)
+  blocks of 8, only the near pairs, code against code, 64 kept, the 5 % most recent: holds at K = 32: 0.95 +4.2 %, 0.99 +2.9 %, 1.454 ms of CPU with the arrival, 1.61 postings loaded a vector
+  blocks of 8, only the near pairs, code against code, 64 kept, the 10 % most recent: holds at K = 64: 0.95 +4.1 %, 0.99 +8.4 %, 2.237 ms of CPU with the arrival, 1.75 postings loaded a vector
+  => blocks of 8, only the near pairs, code against code, 64 kept: HOLDS with both
+  blocks of 8, only the near pairs, the kernel of today, 32 kept, the 5 % most recent: holds at K = 32: 0.95 +4.3 %, 0.99 +2.9 %, 1.697 ms of CPU with the arrival, 1.61 postings loaded a vector
+  blocks of 8, only the near pairs, the kernel of today, 32 kept, the 10 % most recent: holds at K = 64: 0.95 +4.2 %, 0.99 +8.3 %, 2.741 ms of CPU with the arrival, 1.75 postings loaded a vector
+  => blocks of 8, only the near pairs, the kernel of today, 32 kept: HOLDS with both
+  blocks of 16, only the near pairs, the kernel of today, 32 kept, the 5 % most recent: holds at K = 32: 0.95 +4.3 %, 0.99 +0.7 %, 1.575 ms of CPU with the arrival, 1.34 postings loaded a vector
+  blocks of 16, only the near pairs, the kernel of today, 32 kept, the 10 % most recent: holds at K = 64: 0.95 +4.2 %, 0.99 +8.0 %, 2.503 ms of CPU with the arrival, 1.46 postings loaded a vector
+  => blocks of 16, only the near pairs, the kernel of today, 32 kept: HOLDS with both
+  THE GATE PASSES at this size
+
+  the reference, all against all with recent vectors (no part of the gate):
+    r5:all:near:hoy:8:256: holds at no point; its last, K = 256: 0.95 +4.7 %, 0.99 -1.0 %, 168.029 ms of CPU with the arrival, 14.59 postings loaded a vector | complete
+
+  aside, from scratch, with the same thresholds (it does not decide):
+    z:all:near:hoy:8:256: holds at no point; its last, K = 128*: 0.95 +20.6 %, 0.99 +65.8 %, 4.697 ms of CPU with the arrival, 0.34 postings loaded a vector | cut, cost-cpu
+    z:all:near:hoy:16:256: holds at no point; its last, K = 256*: 0.95 +18.0 %, 0.99 +47.8 %, 4.702 ms of CPU with the arrival, 0.32 postings loaded a vector | cut, cost-cpu
+    z:all:near:cc:8:256: holds at no point; its last, K = 256*: 0.95 +16.3 %, 0.99 +38.8 %, 4.696 ms of CPU with the arrival, 0.46 postings loaded a vector | cut, cost-cpu
+    z:all:whole:hoy:4:64: holds at no point; its last, K = 64: 0.95 +36.3 %, 0.99 +126.7 %, 3.229 ms of CPU with the arrival, 0.21 postings loaded a vector | complete
+    z:all:whole:hoy:8:64: holds at no point; its last, K = 64: 0.95 +34.2 %, 0.99 +110.2 %, 3.102 ms of CPU with the arrival, 0.16 postings loaded a vector | complete
+    z:all:whole:hoy:16:64: holds at no point; its last, K = 64: 0.95 +24.5 %, 0.99 +88.3 %, 3.151 ms of CPU with the arrival, 0.13 postings loaded a vector | complete
+    z:all:whole:hoy:32:64: holds at no point; its last, K = 64: 0.95 +24.8 %, 0.99 +79.9 %, 3.295 ms of CPU with the arrival, 0.12 postings loaded a vector | complete
+    z:all:whole:hoy:8:256: holds at no point; its last, K = 128*: 0.95 +18.6 %, 0.99 +59.3 %, 4.697 ms of CPU with the arrival, 0.25 postings loaded a vector | cut, cost-cpu
+
+==== THE PAIRS OF POSTINGS CROSSED: the share of the crossings that put some edge into a list, and the edges put per
+     100 vectors of the pair, by stage and by neighbor rank (the least of the two ranks), n the crossings
+
+  z:all:near:hoy:8:256 (b.json), blocks of 8  [it did not reach its last stage]
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.1 %   83.34 n=28094                            -                          -                          -                          -                          -
+             32                          -   95.2 %    8.59 n=38766                            -                          -                          -                          -
+             64                          -                          -   85.5 %    3.26 n=80107                            -                          -                          -
+            128                          -                          -                          -   69.2 %    1.21 n=145373                           -                          -
+            all   99.1 %   83.34 n=28094     95.2 %    8.59 n=38766     85.5 %    3.26 n=80107     69.2 %    1.21 n=145373                           -                          -
+          every rank and stage: 80.0 % of 292340 crossings put some edge, 10.68 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.8 %  156.46 n=15965                            -                          -                          -                          -                          -
+             32                          -   98.3 %    9.50 n=6351                             -                          -                          -                          -
+             64                          -                          -   93.4 %    3.80 n=13286                            -                          -                          -
+            128                          -                          -                          -   78.9 %    1.35 n=29956                            -                          -
+            all   99.8 %  156.46 n=15965     98.3 %    9.50 n=6351      93.4 %    3.80 n=13286     78.9 %    1.35 n=29956                            -                          -
+          every rank and stage: 88.8 % of 65558 crossings put some edge, 40.27 edges per 100 vectors
+
+  z:all:near:hoy:16:256 (b.json), blocks of 16  [it did not reach its last stage]
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.2 %   82.51 n=22185                            -                          -                          -                          -                          -
+             32                          -   95.1 %    8.58 n=36011                            -                          -                          -                          -
+             64                          -                          -   84.8 %    3.22 n=72226                            -                          -                          -
+            128                          -                          -                          -   65.6 %    1.14 n=142361                           -                          -
+            256                          -                          -                          -                          -   56.5 %    0.60 n=17287                            -
+            all   99.2 %   82.51 n=22185     95.1 %    8.58 n=36011     84.8 %    3.22 n=72226     65.6 %    1.14 n=142361    56.5 %    0.60 n=17287                            -
+          every rank and stage: 76.1 % of 290070 crossings put some edge, 8.80 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.7 %  136.88 n=21874                            -                          -                          -                          -                          -
+             32                          -   97.7 %    9.39 n=9106                             -                          -                          -                          -
+             64                          -                          -   92.6 %    3.75 n=21167                            -                          -                          -
+            128                          -                          -                          -   78.2 %    1.34 n=49076                            -                          -
+            256                          -                          -                          -                          -   57.5 %    0.50 n=21891                            -
+            all   99.7 %  136.88 n=21874     97.7 %    9.39 n=9106      92.6 %    3.75 n=21167     78.2 %    1.34 n=49076     57.5 %    0.50 n=21891                            -
+          every rank and stage: 82.3 % of 123114 crossings put some edge, 26.23 edges per 100 vectors
+
+  z:all:near:cc:8:256 (b.json), blocks of 8  [it did not reach its last stage]
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.2 %  112.50 n=28094                            -                          -                          -                          -                          -
+             32                          -   95.2 %    8.60 n=38766                            -                          -                          -                          -
+             64                          -                          -   85.5 %    3.26 n=80107                            -                          -                          -
+            128                          -                          -                          -   66.9 %    1.16 n=161341                           -                          -
+            256                          -                          -                          -                          -   55.0 %    0.55 n=81087                            -
+            all   99.2 %  112.50 n=28094     95.2 %    8.60 n=38766     85.5 %    3.26 n=80107     66.9 %    1.16 n=161341    55.0 %    0.55 n=81087                            -
+          every rank and stage: 73.4 % of 389395 crossings put some edge, 10.14 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.8 %  204.01 n=15965                            -                          -                          -                          -                          -
+             32                          -   98.3 %    9.52 n=6351                             -                          -                          -                          -
+             64                          -                          -   93.4 %    3.80 n=13286                            -                          -                          -
+            128                          -                          -                          -   78.8 %    1.35 n=30096                            -                          -
+            256                          -                          -                          -                          -   56.5 %    0.48 n=36657                            -
+            all   99.8 %  204.01 n=15965     98.3 %    9.52 n=6351      93.4 %    3.80 n=13286     78.8 %    1.35 n=30096     56.5 %    0.48 n=36657                            -
+          every rank and stage: 77.2 % of 102355 crossings put some edge, 33.00 edges per 100 vectors
+
+  r5:rec:near:hoy:8:256 (c.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   90.3 %    4.43 n=27934                            -                          -                          -                          -                          -
+             32                          -   66.0 %    0.71 n=38561                            -                          -                          -                          -
+             64                          -                          -   43.1 %    0.30 n=79748                            -                          -                          -
+            128                          -                          -                          -   22.9 %    0.11 n=160758                           -                          -
+            256                          -                          -                          -                          -   10.0 %    0.04 n=316557                           -
+            all   90.3 %    4.43 n=27934     66.0 %    0.71 n=38561     43.1 %    0.30 n=79748     22.9 %    0.11 n=160758    10.0 %    0.04 n=316557                           -
+          every rank and stage: 24.6 % of 623558 crossings put some edge, 0.33 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   95.5 %    7.29 n=16125                            -                          -                          -                          -                          -
+             32                          -   71.0 %    0.74 n=6556                             -                          -                          -                          -
+             64                          -                          -   49.3 %    0.31 n=13645                            -                          -                          -
+            128                          -                          -                          -   27.2 %    0.12 n=30679                            -                          -
+            256                          -                          -                          -                          -   11.7 %    0.04 n=66400                            -
+            all   95.5 %    7.29 n=16125     71.0 %    0.74 n=6556      49.3 %    0.31 n=13645     27.2 %    0.12 n=30679     11.7 %    0.04 n=66400                            -
+          every rank and stage: 32.2 % of 133405 crossings put some edge, 0.99 edges per 100 vectors
+
+  r10:rec:near:hoy:8:256 (c.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   95.3 %    8.68 n=28008                            -                          -                          -                          -                          -
+             32                          -   78.8 %    1.37 n=38567                            -                          -                          -                          -
+             64                          -                          -   57.6 %    0.56 n=79835                            -                          -                          -
+            128                          -                          -                          -   34.3 %    0.21 n=160571                           -                          -
+            256                          -                          -                          -                          -   16.3 %    0.08 n=316386                           -
+            all   95.3 %    8.68 n=28008     78.8 %    1.37 n=38567     57.6 %    0.56 n=79835     34.3 %    0.21 n=160571    16.3 %    0.08 n=316386                           -
+          every rank and stage: 33.6 % of 623367 crossings put some edge, 0.64 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   97.9 %   14.87 n=16051                            -                          -                          -                          -                          -
+             32                          -   84.6 %    1.43 n=6550                             -                          -                          -                          -
+             64                          -                          -   65.6 %    0.60 n=13558                            -                          -                          -
+            128                          -                          -                          -   40.6 %    0.23 n=30866                            -                          -
+            256                          -                          -                          -                          -   19.2 %    0.08 n=66571                            -
+            all   97.9 %   14.87 n=16051     84.6 %    1.43 n=6550      65.6 %    0.60 n=13558     40.6 %    0.23 n=30866     19.2 %    0.08 n=66571                            -
+          every rank and stage: 41.5 % of 133596 crossings put some edge, 2.00 edges per 100 vectors
+
+  r5:rec:near:hoy:16:256 (c.json), blocks of 16
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   90.7 %    4.23 n=21937                            -                          -                          -                          -                          -
+             32                          -   65.5 %    0.71 n=35581                            -                          -                          -                          -
+             64                          -                          -   42.3 %    0.29 n=71797                            -                          -                          -
+            128                          -                          -                          -   22.5 %    0.11 n=141854                           -                          -
+            256                          -                          -                          -                          -    9.8 %    0.04 n=273942                           -
+            all   90.7 %    4.23 n=21937     65.5 %    0.71 n=35581     42.3 %    0.29 n=71797     22.5 %    0.11 n=141854     9.8 %    0.04 n=273942                           -
+          every rank and stage: 24.3 % of 545111 crossings put some edge, 0.31 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   94.0 %    6.44 n=22122                            -                          -                          -                          -                          -
+             32                          -   70.4 %    0.74 n=9536                             -                          -                          -                          -
+             64                          -                          -   49.2 %    0.32 n=21596                            -                          -                          -
+            128                          -                          -                          -   27.1 %    0.12 n=49583                            -                          -
+            256                          -                          -                          -                          -   11.7 %    0.04 n=109015                           -
+            all   94.0 %    6.44 n=22122     70.4 %    0.74 n=9536      49.2 %    0.32 n=21596     27.1 %    0.12 n=49583     11.7 %    0.04 n=109015                           -
+          every rank and stage: 30.3 % of 211852 crossings put some edge, 0.79 edges per 100 vectors
+
+  r10:rec:near:hoy:16:256 (c.json), blocks of 16
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   95.1 %    8.29 n=22079                            -                          -                          -                          -                          -
+             32                          -   78.5 %    1.36 n=35641                            -                          -                          -                          -
+             64                          -                          -   56.9 %    0.55 n=71737                            -                          -                          -
+            128                          -                          -                          -   33.5 %    0.21 n=141372                           -                          -
+            256                          -                          -                          -                          -   15.9 %    0.07 n=274498                           -
+            all   95.1 %    8.29 n=22079     78.5 %    1.36 n=35641     56.9 %    0.55 n=71737     33.5 %    0.21 n=141372    15.9 %    0.07 n=274498                           -
+          every rank and stage: 33.2 % of 545327 crossings put some edge, 0.59 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   97.3 %   13.08 n=21980                            -                          -                          -                          -                          -
+             32                          -   83.5 %    1.44 n=9476                             -                          -                          -                          -
+             64                          -                          -   65.3 %    0.61 n=21656                            -                          -                          -
+            128                          -                          -                          -   40.9 %    0.24 n=50065                            -                          -
+            256                          -                          -                          -                          -   19.2 %    0.08 n=108459                           -
+            all   97.3 %   13.08 n=21980     83.5 %    1.44 n=9476      65.3 %    0.61 n=21656     40.9 %    0.24 n=50065     19.2 %    0.08 n=108459                           -
+          every rank and stage: 40.1 % of 211636 crossings put some edge, 1.58 edges per 100 vectors
+
+  r5:rec:near:cc:8:256 (c.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   90.6 %    5.71 n=27934                            -                          -                          -                          -                          -
+             32                          -   66.1 %    0.72 n=38561                            -                          -                          -                          -
+             64                          -                          -   43.1 %    0.30 n=79748                            -                          -                          -
+            128                          -                          -                          -   22.9 %    0.11 n=160758                           -                          -
+            256                          -                          -                          -                          -   10.0 %    0.04 n=316557                           -
+            all   90.6 %    5.71 n=27934     66.1 %    0.72 n=38561     43.1 %    0.30 n=79748     22.9 %    0.11 n=160758    10.0 %    0.04 n=316557                           -
+          every rank and stage: 24.6 % of 623558 crossings put some edge, 0.39 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   96.3 %   10.72 n=16125                            -                          -                          -                          -                          -
+             32                          -   71.0 %    0.74 n=6556                             -                          -                          -                          -
+             64                          -                          -   49.2 %    0.31 n=13645                            -                          -                          -
+            128                          -                          -                          -   27.1 %    0.12 n=30679                            -                          -
+            256                          -                          -                          -                          -   11.7 %    0.04 n=66400                            -
+            all   96.3 %   10.72 n=16125     71.0 %    0.74 n=6556      49.2 %    0.31 n=13645     27.1 %    0.12 n=30679     11.7 %    0.04 n=66400                            -
+          every rank and stage: 32.2 % of 133405 crossings put some edge, 1.41 edges per 100 vectors
+
+  r10:rec:near:cc:8:256 (c.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   95.4 %   11.20 n=28008                            -                          -                          -                          -                          -
+             32                          -   78.8 %    1.37 n=38567                            -                          -                          -                          -
+             64                          -                          -   57.5 %    0.56 n=79835                            -                          -                          -
+            128                          -                          -                          -   34.1 %    0.21 n=160571                           -                          -
+            256                          -                          -                          -                          -   16.2 %    0.08 n=316386                           -
+            all   95.4 %   11.20 n=28008     78.8 %    1.37 n=38567     57.5 %    0.56 n=79835     34.1 %    0.21 n=160571    16.2 %    0.08 n=316386                           -
+          every rank and stage: 33.5 % of 623367 crossings put some edge, 0.76 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   98.3 %   21.84 n=16051                            -                          -                          -                          -                          -
+             32                          -   84.5 %    1.43 n=6550                             -                          -                          -                          -
+             64                          -                          -   65.4 %    0.60 n=13558                            -                          -                          -
+            128                          -                          -                          -   40.4 %    0.23 n=30866                            -                          -
+            256                          -                          -                          -                          -   19.1 %    0.08 n=66571                            -
+            all   98.3 %   21.84 n=16051     84.5 %    1.43 n=6550      65.4 %    0.60 n=13558     40.4 %    0.23 n=30866     19.1 %    0.08 n=66571                            -
+          every rank and stage: 41.4 % of 133596 crossings put some edge, 2.83 edges per 100 vectors
+
+  r5:all:near:hoy:8:256 (c.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   96.8 %   12.49 n=27934                            -                          -                          -                          -                          -
+             32                          -   84.5 %    1.60 n=38561                            -                          -                          -                          -
+             64                          -                          -   65.6 %    0.66 n=79748                            -                          -                          -
+            128                          -                          -                          -   42.1 %    0.25 n=160758                           -                          -
+            256                          -                          -                          -                          -   22.0 %    0.09 n=316557                           -
+            all   96.8 %   12.49 n=27934     84.5 %    1.60 n=38561     65.6 %    0.66 n=79748     42.1 %    0.25 n=160758    22.0 %    0.09 n=316557                           -
+          every rank and stage: 40.0 % of 623558 crossings put some edge, 0.86 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   98.9 %   21.03 n=16125                            -                          -                          -                          -                          -
+             32                          -   88.9 %    1.64 n=6556                             -                          -                          -                          -
+             64                          -                          -   74.3 %    0.71 n=13645                            -                          -                          -
+            128                          -                          -                          -   50.0 %    0.28 n=30679                            -                          -
+            256                          -                          -                          -                          -   26.2 %    0.10 n=66400                            -
+            all   98.9 %   21.03 n=16125     88.9 %    1.64 n=6556      74.3 %    0.71 n=13645     50.0 %    0.28 n=30679     26.2 %    0.10 n=66400                            -
+          every rank and stage: 48.5 % of 133405 crossings put some edge, 2.79 edges per 100 vectors
+
+  z:all:whole:hoy:4:64 (d.json), blocks of 4
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.2 %   94.89 n=35377                            -                          -                          -                          -                          -
+             32                          -   95.1 %    8.24 n=38723                            -                          -                          -                          -
+             64                          -                          -   85.1 %    3.15 n=80865                            -                          -                          -
+            all   99.2 %   94.89 n=35377     95.1 %    8.24 n=38723     85.1 %    3.15 n=80865                            -                          -                          -
+          every rank and stage: 90.8 % of 154965 crossings put some edge, 25.62 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.8 %  159.83 n=8682                             -                          -                          -                          -                          -
+             32                          -   97.4 %    8.63 n=2085                             -                          -                          -                          -
+             64                          -                          -   92.2 %    3.56 n=4292                             -                          -                          -
+            all   99.8 %  159.83 n=8682      97.4 %    8.63 n=2085      92.2 %    3.56 n=4292                             -                          -                          -
+          every rank and stage: 97.3 % of 15059 crossings put some edge, 93.75 edges per 100 vectors
+    far   stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16                          -   98.9 %   20.57 n=4309      97.4 %    9.81 n=3223      92.1 %    4.46 n=2114      80.5 %    1.88 n=1225      51.3 %    0.66 n=871    
+             32                          -                          -   94.6 %    4.64 n=5013      86.4 %    2.03 n=4910      70.6 %    0.88 n=3618      36.2 %    0.27 n=3923   
+             64                          -                          -                          -   82.7 %    1.58 n=11518     64.9 %    0.66 n=11476     29.5 %    0.18 n=15961  
+            all                          -   98.9 %   20.57 n=4309      95.7 %    6.65 n=8236      84.8 %    2.03 n=18542     67.3 %    0.80 n=16319     31.7 %    0.22 n=20755  
+          every rank and stage: 66.6 % of 68161 crossings put some edge, 2.88 edges per 100 vectors
+
+  z:all:whole:hoy:8:64 (d.json), blocks of 8
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.1 %   81.29 n=28094                            -                          -                          -                          -                          -
+             32                          -   94.5 %    7.88 n=33257                            -                          -                          -                          -
+             64                          -                          -   83.7 %    3.00 n=69360                            -                          -                          -
+            all   99.1 %   81.29 n=28094     94.5 %    7.88 n=33257     83.7 %    3.00 n=69360                            -                          -                          -
+          every rank and stage: 89.7 % of 130711 crossings put some edge, 21.35 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.8 %  152.16 n=15965                            -                          -                          -                          -                          -
+             32                          -   97.3 %    8.41 n=3695                             -                          -                          -                          -
+             64                          -                          -   91.6 %    3.43 n=7874                             -                          -                          -
+            all   99.8 %  152.16 n=15965     97.3 %    8.41 n=3695      91.6 %    3.43 n=7874                             -                          -                          -
+          every rank and stage: 97.1 % of 27534 crossings put some edge, 90.38 edges per 100 vectors
+    far   stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16                          -   98.9 %   24.08 n=8165      96.8 %   11.69 n=6410      92.6 %    4.95 n=4406      79.0 %    2.14 n=2566      53.2 %    0.67 n=1861   
+             32                          -                          -   94.1 %    4.28 n=9749      85.3 %    1.93 n=10265     69.1 %    0.84 n=8003      35.0 %    0.24 n=9271   
+             64                          -                          -                          -   80.5 %    1.49 n=22209     62.2 %    0.61 n=24760     27.5 %    0.17 n=37495  
+            all                          -   98.9 %   24.08 n=8165      95.2 %    7.20 n=16159     83.3 %    2.03 n=36880     65.0 %    0.78 n=35329     29.9 %    0.21 n=48627  
+          every rank and stage: 63.1 % of 145160 crossings put some edge, 2.90 edges per 100 vectors
+
+  z:all:whole:hoy:16:64 (d.json), blocks of 16
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.1 %   79.75 n=22185                            -                          -                          -                          -                          -
+             32                          -   94.3 %    7.83 n=29915                            -                          -                          -                          -
+             64                          -                          -   82.5 %    2.89 n=60916                            -                          -                          -
+            all   99.1 %   79.75 n=22185     94.3 %    7.83 n=29915     82.5 %    2.89 n=60916                            -                          -                          -
+          every rank and stage: 88.9 % of 113016 crossings put some edge, 19.55 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.7 %  130.72 n=21874                            -                          -                          -                          -                          -
+             32                          -   96.7 %    8.06 n=4310                             -                          -                          -                          -
+             64                          -                          -   90.1 %    3.27 n=10852                            -                          -                          -
+            all   99.7 %  130.72 n=21874     96.7 %    8.06 n=4310      90.1 %    3.27 n=10852                            -                          -                          -
+          every rank and stage: 96.5 % of 37036 crossings put some edge, 79.63 edges per 100 vectors
+    far   stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16                          -   98.9 %   23.56 n=10892     97.3 %   11.45 n=8408      91.5 %    5.51 n=5682      79.7 %    2.23 n=3401      53.0 %    0.73 n=2601   
+             32                          -                          -   93.1 %    4.20 n=13217     83.8 %    1.82 n=15087     67.5 %    0.80 n=12479     33.5 %    0.22 n=14587  
+             64                          -                          -                          -   78.4 %    1.43 n=33259     59.5 %    0.59 n=39786     25.5 %    0.16 n=65757  
+            all                          -   98.9 %   23.56 n=10892     94.7 %    7.01 n=21625     81.3 %    1.97 n=54028     62.6 %    0.73 n=55666     27.8 %    0.19 n=82945  
+          every rank and stage: 59.1 % of 225156 crossings put some edge, 2.52 edges per 100 vectors
+
+  z:all:whole:hoy:32:64 (d.json), blocks of 32
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.1 %   77.04 n=21785                            -                          -                          -                          -                          -
+             32                          -   94.3 %    7.83 n=29508                            -                          -                          -                          -
+             64                          -                          -   82.3 %    2.88 n=57895                            -                          -                          -
+            all   99.1 %   77.04 n=21785     94.3 %    7.83 n=29508     82.3 %    2.88 n=57895                            -                          -                          -
+          every rank and stage: 88.9 % of 109188 crossings put some edge, 19.27 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.7 %  130.18 n=22274                            -                          -                          -                          -                          -
+             32                          -   96.9 %    8.10 n=4217                             -                          -                          -                          -
+             64                          -                          -   89.0 %    3.14 n=13877                            -                          -                          -
+            all   99.7 %  130.18 n=22274     96.9 %    8.10 n=4217      89.0 %    3.14 n=13877                            -                          -                          -
+          every rank and stage: 95.7 % of 40368 crossings put some edge, 74.26 edges per 100 vectors
+    far   stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16                          -   98.8 %   24.25 n=11392     97.2 %   11.80 n=8528      91.8 %    5.64 n=5826      80.0 %    2.46 n=3453      52.2 %    0.79 n=2754   
+             32                          -                          -   93.1 %    4.16 n=13093     83.8 %    1.81 n=14971     67.5 %    0.79 n=12245     33.0 %    0.22 n=14828  
+             64                          -                          -                          -   77.6 %    1.40 n=44302     58.2 %    0.57 n=55242     24.4 %    0.15 n=97997  
+            all                          -   98.8 %   24.25 n=11392     94.8 %    7.17 n=21621     80.3 %    1.87 n=65099     60.9 %    0.70 n=70940     26.1 %    0.17 n=115579 
+          every rank and stage: 55.3 % of 284631 crossings put some edge, 2.18 edges per 100 vectors
+
+  z:all:whole:hoy:8:256 (d.json), blocks of 8  [it did not reach its last stage]
+    seed  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.1 %   81.29 n=28094                            -                          -                          -                          -                          -
+             32                          -   94.5 %    7.88 n=33257                            -                          -                          -                          -
+             64                          -                          -   83.7 %    3.00 n=69360                            -                          -                          -
+            128                          -                          -                          -   71.6 %    1.27 n=82414                            -                          -
+            all   99.1 %   81.29 n=28094     94.5 %    7.88 n=33257     83.7 %    3.00 n=69360     71.6 %    1.27 n=82414                            -                          -
+          every rank and stage: 82.7 % of 213125 crossings put some edge, 13.31 edges per 100 vectors
+    near  stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16   99.8 %  152.16 n=15965                            -                          -                          -                          -                          -
+             32                          -   97.3 %    8.41 n=3695                             -                          -                          -                          -
+             64                          -                          -   91.6 %    3.43 n=7874                             -                          -                          -
+            128                          -                          -                          -   76.6 %    1.29 n=14941                            -                          -
+            all   99.8 %  152.16 n=15965     97.3 %    8.41 n=3695      91.6 %    3.43 n=7874      76.6 %    1.29 n=14941                            -                          -
+          every rank and stage: 89.9 % of 42475 crossings put some edge, 58.86 edges per 100 vectors
+    far   stage                       1-16                      17-32                      33-64                     65-128                    129-256                     beyond
+             16                          -   98.9 %   24.08 n=8165      96.8 %   11.69 n=6410      92.6 %    4.95 n=4406      79.0 %    2.14 n=2566      53.2 %    0.67 n=1861   
+             32                          -                          -   94.1 %    4.28 n=9749      85.3 %    1.93 n=10265     69.1 %    0.84 n=8003      35.0 %    0.24 n=9271   
+             64                          -                          -                          -   80.5 %    1.49 n=22209     62.2 %    0.61 n=24760     27.5 %    0.17 n=37495  
+            128                          -                          -                          -                          -   58.2 %    0.53 n=32202     23.0 %    0.13 n=69759  
+            all                          -   98.9 %   24.08 n=8165      95.2 %    7.20 n=16159     83.3 %    2.03 n=36880     61.7 %    0.66 n=67531     25.8 %    0.16 n=118386 
+          every rank and stage: 51.2 % of 247121 crossings put some edge, 1.81 edges per 100 vectors
+
+==== THE KERNEL (a.json): 64 seeds, 1536 dimensions, codes of 25 words, the bits in the last 24
+  two postings in memory of their own, one thread, ns:
+  neighbor  pairs  today, a distance (estimator made in it)  code against code, a pair  the quantizer between two codes, a pair  exact, a distance
+         1     64                                       83.5                        9.9                                     27.3              122.4
+         8     64                                       82.8                        9.8                                     27.2              121.7
+        32     64                                       82.6                        9.9                                     27.6              121.5
+       128     64                                       82.2                        9.9                                     28.7              121.8
+       all    256                                       82.7                        9.9                                     27.7              121.8
+  how many candidates to keep by code not to lose neighbors: the mean over the vectors of the share of their
+  neighbors of the block within the best kept (in brackets, the share of all the neighbors together)
+
+  blocks of 8, its 16 nearest exact among the other postings of the block: 127838 vectors, 16.0 neighbors each
+    kept                    4                 8                16                32                64               128               256
+    hoy       24.67 % (24.67)   47.19 % (47.19)   77.74 % (77.74)   95.46 % (95.46)   99.56 % (99.56)   99.98 % (99.98)  100.00 % (100.00)
+    cc        23.18 % (23.18)   41.75 % (41.75)   65.55 % (65.55)   84.89 % (84.89)   95.20 % (95.20)   98.99 % (98.99)   99.88 % (99.88)
+    between   23.61 % (23.61)   43.05 % (43.05)   68.07 % (68.07)   87.51 % (87.51)   96.71 % (96.71)   99.49 % (99.49)   99.96 % (99.96)
+
+  blocks of 8, those of the other postings nearer than its worst edge of today: 89702 vectors, 5.6 neighbors each
+    kept                    4                 8                16                32                64               128               256
+    hoy       73.51 % (48.62)   88.50 % (69.18)   96.32 % (84.52)   99.05 % (92.74)   99.79 % (96.65)   99.96 % (98.57)   99.99 % (99.52)
+    cc        66.84 % (43.97)   81.95 % (62.37)   91.85 % (77.89)   96.90 % (88.26)   99.05 % (94.38)   99.78 % (97.60)   99.96 % (99.18)
+    between   68.12 % (44.84)   83.30 % (63.70)   92.82 % (79.21)   97.49 % (89.35)   99.31 % (95.02)   99.85 % (97.92)   99.98 % (99.31)
+
+  blocks of 16, its 16 nearest exact among the other postings of the block: 255799 vectors, 16.0 neighbors each
+    kept                    4                 8                16                32                64               128               256
+    hoy       24.67 % (24.67)   47.20 % (47.20)   77.73 % (77.73)   95.33 % (95.33)   99.50 % (99.50)   99.97 % (99.97)   99.99 % (99.99)
+    cc        23.20 % (23.20)   41.74 % (41.74)   65.35 % (65.35)   84.39 % (84.39)   94.73 % (94.73)   98.72 % (98.72)   99.79 % (99.79)
+    between   23.62 % (23.62)   43.03 % (43.03)   67.90 % (67.90)   87.08 % (87.08)   96.35 % (96.35)   99.32 % (99.32)   99.92 % (99.92)
+
+  blocks of 16, those of the other postings nearer than its worst edge of today: 191687 vectors, 6.4 neighbors each
+    kept                    4                 8                16                32                64               128               256
+    hoy       70.01 % (44.83)   86.21 % (65.64)   95.32 % (82.11)   98.71 % (91.38)   99.69 % (95.90)   99.93 % (98.07)   99.98 % (99.17)
+    cc        63.45 % (40.58)   79.27 % (58.81)   90.16 % (74.88)   96.02 % (86.08)   98.65 % (92.91)   99.62 % (96.67)   99.91 % (98.59)
+    between   64.72 % (41.38)   80.70 % (60.13)   91.32 % (76.38)   96.73 % (87.31)   98.98 % (93.72)   99.74 % (97.12)   99.94 % (98.80)
+  code against code with 64 kept, blocks of 8, nearest16: 4.80 % of the neighbors lost: MORE THAN 2 %, the runs with the prefilter are a lower bound
+  code against code with 64 kept, blocks of 8, improveTheWorstEdge: 0.95 % of the neighbors lost
+  code against code with 64 kept, blocks of 16, nearest16: 5.27 % of the neighbors lost: MORE THAN 2 %, the runs with the prefilter are a lower bound
+  code against code with 64 kept, blocks of 16, improveTheWorstEdge: 1.35 % of the neighbors lost

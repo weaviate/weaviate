@@ -1,0 +1,269 @@
+#!/bin/bash
+# The incremental improvement by blocks of postings, a simulation
+# (bench-report.md of feat/posting-edge-index, "Mejora incremental por bloques
+# de postings: simulación, y su puerta", pre-registered on 2026-11-29 by the
+# user's order, with the user's two amendments of the same evening: the recent
+# vectors against all decide the gate, a run stops early when it can no longer
+# pass, and 10M runs only if 1M is within 1.5 times of the thresholds).
+# Usage: sim6.sh <step> [...]
+#   build   gofmt, vet and build the diagnostic branch (sim6/sim6.test); not
+#           timed, refused while a timed measure is on
+#   smoke   every invocation of the run in small, over a clone of the index of
+#           100k: the kernel test, a run of every kind, the three early stops,
+#           the loose blocks, the reader and its decision file; not timed,
+#           refused while a timed measure is on
+#   run     the timed chain: 1M, the reader and its decision, and 10M unless
+#           the decision is no. Marker, idle wait; run it under caffeinate.
+#           Refused while a timed measure is on, or with SIM6_WAIT=1 it waits
+#           for it to end
+# Over clones, removed at the end; no index is opened itself.
+#
+# The script is never edited while it is queued or running: everything a run
+# may need to change is a variable of the environment with a default.
+#   SIM6_DEADLINE       07:30   the chain starts no group after it: HH:MM, the
+#                               next one after the chain starts, or unix
+#                               seconds; the tests get it as PE_DEADLINE
+#   SIM6_SIZES          1m 10m  the sizes the chain runs
+#   SIM6_1M_GROUPS      a b c d         SIM6_10M_GROUPS  a b c d e
+#   SIM6_1M_B .. _D, SIM6_10M_B .. _E   the runs of each group (a is the kernel)
+#   SIM6_1M_CPU_THIRD   3.13    SIM6_10M_CPU_THIRD   5.77   ms, a third of an insert
+#   SIM6_1M_CPU_ALT     2.57    SIM6_10M_CPU_ALT     6.43   the other reading of it
+#   SIM6_1M_LOADS_FIFTH 12.4    SIM6_10M_LOADS_FIFTH 21.8   postings, a fifth
+#   SIM6_1M_ARRIVAL     0.69    SIM6_10M_ARRIVAL     1.13   ms of the arrival
+#   SIM6_1M_SLACK       1.5     SIM6_10M_SLACK       1.0    the cost stop, times the thresholds
+#   SIM6_DECIDE_SLACK   1.5     10M runs if 1M is within so many times
+#   SIM6_10M_ANYWAY             not empty: 10M runs whatever the decision
+#   SIM6_LOOSE                  not empty: a seed takes the postings that are
+#                               free in its round, not only its nearest (the
+#                               tests get PE_BLOCK_LOOSE)
+#   SIM6_QUERIES 1000, SIM6_KERNEL_SEEDS 64, SIM6_D1, SIM6_D10 (the datasets)
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/sim6
+B=$W/sim6.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=${SIM6_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+D10=${SIM6_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+QUERIES=${SIM6_QUERIES:-1000}
+SEEDS=${SIM6_KERNEL_SEEDS:-64}
+SIZES=${SIM6_SIZES:-1m 10m}
+DEADLINE_AT=${SIM6_DEADLINE:-07:30}
+DEADLINE=0
+DECIDE_SLACK=${SIM6_DECIDE_SLACK:-1.5}
+LOOSE=${SIM6_LOOSE:+PE_BLOCK_LOOSE=1}
+
+GROUPS_1M=${SIM6_1M_GROUPS:-a b c d}
+RUNS_1M_B=${SIM6_1M_B:-z:all:near:hoy:8:256,z:all:near:hoy:16:256,z:all:near:cc:8:256}
+RUNS_1M_C=${SIM6_1M_C:-r5:rec:near:hoy:8:256,r10:rec:near:hoy:8:256,r5:rec:near:hoy:16:256,r10:rec:near:hoy:16:256,r5:rec:near:cc:8:256,r10:rec:near:cc:8:256,r5:all:near:hoy:8:256}
+RUNS_1M_D=${SIM6_1M_D:-z:all:whole:hoy:4:64,z:all:whole:hoy:8:64,z:all:whole:hoy:16:64,z:all:whole:hoy:32:64,z:all:whole:hoy:8:256}
+CPU_1M=${SIM6_1M_CPU_THIRD:-3.13}
+ALT_1M=${SIM6_1M_CPU_ALT:-2.57}
+LOADS_1M=${SIM6_1M_LOADS_FIFTH:-12.4}
+ARRIVAL_1M=${SIM6_1M_ARRIVAL:-0.69}
+SLACK_1M=${SIM6_1M_SLACK:-1.5}
+
+GROUPS_10M=${SIM6_10M_GROUPS:-a b c d e}
+RUNS_10M_B=${SIM6_10M_B:-z:all:near:cc:8:256,r5:rec:near:hoy:8:256,r10:rec:near:hoy:8:256}
+RUNS_10M_C=${SIM6_10M_C:-z:all:near:hoy:8:256}
+RUNS_10M_D=${SIM6_10M_D:-z:all:near:cc:16:256,r5:rec:near:hoy:16:256,r10:rec:near:hoy:16:256,r5:rec:near:cc:8:256,r10:rec:near:cc:8:256}
+RUNS_10M_E=${SIM6_10M_E:-z:all:whole:cc:4:64,z:all:whole:cc:8:64,z:all:whole:cc:16:64,z:all:whole:cc:32:64}
+CPU_10M=${SIM6_10M_CPU_THIRD:-5.77}
+ALT_10M=${SIM6_10M_CPU_ALT:-6.43}
+LOADS_10M=${SIM6_10M_LOADS_FIFTH:-21.8}
+ARRIVAL_10M=${SIM6_10M_ARRIVAL:-1.13}
+SLACK_10M=${SIM6_10M_SLACK:-1.0}
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+marker() { # what
+  printf '%s (sim6/sim6.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+unmark() {
+  rm -f /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+has() { # word list
+  case " $2 " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+due() { # size what: whether it still runs, not past the deadline
+  if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    date "+== %Y-%m-%d %H:%M:%S past the deadline: $1, $2 is NOT run"
+    echo "$1, $2, past the deadline" >> $W/not-run.txt
+    return 1
+  fi
+  return 0
+}
+blocks() { # dir-of-results name dataset index runs [env...]
+  local out=$1 name=$2 data=$3 index=$4 runs=$5
+  shift 5
+  date "+== %Y-%m-%d %H:%M:%S $name: $runs (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json PE_QUERIES=$QUERIES PE_BLOCKS="$runs" \
+    PE_DEADLINE=$DEADLINE "$@" $B -test.run '^TestSimBlocks$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+kernel() { # dir-of-results name dataset index [env...]
+  local out=$1 name=$2 data=$3 index=$4
+  shift 4
+  date "+== %Y-%m-%d %H:%M:%S $name: the kernel of a block, $SEEDS seeds (idle $(hid_idle) s)"
+  : > $out/$name.json
+  (cd $P && env -u PE_BLOCKS -u PE_SIM -u PE_JOINT PE_DATASET=$data PE_DIR=$index PE_OUT=$out/$name.json \
+    PE_KERNEL_SEEDS=$SEEDS "$@" $B -test.run '^TestSimBlockKernel$' -test.v -test.timeout 0 > $out/$name.log 2>&1)
+  echo "$name exit $?"
+}
+reader() { # dir-of-results arrival cpu-third cpu-alt loads-fifth [more arguments of the reader...]
+  local out=$1 arrival=$2 third=$3 alt=$4 fifth=$5
+  shift 5
+  python3 -I -B $W/sim6.py --kernel $out/a.json --runs $out/b.json $out/c.json $out/d.json $out/e.json \
+    --arrival-ms $arrival --cpu-third $third --cpu-third-alt $alt --loads-fifth $fifth "$@"
+}
+
+size_1m() {
+  local out=$W/1m index=/Volumes/v40bench/sim1m/clone6/index
+  local gate="PE_GATE_CPU_MS=$CPU_1M PE_GATE_LOADS=$LOADS_1M PE_ARRIVAL_MS=$ARRIVAL_1M PE_GATE_SLACK=$SLACK_1M $LOOSE"
+  due 1m "every group" || return 0
+  mkdir -p $out /Volumes/v40bench/sim1m/clone6
+  find /Volumes/v40bench/sim1m/clone6 -type d -name index -prune -exec rm -rf {} +
+  cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clone6/index || return 3
+  find /Volumes/v40bench/sim1m/clone6/index -type f -exec cat {} + > /dev/null
+  has a "$GROUPS_1M" && due 1m "group a" && kernel $out a $D1 $index PE_DENSE=1
+  has b "$GROUPS_1M" && due 1m "group b" && blocks $out b $D1 $index "$RUNS_1M_B" PE_DENSE=1 $gate
+  has c "$GROUPS_1M" && due 1m "group c" && blocks $out c $D1 $index "$RUNS_1M_C" PE_DENSE=1 $gate
+  has d "$GROUPS_1M" && due 1m "group d" && blocks $out d $D1 $index "$RUNS_1M_D" PE_DENSE=1 $gate
+  find /Volumes/v40bench/sim1m/clone6 -type d -name index -prune -exec rm -rf {} +
+  reader $out $ARRIVAL_1M $CPU_1M $ALT_1M $LOADS_1M > $out/gate.txt 2>&1
+  cat $out/gate.txt
+  : > $out/decide.txt
+  reader $out $ARRIVAL_1M $CPU_1M $ALT_1M $LOADS_1M --slack $DECIDE_SLACK --decide-file $out/decide.txt > $out/decide.out 2>&1
+  echo "reader exit $?"
+  date "+== %Y-%m-%d %H:%M:%S 1M: within $DECIDE_SLACK times of the thresholds?"
+  cat $out/decide.txt
+  return 0
+}
+
+size_10m() {
+  local out=$W/10m index=/Volumes/v40bench/grow10m/clones/sim6/index
+  local gate="PE_GATE_CPU_MS=$CPU_10M PE_GATE_LOADS=$LOADS_10M PE_ARRIVAL_MS=$ARRIVAL_10M PE_GATE_SLACK=$SLACK_10M $LOOSE"
+  due 10m "every group" || return 0
+  mkdir -p $out /Volumes/v40bench/grow10m/clones/sim6
+  find /Volumes/v40bench/grow10m/clones/sim6 -type d -name index -prune -exec rm -rf {} +
+  cp -c -R /Volumes/v40bench/grow10m/index /Volumes/v40bench/grow10m/clones/sim6/index || return 3
+  find /Volumes/v40bench/grow10m/clones/sim6/index -type f -exec cat {} + > /dev/null
+  has a "$GROUPS_10M" && due 10m "group a" && kernel $out a $D10 $index
+  has b "$GROUPS_10M" && due 10m "group b" && blocks $out b $D10 $index "$RUNS_10M_B" $gate
+  has c "$GROUPS_10M" && due 10m "group c" && blocks $out c $D10 $index "$RUNS_10M_C" $gate
+  has d "$GROUPS_10M" && due 10m "group d" && blocks $out d $D10 $index "$RUNS_10M_D" $gate
+  has e "$GROUPS_10M" && due 10m "group e" && blocks $out e $D10 $index "$RUNS_10M_E" $gate
+  find /Volumes/v40bench/grow10m/clones/sim6 -type d -name index -prune -exec rm -rf {} +
+  reader $out $ARRIVAL_10M $CPU_10M $ALT_10M $LOADS_10M > $out/gate.txt 2>&1
+  cat $out/gate.txt
+  return 0
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W
+    date "+== %H:%M:%S build"
+    (cd $S/diag/src && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ && \
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/build.log) lines in $W/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/smoke -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/clone/index || exit 3
+    QUERIES=300
+    DEADLINE=$(($(date +%s) + 86400))
+    index=$W/smoke/clone/index
+    gate="PE_GATE_CPU_MS=$CPU_1M PE_GATE_LOADS=$LOADS_1M PE_ARRIVAL_MS=$ARRIVAL_1M PE_GATE_SLACK=$SLACK_1M"
+    kernel $W/smoke a $D10 $index PE_KERNEL_SEEDS=4
+    blocks $W/smoke b $D10 $index "z:all:near:hoy:4:64,z:all:near:cc:4:64,z:all:near:cc:8:32" PE_EXACT=1 $gate
+    blocks $W/smoke c $D10 $index "r5:rec:near:hoy:4:64,r10:rec:near:hoy:4:64,r5:rec:near:cc:4:64,r10:rec:near:cc:4:64,r5:all:near:hoy:4:64" PE_EXACT=1 $gate
+    blocks $W/smoke d $D10 $index "z:all:whole:hoy:4:32,z:all:whole:cc:8:32" PE_EXACT=1 $gate
+    # The early stops: by the CPU in the first round (and the reference, which
+    # no cost stops), by the loads, and the deadline before the first run.
+    blocks $W/smoke e $D10 $index "z:all:near:cc:8:32,r5:rec:near:cc:8:32,r5:all:near:cc:8:32" PE_EXACT=1 PE_GATE_CPU_MS=0.000001 PE_GATE_SLACK=1
+    blocks $W/smoke f $D10 $index "z:all:near:cc:8:32" PE_EXACT=1 PE_GATE_LOADS=0.0005 PE_GATE_SLACK=1
+    blocks $W/smoke g $D10 $index "z:all:near:cc:8:32" PE_EXACT=1 PE_DEADLINE=1
+    # And the other way of making the blocks of a round.
+    blocks $W/smoke h $D10 $index "z:all:near:cc:8:32,r5:rec:near:hoy:8:32" PE_EXACT=1 PE_BLOCK_LOOSE=1
+    python3 -I -B $W/sim6.py --kernel $W/smoke/a.json \
+      --runs $W/smoke/b.json $W/smoke/c.json $W/smoke/d.json $W/smoke/e.json $W/smoke/f.json $W/smoke/g.json $W/smoke/h.json \
+      --arrival-ms $ARRIVAL_1M --cpu-third $CPU_1M --cpu-third-alt $ALT_1M --loads-fifth $LOADS_1M > $W/smoke/gate.txt 2>&1
+    echo "reader exit $? ($(wc -l < $W/smoke/gate.txt) lines in $W/smoke/gate.txt)"
+    : > $W/smoke/decide.txt
+    python3 -I -B $W/sim6.py --kernel $W/smoke/a.json \
+      --runs $W/smoke/b.json $W/smoke/c.json $W/smoke/d.json $W/smoke/e.json $W/smoke/f.json $W/smoke/g.json $W/smoke/h.json \
+      --arrival-ms $ARRIVAL_1M --cpu-third $CPU_1M --cpu-third-alt $ALT_1M --loads-fifth $LOADS_1M \
+      --slack $DECIDE_SLACK --decide-file $W/smoke/decide.txt > $W/smoke/decide.out 2>&1
+    echo "reader with the decision exit $?"
+    cat $W/smoke/decide.txt
+    grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |not started' $W/smoke/*.log
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/sim6/smoke -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    if busy; then
+      [ -n "${SIM6_WAIT:-}" ] || quiet
+      date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+      while busy; do sleep 60; done
+    fi
+    mkdir -p $W/1m $W/10m
+    DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+    marker "the simulation of the incremental improvement by blocks of postings, at 1M and at 10M"
+    date -r $DEADLINE "+== the deadline: no group starts after %Y-%m-%d %H:%M:%S"
+    : > $W/not-run.txt
+
+    if has 1m "$SIZES"; then
+      size_1m || echo "== 1M: the clone could not be made"
+    fi
+    if has 10m "$SIZES"; then
+      first=$(head -n 1 $W/1m/decide.txt 2> /dev/null)
+      if [ "$first" = no ] && [ -z "${SIM6_10M_ANYWAY:-}" ]; then
+        date "+== %Y-%m-%d %H:%M:%S 10M is NOT run: no configuration at 1M is within $DECIDE_SLACK times of the thresholds"
+        cat $W/1m/decide.txt
+        echo "10m, by the decision at 1M" >> $W/not-run.txt
+      else
+        [ "$first" = yes ] || echo "== warning: no yes and no no in the first line of $W/1m/decide.txt ('$first'): 10M runs"
+        size_10m || echo "== 10M: the clone could not be made"
+      fi
+    fi
+    if [ -s $W/not-run.txt ]; then
+      echo "== NOT run:"
+      cat $W/not-run.txt
+    fi
+    date "+== %Y-%m-%d %H:%M:%S done (idle $(hid_idle) s)" | tee $W/end.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done
