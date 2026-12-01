@@ -42,6 +42,9 @@ func detachedReload(shard ShardLike) *LazyLoadShard {
 // the caller retries its pin; a failed reload is not cached, so the next request
 // starts another. access marks a request that is not background work.
 func (i *Index) awaitReload(ctx context.Context, l *LazyLoadShard, access bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("wait for the shard to reload: %w", err)
+	}
 	f := l.joinReload(access, func(f *reloadFlight) {
 		enterrors.GoWrapper(func() { i.runReloadFlight(l, f) }, i.logger)
 	})
