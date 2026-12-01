@@ -34,6 +34,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -69,7 +70,9 @@ type LazyLoadShard struct {
 	unloadedCount *int64
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
-	coldCount        atomic.Int64
+	coldCount atomic.Int64
+	// savedDims is each target vector's raw dimensionality at the last idle unload, nil while unknown; reset like coldCount.
+	savedDims        atomic.Pointer[map[string]usagetypes.Dimensionality]
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
 	shardLoadLimiter *loadlimiter.LoadLimiter
@@ -299,6 +302,7 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	// on — including when the load fails partway and leaves the shard cold.
 	l.unloadedCount = nil
 	l.coldCount.Store(-1)
+	l.savedDims.Store(nil)
 
 	buildCtx := ctx
 	if l.loadedOnce.Load() {
@@ -369,6 +373,7 @@ func (l *LazyLoadShard) clearLoadBlock() {
 	l.loadBlockedErr = nil
 	l.unloadedCount = nil // stale once the copy is renamed in
 	l.coldCount.Store(-1)
+	l.savedDims.Store(nil)
 }
 
 func (l *LazyLoadShard) isLoadBlocked() bool {
@@ -530,6 +535,20 @@ func (l *LazyLoadShard) idleUnloadedCount() (count int64, ok bool) {
 	}
 	count = l.coldCount.Load()
 	return count, count >= 0
+}
+
+// idleUnloadedDimensionality is each target vector's raw dimensionality of a
+// shard an idle unload closed, read lock-free; ok is false for any other shard
+// and while the figures are unknown.
+func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes.Dimensionality, ok bool) {
+	if !l.idleUnloaded.Load() {
+		return nil, false
+	}
+	saved := l.savedDims.Load()
+	if saved == nil {
+		return nil, false
+	}
+	return *saved, true
 }
 
 // markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/storagestate"
 )
 
@@ -218,6 +219,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		releaseCreateLock()
 		releaseRead()
 		l.coldCount.Store(l.countBeforeTeardown(ctx, shard))
+		l.savedDims.Store(l.dimensionsBeforeTeardown(ctx, shard))
 		l.savedCompressed.Store(isAnyVectorIndexCompressed(shard))
 		if l.unloadMarkedHook != nil {
 			l.unloadMarkedHook()
@@ -258,6 +260,29 @@ func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) i
 		return -1
 	}
 	return int64(count)
+}
+
+// dimensionsBeforeTeardown is each target vector's raw dimensionality of a shard
+// an unload just marked shut, read like countBeforeTeardown, or nil if one cannot
+// be read or the gauges are off. The figures are raw, so the observer applies the
+// vector index config current at each pass, as a reload would.
+func (l *LazyLoadShard) dimensionsBeforeTeardown(ctx context.Context, shard *Shard) *map[string]usagetypes.Dimensionality {
+	if !shard.index.Config.TrackVectorDimensions {
+		return nil
+	}
+	configs := shard.index.GetVectorIndexConfigs()
+	dims := make(map[string]usagetypes.Dimensionality, len(configs))
+	for targetVector := range configs {
+		d, err := shard.calcTargetVectorDimensions(ctx, targetVector)
+		if err != nil {
+			l.shardOpts.index.logger.WithField("action", "lazy_shard_unload").WithField("shard", l.shardOpts.name).
+				WithField("target_vector", targetVector).
+				Warnf("read vector dimensions before the unload; the unloaded shard reads them from disk instead: %v", err)
+			return nil
+		}
+		dims[targetVector] = d
+	}
+	return &dims
 }
 
 // readLiveStatus runs read on the loaded shard without a pin, for a status read
