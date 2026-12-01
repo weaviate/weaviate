@@ -814,6 +814,13 @@ func (r *SnapshotReader) readBlockConcurrent(buf []byte, res *ent.Deserializatio
 		// Read connections data (use subslice to avoid copying)
 		connData := rw.ReadBytesFromBuffer(uint64(connSize))
 
+		// the checksum only proves the bytes are what the writer wrote; a
+		// layer that cannot be read means a writer bug, so the snapshot is refused
+		err := packedconn.ValidateData(connData)
+		if err != nil {
+			return snapshotBlockRange{}, fmt.Errorf("node %d: connections: %w", currNodeID, err)
+		}
+
 		// Create node
 		if currNodeID < uint64(len(res.Graph.Nodes)) {
 			// Copy connData since ReadBytesFromBuffer returns a slice of the underlying buffer

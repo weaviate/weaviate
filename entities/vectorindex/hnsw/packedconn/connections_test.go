@@ -12,7 +12,6 @@
 package packedconn
 
 import (
-	"fmt"
 	"math/rand"
 	"sort"
 	"testing"
@@ -1426,64 +1425,65 @@ func TestConnections_Size(t *testing.T) {
 	assert.Equal(t, uintptr(48), unsafe.Sizeof(Connections{}))
 }
 
-func TestConnections_CountPastStoredBytesNoPanic(t *testing.T) {
-	// a layer whose packed count says more links than its stored bytes hold;
-	// no writer produces one, so it comes from a corrupt blob
-	blob := func(badLayer uint8, scheme uint8, count uint16, links int) []byte {
-		width := map[uint8]int{SCHEME_2BYTE: 2, SCHEME_3BYTE: 3, SCHEME_4BYTE: 4, SCHEME_5BYTE: 5, SCHEME_8BYTE: 8}[scheme]
-		data := []byte{2}
-		for layer := uint8(0); layer < 2; layer++ {
-			n, stored := uint16(links), links*width
-			if layer == badLayer {
-				n = count
-			}
-			packed := uint16(scheme) | n<<4
-			data = append(data, byte(packed), byte(packed>>8), byte(stored), byte(stored>>8), byte(stored>>16), byte(stored>>24))
-			data = append(data, make([]byte, stored)...)
+func TestValidateData(t *testing.T) {
+	widths := map[uint8]int{SCHEME_2BYTE: 2, SCHEME_3BYTE: 3, SCHEME_4BYTE: 4, SCHEME_5BYTE: 5, SCHEME_8BYTE: 8}
+	type layer struct {
+		scheme uint8
+		count  uint16
+		stored int // links whose bytes are stored
+	}
+	blob := func(layers ...layer) []byte {
+		data := []byte{byte(len(layers))}
+		for _, l := range layers {
+			packed := uint16(l.scheme) | l.count<<4
+			n := l.stored * widths[l.scheme]
+			data = append(data, byte(packed), byte(packed>>8), byte(n), byte(n>>8), byte(n>>16), byte(n>>24))
+			data = append(data, make([]byte, n)...)
 		}
 		return data
 	}
+	written, err := NewWithElements([][]uint64{{1, 2, 3}, {}, {1 << 40}})
+	require.NoError(t, err)
 
-	ops := []struct {
-		name string
-		op   func(c *Connections, layer uint8)
+	tests := []struct {
+		name    string
+		data    []byte
+		wantErr string
 	}{
-		{name: "GetLayer", op: func(c *Connections, layer uint8) { c.GetLayer(layer) }},
-		{name: "CopyLayer", op: func(c *Connections, layer uint8) { c.CopyLayer(nil, layer) }},
-		{name: "GetAllLayers", op: func(c *Connections, layer uint8) { c.GetAllLayers() }},
-		{name: "IterateOnLayers", op: func(c *Connections, layer uint8) { c.IterateOnLayers(func(uint8, []uint64) {}) }},
-		{name: "Iterator", op: func(c *Connections, layer uint8) {
-			for it := c.Iterator(); it.Next(); {
-				it.Current()
-			}
-		}},
-		{name: "ElementIterator", op: func(c *Connections, layer uint8) {
-			for it := c.ElementIterator(layer); it.Next(); {
-				it.Current()
-			}
-		}},
-		{name: "InsertAtLayer, same scheme", op: func(c *Connections, layer uint8) { c.InsertAtLayer(1, layer) }},
-		{name: "InsertAtLayer, wider scheme", op: func(c *Connections, layer uint8) { c.InsertAtLayer(1<<45, layer) }},
-		{name: "BulkInsertAtLayer, same scheme", op: func(c *Connections, layer uint8) { c.BulkInsertAtLayer([]uint64{1, 2}, layer) }},
-		{name: "BulkInsertAtLayer, wider scheme", op: func(c *Connections, layer uint8) { c.BulkInsertAtLayer([]uint64{1 << 45}, layer) }},
-		{name: "ReplaceLayer", op: func(c *Connections, layer uint8) { c.ReplaceLayer(layer, []uint64{1}) }},
-		{name: "ClearLayer", op: func(c *Connections, layer uint8) { c.ClearLayer(layer) }},
-		{name: "Data", op: func(c *Connections, layer uint8) { c.Data() }},
-		{name: "LenAtLayer", op: func(c *Connections, layer uint8) { c.LenAtLayer(layer) }},
+		{name: "no data", data: nil},
+		{name: "no layers", data: []byte{0}},
+		{name: "written by Data", data: written.Data()},
+		{name: "count below the stored links", data: blob(layer{SCHEME_2BYTE, 2, 3})},
+		{name: "count past layer 0's bytes", data: blob(layer{SCHEME_2BYTE, 3, 2}), wantErr: "layer 0 of 1: 3 links need 6 bytes, 4 stored"},
+		{name: "count past an upper layer's bytes", data: blob(layer{SCHEME_3BYTE, 2, 2}, layer{SCHEME_5BYTE, 4095, 1}), wantErr: "layer 1 of 2: 4095 links need 20475 bytes, 5 stored"},
+		{name: "count past 8-byte bytes", data: blob(layer{SCHEME_8BYTE, 2, 1}), wantErr: "layer 0 of 1: 2 links need 16 bytes, 8 stored"},
+		{name: "unknown scheme", data: blob(layer{7, 0, 0}), wantErr: "layer 0 of 1: unknown scheme 7"},
+		{name: "header cut short", data: blob(layer{SCHEME_2BYTE, 1, 1})[:5], wantErr: "layer 0 of 1: header ends past the 5 bytes of data"},
+		{name: "missing layer", data: append([]byte{2}, blob(layer{SCHEME_2BYTE, 1, 1})[1:]...), wantErr: "layer 1 of 2: header ends past"},
+		{name: "bytes past the end", data: blob(layer{SCHEME_2BYTE, 2, 2})[:9], wantErr: "layer 0 of 1: 4 bytes stored, only 2 left in the data"},
 	}
 
-	schemes := []uint8{SCHEME_2BYTE, SCHEME_3BYTE, SCHEME_4BYTE, SCHEME_5BYTE}
-	for _, layer := range []uint8{0, 1} {
-		for _, scheme := range schemes {
-			for _, count := range []uint16{3, 4095} {
-				for _, tt := range ops {
-					name := fmt.Sprintf("layer %d, scheme %d, count %d, %s", layer, scheme, count, tt.name)
-					t.Run(name, func(t *testing.T) {
-						c := NewWithData(blob(layer, scheme, count, 2))
-						assert.NotPanics(t, func() { tt.op(c, layer) })
-					})
-				}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateData(tt.data)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
 			}
-		}
+			require.NoError(t, err)
+
+			// data that passes is safe to decode, read and extend
+			c := NewWithData(tt.data)
+			require.NotPanics(t, func() {
+				c.GetAllLayers()
+				for layer := uint8(0); layer < c.Layers(); layer++ {
+					c.CopyLayer(nil, layer)
+					for it := c.ElementIterator(layer); it.Next(); {
+						it.Current()
+					}
+					c.InsertAtLayer(1<<45, layer)
+				}
+			})
+		})
 	}
 }

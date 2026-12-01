@@ -78,6 +78,57 @@ func NewWithMaxLayer(maxLayer uint8) (*Connections, error) {
 	return &c, nil
 }
 
+// ValidateData returns an error when data has a layer that NewWithData would
+// accept but that panics when read: a header or byte span past the end of the
+// data, an unknown scheme, or a count needing more bytes than are stored.
+func ValidateData(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+
+	layerCount := int(data[0])
+	offset := 1
+	for i := 0; i < layerCount; i++ {
+		if offset+6 > len(data) {
+			return fmt.Errorf("layer %d of %d: header ends past the %d bytes of data", i, layerCount, len(data))
+		}
+		packed := uint16(data[offset]) | uint16(data[offset+1])<<8
+		dataLen := uint64(data[offset+2]) | uint64(data[offset+3])<<8 |
+			uint64(data[offset+4])<<16 | uint64(data[offset+5])<<24
+		offset += 6
+
+		if dataLen > uint64(len(data)-offset) {
+			return fmt.Errorf("layer %d of %d: %d bytes stored, only %d left in the data", i, layerCount, dataLen, len(data)-offset)
+		}
+
+		var width uint64
+		switch scheme := unpackScheme(packed); scheme {
+		case SCHEME_2BYTE:
+			width = 2
+		case SCHEME_3BYTE:
+			width = 3
+		case SCHEME_4BYTE:
+			width = 4
+		case SCHEME_5BYTE:
+			width = 5
+		case SCHEME_8BYTE:
+			width = 8
+		default:
+			return fmt.Errorf("layer %d of %d: unknown scheme %d", i, layerCount, scheme)
+		}
+
+		// a count below the stored links is valid: the count stops at 4095
+		count := uint64(unpackCount(packed))
+		if count*width > dataLen {
+			return fmt.Errorf("layer %d of %d: %d links need %d bytes, %d stored", i, layerCount, count, count*width, dataLen)
+		}
+		offset += int(dataLen)
+	}
+	return nil
+}
+
+// NewWithData does not check data: a reader of untrusted data calls
+// ValidateData first.
 func NewWithData(data []byte) *Connections {
 	var c Connections
 	if len(data) == 0 {
