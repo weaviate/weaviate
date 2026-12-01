@@ -123,27 +123,35 @@ func TestLiveKnobChanges(t *testing.T) {
 	compose := start(ctx, t, newCompose(t, true, 1, ""))
 	cl := newClient(compose.GetWeaviate().URI())
 
-	const class = "LiveKnobs"
+	const class, large = "LiveKnobs", "LiveKnobsLarge"
 	tenants := tenantNames(30)
 	l := newLedger()
 	createClass(ctx, t, cl, vectorClass(class, true, 1))
 	createTenants(ctx, t, cl, class, tenants)
 	seed(ctx, t, cl, l, class, tenants, 2, nil)
-	eventuallyLoaded(ctx, t, compose, 1, len(tenants), "with idle_ttl off every shard stays loaded")
+	createClass(ctx, t, cl, vectorClass(large, false, 1))
+	seed(ctx, t, cl, l, large, []string{""}, 6, nil)
+	eventuallyLoaded(ctx, t, compose, 1, len(tenants)+1, "with idle_ttl off every shard stays loaded")
 
 	hot := tenants[0]
 	hotID := l.ids(class, hot)[0]
 	stopQueries := every(ctx, t, 250*time.Millisecond, func(ctx context.Context) error {
 		return readObject(ctx, cl, class, hot, hotID, nil)
 	})
-	setIdleTTL(ctx, t, compose, 1, idleTTL)
-	eventuallyLoaded(ctx, t, compose, 1, 1, "setting idle_ttl unloads idle shards, the queried one stays")
+	setIdleTTLAndMaxShardObjects(ctx, t, compose, 1, idleTTL, 5)
+	eventuallyLoaded(ctx, t, compose, 1, 2, "setting idle_ttl unloads idle shards, the queried one and the one above max_shard_objects stay")
 	shards, err := loadedShards(ctx, cl, class, compose.GetWeaviate().Name())
 	require.NoError(t, err)
 	require.True(t, shards[hot], "the continuously queried tenant stays loaded")
 	require.NoError(t, stopQueries())
-	eventuallyLoaded(ctx, t, compose, 1, 0, "the last tenant unloads once idle")
+	eventuallyLoaded(ctx, t, compose, 1, 1, "the last tenant unloads once idle")
+	r, err := singleShardReport(ctx, cl, large, compose.GetWeaviate().Name())
+	require.NoError(t, err)
+	require.Equal(t, shardReport{Status: "READY", ObjectCount: 6, Loaded: true}, r, "a collection above max_shard_objects stays loaded while tenants unload")
+	setIdleTTL(ctx, t, compose, 1, idleTTL)
+	eventuallyLoaded(ctx, t, compose, 1, 0, "back at the default max_shard_objects the collection unloads once idle")
 	verify(ctx, t, cl, l, class, tenants, true)
+	verify(ctx, t, cl, l, large, []string{""}, true)
 }
 
 // TestKillsWhileUnloadingKeepAcknowledgedWrites SIGKILLs the node while unloads are completing; whether a

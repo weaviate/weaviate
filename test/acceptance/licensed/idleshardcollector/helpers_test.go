@@ -137,6 +137,15 @@ func setIdleTTL(ctx context.Context, t *testing.T, compose *docker.DockerCompose
 	}
 }
 
+// setIdleTTLAndMaxShardObjects is setIdleTTL that also sets max_shard_objects.
+func setIdleTTLAndMaxShardObjects(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount int, ttl string, maxObjects int) {
+	t.Helper()
+	y := append(overrides(ttl), []byte("idle_shard_collector_max_shard_objects: "+strconv.Itoa(maxObjects)+"\n")...)
+	for i := 1; i <= nodeCount; i++ {
+		require.NoError(t, compose.GetWeaviateNode(i).Container().CopyToContainer(ctx, y, overridesPath, 0o644))
+	}
+}
+
 // metric sums every series of name whose line contains label; ok is false while no such series exists.
 func metric(ctx context.Context, c *docker.DockerContainer, name, label string) (value float64, ok bool, err error) {
 	code, reader, err := c.Container().Exec(ctx,
