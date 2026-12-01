@@ -385,21 +385,18 @@ func (db *DB) objectSearch(ctx context.Context, offset, limit int,
 
 	var found []*storobj.Object
 
-	if err := db.validateSort(sort); err != nil {
+	// Not under indexLock: a remote read can wait on a lagging peer, and a
+	// queued collection create/drop then blocks every lookup on this node.
+	collections := db.listedCollections()
+	if err := validateSort(collections, sort); err != nil {
 		return nil, errors.Wrap(err, "search")
 	}
 
 	totalLimit := offset + limit
 	// TODO: Search in parallel, rather than sequentially or this will be
 	// painfully slow on large schemas
-	// Not under indexLock: a remote read can wait on a lagging peer, and a
-	// queued collection create/drop then blocks every lookup on this node.
-	for _, index := range db.copyIndices() {
-		class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName))
-		if class == nil {
-			// a delete took the class out of the schema; the drop follows
-			continue
-		}
+	for _, c := range collections {
+		index, class := c.index, c.class
 		// TODO support all additional props
 		propsNames := make([]string, len(class.Properties))
 		for i, prop := range class.Properties {
@@ -481,18 +478,38 @@ func (db *DB) ResolveReferences(ctx context.Context, objs search.Results,
 	return res, nil
 }
 
-func (db *DB) validateSort(sort []filters.Sort) error {
+// listedCollection is a collection the class-less list reads, with its class
+// read once.
+type listedCollection struct {
+	index *Index
+	class *models.Class
+}
+
+// listedCollections reads each collection's class once, so a delete that lands
+// later cannot fail the list after its sort was validated. A collection whose
+// class already left the schema is left out: the drop follows.
+func (db *DB) listedCollections() []listedCollection {
+	indices := db.copyIndices()
+	collections := make([]listedCollection, 0, len(indices))
+	for _, index := range indices {
+		if class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)); class != nil {
+			collections = append(collections, listedCollection{index: index, class: class})
+		}
+	}
+	return collections
+}
+
+func validateSort(collections []listedCollection, sort []filters.Sort) error {
 	if len(sort) > 0 {
 		var errorMsgs []string
-		db.indexLock.RLock()
-		for _, index := range db.indices {
-			err := filters.ValidateSort(db.schemaGetter.ReadOnlyClass, index.Config.ClassName, sort)
+		for _, c := range collections {
+			getClass := func(string) *models.Class { return c.class }
+			err := filters.ValidateSort(getClass, c.index.Config.ClassName, sort)
 			if err != nil {
-				errorMsg := errors.Wrapf(err, "search index %s", index.ID()).Error()
+				errorMsg := errors.Wrapf(err, "search index %s", c.index.ID()).Error()
 				errorMsgs = append(errorMsgs, errorMsg)
 			}
 		}
-		db.indexLock.RUnlock()
 		if len(errorMsgs) > 0 {
 			return errors.Errorf("%s", strings.Join(errorMsgs, ", "))
 		}

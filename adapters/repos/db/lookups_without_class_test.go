@@ -31,6 +31,7 @@ import (
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/namespaces"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // TestLookupsWithoutClass pins that a lookup naming no collection searches
@@ -153,17 +154,20 @@ func TestObjectSearchWithoutClassRunsOutsideIndexLock(t *testing.T) {
 	assert.Equal(t, int64(len(classes)), probe.reads.Load())
 }
 
-// TestObjectSearchWithoutClassDuringADelete pins that the list, which walks a
-// copy of the index map, leaves out a collection whose delete has begun.
+// TestObjectSearchWithoutClassDuringADelete pins that the list, sorted or not,
+// which walks a copy of the index map, leaves out a collection whose delete
+// has begun.
 func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 	unreadable := func(t *testing.T, idx *Index) {
 		wrapShards(t, idx, func(s ShardLike) ShardLike { return unreadableShard{s} })
 	}
 	cases := []struct {
-		name    string
-		second  func(t *testing.T, idx *Index)
-		want    []string
-		wantErr error
+		name   string
+		second func(t *testing.T, idx *Index)
+		// leftNodeSchema also takes Second out of the DB's schema
+		leftNodeSchema bool
+		want           []string
+		wantErr        error
 	}{
 		{
 			name: "every collection is listed",
@@ -183,31 +187,60 @@ func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 			want:   []string{"First"},
 		},
 		{
+			// the sort was validated against the node's schema, not the collection's
+			name:           "a collection whose class left the node's schema too is left out",
+			second:         func(_ *testing.T, idx *Index) { idx.getSchema = withoutClass{idx.getSchema} },
+			leftNodeSchema: true,
+			want:           []string{"First"},
+		},
+		{
 			name:    "a collection that cannot be read fails the list",
 			second:  unreadable,
 			wantErr: errAlreadyShutdown,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db := listTestDB(t, "First", "Second")
-			if tc.second != nil {
-				tc.second(t, db.indices[indexID("Second")])
-			}
-
-			results, err := db.ObjectSearch(t.Context(), 0, 10, nil, nil, additional.Properties{}, "")
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			var got []string
-			for _, res := range results {
-				got = append(got, res.ClassName)
-			}
-			assert.ElementsMatch(t, tc.want, got)
-		})
+	sorts := map[string][]filters.Sort{
+		"unsorted":       nil,
+		"sorted by time": {{Path: []string{filters.InternalPropCreationTimeUnix}, Order: "asc"}},
 	}
+	for sortName, sort := range sorts {
+		for _, tc := range cases {
+			t.Run(sortName+"/"+tc.name, func(t *testing.T) {
+				db := listTestDB(t, "First", "Second")
+				if tc.second != nil {
+					tc.second(t, db.indices[indexID("Second")])
+				}
+				if tc.leftNodeSchema {
+					db.schemaGetter = withoutClassNamed{SchemaGetter: db.schemaGetter, name: "Second"}
+				}
+
+				results, err := db.ObjectSearch(t.Context(), 0, 10, nil, sort, additional.Properties{}, "")
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				var got []string
+				for _, res := range results {
+					got = append(got, res.ClassName)
+				}
+				assert.ElementsMatch(t, tc.want, got)
+			})
+		}
+	}
+}
+
+// withoutClassNamed is a schema that no longer holds the class name.
+type withoutClassNamed struct {
+	schemaUC.SchemaGetter
+	name string
+}
+
+func (s withoutClassNamed) ReadOnlyClass(name string) *models.Class {
+	if name == s.name {
+		return nil
+	}
+	return s.SchemaGetter.ReadOnlyClass(name)
 }
 
 type unreadableShard struct{ ShardLike }
