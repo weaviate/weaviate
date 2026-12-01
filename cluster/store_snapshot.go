@@ -199,15 +199,17 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			st.setClusterID(snap.ClusterID)
 		}
 
+		snapIndex := lastSnapshotIndex(st.snapshotStore)
 		if st.cfg.MetadataOnlyVoters {
+			st.advanceLastAppliedIndex(snapIndex)
 			return nil
 		}
 
-		snapIndex := lastSnapshotIndex(st.snapshotStore)
 		if st.lastAppliedIndexToDB.Load() <= snapIndex {
 			// db shall reload after snapshot applied to schema
 			st.reloadDBFromSchema()
 		}
+		st.advanceLastAppliedIndex(snapIndex)
 
 		st.log.WithFields(logrus.Fields{
 			"last_applied_index":           st.lastIndex(),
@@ -229,4 +231,11 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 	enterrors.GoWrapper(g, st.log)
 	wg.Wait()
 	return err
+}
+
+// advanceLastAppliedIndex marks a restored snapshot applied; raft never passes it through Apply.
+func (st *Store) advanceLastAppliedIndex(snapIndex uint64) {
+	if snapIndex > st.lastAppliedIndex.Load() {
+		st.lastAppliedIndex.Store(snapIndex)
+	}
 }
