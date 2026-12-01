@@ -166,3 +166,28 @@ func TestReadsWhenAReloadClearsIdleUnloadedFindTheShardPublished(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLimitCountOfAShardUnloadedSinceItReadAsLoadedDoesNotWaitOnTheTeardown(t *testing.T) {
+	for _, multiTenant := range []bool{false, true} {
+		t.Run(map[bool]string{false: "single tenant", true: "multi tenant"}[multiTenant], func(t *testing.T) {
+			f := newIdleDimensionsFixture(t, multiTenant, true, true, legacyVectorClass(nil))
+			putVectors(t, f, idleDimsObjects, objectVectors{legacy: filledVector(8)})
+			release, unloaded := unloadParkedInTeardown(t, f.lazy)
+			counted := make(chan int64, 1)
+			enterrors.GoWrapper(func() {
+				counted <- f.index.db.loadedShardObjectCount(testCtx(), f.index, f.name, f.lazy)
+			}, f.index.logger)
+			var got int64 = -1
+			select {
+			case got = <-counted:
+			case <-time.After(2 * time.Second):
+			}
+			release()
+			require.True(t, <-unloaded)
+			if got < 0 {
+				<-counted
+			}
+			require.EqualValues(t, idleDimsObjects, got, "the count waited on the teardown")
+		})
+	}
+}

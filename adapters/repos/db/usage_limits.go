@@ -55,30 +55,35 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 				total += count
 				return nil
 			}
-			// Guard against concurrent tenant deactivation between
-			// iteration and the count call.
-			idx.shardCreateLocks.RLock(name)
-			defer idx.shardCreateLocks.RUnlock(name)
-			if idx.shards.Load(name) == nil {
-				return nil
-			}
-			count, err := shard.ObjectCountAsync(ctx)
-			if err != nil {
-				// Per-shard counting failures are recoverable: a transient
-				// miss on one shard should not block all writes.
-				db.logger.
-					WithField("shard", shard.Name()).
-					WithField("error", err.Error()).
-					Warn("usagelimits: error counting objects for shard")
-				return nil
-			}
-			total += count
+			total += db.loadedShardObjectCount(ctx, idx, name, shard)
 			return nil
 		}); err != nil {
 			return 0, err
 		}
 	}
 	return total, nil
+}
+
+// loadedShardObjectCount is the async object count of a shard LocalObjectCount read as loaded, 0 for one it skips.
+func (db *DB) loadedShardObjectCount(ctx context.Context, idx *Index, name string, shard ShardLike) int64 {
+	// Guard against concurrent tenant deactivation between
+	// iteration and the count call.
+	idx.shardCreateLocks.RLock(name)
+	defer idx.shardCreateLocks.RUnlock(name)
+	if idx.shards.Load(name) == nil {
+		return 0
+	}
+	count, err := shard.ObjectCountAsync(ctx)
+	if err != nil {
+		// Per-shard counting failures are recoverable: a transient
+		// miss on one shard should not block all writes.
+		db.logger.
+			WithField("shard", shard.Name()).
+			WithField("error", err.Error()).
+			Warn("usagelimits: error counting objects for shard")
+		return 0
+	}
+	return count
 }
 
 // idleUnloadedShardCount is the count an idle unload saved for shard, and
