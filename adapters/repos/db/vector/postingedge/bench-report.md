@@ -8194,6 +8194,17 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **La primera tirada ya estaba medida.**
 - **La primera tirada, leída con él: no lo cumple, por 0.16 puntos a 0.95.** Se asienta a los 192.19 s de la segunda lectura, dentro de los 198, pero con cargas +5.16 % a 0.95 sobre las de hoy (19.469 frente a 18.51) y +9.07 % a 0.99. Lo de 0.99 sí cumple.
 - **Qué espero** (*mío*): la segunda tirada se asienta como la primera, entre +4 y +7 % a 0.95. Que cumpla o no a 0.95 es, con esa distancia al límite, cuestión de la tirada.
+- **Una referencia, sin cambiar el criterio ni su veredicto** (orden del usuario de las 16:40): cuánto varía el índice de hoy entre crecimientos del mismo código, y a qué distancia queda cada tirada de la más alta y de la más baja.
+  - **A 1M,** los seis crecimientos de `next` de la medida de las palancas (29 de noviembre, 8 llamadores):
+    - a 0.95, de 17.32 a 18.92 cargas (9.2 % entre la más baja y la más alta);
+    - a 0.99, de 68.25 a 79.49 (16.5 %).
+  - **A 10M hay tres crecimientos que el informe ya trató como tres tiradas del mismo índice:** la base el 27, la base otra vez el 29 (binario de `next` con las palancas apagadas) y `next` con tres palancas el 28.
+    - a 0.95, de 19.09 a 20.67;
+    - a 0.99, de 57.00 a 62.90.
+    - **El índice de la simulación de 10M** es el de la base del 27.
+  - **No son el mismo arnés:** esas cargas son del banco del nodo y las nuestras de la simulación. El índice de hoy en la simulación de 1M (18.51 y 69.60) cae dentro de los dos rangos: la escala es la misma.
+  - **La primera tirada, leída así:** al asentarse, 19.47 cargas a 0.95, un 2.9 % sobre el más alto de los seis y un 12.4 % sobre el más bajo; 75.92 a 0.99, dentro del rango (−4.5 % y +11.2 %).
+  - **Va en la tabla de mañana** (`table4.py`) para cada tirada. No decide.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
