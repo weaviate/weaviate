@@ -72,6 +72,7 @@ function main() {
   run_acceptance_drop_vector_index_async_indexing_group2=false
   run_acceptance_backups=false
   run_acceptance_backup_crafted_archive=false
+  run_acceptance_backup_restore_staging=false
 
   while [[ "$#" -gt 0 ]]; do
       case $1 in
@@ -144,6 +145,7 @@ function main() {
           --acceptance-drop-vector-index-async-indexing-group2|-advia2) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing_group2=true;;
           --acceptance-backups|-ab) run_all_tests=false; run_acceptance_backups=true;;
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
+          --acceptance-backup-restore-staging|-abrs) run_all_tests=false; run_acceptance_backup_restore_staging=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
           --help|-h) printf '%s\n' \
@@ -201,6 +203,7 @@ function main() {
               "--acceptance-reindex-backup | -arb"\
               "--acceptance-backups | -ab"\
               "--acceptance-backup-crafted-archive | -abca"\
+              "--acceptance-backup-restore-staging | -abrs"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
               "--benchmark-only | -b" \
@@ -516,6 +519,11 @@ function main() {
     echo "running crafted backup archive acceptance tests"
     run_acceptance_backup_crafted_archive
   fi
+
+  if $run_acceptance_backup_restore_staging; then
+    echo "running backup restore staging acceptance tests"
+    run_acceptance_backup_restore_staging
+  fi
   echo "Done!"
 }
 
@@ -719,6 +727,7 @@ function get_fast_acceptance_packages() {
     | grep -v 'test/acceptance/reindex_backup' \
     | grep -v 'test/acceptance/backups' \
     | grep -v 'test/acceptance/backup_crafted_archive' \
+    | grep -v 'test/acceptance/backup_restore_staging' \
     | grep -v 'test/acceptance/distributed_tasks' \
     | grep -v 'test/acceptance/drop_vector_index' \
     | sed 's|.*/test/acceptance/|test/acceptance/|'
@@ -788,7 +797,7 @@ function get_aof_group() {
     2) echo "test/acceptance/schema test/acceptance/cluster_api_auth test/acceptance/batch_request_endpoints" ;;
     3) echo "test/acceptance/grpc" ;;
     4) echo "test/acceptance/alter_schema test/acceptance/namespace test/acceptance/namespace_limits test/acceptance/vector_index_restrictions" ;;
-    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups test/acceptance/backup_crafted_archive" ;;
+    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups test/acceptance/backup_crafted_archive test/acceptance/backup_restore_staging" ;;
     *) echo "" ;;
   esac
 }
@@ -1229,6 +1238,13 @@ function run_acceptance_backup_crafted_archive() {
   echo_green "acceptance — backup-crafted-archive"
   run_aof_group "backup-crafted-archive" \
     test/acceptance/backup_crafted_archive
+}
+
+function run_acceptance_backup_restore_staging() {
+  build_weaviate_test_image
+  echo_green "acceptance — backup-restore-staging"
+  run_aof_group "backup-restore-staging" \
+    test/acceptance/backup_restore_staging
 }
 
 # get_fast_go_client_packages returns a list of fast go client test packages.
