@@ -77,6 +77,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 	}
 
+	m.schemaManager.AwaitReadOnlyClass(ctx, input.Class)
 	if err := m.checkExactClass(input.Class); err != nil {
 		return &Error{"source object", StatusNotFound, err}
 	}

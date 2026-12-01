@@ -20,7 +20,10 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/cluster/schema/local"
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/verbosity"
@@ -30,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	"github.com/weaviate/weaviate/usecases/config"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // allowlistAuthorizer authorizes only the resources it was seeded with, letting
@@ -175,7 +179,7 @@ func TestGetNodeStatus_VerboseFiltersCrossClassStats(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			authz := &allowlistAuthorizer{allowed: tt.allowed}
-			m := NewManager(logger, authz, &fakeDB{status: newStatus()}, nil,
+			m := NewManager(logger, authz, &fakeDB{status: newStatus()}, localSchema(t),
 				rbacconf.Config{Enabled: tt.rbacEnabled}, time.Second)
 
 			status, err := m.GetNodeStatus(context.Background(), &models.Principal{},
@@ -232,7 +236,7 @@ func TestGetNodeStatus_MinimalDropsClassFilter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := &fakeDB{status: []*models.NodeStatus{{Name: "node1"}}}
-			m := NewManager(logger, &allowlistAuthorizer{allowed: tt.allowed}, db, nil,
+			m := NewManager(logger, &allowlistAuthorizer{allowed: tt.allowed}, db, localSchema(t),
 				rbacconf.Config{Enabled: true}, time.Second)
 
 			status, err := m.GetNodeStatus(context.Background(), &models.Principal{}, "Foo", "s1", tt.output)
@@ -361,7 +365,7 @@ func TestGetNodeStatus_RBAC(t *testing.T) {
 			var db *fakeDB
 			getStatus := func(class, output string) ([]*models.NodeStatus, error) {
 				db = &fakeDB{status: newStatus()}
-				m := NewManager(logger, authz, db, nil,
+				m := NewManager(logger, authz, db, localSchema(t),
 					rbacconf.Config{Enabled: true}, time.Second)
 				return m.GetNodeStatus(context.Background(), tt.principal, class, "", output)
 			}
@@ -396,4 +400,11 @@ func TestGetNodeStatus_RBAC(t *testing.T) {
 			requireAllowed(t, tt.wantVerboseMine, err)
 		})
 	}
+}
+
+// localSchema holds every class, so no status read waits for one.
+func localSchema(t *testing.T) *schemaUC.Manager {
+	reader := local.NewMockSchemaReader(t)
+	reader.EXPECT().ReadOnlyClass(mock.Anything).Return(&models.Class{}).Maybe()
+	return &schemaUC.Manager{SchemaReader: reader}
 }

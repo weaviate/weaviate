@@ -72,6 +72,7 @@ func (m *Manager) GetNodeStatus(ctx context.Context,
 		className, shardName = "", ""
 	}
 
+	m.schemaManager.AwaitReadOnlyClass(ctxWithTimeout, className)
 	status, err := m.db.GetNodeStatus(ctxWithTimeout, className, shardName, verbosityString)
 	if err != nil {
 		return nil, err

@@ -62,6 +62,7 @@ type fakeSchemaManager struct {
 	AddClassErr             error
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
+	AwaitedClasses          []string
 	// observed
 	WaitedSchemaVersion    uint64
 	MaxWaitedSchemaVersion uint64
@@ -156,6 +157,11 @@ func (f *fakeSchemaManager) GetCachedClassNoAuth(ctx context.Context, names ...s
 		res[name] = versioned.Class{Class: cls}
 	}
 	return f.GetCachedClass(ctx, nil, names...)
+}
+
+func (f *fakeSchemaManager) AwaitReadOnlyClass(_ context.Context, name string) *models.Class {
+	f.AwaitedClasses = append(f.AwaitedClasses, name)
+	return f.ReadOnlyClass(name)
 }
 
 // ReadOnlyClass ignores GetschemaErr, as the local schema read it stands in for cannot fail.
