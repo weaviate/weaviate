@@ -33,12 +33,9 @@ import (
 )
 
 // TestClusterAPIAuthRollingEnable turns on cluster API basic auth in a running
-// cluster with one rolling restart and one runtime config change. The rollout
-// replaces each node with one that has credentials and send-only on in its
-// runtime overrides file. The runtime switch then turns send-only off in each
-// node's overrides file, with no restart. After each node changes, a round of
-// requests at consistency ALL goes through every node. This proves that no
-// mix of old and new configs rejects traffic.
+// cluster with one rolling restart and one runtime config change. After each
+// node changes, a round of requests at consistency ALL goes through every
+// node. This proves that no mix of old and new configs rejects traffic.
 func TestClusterAPIAuthRollingEnable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
 	defer cancel()

@@ -981,7 +981,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 			} else {
 				assert.Nil(t, err, "expected nil, got: %v", err)
 				assert.EqualValues(t, test.expectedResult, cfg)
-				// a nil pointer would make the runtime override a silent no-op
+				// with a nil pointer, the runtime override would do nothing and report no error
 				require.NotNil(t, cfg.AuthConfig.BasicAuth.SendOnly)
 				assert.False(t, cfg.AuthConfig.BasicAuth.SendOnly.Get())
 			}
