@@ -378,7 +378,8 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID, 0)
+				// with the sender's class version, as every upgraded node sends
+				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID, applyingClassVersion)
 				return res.Object != nil, err
 			},
 			waitErrReturned: true,
