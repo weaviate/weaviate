@@ -344,6 +344,31 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 		opened.close(t)
 	})
 
+	// The list of far vectors is the last file of a base before its meta: a
+	// build that dies between the two leaves it, which the list of the build
+	// names, and it is removed with the rest.
+	t.Run("a build that dies with its list of far vectors written", func(t *testing.T) {
+		b := newBuildLeftFixture(t, cacheMode)
+		b.steps.answer <- nil
+		b.steps.at(t, "the list of far vectors is written")
+		root := b.copyNow(t)
+		b.finish(t, nil)
+		leftOfABase(t, root, b.cfg.ID)
+		far := filepath.Join(root, helpers.PostingEdgeDirName(b.cfg.ID), farFileName)
+		_, err := os.Stat(far)
+		require.NoError(t, err, "the list of far vectors")
+
+		opened := b.openedAt(t, root)
+		lines := cleanups(b.logs)
+		require.Len(t, lines, 1, "a line in the log")
+		assert.Contains(t, lines[0], far, "what it removed")
+		_, err = os.Stat(filepath.Join(root, helpers.PostingEdgeBuildDirName(b.cfg.ID)))
+		assert.True(t, os.IsNotExist(err), "the directory of the build")
+		opened.add(t, buildLeftBase, buildLeftBase+1)
+		opened.expect(t, "with its base built again", buildLeftBase+1, buildLeftHeld)
+		opened.close(t)
+	})
+
 	// A cleanup removes the files of the directory of the index, the meta
 	// first, and then the buckets, and the directory of the build with its
 	// list last: one that stopped halfway leaves the list, and the index that
@@ -560,7 +585,7 @@ func TestBuildListIsWhatTheBuildWrites(t *testing.T) {
 			require.NoError(t, s.listErr)
 			require.NoError(t, s.entErr)
 			require.NotNil(t, s.list, "the list of the build")
-			assert.ElementsMatch(t, s.list.Files, append(slices.Clone(s.files), diskMetaFile+".tmp"), "the files")
+			assert.ElementsMatch(t, s.list.Files, append(slices.Clone(s.files), farFileName+".tmp", diskMetaFile+".tmp"), "the files")
 			assert.ElementsMatch(t, s.list.Buckets, s.buckets, "the buckets")
 			assert.Equal(t, persistentBase, s.list.Sources)
 			assert.ElementsMatch(t, sequentialIDs(persistentBase, 0), s.list.sources, "the doc ids it was built from")
