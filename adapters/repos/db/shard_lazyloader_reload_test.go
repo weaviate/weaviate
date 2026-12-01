@@ -14,11 +14,13 @@ package db
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
@@ -80,12 +82,27 @@ type shardResult struct {
 }
 
 func getShardAsync(ctx context.Context, f *unloadFixture) <-chan shardResult {
+	return pinAsync(f, func() (ShardLike, func(), error) { return f.index.GetShard(ctx, f.name) })
+}
+
+func getOrInitShardAsync(ctx context.Context, f *unloadFixture) <-chan shardResult {
+	return pinAsync(f, func() (ShardLike, func(), error) { return f.index.getOrInitShard(ctx, f.name) })
+}
+
+func pinAsync(f *unloadFixture, get func() (ShardLike, func(), error)) <-chan shardResult {
 	out := make(chan shardResult, 1)
 	enterrors.GoWrapper(func() {
-		shard, release, err := f.index.GetShard(ctx, f.name)
+		shard, release, err := get()
 		out <- shardResult{shard: shard, release: release, err: err}
 	}, f.index.logger)
 	return out
+}
+
+func countLoads(f *unloadFixture) *atomic.Int64 {
+	var calls atomic.Int64
+	count := func() error { calls.Add(1); return nil }
+	f.loadHook.hook.Store(&count)
+	return &calls
 }
 
 func awaitResult(t *testing.T, ch <-chan shardResult, within time.Duration) shardResult {
@@ -425,6 +442,63 @@ func TestIndexCloseWaitsForADetachedReload(t *testing.T) {
 			if tt.wantCleared {
 				require.Nil(t, f.lazy.currentShard(), "the close shut the reloaded shard")
 			}
+		})
+	}
+}
+
+func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
+	coldApply := func(t *testing.T, f *unloadFixture) {
+		_, err := f.index.UnloadLocalShard(testCtx(), f.name)
+		assert.NoError(t, err)
+	}
+	tenantDelete := func(t *testing.T, f *unloadFixture) { assert.NoError(t, f.index.dropShards([]string{f.name})) }
+	tests := []struct {
+		name    string
+		leave   func(t *testing.T, f *unloadFixture)
+		midLoad bool
+		wantDir bool
+	}{
+		{name: "COLD apply before the reload locks", leave: coldApply, wantDir: true},
+		{name: "COLD apply during the load", leave: coldApply, midLoad: true, wantDir: true},
+		{name: "tenant delete before the reload locks", leave: tenantDelete},
+		{name: "tenant delete during the load", leave: tenantDelete, midLoad: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIdleUnloadedFixture(t)
+			var got <-chan shardResult
+			if tt.midLoad {
+				park := parkLoads(t, f)
+				got = getOrInitShardAsync(testCtx(), f)
+				park.awaitEntered(t)
+				left := make(chan struct{})
+				enterrors.GoWrapper(func() { tt.leave(t, f); close(left) }, f.index.logger)
+				require.Eventually(t, func() bool {
+					if f.index.shardCreateLocks.TryRLock(f.name) {
+						f.index.shardCreateLocks.RUnlock(f.name)
+						return false
+					}
+					return true
+				}, 10*time.Second, time.Millisecond)
+				park.release()
+				select {
+				case <-left:
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "the removal never finished")
+				}
+			} else {
+				f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
+				got = getOrInitShardAsync(testCtx(), f)
+			}
+
+			r := awaitResult(t, got, 10*time.Second)
+			r.release()
+			require.ErrorIs(t, r.err, errAlreadyShutdown)
+			require.Nil(t, r.shard)
+			require.Nil(t, f.index.shards.Load(f.name), "a request that waited on the reload re-created a removed shard")
+			_, statErr := os.Stat(shardPath(f.index.path(), f.name))
+			require.Equal(t, tt.wantDir, statErr == nil)
+			require.Nil(t, currentReload(f.lazy))
 		})
 	}
 }
