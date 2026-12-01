@@ -187,6 +187,13 @@ func (ix *Index) build(ctx context.Context, input *pendingVectors, uc UserConfig
 		build:   stats,
 	}
 	st.scratch.New = func() any { return newSearchScratch(len(centroids)) }
+	if farApplies(ix.provider.Type()) {
+		// The list of the vectors far from every centroid (far.go), by the
+		// exact distance of every vector to the centroid of its posting.
+		if st.far, st.farHist, err = ix.farOfBatch(vectors, layout, centroids, st); err != nil {
+			return nil, errors.Wrap(err, "the list of far vectors")
+		}
+	}
 
 	ix.logger.WithFields(logrus.Fields{
 		"action":   "posting_edge_build",

@@ -119,6 +119,11 @@ type state struct {
 	// followed. It is still no candidate: it is not rescored, not returned,
 	// and does not count towards the stop threshold.
 	deletedAsSources bool
+	// far is the list of the vectors far from every centroid, which every
+	// search scores (far.go); nil for none. farHist is the histogram the
+	// build made it from, which the index on disk starts from.
+	far     *farList
+	farHist *farHist
 }
 
 // New creates an empty index.
