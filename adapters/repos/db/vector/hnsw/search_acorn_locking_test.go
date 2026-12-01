@@ -437,3 +437,24 @@ func TestSearchSeedLoopSkipsOutOfRangeAllowListID(t *testing.T) {
 		require.Less(t, id, uint64(len(index.nodes)))
 	}
 }
+
+func TestDumpUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dump func(h *hnsw)
+	}{
+		{name: "Dump", dump: func(h *hnsw) { h.Dump() }},
+		{name: "DumpJSON", dump: func(h *hnsw) { h.DumpJSON() }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := newVertex(0)
+			node.connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
+			var h hnsw
+			h.nodes = []*vertex{node}
+
+			require.Panics(t, func() { tt.dump(&h) })
+			require.True(t, node.TryLock(), "the dump must release the vertex lock when it panics")
+			node.Unlock()
+		})
+	}
+}
