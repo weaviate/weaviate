@@ -8172,6 +8172,19 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Las tiradas son de invocaciones distintas del mismo día:** la primera a las 15:47, estas detrás.
 - **La de W = 4 sin el estimador** es de esta mañana, de otra sesión, con las seis corridas en una invocación.
 
+**El criterio del usuario** (pre-registro, 1 de diciembre a las 16:36). Su texto: «Criterio, pre-registrado antes de lanzar: el índice se asienta en la calidad de hoy (dentro del 5 % de cargas a 0,95 y del 10 % a 0,99) en no más tiempo que HFresh tarda en vaciar sus colas: 198 s a 1M y 54,9 min a 10M. Se mide con la segunda lectura (núcleos compartidos con las llegadas). A 1M tiene que cumplirse en las dos tiradas con W = 8. Da aparte qué pasa con W = 4, sin que decida.»
+- **Cómo lo leo** (*mío* lo que el texto no fija):
+  - **«Asentado en la calidad de hoy»** es la primera medida desde la que, hasta el final, las cargas a 0.95 quedan a no más de un 5 % sobre las del índice de hoy de la misma invocación, y las de 0.99 a no más de un 10 %.
+  - **Su instante,** en la segunda lectura del reloj, tiene que ser como mucho 198 s a 1M y 3 294 s a 10M.
+  - **Si la corrida se asienta fuera de esa calidad, no se cumple,** porque el índice asentado ya no cambia.
+  - **Sin tolerancia:** como está escrito.
+- **Cuándo se registra:**
+  - **La segunda tirada con W = 8 empezó a las 16:33:11,** tres minutos antes: este criterio llega con ella en marcha y antes de su resultado.
+  - **La de W = 4 y la de 10M empiezan después.**
+  - **La primera tirada ya estaba medida.**
+- **La primera tirada, leída con él: no lo cumple, por 0.16 puntos a 0.95.** Se asienta a los 192.19 s de la segunda lectura, dentro de los 198, pero con cargas +5.16 % a 0.95 sobre las de hoy (19.469 frente a 18.51) y +9.07 % a 0.99. Lo de 0.99 sí cumple.
+- **Qué espero** (*mío*): la segunda tirada se asienta como la primera, entre +4 y +7 % a 0.95. Que cumpla o no a 0.95 es, con esa distancia al límite, cuestión de la tirada.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
