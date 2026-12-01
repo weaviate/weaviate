@@ -160,7 +160,7 @@ func TestIterate_ConcurrentResetIsRaceFree(t *testing.T) {
 	// a wide, almost-empty nodes slice keeps the iterator busy reading the
 	// reset context long enough to overlap the concurrent reset below
 	index.nodes = make([]*vertex, 1_000_000)
-	index.nodes[0] = &vertex{connections: *conns}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	index.Unlock()
 	index.tombstoneLock.Lock()
 	index.tombstones = map[uint64]struct{}{}

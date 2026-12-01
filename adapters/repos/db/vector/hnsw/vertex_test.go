@@ -69,9 +69,7 @@ func TestVertex_SetConnections(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			connections, _ := packedconn.NewWithMaxLayer(0)
-			v := &vertex{
-				connections: *connections,
-			}
+			v := vertexWithConnections(0, connections)
 			v.connections.ReplaceLayer(0, tc.initial)
 
 			v.setConnectionsAtLevel(0, tc.updated)
@@ -119,9 +117,7 @@ func TestVertex_AppendConnection(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			connections, _ := packedconn.NewWithMaxLayer(0)
-			v := &vertex{
-				connections: *connections,
-			}
+			v := vertexWithConnections(0, connections)
 			v.connections.ReplaceLayer(0, tc.initial)
 
 			v.appendConnectionAtLevelNoLock(0, 18, 64)
@@ -171,9 +167,7 @@ func TestVertex_AppendConnection_NotCleanlyDivisible(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			connections, _ := packedconn.NewWithMaxLayer(1)
-			v := &vertex{
-				connections: *connections,
-			}
+			v := vertexWithConnections(0, connections)
 			v.connections.ReplaceLayer(0, tc.initial)
 
 			v.appendConnectionAtLevelNoLock(0, 18, 63)
@@ -189,9 +183,7 @@ func TestVertex_AppendConnection_NotCleanlyDivisible(t *testing.T) {
 
 func TestVertex_ResetConnections(t *testing.T) {
 	connections, _ := packedconn.NewWithMaxLayer(1)
-	v := &vertex{
-		connections: *connections,
-	}
+	v := vertexWithConnections(0, connections)
 	v.connections.ReplaceLayer(0, makeConnections(4, 4))
 
 	v.resetConnectionsAtLevelNoLock(0)

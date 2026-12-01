@@ -1307,39 +1307,27 @@ func TestDelete_EntrypointIssues(t *testing.T) {
 	conns, _ := packedconn.NewWithElements([][]uint64{
 		{1, 2, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[0] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{0, 2, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[1] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{1, 0, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[2] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[2] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{2, 1, 0, 4, 5, 6, 7, 8},
 	})
-	index.nodes[3] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[3] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{3, 2, 1, 0, 5, 6, 7, 8},
 	})
-	index.nodes[4] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[4] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{3, 4, 2, 1, 0, 6, 7, 8},
 	})
-	index.nodes[5] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[5] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{4, 3, 1, 3, 5, 0, 7, 8},
 		{7},
@@ -1353,9 +1341,7 @@ func TestDelete_EntrypointIssues(t *testing.T) {
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{7, 6, 4, 3, 5, 2, 1, 0},
 	})
-	index.nodes[8] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[8] = vertexWithConnections(0, conns)
 
 	dumpIndex(index, "before delete")
 
@@ -1452,23 +1438,17 @@ func TestDelete_MoreEntrypointIssues(t *testing.T) {
 	conns, _ := packedconn.NewWithElements([][]uint64{
 		{1},
 	})
-	index.nodes[0] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		0: {0, 2},
 		1: {2},
 	})
-	index.nodes[1] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		0: {1},
 		1: {1},
 	})
-	index.nodes[2] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[2] = vertexWithConnections(0, conns)
 
 	dumpIndex(index, "before adding another element")
 	t.Run("adding a third element", func(t *testing.T) {
