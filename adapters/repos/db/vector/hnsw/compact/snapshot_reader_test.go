@@ -273,7 +273,7 @@ func snapshotBlock(t *testing.T, blockSize int, startID uint64, count int) []byt
 	return out
 }
 
-func TestSnapshotReader_LayerCountPastStoredBytes(t *testing.T) {
+func TestSnapshotReader_RefusesLayerCountPastStoredBytes(t *testing.T) {
 	// one layer that says 3 links (2-byte scheme) but stores the bytes of 2,
 	// written through the body streamer so the block checksum matches it
 	connData := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
@@ -290,12 +290,8 @@ func TestSnapshotReader_LayerCountPastStoredBytes(t *testing.T) {
 	require.NoError(t, sw.body.addLiveNode(0, entry.Bytes()))
 	require.NoError(t, sw.Flush())
 
-	res, err := NewSnapshotReader(logrus.New()).Read(bytes.NewReader(buf.Bytes()))
-	if err != nil {
-		return
-	}
-	require.NotEmpty(t, res.Graph.Nodes)
-	require.NotNil(t, res.Graph.Nodes[0])
-	require.NotPanics(t, func() { res.Graph.Nodes[0].Connections.GetLayer(0) },
-		"a node loaded from a snapshot without error must be readable")
+	// a layer that cannot be read means the writer is wrong, so the whole
+	// snapshot is refused, the same way as a block failing its checksum
+	_, err := NewSnapshotReader(logrus.New()).Read(bytes.NewReader(buf.Bytes()))
+	require.ErrorContains(t, err, "node 0: connections: layer 0 of 1: 3 links need 6 bytes, 4 stored")
 }
