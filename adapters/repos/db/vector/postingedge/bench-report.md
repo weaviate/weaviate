@@ -8206,6 +8206,26 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **La primera tirada, leída así:** al asentarse, 19.47 cargas a 0.95, un 2.9 % sobre el más alto de los seis y un 12.4 % sobre el más bajo; 75.92 a 0.99, dentro del rango (−4.5 % y +11.2 %).
   - **Va en la tabla de mañana** (`table4.py`) para cada tirada. No decide.
 
+**La segunda tirada con W = 8, y el criterio a 1M leído con las dos** (1 de diciembre a las 16:55; corrida de 16:33 a 16:49).
+- **Condiciones:** cronometrada, con la marca y la cuenta cortada. El Mac llevaba 19 689 s sin uso al acabar: no se tocó. Spotlight llegó a 0.47 núcleos un minuto (16:38) y a 0.17 en otros dos.
+- **Casi repite la primera:**
+  - un 7.2 % pendiente al acabar las llegadas (la primera, 7.4 %);
+  - a los 136 s, cargas +10.15 % a 0.95 y +22.32 % a 0.99 (la primera, +10.5 y +22.3 %);
+  - asentada a los 147.7 s de la primera lectura y 191.4 de la segunda (la primera, 148.5 y 192.2).
+- **Lo que se mueve entre las dos es 0.99.** Con el mismo recall a ef 20 (0.9473), y por tanto las mismas cargas a 0.95 (19.469), el recall a ef 160 baja de 0.9891 a 0.9886, y las cargas a 0.99 pasan de 75.92 a 77.76. Es el ruido de tirada que ya conocíamos a 0.99.
+- **Lo que pre-registré** se cumplió: se asienta entre 120 y 180 s, y a los 136 s queda a menos de 3 puntos de la primera.
+
+| tirada | asentada, 2.ª lectura | cargas al asentarse, sobre hoy (0.95 y 0.99) | ¿dentro del 5 % y del 10 %, a no más de 198 s? |
+| --- | --- | --- | --- |
+| 1 | 192.2 s | +5.16 % y +9.07 % | no: a 0.95, por 0.16 puntos |
+| 2 | 191.4 s | +5.16 % y +11.71 % | no: a 0.95 por 0.16 puntos, y a 0.99 por 1.71 |
+
+**El criterio del usuario a 1M, con sus dos tiradas: no se cumple.**
+- **El tiempo sí:** las dos se asientan dentro de los 198 s de la segunda lectura.
+- **La calidad no:** ninguna se asienta en la de hoy. A 0.95 las dos quedan en +5.16 %, con 5 % de límite. A 0.99 la segunda queda en +11.71 %, con 10 %.
+- **La referencia,** que no decide: a 0.95 las dos quedan un 2.9 % sobre el más alto de los seis crecimientos. A 0.99 las dos caen dentro de su rango.
+- **El criterio se completa con la fila de 10M de esta noche.** La de W = 4 va aparte.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
