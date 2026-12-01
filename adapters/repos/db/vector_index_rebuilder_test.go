@@ -204,3 +204,147 @@ func TestVectorIndexRebuilder_SameTypeSurvivesARestart(t *testing.T) {
 	}
 	requireNoTasks(t, shard)
 }
+
+// A rebuild cancelled before the switch leaves the source active with every
+// write, and removes the candidate, the task and the retention.
+func TestVectorIndexRebuilder_DiscardsWhenCancelled(t *testing.T) {
+	ctx := testCtx()
+	shard, _, _ := rebuildTestShard(t, ctx)
+	source := recorded(shard, "foo", "vectors_foo", "ready")
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rebuild := fooRebuild(shard, flatRebuildConfig())
+	rebuild.afterFill = func() {
+		for i := queuedObjectCount; i < queuedObjectCount+5; i++ {
+			require.NoError(t, shard.PutObject(ctx, fooObject(i)))
+		}
+		cancel()
+	}
+	err := rebuild.Run(runCtx)
+	require.ErrorIs(t, err, context.Canceled)
+
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, source, rec)
+	requireNoTasks(t, shard)
+	assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+
+	waitForQueueToDrain(t, shard, "foo")
+	found, err := shard.WithVectorIndexQueue("foo", func(q *VectorIndexQueue) error {
+		assert.False(t, q.switching.Load())
+		// a later attempt can retain again
+		require.NoError(t, q.Retain())
+		return q.ReleaseRetention()
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.EqualValues(t, common.IndexTypeHNSW, fooIndexType(t, shard))
+	for id, ok := range containedDocs(t, shard, docRange(0, queuedObjectCount+5)...) {
+		assert.True(t, ok, "doc %d reaches the source", id)
+	}
+}
+
+// A backup that holds the queue at the switch fails it before the record
+// changes: the source keeps every write.
+func TestVectorIndexRebuilder_DiscardsWhenABackupHoldsTheQueue(t *testing.T) {
+	ctx := testCtx()
+	shard, _, _ := rebuildTestShard(t, ctx)
+	source := recorded(shard, "foo", "vectors_foo", "ready")
+
+	rebuild := fooRebuild(shard, flatRebuildConfig())
+	rebuild.afterFill = func() {
+		require.NoError(t, shard.PutObject(ctx, fooObject(queuedObjectCount)))
+		_, err := shard.WithVectorIndexQueue("foo", func(q *VectorIndexQueue) error {
+			return q.PrepareForBackup(ctx)
+		})
+		require.NoError(t, err)
+	}
+	err := rebuild.Run(ctx)
+	require.ErrorContains(t, err, "maintenance mode")
+
+	_, err = shard.WithVectorIndexQueue("foo", func(q *VectorIndexQueue) error {
+		return q.DisableMaintenanceMode()
+	})
+	require.NoError(t, err)
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, source, rec)
+	requireNoTasks(t, shard)
+	assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+	waitForQueueToDrain(t, shard, "foo")
+	for id, ok := range containedDocs(t, shard, docRange(0, queuedObjectCount+1)...) {
+		assert.True(t, ok, "doc %d reaches the source", id)
+	}
+}
+
+// A rebuild that cannot start leaves the shard as it was.
+func TestVectorIndexRebuilder_Refusals(t *testing.T) {
+	ctx := testCtx()
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, shard *Shard, r *vectorIndexRebuilder)
+		wantErr string
+		// wantTasks are the vectors left with a task
+		wantTasks []string
+	}{
+		{
+			name:    "the unnamed vector",
+			prepare: func(_ *testing.T, _ *Shard, r *vectorIndexRebuilder) { r.name = "" },
+			wantErr: "a named vector is required",
+		},
+		{
+			name:    "a vector without a record",
+			prepare: func(_ *testing.T, _ *Shard, r *vectorIndexRebuilder) { r.name = "missing" },
+			wantErr: "no mapping record",
+		},
+		{
+			name: "a rebuild already in progress",
+			prepare: func(t *testing.T, shard *Shard, _ *vectorIndexRebuilder) {
+				task := fooRebuildTask("hnsw", "flat")
+				task.Candidate.PhysicalID = "other-id"
+				require.NoError(t, tasksOf(shard).Put("foo", task))
+			},
+			wantErr:   "is in progress",
+			wantTasks: []string{"foo"},
+		},
+		{
+			name: "an index being rebuilt in place",
+			prepare: func(t *testing.T, shard *Shard, _ *vectorIndexRebuilder) {
+				require.NoError(t, shard.manifest.Reset("foo"))
+			},
+			wantErr: "the index is creating, not ready",
+		},
+		{
+			name:    "a candidate at the source's ID",
+			prepare: func(_ *testing.T, _ *Shard, r *vectorIndexRebuilder) { r.rebuild.CandidateID = "vectors_foo" },
+			wantErr: "is not a generated ID",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			shard, _, _ := rebuildTestShard(t, ctx)
+			rebuild := fooRebuild(shard, flatRebuildConfig())
+			tt.prepare(t, shard, rebuild)
+
+			err := rebuild.Run(ctx)
+			require.ErrorContains(t, err, tt.wantErr)
+			tasks, err := tasksOf(shard).Load()
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTasks, tasks)
+			assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+		})
+	}
+}
+
+// The rebuilder needs the queue to keep the writes made during the rebuild.
+func TestVectorIndexRebuilder_RefusesWithoutAsyncIndexing(t *testing.T) {
+	ctx := testCtx()
+	shardLike, _ := testShardWithSettings(t, ctx, &models.Class{Class: "SyncRebuild"}, flatRebuildConfig(), false, false)
+	shard := underlyingShard(t, shardLike)
+
+	err := fooRebuild(shard, flatRebuildConfig()).Run(ctx)
+	require.ErrorContains(t, err, "async indexing is not enabled")
+	requireNoTasks(t, shard)
+	assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+}
