@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
@@ -1547,7 +1548,8 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 }
 
 // validateNewTargetVectors checks each named vector the schema does not store
-// yet. Its name must be valid, and its vectorizer must be exactly one module. A stored invalid name is accepted, after
+// yet. Its name must be valid and fit its index file names, and its vectorizer
+// must be exactly one module. A stored invalid name is accepted, after
 // confirming it with the leader, so its class can still be updated.
 func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 	var stored []string
@@ -1565,6 +1567,13 @@ func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 		}
 		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
 			return err
+		}
+		// The regex above admits ASCII only, so the byte limit is also the
+		// character limit the message names.
+		if !helpers.TargetVectorIndexable(targetVector, cfg.VectorIndexType) {
+			return fmt.Errorf("class.VectorConfig target vector name %q is not valid for vector index type %q: "+
+				"names can have at most %d characters for this index type",
+				targetVector, cfg.VectorIndexType, helpers.MaxTargetVectorNameLen(cfg.VectorIndexType))
 		}
 	}
 	if len(stored) == 0 {
