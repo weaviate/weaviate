@@ -459,7 +459,7 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		return nil, fmt.Errorf("collection %q not found", payload.Collection)
 	}
@@ -1465,7 +1465,7 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: group-completion — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1544,7 +1544,7 @@ func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID st
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: swap-requested — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1714,7 +1714,7 @@ func (p *ReindexProvider) autoCleanupAfterTerminal(task *distributedtask.Task, p
 func (p *ReindexProvider) discardTaskRecords(ctx context.Context, task *distributedtask.Task,
 	collection string, shardNames []string,
 ) (CleanupSweepOutcome, error) {
-	idx := p.db.GetIndex(entschema.ClassName(collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return CleanupSweepDropped, nil
 	}
@@ -1889,7 +1889,7 @@ func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, payload *R
 	if p.db == nil || !IsSemanticMigration(payload.MigrationType) {
 		return false
 	}
-	idx := p.db.GetIndex(entschema.ClassName(payload.Collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(payload.Collection))
 	if idx == nil {
 		return false
 	}

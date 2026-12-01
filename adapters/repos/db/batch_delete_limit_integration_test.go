@@ -397,7 +397,7 @@ func shardsAtTheResolveLimit(t *testing.T, repo *DB, className string, limit int
 	perShard := perShardResolveLimit(limit)
 	require.Positive(t, perShard, "an uncapped resolve caps no shard")
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	atLimit := 0
@@ -864,7 +864,7 @@ func TestObjectsTTLSweepResolvesPastDeadDocIDs(t *testing.T) {
 			repo = newTTLRepo()
 			t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 
-			index := repo.GetIndex(schema.ClassName(batchDeleteTTLClassName))
+			index := repo.GetIndex(context.Background(), schema.ClassName(batchDeleteTTLClassName))
 			require.NotNil(t, index)
 			logger, ok := repo.logger.(*logrus.Logger)
 			require.True(t, ok, "the test DB logs through a *logrus.Logger")
@@ -1102,7 +1102,7 @@ func corruptObjectRow(t *testing.T, repo *DB, className string, id strfmt.UUID) 
 func loadedShard(t *testing.T, repo *DB, className string) *Shard {
 	t.Helper()
 
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	var found *Shard

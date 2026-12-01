@@ -78,7 +78,7 @@ func TestBackup_DBLevel(t *testing.T) {
 		shards, err := db.schemaReader.Shards(className)
 		require.Nil(t, err)
 		expectedShardName := shards[0]
-		testShd := db.GetIndex(schema.ClassName(className)).shards.Load(expectedShardName)
+		testShd := db.GetIndex(context.Background(), schema.ClassName(className)).shards.Load(expectedShardName)
 		expectedCounterPath, _ := filepath.Rel(testShd.Index().Config.RootPath, testShd.Counter().FileName())
 		expectedCounter, err := os.ReadFile(testShd.Counter().FileName())
 		require.Nil(t, err)

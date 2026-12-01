@@ -255,6 +255,7 @@ func TestIndex_aggregateCount(t *testing.T) {
 							require.NoError(t, err)
 							return c
 						}(),
+						nil,
 						replicaMetrics,
 						logger,
 						func() string { return "Delete" }),
@@ -398,6 +399,7 @@ func TestIndex_aggregateCount_UnreachableReplicas(t *testing.T) {
 							require.NoError(t, err)
 							return c
 						}(),
+						nil,
 						replicaMetrics,
 						logger,
 						func() string { return "Delete" }),
@@ -478,12 +480,13 @@ func TestIndex_objectSearch_UnreachableReplicas(t *testing.T) {
 
 			index := Index{
 				router: f.router,
-				remote: remote.NewIndex(className, fakeShardReplicas(replicas), nodeSelector,
+				remote: remote.NewIndex(className, fakeShardReplicas(replicas), nil, nodeSelector,
 					&searchRemoteClient{objects: []*storobj.Object{
 						storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil),
 					}}),
 				replicator: &replica.Replicator{
 					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "coordinator",
+						nil,
 						nil, replicaMetrics, logger, func() string { return "Delete" }),
 				},
 				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: 3},
@@ -564,6 +567,7 @@ func TestIndex_objectByID(t *testing.T) {
 				replicator: &replica.Replicator{
 					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "node1",
 						&objectReplicaClient{obj: storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil)},
+						nil,
 						replicaMetrics, logger, func() string { return "Delete" }),
 				},
 				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: int64(len(tt.replicas))},
@@ -594,6 +598,7 @@ type objectReplicaClient struct {
 func (c *objectReplicaClient) FetchObject(ctx context.Context, hostName, indexName,
 	shardName string, id strfmt.UUID, props search.SelectProperties,
 	additional additional.Properties, numRetries int,
+	_ uint64,
 ) (replica.Replica, error) {
 	return replica.Replica{ID: c.obj.ID(), Object: c.obj, LastUpdateTimeUnixMilli: c.obj.LastUpdateTimeUnix()}, nil
 }
@@ -619,7 +624,7 @@ func (c *searchRemoteClient) SearchShard(ctx context.Context, hostName, indexNam
 	filters *filters.LocalFilter, _ *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
 	properties []string,
-	_ *searchparams.VectorIndexParams,
+	_ *searchparams.VectorIndexParams, _ uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	return c.objects, make([]float32, len(c.objects)), nil, nil
 }
@@ -765,7 +770,8 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 	replicator := &replica.Replicator{
 		Finder: replica.NewFinder(
 			"Songs", nil, nil,
-			targetNode, nil, nil,
+			targetNode, nil,
+			nil, nil,
 			logger, nil,
 		),
 	}
@@ -805,6 +811,7 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 	index.remote = remote.NewIndex(
 		"Songs",
 		index.getSchema,
+		nil,
 		nodeResolver,
 		&FakeRemoteClient{shardStatus: shardStatus},
 	)

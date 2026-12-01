@@ -42,7 +42,7 @@ type capturingShards struct {
 func (c *capturingShards) Search(_ context.Context, _, _ string,
 	_ []models.Vector, _ []string, _ float32, _ int, _ *filters.LocalFilter, _ *searchparams.KeywordRanking,
 	_ []filters.Sort, _ *filters.Cursor, _ *searchparams.GroupBy, _ additional.Properties,
-	_ *dto.TargetCombination, _ []string, params *searchparams.VectorIndexParams,
+	_ *dto.TargetCombination, _ []string, params *searchparams.VectorIndexParams, _ uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	c.got = params
 	c.called = true

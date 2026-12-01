@@ -24,7 +24,7 @@ import (
 // dependency between the copier and the db package.
 type DbWrapper interface {
 	// GetIndex See adapters/repos/db.Index.GetIndex
-	GetIndex(name schema.ClassName) *db.Index
+	GetIndex(ctx context.Context, name schema.ClassName) *db.Index
 
 	// GetOneNodeStatus See adapters/repos/db.DB.GetOneNodeStatus
 	GetOneNodeStatus(ctx context.Context, nodeName string, className, shardName, output string) (*models.NodeStatus, error)
