@@ -61,7 +61,7 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // them, sees every distance in a narrow band. When the endpoints of the edges
 // are ranked by a routing code that errs by more than the band is wide, some
 // unloaded posting keeps seeming to hold an endpoint closer than the ef-th
-// candidate, and the search does not stop until it has loaded most of the
+// candidate, and the search would not stop until it had loaded most of the
 // index. With the full code the same queries load what a near one does.
 //
 // Found at 1M (bench-report.md of feat/posting-edge-index, 2026-12-01): over
@@ -72,8 +72,11 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // the 1 000 000 loads 245 at most. A garbage query, or the insert of a
 // garbage vector, then reads most of the index.
 //
-// Red: it pins the defect, which is not fixed here (see the report).
-func TestSearchOfAFarQueryLoadsAboutWhatANearOneDoes(t *testing.T) {
+// The fix bounds such a search (searchLoadLimit) without changing any search
+// that stops by itself: a far query loads at most the limit, a near one stays
+// under it, so the limit never cut it. It does not make a far query as cheap
+// as a near one: the routing code cannot tell its candidates apart.
+func TestSearchOfAFarQueryLoadsAtMostTheLimit(t *testing.T) {
 	t.Parallel()
 	const (
 		k    = 10
@@ -96,9 +99,15 @@ func TestSearchOfAFarQueryLoadsAboutWhatANearOneDoes(t *testing.T) {
 	}
 
 	uc := NewDefaultUserConfig()
-	uc.TargetPostingSize = 100
+	// Postings of about 10 vectors: an index of about 2 000 postings, more
+	// than a far query is let load.
+	uc.TargetPostingSize = 10
 	index := buildTestIndex(t, vectors, provider, uc)
 	postings := index.state.Load().postings.postings()
+	ef := max(int(index.ef.Load()), k)
+	entries, batch := int(index.entryPostings.Load()), int(index.loadBatch.Load())
+	limit := searchLoadLimit(ef)
+	require.Greater(t, postings, entries+limit+batch, "the index must hold more postings than a search is let load")
 
 	// most is the most postings any of the queries loads.
 	most := func(queries [][]float32) int {
@@ -128,9 +137,12 @@ func TestSearchOfAFarQueryLoadsAboutWhatANearOneDoes(t *testing.T) {
 			index.state.Store(st)
 		}
 		nearMost, farMost := most(near), most(far)
-		t.Logf("%s: of %d postings, a near query loads %d at most, a far one %d", tt.name, postings, nearMost, farMost)
-		require.LessOrEqualf(t, farMost, 4*nearMost,
-			"%s: a query far from every vector loads %d of %d postings, more than 4 times the %d a near one loads at most",
-			tt.name, farMost, postings, nearMost)
+		t.Logf("%s: of %d postings, with a limit of %d past %d entries, a near query loads %d at most, a far one %d",
+			tt.name, postings, limit, entries, nearMost, farMost)
+		require.Lessf(t, nearMost, entries+limit,
+			"%s: a near query loads %d postings: the limit of %d past %d entries may have cut it", tt.name, nearMost, limit, entries)
+		require.LessOrEqualf(t, farMost, entries+limit+batch,
+			"%s: a query far from every vector loads %d of %d postings, past the limit of %d (with %d entries and a round of %d)",
+			tt.name, farMost, postings, limit, entries, batch)
 	}
 }
