@@ -78,9 +78,9 @@ func NewWithMaxLayer(maxLayer uint8) (*Connections, error) {
 	return &c, nil
 }
 
-// ValidateData returns an error when data has a layer that NewWithData would
-// accept but that panics when read: a header or byte span past the end of the
-// data, an unknown scheme, or a count needing more bytes than are stored.
+// ValidateData returns an error when data has a layer that NewWithData drops
+// or misreads (a header or byte span past the end of the data, an unknown
+// scheme) or that panics when read (a count needing more bytes than are stored).
 func ValidateData(data []byte) error {
 	if len(data) == 0 {
 		return nil
