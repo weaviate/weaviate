@@ -522,58 +522,41 @@ func Test_AddClassWithLimits(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("with max collections limit", func(t *testing.T) {
-		// Asserts the typed *usagelimits.LimitExceededError on miss; the
-		// REST/gRPC layer maps it to HTTP 429 / RESOURCE_EXHAUSTED.
+		// This node's schema can lag the leader, e.g. right after a delete, so the
+		// cap is left to the leader: the create is always sent, and the leader's
+		// typed *usagelimits.LimitExceededError (HTTP 429 / RESOURCE_EXHAUSTED)
+		// comes back as is.
+		leaderLimit := usagelimits.NewLimitExceededError("", usagelimits.LimitCollections, 10)
 		tests := []struct {
-			name          string
-			existingCount int
-			maxAllowed    int
-			expectExceed  bool
+			name      string
+			leaderErr error
 		}{
-			{name: "under the limit", existingCount: 5, maxAllowed: 10, expectExceed: false},
-			{name: "at the limit", existingCount: 10, maxAllowed: 10, expectExceed: true},
-			{name: "over the limit", existingCount: 11, maxAllowed: 10, expectExceed: true},
-			{name: "no limit set", existingCount: 100, maxAllowed: -1, expectExceed: false},
+			{name: "a node whose schema still counts a deleted collection sends the create"},
+			{name: "the leader's limit error comes back as is", leaderErr: leaderLimit},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+				handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(10)
+				fakeSchemaManager.On("CollectionsCount", mock.Anything).Return(10).Maybe()
+				fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(tt.leaderErr)
 
-				// An unlimited cap skips the count, so the expectation is only
-				// set where the cap is on.
-				if tt.maxAllowed != config.DefaultMaximumAllowedCollectionsCount {
-					fakeSchemaManager.On("CollectionsCount", "").Return(tt.existingCount)
-				}
-
-				// Set the max collections limit in config
-				handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(tt.maxAllowed)
-
-				class := &models.Class{
+				_, _, err := handler.AddClass(ctx, nil, &models.Class{
 					Class:             "NewClass",
 					Vectorizer:        "none",
 					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
-				}
+				})
 
-				if !tt.expectExceed {
-					fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil)
-				}
-
-				_, _, err := handler.AddClass(ctx, nil, class)
-				if tt.expectExceed {
-					require.NotNil(t, err)
+				if tt.leaderErr == nil {
+					require.NoError(t, err)
+				} else {
 					le, ok := usagelimits.AsLimitExceeded(err)
 					require.True(t, ok, "expected *LimitExceededError, got %T: %v", err, err)
 					assert.Equal(t, usagelimits.LimitCollections, le.Limit)
-					assert.Equal(t, int64(tt.maxAllowed), le.Value)
-					assert.NotEmpty(t, le.RenderedMessage)
-				} else {
-					require.Nil(t, err)
+					assert.Equal(t, int64(10), le.Value)
 				}
-				if tt.maxAllowed == config.DefaultMaximumAllowedCollectionsCount {
-					fakeSchemaManager.AssertNotCalled(t, "CollectionsCount", "")
-				}
-				fakeSchemaManager.AssertExpectations(t)
+				fakeSchemaManager.AssertNotCalled(t, "CollectionsCount", mock.Anything)
 			})
 		}
 	})

@@ -30,13 +30,13 @@ The object/tenant/shard caps only work in the RF=1 deployment shape (see *Scope*
 |---|---|---|
 | Objects (single) | `Shard.PutObject` (top of function, before LSM write) | `adapters/repos/db/shard_write_put.go` |
 | Objects (batch) | `Shard.PutObjectBatch` (top of function) | `adapters/repos/db/shard_write_batch_objects.go` |
-| Collections | `usecases/schema/class.go` `AddClass()` | `usecases/schema/class.go` |
+| Collections | schema FSM `PreApplyFilter` (leader, before the `AddClass` commits) | `cluster/schema/manager.go` |
 | Tenants | `usecases/schema/tenant.go` `AddTenants()` | `usecases/schema/tenant.go` |
 | Shards | `usecases/schema/class.go` `AddClass()` (sharding-config validation) | `usecases/schema/class.go` |
 
 The object check sits at the **storage chokepoint** rather than at the use-case layer. That covers both writes that arrive locally and writes that were forwarded from another node — both converge at `Shard.PutObject{,Batch}` on the home node for RF=1. The use-case layer (`usecases/objects/`) does not enforce the object cap; that hook was deliberately removed when we moved the chokepoint deeper.
 
-The schema-side limits (collections, tenants, shards) stay at the use-case layer because that's the single coordinator path — `AddClass`/`AddTenants` go through RAFT, no forwarded-write concern.
+The tenant and shard limits stay at the use-case layer because that's the single coordinator path — `AddClass`/`AddTenants` go through RAFT, no forwarded-write concern. The collection limit is checked only on the leader (see below).
 
 ## Counter source
 
@@ -46,7 +46,7 @@ On namespace-enabled clusters the chokepoint passes the (namespace-qualified) cl
 
 We deliberately don't route through `UsageForIndex` — that path triggers other usage-module computations beyond a count.
 
-The collection count is **schema/RAFT-backed** and checked twice. `AddClass()` fails fast on the node-local schema via `schemaReader.CollectionsCount(namespace)`, which can lag the leader. The authoritative check runs in the schema FSM's `PreApplyFilter` before the `AddClass` commits. When `NAMESPACES_ENABLED=false` the namespace selector is empty and the response is the cluster-global `len(s.classes)`. When `NAMESPACES_ENABLED=true` the selector is the caller's `principal.Namespace` (namespaced creates already require a namespaced principal) and the count is restricted to stored class names whose `<namespace>:` prefix matches. Aliases live outside this map and do not consume the cap.
+The collection count is **schema/RAFT-backed** and checked only on the leader, in the schema FSM's `PreApplyFilter` before the `AddClass` commits. A node-local check would read a schema that can lag the leader: right after a delete through a follower, a create through it was refused although the cap had room. A create forwarded from a follower gets the leader's typed error back over the RAFT RPC. When `NAMESPACES_ENABLED=false` the namespace selector is empty and the response is the cluster-global `len(s.classes)`. When `NAMESPACES_ENABLED=true` the selector is the caller's `principal.Namespace` (namespaced creates already require a namespaced principal) and the count is restricted to stored class names whose `<namespace>:` prefix matches. Aliases live outside this map and do not consume the cap.
 
 ## Error response
 

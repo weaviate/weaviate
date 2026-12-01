@@ -913,57 +913,33 @@ func TestUpdateClass_QualifiesPropertyDataTypes(t *testing.T) {
 	}
 }
 
-// TestAddClass_NamespacedCollectionLimit checks that the
-// MAXIMUM_ALLOWED_COLLECTIONS_COUNT cap is enforced per namespace when
-// namespaces are enabled, using principal.Namespace as the selector.
-//
-// The mock matcher on CollectionsCount(<principalNS>) is what proves
-// the selector: a row only passes if AddClass requested the count for the
-// caller's namespace.
+// TestAddClass_NamespacedCollectionLimit checks a namespaced create goes to
+// the leader under the caller's namespace without a local count, and the
+// leader's per-namespace cap error (TestPreApplyFilter_CollectionCap) comes
+// back as is.
 func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		principalNS   string
-		limit         int
-		existingCount int
-		wantErr       bool
+		name        string
+		principalNS string
+		leaderErr   error
 	}{
 		{
-			name:          "same namespace at cap rejects",
-			principalNS:   "customer1",
-			limit:         1,
-			existingCount: 1,
-			wantErr:       true,
+			name:        "the leader refuses a full namespace",
+			principalNS: "customer1",
+			leaderErr:   usagelimits.NewLimitExceededError("", usagelimits.LimitCollections, 1),
 		},
-		{
-			name:          "under cap succeeds",
-			principalNS:   "customer1",
-			limit:         1,
-			existingCount: 0,
-			wantErr:       false,
-		},
-		{
-			name:          "different namespace under cap succeeds",
-			principalNS:   "customer2",
-			limit:         10,
-			existingCount: 0,
-			wantErr:       false,
-		},
+		{name: "the leader accepts", principalNS: "customer2"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, sm := newTestHandlerWithNamespaces(t, true)
-			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(tt.limit)
-
-			sm.On("CollectionsCount", tt.principalNS).Return(tt.existingCount)
-			if !tt.wantErr {
-				sm.On("AddClass", mock.MatchedBy(func(c *models.Class) bool {
-					return c.Class == tt.principalNS+":Movies"
-				}), mock.Anything).Return(nil)
-			}
+			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(1)
+			sm.On("AddClass", mock.MatchedBy(func(c *models.Class) bool {
+				return c.Class == tt.principalNS+":Movies"
+			}), mock.Anything).Return(tt.leaderErr)
 
 			class := &models.Class{
 				Class:             "Movies",
@@ -973,15 +949,15 @@ func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 			}
 			_, _, err := handler.AddClass(context.Background(), namespacedPrincipal(tt.principalNS), class)
 
-			if tt.wantErr {
-				require.Error(t, err)
+			if tt.leaderErr != nil {
 				le, ok := usagelimits.AsLimitExceeded(err)
 				require.True(t, ok, "expected *LimitExceededError, got %T: %v", err, err)
 				assert.Equal(t, usagelimits.LimitCollections, le.Limit)
-				assert.Equal(t, int64(tt.limit), le.Value)
+				assert.Equal(t, int64(1), le.Value)
 			} else {
 				require.NoError(t, err)
 			}
+			sm.AssertNotCalled(t, "CollectionsCount", mock.Anything)
 			sm.AssertExpectations(t)
 		})
 	}

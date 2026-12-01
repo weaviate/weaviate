@@ -187,28 +187,8 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		return nil, 0, err
 	}
 
-	// This check fails fast on the local schema, which can lag the leader.
-	// The authoritative cap check runs in the schema FSM's PreApplyFilter
-	// before the AddClass commits.
-	limit := h.schemaConfig.MaximumAllowedCollectionsCount.Get()
-	if limit != config.DefaultMaximumAllowedCollectionsCount {
-		// On namespace-enabled clusters the cap is enforced per namespace.
-		// QualifyForCreate above already required principal.Namespace for this
-		// flow, so it is the correct selector here.
-		countNamespace := ""
-		if h.config.Namespaces.Enabled {
-			countNamespace = principal.Namespace
-		}
-
-		if h.schemaReader.CollectionsCount(countNamespace) >= limit {
-			// Migrated from a free-text 422 to a typed 429 / RESOURCE_EXHAUSTED
-			// in the usage-limits work; see docs/usage_limits.md for the wire
-			// contract.
-			return nil, 0, usagelimits.NewLimitExceededError(
-				h.errorMessageTemplate(), usagelimits.LimitCollections, int64(limit))
-		}
-	}
-
+	// The collection cap is checked only on the leader, in the schema FSM's
+	// PreApplyFilter: this node's schema can lag it, e.g. right after a delete.
 	candidates, err := h.namespaceCandidates(cls.Class)
 	if err != nil {
 		return nil, 0, err
