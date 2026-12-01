@@ -458,6 +458,9 @@ type Shard struct {
 
 	lazySegmentLoadingEnabled bool
 
+	// waitForCachePrefill is whether this build waits for the vector cache prefill; a wrapper's reload never does.
+	waitForCachePrefill bool
+
 	// metricsRegistered tracks whether this shard was registered with shard lifecycle metrics
 	// (e.g., NewLoadedShard or FinishLoadingShard was called). This prevents double-counting
 	// or incorrect metric updates during partial initialization cleanup.

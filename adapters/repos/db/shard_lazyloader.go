@@ -96,6 +96,8 @@ type LazyLoadShard struct {
 	savedManualReadOnly atomic.Bool
 	// savedCompressed is whether a vector index was compressed at the last TryUnload, which a load restores.
 	savedCompressed atomic.Bool
+	// loadedOnce is set once a load published the shard; every later load is a reload and skips the prefill wait.
+	loadedOnce atomic.Bool
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
@@ -280,7 +282,11 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	l.unloadedCount = nil
 	l.coldCount.Store(-1)
 
-	shard, err := NewShard(ctx, l.shardOpts.promMetrics, l.shardOpts.name, l.shardOpts.index,
+	buildCtx := ctx
+	if l.loadedOnce.Load() {
+		buildCtx = withoutCachePrefillWait(ctx)
+	}
+	shard, err := NewShard(buildCtx, l.shardOpts.promMetrics, l.shardOpts.name, l.shardOpts.index,
 		class, l.shardOpts.jobQueueCh, l.shardOpts.scheduler,
 		l.shardOpts.shardReindexer, l.lazyLoadSegments,
 		l.shardOpts.bitmapBufPool, monitoring.ShardRegistrationLazy)
@@ -311,11 +317,24 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	}
 
 	l.shard.Store(shard)
+	l.loadedOnce.Store(true)
 	if u != nil {
 		l.markLoaded(u, shard, !opts.noAccess)
 	}
 
 	return shard, true, nil
+}
+
+type skipCachePrefillWaitKey struct{}
+
+// withoutCachePrefillWait marks a NewShard ctx as a wrapper's reload, which never waits for the cache prefill.
+func withoutCachePrefillWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipCachePrefillWaitKey{}, true)
+}
+
+func cachePrefillWaitSkipped(ctx context.Context) bool {
+	skip, _ := ctx.Value(skipCachePrefillWaitKey{}).(bool)
+	return skip
 }
 
 func (l *LazyLoadShard) blockLoad(blockErr error) {
