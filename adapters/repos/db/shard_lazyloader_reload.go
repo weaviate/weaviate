@@ -102,7 +102,8 @@ func (i *Index) runReloadFlight(l *LazyLoadShard, f *reloadFlight) {
 	if hook := l.reloadFlightHook; hook != nil {
 		hook()
 	}
-	if err = i.enterRead(); err != nil {
+	if enterErr := i.enterRead(); enterErr != nil {
+		err = enterErr
 		return
 	}
 	entered = true
