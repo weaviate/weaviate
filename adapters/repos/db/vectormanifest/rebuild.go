@@ -15,6 +15,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
@@ -102,15 +105,38 @@ func (m *Manifest) beginRebuild(name string, r Rebuild) error {
 	if err != nil {
 		return err
 	}
-	// a load deletes only what a task names, so leftovers would be reused
-	exists, err := m.hasStorage(task.Candidate.IndexType, task.Candidate.storageID())
+	// an index opening over leftovers, a snapshot or a bucket, would keep them
+	leftover, err := m.existingArtifact(task.Candidate.storageID())
 	if err != nil {
 		return err
 	}
-	if exists {
-		return fmt.Errorf("the candidate %q already has files on disk", r.CandidateID)
+	if leftover != "" {
+		return fmt.Errorf("the candidate %q already has %q on disk", r.CandidateID, leftover)
 	}
 	return m.tasks.Put(name, task)
+}
+
+// existingArtifact is the first file an index at id would own that exists, or
+// "" when there is none.
+func (m *Manifest) existingArtifact(id string) (string, error) {
+	names := helpers.VectorIndexArtifactNamesForID(id)
+	var paths []string
+	for _, bucket := range names.LSMBuckets {
+		paths = append(paths, filepath.Join(m.shardDir, "lsm", bucket))
+	}
+	for _, file := range names.ShardDirs {
+		paths = append(paths, filepath.Join(m.shardDir, file))
+	}
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // refuseCandidateFiles fails when candidate would own a file that a recorded
