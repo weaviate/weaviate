@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -78,4 +79,30 @@ func TestStalePartialReindexSweepHoldsTheShardItCleans(t *testing.T) {
 			require.True(t, f.exists(t, id))
 		})
 	}
+}
+
+func TestStalePartialReindexSweepSkipsAWrapperThatLeftTheMap(t *testing.T) {
+	const sidecar = "property_warm__enable_filterable_ingest_1"
+	f := newUnloadFixture(t)
+	f.put(t)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	mkSidecarDir(t, f.lazy.pathLSM(), sidecar)
+	var once sync.Once
+	rootLogger(t, f.index.logger).AddHook(funcHook(func(e *logrus.Entry) {
+		if !strings.HasPrefix(e.Message, "Completed loading shard") {
+			return
+		}
+		once.Do(func() {
+			f.index.shardCreateLocks.Lock(f.name)
+			f.index.shards.LoadAndDelete(f.name)
+			f.index.shardCreateLocks.Unlock(f.name)
+		})
+	}))
+	t.Cleanup(func() { require.NoError(t, f.lazy.Shutdown(context.Background())) })
+
+	require.NoError(t, f.index.cleanStalePartialReindexState(testCtx(), "warm", "filterable", nil, nil))
+	require.True(t, dirExistsAt(t, f.lazy.pathLSM(), sidecar), "a wrapper that left the map is not swept")
+	loaded := f.lazy.currentShard()
+	require.NotNil(t, loaded)
+	require.Zero(t, loaded.inUseCounter.Load())
 }
