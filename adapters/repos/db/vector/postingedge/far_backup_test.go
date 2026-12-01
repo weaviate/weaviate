@@ -13,12 +13,15 @@ package postingedge
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // The file of the list of far vectors is no file a backup holds. An index a
-// backup restores makes its list again with a pass over its postings, the
-// far vectors that came while the backup held the index among them, and
-// every far vector finds itself; opened again, its list is that of its file.
+// backup restores opens without it and makes its list again with a pass over
+// its postings in the background (persistent_far.go), the far vectors that
+// came while the backup held the index among them, and every far vector
+// finds itself; opened again, its list is that of its file.
 //
 // Not parallel: it lifts the limit of loads (checkFar).
 func TestPersistentFarVectorsOfABackup(t *testing.T) {
@@ -35,6 +38,7 @@ func TestPersistentFarVectorsOfABackup(t *testing.T) {
 			cut := f.backup(t, 10, func() { f.add(t, before, n) }, nil)
 
 			c := f.restored(t, cut)
+			require.NoError(t, c.index.rebuildFar(persistentCtx()))
 			checkFar(t, c, farIDs, map[uint64]bool{}, "restored", farFromPass)
 			c.restart(t)
 			checkFar(t, c, farIDs, map[uint64]bool{}, "restored and opened again", farFromFile)
