@@ -56,6 +56,8 @@ type schemaManager interface {
 	AddClass(ctx context.Context, principal *models.Principal, class *models.Class) (*models.Class, uint64, error)
 	AddTenants(ctx context.Context, principal *models.Principal, class string, tenants []*models.Tenant) (uint64, error)
 	GetClass(ctx context.Context, principal *models.Principal, name string) (*models.Class, error)
+	// AwaitReadOnlyClass returns the local class, first waiting for it if this node lacks it.
+	AwaitReadOnlyClass(ctx context.Context, name string) *models.Class
 	// ReadOnlyClass return class model.
 	local.ClassReader
 	// AddClassProperty it is upsert operation. it adds properties to a class and updates

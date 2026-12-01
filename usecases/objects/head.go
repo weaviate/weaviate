@@ -37,6 +37,7 @@ func (m *Manager) HeadObject(ctx context.Context, principal *models.Principal, c
 	m.metrics.HeadObjectInc()
 	defer m.metrics.HeadObjectDec()
 
+	m.schemaManager.AwaitReadOnlyClass(ctx, className)
 	if m.checkExactClass(className) != nil {
 		return false, nil
 	}

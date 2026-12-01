@@ -77,6 +77,7 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 		}
 	}
 
+	m.schemaManager.AwaitReadOnlyClass(ctx, input.Class)
 	deprecatedEndpoint := input.Class == ""
 	// we need to know which collection an object belongs to, so for the deprecated case we first need to fetch the
 	// object from any collection, to then know its collection to check for the correct permissions after wards

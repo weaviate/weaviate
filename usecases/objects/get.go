@@ -44,6 +44,7 @@ func (m *Manager) GetObject(ctx context.Context, principal *models.Principal,
 	m.metrics.GetObjectInc()
 	defer m.metrics.GetObjectDec()
 
+	m.schemaManager.AwaitReadOnlyClass(ctx, class)
 	if err := m.checkExactClass(class); err != nil {
 		return nil, err
 	}
@@ -129,6 +130,9 @@ func (m *Manager) GetObjectClassFromName(ctx context.Context, principal *models.
 		return nil, userInputOrForbidden(err)
 	}
 	class, err := m.schemaManager.GetClass(ctx, principal, className)
+	if err == nil && class == nil {
+		class = m.schemaManager.AwaitReadOnlyClass(ctx, className)
+	}
 	return class, err
 }
 

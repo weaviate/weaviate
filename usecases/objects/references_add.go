@@ -54,6 +54,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		return forbiddenOrUnprocessable(err)
 	}
 
+	m.schemaManager.AwaitReadOnlyClass(ctx, input.Class)
 	deprecatedEndpoint := input.Class == ""
 	if deprecatedEndpoint {
 		// NS-enabled: refuse the legacy scan-all-collections fallback. The
