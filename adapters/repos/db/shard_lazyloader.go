@@ -98,6 +98,20 @@ type LazyLoadShard struct {
 	savedCompressed atomic.Bool
 	// loadedOnce is set once a load published the shard; every later load is a reload and skips the prefill wait.
 	loadedOnce atomic.Bool
+	// reloadMu guards reload only; it is held for no other lock or wait.
+	reloadMu sync.Mutex
+	// reload is the background reload of an idle-unloaded shard that requests wait on, nil when none runs.
+	reload *reloadFlight
+	// reloadFlightHook, set only by tests, runs first in a reload flight's goroutine.
+	reloadFlightHook func()
+}
+
+// reloadFlight is one background reload; err is set before done closes.
+type reloadFlight struct {
+	done chan struct{}
+	err  error
+	// joined counts the requests that waited on it; guarded by reloadMu.
+	joined int
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,

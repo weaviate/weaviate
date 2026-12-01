@@ -4043,11 +4043,33 @@ func (i *Index) withShardForWrite(ctx context.Context, shardName string, f func(
 // The returned shard may be a lazy shard instance or nil if the shard hasn't yet been initialized.
 // The returned shard cannot be closed until release is called.
 // release is never nil, including on error, so defer it immediately after the call.
+//
+// A user request for a shard an idle unload closed does not load it under its
+// own locks: it waits, bounded by ctx, on one background reload all such
+// requests share, then pins the loaded shard.
 func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensureInit bool, caller shardLoadCaller) (
 	shard ShardLike, release func(), err error,
 ) {
+	for {
+		var reload *LazyLoadShard
+		shard, release, reload, err = i.getOptInitLocalShardOnce(ctx, shardName, ensureInit, caller)
+		if reload == nil {
+			return shard, release, err
+		}
+		// Outside every index lock and the admission, so a waiter holds back no close, drop or COLD apply.
+		if err := i.awaitReload(ctx, reload); err != nil {
+			return nil, func() {}, recoveringAsUnprocessable(fmt.Errorf("local shard %q: %w", shardName, err))
+		}
+	}
+}
+
+// getOptInitLocalShardOnce is one attempt of getOptInitLocalShard. A non-nil
+// reload, with nothing pinned, is an idle-unloaded wrapper to wait on before retrying.
+func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, ensureInit bool, caller shardLoadCaller) (
+	shard ShardLike, release func(), reload *LazyLoadShard, err error,
+) {
 	if err := i.enterRead(); err != nil {
-		return nil, func() {}, fmt.Errorf("local shard %q: %w", shardName, err)
+		return nil, func() {}, nil, fmt.Errorf("local shard %q: %w", shardName, err)
 	}
 	defer i.exitRead()
 
@@ -4059,7 +4081,7 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 	// below the map read, or gating it on a shard being lazy, quietly restores
 	// both.
 	if err := i.requireNamespaceAllowsShardLoad(caller); err != nil {
-		return nil, func() {}, err
+		return nil, func() {}, nil, err
 	}
 
 	// Lookup and pin share one read lock: a lazy shard's preventShutdown loads
@@ -4067,21 +4089,24 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 	// that already left the map — an orphan nothing can shut down, holding the
 	// directory's file locks. Same reasoning as getLoadedShard.
 	background := i.Config.ShardUnloader != nil && isBackgroundShardAccess(ctx)
-	shard, release, err = i.pinResidentShard(shardName, ensureInit, loadedShardsOnly(ctx), background)
+	shard, release, reload, err = i.pinResidentShard(shardName, ensureInit, loadedShardsOnly(ctx), background, caller == callerUserRequest)
+	if reload != nil {
+		return nil, func() {}, reload, nil
+	}
 	if err != nil || shard != nil {
 		if err == nil {
 			i.recordShardAccess(ctx, shard)
 		}
-		return shard, release, recoveringAsUnprocessable(err)
+		return shard, release, nil, recoveringAsUnprocessable(err)
 	}
 	if !ensureInit {
-		return nil, func() {}, nil
+		return nil, func() {}, nil, nil
 	}
 
 	className := i.Config.ClassName.String()
 	class := i.getSchema.ReadOnlyClass(className)
 	if class == nil {
-		return nil, func() {}, fmt.Errorf("init local shard %q: class %s not found in schema", shardName, className)
+		return nil, func() {}, nil, fmt.Errorf("init local shard %q: class %s not found in schema", shardName, className)
 	}
 
 	i.shardCreateLocks.Lock(shardName)
@@ -4096,7 +4121,7 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 	if shard == nil {
 		shard, err = i.initShard(ctx, shardName, class, i.metrics.baseMetrics, true, false)
 		if err != nil {
-			return nil, func() {}, fmt.Errorf("init local shard %q of index %s: %w", shardName, i.ID(), err)
+			return nil, func() {}, nil, fmt.Errorf("init local shard %q of index %s: %w", shardName, i.ID(), err)
 		}
 		i.publishShard(shardName, shard)
 	}
@@ -4104,11 +4129,11 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 	// Still under the write lock, so a lazy shard's load inside the pin cannot race a teardown.
 	release, err = pinShard(shard, background)
 	if err != nil {
-		return nil, func() {}, recoveringAsUnprocessable(fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err))
+		return nil, func() {}, nil, recoveringAsUnprocessable(fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err))
 	}
 	i.recordShardAccess(ctx, shard)
 
-	return shard, release, nil
+	return shard, release, nil, nil
 }
 
 // recordShardAccess feeds the unloader's LRU from request pins only; internal
@@ -4176,40 +4201,49 @@ func recoveringAsUnprocessable(err error) error {
 // shard with a nil error means absent or, with ensureInit, cleanly shut: the
 // caller re-checks and initializes under the write lock. Read-only callers keep
 // surfacing errAlreadyShutdown from the pin — the eventual-shutdown contract
-// pins GetShard to it.
-func (i *Index) pinResidentShard(shardName string, ensureInit, loadedOnly, background bool) (shard ShardLike, release func(), err error) {
+// pins GetShard to it. With detach, an idle-unloaded wrapper comes back as
+// reload, unpinned, for the caller to wait on outside the lock.
+func (i *Index) pinResidentShard(shardName string, ensureInit, loadedOnly, background, detach bool) (
+	shard ShardLike, release func(), reload *LazyLoadShard, err error,
+) {
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 
 	shard = i.shards.Load(shardName)
 	if shard == nil {
-		return nil, func() {}, nil
+		return nil, func() {}, nil, nil
 	}
 	// Under the create lock an unload cannot land between this check and the pin.
 	if l, ok := shard.(loadableShard); ok && loadedOnly && !l.isLoaded() {
-		return nil, func() {}, errLoadedOnlyShardUnloaded
+		return nil, func() {}, nil, errLoadedOnlyShardUnloaded
+	}
+	// Before the ensureInit checks, which wait on the wrapper mutex a reload holds.
+	if detach {
+		if l := detachedReload(shard); l != nil {
+			return nil, func() {}, l, nil
+		}
 	}
 	if ensureInit {
 		// A torn shard (deep teardown failure) is held in the map as the last
 		// reference to its leaked handles; surface the cause instead of a bare
 		// errAlreadyShutdown. Unavailable until restart.
 		if terr := shardTeardownError(shard); terr != nil {
-			return nil, func() {}, fmt.Errorf("shard %q: %w", shardName, terr)
+			return nil, func() {}, nil, fmt.Errorf("shard %q: %w", shardName, terr)
 		}
 		// A shard that CLEANLY completed a shutdown (the deferred ref-drain one
 		// after a failed-but-restored close) must not pin the tenant on
 		// errAlreadyShutdown forever: the caller re-creates it, same as the
 		// reactivation belt in initLocalShardWithForcedLoading.
 		if shardKnownShut(shard) {
-			return nil, func() {}, nil
+			return nil, func() {}, nil, nil
 		}
 	}
 
 	release, err = pinShard(shard, background)
 	if err != nil {
-		return nil, func() {}, fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err)
+		return nil, func() {}, nil, fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err)
 	}
-	return shard, release, nil
+	return shard, release, nil, nil
 }
 
 // backgroundPinner is a lazy shard, bare or embedded in a RecoveringShard.
