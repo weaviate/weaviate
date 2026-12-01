@@ -7154,6 +7154,100 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **A 10M corren las cuatro,** en la fase de 10M, porque completan a 1M. Allí la mirada barata ya dice que el código ordena peor: con K = 32 se pierde el 15 % de los 16 más cercanos de un cruce.
 - **Las partes 3 y 4:** su enmienda va antes de compilar, con qué formas corren y lo que cuesta correrlas.
 
+#### Sanado por bloques, partes 3 y 4 a 1M: enmienda antes de escribir su código, con las formas que corren, el reloj, los ritmos y lo que cuesta (1 de diciembre a las 05:10)
+
+**Por qué hay enmienda.** El pre-registro de las 08:08 del 30 se escribió antes de que corriera la parte 1. Fijaba el reloj, las medidas, los juegos de queries, las políticas y las entregas, y dejaba para una enmienda el mecanismo, que sale de las partes 1 y 2. Esto es lo que falta, y lo que cambia de lo escrito entonces. Lo demás de aquel pre-registro sigue igual.
+
+**Qué formas corren** (*mío*).
+- **La regla del lote al 100 % con la forma (i),** `0.5:hoy:16:batch=100:code16`.
+- **Los votos con umbral 0 y completar con la forma (i),** `0:hoy:16:votes:complete=16/1:code16`.
+- **La política por demanda,** con su propio mecanismo: `both:80` de la variante por demanda, con las queries del tráfico como disparador y búsquedas propias con ef 80 en lo que sobre de cada paso, y la regla de cobertura.
+- **Por qué las formas (i):**
+  - a 1M dan la misma calidad que las exactas y que las (ii);
+  - son las de menos CPU de cada familia;
+  - y las de menos lecturas.
+  - El reloj de la simulación es de CPU: una forma exacta se comportaría en el tiempo como su (i), con un 3 o un 4 % más de CPU.
+- **Lo que dejo fuera:** las exactas y las (ii). Los votos con la (ii) eran un 5 % mejores a 0.99, pero con un 13 % más de CPU que con la (i). Si la parte 3 deja a los votos con la (i) en el borde, corro su (ii) en las mismas combinaciones, y lo digo.
+
+**El reloj, más preciso que a las 08:08** (*mío*).
+- **Un paso con W trabajadores** cruza hasta 8 × W bloques que no comparten posting, elegidos por la política. El reloj avanza la CPU de sanar del paso, dividida entre W.
+- **La CPU de sanar del paso** es la del coste de la parte 2, menos la llegada, que la hacen los llamadores:
+  - los cruces;
+  - las completaciones;
+  - la lectura de los depósitos al asentarse;
+  - los recuentos de votos que planifican un bloque;
+  - las búsquedas en el grafo de centroides, en vez de la fuerza bruta con la que el simulador decide;
+  - en la política por demanda, sus búsquedas propias.
+- **Después de cada paso llegan los vectores que tocan hasta esa hora,** con su lista provisional y sus avisos, como en la parte 1.
+
+**Los ritmos de llegada: los mismos para todas, en vectores por segundo** (*mío*; cambia lo de las 08:08, que daba a cada mecanismo los suyos).
+- **Con ritmos propios de cada una, el ritmo máximo que aguanta no se podría comparar entre ellas.** Los anclo a la más barata.
+- **La capacidad,** por la CPU de sanar por vector en las ráfagas de la parte 2 (b1 a b10), con las búsquedas en el grafo y sin la llegada:
+  - la regla del lote (i): 4.157 ms, **241 vectores por segundo y trabajador**, el ancla;
+  - los votos (i): 5.011 ms, 200;
+  - por demanda: 6.12 ms por reciente en `r10:both:80`, con las búsquedas desbocadas dentro, 163.
+- **Los tres ritmos son 0.5, 1 y 2 veces 241 × W por segundo.** Con W = 8, 962, 1 924 y 3 849 por segundo, y las llegadas duran 514, 257 y 129 s simulados.
+  - Para los votos, el ritmo 1 es 1.2 veces lo que absorben, y para por demanda, 1.5 veces.
+  - Doy la capacidad de cada una al lado.
+
+**El tráfico** (como a las 08:08, precisado). En cada paso corren 16 queries del tráfico, de la 6 000 a la 9 999, a ef 20.
+- **En la política «los que tocan las queries»:** cuentan qué postings cargan, y el contador se divide por dos en cada vuelta al juego.
+- **En la política por demanda:** son el disparador.
+  - Primero se cruzan los bloques de las queries del paso que cargaron recientes sin cubrir.
+  - Después, hasta 8 × W bloques, los de búsquedas propias con ef 80 desde los recientes que más llevan esperando.
+  - Un bloque que no cabe en el paso se descarta: la búsqueda no espera.
+- **Las búsquedas desbocadas** de los vectores lejos de todo se dejan como están (*mío*). Su arreglo es una decisión pendiente. Doy qué parte del reloj de por demanda se va en bloques de más de 1 000 postings.
+
+**Qué corre a 1M** (*mío* el recorte frente a las 27 de cada forma).
+- **La regla del lote (i): las 27 combinaciones,** W = 1, 4 y 8 × ritmos 0.5, 1 y 2 × las tres políticas. Con ellas se comprueba, como a las 08:08, si W solo cambia la escala del reloj.
+- **Los votos (i): las 9 de W = 8** si W solo cambia la escala; si no, las 27.
+- **Por demanda: los 3 ritmos con W = 8.** La política es su mecanismo; si W no solo cambia la escala, también con W = 1 y 4.
+- **Una repetición,** la regla del lote (i) con W = 8, ritmo 1 y «más recientes», para tener lo que se mueve una corrida. Decide si una política gana.
+
+**Parte 4 a 1M, exploratoria** (como a las 08:08, con el mecanismo puesto).
+- **Las dos formas (i)** y **por demanda con su arranque por centroide** (la enmienda de las 11:58 del 30).
+- **Con W = 4 y 8:** 6 corridas.
+- **La política** de las formas es la que gane la parte 3, o «más recientes» si no gana ninguna.
+- **Desde cero no hay vecinos que votar** salvo las listas provisionales. Si los votos no arrancan, como no arrancaban las búsquedas desde cero sin el arranque, se dice y no se arregla aquí.
+
+**El código** (*mío*). Un motor nuevo en el árbol de diagnóstico, `TestSimTime`, que reusa las piezas de `TestSimHeal`: los bloques, las formas, los depósitos y la llegada. De `TestSimDemand` toma las búsquedas y la regla de cobertura.
+- **Lo que añade:**
+  - el reloj y los pasos;
+  - las llegadas intercaladas;
+  - las tres políticas y el tráfico;
+  - la verdad por prefijo entre los presentes;
+  - el juego de las queries de vecinos recientes;
+  - y las entregas.
+- **Lo escribe un subagente sin cronometrar nada.**
+- **Antes de la cadena:**
+  - **la comprobación de las piezas,** con el lector `--same`. Con W = 8 y un solo paso por ráfaga, sin tráfico, las mismas listas y búsquedas que `TestSimHeal` en las 10 ráfagas.
+  - **el humo a 100k.**
+  - **la invocación exacta en pequeño a 1M.**
+
+**Lo que cuesta** (*mío*, estimado de las cadenas de la parte 2). Sanar 49 500 vectores de una ráfaga llevó de 60 a 70 s de reloj de pared, y una medida unos 10 s.
+- **Una corrida de la parte 3** sana 495 000 vectores, con unos 20 puntos de control: **de 15 a 20 minutos.** W y el ritmo cambian el reloj simulado, no el trabajo.
+- **La parte 3:** 27 + 9 + 3 + 1 = 40 corridas, **de 10 a 13 horas.** Con 27 de votos y 9 de por demanda, si W no solo escala, de 17 a 22.
+- **La parte 4:** 6 corridas que sanan 990 000 vectores, **unas 3.5 horas.**
+- **En cadenas separadas,** cada una con la marca, la espera de 15 minutos sin uso y `caffeinate`:
+  - primero la regla del lote (i), unas 8 horas, que decide W;
+  - después los votos, por demanda y la repetición;
+  - después la parte 4.
+- **A 10M,** la parte 3 corre con lo que complete en la fase de 10M de la parte 2. Su enmienda, con su coste, va después de esa fase. Allí la mirada barata dice que el código ordena peor, y la forma (i) puede no completar.
+
+**Qué espero** (*mío*; lo de las 08:08 sigue, con estos números).
+- **W solo cambia la escala del reloj,** con la regla del lote (i).
+- **La regla del lote (i):**
+  - **con el ritmo 0.5,** el atraso queda por debajo del 2 % de los vectores;
+  - **con el ritmo 1,** crece despacio y aguanta al acabar las llegadas;
+  - **con el ritmo 2,** queda pendiente la mitad de lo llegado, un cuarto del índice, y no aguanta.
+- **Los votos (i):**
+  - **con el ritmo 1,** al acabar las llegadas queda pendiente un 8 % del índice. Aguanta, porque el 10 % reciente sobre avisos ya estaba dentro de la puerta a 1M;
+  - **con el ritmo 2,** no.
+- **Por demanda:** con el ritmo 1 queda pendiente un 16 % y no aguanta. Es la más cara por reciente.
+- **El ritmo máximo, entre 1 y 2** para las dos formas, **entre 0.5 y 1** para por demanda.
+- **Un aviso sobre el criterio:** como un 10 % reciente sobre avisos ya está dentro de la puerta, el ritmo máximo que aguanta puede quedar por encima de lo que el sanado absorbe. Lo digo con la fracción pendiente de cada ritmo al lado.
+- **La parte 4:** la regla del lote (i) desde cero sana como un insert de hoy por vector y se asienta hacia los 520 s simulados con W = 8, entre 2 y 4 veces el último insert de HFresh. Allí queda dentro de la puerta. Los votos desde cero, en el borde de no arrancar. Por demanda con su arranque, como a las 4 ms de la variante: un 15 a 25 % por encima a 0.95 en los instantes de HFresh.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
