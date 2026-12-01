@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func TestFarHist(t *testing.T) {
@@ -295,6 +296,45 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 			checkFar(t, f, farIDs, deleted, "made again in the background", farFromPass)
 			f.restart(t)
 			checkFar(t, f, farIDs, deleted, "made again, after a restart", farFromFile)
+		})
+	}
+}
+
+// The end of the pass that makes the list of far vectors again marks the
+// index for the next flush, as every write does, and under the lock the
+// flush takes: a flush next to the pass is no data race (with -race), and the
+// first flush after it writes the file of the list.
+func TestPersistentFarListMadeAgainNextToFlushes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range cacheModes {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const n = 1300
+			ctx := persistentCtx()
+			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
+			plantFar(f, persistentDims, 61, 4, 1200)
+			f.add(t, 0, n)
+			require.NoError(t, f.index.Flush())
+			file := filepath.Join(f.index.dir, farFileName)
+			require.NoError(t, os.Remove(file))
+			f.restart(t)
+
+			done := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				_, err := f.index.rebuildFarSteps(ctx, -1, 1)
+				done <- err
+			}, testLogger())
+			for over := false; !over; {
+				select {
+				case err := <-done:
+					require.NoError(t, err)
+					over = true
+				default:
+				}
+				require.NoError(t, f.index.Flush())
+			}
+			_, err := os.Stat(file)
+			require.NoError(t, err, "the file of the list, written by the flush after the pass")
 		})
 	}
 }
