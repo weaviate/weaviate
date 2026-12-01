@@ -212,3 +212,50 @@ func TestKillsWhileUnloadingKeepAcknowledgedWrites(t *testing.T) {
 	eventuallyLoaded(ctx, t, compose, 1, len(tenants), "the read-back loads every shard")
 	eventuallyLoaded(ctx, t, compose, 1, 0, "the restarted collector unloads startup-loaded and on-demand-loaded shards")
 }
+
+func TestGroupedDimensionGaugeKeepsIdleUnloadedShards(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	compose := start(ctx, t, newCompose(t, true, 1, idleTTL).
+		WithWeaviateEnv("PROMETHEUS_MONITORING_GROUP", "true").
+		WithWeaviateEnv("TRACK_VECTOR_DIMENSIONS", "true").
+		WithWeaviateEnv("TRACK_VECTOR_DIMENSIONS_INTERVAL", "1s"))
+	node := compose.GetWeaviate()
+	cl := newClient(node.URI())
+
+	const class, single = "GroupedDims", "GroupedDimsSingle"
+	tenants := tenantNames(20)
+	l := newLedger()
+	createClass(ctx, t, cl, vectorClass(class, true, 1))
+	createTenants(ctx, t, cl, class, tenants)
+	seed(ctx, t, cl, l, class, tenants, 3, nil)
+	createClass(ctx, t, cl, vectorClass(single, false, 1))
+	seed(ctx, t, cl, l, single, []string{""}, 6, nil)
+	want := float64((len(tenants)*3 + 6) * 8)
+
+	grouped := func(ctx context.Context) error {
+		v, ok, err := metric(ctx, node, "vector_dimensions_sum", `class_name="n/a",collection_namespace=""`)
+		switch {
+		case err != nil:
+			return err
+		case !ok:
+			return fmt.Errorf("no grouped vector_dimensions_sum series")
+		case v != want:
+			return fmt.Errorf("grouped vector_dimensions_sum reads %v, want %v", v, want)
+		}
+		return nil
+	}
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		require.NoError(ct, grouped(ctx))
+	}, time.Minute, 250*time.Millisecond, "the grouped gauge counts every loaded shard")
+	stop := every(ctx, t, 250*time.Millisecond, grouped)
+	eventuallyLoaded(ctx, t, compose, 1, 0, "idle shards unload")
+	require.Never(t, func() bool { return grouped(ctx) != nil }, 3*time.Second, 250*time.Millisecond, "the gauge holds over several passes with every shard unloaded")
+	require.NoError(t, stop(), "the grouped gauge held while shards unloaded")
+
+	verify(ctx, t, cl, l, class, tenants, true)
+	verify(ctx, t, cl, l, single, []string{""}, true)
+	eventuallyLoaded(ctx, t, compose, 1, len(tenants)+1, "the read-back reloads every shard")
+	require.Never(t, func() bool { return grouped(ctx) != nil }, 3*time.Second, 250*time.Millisecond, "the gauge after a reload equals the gauge before the unload")
+}
