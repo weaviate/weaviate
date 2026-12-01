@@ -71,6 +71,24 @@ func TestIsRoot(t *testing.T) {
 			want:     false,
 		},
 		{
+			name: "bare claim matches a root group configured with the prefix",
+			cfg: func() Config {
+				c := Config{RootGroups: []string{"group:admins"}}
+				c.TrimGroupPrefixes()
+				return c
+			}(),
+			username: "carol",
+			groups:   []string{"admins"},
+			want:     true,
+		},
+		{
+			name:     "prefixed claim matches a bare root group",
+			cfg:      Config{RootGroups: []string{"admins"}},
+			username: "carol",
+			groups:   []string{"group:admins"},
+			want:     true,
+		},
+		{
 			name:     "empty config rejects every input",
 			cfg:      Config{},
 			username: "alice",
@@ -107,6 +125,61 @@ func TestConfigIsRootUser(t *testing.T) {
 	for name, tc := range tcs {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.expect, cfg.IsRootUser(tc.username, tc.groups))
+		})
+	}
+}
+
+func TestTrimGroupPrefixes(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         Config
+		want        Config
+		wantTrimmed []string
+	}{
+		{
+			name:        "root groups",
+			cfg:         Config{RootGroups: []string{"group:admins", "ops"}},
+			want:        Config{RootGroups: []string{"admins", "ops"}},
+			wantTrimmed: []string{"group:admins"},
+		},
+		{
+			name:        "read-only groups",
+			cfg:         Config{ReadOnlyGroups: []string{"readers", "group:viewers"}},
+			want:        Config{ReadOnlyGroups: []string{"readers", "viewers"}},
+			wantTrimmed: []string{"group:viewers"},
+		},
+		{
+			name:        "metadata groups",
+			cfg:         Config{MetadataGroups: []string{"group:meta"}},
+			want:        Config{MetadataGroups: []string{"meta"}},
+			wantTrimmed: []string{"group:meta"},
+		},
+		{
+			name: "all three lists",
+			cfg: Config{
+				RootGroups:     []string{"group:a"},
+				ReadOnlyGroups: []string{"group:b"},
+				MetadataGroups: []string{"group:c"},
+			},
+			want:        Config{RootGroups: []string{"a"}, ReadOnlyGroups: []string{"b"}, MetadataGroups: []string{"c"}},
+			wantTrimmed: []string{"group:a", "group:b", "group:c"},
+		},
+		{
+			name: "bare, embedded, blank and doubly prefixed entries untouched",
+			cfg:  Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
+			want: Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
+		},
+		{
+			name: "user lists untouched",
+			cfg:  Config{RootUsers: []string{"group:alice"}},
+			want: Config{RootUsers: []string{"group:alice"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wantTrimmed, tt.cfg.TrimGroupPrefixes())
+			assert.Equal(t, tt.want, tt.cfg)
 		})
 	}
 }

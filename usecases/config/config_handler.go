@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -1470,6 +1471,10 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
+
+	if trimmed := f.Config.Authorization.Rbac.TrimGroupPrefixes(); len(trimmed) > 0 {
+		logger.Warnf("rbac: configured groups %q carry the %q prefix; it was removed, set them without it", trimmed, conv.OIDC_GROUP_NAME_PREFIX)
+	}
 
 	return f.Config.Validate()
 }

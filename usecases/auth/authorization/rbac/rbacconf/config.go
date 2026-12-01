@@ -72,13 +72,31 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 	return nil
 }
 
+// TrimGroupPrefixes removes the casbin "group:" prefix from every configured
+// group whose remainder binds the same casbin subject, so IsRootUser and
+// validateRootGroup match the bare name. It returns the entries it changed.
+func (c *Config) TrimGroupPrefixes() []string {
+	var trimmed []string
+	for _, groups := range [][]string{c.RootGroups, c.ReadOnlyGroups, c.MetadataGroups} {
+		for i, group := range groups {
+			bare, ok := strings.CutPrefix(group, conv.OIDC_GROUP_NAME_PREFIX)
+			if ok && strings.TrimSpace(bare) != "" && !strings.HasPrefix(bare, conv.OIDC_GROUP_NAME_PREFIX) {
+				trimmed = append(trimmed, group)
+				groups[i] = bare
+			}
+		}
+	}
+	return trimmed
+}
+
 // IsRootUser reports whether a principal with the given username and groups
 // would be granted the root role via the static RootUsers/RootGroups
 // bindings. username must be the same form casbin sees — i.e. the
-// namespace-qualified name on namespace-enabled clusters.
+// namespace-qualified name on namespace-enabled clusters. RootGroups must
+// have been through TrimGroupPrefixes.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
-		if slices.Contains(c.RootGroups, group) {
+		if slices.Contains(c.RootGroups, strings.TrimPrefix(group, conv.OIDC_GROUP_NAME_PREFIX)) {
 			return true
 		}
 	}
