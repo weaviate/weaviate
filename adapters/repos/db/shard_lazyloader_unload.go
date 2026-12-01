@@ -273,10 +273,11 @@ func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) i
 
 // dimensionsBeforeTeardown is each target vector's raw dimensionality of a shard
 // an unload just marked shut, read like countBeforeTeardown, or nil if one cannot
-// be read or the gauges are off. The figures are raw, so the observer applies the
-// vector index config current at each pass, as a reload would.
+// be read or the gauges are off, which the disk fallback covers once they are
+// back on. The figures are raw, so the observer applies the vector index config
+// current at each pass, as a reload would.
 func (l *LazyLoadShard) dimensionsBeforeTeardown(ctx context.Context, shard *Shard) *map[string]usagetypes.Dimensionality {
-	if !shard.index.Config.TrackVectorDimensions {
+	if !shard.index.Config.TrackVectorDimensions || shard.index.Config.DisableDimensionMetrics.Get() {
 		return nil
 	}
 	configs := shard.index.GetVectorIndexConfigs()
