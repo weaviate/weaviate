@@ -525,6 +525,61 @@ func TestDetachedReloadIsNotStartedForADoneContext(t *testing.T) {
 	require.Nil(t, f.lazy.currentShard())
 }
 
+func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
+	f := newIdleUnloadedFixture(t)
+	calls := countLoads(f)
+	var once sync.Once
+	var unloaded atomic.Bool
+	f.lazy.reloadDoneHook = func() {
+		once.Do(func() { unloaded.Store(f.lazy.TryUnload(context.Background(), UnloadRequest{})) })
+	}
+	shard, release, err := f.index.GetShard(testCtx(), f.name)
+	require.NoError(t, err)
+	require.Same(t, f.lazy, shard)
+	release()
+	require.True(t, unloaded.Load(), "the first reload's shard unloaded before the waiter pinned it")
+	require.EqualValues(t, 2, calls.Load(), "the waiter starts a second reload")
+	require.NotNil(t, f.lazy.currentShard())
+	require.Nil(t, currentReload(f.lazy))
+}
+
+func TestRequestDuringAnUnloadTeardownWaitsOnlyWithinItsContext(t *testing.T) {
+	f := newUnloadFixture(t)
+	f.put(t)
+	var r shardResult
+	f.lazy.unloadMarkedHook = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		r = awaitResult(t, getShardAsync(ctx, f), 5*time.Second)
+	}
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	require.ErrorIs(t, r.err, context.DeadlineExceeded)
+	r.release()
+
+	_, err := f.index.UnloadLocalShard(testCtx(), f.name)
+	require.NoError(t, err, "a COLD apply proceeds after the teardown")
+	require.Nil(t, f.index.shards.Load(f.name))
+	require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
+	require.Nil(t, f.lazy.currentShard())
+}
+
+func TestTeardownFailingUnderAWaitingReloadSurfacesTheTornShard(t *testing.T) {
+	f := newUnloadFixture(t)
+	f.put(t)
+	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
+	var got <-chan shardResult
+	f.lazy.unloadMarkedHook = func() {
+		got = getOrInitShardAsync(testCtx(), f)
+		require.Eventually(t, func() bool { return reloadJoined(f.lazy) == 1 }, 10*time.Second, time.Millisecond)
+	}
+	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	r := awaitResult(t, got, 10*time.Second)
+	r.release()
+	require.ErrorContains(t, r.err, "injected vector index shutdown failure")
+	require.Nil(t, r.shard)
+	require.Nil(t, currentReload(f.lazy))
+}
+
 func TestReloadPanicReachesTheWaitersAndIsNotCached(t *testing.T) {
 	f := newIdleUnloadedFixture(t)
 	var panicked atomic.Bool

@@ -104,6 +104,8 @@ type LazyLoadShard struct {
 	reload *reloadFlight
 	// reloadFlightHook, set only by tests, runs first in a reload flight's goroutine.
 	reloadFlightHook func()
+	// reloadDoneHook, set only by tests, runs once a flight is cleared, before its waiters wake.
+	reloadDoneHook func()
 }
 
 // reloadFlight is one background reload; err is set before done closes.

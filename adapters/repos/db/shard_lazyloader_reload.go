@@ -76,6 +76,9 @@ func (l *LazyLoadShard) finishReload(f *reloadFlight, err error) {
 	l.reload = nil
 	l.reloadMu.Unlock()
 	f.err = err
+	if l.reloadDoneHook != nil {
+		l.reloadDoneHook()
+	}
 	close(f.done)
 }
 
