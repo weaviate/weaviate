@@ -113,15 +113,10 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 	if typedErr != nil {
 		return typedErr
 	}
-	// Wait before the first read, so a class created through another node is found.
-	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
-		return &Error{
-			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
-			Code: StatusInternalServerError,
-			Err:  err,
-		}
-	}
 
+	// Wait before the read below. A failed wait is reported where this used to
+	// wait, so every check keeps its status.
+	waitErr := m.schemaManager.WaitForUpdate(ctx, schemaVersion)
 	res, err := m.getObjectFromRepo(ctx, input.Class, input.ID, additional.Properties{}, nil, tenant)
 	if err != nil {
 		errnf := ErrNotFound{}
@@ -193,6 +188,14 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 		return nil
 	}
 	obj.LastUpdateTimeUnix = m.timeSource.Now()
+
+	if waitErr != nil {
+		return &Error{
+			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
+			Code: StatusInternalServerError,
+			Err:  waitErr,
+		}
+	}
 
 	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)

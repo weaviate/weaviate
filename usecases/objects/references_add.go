@@ -87,14 +87,6 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	if typedErr != nil {
 		return typedErr
 	}
-	// Wait before the first read, so a class created through another node is found.
-	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
-		return &Error{
-			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
-			Code: StatusInternalServerError,
-			Err:  err,
-		}
-	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
 		principal, m.authorizer, m.qualifier, m.metrics)
@@ -151,6 +143,17 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, validation.ReferenceTargetResources(targetClasses, targetTenant)...); err != nil {
 		return referenceAuthorizationError(err)
 	}
+	// Wait before the reads below, so a class created through another node is
+	// found. A failed wait for the source class is reported where this used to
+	// wait, so every check keeps its status. A target class is waited for only
+	// if this node lacks it, and a failed wait for it is not reported: the read
+	// answers as it always did.
+	waitErr := m.schemaManager.WaitForUpdate(ctx, schemaVersion)
+	targetWaitFailed := false
+	if waitErr == nil && targetRef.Class != "" && m.schemaManager.ReadOnlyClass(targetRef.Class) == nil {
+		vclasses, err := m.schemaManager.GetCachedClassNoAuth(ctx, targetRef.Class)
+		targetWaitFailed = err != nil || m.schemaManager.WaitForUpdate(ctx, vclasses[targetRef.Class].Version) != nil
+	}
 	if err := validator.ValidateExistenceIn(ctx, targetRef, targetClasses, "validate reference", tenant); err != nil {
 		if errors.As(err, &autherrs.Forbidden{}) || validation.IsReferenceAuthorizationError(err) {
 			return referenceAuthorizationError(err)
@@ -188,7 +191,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		// MT validation uses targetRef (qualified); storage `target` is short.
 		_, err = validateReferenceMultiTenancy(ctx, principal,
 			m.schemaManager, m.authorizer, m.vectorRepo, source, targetRef, tenant,
-			tenant, fetchedClass)
+			tenant, fetchedClass, &waitErr, &targetWaitFailed)
 		if err != nil {
 			switch {
 			case errors.As(err, &autherrs.Forbidden{}):
@@ -199,6 +202,13 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
+	if waitErr != nil {
+		return &Error{
+			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
+			Code: StatusInternalServerError,
+			Err:  waitErr,
+		}
+	}
 	if err := m.vectorRepo.AddReference(ctx, source, target, repl, tenant, schemaVersion); err != nil {
 		return &Error{"add reference to repo", StatusInternalServerError, err}
 	}
