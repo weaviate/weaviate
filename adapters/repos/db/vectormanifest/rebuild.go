@@ -30,8 +30,10 @@ type Rebuild struct {
 	TaskVersion uint64
 	// CandidateID is the candidate's physical ID, a generated one.
 	CandidateID string
-	// Config is what the candidate is built with; its index type may differ
-	// from the source's.
+	// Config is what the candidate is built with. Its index type may differ
+	// from the source's, but a load builds the index the schema names and
+	// refuses one the record gives another type, so a shard restarted during
+	// such a rebuild opens only once the schema has the record's type.
 	Config schemaConfig.VectorIndexConfig
 }
 
