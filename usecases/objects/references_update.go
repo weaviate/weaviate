@@ -77,6 +77,9 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 	}
 
+	if err := m.checkExactClass(input.Class); err != nil {
+		return &Error{"source object", StatusNotFound, err}
+	}
 	res, err := m.getObjectFromRepo(ctx, input.Class, input.ID, additional.Properties{}, nil, tenant)
 	if err != nil {
 		errnf := ErrNotFound{}

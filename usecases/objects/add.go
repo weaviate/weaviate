@@ -176,6 +176,9 @@ func (m *Manager) checkIDOrAssignNew(ctx context.Context, principal *models.Prin
 	// like filtering are not affected.
 	// See: https://github.com/weaviate/weaviate/issues/2647
 	validatedID := strfmt.UUID(strings.ToLower(id.String()))
+	if m.checkExactClass(className) != nil {
+		return validatedID, nil
+	}
 
 	exists, err := m.vectorRepo.Exists(ctx, className, validatedID, repl, tenant)
 	if err != nil {
