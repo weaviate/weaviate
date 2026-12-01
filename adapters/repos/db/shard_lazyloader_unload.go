@@ -19,7 +19,10 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
+	hnswent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
 // unloadPhase values; see LazyLoadShard.unloadPhase.
@@ -220,7 +223,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		}
 		l.coldCount.Store(l.countBeforeTeardown(ctx, shard))
 		l.savedDims.Store(l.dimensionsBeforeTeardown(ctx, shard))
-		l.savedCompressed.Store(isAnyVectorIndexCompressed(shard))
+		l.savedCompression.Store(compressionBeforeTeardown(shard))
 		l.idleUnloaded.Store(true)
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
@@ -287,6 +290,31 @@ func (l *LazyLoadShard) dimensionsBeforeTeardown(ctx context.Context, shard *Sha
 		dims[targetVector] = d
 	}
 	return &dims
+}
+
+// compressesAtLoad reports whether a load builds cfg's index compressed whatever its data: BQ needs no training.
+func compressesAtLoad(cfg schemaConfig.VectorIndexConfig) bool {
+	switch c := cfg.(type) {
+	case hnswent.UserConfig:
+		return c.BQ.Enabled
+	case flatent.UserConfig:
+		return c.BQ.Enabled
+	default:
+		return false
+	}
+}
+
+// compressionBeforeTeardown is, per target vector of a shard an unload just
+// marked shut, whether its index holds compressed data a load restores, which
+// excludes the BQ a load builds from the config of the moment.
+func compressionBeforeTeardown(shard *Shard) *map[string]bool {
+	configs := shard.index.GetVectorIndexConfigs()
+	saved := map[string]bool{}
+	shard.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		saved[targetVector] = index.Compressed() && !compressesAtLoad(configs[targetVector])
+		return nil
+	})
+	return &saved
 }
 
 // readLiveStatus runs read on the loaded shard without a pin, for a status read

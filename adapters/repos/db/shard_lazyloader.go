@@ -99,8 +99,8 @@ type LazyLoadShard struct {
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
 	savedManualReadOnly atomic.Bool
-	// savedCompressed is whether a vector index was compressed at the last TryUnload, which a load restores.
-	savedCompressed atomic.Bool
+	// savedCompression is, per target vector, whether the last TryUnload left data a load restores compressed; see idleUnloadedCompressed.
+	savedCompression atomic.Pointer[map[string]bool]
 	// loadedOnce is set once a load published the shard; every later load is a reload and skips the prefill wait.
 	loadedOnce atomic.Bool
 	// reloadMu guards reload only; it is held for no other lock or wait.
@@ -537,6 +537,22 @@ func (l *LazyLoadShard) idleUnloadedCount() (count int64, ok bool) {
 	}
 	count = l.coldCount.Load()
 	return count, count >= 0
+}
+
+// idleUnloadedCompressed is whether a reload of a shard an idle unload closed
+// would hold a compressed vector index: one whose current config compresses at
+// load, or whose data the unload left compressed, of a target vector still configured.
+func (l *LazyLoadShard) idleUnloadedCompressed() bool {
+	if !l.idleUnloaded.Load() {
+		return false
+	}
+	saved := l.savedCompression.Load()
+	for targetVector, cfg := range l.shardOpts.index.GetVectorIndexConfigs() {
+		if compressesAtLoad(cfg) || (saved != nil && (*saved)[targetVector]) {
+			return true
+		}
+	}
+	return false
 }
 
 // idleUnloadedDimensionality is each target vector's raw dimensionality of a

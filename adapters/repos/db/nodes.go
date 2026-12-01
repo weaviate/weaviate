@@ -357,7 +357,7 @@ func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLik
 			if count, ok := lazy.idleUnloadedCount(); ok {
 				objectCount = count
 			}
-			compressed = lazy.idleUnloaded.Load() && lazy.savedCompressed.Load()
+			compressed = lazy.idleUnloadedCompressed()
 		}
 		return &models.NodeShardStatus{
 			Name:                 name,
