@@ -15,6 +15,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/objects"
@@ -89,8 +91,16 @@ func TestPostingEdge_ReplicaSnapshotCopiesWhatChangesInPlace(t *testing.T) {
 				return err == nil
 			}, 30*time.Second, 10*time.Millisecond, "the index builds its base")
 
+			// The meta is on disk a moment before the index stops building
+			// its base, and a halt meanwhile is refused with the error to try
+			// again later (Persistent.PrepareForBackup), which undoes the
+			// halt: it is tried again, as the caller of a shard does.
 			staging := t.TempDir()
-			files, err := shard.CreateReplicaSnapshot(ctx, staging)
+			var files []string
+			require.Eventually(t, func() bool {
+				files, err = shard.CreateReplicaSnapshot(ctx, staging)
+				return !errors.Is(err, enterrors.ErrShardBusyStructuralOp)
+			}, 30*time.Second, 10*time.Millisecond, "a replica snapshot once the base is built")
 			require.NoError(t, err)
 			for _, name := range []string{"meta.json", "journal.log", "slots-1.u32", "built.u32", "centroids.f32"} {
 				rel := filepath.Join(dir, name)
