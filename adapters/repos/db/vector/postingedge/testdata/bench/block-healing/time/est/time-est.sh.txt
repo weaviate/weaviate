@@ -1,0 +1,259 @@
+#!/bin/bash
+# The healing by blocks with the kept estimator (heal/time-est.test, built
+# from local/diag-insert at b017726609), by the user's order of 2026-12-01 at
+# 16:30 (bench-report.md of feat/posting-edge-index, pre-registered before it
+# runs): the helpers of heal/time.sh as they are, with B the binary of the
+# kept estimator, and these steps:
+#   smoke1m-w4      the invocation of part4-1m-w4 in small, not timed: the
+#                   first 49 500 vectors arriving; results in heal/smoke-est/
+#   smoke-part3     the smoke of part3-night-est, not timed: the runs of
+#                   part3-night over the clone of 100k, 2 000 arrivals, as the
+#                   smoke of 11:05 (heal/smoke-part3-night.sh) with this
+#                   binary; results in heal/smoke-est/; it ends with
+#                   "smoke-part3 passed" if both invocations pass
+#   part4-1m-w8b    part 4 at 1M, zero:votes16:w8:recent, the second draw of
+#                   the run of 15:47, timed; heal/1m/time-part4-est-w8b.*
+#   part4-1m-w4     part 4 at 1M, zero:votes16:w4:recent, timed;
+#                   heal/1m/time-part4-est-w4.*
+#   part3-night-est part 3, the night's cut of time.sh part3-night with this
+#                   binary, timed; heal/1m/time-part3-night-est.* and
+#                   time-part3-repeat-est.*; TIME_DEADLINE as in time.sh
+# Never edited while it is queued or running.
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=$S/heal
+B=$W/time-est.test
+OLD=$W/time-before.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D1=${TIME_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+D10=${TIME_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+POLICY4=${PART4_POLICY:-recent}
+MAXARR=${TIME_MAX_ARRIVALS:-49500}
+ANCHOR=${TIME_ANCHOR:-241}
+ZERORATE=${TIME_ZERO_RATE:-9058}
+QUERIES=${TIME_QUERIES:-1000}
+DEADLINE_AT=${TIME_DEADLINE:-}
+DEADLINE=0
+FORM_BATCH=0.5:hoy:16:batch=100:code16
+FORM_VOTES=0:hoy:16:votes:complete=16/1:code16
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+marker() { # what
+  printf '%s (heal/time-est.sh), timed, since %s; taken down by the experiments session\n' "$1" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+  idle_wait
+}
+unmark() {
+  rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+begin() { # what: the gates of a timed chain, its deadline and its marker
+  [ -x $B ] || { echo "no $B"; exit 4; }
+  if busy; then
+    [ -n "${TIME_WAIT:-}" ] || quiet
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+  if [ -n "$DEADLINE_AT" ]; then
+    DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+  fi
+  marker "$1"
+  if [ "$DEADLINE" -gt 0 ]; then
+    date -r $DEADLINE "+== the deadline: no run begins, and one at work is cut, after %Y-%m-%d %H:%M:%S"
+  else
+    echo "== no deadline"
+  fi
+}
+# simtime binary out-json runs [env...]: one invocation of TestSimTime.
+simtime() {
+  local bin=$1 out=$2 runs=$3
+  shift 3
+  date "+== %Y-%m-%d %H:%M:%S $(basename $bin) ${out##*/}: $runs (idle $(hid_idle) s)"
+  : > $out
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_QUERIES -u PE_TIME_MAX_ARRIVALS -u PE_TIME_INSTANTS -u PE_TIME_DRAIN \
+    -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 PE_OUT=$out PE_TIME="$runs" PE_TIME_ANCHOR=$ANCHOR \
+    PE_TIME_ZERO_RATE=$ZERORATE PE_DEADLINE=$DEADLINE "$@" $bin -test.run '^TestSimTime$' -test.v -test.timeout 0 \
+    > ${out%.json}.log 2>&1)
+  echo "${out##*/} exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut|not started' ${out%.json}.log
+}
+# simheal binary out-json arms [env...]: one invocation of TestSimHeal over
+# the clone of 100k, as the smokes of part 2 run it.
+simheal() {
+  local bin=$1 out=$2 arms=$3
+  shift 3
+  date "+== %Y-%m-%d %H:%M:%S $(basename $bin) ${out##*/}: $arms"
+  : > $out
+  (cd $P && env -u PE_DENSE PE_DATASET=$D10 PE_DIR=$W/smoke-time/clone/index PE_OUT=$out PE_QUERIES=300 \
+    PE_HEAL="$arms" PE_HEAL_BURSTS=10 PE_HEAL_SHARE=0.05 PE_DEADLINE=0 PE_EXACT=1 PE_HEAL_CPU_MS=9.4 \
+    PE_ARRIVAL_MS=0.69 "$@" $bin -test.run '^TestSimHeal$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "${out##*/} exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, ' ${out%.json}.log
+}
+# simdemand binary out-json runs: one invocation of TestSimDemand over the
+# clone of 100k, capped as the smoke of the variant by demand caps it.
+simdemand() {
+  local bin=$1 out=$2 runs=$3
+  date "+== %Y-%m-%d %H:%M:%S $(basename $bin) ${out##*/}: $runs"
+  : > $out
+  (cd $P && env -u PE_DENSE PE_DATASET=$D10 PE_DIR=$W/smoke-time/clone/index PE_OUT=$out PE_DEMAND="$runs" \
+    PE_EXACT=1 PE_DEADLINE=0 PE_HEAL_CPU_MS=9.4 PE_DEMAND_MAX_BLOCKS=60 PE_DEMAND_MAX_QUERIES=200 \
+    $bin -test.run '^TestSimDemand$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "${out##*/} exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)' ${out%.json}.log
+}
+clone100k() {
+  mkdir -p $W/smoke-time/clone
+  find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-time/clone -type d -name index -prune -exec rm -rf {} +
+  cp -c -R $S/diag/i100k/index $W/smoke-time/clone/index || exit 3
+}
+unclone100k() {
+  find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-time/clone -type d -name index -prune -exec rm -rf {} +
+}
+# chain1m name runs [env...]: a timed chain at 1M over a clone: the runs, the
+# reader, and once more those touched.
+chain1m() {
+  local name=$1 runs=$2 again
+  shift 2
+  mkdir -p $W/1m /Volumes/v40bench/sim1m/clonetime
+  find /Volumes/v40bench/sim1m/clonetime -type d -name index -prune -exec rm -rf {} +
+  if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonetime/index; then
+    find /Volumes/v40bench/sim1m/clonetime/index -type f -exec cat {} + > /dev/null
+    simtime $B $W/1m/$name.json "$runs" PE_DATASET=$D1 PE_DIR=/Volumes/v40bench/sim1m/clonetime/index PE_DENSE=1 \
+      PE_QUERIES=$QUERIES "$@"
+    python3 -I -B $W/time.py $W/1m/$name.json --size 1M --dump $W/1m/$name-points.json > $W/1m/$name.md 2>&1
+    echo "reader exit $? ($(wc -l < $W/1m/$name.md) lines in $W/1m/$name.md)"
+    again=$(python3 -I -B $W/time.py $W/1m/$name.json --touched)
+    if [ -z "$again" ]; then
+      date "+== %Y-%m-%d %H:%M:%S 1M: no run touched"
+    elif [ -n "${TIME_NO_AGAIN:-}" ]; then
+      date "+== %Y-%m-%d %H:%M:%S 1M: touched, the machine was used during them: $again"
+      echo "== TIME_NO_AGAIN: they are NOT run again"
+    else
+      date "+== %Y-%m-%d %H:%M:%S 1M: touched, the machine was used during them: $again"
+      idle_wait
+      simtime $B $W/1m/$name-again.json "$again" PE_DATASET=$D1 PE_DIR=/Volumes/v40bench/sim1m/clonetime/index \
+        PE_DENSE=1 PE_QUERIES=$QUERIES "$@"
+      python3 -I -B $W/time.py $W/1m/$name-again.json --size 1M --dump $W/1m/$name-again-points.json > $W/1m/$name-again.md 2>&1
+      echo "reader exit $? ($(wc -l < $W/1m/$name-again.md) lines in $W/1m/$name-again.md)"
+      again=$(python3 -I -B $W/time.py $W/1m/$name-again.json --touched)
+      [ -z "$again" ] || echo "== touched AGAIN, and not run a third time: $again"
+    fi
+  else
+    echo "== 1M: the clone could not be made"
+  fi
+  find /Volumes/v40bench/sim1m/clonetime -type d -name index -prune -exec rm -rf {} +
+  date "+== %Y-%m-%d %H:%M:%S 1M, $name done (idle $(hid_idle) s)" | tee $W/end-$name-1m.txt
+}
+# runs mech Ws rates policies: the words of part 3, comma separated.
+runs() {
+  local mech=$1 ws=$2 rates=$3 policies=$4 out="" w r p
+  for w in $ws; do
+    for r in $rates; do
+      if [ -z "$policies" ]; then
+        out="$out,$mech:w$w:r$r"
+        continue
+      fi
+      for p in $policies; do
+        out="$out,$mech:w$w:r$r:$p"
+      done
+    done
+  done
+  echo "${out#,}"
+}
+
+for step in "$@"; do
+  case $step in
+  smoke1m-w4)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    O=$W/smoke-est
+    mkdir -p $O /Volumes/v40bench/sim1m/clonesmokeest
+    find /Volumes/v40bench/sim1m/clonesmokeest -type d -name index -prune -exec rm -rf {} +
+    cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonesmokeest/index || exit 3
+    simtime $B $O/part4-1m-w4.json "zero:votes16:w4:recent" PE_DATASET=$D1 \
+      PE_DIR=/Volumes/v40bench/sim1m/clonesmokeest/index PE_DENSE=1 PE_QUERIES=$QUERIES PE_TIME_MAX_ARRIVALS=$MAXARR
+    python3 -I -B $W/time.py $O/part4-1m-w4.json --size 1M > $O/part4-1m-w4.md 2>&1
+    echo "reader exit $? ($(wc -l < $O/part4-1m-w4.md) lines)"
+    find /Volumes/v40bench/sim1m/clonesmokeest -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S smoke of part4-1m-w4 done"
+    ;;
+  smoke-part3)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    O=$W/smoke-est
+    mkdir -p $O/clone
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-est/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $O/clone/index || exit 3
+    passed=0
+    for one in "night|$(runs votes16 8 '1 2 0.5' 'recent oldest touched'),$(runs batch16 '1 4 8' 1 recent),$(runs demand 8 '1 2 0.5' '')" \
+      "repeat|votes16:w8:r1:recent"; do
+      name=${one%%|*}
+      words=${one#*|}
+      date "+== %H:%M:%S part3-$name.json: $words"
+      (cd $P && env -u PE_DENSE PE_OUT=$O/part3-$name.json PE_TIME="$words" PE_TIME_ANCHOR=241 PE_TIME_ZERO_RATE=9058 \
+        PE_DEADLINE=0 PE_DATASET=$D10 PE_DIR=$O/clone/index PE_EXACT=1 PE_QUERIES=300 PE_TIME_MAX_ARRIVALS=2000 \
+        $B -test.run '^TestSimTime$' -test.v -test.timeout 0 > $O/part3-$name.log 2>&1)
+      code=$?
+      echo "part3-$name.json exit $code"
+      grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut|not started' $O/part3-$name.log
+      python3 -I -B $W/time.py $O/part3-$name.json --size 100k > $O/part3-$name.md 2>&1
+      rcode=$?
+      echo "reader exit $rcode ($(wc -l < $O/part3-$name.md) lines)"
+      if [ $code -eq 0 ] && [ $rcode -eq 0 ] && grep -q '^--- PASS: TestSimTime' $O/part3-$name.log; then
+        passed=$((passed + 1))
+      fi
+    done
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-est/clone -type d -name index -prune -exec rm -rf {} +
+    if [ $passed -eq 2 ]; then
+      date "+== %Y-%m-%d %H:%M:%S smoke-part3 passed"
+    else
+      date "+== %Y-%m-%d %H:%M:%S smoke-part3 FAILED ($passed of 2)"
+      exit 6
+    fi
+    ;;
+  part4-1m-w8b)
+    begin "part 4 at 1M with the kept estimator, W = 8, the second draw"
+    chain1m time-part4-est-w8b "zero:votes16:w8:recent"
+    unmark
+    ;;
+  part4-1m-w4)
+    begin "part 4 at 1M with the kept estimator, W = 4"
+    chain1m time-part4-est-w4 "zero:votes16:w4:recent"
+    unmark
+    ;;
+  part3-night-est)
+    begin "part 3 of the healing by blocks with the kept estimator, the night's cut, at 1M"
+    chain1m time-part3-night-est "$(runs votes16 8 '1 2 0.5' 'recent oldest touched'),$(runs batch16 '1 4 8' 1 recent),$(runs demand 8 '1 2 0.5' '')"
+    chain1m time-part3-repeat-est "votes16:w8:r1:recent"
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

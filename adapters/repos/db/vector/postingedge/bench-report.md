@@ -7348,6 +7348,23 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Las corridas de dos noches son de dos sesiones,** y lo diré al leerlas.
 - **La repetición,** que decide si una política gana, puede caer en otra sesión que la corrida que repite. Entonces mide el ruido entre tiradas y el de entre sesiones juntos.
 
+**Enmienda 2 (1 de diciembre a las 16:30, por orden del usuario, antes de lanzarla).** La orden, de las 16:30: «La parte 3 de esta noche: pásala al binario con el estimador, con su enmienda y su prueba en pequeño antes. Con el estimador cambia qué ritmos van al día, así que la parte 3 con el binario viejo mide algo que ya no importa. Si no está lista cuando le toque, que corra como está.»
+- **Qué cambia: el binario,** `heal/time-est.test` (`b017726609`), con el estimador guardado, por el guion `heal/time-est.sh part3-night-est`.
+  - **Las salidas llevan `-est`** en el nombre.
+  - **Las corridas, su orden y la hora de corte, los de la enmienda 1.**
+- **La prueba en pequeño:** la de las 11:05 (`heal/smoke-part3-night.sh`), con el binario nuevo. Son las 15 corridas y la repetición sobre el clon de 100k, con 2 000 llegadas.
+  - **La corre la cadena** tras las dos corridas de 1M, sin cronometrar.
+  - **Pasa si las dos invocaciones pasan y el lector las lee.**
+- **Si pasa, la parte 3 corre con el estimador. Si no, corre como estaba,** con `heal/time.sh part3-night`, y lo diré.
+- **Con el estimador, el resumen ya no necesita la escala estimada:** la mide. Si corre como estaba, la dará como se dijo.
+
+**Qué espero** (*mío*).
+- **Con el estimador van al día los votos con los ritmos 1 y 0.5, y probablemente con el 2.** El ritmo 2 son unos 3 860 vectores por segundo con W = 8, menos de la mitad de los 9 058 con que la parte 4 casi va al día desde cero.
+- **Si los tres ritmos van al día, el ritmo máximo queda sin acotar:** la parte 3 no lo encuentra.
+  - **Propongo** (*mío*, sin decidir) los ritmos 4 y 8 la noche siguiente.
+
+**Lo que no es comparable, dicho antes.** Si la parte 3 corre con el estimador, no se compara con ninguna corrida de la parte 3 sin él: no hay ninguna.
+
 #### La base: las búsquedas desbocadas, lo que se contó, el tope de 600 + 7 × ef y un defecto aparte, los vectores lejos de todo que no se alcanzan (1 de diciembre a las 08:45)
 
 **Estado.**
@@ -8123,6 +8140,37 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **W = 8.** Con 4 trabajadores, sin el estimador, ninguna forma daba abasto a 1M. Con él no se ha medido.
 - **Las latencias son estimadas y las de HFresh, medidas.**
 - **Las dos corridas de 1M son de sesiones distintas:** la de esta mañana y esta.
+
+#### Sanado por bloques, parte 4 a 1M con el estimador guardado: la segunda tirada con W = 8 y una con W = 4 (pre-registro, 1 de diciembre a las 16:30, antes de lanzarlas)
+
+**El encargo** (del usuario, a las 16:30): «El resultado con el estimador cambia las prioridades. Antes de las 20:00, cortando la cuenta de 10M (se reanuda sola): 1. part4-1m con el estimador y W = 8, otra vez: quiero dos tiradas del dato que voy a presentar. 2. part4-1m con el estimador y W = 4. Pre-regístralas antes de lanzarlas.» Y para la tabla de mañana: «Usa la segunda lectura (núcleos compartidos con las llegadas) como la principal.»
+
+**Qué corre.**
+- **El binario de la primera tirada,** `heal/time-est.test` (`b017726609`).
+- **Cada corrida, en una invocación propia,** como la primera:
+  - `zero:votes16:w8:recent`, la segunda tirada;
+  - después, `zero:votes16:w4:recent`.
+- **El guion es `heal/time-est.sh`** (pasos `part4-1m-w8b` y `part4-1m-w4`): los ayudantes de `time.sh` tal cual, con el binario del estimador.
+  - **La invocación es la de la primera tirada:** el conjunto de 1M, `PE_DENSE`, 9 058 llegadas por segundo, ancla 241, 1 000 queries, el clon calentado.
+  - **La primera tirada la lanzó `time10m.sh`,** con el mismo entorno.
+- **Las condiciones:** la marca, la espera de 15 minutos sin uso, `caffeinate`, la cuenta de 10M cortada y la repetición si se usa el Mac.
+- **Antes, la invocación de W = 4 en pequeño** (49 500 llegadas, sin cronometrar): **pasó,** de 16:28 a 16:32, y se asienta. La de W = 8 ya pasó a las 14:53.
+- **La cadena** es `pe-work/chain-1201c.sh`, en lugar de `chain-1201b.sh`, parada a las 16:29. Corta la cuenta, corre las dos, la prueba en pequeño de la parte 3 con el estimador, la cuenta hasta las 19:50, la parte 4 a 10M a las 20:00, la parte 3 y la cuenta.
+- **Lo que cuesta:** unos 16 minutos cada una, más las esperas. Acaban antes de las 18:00.
+
+**Qué se lee.**
+- **La tabla del usuario,** con la segunda lectura como la principal: las dos tiradas con W = 8 una junto a otra, la de W = 4 y, mañana, la fila de 10M.
+- **Entre las dos tiradas con W = 8:** lo que se mueve el asentamiento y las cargas a los 136 s. Es el ruido de una tirada, con dos y sin más.
+
+**Qué espero** (*mío*).
+- **La segunda tirada con W = 8:** se asienta entre los 120 y los 180 s en la primera lectura (la primera, a los 148). A los 136 s, sus cargas quedan a menos de 3 puntos de las de la primera.
+- **Con W = 4, sin el estimador, ninguna forma iba al día:** los votos se quedaron con el 98 % pendiente a los 396 s y el 93 % a los 792. Con el estimador, la CPU por 0.69 hace de W = 4 algo como W = 5.8 sin él.
+  - **No irá al día mientras llegan:** más del 30 % pendiente al acabar las llegadas.
+  - **Se asentará entre los 400 y los 792 s,** o no se asentará. La corrida acaba en el último instante, 792 s (4 veces las colas vacías de HFresh), y lo diré.
+
+**Lo que no es comparable, dicho antes.**
+- **Las tiradas son de invocaciones distintas del mismo día:** la primera a las 15:47, estas detrás.
+- **La de W = 4 sin el estimador** es de esta mañana, de otra sesión, con las seis corridas en una invocación.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

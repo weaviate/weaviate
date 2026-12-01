@@ -1,0 +1,7 @@
+== 2026-12-01 16:28:14 time-est.test part4-1m-w4.json: zero:votes16:w4:recent (idle 18434 s)
+part4-1m-w4.json exit 0
+--- PASS: TestSimTime (255.27s)
+PASS
+reader exit 0 (      21 lines)
+== 2026-12-01 16:32:30 smoke of part4-1m-w4 done
+exit 0
