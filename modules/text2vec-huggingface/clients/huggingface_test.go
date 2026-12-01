@@ -324,6 +324,19 @@ func TestVectorizeServerKeyHost(t *testing.T) {
 			endpoint: foreign,
 			wantHost: "attacker.example",
 		},
+		{
+			name:      "server key to an Inference Endpoint",
+			serverKey: serverKey,
+			endpoint:  "https://abc123.us-east-1.aws.endpoints.huggingface.cloud/embed",
+			wantHost:  "abc123.us-east-1.aws.endpoints.huggingface.cloud",
+			wantAuth:  "Bearer " + serverKey,
+		},
+		{
+			name:      "server key to a lookalike of an Inference Endpoint",
+			serverKey: serverKey,
+			endpoint:  "https://abc123.endpoints.huggingface.cloud.attacker.example/embed",
+			wantErr:   "needs the X-Huggingface-Api-Key header",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -349,6 +362,47 @@ func TestVectorizeServerKeyHost(t *testing.T) {
 			require.Len(t, got, 1)
 			assert.Equal(t, tt.wantHost, got[0].URL.Host)
 			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+		})
+	}
+}
+
+// Hugging Face's own hosts and Inference Endpoints may receive the server's key without a listing.
+func TestServerKeyHosts(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		accepted bool
+	}{
+		{name: "inference endpoint", url: "https://abc123.us-east-1.aws.endpoints.huggingface.cloud", accepted: true},
+		{name: "inference endpoint with a path", url: "https://abc123.us-east-1.aws.endpoints.huggingface.cloud/embed", accepted: true},
+		{name: "router", url: "https://router.huggingface.co/hf-inference/models/m/pipeline/feature-extraction", accepted: true},
+		{name: "huggingface.co", url: "https://huggingface.co/x", accepted: true},
+		{name: "api-inference", url: "https://api-inference.huggingface.co/x", accepted: true},
+		{name: "upper case inference endpoint", url: "HTTPS://ABC123.ENDPOINTS.HUGGINGFACE.CLOUD/x", accepted: true},
+		{name: "foreign host", url: "https://attacker.example/e"},
+		{name: "plaintext inference endpoint", url: "http://abc123.endpoints.huggingface.cloud"},
+		{name: "huggingface.co as a prefix of another domain", url: "https://huggingface.co.attacker.example"},
+		{name: "huggingface.co as a suffix of another label", url: "https://attackerhuggingface.co"},
+		{name: "huggingface.cloud outside endpoints", url: "https://x.huggingface.cloud"},
+		{name: "huggingface host as userinfo", url: "https://router.huggingface.co@attacker.example/e"},
+		{name: "backslash before a huggingface host", url: `https://attacker.example\@router.huggingface.co`},
+		{name: "huggingface host in the path", url: "https://attacker.example/router.huggingface.co"},
+		{name: "huggingface host in the fragment", url: "https://attacker.example#.huggingface.co"},
+		{name: "other huggingface.co subdomain", url: "https://x.huggingface.co/e"},
+		{name: "port on a huggingface host", url: "https://router.huggingface.co:8443/e"},
+		{name: "trailing dot on a huggingface host", url: "https://router.huggingface.co./e"},
+		{name: "sub-delimiter in an inference endpoint host", url: "https://attacker.example;.endpoints.huggingface.cloud/e"},
+		{name: "bare endpoints.huggingface.cloud", url: "https://endpoints.huggingface.cloud/e"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			err := modulecomponents.RequireServerKeyHost("server-key", "X-Huggingface-Api-Key", tt.url, []string{"server-key"}, serverKeyHosts(tt.url)...)
+			if tt.accepted {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Error(t, err)
 		})
 	}
 }
