@@ -4058,7 +4058,7 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 			return shard, release, err
 		}
 		// Outside every index lock and the admission, so a waiter holds back no close, drop or COLD apply.
-		if err := i.awaitReload(ctx, reload); err != nil {
+		if err := i.awaitReload(ctx, reload, !isBackgroundShardAccess(ctx)); err != nil {
 			return nil, func() {}, recoveringAsUnprocessable(fmt.Errorf("local shard %q: %w", shardName, err))
 		}
 		waited = true

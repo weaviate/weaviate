@@ -112,6 +112,8 @@ type reloadFlight struct {
 	err  error
 	// joined counts the requests that waited on it; guarded by reloadMu.
 	joined int
+	// access is whether a request not marked as background work joined; guarded by reloadMu.
+	access bool
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,

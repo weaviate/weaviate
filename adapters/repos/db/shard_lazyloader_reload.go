@@ -39,9 +39,10 @@ func detachedReload(shard ShardLike) *LazyLoadShard {
 }
 
 // awaitReload joins or starts l's reload and waits for it or for ctx. nil means
-// the caller retries its pin; a failed reload is not cached, so the next request starts another.
-func (i *Index) awaitReload(ctx context.Context, l *LazyLoadShard) error {
-	f := l.joinReload(func(f *reloadFlight) {
+// the caller retries its pin; a failed reload is not cached, so the next request
+// starts another. access marks a request that is not background work.
+func (i *Index) awaitReload(ctx context.Context, l *LazyLoadShard, access bool) error {
+	f := l.joinReload(access, func(f *reloadFlight) {
 		enterrors.GoWrapper(func() { i.runReloadFlight(l, f) }, i.logger)
 	})
 	select {
@@ -55,7 +56,7 @@ func (i *Index) awaitReload(ctx context.Context, l *LazyLoadShard) error {
 	}
 }
 
-func (l *LazyLoadShard) joinReload(start func(*reloadFlight)) *reloadFlight {
+func (l *LazyLoadShard) joinReload(access bool, start func(*reloadFlight)) *reloadFlight {
 	l.reloadMu.Lock()
 	defer l.reloadMu.Unlock()
 	if l.reload == nil {
@@ -63,6 +64,7 @@ func (l *LazyLoadShard) joinReload(start func(*reloadFlight)) *reloadFlight {
 		start(l.reload)
 	}
 	l.reload.joined++
+	l.reload.access = l.reload.access || access
 	return l.reload
 }
 
@@ -74,10 +76,17 @@ func (l *LazyLoadShard) finishReload(f *reloadFlight, err error) {
 	close(f.done)
 }
 
+func (l *LazyLoadShard) reloadWantsAccess(f *reloadFlight) bool {
+	l.reloadMu.Lock()
+	defer l.reloadMu.Unlock()
+	return f.access
+}
+
 // runReloadFlight loads l with the admission and create lock a request takes,
 // so an index close or drop waits for it and a wrapper that left the map never
-// loads. It loads as background work: each waiter's own pin stamps access. done
-// closes before the admission ends, also when the load panics.
+// loads. A request that joined stamps access even if it gave up waiting, so the
+// next sweep does not unload what it reloaded. done closes before the admission
+// ends, also when the load panics.
 func (i *Index) runReloadFlight(l *LazyLoadShard, f *reloadFlight) {
 	err := errReloadFlightPanicked
 	entered := false
@@ -94,10 +103,10 @@ func (i *Index) runReloadFlight(l *LazyLoadShard, f *reloadFlight) {
 		return
 	}
 	entered = true
-	err = i.reloadUnderCreateLock(l)
+	err = i.reloadUnderCreateLock(l, f)
 }
 
-func (i *Index) reloadUnderCreateLock(l *LazyLoadShard) error {
+func (i *Index) reloadUnderCreateLock(l *LazyLoadShard, f *reloadFlight) error {
 	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
 		return err
 	}
@@ -107,6 +116,12 @@ func (i *Index) reloadUnderCreateLock(l *LazyLoadShard) error {
 	if entry, ok := i.shards.Load(name).(*LazyLoadShard); !ok || entry != l {
 		return errReloadWrapperReplaced
 	}
-	_, _, err := l.load(context.Background(), loadOpts{noAccess: true})
-	return err
+	if _, _, err := l.load(context.Background(), loadOpts{noAccess: true}); err != nil {
+		return err
+	}
+	// Under the create lock, so no idle unload lands between the load and the stamp.
+	if l.reloadWantsAccess(f) {
+		l.recordAccess()
+	}
+	return nil
 }
