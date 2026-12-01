@@ -8206,7 +8206,7 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **La primera tirada, leída así:** al asentarse, 19.47 cargas a 0.95, un 2.9 % sobre el más alto de los seis y un 12.4 % sobre el más bajo; 75.92 a 0.99, dentro del rango (−4.5 % y +11.2 %).
   - **Va en la tabla de mañana** (`table4.py`) para cada tirada. No decide.
 
-**La segunda tirada con W = 8, y el criterio a 1M leído con las dos** (1 de diciembre a las 16:55; corrida de 16:33 a 16:49).
+**La segunda tirada con W = 8, y el criterio a 1M leído con las dos** (1 de diciembre a las 16:51; corrida de 16:33 a 16:49).
 - **Condiciones:** cronometrada, con la marca y la cuenta cortada. El Mac llevaba 19 689 s sin uso al acabar: no se tocó. Spotlight llegó a 0.47 núcleos un minuto (16:38) y a 0.17 en otros dos.
 - **Casi repite la primera:**
   - un 7.2 % pendiente al acabar las llegadas (la primera, 7.4 %);
@@ -8225,6 +8225,21 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **La calidad no:** ninguna se asienta en la de hoy. A 0.95 las dos quedan en +5.16 %, con 5 % de límite. A 0.99 la segunda queda en +11.71 %, con 10 %.
 - **La referencia,** que no decide: a 0.95 las dos quedan un 2.9 % sobre el más alto de los seis crecimientos. A 0.99 las dos caen dentro de su rango.
 - **El criterio se completa con la fila de 10M de esta noche.** La de W = 4 va aparte.
+
+**W = 4 con el estimador, aparte y sin que decida** (1 de diciembre a las 17:07; corrida de 16:49 a 17:05, sin tocar el Mac).
+- **No va al día, como sin el estimador.**
+  - Al acabar las llegadas queda el 99.7 % pendiente.
+  - A los 396 s, el 96.8 % (sin el estimador, el 98.4 %); a los 792 s, el último instante, el 88.9 % (sin él, el 93.2 %).
+  - No llega a 0.95 con ningún ef: el recall a ef 20 queda en 0.51 a los 792 s (sin él, 0.46).
+- **Gasta toda su CPU y no alcanza.** A los 792 s ha usado 3.2 ms de CPU de sanar por vector llegado, su presupuesto entero: 4 trabajadores por 792 s, entre 990 000. Con W = 8 se asentó entero a los 148 s habiendo gastado 1.2 ms.
+- **El coste de sanar no es fijo** (*mío*, leído de los contadores):
+  - cuando se acumulan los pendientes, cada bloque cruza muchos más recientes entre sí y sale más caro, y W = 4 no sale de ahí;
+  - el estimador abarata cada cruce, y con él da 6 405 pasos frente a 3 795, pero no cruza ese umbral.
+  - Es el umbral que vi a las 05:00 sin el estimador (5.7 frente a 35.7 cargas por ms).
+- **Lo que pre-registré:** más del 30 % pendiente al acabar las llegadas, sí. Que se asentara entre los 400 y los 792 s, no: no se asienta, como dejé abierto.
+- **Salvedades:**
+  - simulación, una tirada;
+  - con W = 4 las dos lecturas del reloj coinciden: 4 trabajadores y unos 6 núcleos de llamadores llenan los 10.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
