@@ -91,8 +91,8 @@ func setupDebugHandlers(appState *state.State) {
 	}))
 
 	http.HandleFunc("/debug/index/rebuild/vector", newRebuildVectorIndexHandler(logger, appState.DB.AsyncIndexingEnabled,
-		func(name schema.ClassName) debugVectorIndexResetter {
-			idx := appState.DB.GetIndex(context.Background(), name)
+		func(ctx context.Context, name schema.ClassName) debugVectorIndexResetter {
+			idx := appState.DB.GetIndex(ctx, name)
 			if idx == nil {
 				return nil
 			}
@@ -201,8 +201,8 @@ func setupDebugHandlers(appState *state.State) {
 	// to run on a healthy index. Call via something like:
 	// curl -X POST "localhost:6060/debug/index/reassign/vector?collection=Foo&shard=abc123&vector=default"
 	// Omit shard to enqueue all local shards of the collection.
-	http.HandleFunc("/debug/index/reassign/vector", newHFreshReassignHandler(logger, func(name schema.ClassName) hfreshReassignIndex {
-		idx := appState.DB.GetIndex(context.Background(), name)
+	http.HandleFunc("/debug/index/reassign/vector", newHFreshReassignHandler(logger, func(ctx context.Context, name schema.ClassName) hfreshReassignIndex {
+		idx := appState.DB.GetIndex(ctx, name)
 		if idx == nil {
 			return nil
 		}
@@ -900,9 +900,10 @@ type debugVectorIndexResetter interface {
 
 // newRebuildVectorIndexHandler serves /debug/index/rebuild/vector, which
 // rebuilds a target vector's index, or with geo=<property> that property's
-// geo index. getIndex returns nil for an unknown collection.
+// geo index. getIndex returns nil for an unknown collection; it runs on the
+// request's context, so a cancelled request stops its wait.
 func newRebuildVectorIndexHandler(logger logrus.FieldLogger, asyncIndexingEnabled bool,
-	getIndex func(schema.ClassName) debugVectorIndexResetter,
+	getIndex func(context.Context, schema.ClassName) debugVectorIndexResetter,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !asyncIndexingEnabled {
@@ -924,7 +925,7 @@ func newRebuildVectorIndexHandler(logger logrus.FieldLogger, asyncIndexingEnable
 			return
 		}
 
-		idx := getIndex(schema.ClassName(colName))
+		idx := getIndex(r.Context(), schema.ClassName(colName))
 		if idx == nil {
 			logger.WithField("collection", colName).Error("collection not found")
 			http.Error(w, "collection not found", http.StatusNotFound)
@@ -964,7 +965,9 @@ type hfreshReassignIndex interface {
 	ForEachShard(func(string, db.ShardLike) error) error
 }
 
-func newHFreshReassignHandler(logger logrus.FieldLogger, getIndex func(schema.ClassName) hfreshReassignIndex) http.HandlerFunc {
+// newHFreshReassignHandler looks the collection up with getIndex on the
+// request's context, so a cancelled request stops its wait.
+func newHFreshReassignHandler(logger logrus.FieldLogger, getIndex func(context.Context, schema.ClassName) hfreshReassignIndex) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// This starts a mutating job; a probing GET must not trigger it.
 		if r.Method != http.MethodPost {
@@ -979,7 +982,7 @@ func newHFreshReassignHandler(logger logrus.FieldLogger, getIndex func(schema.Cl
 			http.Error(w, "collection is required", http.StatusBadRequest)
 			return
 		}
-		idx := getIndex(schema.ClassName(colName))
+		idx := getIndex(r.Context(), schema.ClassName(colName))
 		if idx == nil {
 			http.Error(w, "collection not found", http.StatusNotFound)
 			return

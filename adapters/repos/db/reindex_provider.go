@@ -459,7 +459,7 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(context.Background(), className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		return nil, fmt.Errorf("collection %q not found", payload.Collection)
 	}
@@ -1465,7 +1465,7 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(context.Background(), className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: group-completion — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1544,7 +1544,7 @@ func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID st
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(context.Background(), className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: swap-requested — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
