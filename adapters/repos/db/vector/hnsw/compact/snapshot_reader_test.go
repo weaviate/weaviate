@@ -272,3 +272,30 @@ func snapshotBlock(t *testing.T, blockSize int, startID uint64, count int) []byt
 	require.Equal(t, blockSize, len(out))
 	return out
 }
+
+func TestSnapshotReader_LayerCountPastStoredBytes(t *testing.T) {
+	// one layer that says 3 links (2-byte scheme) but stores the bytes of 2,
+	// written through the body streamer so the block checksum matches it
+	connData := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
+	var entry bytes.Buffer
+	_ = writeByte(&entry, 2) // exists without tombstone
+	_ = writeUint32(&entry, 0)
+	_ = writeUint32(&entry, uint32(len(connData)))
+	_, _ = entry.Write(connData)
+
+	var buf bytes.Buffer
+	sw := NewSnapshotWriter(&buf).WithScratchDir(t.TempDir())
+	sw.SetEntrypoint(0, 0)
+	require.NoError(t, sw.ensureBody())
+	require.NoError(t, sw.body.addLiveNode(0, entry.Bytes()))
+	require.NoError(t, sw.Flush())
+
+	res, err := NewSnapshotReader(logrus.New()).Read(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		return
+	}
+	require.NotEmpty(t, res.Graph.Nodes)
+	require.NotNil(t, res.Graph.Nodes[0])
+	require.NotPanics(t, func() { res.Graph.Nodes[0].Connections.GetLayer(0) },
+		"a node loaded from a snapshot without error must be readable")
+}

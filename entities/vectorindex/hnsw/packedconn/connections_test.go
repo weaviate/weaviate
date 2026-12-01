@@ -12,6 +12,7 @@
 package packedconn
 
 import (
+	"fmt"
 	"math/rand"
 	"sort"
 	"testing"
@@ -1423,4 +1424,66 @@ func TestNewWithData_AppendDoesNotCorruptAdjacentLayer(t *testing.T) {
 func TestConnections_Size(t *testing.T) {
 	// one per HNSW node: layer 0 inline, upper layers behind a pointer
 	assert.Equal(t, uintptr(48), unsafe.Sizeof(Connections{}))
+}
+
+func TestConnections_CountPastStoredBytesNoPanic(t *testing.T) {
+	// a layer whose packed count says more links than its stored bytes hold;
+	// no writer produces one, so it comes from a corrupt blob
+	blob := func(badLayer uint8, scheme uint8, count uint16, links int) []byte {
+		width := map[uint8]int{SCHEME_2BYTE: 2, SCHEME_3BYTE: 3, SCHEME_4BYTE: 4, SCHEME_5BYTE: 5, SCHEME_8BYTE: 8}[scheme]
+		data := []byte{2}
+		for layer := uint8(0); layer < 2; layer++ {
+			n, stored := uint16(links), links*width
+			if layer == badLayer {
+				n = count
+			}
+			packed := uint16(scheme) | n<<4
+			data = append(data, byte(packed), byte(packed>>8), byte(stored), byte(stored>>8), byte(stored>>16), byte(stored>>24))
+			data = append(data, make([]byte, stored)...)
+		}
+		return data
+	}
+
+	ops := []struct {
+		name string
+		op   func(c *Connections, layer uint8)
+	}{
+		{name: "GetLayer", op: func(c *Connections, layer uint8) { c.GetLayer(layer) }},
+		{name: "CopyLayer", op: func(c *Connections, layer uint8) { c.CopyLayer(nil, layer) }},
+		{name: "GetAllLayers", op: func(c *Connections, layer uint8) { c.GetAllLayers() }},
+		{name: "IterateOnLayers", op: func(c *Connections, layer uint8) { c.IterateOnLayers(func(uint8, []uint64) {}) }},
+		{name: "Iterator", op: func(c *Connections, layer uint8) {
+			for it := c.Iterator(); it.Next(); {
+				it.Current()
+			}
+		}},
+		{name: "ElementIterator", op: func(c *Connections, layer uint8) {
+			for it := c.ElementIterator(layer); it.Next(); {
+				it.Current()
+			}
+		}},
+		{name: "InsertAtLayer, same scheme", op: func(c *Connections, layer uint8) { c.InsertAtLayer(1, layer) }},
+		{name: "InsertAtLayer, wider scheme", op: func(c *Connections, layer uint8) { c.InsertAtLayer(1<<45, layer) }},
+		{name: "BulkInsertAtLayer, same scheme", op: func(c *Connections, layer uint8) { c.BulkInsertAtLayer([]uint64{1, 2}, layer) }},
+		{name: "BulkInsertAtLayer, wider scheme", op: func(c *Connections, layer uint8) { c.BulkInsertAtLayer([]uint64{1 << 45}, layer) }},
+		{name: "ReplaceLayer", op: func(c *Connections, layer uint8) { c.ReplaceLayer(layer, []uint64{1}) }},
+		{name: "ClearLayer", op: func(c *Connections, layer uint8) { c.ClearLayer(layer) }},
+		{name: "Data", op: func(c *Connections, layer uint8) { c.Data() }},
+		{name: "LenAtLayer", op: func(c *Connections, layer uint8) { c.LenAtLayer(layer) }},
+	}
+
+	schemes := []uint8{SCHEME_2BYTE, SCHEME_3BYTE, SCHEME_4BYTE, SCHEME_5BYTE}
+	for _, layer := range []uint8{0, 1} {
+		for _, scheme := range schemes {
+			for _, count := range []uint16{3, 4095} {
+				for _, tt := range ops {
+					name := fmt.Sprintf("layer %d, scheme %d, count %d, %s", layer, scheme, count, tt.name)
+					t.Run(name, func(t *testing.T) {
+						c := NewWithData(blob(layer, scheme, count, 2))
+						assert.NotPanics(t, func() { tt.op(c, layer) })
+					})
+				}
+			}
+		}
+	}
 }
