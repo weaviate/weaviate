@@ -49,8 +49,9 @@ const (
 )
 
 // searchLoadLimit is how many postings a search of the given ef loads at
-// most past its entry ones, a round over at most.
-func searchLoadLimit(ef int) int {
+// most past its entry ones, a round over at most. A variable only so that a
+// test can lift the limit to see a search as it was without it.
+var searchLoadLimit = func(ef int) int {
 	return searchLoadBase + searchLoadPerEF*ef
 }
 
