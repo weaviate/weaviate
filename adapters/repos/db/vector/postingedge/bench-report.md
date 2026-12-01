@@ -8226,7 +8226,7 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **La referencia,** que no decide: a 0.95 las dos quedan un 2.9 % sobre el más alto de los seis crecimientos. A 0.99 las dos caen dentro de su rango.
 - **El criterio se completa con la fila de 10M de esta noche.** La de W = 4 va aparte.
 
-**W = 4 con el estimador, aparte y sin que decida** (1 de diciembre a las 17:07; corrida de 16:49 a 17:05, sin tocar el Mac).
+**W = 4 con el estimador, aparte y sin que decida** (1 de diciembre a las 17:06; corrida de 16:49 a 17:05, sin tocar el Mac).
 - **No va al día, como sin el estimador.**
   - Al acabar las llegadas queda el 99.7 % pendiente.
   - A los 396 s, el 96.8 % (sin el estimador, el 98.4 %); a los 792 s, el último instante, el 88.9 % (sin él, el 93.2 %).
