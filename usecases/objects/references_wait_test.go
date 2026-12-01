@@ -21,52 +21,10 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 )
-
-// TestReadsAwaitTheClass checks each request that reads an object before it
-// waits for anything waits for its class first, which this node may not have
-// applied yet after a create through another node, and only once the caller is
-// authorized.
-func TestReadsAwaitTheClass(t *testing.T) {
-	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
-	ctx, principal := context.Background(), &models.Principal{}
-	reads := map[string]func(m fakeGetManager, class string){
-		"GetObject": func(m fakeGetManager, class string) {
-			_, _ = m.GetObject(ctx, principal, class, id, additional.Properties{}, nil, "")
-		},
-		"HeadObject": func(m fakeGetManager, class string) {
-			_, _ = m.HeadObject(ctx, principal, class, id, nil, "")
-		},
-		"Query": func(m fakeGetManager, class string) {
-			_, _ = m.Query(ctx, principal, &QueryParams{Class: class, Limit: ptInt64(10)})
-		},
-	}
-	newManager := func() fakeGetManager { return newReadTestManager(nil) }
-	for name, read := range reads {
-		t.Run(name, func(t *testing.T) {
-			m := newManager()
-			read(m, "MyClass")
-			assert.Equal(t, []string{"MyClass"}, m.schemaManager.(*fakeSchemaManager).AwaitedClasses)
-		})
-		t.Run(name+" denied", func(t *testing.T) {
-			m := newManager()
-			m.authorizer.SetErr(errors.New("denied"))
-			read(m, "MyClass")
-			assert.Empty(t, m.schemaManager.(*fakeSchemaManager).AwaitedClasses)
-		})
-	}
-
-	t.Run("GetObjectClassFromName waits only for a class this node lacks", func(t *testing.T) {
-		m := newManager()
-		_, _ = m.GetObjectClassFromName(ctx, principal, "MyClass")
-		_, _ = m.GetObjectClassFromName(ctx, principal, "Created")
-		assert.Equal(t, []string{"Created"}, m.schemaManager.(*fakeSchemaManager).AwaitedClasses)
-	})
-}
 
 // TestReferenceWritesWaitBeforeReading checks reference writes wait for the
 // class version they look up before reading any object, which this node may not

@@ -24,7 +24,6 @@ import (
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
-	"github.com/weaviate/weaviate/entities/classcache"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -58,24 +57,6 @@ type Manager struct {
 
 // Manager serves the local schema reads itself; its own methods must not shadow them.
 var _ local.SchemaReader = (*Manager)(nil)
-
-// AwaitReadOnlyClass returns name's class from the local schema. If this node
-// has not applied it yet, e.g. right after a create through another node, it
-// reads the class as data requests do and waits for that version first. Only a
-// local miss pays that lookup.
-func (m *Manager) AwaitReadOnlyClass(ctx context.Context, name string) *models.Class {
-	if class := m.ReadOnlyClass(name); class != nil || name == "" || m.classGetter == nil {
-		return class
-	}
-	vclasses, err := m.GetCachedClassNoAuth(classcache.ContextWithClassCache(ctx), name)
-	if err == nil {
-		err = m.WaitForUpdate(ctx, vclasses[name].Version)
-	}
-	if err != nil {
-		m.logger.WithField("class", name).Warnf("class not applied on this node: %v", err)
-	}
-	return m.ReadOnlyClass(name)
-}
 
 // UpdateClassInternal updates a class without an authorization check.
 func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {

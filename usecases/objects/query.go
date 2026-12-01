@@ -129,7 +129,6 @@ func (m *Manager) Query(ctx context.Context, principal *models.Principal, params
 // queryRepo answers a class that checkExactClass refuses as DB.Query answers a
 // class it has no index for, checking the limit and then the sort first.
 func (m *Manager) queryRepo(ctx context.Context, q *QueryInput) (search.Results, *Error) {
-	m.schemaManager.AwaitReadOnlyClass(ctx, q.Class)
 	if m.checkExactClass(q.Class) == nil {
 		return m.vectorRepo.Query(ctx, q)
 	}
