@@ -49,9 +49,6 @@ func (db *DB) GetUnclassified(ctx context.Context, className string,
 		AdditionalProperties: additional.Properties{
 			Classification: true,
 			Vector:         true,
-			ModuleParams: map[string]interface{}{
-				"interpretation": true,
-			},
 		},
 		Properties: props,
 	})
