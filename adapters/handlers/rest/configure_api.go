@@ -1079,10 +1079,13 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	providers := map[string]distributedtask.Provider{}
 
 	if entconfig.Enabled(os.Getenv("SHARD_NOOP_PROVIDER_ENABLED")) {
-		shardNoopProvider := distributedtask.NewShardNoopProvider(
+		shardNoopProvider, err := distributedtask.NewShardNoopProvider(
 			appState.Cluster.LocalName(), appState.Logger, repo,
 			appState.ServerConfig.Config.Persistence.DataPath,
 		)
+		if err != nil {
+			appState.Logger.WithField("action", "startup").Fatalf("shard-noop provider: %v", err)
+		}
 		providers[distributedtask.ShardNoopProviderNamespace] = shardNoopProvider
 		setupShardNoopDebugHandler(appState, shardNoopProvider)
 	}
