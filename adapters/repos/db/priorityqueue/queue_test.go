@@ -227,8 +227,7 @@ func assertPqElementsMatch(t *testing.T, expectedResults []Item[any], pq *Queue[
 }
 
 func TestPriorityQueueMinWithIdAscending(t *testing.T) {
-	// three distance groups, ids inserted in descending order within each group
-	// so that insertion order alone would not produce the expected result
+	// ids inserted in descending order within each distance group
 	inserts := []Item[any]{
 		{ID: 7, Dist: 0.5},
 		{ID: 3, Dist: 0.5},
@@ -246,7 +245,6 @@ func TestPriorityQueueMinWithIdAscending(t *testing.T) {
 		{ID: 4, Dist: 0.9},
 	}
 
-	// every insertion order must pop in the same (dist, id) ascending order
 	perms := [][]int{{0, 1, 2, 3, 4, 5}, {5, 4, 3, 2, 1, 0}, {3, 0, 5, 1, 4, 2}, {1, 4, 0, 2, 5, 3}}
 	for _, perm := range perms {
 		pq := NewMinWithIdAscending[any](len(inserts))

@@ -296,14 +296,11 @@ func (f fakeS) VectorDistanceForQuery(ctx context.Context, id uint64, searchVect
 	return returns, nil
 }
 
-// TestCombinerTieOrderIsDeterministic pins the order of objects whose combined
-// distance is exactly equal: (distance, docID) ascending, the same order hfresh
-// uses for its own ties. Before the fix the join drained a Go map into a
-// plain min-heap, so tied objects came out in map-iteration order and an
-// identical request could return them swapped, which breaks offset pagination.
+// TestCombinerTieOrderIsDeterministic pins the order of objects with exactly
+// equal combined distances to (distance, docID) ascending.
 func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 	logger, _ := test.NewNullLogger()
-	// 0.25 + 2 ULP: adding it to 0.25 gives the next float32 above 0.5
+	// 0.25 + quarterPlusTwoULP is the next float32 above 0.5
 	quarterPlusTwoULP := math.Nextafter32(math.Nextafter32(0.25, 1), 1)
 	targets := []string{"target1", "target2"}
 	searchVectors := []models.Vector{[]float32{1, 0, 0}, []float32{0, 1, 0}}
@@ -359,8 +356,7 @@ func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 			name:       "relative score: every object fuses to the same score",
 			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
 			in: [][]search.Result{
-				// normalized score == distance because min is 0 and max is 1 in both targets;
-				// each pair of distances sums to exactly 1 in float32
+				// min 0 and max 1 in both targets, so each pair sums to exactly 1
 				{res(10, 0), res(30, 1), res(20, 0.5), res(40, 0.25), res(50, 0.75)},
 				{res(10, 1), res(30, 0), res(20, 0.5), res(40, 0.75), res(50, 0.25)},
 			},
@@ -371,10 +367,8 @@ func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 			name:       "relative score: exact ties separated by a near-equal score",
 			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
 			in: [][]search.Result{
-				// 10 and 30 fuse to exactly 0.5, 20 to the next float32 above 0.5. The
-				// fusion sort treats all three as tied and orders them by the second
-				// target's raw distance: 30, 20, 10. 40 and 50 fuse to 1 and come out
-				// as 50, 40 for the same reason.
+				// 10 and 30 fuse to 0.5, 20 to the next float32 above it; fusion
+				// treats all three as tied and orders them 30, 20, 10
 				{res(30, 0.5), res(10, 0), res(20, 0.25), res(40, 0), res(50, 1)},
 				{res(30, 0), res(10, 0.5), res(20, quarterPlusTwoULP), res(40, 1), res(50, 0)},
 			},
@@ -406,8 +400,7 @@ func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 				}
 			}
 
-			// Go randomizes map iteration per range loop, so a handful of calls
-			// is enough to surface a map-order dependence; 50 makes it certain.
+			// repeated calls surface any map-iteration-order dependence
 			for run := 0; run < 50; run++ {
 				ids, dists, err := CombineMultiTargetResults(context.Background(), fakeS{}, logger, idsIn, distsIn, targets, searchVectors, tt.joinMethod, tt.limit, 0)
 				require.NoError(t, err)

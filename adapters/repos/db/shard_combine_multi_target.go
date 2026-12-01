@@ -169,12 +169,9 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		}
 
 		joined := hybrid.FusionRelativeScore(weights, fusionInput, targetVectors, false)
-		// FusionRelativeScore treats scores within about 1e-7 of each other as tied
-		// and orders them by the raw distance of the last target that returned the
-		// object, then by its hashed uuid. Neither means anything across targets,
-		// and exactly equal scores can end up non-adjacent. Re-sort strictly by
-		// (score, doc id) so every combination method agrees on tie order. The input
-		// is already nearly sorted, so this is close to a single pass.
+		// FusionRelativeScore breaks near-equal scores by the last target's raw
+		// distance and the hashed uuid, which mean nothing across targets. Sort
+		// strictly by (score, doc id) so ties are ordered like the other methods.
 		slices.SortFunc(joined, func(a, b *search.Result) int {
 			if c := cmp.Compare(a.Score, b.Score); c != 0 {
 				return c
@@ -247,12 +244,8 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		limit = len(combinedResults)
 	}
 
-	// combinedResults is a map, so it is drained in a random order. Objects with
-	// exactly equal combined distances must still come out in a fixed order
-	// (ascending doc id, the order hfresh uses for its own ties), otherwise an identical
-	// request can return them swapped and offset pagination skips or repeats
-	// objects. The queue breaks distance ties by id, so insertion order is
-	// irrelevant.
+	// the map is drained in random order; the queue breaks distance ties by id
+	// so tied objects always come out in the same order
 	queue := priorityqueue.NewMinWithIdAscending[float32](len(combinedResults))
 	for id, res := range combinedResults {
 		if targetDist > 0 && res.distance > targetDist { // targetDist == 0 means no target distance is set
