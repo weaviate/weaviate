@@ -23,6 +23,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/multivector"
 	"github.com/weaviate/weaviate/entities/vectorindex/compression"
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 )
 
 func testLogger() logrus.FieldLogger {
@@ -885,9 +886,8 @@ func TestWALRoundTrip_ReplaceLinksAtLevel_MaxUint16Truncation(t *testing.T) {
 
 	replaceLinks, ok := commit.(*ReplaceLinksAtLevelCommit)
 	require.True(t, ok)
-	// Writer truncates to MaxUint16, reader further truncates to maxConnectionsPerNodeReader (4096)
-	// So we check that the length is the reader's max (4096)
-	assert.Equal(t, maxConnectionsPerNodeReader, len(replaceLinks.Targets))
+	// the writer truncates to MaxUint16, the reader to what a layer can hold
+	assert.Equal(t, packedconn.MaxLayerLinks, len(replaceLinks.Targets))
 }
 
 // A crash can cut the last commit of a raw log anywhere, including exactly

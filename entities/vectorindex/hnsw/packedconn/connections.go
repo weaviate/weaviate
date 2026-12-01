@@ -34,11 +34,11 @@ const (
 )
 
 const (
-	// maxLayerLinks is the largest count the 12 bits in packed can hold. A
+	// MaxLayerLinks is the largest count the 12 bits in packed can hold. A
 	// layer stores no bytes for links past it: they could never be read.
-	maxLayerLinks = 4095
+	MaxLayerLinks = 4095
 	// maxLayerBytes is the largest encoded layer the 16-bit length can hold.
-	// maxLayerLinks links of at most 8 bytes are 32760 bytes.
+	// MaxLayerLinks links of at most 8 bytes are 32760 bytes.
 	maxLayerBytes = math.MaxUint16
 )
 
@@ -203,7 +203,7 @@ func NewWithData(data []byte) *Connections {
 		}
 
 		// A stored layer can be longer than its count says, because the count
-		// stops at maxLayerLinks. Only the bytes of the counted links are used.
+		// stops at MaxLayerLinks. Only the bytes of the counted links are used.
 		used := min(int(dataLen), int(unpackCount(packed))*schemeWidth(unpackScheme(packed)))
 
 		// empty layers are nil, the same as layers built in memory
@@ -378,7 +378,7 @@ func decodeValues(data []byte, scheme uint8, count uint32) []uint64 {
 
 // Helper functions for packed scheme and count
 func packSchemeAndCount(scheme uint8, count uint32) uint16 {
-	return uint16(scheme) | uint16(min(count, maxLayerLinks))<<4
+	return uint16(scheme) | uint16(min(count, MaxLayerLinks))<<4
 }
 
 func unpackScheme(packed uint16) uint8 {
@@ -400,7 +400,7 @@ func (c *Connections) ReplaceLayer(layer uint8, conns []uint64) {
 	}
 
 	scheme := determineOptimalScheme(conns)
-	conns = conns[:min(len(conns), maxLayerLinks)]
+	conns = conns[:min(len(conns), MaxLayerLinks)]
 	c.layer(layer).set(encodeValues(conns, scheme), packSchemeAndCount(scheme, uint32(len(conns))))
 }
 
@@ -427,7 +427,7 @@ func (c *Connections) InsertAtLayer(conn uint64, layer uint8) {
 		// Need to upgrade scheme - decode, append, re-encode
 		values := decodeValues(layerData.bytes(), currentScheme, unpackCount(layerData.packed))
 		values = append(values, conn)
-		values = values[:min(len(values), maxLayerLinks)]
+		values = values[:min(len(values), MaxLayerLinks)]
 		layerData.packed = packSchemeAndCount(requiredScheme, uint32(len(values)))
 		layerData.setBytes(encodeValues(values, requiredScheme))
 		return
@@ -442,7 +442,7 @@ func (c *Connections) appendToLayer(conn uint64, layer uint8) {
 	layerData := c.layer(layer)
 	scheme := unpackScheme(layerData.packed)
 	count := unpackCount(layerData.packed)
-	if count >= maxLayerLinks {
+	if count >= MaxLayerLinks {
 		return
 	}
 
@@ -536,7 +536,7 @@ func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
 	if layerData.packed == 0 {
 		// Empty layer - just encode all values
 		scheme := determineOptimalScheme(conns)
-		conns = conns[:min(len(conns), maxLayerLinks)]
+		conns = conns[:min(len(conns), MaxLayerLinks)]
 		layerData.packed = packSchemeAndCount(scheme, uint32(len(conns)))
 		layerData.setBytes(encodeValues(conns, scheme))
 		return
@@ -549,7 +549,7 @@ func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
 	if requiredScheme <= currentScheme {
 		// Current scheme is sufficient - just append encoded bytes
 		currentCount := unpackCount(layerData.packed)
-		conns = conns[:min(len(conns), maxLayerLinks-int(currentCount))]
+		conns = conns[:min(len(conns), MaxLayerLinks-int(currentCount))]
 		if len(conns) == 0 {
 			return
 		}
@@ -567,7 +567,7 @@ func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
 	all := append(existing, conns...)
 
 	scheme := determineOptimalScheme(all)
-	all = all[:min(len(all), maxLayerLinks)]
+	all = all[:min(len(all), MaxLayerLinks)]
 	layerData.packed = packSchemeAndCount(scheme, uint32(len(all)))
 	layerData.setBytes(encodeValues(all, scheme))
 }

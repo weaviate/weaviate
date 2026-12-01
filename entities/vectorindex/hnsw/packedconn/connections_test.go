@@ -1643,7 +1643,7 @@ func TestConnections_DataSerialization_FixedBytes(t *testing.T) {
 	require.Equal(t, want, NewWithData(want).Data())
 }
 
-// maxLinks and linkBytes are kept apart from maxLayerLinks and schemeWidth so
+// maxLinks and linkBytes are kept apart from MaxLayerLinks and schemeWidth so
 // that a wrong value there fails the tests.
 const maxLinks = 4095
 

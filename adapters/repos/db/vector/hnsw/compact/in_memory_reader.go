@@ -30,8 +30,7 @@ import (
 var errInvalidNodeID = fmt.Errorf("node ID exceeds maximum (%d), likely corrupt WAL data", maxNodeID)
 
 const (
-	maxConnectionsPerNodeInMemory = 4096
-	indexGrowthRate               = 1.2
+	indexGrowthRate = 1.2
 	// maxNodeID is the theoretical maximum node ID supported by the HNSW index.
 	// 100 billion should give us a node ID space of approximately 750 GB.
 	// This matches the legacy deserializer constant.
@@ -322,10 +321,10 @@ func (r *InMemoryReader) readAddLinks(c *AddLinksAtLevelCommit, res *ent.Deseria
 	}
 
 	targets := c.Targets
-	if len(targets) >= maxConnectionsPerNodeInMemory {
-		r.logger.Warnf("read AddLinksAtLevel with %v (>= %d) connections for node %d at level %d, truncating to %d",
-			len(targets), maxConnectionsPerNodeInMemory, c.Source, c.Level, maxConnectionsPerNodeInMemory)
-		targets = targets[:maxConnectionsPerNodeInMemory]
+	if len(targets) > packedconn.MaxLayerLinks {
+		r.logger.Warnf("read AddLinksAtLevel with %v (> %d) connections for node %d at level %d, truncating to %d",
+			len(targets), packedconn.MaxLayerLinks, c.Source, c.Level, packedconn.MaxLayerLinks)
+		targets = targets[:packedconn.MaxLayerLinks]
 	}
 
 	newNodes, changed, err := growIndexToAccommodateNode(res.Graph.Nodes, c.Source, r.logger)
@@ -370,10 +369,10 @@ func (r *InMemoryReader) readReplaceLinks(c *ReplaceLinksAtLevelCommit, res *ent
 	}
 
 	targets := c.Targets
-	if len(targets) >= maxConnectionsPerNodeInMemory {
-		r.logger.Warnf("read ReplaceLinksAtLevel with %v (>= %d) connections for node %d at level %d, truncating to %d",
-			len(targets), maxConnectionsPerNodeInMemory, c.Source, c.Level, maxConnectionsPerNodeInMemory)
-		targets = targets[:maxConnectionsPerNodeInMemory]
+	if len(targets) > packedconn.MaxLayerLinks {
+		r.logger.Warnf("read ReplaceLinksAtLevel with %v (> %d) connections for node %d at level %d, truncating to %d",
+			len(targets), packedconn.MaxLayerLinks, c.Source, c.Level, packedconn.MaxLayerLinks)
+		targets = targets[:packedconn.MaxLayerLinks]
 	}
 
 	newNodes, changed, err := growIndexToAccommodateNode(res.Graph.Nodes, c.Source, r.logger)
