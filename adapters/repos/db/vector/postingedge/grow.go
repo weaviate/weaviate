@@ -853,6 +853,10 @@ func (cfg growConfig) creates() (files, buckets []string) {
 	if cfg.slots {
 		files = append(files, growSlotsName(gen))
 	}
+	// The list of far vectors (writeBaseFar), written next to its place and
+	// then given its name. A base of a distance with no list writes none,
+	// and a cleanup removes what there is.
+	files = append(files, farFileName+".tmp", farFileName)
 	// The meta is written next to its place and then given its name.
 	files = append(files, diskMetaFile+".tmp", diskMetaFile)
 	if cfg.open.store == nil {
@@ -1072,6 +1076,9 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 		return err
 	}
 	if err := writeBaseFar(dir, st); err != nil {
+		return err
+	}
+	if err := cfg.hookAt("the list of far vectors is written"); err != nil {
 		return err
 	}
 	return g.writeMeta()
