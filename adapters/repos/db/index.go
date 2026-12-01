@@ -4050,9 +4050,10 @@ func (i *Index) withShardForWrite(ctx context.Context, shardName string, f func(
 func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensureInit bool, caller shardLoadCaller) (
 	shard ShardLike, release func(), err error,
 ) {
+	waited := false
 	for {
 		var reload *LazyLoadShard
-		shard, release, reload, err = i.getOptInitLocalShardOnce(ctx, shardName, ensureInit, caller)
+		shard, release, reload, err = i.getOptInitLocalShardOnce(ctx, shardName, ensureInit, waited, caller)
 		if reload == nil {
 			return shard, release, err
 		}
@@ -4060,12 +4061,14 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 		if err := i.awaitReload(ctx, reload); err != nil {
 			return nil, func() {}, recoveringAsUnprocessable(fmt.Errorf("local shard %q: %w", shardName, err))
 		}
+		waited = true
 	}
 }
 
 // getOptInitLocalShardOnce is one attempt of getOptInitLocalShard. A non-nil
-// reload, with nothing pinned, is an idle-unloaded wrapper to wait on before retrying.
-func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, ensureInit bool, caller shardLoadCaller) (
+// reload, with nothing pinned, is an idle-unloaded wrapper to wait on before
+// retrying. noCreate, set once a caller waited on a reload, never creates a shard.
+func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, ensureInit, noCreate bool, caller shardLoadCaller) (
 	shard ShardLike, release func(), reload *LazyLoadShard, err error,
 ) {
 	if err := i.enterRead(); err != nil {
@@ -4101,6 +4104,10 @@ func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, 
 	}
 	if !ensureInit {
 		return nil, func() {}, nil, nil
+	}
+	// The wrapper it waited on left the map, as a COLD apply or a tenant delete does; creating would resurrect it.
+	if noCreate {
+		return nil, func() {}, nil, fmt.Errorf("local shard %q: %w", shardName, errShardRemovedDuringReload)
 	}
 
 	className := i.Config.ClassName.String()

@@ -23,6 +23,8 @@ var (
 	// errReloadWrapperReplaced: the wrapper left the shard map before its reload locked it; waiters retry on the new entry.
 	errReloadWrapperReplaced = errors.New("lazy shard wrapper left the shard map before its reload")
 	errReloadFlightPanicked  = errors.New("shard reload panicked")
+	// errShardRemovedDuringReload is retriable: the shard a request waited on was removed meanwhile.
+	errShardRemovedDuringReload = fmt.Errorf("shard left the shard map while its reload ran: %w", errAlreadyShutdown)
 )
 
 // detachedReload returns shard if it is a wrapper an idle unload closed, whose
