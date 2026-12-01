@@ -505,7 +505,7 @@ func (h *authZHandlers) removePermissions(params authz.RemovePermissionsParams, 
 		return authz.NewRemovePermissionsBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("invalid permissions %w", err)))
 	}
 
-	permissions, err := conv.PermissionToPolicies(params.Body.Permissions...)
+	permissions, err := conv.PermissionToLookupPolicies(params.Body.Permissions...)
 	if err != nil {
 		return authz.NewRemovePermissionsBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("invalid permissions %w", err)))
 	}
@@ -586,18 +586,22 @@ func (h *authZHandlers) hasPermission(params authz.HasPermissionParams, principa
 		return authz.NewHasPermissionBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("invalid permissions %w", err)))
 	}
 
-	policy, err := conv.PermissionToPolicies(params.Body)
+	policies, err := conv.PermissionToLookupPolicies(params.Body)
 	if err != nil {
 		return authz.NewHasPermissionBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("invalid permissions %w", err)))
 	}
-	if len(policy) == 0 {
+	if len(policies) == 0 {
 		return authz.NewHasPermissionInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errors.New("unknown error occurred passing permission to policy")))
+	}
+	lookups := make([]authorization.Policy, len(policies))
+	for i, p := range policies {
+		lookups[i] = *p
 	}
 
 	// A confined caller submits a bare resource, qualified into its namespace
 	// below; a global operator must name the role's namespace explicitly to check
 	// a namespace-local role's qualified rows.
-	if err := h.validateNoQualifiedNamespaceInPolicies(principal, []authorization.Policy{*policy[0]}, true); err != nil {
+	if err := h.validateNoQualifiedNamespaceInPolicies(principal, lookups, true); err != nil {
 		return authz.NewHasPermissionBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -619,20 +623,22 @@ func (h *authZHandlers) hasPermission(params authz.HasPermissionParams, principa
 	// into its namespace; a global caller's resource is checked as submitted (it
 	// already names the namespace). A global role stores unqualified rows, so its
 	// check is raw.
-	policyToCheck := policy[0]
 	if h.namespacesEnabled && namespacing.NamespaceFromQualified(roleID) != "" {
-		qualified := []authorization.Policy{*policy[0]}
-		if err := namespacing.QualifyRolePoliciesForCreate(principal, h.namespacesEnabled, qualified); err != nil {
+		if err := namespacing.QualifyRolePoliciesForCreate(principal, h.namespacesEnabled, lookups); err != nil {
 			return authz.NewHasPermissionUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 		}
-		policyToCheck = &qualified[0]
 	}
 
-	hasPermission, err := h.controller.HasPermission(roleID, policyToCheck)
-	if err != nil {
-		return authz.NewHasPermissionInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("HasPermission: %w", err)))
+	for i := range lookups {
+		hasPermission, err := h.controller.HasPermission(roleID, &lookups[i])
+		if err != nil {
+			return authz.NewHasPermissionInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("HasPermission: %w", err)))
+		}
+		if hasPermission {
+			return authz.NewHasPermissionOK().WithPayload(true)
+		}
 	}
-	return authz.NewHasPermissionOK().WithPayload(hasPermission)
+	return authz.NewHasPermissionOK().WithPayload(false)
 }
 
 func (h *authZHandlers) getRoles(params authz.GetRolesParams, principal *models.Principal) middleware.Responder {
