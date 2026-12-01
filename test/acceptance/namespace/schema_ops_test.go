@@ -247,7 +247,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":u1", adminKey) })
 
 	// classWithTwoVectors returns a class with two named vectors (vec1, vec2),
-	// both backed by HNSW. Dropping one toggles its VectorIndexType to "none".
+	// both backed by HNSW.
 	classWithTwoVectors := func(name string) *models.Class {
 		return &models.Class{
 			Class: name,
@@ -273,6 +273,21 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 		return cfg.VectorIndexType
 	}
 
+	// requireVectorDropped waits for `vec` to be removed from `qualified`. The
+	// drop's "none" marker is transient: the cleanup task removes the entry,
+	// on an empty class often before the next schema read.
+	requireVectorDropped := func(t *testing.T, qualified, vec string) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			got, err := helper.GetClassWithoutAssert(t, qualified, adminKey)
+			if !assert.NoError(c, err) {
+				return
+			}
+			_, ok := got.VectorConfig[vec]
+			assert.False(c, ok, "vector config %q still present on %q", vec, qualified)
+		}, 2*time.Minute, 250*time.Millisecond)
+	}
+
 	t.Run("namespaced user drops named vector by short name", func(t *testing.T) {
 		helper.CreateClassAuth(t, classWithTwoVectors("Movies"), user1Key)
 		defer helper.DeleteClassAuth(t, ns1+":Movies", adminKey)
@@ -280,7 +295,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 		require.NoError(t, deleteVectorIndexAuth(t, "Movies", "vec1", user1Key))
 
-		assert.Equal(t, "none", vectorIndexType(t, ns1+":Movies", "vec1"))
+		requireVectorDropped(t, ns1+":Movies", "vec1")
 		assert.Equal(t, "hnsw", vectorIndexType(t, ns1+":Movies", "vec2"))
 	})
 
@@ -291,7 +306,8 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 		require.NoError(t, deleteVectorIndexAuth(t, ns1+":Shows", "vec1", adminKey))
 
-		assert.Equal(t, "none", vectorIndexType(t, ns1+":Shows", "vec1"))
+		requireVectorDropped(t, ns1+":Shows", "vec1")
+		assert.Equal(t, "hnsw", vectorIndexType(t, ns1+":Shows", "vec2"))
 	})
 
 	t.Run("alias is not a backdoor: DeleteClassVectorIndex by alias name fails and underlying class unchanged", func(t *testing.T) {
