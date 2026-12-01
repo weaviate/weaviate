@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/namespaces"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 var errInjectedReloadFailure = errors.New("injected reload failure")
@@ -460,7 +461,7 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 		assert.NoError(t, err)
 	}
 	tenantDelete := func(t *testing.T, f *unloadFixture) { assert.NoError(t, f.index.dropShards([]string{f.name})) }
-	tests := []struct {
+	removals := []struct {
 		name    string
 		leave   func(t *testing.T, f *unloadFixture)
 		midLoad bool
@@ -471,43 +472,63 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 		{name: "tenant delete before the reload locks", leave: tenantDelete},
 		{name: "tenant delete during the load", leave: tenantDelete, midLoad: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newIdleUnloadedFixture(t)
-			var got <-chan shardResult
-			if tt.midLoad {
-				park := parkLoads(t, f)
-				got = getOrInitShardAsync(testCtx(), f)
-				park.awaitEntered(t)
-				left := make(chan struct{})
-				enterrors.GoWrapper(func() { tt.leave(t, f); close(left) }, f.index.logger)
-				require.Eventually(t, func() bool {
-					if f.index.shardCreateLocks.TryRLock(f.name) {
-						f.index.shardCreateLocks.RUnlock(f.name)
-						return false
+	requests := []struct {
+		name  string
+		start func(f *unloadFixture, remote *atomic.Bool) <-chan shardResult
+	}{
+		{name: "write", start: func(f *unloadFixture, _ *atomic.Bool) <-chan shardResult { return getOrInitShardAsync(testCtx(), f) }},
+		{name: "read", start: func(f *unloadFixture, remote *atomic.Bool) <-chan shardResult {
+			return pinAsync(f, func() (ShardLike, func(), error) {
+				err := f.index.withShardOrRemote(testCtx(), "", f.name, localShardOperationRead, 0,
+					func(ShardLike) error { return errors.New("read a re-created local shard") },
+					func() error { remote.Store(true); return nil })
+				return nil, func() {}, err
+			})
+		}},
+	}
+	for _, tt := range removals {
+		for _, req := range requests {
+			t.Run(tt.name+"/"+req.name, func(t *testing.T) {
+				f := newIdleUnloadedFixture(t)
+				var remote atomic.Bool
+				var got <-chan shardResult
+				if tt.midLoad {
+					park := parkLoads(t, f)
+					got = req.start(f, &remote)
+					park.awaitEntered(t)
+					left := make(chan struct{})
+					enterrors.GoWrapper(func() { tt.leave(t, f); close(left) }, f.index.logger)
+					require.Eventually(t, func() bool {
+						if f.index.shardCreateLocks.TryRLock(f.name) {
+							f.index.shardCreateLocks.RUnlock(f.name)
+							return false
+						}
+						return true
+					}, 10*time.Second, time.Millisecond)
+					park.release()
+					select {
+					case <-left:
+					case <-time.After(10 * time.Second):
+						require.FailNow(t, "the removal never finished")
 					}
-					return true
-				}, 10*time.Second, time.Millisecond)
-				park.release()
-				select {
-				case <-left:
-				case <-time.After(10 * time.Second):
-					require.FailNow(t, "the removal never finished")
+				} else {
+					f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
+					got = req.start(f, &remote)
 				}
-			} else {
-				f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
-				got = getOrInitShardAsync(testCtx(), f)
-			}
 
-			r := awaitResult(t, got, 10*time.Second)
-			r.release()
-			require.ErrorIs(t, r.err, errAlreadyShutdown)
-			require.Nil(t, r.shard)
-			require.Nil(t, f.index.shards.Load(f.name), "a request that waited on the reload re-created a removed shard")
-			_, statErr := os.Stat(shardPath(f.index.path(), f.name))
-			require.Equal(t, tt.wantDir, statErr == nil)
-			require.Nil(t, currentReload(f.lazy))
-		})
+				r := awaitResult(t, got, 10*time.Second)
+				r.release()
+				require.ErrorIs(t, r.err, errAlreadyShutdown)
+				require.ErrorAs(t, r.err, &enterrors.ErrUnprocessable{}, "a retriable 422 between replicas")
+				require.ErrorAs(t, r.err, &objects.ErrMultiTenancy{}, "a 422 to clients, as for an inactive tenant")
+				require.Nil(t, r.shard)
+				require.False(t, remote.Load(), "a removed local shard does not send the request to a remote replica")
+				require.Nil(t, f.index.shards.Load(f.name), "a request that waited on the reload re-created a removed shard")
+				_, statErr := os.Stat(shardPath(f.index.path(), f.name))
+				require.Equal(t, tt.wantDir, statErr == nil)
+				require.Nil(t, currentReload(f.lazy))
+			})
+		}
 	}
 }
 
