@@ -4978,7 +4978,7 @@
       "type": "integer"
     },
     "CommonIncludeParameterQuery": {
-      "description": "Include additional information, such as classification information. Allowed values include: `classification`, `vector` and `interpretation`.",
+      "description": "Include additional information, such as classification information. Allowed values include: `classification` and `vector`.",
       "in": "query",
       "name": "include",
       "required": false,

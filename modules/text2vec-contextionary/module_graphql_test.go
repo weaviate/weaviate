@@ -21,8 +21,8 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/search"
-	"github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/models"
 	helper "github.com/weaviate/weaviate/test/helper"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/additional/projector"
 	"github.com/weaviate/weaviate/usecases/traverser"
 )
 
@@ -81,116 +81,20 @@ func TestExtractAdditionalFields(t *testing.T) {
 			},
 		},
 		{
-			name:  "with _additional interpretation",
-			query: "{ Get { SomeAction { _additional { interpretation { source { concept weight occurrence } }  } } } }",
-			expectedParams: dto.GetParams{
-				ClassName: "SomeAction",
-				AdditionalProperties: additional.Properties{
-					ModuleParams: map[string]interface{}{
-						"interpretation": true,
-					},
-				},
-			},
-			resolverReturn: []interface{}{
-				map[string]interface{}{
-					"_additional": map[string]interface{}{
-						"interpretation": &models.Interpretation{
-							Source: []*models.InterpretationSource{
-								{
-									Concept:    "foo",
-									Weight:     0.6,
-									Occurrence: 1200,
-								},
-								{
-									Concept:    "bar",
-									Weight:     0.9,
-									Occurrence: 800,
-								},
-							},
-						},
-					},
-				},
-			},
-			expectedResult: map[string]interface{}{
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept":    "foo",
-								"weight":     0.6,
-								"occurrence": 1200,
-							},
-							map[string]interface{}{
-								"concept":    "bar",
-								"weight":     0.9,
-								"occurrence": 800,
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			name:  "with _additional nearestNeighbors",
-			query: "{ Get { SomeAction { _additional { nearestNeighbors { neighbors { concept distance } }  } } } }",
-			expectedParams: dto.GetParams{
-				ClassName: "SomeAction",
-				AdditionalProperties: additional.Properties{
-					ModuleParams: map[string]interface{}{
-						"nearestNeighbors": true,
-					},
-				},
-			},
-			resolverReturn: []interface{}{
-				map[string]interface{}{
-					"_additional": map[string]interface{}{
-						"nearestNeighbors": &models.NearestNeighbors{
-							Neighbors: []*models.NearestNeighbor{
-								{
-									Concept:  "foo",
-									Distance: 0.1,
-								},
-								{
-									Concept:  "bar",
-									Distance: 0.2,
-								},
-							},
-						},
-					},
-				},
-			},
-			expectedResult: map[string]interface{}{
-				"_additional": map[string]interface{}{
-					"nearestNeighbors": map[string]interface{}{
-						"neighbors": []interface{}{
-							map[string]interface{}{
-								"concept":  "foo",
-								"distance": float32(0.1),
-							},
-							map[string]interface{}{
-								"concept":  "bar",
-								"distance": float32(0.2),
-							},
-						},
-					},
-				},
-			},
-		},
-		{
 			name:  "with _additional featureProjection without any optional parameters",
 			query: "{ Get { SomeAction { _additional { featureProjection { vector }  } } } }",
 			expectedParams: dto.GetParams{
 				ClassName: "SomeAction",
 				AdditionalProperties: additional.Properties{
 					ModuleParams: map[string]interface{}{
-						"featureProjection": extractAdditionalParam("featureProjection", nil),
+						"featureProjection": extractFeatureProjectionParam(nil),
 					},
 				},
 			},
 			resolverReturn: []interface{}{
 				map[string]interface{}{
 					"_additional": map[string]interface{}{
-						"featureProjection": &models.FeatureProjection{
+						"featureProjection": &projector.FeatureProjection{
 							Vector: []float32{0.0, 1.1, 2.2},
 						},
 					},
@@ -211,22 +115,20 @@ func TestExtractAdditionalFields(t *testing.T) {
 				ClassName: "SomeAction",
 				AdditionalProperties: additional.Properties{
 					ModuleParams: map[string]interface{}{
-						"featureProjection": extractAdditionalParam("featureProjection",
-							[]*ast.Argument{
-								createArg("algorithm", "tsne"),
-								createArg("dimensions", "3"),
-								createArg("iterations", "100"),
-								createArg("learningRate", "15"),
-								createArg("perplexity", "10"),
-							},
-						),
+						"featureProjection": extractFeatureProjectionParam([]*ast.Argument{
+							createArg("algorithm", "tsne"),
+							createArg("dimensions", "3"),
+							createArg("iterations", "100"),
+							createArg("learningRate", "15"),
+							createArg("perplexity", "10"),
+						}),
 					},
 				},
 			},
 			resolverReturn: []interface{}{
 				map[string]interface{}{
 					"_additional": map[string]interface{}{
-						"featureProjection": &models.FeatureProjection{
+						"featureProjection": &projector.FeatureProjection{
 							Vector: []float32{0.0, 1.1, 2.2},
 						},
 					},
@@ -236,64 +138,6 @@ func TestExtractAdditionalFields(t *testing.T) {
 				"_additional": map[string]interface{}{
 					"featureProjection": map[string]interface{}{
 						"vector": []interface{}{float32(0.0), float32(1.1), float32(2.2)},
-					},
-				},
-			},
-		},
-		{
-			name:  "with _additional semanticPath set",
-			query: `{ Get { SomeAction { _additional { semanticPath { path { concept distanceToQuery distanceToResult distanceToPrevious distanceToNext } } } } } }`,
-			expectedParams: dto.GetParams{
-				ClassName: "SomeAction",
-				AdditionalProperties: additional.Properties{
-					ModuleParams: map[string]interface{}{
-						"semanticPath": extractAdditionalParam("semanticPath", nil),
-					},
-				},
-			},
-			resolverReturn: []interface{}{
-				map[string]interface{}{
-					"_additional": map[string]interface{}{
-						"semanticPath": &models.SemanticPath{
-							Path: []*models.SemanticPathElement{
-								{
-									Concept:            "foo",
-									DistanceToNext:     ptFloat32(0.5),
-									DistanceToPrevious: nil,
-									DistanceToQuery:    0.1,
-									DistanceToResult:   0.1,
-								},
-								{
-									Concept:            "bar",
-									DistanceToPrevious: ptFloat32(0.5),
-									DistanceToNext:     nil,
-									DistanceToQuery:    0.1,
-									DistanceToResult:   0.1,
-								},
-							},
-						},
-					},
-				},
-			},
-			expectedResult: map[string]interface{}{
-				"_additional": map[string]interface{}{
-					"semanticPath": map[string]interface{}{
-						"path": []interface{}{
-							map[string]interface{}{
-								"concept":            "foo",
-								"distanceToNext":     float32(0.5),
-								"distanceToPrevious": nil,
-								"distanceToQuery":    float32(0.1),
-								"distanceToResult":   float32(0.1),
-							},
-							map[string]interface{}{
-								"concept":            "bar",
-								"distanceToPrevious": float32(0.5),
-								"distanceToNext":     nil,
-								"distanceToQuery":    float32(0.1),
-								"distanceToResult":   float32(0.1),
-							},
-						},
 					},
 				},
 			},
@@ -962,8 +806,4 @@ func (tests testCases) AssertExtraction(t *testing.T, resolver *mockResolver) {
 			}
 		})
 	}
-}
-
-func ptFloat32(in float32) *float32 {
-	return &in
 }
