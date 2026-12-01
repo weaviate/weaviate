@@ -219,6 +219,8 @@ Registered only on a node with `SELF_RECOVERY_ENABLED=true` and a well-formed We
 #### Idle Shard Collector Metrics
 Registered only on a licensed node with lazy loading enabled; any other node exposes none of them. No metric carries a per-shard or per-namespace label, so the series count stays bounded however many namespaces exist. An unload attempt's `result` is `ok` when the shard was unloaded and `failed` when it stayed loaded; no reason is recorded. Watch low values of `weaviate_lazy_shard_reload_after_unload_seconds` for thrashing.
 
+An unloaded shard keeps counting in `vector_dimensions_sum` and `vector_segments_sum`, grouped and per shard: each unload saves the shard's per-vector dimension figures, and the observer applies the vector index config current at each pass to them, so the gauges read the same before the unload, while the shard is unloaded and after a reload, also when the config changes in between. A shard whose figures are unknown is read once from disk without loading it. A lazy shard not loaded since startup still adds nothing to the two gauges, as before.
+
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `weaviate_idle_shard_collector_loaded_shards` | Loaded lazy shards on this node | `Gauge` | `-` | - Low 
