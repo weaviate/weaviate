@@ -146,18 +146,20 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 
 			require.NoError(t, os.Remove(filepath.Join(f.index.dir, farFileName)))
 			f.restart(t)
+			require.NoError(t, f.index.rebuildFar(persistentCtx()))
 			checkFar(t, f, farIDs, deleted, "after a restart without its file", farFromPass)
 
 			require.NoError(t, f.index.Delete(farIDs[0], farIDs[count]))
 			deleted[farIDs[0]], deleted[farIDs[count]] = true, true
 			checkFar(t, f, farIDs, deleted, "with two deleted", farFromPass)
 			require.NoError(t, f.index.cleanPasses(context.Background(), true))
-			f.index.mu.RLock()
 			for _, id := range []uint64{farIDs[0], farIDs[count]} {
-				require.False(t, f.index.g.live[id], "doc %d taken out", id)
-				require.False(t, f.index.g.st.far.holds(uint32(id)), "doc %d out of the list", id)
+				f.index.mu.RLock()
+				live, listed := f.index.g.live[id], f.index.g.st.far.holds(uint32(id))
+				f.index.mu.RUnlock()
+				require.False(t, live, "doc %d taken out", id)
+				require.False(t, listed, "doc %d out of the list", id)
 			}
-			f.index.mu.RUnlock()
 			checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
 			f.restart(t)
 			checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
@@ -189,9 +191,110 @@ func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 			require.NotEmpty(t, journaled, "the steps since the flush are in the journal")
 
 			c := f.crashed(t)
+			require.NoError(t, c.index.rebuildFar(persistentCtx()))
 			checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash", farFromPass)
 			c.restart(t)
 			checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash and a restart", farFromFile)
+		})
+	}
+}
+
+// An index with no file of its list of far vectors opens without making the
+// list: until the pass that makes it again ends, in the background, its
+// searches have no list, and a far vector may not be found, nothing else.
+// What the writes do meanwhile, between the steps of the pass, is in the list
+// when it ends: far vectors that arrive, postings that split, a far vector
+// taken out. A sync in the middle of the pass writes no file of the list, and
+// a crash in the middle leaves an index that makes the list again.
+//
+// Not parallel: it lifts the limit of loads (checkFar).
+func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
+	for _, mode := range cacheModes {
+		t.Run(mode, func(t *testing.T) {
+			const (
+				n      = 1600
+				opened = 1200
+				count  = 4
+			)
+			ctx := persistentCtx()
+			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
+			farIDs := plantFar(f, persistentDims, 59, count, 1100, 1300, 1500)
+			f.add(t, 0, opened)
+			// Flushed first, the index that closes writes no list again.
+			require.NoError(t, f.index.Flush())
+			file := filepath.Join(f.index.dir, farFileName)
+			require.NoError(t, os.Remove(file))
+			f.restart(t)
+
+			f.index.mu.RLock()
+			rebuilding, list, splits := f.index.g.far.rebuild != nil, f.index.g.st.far, f.index.g.meta.Splits
+			f.index.mu.RUnlock()
+			require.True(t, rebuilding, "the list is made again")
+			require.Nil(t, list, "and the searches have none meanwhile")
+			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil)
+			require.NoError(t, err)
+			require.NotEmpty(t, found, "a search without the list")
+
+			// The pass reads every posting but the last, and then a far
+			// vector is taken out and vectors arrive, far ones among them:
+			// what the writes do to the postings the pass has read is theirs
+			// to tell.
+			for {
+				f.index.mu.RLock()
+				left := len(f.index.g.retired) - int(f.index.g.far.rebuild.next)
+				f.index.mu.RUnlock()
+				if left <= 1 {
+					break
+				}
+				_, err := f.index.rebuildFarSteps(ctx, 1, 1)
+				require.NoError(t, err)
+			}
+			// The posting of the first far vector loses all its other
+			// members, and the cleanup merges what is left of it into
+			// another: the far vector moves.
+			f.index.mu.RLock()
+			merged := f.index.g.st.side.postingOf[farIDs[0]]
+			var dp diskPosting
+			require.NoError(t, f.index.g.fetchMembers(merged, &dp))
+			f.index.mu.RUnlock()
+			far := map[uint64]bool{}
+			for _, id := range farIDs {
+				far[id] = true
+			}
+			gone := []uint64{farIDs[1]}
+			for _, id := range dp.docIDs {
+				if !far[id] {
+					gone = append(gone, id)
+				}
+			}
+			deleted := map[uint64]bool{farIDs[1]: true}
+			require.NoError(t, f.index.Delete(gone...))
+			require.NoError(t, f.index.cleanPasses(ctx, true))
+			f.index.mu.RLock()
+			retired, moved := f.index.g.retired[merged], f.index.g.st.side.postingOf[farIDs[0]]
+			f.index.mu.RUnlock()
+			require.True(t, retired, "posting %d merged into another", merged)
+			require.NotEqual(t, merged, moved, "the far vector moved")
+			f.add(t, opened, n)
+			f.index.mu.RLock()
+			rebuilding, splitsNow := f.index.g.far.rebuild != nil, f.index.g.meta.Splits
+			f.index.mu.RUnlock()
+			require.True(t, rebuilding, "the pass is still on")
+			require.Greater(t, splitsNow, splits, "postings split while the list was made again")
+
+			require.NoError(t, f.index.Flush())
+			_, err = os.Stat(file)
+			require.True(t, os.IsNotExist(err), "no file of the list while it is made again")
+			c := f.crashed(t)
+			require.NoError(t, c.index.rebuildFar(ctx))
+			checkFar(t, c, farIDs, deleted, "a crash in the middle of the pass", farFromPass)
+
+			done, err := f.index.rebuildFarSteps(ctx, -1, 1)
+			require.NoError(t, err)
+			require.True(t, done)
+			checkFar(t, f, farIDs, deleted, "made again in the background", farFromPass)
+			f.restart(t)
+			checkFar(t, f, farIDs, deleted, "made again, after a restart", farFromFile)
 		})
 	}
 }

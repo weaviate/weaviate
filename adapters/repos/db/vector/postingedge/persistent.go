@@ -134,6 +134,10 @@ type Persistent struct {
 	// two would write the files of the same generation. It is taken before
 	// the two locks above.
 	passMu sync.Mutex
+	// farMu lets one caller at a time take the steps of the pass that makes
+	// the list of far vectors again (rebuildFar). It is taken before the two
+	// locks above.
+	farMu sync.Mutex
 	// layouts counts the passes over the vectors that ended, for whoever
 	// waits for one, and layoutNotBefore is how many vectors the file must
 	// hold before a pass is tried again after one that failed.
@@ -453,6 +457,9 @@ func (p *Persistent) growOpen() growOpen {
 		journal:     true,
 		noCodes:     p.noCodes,
 		centroidsID: p.centroidsID(),
+		// An index with no list of far vectors it can trust opens without
+		// it and makes it in the background (persistent_far.go).
+		farLater: true,
 		// What waits of the edges takes at most its budget of heap, and no
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
