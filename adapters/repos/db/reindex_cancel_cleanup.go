@@ -229,6 +229,16 @@ func (i *Index) cleanStalePartialReindexState(
 				return nil
 			}
 			shard = unwrapped
+			// Pinned so an idle unload cannot tear the shard down mid-sweep; the pin reloads one that struck since the load.
+			release, pinErr := i.pinForBackgroundScan(shardLike)
+			if pinErr != nil {
+				shardErrs.Add(fmt.Errorf("shard %q: pin for partial-reindex cleanup: %w", name, pinErr))
+				return nil
+			}
+			defer release()
+			if i.Config.ShardUnloader != nil {
+				shard = lazy.currentShard()
+			}
 		}
 		if err := shard.CleanStalePartialReindexState(ctx, propName, indexType, dirs); err != nil {
 			reported := fmt.Errorf("shard %q: %w", name, err)
