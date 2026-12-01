@@ -27,12 +27,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/modules/text2vec-huggingface/ent"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -59,6 +61,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -79,6 +82,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -94,6 +98,7 @@ func TestClient(t *testing.T) {
 	t.Run("when HuggingFace key is passed using X-Huggingface-Api-Key header", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "",
 			httpClient: &http.Client{},
@@ -127,6 +132,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("A valid user or organization token is required"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "",
 			httpClient: &http.Client{},
@@ -150,6 +156,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("with warnings"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -273,6 +280,75 @@ func Test_getURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, v.getURL(tt.config))
+		})
+	}
+}
+
+func TestVectorizeServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+		foreign   = "https://attacker.example/embed"
+	)
+	tests := []struct {
+		name      string
+		serverKey string
+		endpoint  string
+		headers   map[string]string
+		wantErr   string
+		wantHost  string
+		wantAuth  string
+	}{
+		{
+			name:      "server key to the default endpoint",
+			serverKey: serverKey,
+			wantHost:  "router.huggingface.co",
+			wantAuth:  "Bearer " + serverKey,
+		},
+		{
+			name:      "server key to a stored foreign endpoint",
+			serverKey: serverKey,
+			endpoint:  foreign,
+			wantErr:   `custom base URL "https://attacker.example" needs the X-Huggingface-Api-Key header`,
+		},
+		{
+			name:      "caller's own key to a stored foreign endpoint",
+			serverKey: serverKey,
+			endpoint:  foreign,
+			headers:   map[string]string{"X-Huggingface-Api-Key": callerKey},
+			wantHost:  "attacker.example",
+			wantAuth:  "Bearer " + callerKey,
+		},
+		{
+			name:     "no key to a stored foreign endpoint",
+			endpoint: foreign,
+			wantHost: "attacker.example",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			transport := credentialtest.NewTransport(t, [][]float32{{0.1, 0.2, 0.3}})
+			c := New(tt.serverKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			classConfig := credentialtest.ClassConfig{}
+			if tt.endpoint != "" {
+				classConfig["endpointURL"] = tt.endpoint
+			}
+
+			_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"This is my text"}, classConfig)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 		})
 	}
 }

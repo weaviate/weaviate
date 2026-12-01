@@ -125,7 +125,12 @@ func (v *vectorizer) vectorize(ctx context.Context, url string,
 	if err != nil {
 		return nil, errors.Wrap(err, "create POST request")
 	}
-	if apiKey, err := v.getApiKey(ctx); apiKey != "" && err == nil {
+	apiKey, _ := v.getApiKey(ctx)
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Huggingface-Api-Key", url,
+		[]string{v.apiKey}, DefaultOrigin); err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
 		req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	}
 	req.Header.Add("Content-Type", "application/json")

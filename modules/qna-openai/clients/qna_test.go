@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -49,6 +51,7 @@ func TestGetAnswer(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -77,6 +80,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -100,6 +104,7 @@ func TestGetAnswer(t *testing.T) {
 			headerRequestID: "some-request-id",
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -145,6 +150,7 @@ func TestGetAnswer(t *testing.T) {
 func TestAnswerTransportError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	server.Close()
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("openAIApiKey", "", "", 0, nullLogger())
 	c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -168,6 +174,7 @@ func TestAnswerResponseStatusCountedOnce(t *testing.T) {
 		answer: answersResponse{Choices: []choice{{Text: "John"}}},
 	})
 	defer server.Close()
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("openAIApiKey", "", "", 0, nullLogger())
 	c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
