@@ -7365,7 +7365,7 @@ El 3 va en la sección del veredicto, añadido con su hora.
 
 **Lo que no es comparable, dicho antes.** Si la parte 3 corre con el estimador, no se compara con ninguna corrida de la parte 3 sin él: no hay ninguna.
 
-**Enmienda 3 (1 de diciembre a las 16:40, por orden del usuario de las 16:35, antes de lanzarla).** «Si la parte 3 con el binario del estimador no está lista cuando le toque, no corras la versión vieja. Usa ese hueco para la cuenta de 10M a ef 160 o para repetir part4-10m si algo sale raro.»
+**Enmienda 3 (1 de diciembre a las 16:36, por orden del usuario de las 16:35, antes de lanzarla).** «Si la parte 3 con el binario del estimador no está lista cuando le toque, no corras la versión vieja. Usa ese hueco para la cuenta de 10M a ef 160 o para repetir part4-10m si algo sale raro.»
 - **La versión vieja ya no corre.** La parte 3 corre con el estimador solo si está `heal/part3-est.ok`.
   - **Lo pone su prueba en pequeño si pasa.** También puedo ponerlo yo tras arreglar algo y pasar otra prueba, antes de su turno.
 - **Sin él, el hueco** (*mío* el «raro»):
