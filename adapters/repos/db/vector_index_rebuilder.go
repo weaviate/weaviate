@@ -56,6 +56,10 @@ func (r *vectorIndexRebuilder) Run(ctx context.Context) error {
 	if r.name == "" {
 		return errors.New("rebuild vector index: a named vector is required")
 	}
+	err := r.refuseMultivectorChange()
+	if err != nil {
+		return fmt.Errorf("rebuild vector index %q: %w", r.name, err)
+	}
 
 	source, candidateEntry, err := s.manifest.BeginRebuild(r.name, r.rebuild)
 	if err != nil {
@@ -89,6 +93,35 @@ func (r *vectorIndexRebuilder) Run(ctx context.Context) error {
 		return fmt.Errorf("rebuild vector index %q: switched, but %w", r.name, err)
 	}
 	return nil
+}
+
+// refuseMultivectorChange fails when the candidate and the source disagree on
+// multi-vectors: the scan reads the candidate's kind of vector, and the kept
+// writes are the source's.
+func (r *vectorIndexRebuilder) refuseMultivectorChange() error {
+	if r.rebuild.Config == nil {
+		return nil // the manifest refuses it
+	}
+	var source bool
+	found, err := r.shard.WithVectorIndex(r.name, func(index VectorIndex) error {
+		source = index.Multivector()
+		return nil
+	})
+	if err != nil || !found {
+		return err // the manifest refuses a vector without a record
+	}
+	candidate := r.rebuild.Config.IsMultiVector()
+	if source != candidate {
+		return fmt.Errorf("the source is %s and the candidate %s", vectorKind(source), vectorKind(candidate))
+	}
+	return nil
+}
+
+func vectorKind(multivector bool) string {
+	if multivector {
+		return "multi-vector"
+	}
+	return "single-vector"
 }
 
 // build creates the candidate, starts retaining the queue and fills the
