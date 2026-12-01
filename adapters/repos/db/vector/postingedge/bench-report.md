@@ -8044,6 +8044,44 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **«A un 10 % de la calidad de hoy»** (*mío*): las cargas a 0.95 y a 0.99 a no más de un 10 % sobre las del índice de hoy de la misma invocación, las dos. Es el primer instante medido en que se cumple; si cae entre dos medidas, se da el intervalo.
 - **Las salvedades:** simulación, una tirada, W = 8, y lo que pasa con 4.
 
+#### Sanado por bloques, parte 4 a 1M con el estimador guardado: se asienta a los 148 s, antes de que HFresh vacíe sus colas, frente a los 480 s sin él (1 de diciembre, corrida de 15:47 a 16:03)
+
+**Estado: hecha como se enmendó a las 14:30 y a las 15:20,** con el binario nuevo (`b017726609`).
+- **Condiciones:** cronometrada, con la marca y la cuenta de 10M cortada. El Mac llevaba 15 966 s sin uso al empezar y 16 923 al acabar: no se tocó.
+- **Spotlight:** 1.2 núcleos a las 15:47:06, mientras se calentaba el clon y antes del reloj, y 0.6 a las 15:52, al empezar el sanado. El resto, casi 0.
+  - **No la repito** (*mío*): es un minuto, con la corrida ocupando 10 núcleos.
+- **Archivo:** `testdata/bench/block-healing/time/1m-est/`, con la tabla de abajo (`table4.py`).
+
+**Lo que dio** (`zero:votes16:w8:recent`, desde cero, 990 000 llegadas a 9 058 por segundo).
+- **Al acabar las llegadas** (109 s): un 7.4 % pendiente, frente al 28.6 % sin el estimador.
+- **A los 136 s,** el último insert de HFresh:
+  - un 4.9 % pendiente;
+  - cargas +10.5 % a 0.95 y +22.3 % a 0.99 sobre el índice de hoy (sin el estimador, +30.2 % y +86.0 %);
+  - latencia estimada a 0.95 de 1.41 ms en caliente y 4.73 en frío, frente a 3.40 y 51.96 de HFresh.
+- **Asentada a los 148.5 s,** con cargas +5.2 % y +9.1 %: a un 10 % de hoy. Sin el estimador, 480 s.
+- **El salto es mucho mayor que el 31 % de CPU que quita el estimador:** con él el sanado va al día, y sin él no. Es lo que la enmienda dijo que solo una corrida diría.
+
+**La tabla corta** (la del usuario; la fila de 10M, mañana).
+- **«A un 10 % de hoy»:** las cargas a 0.95 y a 0.99, las dos, a no más de un 10 % sobre las del índice de hoy de la misma invocación, desde esa medida en adelante.
+- **Las dos lecturas del reloj:** la primera con procesadores propios; la segunda con los 10 núcleos repartidos mientras llegan, 1.4 veces más lenta.
+- **Tras asentarse,** el índice es el asentado.
+
+| | lectura | HFresh: último insert y colas vacías, s | 0.95 en t1: nuestra estimada, caliente y frío, ms | HFresh | en t2 | 0.99 en t1 | HFresh | en t2 | a un 10 % de hoy, s | / t1 | / t2 | asentado, s | / t1 | / t2 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1M sin estimador | 1 | 136 y 198 | 1.62 y 5.18 | 3.40 y 51.96 | 1.46 y 4.83 | 7.84 y 18.13* | 15.21 y 182.11 | 6.74 y 15.84* | 480 (entre 396 y 480) | 3.53 | 2.43 | 480 | 3.53 | 2.43 |
+| 1M sin estimador | 2 | 136 y 198 | 1.55 y 5.03 | 3.40 y 51.96 | 1.58 y 5.09 | 7.29 y 16.99* | 15.21 y 182.11 | 7.23 y 16.86* | 524 (entre 396 y 524) | 3.85 | 2.65 | 524 | 3.85 | 2.65 |
+| 1M con estimador | 1 | 136 y 198 | 1.41 y 4.73 | 3.40 y 51.96 | 1.35 y 4.60 | 5.22 y 12.68* | 15.21 y 182.11 | 4.68 y 11.55* | 148 (entre 136 y 148) | 1.09 | 0.75 | 148 | 1.09 | 0.75 |
+| 1M con estimador | 2 | 136 y 198 | 1.35 y 4.61 | 3.40 y 51.96 | 1.35 y 4.60 | 5.36 y 12.97* | 15.21 y 182.11 | 4.68 y 11.55* | 192 (entre 153 y 192) | 1.41 | 0.97 | 192 | 1.41 | 0.97 |
+
+\* La recta de latencia de 1M se ajustó entre 18.7 y 72.4 cargas: fuera de ese tramo es una extrapolación.
+
+**Las salvedades.**
+- **Es una simulación:** en memoria, sin escrituras ni splits, desde cero con la partición de hoy, con el reloj de la CPU de sanar.
+- **Es una tirada de cada una.**
+- **W = 8.** Con 4 trabajadores, sin el estimador, ninguna forma daba abasto a 1M. Con él no se ha medido.
+- **Las latencias son estimadas y las de HFresh, medidas.**
+- **Las dos corridas de 1M son de sesiones distintas:** la de esta mañana y esta.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
