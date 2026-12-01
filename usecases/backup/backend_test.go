@@ -1394,6 +1394,47 @@ func TestFileWriter_WriteTempFilesJoinsExtractorsBeforeReturning(t *testing.T) {
 	}
 }
 
+// TestFileWriter_Write_KeepsStagingOfPendingAttempt pins that a new attempt resets foreign staging only after proving no committed RESTORE_CLASS needs it.
+func TestFileWriter_Write_KeepsStagingOfPendingAttempt(t *testing.T) {
+	tests := []struct {
+		name   string
+		shards []*backup.ShardDescriptor
+	}{
+		{name: "new attempt has no local shard"},
+		{name: "new attempt stages the class", shards: []*backup.ShardDescriptor{{Name: "s1", Node: "n1"}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			pending := filepath.Join(tempDir, TempDirectory, "Movies")
+			seg := filepath.Join(pending, "movies", "s1", "seg.db")
+			require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+			require.NoError(t, os.WriteFile(seg, []byte("pending"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(pending, stagingMarkerFile), []byte("a1"), 0o644))
+
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			served := tarOfEntries(t, "movies/s1/other.db")
+			mockBackend.EXPECT().
+				Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					defer w.Close()
+					return io.Copy(w, bytes.NewReader(served))
+				}).Maybe()
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{})
+			desc := &backup.ClassDescriptor{Name: "Movies", Shards: tc.shards, Chunks: map[int32][]string{0: {"s1"}}}
+			writeErr := fw.Write(context.Background(), desc, "Movies", "", "", backup.CompressionNone)
+
+			require.NoError(t, RestoreClassDir(tempDir)("Movies"))
+			got, err := os.ReadFile(filepath.Join(tempDir, "movies", "s1", "seg.db"))
+			require.NoError(t, err, "the committed RESTORE_CLASS of attempt a1 lost its staged data (write error: %v)", writeErr)
+			require.Equal(t, "pending", string(got))
+		})
+	}
+}
+
 // incrementalTestEnv provides shared infrastructure for incremental backup round-trip tests.
 // It holds an in-memory chunk store (mock backend) and helpers for running production
 // processShard (backup) and writeTempFiles (restore) code paths.
