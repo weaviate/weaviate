@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -302,6 +303,8 @@ func (f fakeS) VectorDistanceForQuery(ctx context.Context, id uint64, searchVect
 // identical request could return them swapped, which breaks offset pagination.
 func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 	logger, _ := test.NewNullLogger()
+	// 0.25 + 2 ULP: adding it to 0.25 gives the next float32 above 0.5
+	quarterPlusTwoULP := math.Nextafter32(math.Nextafter32(0.25, 1), 1)
 	targets := []string{"target1", "target2"}
 	searchVectors := []models.Vector{[]float32{1, 0, 0}, []float32{0, 1, 0}}
 
@@ -363,6 +366,30 @@ func TestCombinerTieOrderIsDeterministic(t *testing.T) {
 			},
 			limit: 5,
 			out:   []search.Result{res(10, 1), res(20, 1), res(30, 1), res(40, 1), res(50, 1)},
+		},
+		{
+			name:       "relative score: exact ties separated by a near-equal score",
+			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				// 10 and 30 fuse to exactly 0.5, 20 to the next float32 above 0.5. The
+				// fusion sort treats all three as tied and orders them by the second
+				// target's raw distance: 30, 20, 10. 40 and 50 fuse to 1 and come out
+				// as 50, 40 for the same reason.
+				{res(30, 0.5), res(10, 0), res(20, 0.25), res(40, 0), res(50, 1)},
+				{res(30, 0), res(10, 0.5), res(20, quarterPlusTwoULP), res(40, 1), res(50, 0)},
+			},
+			limit: 5,
+			out:   []search.Result{res(10, 0.5), res(30, 0.5), res(20, 0.5), res(40, 1), res(50, 1)},
+		},
+		{
+			name:       "relative score: limit cuts through ties separated by a near-equal score",
+			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				{res(30, 0.5), res(10, 0), res(20, 0.25), res(40, 0), res(50, 1)},
+				{res(30, 0), res(10, 0.5), res(20, quarterPlusTwoULP), res(40, 1), res(50, 0)},
+			},
+			limit: 2,
+			out:   []search.Result{res(10, 0.5), res(30, 0.5)},
 		},
 	}
 

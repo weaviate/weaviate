@@ -169,11 +169,18 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		}
 
 		joined := hybrid.FusionRelativeScore(weights, fusionInput, targetVectors, false)
-		// FusionRelativeScore orders exactly tied scores by the raw distance of the
-		// last target that returned the object and then by its hashed uuid. Neither
-		// means anything across targets; order tied runs by doc id instead so every
-		// combination method agrees on tie order.
-		sortTiedRunsByDocID(joined)
+		// FusionRelativeScore treats scores within about 1e-7 of each other as tied
+		// and orders them by the raw distance of the last target that returned the
+		// object, then by its hashed uuid. Neither means anything across targets,
+		// and exactly equal scores can end up non-adjacent. Re-sort strictly by
+		// (score, doc id) so every combination method agrees on tie order. The input
+		// is already nearly sorted, so this is close to a single pass.
+		slices.SortFunc(joined, func(a, b *search.Result) int {
+			if c := cmp.Compare(a.Score, b.Score); c != 0 {
+				return c
+			}
+			return cmp.Compare(*a.DocID, *b.DocID)
+		})
 		joinedResults := make([]uint64, len(joined))
 		joinedDists := make([]float32, len(joined))
 		for i := range joined {
@@ -267,24 +274,6 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 	}
 
 	return returnResults[:limit], returnDists[:limit], nil
-}
-
-// sortTiedRunsByDocID reorders runs of consecutive results with exactly equal
-// scores by ascending doc id. The input must already be sorted by score. A run
-// longer than one is rare, so the common case is a single pass with no writes.
-func sortTiedRunsByDocID(sorted []*search.Result) {
-	for start := 0; start < len(sorted); {
-		end := start + 1
-		for end < len(sorted) && sorted[end].Score == sorted[start].Score {
-			end++
-		}
-		if end-start > 1 {
-			slices.SortFunc(sorted[start:end], func(a, b *search.Result) int {
-				return cmp.Compare(*a.DocID, *b.DocID)
-			})
-		}
-		start = end
-	}
 }
 
 func collectMissingIds(localIDs map[uint64]struct{}, missingIDs map[uint64]targetVectorData, targetVectors []string, searchVectors []models.Vector, i int, weights []float32) {
