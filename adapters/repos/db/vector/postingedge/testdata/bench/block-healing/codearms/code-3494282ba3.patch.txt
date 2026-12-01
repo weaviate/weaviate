@@ -1,0 +1,533 @@
+3494282ba39d724ba44433a2e1ad262f5ffc85c1 postingedge: crossing by code as a word of an arm of the healing by blocks (codeK): a deposit of K by code for every recent vector, read exactly into its list on settling; offers to old lists decided by code and kept exact; the votes read the deposit
+
+ .../db/vector/postingedge/bench_sim_code_test.go   | 237 +++++++++++++++++++++
+ .../db/vector/postingedge/bench_sim_heal2_test.go  |  16 +-
+ .../db/vector/postingedge/bench_sim_heal_test.go   |  87 ++++++--
+ 3 files changed, 323 insertions(+), 17 deletions(-)
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_code_test.go b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+new file mode 100644
+index 0000000000..d305560882
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+@@ -0,0 +1,237 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"math"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Crossing by code (bench-report.md, "Sanado por bloques, cruzar por código:
++// los cuatro brazos", pre-registered on 2026-12-01 by the user's order). A
++// block compares nothing exactly: every recent vector that crosses ranks its
++// candidates by code and keeps the first ones, as today, and the pairs are
++// offered with their distance by code. What goes to a recent vector goes to
++// its deposit of K (form (i) K = 16, form (ii) K = 32), which is read exactly
++// into its list when its posting settles; what goes to an old vector is
++// decided by the distance by code against the exact ones of its list and, when
++// it goes in, read exactly and kept with its exact distance.
++
++// simHealMaxCodeK is the largest deposit by code of a recent vector.
++const simHealMaxCodeK = 64
++
++// listOf is the list of v as the votes read it: in an arm that crosses by
++// code, the deposit of a recent vector that is no longer on its provisional
++// list, whole; otherwise its list.
++func (h *simHeal) listOf(v uint32) []uint32 {
++	if h.poolK > 0 && h.recent[v] && !h.prov[v] {
++		base := int(v) * h.poolK
++		return h.pool[base : base+int(h.poolN[v])]
++	}
++	return h.s.to[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])]
++}
++
++// poolOffer offers u, at distance by code d, to the deposit of the recent
++// vector v: it goes in when there is room, or in the place of the farthest
++// when it is nearer; a vector already there, v itself or a NaN go nowhere. It
++// tells whether u went in.
++func (h *simHeal) poolOffer(v, u uint32, d float32) bool {
++	if d != d || u == v {
++		return false
++	}
++	k := h.poolK
++	base, n := int(v)*k, int(h.poolN[v])
++	ids, dists := h.pool[base:base+n], h.poolDist[base:base+n]
++	for _, x := range ids {
++		if x == u {
++			return false
++		}
++	}
++	if n < k {
++		h.pool[base+n], h.poolDist[base+n] = u, d
++		h.poolN[v]++
++		return true
++	}
++	worst := 0
++	for i := range dists {
++		if dists[i] > dists[worst] {
++			worst = i
++		}
++	}
++	if d >= dists[worst] {
++		return false
++	}
++	ids[worst], dists[worst] = u, d
++	return true
++}
++
++// accepts tells whether the list of v would take u at distance d by the rules
++// of offer, without taking it: whether u is worth reading exactly.
++func (h *simHeal) accepts(v, u uint32, d float32) bool {
++	if d != d {
++		return false
++	}
++	s := h.s
++	n, base := int(h.held[v]), int(v)*simNeighbors
++	for _, x := range s.to[base : base+n] {
++		if x == u {
++			return false
++		}
++	}
++	if n < int(h.capacity[v]) {
++		return true
++	}
++	if n == 0 {
++		return false
++	}
++	worst := float32(math.Inf(-1))
++	for _, x := range s.dist[base : base+n] {
++		worst = max(worst, x)
++	}
++	return d < worst
++}
++
++// crossByCode offers the candidates the vector at place la of the block kept
++// by code, crossing in its posting at place j of the n of the block, with
++// their distances by code: to its deposit, and to the deposit of a recent
++// candidate or the list of an old one, as crossBlock does with exact
++// distances. A candidate of its own posting is offered only to the deposits
++// of the recent vectors, as crossBlock offers it only to their lists.
++func (h *simHeal) crossByCode(w *simHealScratch, blk *simHealBlock, la, j, n int, vector []float32) error {
++	s := h.s
++	a := w.doc[la]
++	for _, candidate := range w.top.items {
++		lb := int(candidate.id)
++		u, dc := w.doc[lb], candidate.dist
++		other := int(w.post[lb])
++		if other == j {
++			if w.fresh[la] && h.poolOffer(a, u, dc) {
++				w.entered[j*n+j]++
++			}
++			if w.fresh[lb] && h.poolOffer(u, a, dc) {
++				w.entered[j*n+j]++
++			}
++			continue
++		}
++		if h.poolOffer(a, u, dc) {
++			w.entered[j*n+other]++
++		}
++		switch {
++		case w.fresh[lb]:
++			if h.poolOffer(u, a, dc) {
++				w.entered[other*n+j]++
++			}
++		case h.accepts(u, a, dc):
++			d, err := s.g.provider.SingleDist(vector, s.vec(u))
++			if err != nil {
++				return err
++			}
++			blk.ExactDists++
++			blk.InverseReads++
++			if h.offerAt(u, a, dc, d, false) {
++				w.entered[other*n+j]++
++			}
++		}
++	}
++	return nil
++}
++
++// flushPools reads exactly the deposits of the recent vectors of a posting
++// that settles, each into its list (flushPool), and counts the reads and
++// their CPU in the work of the round at hand.
++func (h *simHeal) flushPools(p uint32) {
++	before, errBefore := readDiagRusage()
++	var reads int64
++	for _, id := range h.s.members[p] {
++		if v := uint32(id); h.recent[v] {
++			reads += h.flushPool(v)
++		}
++	}
++	after, errAfter := readDiagRusage()
++	if w := h.roundWork; w != nil {
++		w.CodeSettleReads += reads
++		if errBefore == nil && errAfter == nil {
++			w.CodeSettleCPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
++		}
++	}
++}
++
++// flushPool reads every vector of the deposit of v that the copy still holds,
++// a read each, and offers it to the list of v at its exact distance; the list
++// keeps the best of them by the rules of offer. The deposit is left empty. It
++// tells the reads.
++func (h *simHeal) flushPool(v uint32) int64 {
++	s, postingOf := h.s, h.b.postingOf
++	base, n := int(v)*h.poolK, int(h.poolN[v])
++	vector := s.vec(v)
++	var reads int64
++	for _, u := range h.pool[base : base+n] {
++		if !h.present[u] {
++			continue
++		}
++		d, err := s.g.provider.SingleDist(vector, s.vec(u))
++		reads++
++		if err != nil {
++			h.failed.Store(&err)
++			continue
++		}
++		h.offer(v, u, d, postingOf[u] == postingOf[v])
++	}
++	h.poolN[v] = 0
++	return reads
++}
++
++// TestSimHealPool checks the deposit and the offers decided at one distance
++// and kept at another, over lists made by hand: it opens no index.
++func TestSimHealPool(t *testing.T) {
++	const keys = 8
++	s := &simIndex{
++		keys: keys, deg: make([]uint8, keys), to: make([]uint32, keys*simNeighbors),
++		dist: make([]float32, keys*simNeighbors),
++	}
++	h := &simHeal{
++		s: s, held: make([]uint8, keys), capacity: make([]uint8, keys), origin: make([]uint8, keys*simNeighbors),
++		recent: make([]bool, keys), prov: make([]bool, keys),
++		poolK: 3, pool: make([]uint32, keys*3), poolDist: make([]float32, keys*3), poolN: make([]uint8, keys),
++	}
++
++	// The deposit of 0 keeps the 3 nearest by code, once each, never itself.
++	require.True(t, h.poolOffer(0, 1, 0.5))
++	require.True(t, h.poolOffer(0, 2, 0.3))
++	require.False(t, h.poolOffer(0, 2, 0.1), "a vector already there")
++	require.False(t, h.poolOffer(0, 0, 0.0), "itself")
++	require.False(t, h.poolOffer(0, 3, float32(math.NaN())))
++	require.True(t, h.poolOffer(0, 3, 0.4))
++	require.False(t, h.poolOffer(0, 4, 0.6), "farther than the farthest of a full deposit")
++	require.True(t, h.poolOffer(0, 5, 0.2), "nearer: it takes the place of the farthest, 1")
++	h.recent[0] = true
++	require.ElementsMatch(t, []uint32{2, 3, 5}, h.listOf(0))
++	h.prov[0] = true
++	require.Empty(t, h.listOf(0), "on its provisional list, the votes read its list")
++
++	// An old vector with a full list of 2: it takes an offer decided by code
++	// below its worst, and keeps it at the distance given to store.
++	h.capacity[6] = 2
++	require.True(t, h.offer(6, 1, 0.5, false))
++	require.True(t, h.offer(6, 2, 0.7, false))
++	require.False(t, h.accepts(6, 3, 0.8), "by code no nearer than its worst")
++	require.False(t, h.accepts(6, 2, 0.1), "already in its list")
++	require.True(t, h.accepts(6, 3, 0.6))
++	require.True(t, h.offerAt(6, 3, 0.6, 0.9, false), "decided at 0.6, below the worst 0.7")
++	require.Equal(t, []uint32{1, 3}, s.to[6*simNeighbors:6*simNeighbors+2])
++	require.Equal(t, []float32{0.5, 0.9}, s.dist[6*simNeighbors:6*simNeighbors+2], "kept at its exact distance, in order")
++	require.False(t, h.offerAt(6, 4, 0.95, 0.1, false), "decided at 0.95, above the worst 0.9")
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+index a6c3027f14..036c6e41aa 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+@@ -265,7 +265,8 @@ func (h *simHeal) isCrossed(p, q uint32, rank int) bool {
+ // vote counts the votes of every open posting, those of h.order: each of its
+ // recent vectors votes for the postings that hold the entries of its list,
+ // the provisional one at first, and for the postings that hold the entries of
+-// those entries; its own posting takes no vote. The postings voted for are
++// those entries; its own posting takes no vote. Crossing by code, the list of
++// a recent vector is its deposit (listOf). The postings voted for are
+ // left the most voted first, and of two with as many the nearer by centroid.
+ // What each recount read is counted on the side (simHeal2), and decides
+ // nothing.
+@@ -302,7 +303,7 @@ func (h *simHeal) vote() {
+ 				if !h.recent[v] {
+ 					continue
+ 				}
+-				for _, u := range s.to[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])] {
++				for _, u := range h.listOf(v) {
+ 					// The counters: a recent entry's list is in the memory of
+ 					// the worker, an old one's is read from its edges row.
+ 					if h.recent[u] {
+@@ -314,14 +315,14 @@ func (h *simHeal) vote() {
+ 							rows = append(rows, q)
+ 						}
+ 					}
+-					second += int64(h.held[u])
++					second += int64(len(h.listOf(u)))
+ 					if q := postingOf[u]; q != p {
+ 						if counts[q] == 0 {
+ 							touched = append(touched, q)
+ 						}
+ 						counts[q]++
+ 					}
+-					for _, w := range s.to[int(u)*simNeighbors : int(u)*simNeighbors+int(h.held[u])] {
++					for _, w := range h.listOf(u) {
+ 						if q := postingOf[w]; q != p {
+ 							if counts[q] == 0 {
+ 								touched = append(touched, q)
+@@ -1136,6 +1137,13 @@ func TestSimHealPart2(t *testing.T) {
+ 		{name: "0.5:hoy:16:batch=32/8", want: simHealArm{
+ 			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, BatchN: 32, BatchM: 8,
+ 		}},
++		{name: "0.5:hoy:16:batch=100:code32", want: simHealArm{
++			Theta: 0.5, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, BatchF: 100, CodeK: 32,
++		}},
++		{name: "0:hoy:16:votes:complete=16/1:code16", want: simHealArm{
++			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
++			CompleteM: 1, CodeK: 16,
++		}},
+ 	}
+ 	for _, test := range arms {
+ 		test.want.Name = test.name
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+index 0ebb3956cc..41417e66eb 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+@@ -108,7 +108,13 @@ const (
+ // completed with the rule of the batch just before it settles: F per cent of
+ // them drawn by a hash of their id, or the badly covered by the detection of
+ // complete=N/m (BatchF; BatchN, BatchM). A threshold of 0 settles a posting
+-// only after a block of its own that puts no entry at all.
++// only after a block of its own that puts no entry at all. With codeK (code16,
++// code32) the blocks cross by code (bench-report.md, "cruzar por código"): no
++// pair of a block is compared exactly; what is offered to a recent vector goes
++// to its deposit of K by distance by code (CodeK), read exactly into its list
++// when it settles, and what is offered to an old one is decided by its
++// distance by code and, when it goes in, read exactly and kept with its exact
++// distance (simHeal.crossByCode).
+ type simHealArm struct {
+ 	Name      string  `json:"arm"`
+ 	Theta     float64 `json:"theta"`
+@@ -132,6 +138,7 @@ type simHealArm struct {
+ 	BatchF         int `json:"batchPercent,omitempty"`
+ 	BatchN         int `json:"batchNearest,omitempty"`
+ 	BatchM         int `json:"batchMissing,omitempty"`
++	CodeK          int `json:"codeKeep,omitempty"`
+ }
+ 
+ // batch tells an arm that completes with the rule of the batch.
+@@ -147,7 +154,7 @@ func parseSimHealArm(t *testing.T, name string) simHealArm {
+ 	}
+ 	// The words after the numbers, in any order.
+ 	holes, pairs, completeN, completeM := simHealHolesEdges, "", 0, 0
+-	batchF, batchN, batchM := 0, 0, 0
++	batchF, batchN, batchM, codeK := 0, 0, 0, 0
+ words:
+ 	for len(parts) > 2 {
+ 		last := parts[len(parts)-1]
+@@ -162,19 +169,25 @@ words:
+ 			completeN, completeM = n, m
+ 		case batch:
+ 			batchF, batchN, batchM = f, bn, bm
++		case strings.HasPrefix(last, "code"):
++			k, err := strconv.Atoi(strings.TrimPrefix(last, "code"))
++			require.NoError(t, err, "arm %s: codeK", name)
++			require.True(t, k >= 1 && k <= simHealMaxCodeK, "arm %s: a deposit of 1 to %d by code", name, simHealMaxCodeK)
++			codeK = k
+ 		default:
+ 			break words
+ 		}
+ 		parts = parts[:len(parts)-1]
+ 	}
+ 	require.True(t, len(parts) >= 2 && len(parts) <= 4,
+-		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m|:batch=F|:batch=N/m][:held16|:edgeholes], or "+
++		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m|:batch=F|:batch=N/m][:codeK][:held16|:edgeholes], or "+
+ 			"own:ef[:old|:wide]", name)
+ 	require.False(t, completeN > 0 && (batchF > 0 || batchN > 0), "arm %s: complete= or batch=, not both", name)
+ 	arm := simHealArm{
+ 		Name: name, Kernel: parts[1], G: 8, Keep: 32, Holes: holes, Pairs: pairs, CompleteN: completeN, CompleteM: completeM,
+-		BatchF: batchF, BatchN: batchN, BatchM: batchM,
++		BatchF: batchF, BatchN: batchN, BatchM: batchM, CodeK: codeK,
+ 	}
++	require.False(t, codeK > 0 && arm.Kernel == "cc", "arm %s: crossing by code is with the kernel of today", name)
+ 	var err error
+ 	arm.Theta, err = strconv.ParseFloat(parts[0], 64)
+ 	require.NoError(t, err, "arm %s", name)
+@@ -246,6 +259,9 @@ type simHealBlock struct {
+ 	Entered     int64
+ 	OwnEntered  int64
+ 	Nanos       int64
++	// InverseReads is, crossing by code, the exact vectors read for entries
++	// that went into the lists of old vectors.
++	InverseReads int32
+ }
+ 
+ // simHealTask is a block of a round of part 1: its postings, the seed first,
+@@ -356,6 +372,13 @@ type simHeal struct {
+ 	extra       [][]uint32
+ 	justSettled []uint32
+ 	p2          simHeal2
++	// pool, poolDist and poolN are, in an arm that crosses by code
++	// (simHealArm.CodeK), the deposit of every recent vector: poolK entries a
++	// doc id, their distances by code, and how many it has.
++	pool     []uint32
++	poolDist []float32
++	poolN    []uint8
++	poolK    int
+ 	// stamp holds arrival for the postings the arrival at hand reopened, hit
+ 	// tells the postings a removal takes members from, and clock is the place
+ 	// in the order of arrival of the next vector to come.
+@@ -467,6 +490,16 @@ func (h *simHeal) start(arm simHealArm, first int) {
+ 	h.arm, h.cc, h.keep = arm, arm.Kernel == "cc", arm.Keep
+ 	h.anyPair = arm.Pairs == simHealPairsVotes || arm.CompleteN > 0 || arm.BatchN > 0
+ 	h.justSettled = h.justSettled[:0]
++	h.poolK = arm.CodeK
++	if h.poolK > 0 {
++		if len(h.pool) != s.keys*h.poolK {
++			h.pool, h.poolDist = make([]uint32, s.keys*h.poolK), make([]float32, s.keys*h.poolK)
++		}
++		if len(h.poolN) != s.keys {
++			h.poolN = make([]uint8, s.keys)
++		}
++		clear(h.poolN)
++	}
+ 	for p := range h.extra {
+ 		h.extra[p] = h.extra[p][:0]
+ 	}
+@@ -548,6 +581,9 @@ func (h *simHeal) arrive(t *testing.T, ids []uint32) simHealArrival {
+ 		h.clock++
+ 		s.deg[v], h.held[v], h.capacity[v] = 0, 0, 0
+ 		h.present[v], h.recent[v], h.mark[v] = true, true, true
++		if h.poolK > 0 {
++			h.poolN[v] = 0
++		}
+ 		if h.stamp[q] != h.arrival {
+ 			h.stamp[q] = h.arrival
+ 			h.reopen(q)
+@@ -729,11 +765,19 @@ func (h *simHeal) remove(ids []uint32) simHealRemoval {
+ // farthest entry, edge or not, wherever it is: the lists of today are not all
+ // in the order of their exact distances. It tells whether u went in.
+ func (h *simHeal) offer(v, u uint32, d float32, own bool) bool {
++	return h.offerAt(v, u, d, d, own)
++}
++
++// offerAt is offer with the decision taken at one distance, decide, and the
++// entry kept at another, store: in an arm that crosses by code an offer to the
++// list of an old vector is decided by its distance by code and, when it goes
++// in, kept with its exact one.
++func (h *simHeal) offerAt(v, u uint32, decide, store float32, own bool) bool {
+ 	s := h.s
+ 	n, deg, base := int(h.held[v]), int(s.deg[v]), int(v)*simNeighbors
+ 	row, dists := s.to[base:base+simNeighbors], s.dist[base:base+simNeighbors]
+ 	origin := h.origin[base : base+simNeighbors]
+-	if d != d {
++	if decide != decide || store != store {
+ 		return false
+ 	}
+ 	out := -1
+@@ -747,7 +791,7 @@ func (h *simHeal) offer(v, u uint32, d float32, own bool) bool {
+ 				out = i
+ 			}
+ 		}
+-		if d >= dists[out] {
++		if decide >= dists[out] {
+ 			return false
+ 		}
+ 	}
+@@ -769,13 +813,13 @@ func (h *simHeal) offer(v, u uint32, d float32, own bool) bool {
+ 	if own {
+ 		from, at = deg, n
+ 	}
+-	for at > from && dists[at-1] > d {
++	for at > from && dists[at-1] > store {
+ 		at--
+ 	}
+ 	copy(row[at+1:n+1], row[at:n])
+ 	copy(dists[at+1:n+1], dists[at:n])
+ 	copy(origin[at+1:n+1], origin[at:n])
+-	row[at], dists[at], origin[at] = u, d, simHealByBlocks
++	row[at], dists[at], origin[at] = u, store, simHealByBlocks
+ 	if !own {
+ 		deg++
+ 	}
+@@ -1043,6 +1087,12 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 			if !ranked {
+ 				continue
+ 			}
++			if h.poolK > 0 {
++				if err := h.crossByCode(w, &blk, la, j, n, vector); err != nil {
++					return blk, err
++				}
++				continue
++			}
+ 			if w.used[la] != w.gen {
+ 				w.used[la] = w.gen
+ 				blk.VectorsUsed++
+@@ -1134,6 +1184,9 @@ func (h *simHeal) settles(entries int64, recent uint32, pairs int32) bool {
+ // completed first, still recent (completeBatch).
+ func (h *simHeal) settle(p uint32, exhausted bool) {
+ 	s := h.s
++	if h.poolK > 0 {
++		h.flushPools(p)
++	}
+ 	if h.arm.batch() {
+ 		h.completeBatch(p)
+ 	}
+@@ -1245,9 +1298,16 @@ type simHealWork struct {
+ 	CompleteExact   int64   `json:"completionExactDistances,omitempty"`
+ 	CompleteEntered int64   `json:"completionEntriesEntered,omitempty"`
+ 	CompleteDetect  float64 `json:"completionDetectSeconds,omitempty"`
+-	OwnSearches     int64   `json:"ownSearches,omitempty"`
+-	OwnSearchCPU    float64 `json:"ownSearchCpuSeconds,omitempty"`
+-	OwnAdded        int64   `json:"ownSearchesThatDidNotLoadTheirPosting,omitempty"`
++	// An arm that crosses by code (simHealArm.CodeK): the exact vectors read
++	// for the entries that went into the lists of old vectors, those read when
++	// the deposits of the recent vectors were read on settling, and the CPU of
++	// the latter, user and system, apart from that of the blocks.
++	CodeInverseReads int64   `json:"codeInverseReads,omitempty"`
++	CodeSettleReads  int64   `json:"codeSettleReads,omitempty"`
++	CodeSettleCPU    float64 `json:"codeSettleCpuSeconds,omitempty"`
++	OwnSearches      int64   `json:"ownSearches,omitempty"`
++	OwnSearchCPU     float64 `json:"ownSearchCpuSeconds,omitempty"`
++	OwnAdded         int64   `json:"ownSearchesThatDidNotLoadTheirPosting,omitempty"`
+ 	// The rule of coverage of an arm by own searches.
+ 	OwnHealing *simDemandHealing `json:"ownHealing,omitempty"`
+ 	OwnDetect  float64           `json:"ownNearestPostingsSeconds,omitempty"`
+@@ -1299,6 +1359,7 @@ func (w *simHealWork) add(b *simHealBlock, seedPairs int32, seedEntered int64) {
+ 	w.ExactDists += b.ExactDists
+ 	w.Entered += b.Entered
+ 	w.OwnEntered += b.OwnEntered
++	w.CodeInverseReads += int64(b.InverseReads)
+ 	w.BlockSeconds += float64(b.Nanos) / 1e9
+ }
+ 
+@@ -1728,7 +1789,7 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 		}
+ 		seconds := cpuSeconds
+ 		if work != nil {
+-			seconds += work.CPUUser + work.CPUSystem + work.CompleteCPU + work.OwnSearchCPU
++			seconds += work.CPUUser + work.CPUSystem + work.CompleteCPU + work.OwnSearchCPU + work.CodeSettleCPU
+ 		}
+ 		return 1e3 * seconds / float64(arrived)
+ 	}
+@@ -1834,7 +1895,7 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 		}
+ 		work.Seconds += time.Since(stepped).Seconds()
+ 		cp := measure(label, "healed", burst, work, all)
+-		cpuSeconds += work.CPUUser + work.CPUSystem + work.CompleteCPU + work.OwnSearchCPU
++		cpuSeconds += work.CPUUser + work.CPUSystem + work.CompleteCPU + work.OwnSearchCPU + work.CodeSettleCPU
+ 		loads += work.Loads + work.CompleteLoads
+ 		last = label
+ 

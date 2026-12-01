@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, y la variante por demanda y la mirada barata el 1 de diciembre a las 00:11.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, la variante por demanda y la mirada barata el 1 de diciembre a las 00:11, y los cuatro brazos de cruzar por código a las 05:00.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -38,6 +38,7 @@
 - **Construir el índice entero por bloques no llega:** a 10M queda un 37 % y un 185 % por encima en cargas tras cruzar cada posting con sus 256 vecinos.
 - **En régimen sostenido, a 1M, el sanado por bloques completa la calidad con dos formas** (la investigación del 30, partes 1 y 2). Los bloques por centroide solos se quedan entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Completan las dos formas que miran alrededor de cada vector. La regla del lote para todos los recientes cuesta 5.8 ms de CPU por vector y carga tanto como un insert de hoy. Los votos por aristas con umbral 0, más completar a los mal cubiertos, cuestan 6.8 ms y cargan un quinto. Las búsquedas propias del trabajador no completan con menos CPU que un insert de hoy.
 - **La variante por demanda, a 1M, no gana a los bloques por centroide** (1 de diciembre). Desde el 5 % y el 10 % reciente todas acaban dentro de la puerta, y los bloques por centroide acaban con menos CPU, 2.2 ms por vector. Desde cero no llega ninguna. Las queries reales solas sanan el 99 % en una vuelta, pero un puñado de búsquedas desbocadas se lleva la mayor parte de su CPU. **La mirada barata deja cruzar por código:** a 1M, 32 por código recogen el 0.9691 de los 16 más cercanos, y corren los cuatro brazos.
+- **Cruzar por código, a 1M, completa con las cuatro formas sin pérdida de calidad medible** (1 de diciembre). Los cruces ordenan por código y solo se leen exactos los que se quedan. Las lecturas uno a uno por vector llegado bajan de 460 a 230 con la regla del lote, y de 751 a 120 con los votos (84 con caché). La CPU queda entre un 4 % por debajo y un 8 % por encima de las formas exactas. Ahora los votos son los que menos leen, y la regla del lote la que menos CPU gasta: 5.3 ms.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -59,7 +60,7 @@
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide; siguen los cuatro brazos de cruzar por código y las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
+3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide. Cruzar por código completa con las cuatro formas y deja las lecturas en la mitad o menos; siguen las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
 4. **Las búsquedas desbocadas de los vectores lejos de todo:** qué arreglo, y si entra en la base congelada o solo en el prototipo.
 5. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 6. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
@@ -6979,6 +6980,179 @@ El 3 va en la sección del veredicto, añadido con su hora.
 **Coste y orden.** Los cuatro brazos uno tras otro en una cadena, unas 3 horas por lo que tardaron sus brazos exactos (45 y 51 minutos):
 - **antes,** el humo a 100k y la invocación exacta en pequeño a 1M;
 - **la cadena,** con la marca puesta, la espera de 15 minutos sin uso y `caffeinate`. Lo tocado se repite.
+
+#### Sanado por bloques, cruzar por código: las cuatro formas completan a 1M sin pérdida de calidad medible, y las lecturas uno a uno bajan a la mitad con la regla del lote y a un sexto con los votos (1 de diciembre a las 05:00; cadena de 00:48 a 04:35)
+
+**Estado: hecha, como se pre-registró a las 00:15 (`d595e8fde2`).**
+- **La cadena,** a 1M, de 00:48 a 04:35, con la marca puesta, la espera de 15 minutos sin uso y `caffeinate`. No se tocó nada: el Mac llevaba 11 480 s sin uso al empezar y 25 126 al acabar.
+- **Antes:**
+  - **el humo a 100k.** Los dos brazos exactos dan las mismas listas y búsquedas con el binario de las cadenas del 30 y con este, en las 27 medidas.
+  - **la invocación exacta en pequeño a 1M,** de 00:30 a 00:47, sin cortes.
+- **Los brazos exactos son los de la cadena b,** del 30 a las 14:42: otra sesión, también con la marca, la espera y `caffeinate`. La CPU se compara entre sesiones.
+- **Código, datos y lector** en `testdata/bench/block-healing/codearms/`.
+
+**Veredicto: las cuatro formas completan con la regla de la parte 2.**
+- Ninguna medida sanada queda fuera de la puerta desde b10 hasta las 20 rondas.
+- La CPU acumulada queda muy por debajo de los 9.40 ms de un insert de hoy.
+
+| brazo | CPU por vector llegado, ms | frente a su exacto | peor medida sanada desde b10: 0.95 | 0.99 | cargas a 0.95, media de r1–r20, frente a hoy | frente a su exacto | a 0.99, frente a hoy | frente a su exacto | recall con ef 20, media de r1–r20, frente a hoy | lecturas uno a uno, `routing` | `none` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| la regla del lote al 100 %, exacta (cadena b) | 5.470 | – | +2.5 % | −5.8 % | −0.4 % | – | −10.7 % | – | +0.0004 | 459.5 | 520.8 |
+| la regla del lote, forma (ii), 32 por código | 5.637 | +3.1 % | +2.9 % | −6.5 % | +0.1 % | +0.5 % | −10.8 % | −0.2 % | +0.0003 | 247.7 | 310.0 |
+| la regla del lote, forma (i), 16 por código | **5.308** | −3.0 % | +2.8 % | −5.7 % | +0.3 % | +0.7 % | −10.8 % | −0.2 % | +0.0003 | 230.0 | 291.7 |
+| votos con umbral 0 y completar, exacta (cadena b) | 6.605 | – | +2.8 % | +6.5 % | +2.3 % | – | −3.2 % | – | −0.0009 | 750.8 (720.2) | 762.4 (731.9) |
+| votos, forma (ii), 32 por código | 7.143 | +8.1 % | +2.5 % | +4.1 % | +0.6 % | −1.6 % | −8.2 % | −5.2 % | +0.0001 | 167.9 (104.1) | 182.6 (118.8) |
+| votos, forma (i), 16 por código | 6.339 | −4.0 % | +2.8 % | +7.6 % | +1.7 % | −0.6 % | −4.0 % | −0.9 % | −0.0009 | **120.2** (84.1) | 133.5 (97.4) |
+
+- **La CPU es la del coste de la parte 2:** la llegada contada, los cruces, las completaciones y la lectura de los depósitos al asentarse.
+- **Las lecturas uno a uno, por vector llegado,** son las filas de los postings cargados, más los vectores exactos de los cruces y de completar. Entre paréntesis, con la caché de la pasada de una semilla para las filas de aristas de los votos.
+- **La pérdida de recall en un recambio completo** queda en las cuatro por debajo de sus límites: entre +0.0001 y +0.0013 con ef 20, y negativa con ef 160.
+
+**Las lecturas uno a uno, por vector llegado, acumuladas en las 30 medidas sanadas,** como en la sección de las 21:22.
+
+| | lote, exacta | lote (ii) | lote (i) | votos, exacta | votos (ii) | votos (i) |
+| --- | --- | --- | --- | --- | --- | --- |
+| filas de posting, `routing` | 122.6 | 124.7 | 123.4 | 58.0 (27.5) | 99.6 (35.8) | 66.9 (30.7) |
+| filas de posting, `none` | 183.9 | 187.0 | 185.1 | 69.7 (39.1) | 114.3 (50.6) | 80.1 (44.0) |
+| vectores exactos de los cruces | 272.9 | 0 | 0 | 685.7 | 0 | 0 |
+| el depósito, al asentarse | 0 | 32.0 | 16.0 | 0 | 32.0 | 16.0 |
+| las entradas inversas que se quedan | 0 | 27.1 | 26.7 | 0 | 31.1 | 31.3 |
+| de las completaciones | 64.0 | 64.0 | 64.0 | 7.0 | 5.2 | 6.1 |
+| **total en `routing`** | **459.5** | **247.7** | **230.0** | **750.8 (720.2)** | **167.9 (104.1)** | **120.2 (84.1)** |
+| frente a su exacta | | −46.1 % | −49.9 % | | −77.6 % (−85.5 %) | −84.0 % (−88.3 %) |
+| total en `none` | 520.8 | 310.0 | 291.7 | 762.4 (731.9) | 182.6 (118.8) | 133.5 (97.4) |
+
+**La CPU, por partes:** ms por vector llegado, acumulados.
+
+| | lote, exacta | lote (ii) | lote (i) | votos, exacta | votos (ii) | votos (i) |
+| --- | --- | --- | --- | --- | --- | --- |
+| los cruces | 2.201 | 2.370 | 2.046 | 5.899 | 6.419 | 5.623 |
+| leer el depósito al asentarse | 0 | 0.022 | 0.012 | 0 | 0.022 | 0.012 |
+| completar | 2.579 | 2.555 | 2.560 | 0.016 | 0.012 | 0.014 |
+| **la del coste,** con la llegada (0.69) | **5.470** | **5.637** | **5.308** | **6.605** | **7.143** | **6.339** |
+| completa, con los votos usados y el grafo de centroides | 5.756 | 5.925 | 5.596 | 6.823 | 7.596 | 6.584 |
+| entradas por vector llegado | 73.3 | 97.7 | 80.5 | 83.6 | 113.1 | 92.9 |
+| postings cargados en bloques | 3.87 | 4.90 | 4.26 | 11.23 | 14.48 | 12.90 |
+
+**La regla del lote: cada medida sanada, frente al índice de hoy de su corrida.**
+
+| medida | 0.95: exacta | (ii) | (i) | 0.99: exacta | (ii) | (i) | recall con ef 20: exacta | (ii) | (i) | ef 160: exacta | (ii) | (i) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| b1 | −9.7 % | −9.8 % | −7.3 % | −27.2 % | −27.5 % | −27.7 % | +0.0087 | +0.0087 | +0.0084 | +0.0039 | +0.0038 | +0.0038 |
+| b2 | −6.5 % | −6.3 % | −6.3 % | −15.5 % | −15.3 % | −15.0 % | +0.0055 | +0.0061 | +0.0056 | +0.0028 | +0.0031 | +0.0031 |
+| b3 | −4.9 % | −5.0 % | −5.1 % | −24.2 % | −24.1 % | −24.1 % | +0.0045 | +0.0048 | +0.0049 | +0.0028 | +0.0029 | +0.0028 |
+| b4 | −7.9 % | −8.0 % | −7.9 % | −18.9 % | −18.5 % | −20.1 % | +0.0037 | +0.0034 | +0.0034 | +0.0020 | +0.0019 | +0.0020 |
+| b5 | −2.1 % | −2.4 % | −2.2 % | −14.5 % | −14.6 % | −12.3 % | +0.0032 | +0.0030 | +0.0030 | +0.0017 | +0.0016 | +0.0012 |
+| b6 | −2.8 % | −3.0 % | −2.9 % | −12.2 % | −10.3 % | −9.8 % | +0.0016 | +0.0019 | +0.0016 | +0.0015 | +0.0011 | +0.0011 |
+| b7 | +0.4 % | −2.3 % | −2.3 % | −8.4 % | −8.3 % | −8.3 % | +0.0012 | +0.0022 | +0.0020 | +0.0016 | +0.0012 | +0.0012 |
+| b8 | −1.7 % | +1.4 % | +1.5 % | −7.4 % | −7.4 % | −7.5 % | +0.0000 | +0.0002 | −0.0002 | +0.0013 | +0.0014 | +0.0012 |
+| b9 | +0.7 % | +0.8 % | +0.7 % | −6.8 % | −6.8 % | −6.9 % | +0.0000 | −0.0001 | −0.0006 | +0.0006 | +0.0008 | +0.0005 |
+| b10 | +2.5 % | +2.3 % | +2.3 % | −5.8 % | −6.5 % | −5.7 % | −0.0006 | −0.0010 | −0.0010 | +0.0009 | +0.0010 | +0.0008 |
+| r1 | −0.8 % | +1.8 % | −0.7 % | −8.4 % | −10.8 % | −9.0 % | −0.0003 | −0.0007 | −0.0003 | +0.0012 | +0.0014 | +0.0012 |
+| r2 | −0.8 % | +2.1 % | +2.1 % | −11.0 % | −12.1 % | −11.2 % | −0.0002 | −0.0007 | −0.0004 | +0.0015 | +0.0018 | +0.0016 |
+| r3 | −0.7 % | −0.5 % | −0.5 % | −11.6 % | −11.5 % | −10.7 % | −0.0002 | +0.0003 | +0.0005 | +0.0015 | +0.0015 | +0.0013 |
+| r4 | −0.5 % | −0.1 % | −0.2 % | −11.1 % | −11.1 % | −11.5 % | −0.0003 | −0.0003 | +0.0003 | +0.0017 | +0.0017 | +0.0016 |
+| r5 | −0.4 % | −0.1 % | −0.1 % | −10.2 % | −8.8 % | −10.1 % | +0.0001 | +0.0004 | +0.0005 | +0.0017 | +0.0018 | +0.0015 |
+| r6 | +2.3 % | +0.0 % | −0.1 % | −10.6 % | −11.5 % | −11.1 % | −0.0009 | +0.0012 | +0.0009 | +0.0022 | +0.0022 | +0.0021 |
+| r7 | −0.6 % | −0.3 % | −0.3 % | −8.2 % | −8.2 % | −8.2 % | −0.0001 | +0.0009 | +0.0010 | +0.0020 | +0.0019 | +0.0019 |
+| r8 | −0.5 % | −0.2 % | −0.2 % | −8.1 % | −9.1 % | −9.4 % | +0.0002 | +0.0011 | +0.0005 | +0.0020 | +0.0020 | +0.0020 |
+| r9 | +0.0 % | −0.1 % | +0.1 % | −9.5 % | −9.6 % | −10.0 % | +0.0010 | +0.0013 | +0.0018 | +0.0018 | +0.0016 | +0.0017 |
+| r10 | −2.7 % | −0.1 % | +0.2 % | −11.5 % | −11.0 % | −11.9 % | +0.0020 | +0.0020 | +0.0021 | +0.0020 | +0.0018 | +0.0019 |
+| r11 | −2.9 % | −3.0 % | −2.8 % | −10.0 % | −10.9 % | −11.0 % | +0.0015 | +0.0015 | +0.0014 | +0.0019 | +0.0018 | +0.0018 |
+| r12 | −0.3 % | −0.5 % | −0.3 % | −10.0 % | −10.9 % | −9.2 % | +0.0008 | +0.0005 | +0.0002 | +0.0020 | +0.0016 | +0.0015 |
+| r13 | +2.0 % | −0.5 % | −0.2 % | −10.7 % | −10.7 % | −10.7 % | −0.0009 | +0.0001 | +0.0000 | +0.0020 | +0.0016 | +0.0017 |
+| r14 | −0.5 % | −0.5 % | −0.5 % | −11.7 % | −11.9 % | −11.9 % | +0.0005 | −0.0003 | +0.0005 | +0.0019 | +0.0017 | +0.0017 |
+| r15 | −0.3 % | +2.5 % | +2.6 % | −11.8 % | −11.9 % | −12.2 % | +0.0005 | −0.0009 | −0.0004 | +0.0020 | +0.0017 | +0.0017 |
+| r16 | −0.4 % | +2.9 % | +2.6 % | −11.9 % | −9.1 % | −10.8 % | −0.0001 | −0.0004 | −0.0009 | +0.0021 | +0.0016 | +0.0017 |
+| r17 | −0.3 % | −0.2 % | +2.8 % | −11.9 % | −11.7 % | −11.7 % | +0.0010 | +0.0000 | −0.0007 | +0.0020 | +0.0017 | +0.0017 |
+| r18 | −0.6 % | −0.4 % | −0.6 % | −10.9 % | −12.7 % | −12.3 % | +0.0009 | +0.0000 | +0.0000 | +0.0019 | +0.0019 | +0.0019 |
+| r19 | −0.2 % | −0.3 % | +2.4 % | −12.3 % | −11.9 % | −11.8 % | +0.0006 | −0.0001 | −0.0004 | +0.0022 | +0.0020 | +0.0018 |
+| r20 | +0.3 % | +0.0 % | −0.1 % | −11.9 % | −10.8 % | −11.3 % | +0.0012 | +0.0008 | +0.0003 | +0.0022 | +0.0020 | +0.0021 |
+| **media de r1–r20** | **−0.4 %** | **+0.1 %** | **+0.3 %** | **−10.7 %** | **−10.8 %** | **−10.8 %** | **+0.0004** | **+0.0003** | **+0.0003** | **+0.0019** | **+0.0018** | **+0.0017** |
+
+**Los votos con umbral 0 y completar: cada medida sanada, frente al índice de hoy de su corrida.**
+
+| medida | 0.95: exacta | (ii) | (i) | 0.99: exacta | (ii) | (i) | recall con ef 20: exacta | (ii) | (i) | ef 160: exacta | (ii) | (i) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| b1 | −9.6 % | −9.5 % | −9.5 % | −27.2 % | −27.7 % | −25.5 % | +0.0083 | +0.0087 | +0.0075 | +0.0039 | +0.0042 | +0.0039 |
+| b2 | −3.8 % | −3.8 % | −5.7 % | −15.2 % | −16.5 % | −16.4 % | +0.0037 | +0.0038 | +0.0056 | +0.0030 | +0.0031 | +0.0031 |
+| b3 | −5.3 % | −5.2 % | −5.4 % | −20.2 % | −18.8 % | −22.6 % | +0.0036 | +0.0047 | +0.0047 | +0.0024 | +0.0025 | +0.0025 |
+| b4 | −5.2 % | −8.1 % | −7.3 % | −17.8 % | −18.0 % | −17.0 % | +0.0024 | +0.0035 | +0.0041 | +0.0016 | +0.0016 | +0.0017 |
+| b5 | −2.2 % | −1.9 % | −1.5 % | −9.2 % | −9.0 % | −15.2 % | +0.0021 | +0.0020 | +0.0023 | +0.0010 | +0.0010 | +0.0015 |
+| b6 | +0.7 % | +0.9 % | +0.7 % | −3.3 % | −1.6 % | −3.9 % | +0.0011 | +0.0016 | +0.0009 | +0.0002 | −0.0005 | +0.0002 |
+| b7 | +0.2 % | +0.3 % | +0.9 % | +3.0 % | +7.3 % | −1.1 % | +0.0000 | −0.0005 | −0.0004 | −0.0001 | −0.0007 | +0.0004 |
+| b8 | +1.2 % | +1.1 % | +1.5 % | −3.5 % | −2.6 % | −2.3 % | −0.0008 | −0.0006 | −0.0016 | +0.0003 | +0.0002 | +0.0001 |
+| b9 | +3.4 % | +0.8 % | +3.9 % | +3.4 % | +1.0 % | +2.8 % | −0.0011 | −0.0014 | −0.0021 | −0.0006 | −0.0003 | −0.0003 |
+| b10 | +2.0 % | +2.3 % | +2.6 % | +6.5 % | +4.1 % | +3.9 % | −0.0019 | −0.0010 | −0.0027 | −0.0004 | −0.0003 | −0.0003 |
+| r1 | +2.2 % | +2.4 % | +2.7 % | −0.3 % | −1.4 % | +7.5 % | −0.0014 | −0.0006 | −0.0022 | +0.0002 | +0.0005 | −0.0003 |
+| r2 | +2.1 % | −0.4 % | +2.4 % | −4.3 % | −3.1 % | +0.0 % | −0.0007 | +0.0002 | −0.0012 | +0.0006 | +0.0009 | −0.0001 |
+| r3 | −0.4 % | −0.4 % | +2.8 % | −3.8 % | −3.5 % | +2.6 % | −0.0001 | +0.0006 | −0.0014 | +0.0003 | +0.0004 | −0.0001 |
+| r4 | +2.1 % | −0.1 % | +2.5 % | −0.3 % | −3.5 % | +7.6 % | −0.0005 | +0.0000 | −0.0019 | +0.0002 | +0.0004 | −0.0003 |
+| r5 | +2.2 % | −0.4 % | −0.2 % | −3.3 % | −4.7 % | +2.6 % | −0.0007 | +0.0004 | +0.0001 | +0.0004 | +0.0006 | −0.0001 |
+| r6 | +2.2 % | −0.4 % | +0.1 % | −5.0 % | −9.3 % | +2.0 % | −0.0007 | +0.0011 | +0.0006 | +0.0008 | +0.0012 | +0.0001 |
+| r7 | +2.2 % | −3.2 % | +0.5 % | −4.3 % | −9.7 % | −7.3 % | −0.0006 | +0.0017 | +0.0010 | +0.0009 | +0.0016 | +0.0007 |
+| r8 | +2.0 % | −0.6 % | +2.5 % | −7.5 % | −9.1 % | −4.6 % | −0.0013 | +0.0007 | −0.0006 | +0.0007 | +0.0017 | +0.0010 |
+| r9 | +2.4 % | −0.8 % | −0.4 % | −4.3 % | −9.8 % | −8.4 % | −0.0016 | +0.0008 | +0.0002 | +0.0006 | +0.0020 | +0.0013 |
+| r10 | +2.5 % | −0.7 % | −0.5 % | −8.1 % | −11.9 % | −9.0 % | −0.0004 | +0.0008 | +0.0001 | +0.0012 | +0.0023 | +0.0015 |
+| r11 | +2.4 % | −0.6 % | −0.5 % | −4.1 % | −10.7 % | −6.5 % | −0.0005 | +0.0007 | +0.0003 | +0.0008 | +0.0019 | +0.0009 |
+| r12 | +2.5 % | +2.5 % | +2.5 % | −2.3 % | −8.4 % | −4.5 % | −0.0011 | −0.0005 | −0.0008 | +0.0006 | +0.0016 | +0.0008 |
+| r13 | +2.4 % | +2.3 % | +2.6 % | −2.7 % | −8.0 % | −9.4 % | −0.0014 | −0.0009 | −0.0006 | +0.0007 | +0.0015 | +0.0012 |
+| r14 | +2.5 % | +2.0 % | +2.3 % | −3.2 % | −10.2 % | −10.3 % | −0.0006 | −0.0011 | −0.0015 | +0.0006 | +0.0016 | +0.0011 |
+| r15 | +2.3 % | +2.3 % | +2.2 % | +0.0 % | −10.8 % | −10.2 % | −0.0011 | −0.0005 | −0.0026 | +0.0005 | +0.0017 | +0.0012 |
+| r16 | +2.8 % | +2.2 % | +1.8 % | +0.0 % | −10.2 % | −7.1 % | −0.0008 | −0.0005 | −0.0024 | +0.0005 | +0.0015 | +0.0009 |
+| r17 | +2.7 % | +2.4 % | +2.6 % | +0.0 % | −11.1 % | −8.9 % | −0.0008 | −0.0004 | −0.0014 | +0.0005 | +0.0019 | +0.0011 |
+| r18 | +2.8 % | −0.6 % | +2.6 % | −3.6 % | −10.8 % | −4.9 % | −0.0009 | +0.0000 | −0.0013 | +0.0007 | +0.0015 | +0.0011 |
+| r19 | +2.4 % | +1.9 % | +2.8 % | −3.0 % | −9.3 % | −6.1 % | −0.0013 | −0.0009 | −0.0015 | +0.0006 | +0.0013 | +0.0010 |
+| r20 | +2.8 % | +2.1 % | +2.3 % | −4.1 % | −8.8 % | −6.1 % | −0.0007 | −0.0005 | −0.0015 | +0.0007 | +0.0015 | +0.0011 |
+| **media de r1–r20** | **+2.3 %** | **+0.6 %** | **+1.7 %** | **−3.2 %** | **−8.2 %** | **−4.0 %** | **−0.0009** | **+0.0001** | **−0.0009** | **+0.0006** | **+0.0014** | **+0.0007** |
+
+**Cómo se lee** (*mío*).
+- **La calidad: ninguna forma pierde nada medible a 1M.**
+  - **Con la regla del lote,** las medias de las rondas quedan como mucho un 0.7 % por encima de su exacta a 0.95, y un 0.2 % por debajo a 0.99. El recall con ef 20, igual a 0.0001.
+  - **Esas diferencias son menores que el salto de un mismo brazo entre dos medidas seguidas:** la exacta va de −2.9 % a +2.3 % a 0.95 en las rondas.
+  - **Con los votos, las dos formas quedan mejor que su exacta:** la (ii), un 1.6 % a 0.95 y un 5.2 % a 0.99; la (i), un 0.6 % y un 0.9 %.
+- **Lo que gana la (ii) con los votos no viene del código.** Su depósito de 32 recibe más entradas antes de asentarse (113 por vector llegado frente a 84), y sus votos leen 32 entradas por reciente. Hace más bloques: carga 14.5 postings por vector frente a 11.2, un 29 % más. Más cruces, mejores listas.
+- **Lo que pierde un cruce no llega a las cargas.** La mirada barata decía que la (i) se queda con el 81 % de los 16 más cercanos de un cruce, y la (ii) con el 97 %. Mi lectura es que lo que no recoge un cruce lo recogen los siguientes: un reciente cruza varios bloques antes de asentarse, y sus vecinos antiguos lo vuelven a ver desde su lado. No lo he medido.
+- **La respuesta a la pregunta del usuario de las 21:2x,** cuánta calidad pierde cada forma y cuántas lecturas ahorra:
+  - **Calidad, a 1M:** ninguna medible.
+  - **Lecturas uno a uno:** la regla del lote ahorra un 46 % con la (ii) y un 50 % con la (i); los votos, un 78 % y un 84 %. Con la caché de la pasada de una semilla, los votos ahorran un 86 % y un 88 %.
+- **El orden de las lecturas se da la vuelta.**
+  - **A las 21:22, uno a uno,** la regla del lote leía menos que los votos: 460 frente a 751.
+  - **Ahora los votos con la (i) leen 120,** y 84 con la caché, frente a las 230 de la regla del lote con la (i).
+  - **A la regla del lote le quedan** sus 64 exactos de completar y sus 123 filas.
+  - **A los votos con la (i) les quedan** 67 filas, 16 lecturas al asentarse, 31 entradas inversas y 6 de completar.
+- **La CPU:**
+  - **las formas (i) cuestan menos que su exacta:** un 3.0 % la regla del lote y un 4.0 % los votos. Los cruces ya no comparan exactos.
+  - **Las (ii) cuestan más:** un 3.1 % y un 8.1 %, porque hacen más bloques.
+  - **Leer el depósito al asentarse cuesta 0.012 y 0.022 ms por vector,** unos 700 ns por lectura, en memoria. En disco, lo que pesa es la latencia de la lectura, y eso va en el coste con lecturas, que sigue pendiente.
+  - **La comparación es entre sesiones:** el mismo binario da las mismas listas, pero la CPU de las exactas es de la cadena del 30.
+- **Las más baratas de las que completan:**
+  - **en CPU,** la regla del lote con la (i): 5.308 ms;
+  - **en lecturas uno a uno,** los votos con la (i): 120.2, y 84.1 con la caché, con 6.339 ms.
+- **El tiempo de pared de los votos con la (ii):** 77 minutos, frente a los 51 de su exacta.
+  - **Viene del recuento entero de los votos del simulador.** Cada ronda recuenta los votos de todos los postings abiertos, también los que no son semilla en ella (sección de las 13:47 del 30). Con depósitos de 32 son 20 520 s de CPU frente a 8 369; con la (i), 10 214.
+  - **El coste solo cuenta los recuentos que planifican un bloque,** como dice la regla de la parte 2: 0.40 ms por vector llegado frente a 0.16.
+
+**Frente a lo que esperaba.**
+- **La forma (ii):**
+  - **completa con los dos brazos:** sí.
+  - **cargas a 0.95 de 0 a +3 % sobre su exacta:** con la regla del lote, +0.5 %, dentro. Con los votos, −1.6 %, por debajo: mejor de lo que esperaba.
+  - **el recall con ef 20 a menos de 0.002 de su exacta:** sí, −0.0001 y +0.0010.
+- **La forma (i):**
+  - **con la regla del lote, completa:** sí.
+  - **con los votos, en el borde, de +2 a +6 % sobre su exacta:** no. Queda un 0.6 % mejor, y su peor medida a 0.95 es +2.8 %.
+- **Las lecturas,** las cuatro por encima de lo que estimé:
+  - **la regla del lote,** 230 y 248 frente a unas 215 y 230;
+  - **los votos,** 120 y 168 frente a unas 95 y 110.
+  - **Las causas:**
+    - las entradas inversas, de 27 a 31 por vector llegado, el doble de las que conté;
+    - y con la (ii), los votos que leen el depósito entero leen más filas de aristas: 99.6 sin caché frente a 58.0.
+- **La CPU, de −10 a +20 % sobre su exacta:** dentro, las cuatro.
+
+**Lo que sigue,** por los pre-registros.
+- **Las cuatro formas entran como candidatas** en la recomendación de forma, al cerrar las partes 1 a 4, cada una con su coste con lecturas, no pre-registrado.
+- **A 10M corren las cuatro,** en la fase de 10M, porque completan a 1M. Allí la mirada barata ya dice que el código ordena peor: con K = 32 se pierde el 15 % de los 16 más cercanos de un cruce.
+- **Las partes 3 y 4:** su enmienda va antes de compilar, con qué formas corren y lo que cuesta correrlas.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

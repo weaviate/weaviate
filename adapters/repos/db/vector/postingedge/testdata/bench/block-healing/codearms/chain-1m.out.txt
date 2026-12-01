@@ -1,0 +1,10 @@
+== 00:48:11 waiting for 900 s of idle (now 11480 s)
+== 2026-12-01 00:48:11 idle for 11480 s
+== no deadline
+== 2026-12-01 00:48:13 codearms: 0.5:hoy:16:batch=100:code32,0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code32,0:hoy:16:votes:complete=16/1:code16 (idle 11481 s)
+codearms exit 0
+reader exit 0 (     591 lines in /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/1m/codearms.md)
+--- PASS: TestSimHeal (13643.98s)
+PASS
+== 2026-12-01 04:35:37 1M: no arm touched
+== 2026-12-01 04:35:37 1M, part 2 (codearms) done (idle 25126 s)

@@ -1,0 +1,93 @@
+#!/bin/bash
+# The healing by blocks, crossing by code: the four arms (bench-report.md,
+# pre-registered on 2026-12-01 at 00:15 by the user's order, after the cheap
+# look). It drives part2.sh and the binary heal/heal.test built from the
+# diagnostic branch with simHealArm.CodeK; heal/heal-cb31.test is the binary
+# of the chains of the 30th, kept to check that nothing else changed.
+# Usage: codearms.sh <step> [...]
+#   smoke    over a clone of the index of 100k: the two exact arms with the
+#            binary of then and with this one (they have to give the same
+#            lists and searches), the four arms by code, their counters, and
+#            the reader; not timed, refused while a timed measure is on
+#   mini1m   the exact invocation of the chain at 1M, in small: one burst and
+#            one round, the arms not run again (part2.sh, its marker and its
+#            idle wait); results heal/1m/codearms-mini.*
+#   run1m    the timed chain at 1M (part2.sh part2-1m): results
+#            heal/1m/codearms.*. Run both under caffeinate -i -s.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=$S/heal
+B=$W/heal.test
+OLD=$W/heal-cb31.test
+PK=adapters/repos/db/vector/postingedge
+P=$S/diag/src/$PK
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+EXACT=0.5:hoy:16:batch=100,0:hoy:16:votes:complete=16/1
+ARMS=0.5:hoy:16:batch=100:code32,0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code32,0:hoy:16:votes:complete=16/1:code16
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+small() { # binary out-json arms
+  local bin=$1 out=$2 arms=$3
+  date "+== %Y-%m-%d %H:%M:%S $(basename $bin) ${out##*/}: $arms"
+  : > $out
+  (cd $P && env -u PE_DENSE PE_DATASET=$D10 PE_DIR=$W/smoke-codearms/clone/index PE_OUT=$out PE_QUERIES=300 \
+    PE_HEAL="$arms" PE_HEAL_BURSTS=10 PE_HEAL_SHARE=0.05 PE_HEAL_ROUNDS=3 PE_DEADLINE=0 PE_EXACT=1 PE_HEAL_CPU_MS=9.4 \
+    PE_ARRIVAL_MS=0.69 $bin -test.run '^TestSimHeal$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, ' ${out%.json}.log
+}
+
+for step in "$@"; do
+  case $step in
+  smoke)
+    quiet
+    [ -x $B ] && [ -x $OLD ] || { echo "no $B or $OLD"; exit 4; }
+    mkdir -p $W/smoke-codearms/clone
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-codearms/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke-codearms/clone/index || exit 3
+    (cd $P && $B -test.run '^TestSimHeal(Offer|Settle|Part2|Pool)$' -test.v > $W/smoke-codearms/pieces.log 2>&1)
+    echo "pieces exit $?"
+    small $OLD $W/smoke-codearms/old.json $EXACT
+    small $B $W/smoke-codearms/new.json $EXACT
+    echo "the exact arms, this binary against the one of then:"
+    python3 -I -B $W/part2.py $W/smoke-codearms/new.json --same $W/smoke-codearms/old.json
+    small $B $W/smoke-codearms/code.json $ARMS
+    python3 -I -B $W/part2.py $W/smoke-codearms/code.json --size 100k --dump $W/smoke-codearms/code-points.json > $W/smoke-codearms/code.md 2>&1
+    echo "reader exit $? ($(wc -l < $W/smoke-codearms/code.md) lines)"
+    python3 -I -B - $W/smoke-codearms/code.json $W/smoke-codearms/new.json <<'PY'
+import json, sys
+code, exact = (json.load(open(p)) for p in sys.argv[1:3])
+def last_work(arm):
+    cps = [cp for cp in arm["checkpoints"] if cp.get("phase") == "healed"] or arm["checkpoints"]
+    return cps[-1]
+for d in (exact, code):
+    for arm in d["arms"]:
+        cp = last_work(arm)
+        w = cp.get("work") or {}
+        print("%-42s %-6s settle reads %s inverse reads %s settle cpu %s exact %s code %s entered %s cpu so far %s" % (
+            arm["arm"], cp.get("label"), w.get("codeSettleReads"), w.get("codeInverseReads"), w.get("codeSettleCpuSeconds"),
+            w.get("exactDistances"), w.get("codeDistances"), w.get("entriesEntered"), cp.get("cpuMsAVectorArrivedSoFar")))
+PY
+    find /private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad/heal/smoke-codearms/clone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  mini1m)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    PART2_1M_ARMS=$ARMS PART2_NAME=codearms-mini PART2_BURSTS=1 PART2_ROUNDS=1 PART2_NO_AGAIN=1 bash $W/part2.sh part2-1m
+    ;;
+  run1m)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    PART2_1M_ARMS=$ARMS PART2_NAME=codearms bash $W/part2.sh part2-1m
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done
