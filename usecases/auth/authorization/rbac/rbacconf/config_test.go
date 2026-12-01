@@ -74,7 +74,7 @@ func TestIsRoot(t *testing.T) {
 			name: "bare claim matches a root group configured with the prefix",
 			cfg: func() Config {
 				c := Config{RootGroups: []string{"group:admins"}}
-				c.TrimGroupPrefixes()
+				c.NormalizeGroups()
 				return c
 			}(),
 			username: "carol",
@@ -86,6 +86,27 @@ func TestIsRoot(t *testing.T) {
 			cfg:      Config{RootGroups: []string{"admins"}},
 			username: "carol",
 			groups:   []string{"group:admins"},
+			want:     true,
+		},
+		{
+			name:     "doubly prefixed root group matches its own spelling",
+			cfg:      Config{RootGroups: []string{"group:group:ops"}},
+			username: "carol",
+			groups:   []string{"group:group:ops"},
+			want:     true,
+		},
+		{
+			name:     "doubly prefixed root group does not match a singly prefixed claim",
+			cfg:      Config{RootGroups: []string{"group:group:ops"}},
+			username: "carol",
+			groups:   []string{"group:ops"},
+			want:     false,
+		},
+		{
+			name:     "prefix-only root group matches its own spelling",
+			cfg:      Config{RootGroups: []string{"group:"}},
+			username: "carol",
+			groups:   []string{"group:"},
 			want:     true,
 		},
 		{
@@ -129,7 +150,7 @@ func TestConfigIsRootUser(t *testing.T) {
 	}
 }
 
-func TestTrimGroupPrefixes(t *testing.T) {
+func TestNormalizeGroups(t *testing.T) {
 	tests := []struct {
 		name        string
 		cfg         Config
@@ -165,7 +186,16 @@ func TestTrimGroupPrefixes(t *testing.T) {
 			wantTrimmed: []string{"group:a", "group:b", "group:c"},
 		},
 		{
-			name: "bare, embedded, blank and doubly prefixed entries untouched",
+			name: "blank entries dropped from every list",
+			cfg: Config{
+				RootGroups:     []string{"admins", ""},
+				ReadOnlyGroups: []string{"  ", "readers"},
+				MetadataGroups: []string{""},
+			},
+			want: Config{RootGroups: []string{"admins"}, ReadOnlyGroups: []string{"readers"}, MetadataGroups: []string{}},
+		},
+		{
+			name: "bare, embedded, prefix-only and doubly prefixed entries untouched",
 			cfg:  Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
 			want: Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
 		},
@@ -178,7 +208,7 @@ func TestTrimGroupPrefixes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.wantTrimmed, tt.cfg.TrimGroupPrefixes())
+			assert.Equal(t, tt.wantTrimmed, tt.cfg.NormalizeGroups())
 			assert.Equal(t, tt.want, tt.cfg)
 		})
 	}

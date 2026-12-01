@@ -598,7 +598,7 @@ func TestRevokeRoleFromGroupForbidden(t *testing.T) {
 				ReadOnlyGroups: []string{"viewer-root-group", "group:prefixed-viewer-group"},
 				MetadataGroups: []string{"metadata-group", "group:prefixed-metadata-group"},
 			}
-			rbacconfig.TrimGroupPrefixes()
+			rbacconfig.NormalizeGroups()
 			h := &authZHandlers{
 				authorizer: authorizer,
 				controller: controller,

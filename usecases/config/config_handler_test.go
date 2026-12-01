@@ -601,6 +601,13 @@ func TestLoadConfigTrimsRbacGroupPrefixes(t *testing.T) {
 			wantRoot:     []string{"admins"},
 			wantReadOnly: []string{"readers"},
 		},
+		{
+			name:         "trailing comma leaves no blank entry",
+			rootEnv:      "admins,",
+			readOnlyEnv:  "readers",
+			wantRoot:     []string{"admins"},
+			wantReadOnly: []string{"readers"},
+		},
 	}
 
 	for _, tt := range tests {
