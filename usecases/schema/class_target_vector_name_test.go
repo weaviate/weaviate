@@ -267,6 +267,56 @@ func TestUpdateClass_StoredInvalidTargetVectorNameConfirmedByLeader(t *testing.T
 	}
 }
 
+// A stored name too long for its index files is kept only while the leader
+// still stores it. A lagging node must not re-introduce one the leader removed.
+func TestUpdateClass_StoredTooLongTargetVectorNameConfirmedByLeader(t *testing.T) {
+	const className = "Book"
+	long := strings.Repeat("a", 225)
+	hfresh := models.VectorConfig{
+		VectorIndexType: "hfresh",
+		Vectorizer:      map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}},
+	}
+	tests := []struct {
+		name         string
+		leaderVecs   map[string]models.VectorConfig
+		wantRejected bool
+	}{
+		{name: "leader still stores the name", leaderVecs: map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh}},
+		{name: "leader no longer stores the name", leaderVecs: map[string]models.VectorConfig{"existing": namedVectorConfig()}, wantRejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler.config.HFreshEnabled = true
+			handler.asyncIndexingEnabled = true
+			stale := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			leader := &models.Class{Class: className, VectorConfig: tt.leaderVecs, ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stale)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: leader}}, nil)
+			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class:             className,
+				Description:       "changed",
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			err := UpdateClassInternal(handler, context.Background(), className, updated)
+			if !tt.wantRejected {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "names can have at most 220 characters")
+			fakeSchemaManager.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
 // A drop the cleanup task would refuse must be refused before its marker is
 // applied, or the drop could never complete.
 func TestDeleteClassVectorIndex_NameRefusedByCleanup(t *testing.T) {
@@ -389,12 +439,14 @@ func TestTargetVectorNameTooLongForIndexType(t *testing.T) {
 	})
 
 	t.Run("a stored hfresh name over the limit is kept", func(t *testing.T) {
-		handler, _ := newHandler(t)
+		handler, fakeSchemaManager := newHandler(t)
 		long := strings.Repeat("a", 225)
 		class := &models.Class{
 			Class:        "Book",
 			VectorConfig: map[string]models.VectorConfig{long: vectorConfigOfType("hfresh")},
 		}
+		fakeSchemaManager.On("QueryReadOnlyClasses", []string{"Book"}).
+			Return(map[string]versioned.Class{"Book": {Class: class}}, nil)
 		require.NoError(t, handler.validateNewTargetVectors(class, class))
 	})
 }
