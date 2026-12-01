@@ -12,6 +12,7 @@
 package db
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,4 +97,16 @@ func TestFailedLoadOfAShardNotIdleUnloadedForgetsItsDiskCount(t *testing.T) {
 	require.Error(t, err)
 	require.EqualValues(t, -1, f.lazy.coldCount.Load())
 	restore()
+}
+
+func TestIdleUnloadWhoseContextEndsMidCaptureSavesItsFigures(t *testing.T) {
+	c := dimensionCategories()[0]
+	f := newIdleDimensionsFixture(t, false, true, true, c.class)
+	putVectors(t, f, idleDimsObjects, c.vectors)
+	ctx, cancel := context.WithCancel(testCtx())
+	f.lazy.unloadCountHook = cancel
+	require.True(t, f.lazy.TryUnload(ctx, UnloadRequest{}))
+	require.EqualValues(t, idleDimsObjects, f.lazy.coldCount.Load())
+	require.NotNil(t, f.lazy.savedDims.Load())
+	require.Equal(t, c.want, publishedDimensions(t, f))
 }
