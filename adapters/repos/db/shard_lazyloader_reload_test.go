@@ -510,3 +510,17 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+func TestDetachedReloadIsNotStartedForADoneContext(t *testing.T) {
+	f := newIdleUnloadedFixture(t)
+	calls := countLoads(f)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	shard, release, err := f.index.GetShard(ctx, f.name)
+	release()
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, shard)
+	require.Nil(t, currentReload(f.lazy))
+	require.Zero(t, calls.Load())
+	require.Nil(t, f.lazy.currentShard())
+}
