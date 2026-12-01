@@ -19,6 +19,7 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
@@ -43,27 +44,11 @@ func TestReadsAwaitTheClass(t *testing.T) {
 		"Query": func(m fakeGetManager, class string) {
 			_, _ = m.Query(ctx, principal, &QueryParams{Class: class, Limit: ptInt64(10)})
 		},
-		"AddObjectReference": func(m fakeGetManager, class string) {
-			_ = m.AddObjectReference(ctx, principal, &AddReferenceInput{Class: class, ID: id, Property: "ref", Ref: models.SingleRef{Beacon: strfmt.URI("weaviate://localhost/Other/" + id)}}, nil, "")
-		},
 		"UpdateObjectReferences": func(m fakeGetManager, class string) {
 			_ = m.UpdateObjectReferences(ctx, principal, &PutReferenceInput{Class: class, ID: id, Property: "ref"}, nil, "")
 		},
-		"DeleteObjectReference": func(m fakeGetManager, class string) {
-			_ = m.DeleteObjectReference(ctx, principal, &DeleteReferenceInput{Class: class, ID: id, Property: "ref", Reference: models.SingleRef{Beacon: strfmt.URI("weaviate://localhost/Other/" + id)}}, nil, "")
-		},
 	}
-	// the fake records every wait, and needs the class for the requests to go on
-	local := schema.Schema{Objects: &models.Schema{Classes: []*models.Class{{
-		Class: "MyClass", Properties: []*models.Property{{Name: "ref", DataType: []string{"Other"}}},
-	}}}}
-	newManager := func() fakeGetManager {
-		m := newFakeGetManager(local)
-		m.repo.On("Object", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil).Maybe()
-		m.repo.On("Exists", mock.Anything, mock.Anything).Return(false, nil).Maybe()
-		m.repo.On("Query", mock.Anything).Return([]search.Result{}, nil).Maybe()
-		return m
-	}
+	newManager := func() fakeGetManager { return newReadTestManager(nil) }
 	for name, read := range reads {
 		t.Run(name, func(t *testing.T) {
 			m := newManager()
@@ -79,9 +64,57 @@ func TestReadsAwaitTheClass(t *testing.T) {
 	}
 
 	t.Run("GetObjectClassFromName waits only for a class this node lacks", func(t *testing.T) {
-		m := newFakeGetManager(local)
+		m := newManager()
 		_, _ = m.GetObjectClassFromName(ctx, principal, "MyClass")
 		_, _ = m.GetObjectClassFromName(ctx, principal, "Created")
 		assert.Equal(t, []string{"Created"}, m.schemaManager.(*fakeSchemaManager).AwaitedClasses)
 	})
+}
+
+// TestReferenceWritesWaitBeforeReading checks adding and deleting a reference
+// wait for the class version they looked up before reading any object, which
+// this node may not have applied yet after a create through another node.
+func TestReferenceWritesWaitBeforeReading(t *testing.T) {
+	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	ctx, principal := context.Background(), &models.Principal{}
+	beacon := strfmt.URI("weaviate://localhost/Other/" + id)
+	writes := map[string]func(m fakeGetManager){
+		"AddObjectReference": func(m fakeGetManager) {
+			_ = m.AddObjectReference(ctx, principal, &AddReferenceInput{Class: "MyClass", ID: id, Property: "ref", Ref: models.SingleRef{Beacon: beacon}}, nil, "")
+		},
+		"DeleteObjectReference": func(m fakeGetManager) {
+			_ = m.DeleteObjectReference(ctx, principal, &DeleteReferenceInput{Class: "MyClass", ID: id, Property: "ref", Reference: models.SingleRef{Beacon: beacon}}, nil, "")
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			var waitedAtReads []uint64
+			m := newReadTestManager(func(fake *fakeSchemaManager) func(mock.Arguments) {
+				fake.ClassVersion = 7
+				return func(mock.Arguments) { waitedAtReads = append(waitedAtReads, fake.MaxWaitedSchemaVersion) }
+			})
+			write(m)
+			require.NotEmpty(t, waitedAtReads)
+			for _, waited := range waitedAtReads {
+				assert.Equal(t, uint64(7), waited, "waited for the class version before the read")
+			}
+		})
+	}
+}
+
+// newReadTestManager returns a manager whose local schema holds MyClass with a
+// reference property; the fake records every wait. onRead, if set, configures
+// the fake and returns what runs on each object read.
+func newReadTestManager(onRead func(*fakeSchemaManager) func(mock.Arguments)) fakeGetManager {
+	m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{{
+		Class: "MyClass", Properties: []*models.Property{{Name: "ref", DataType: []string{"Other"}}},
+	}}}})
+	run := func(mock.Arguments) {}
+	if onRead != nil {
+		run = onRead(m.schemaManager.(*fakeSchemaManager))
+	}
+	m.repo.On("Object", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(run).Return(nil, nil).Maybe()
+	m.repo.On("Exists", mock.Anything, mock.Anything).Run(run).Return(false, nil).Maybe()
+	m.repo.On("Query", mock.Anything).Return([]search.Result{}, nil).Maybe()
+	return m
 }
