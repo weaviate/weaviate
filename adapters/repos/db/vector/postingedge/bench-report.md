@@ -6,7 +6,7 @@
 
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
-*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, la variante por demanda y la mirada barata el 1 de diciembre a las 00:11, y los cuatro brazos de cruzar por código a las 05:00.*
+*Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, la variante por demanda y la mirada barata el 1 de diciembre a las 00:11, los cuatro brazos de cruzar por código a las 05:00, y la parte 4 a 1M a las 10:50.*
 
 **Dónde está cada cosa.**
 - **La base,** congelada en `8ed921ed59` (`feat/posting-edge-integration-m2`), con sus medidas definitivas hechas. Solo recibe arreglos.
@@ -39,6 +39,7 @@
 - **En régimen sostenido, a 1M, el sanado por bloques completa la calidad con dos formas** (la investigación del 30, partes 1 y 2). Los bloques por centroide solos se quedan entre un 11 y un 18 % por encima en cargas a 0.95 y entre un 28 y un 65 % a 0.99. Completan las dos formas que miran alrededor de cada vector. La regla del lote para todos los recientes cuesta 5.8 ms de CPU por vector y carga tanto como un insert de hoy. Los votos por aristas con umbral 0, más completar a los mal cubiertos, cuestan 6.8 ms y cargan un quinto. Las búsquedas propias del trabajador no completan con menos CPU que un insert de hoy.
 - **La variante por demanda, a 1M, no gana a los bloques por centroide** (1 de diciembre). Desde el 5 % y el 10 % reciente todas acaban dentro de la puerta, y los bloques por centroide acaban con menos CPU, 2.2 ms por vector. Desde cero no llega ninguna. Las queries reales solas sanan el 99 % en una vuelta, pero un puñado de búsquedas desbocadas se lleva la mayor parte de su CPU. **La mirada barata deja cruzar por código:** a 1M, 32 por código recogen el 0.9691 de los 16 más cercanos, y corren los cuatro brazos.
 - **Cruzar por código, a 1M, completa con las cuatro formas sin pérdida de calidad medible** (1 de diciembre). Los cruces ordenan por código y solo se leen exactos los que se quedan. Las lecturas uno a uno por vector llegado bajan de 460 a 230 con la regla del lote, y de 751 a 120 con los votos (84 con caché). La CPU queda entre un 4 % por debajo y un 8 % por encima de las formas exactas. Ahora los votos son los que menos leen, y la regla del lote la que menos CPU gasta: 5.3 ms.
+- **Desde cero, a igual tiempo que HFresh, los votos por código con 8 trabajadores ganan por latencia estimada** (parte 4 a 1M, exploratoria, 1 de diciembre). Cuando HFresh acaba sus inserts, el índice carga un 30 % más que el de hoy a 0.95 y un 86 % más a 0.99. Por la recta, son 1.62 ms en caliente y 5.18 en frío a 0.95, donde HFresh mide 3.40 y 51.96. Se asienta igual que el de hoy a los 480 s, 3.5 veces su último insert. La regla del lote se asienta a los 676 s, y por demanda acaba un 44 % por encima del de hoy. Con 4 trabajadores no alcanza ninguna: el atraso se alimenta a sí mismo.
 
 **Lo que falta.**
 - **Un par de 10M limpio entero:** la base se creció otra vez con el binario de `next` (340.3, donde esperaba entre 330 y 345), pero desde el séptimo millón el compresor de memoria pasó de los 3 GB que puse de regla. El par vale en los millones 1 a 6 y en el 8.
@@ -60,7 +61,7 @@
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
-3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide. Cruzar por código completa con las cuatro formas y deja las lecturas en la mitad o menos; siguen las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
+3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide. Cruzar por código completa con las cuatro formas y deja las lecturas en la mitad o menos. La parte 4 a 1M está hecha; la parte 3 corre la noche del 1 al 2. La recomendación de forma llega al cerrar las partes 1 a 4.
 4. **Las búsquedas desbocadas:** si el tope sube ya, o junto con un arreglo de la alcanzabilidad de los vectores lejos de todo (propuesta: una lista de vectores lejanos que toda búsqueda puntúa).
 5. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 6. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
@@ -7400,6 +7401,87 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **A 10M, entre 0.001 y 0.01 % de vectores desbocados:** ninguno en 500 000, por debajo. Tampoco ninguna query.
 - **En `none`, lo mismo que en `routing`:** sí, salvo que allí los 63 se encuentran a sí mismos.
 - **Las cifras publicadas, sin desbocadas:** sí.
+
+#### Sanado por bloques, parte 4 a 1M: desde cero, a igual tiempo que HFresh (resultado; cadena de 09:00 a 10:38 del 1 de diciembre, escrito a las 10:50)
+
+**Estado.**
+- **Corrió entera:** las 6 corridas pre-registradas, las dos formas (i) y por demanda con su arranque por centroide, con W = 4 y 8. Antes pasó su invocación en pequeño a 1M (`time-mini`, 4 corridas).
+- **La política es «más recientes».** La parte 3, que la elegiría, corre esta noche: el usuario pidió esta mañana la parte 4 antes. Es lo que el pre-registro dice si ninguna gana.
+- **Nadie usó el Mac durante la cadena:** la espera de 15 minutos y el muestreo de uso no tocan ninguna corrida.
+- **Lo que sí corrió al lado: Spotlight,** indexando ficheros de otro proyecto del usuario en `~/tmp`, de 0 a 1.9 núcleos según el minuto (muestreado cada minuto, archivado).
+  - **Por qué importa:** el reloj suma tiempos de pared por bloque en 10 hilos. Dos de ellos caen en los núcleos de eficiencia, donde corre Spotlight. Cuánto infló el reloj no lo sé sin repetir.
+  - **A quién toca:** a las corridas que salen bien. Las de W = 8 corrieron con Spotlight a un 68 a 93 % de media y picos de 163 a 187 %; un reloj inflado las hace parecer más lentas.
+  - **Lo que no explica:** las que no alcanzan. La regla del lote con W = 4 corrió con un 38 % de media, y los votos con W = 4 con un 13 %, la ventana más tranquila de la cadena.
+
+**Lo medido, con W = 8 y la primera lectura del reloj** (procesadores propios). Los 990 000 vectores llegan en 109.3 s simulados.
+- **El índice de hoy,** en la misma invocación: 18.51 cargas a 0.95 y 69.60 a 0.99.
+- **HFresh a 1M,** uno a uno, como lo corre un nodo (noche del 19 al 20): 3.40 ms en caliente y 51.96 en frío a 0.95, 15.21 y 182.11 a 0.99. Acaba sus inserts a los 136 s y vacía sus colas a los 198 s.
+- **La latencia nuestra es la estimada** con la recta de la parte 4 (p50, 1 hilo), extrapolada fuera de 18.7 a 72.4 cargas.
+
+| forma, W = 8 | a los 136 s: pendiente | cargas a 0.95 | a 0.99 | latencia a 0.95, caliente y frío, ms | a los 198 s: pendiente | cargas a 0.95 | a 0.99 | se asienta a los | asentada: cargas a 0.95 y 0.99 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| votos (i) | 28.6 % | 24.11 (+30.2 %) | 129.43 (+86.0 %) | 1.62 y 5.18 | 27.4 % | 21.28 (+15.0 %) | 110.83 (+59.2 %) | 480 s | 18.42 (−0.5 %) y 69.68 (+0.1 %) |
+| regla del lote (i) | 89.7 % | 78.97 (+326.5 %) | no llega | 4.86 y 11.92, extrapolada | 84.2 % | 56.10 (+203.0 %) | 292.99 (+320.9 %) | 676 s | 18.48 (−0.2 %) y 63.67 (−8.5 %) |
+| por demanda | 71.9 %, medido a los 170 s | 107.60 (+481.2 %) | no llega | 6.55 y 15.45, extrapolada | 64.5 %, a los 199 s | 104.31 (+463.4 %) | no llega | 392 s | 26.60 (+43.7 %) y 167.19 (+140.2 %) |
+
+- **Con los votos a los 136 s, a 0.99:** 7.84 ms en caliente y 18.13 en frío, extrapolada, donde HFresh mide 15.21 y 182.11.
+- **La segunda lectura** reparte los 10 núcleos con los llamadores: todo va 1.4 veces más lento mientras llegan.
+  - **Con los votos, a los 136 s,** han llegado 884 330 de 990 000 y queda pendiente un 20.1 %: 22.94 cargas a 0.95 y 120.16 a 0.99. A los 198 s, 23.45 y 119.09. Se asientan a los 524 s.
+  - **La regla del lote,** a los 719 s.
+
+**La respuesta a la pregunta del pre-registro** («cuando HFresh termina, ¿hay ya un índice tan bueno como el suyo, y cómo sigue mejorando después?»).
+- **Con los votos (i) y 8 trabajadores, sí por latencia, aunque no tan bueno como el de hoy.** Cuando HFresh acaba sus inserts, el índice carga un 30 % más que el de hoy a 0.95 y un 86 % más a 0.99, con un 29 % pendiente. Su latencia estimada queda por debajo de la medida de HFresh, en caliente y en frío, a 0.95 y a 0.99.
+- **Y sigue mejorando:**
+  - un 15 % por encima cuando HFresh vacía sus colas;
+  - un 10.6 % a los 396 s;
+  - igual que el de hoy al asentarse a los 480 s, 3.5 veces el último insert de HFresh y 2.4 veces sus colas vacías.
+- **Con la regla del lote (i), no.** A los 136 s carga 4.3 veces lo de hoy a 0.95 y no llega a 0.99.
+  - **En frío,** la latencia estimada queda aun así por debajo de la de HFresh: 11.92 frente a 51.96 ms, extrapolada.
+  - **En caliente,** por encima: 4.86 frente a 3.40.
+  - **Llega a 0.99 a los 198 s** y se asienta a los 676 s, igual que el de hoy.
+- **Por demanda no sirve como forma desde cero.** Se asienta antes que las otras dos, a los 392 s, pero su índice asentado carga un 44 % más que el de hoy a 0.95 y un 140 % más a 0.99.
+- **Con 4 trabajadores no alcanza ninguna:**
+  - **los votos no arrancan:** recall de 0.43 a 0.46 a ef 20 en toda la corrida, y un 93 % pendiente a los 792 s;
+  - **la regla del lote** deja un 57 % pendiente a los 792 s;
+  - **por demanda** se asienta a los 751 s, con un índice como el de W = 8: +55 % y +145 %.
+- **Leído contra el criterio final provisional, sin decidir nada:** «bueno» es a un 10 % de su calidad final, en no más de 2 veces las colas vacías de HFresh (396 s).
+  - **Los votos con W = 8** quedan en el borde: +10.6 % a los 396 s.
+  - **La regla del lote,** fuera: +36.4 %.
+  - **Asentadas,** las dos formas (i) quedan dentro del 5 % y del 10 % del índice de hoy; por demanda, no.
+
+**W no solo cambia la escala del reloj desde cero.**
+- **Al acabar las llegadas,** la regla del lote con W = 4 ha sanado 13 457 vectores, y con W = 8, 99 684: 7.4 veces más con el doble de trabajadores.
+- **Cada trabajador gasta la misma CPU por segundo.** Cambia lo que cuesta cada posting cargado: con W = 4 se cargan 5.7 postings por ms de CPU de sanar, y con W = 8, 35.7.
+- **Mi lectura** (*mía*, sin medirla aparte): el atraso se alimenta a sí mismo.
+  - **El mecanismo:** cruzar un bloque cuesta más cuantos más recientes tiene, y tiene más cuanto más tarda en volver a cruzarse el mismo posting.
+  - **Con W = 8,** la regla del lote va al día hasta los 10 s simulados: 211 recientes a los 9.5 s. Se queda atrás entre los 10 y los 50 s, mientras el índice crece: 356 626 recientes a los 50 s.
+  - **Con W = 4,** a los 68 s ya hay 603 872 pendientes de 617 329 llegados. Sus bloques crecen más deprisa de lo que los recupera.
+  - **Es un umbral, no una escala.**
+- **La parte 3 lo mira en régimen,** con W = 1, 4 y 8, en el subconjunto pre-registrado.
+
+**Frente a lo que esperaba.**
+- **«La regla del lote (i) se asienta hacia los 520 s con W = 8, entre 2 y 4 veces el último insert de HFresh»:** no. A los 676 s, 5.0 veces.
+- **«Los votos desde cero, en el borde de no arrancar»:** con W = 4 no arrancan, y con W = 8 son la mejor forma.
+- **«Por demanda, de un 15 a un 25 % por encima a 0.95 en los instantes de HFresh»:** no. De 5.6 a 5.8 veces lo de hoy, y asentada a +44 %.
+- **«En los instantes de HFresh no hay un índice comparable al de hoy, a 0.99 no se llega, y a 4 veces el tiempo sigue lejos»** (08:08 del 30):
+  - **cierto** para la regla del lote y por demanda;
+  - **no para los votos con W = 8:** a un 30 % a los 136 s, a 0.99, y asentados antes de 4 veces.
+- **«La latencia estimada en frío puede quedar por debajo de la de HFresh aun así a 0.95»:** sí, con las tres formas con W = 8.
+
+**Lo que no es comparable.**
+- **El reloj** es de cruces medidos en una simulación en memoria: sin escrituras, sin lecturas en frío y sin splits. Los trabajadores no compiten con llamadores ni queries salvo en la segunda lectura.
+- **Desde cero con la partición de hoy** no es construir desde cero de verdad: los centroides ya están donde acabarán. HFresh construye los suyos.
+- **Las latencias nuestras son estimadas,** casi todas las de 0.99 extrapoladas; las de HFresh, medidas.
+- **Por demanda se mide tarde.** Sus pasos llegan a 47 s simulados, y cada medida cae en el primer paso que acaba después del instante: la de 136 s, a los 170. Le favorece.
+- **Spotlight,** arriba.
+- **Una corrida por combinación:** lo que se mueve una repetición no está medido aquí. La repetición de la parte 3 lo dice para W = 8 y ritmo 1.
+
+**Archivo:** `testdata/bench/block-healing/time/`.
+- **En `1m/`,** las salidas de la parte 4 y de su invocación en pequeño: JSON, tablas, log y puntos.
+- **Al lado:**
+  - la salida de la cadena y el muestreo de Spotlight;
+  - el parche del motor (`58a6d0b5c5`, en el árbol de diagnóstico, local), con `time.sh` y `time.py`;
+  - el informe del subagente que lo escribió.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

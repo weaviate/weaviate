@@ -1,0 +1,20 @@
+== 08:39:40 waiting for 900 s of idle (now 37902 s)
+== 2026-12-01 08:39:40 idle for 37902 s
+== no deadline
+== 2026-12-01 08:39:41 time.test time-mini.json: batch16:w8:r1:recent,votes16:w8:r1:touched,demand:w8:r1,zero:demand:w8 (idle 37903 s)
+time-mini.json exit 0
+--- PASS: TestSimTime (1250.34s)
+PASS
+reader exit 0 (     125 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/1m/time-mini.md)
+== 2026-12-01 09:00:33 1M: no run touched
+== 2026-12-01 09:00:33 1M, time-mini done (idle 39155 s)
+== 09:00:33 waiting for 900 s of idle (now 39155 s)
+== 2026-12-01 09:00:33 idle for 39155 s
+== no deadline
+== 2026-12-01 09:00:34 time.test time-part4.json: zero:batch16:w4:recent,zero:batch16:w8:recent,zero:votes16:w4:recent,zero:votes16:w8:recent,zero:demand:w4,zero:demand:w8 (idle 39156 s)
+time-part4.json exit 0
+--- PASS: TestSimTime (5868.82s)
+PASS
+reader exit 0 (     175 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/1m/time-part4.md)
+== 2026-12-01 10:38:24 1M: no run touched
+== 2026-12-01 10:38:24 1M, time-part4 done (idle 45026 s)
