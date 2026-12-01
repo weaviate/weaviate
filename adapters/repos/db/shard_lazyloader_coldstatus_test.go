@@ -69,6 +69,12 @@ func forceLoad(t *testing.T, f *unloadFixture) {
 
 func newColdStatusFixture(t *testing.T, multiTenant, collector bool, classOpts ...func(*models.Class)) *unloadFixture {
 	t.Helper()
+	return newColdStatusFixtureWith(t, multiTenant, collector, nil, classOpts...)
+}
+
+// newColdStatusFixtureWith is newColdStatusFixture that runs prep on the repo before the class is added.
+func newColdStatusFixtureWith(t *testing.T, multiTenant, collector bool, prep func(*DB), classOpts ...func(*models.Class)) *unloadFixture {
+	t.Helper()
 	const className = "ColdStatus"
 	u := newFakeShardUnloader()
 	var opts []func(*Config)
@@ -91,6 +97,9 @@ func newColdStatusFixture(t *testing.T, multiTenant, collector bool, classOpts .
 			t.Logf("shut down repo: %v", err)
 		}
 	})
+	if prep != nil {
+		prep(repo)
+	}
 	require.NoError(t, migrator.AddClass(testCtx(), class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{schemaClass}}}
 	index := repo.GetIndex(testCtx(), schema.ClassName(className))
