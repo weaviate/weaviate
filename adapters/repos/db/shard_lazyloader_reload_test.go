@@ -133,23 +133,26 @@ func currentReload(l *LazyLoadShard) *reloadFlight {
 
 func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 	tests := []struct {
-		name    string
-		ctx     func() (context.Context, context.CancelFunc)
-		cancel  bool
-		wantErr error
+		name        string
+		ctx         func() (context.Context, context.CancelFunc)
+		cancel      bool
+		wantErr     error
+		wantStamped bool
 	}{
 		{
 			name: "deadline shorter than the load",
 			ctx: func() (context.Context, context.CancelFunc) {
 				return context.WithTimeout(context.Background(), 100*time.Millisecond)
 			},
-			wantErr: context.DeadlineExceeded,
+			wantErr:     context.DeadlineExceeded,
+			wantStamped: true,
 		},
 		{
-			name:    "cancelled mid-load",
-			ctx:     func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
-			cancel:  true,
-			wantErr: context.Canceled,
+			name:        "cancelled mid-load",
+			ctx:         func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+			cancel:      true,
+			wantErr:     context.Canceled,
+			wantStamped: true,
 		},
 		{
 			name: "background request cancelled mid-load",
@@ -183,7 +186,12 @@ func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 			require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
 			loaded := f.lazy.currentShard()
 			require.EqualValues(t, 1, park.calls.Load(), "the load outlives the request and runs once")
-			require.Zero(t, f.lazy.LastAccess(), "neither the reload nor a cancelled request counts as access")
+			if tt.wantStamped {
+				require.Positive(t, f.lazy.LastAccess(), "a request that gave up waiting still counts as access")
+				require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{IdleTTL: time.Hour}), "the next sweep keeps what a request reloaded")
+			} else {
+				require.Zero(t, f.lazy.LastAccess(), "background work does not count as access")
+			}
 			require.Zero(t, loaded.inUseCounter.Load(), "a cancelled request leaks no pin")
 
 			shard, release, err := f.index.GetShard(testCtx(), f.name)
