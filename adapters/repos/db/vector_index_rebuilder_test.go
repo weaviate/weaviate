@@ -15,6 +15,7 @@ package db
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -406,4 +407,28 @@ func TestVectorIndexRebuilder_RefusesWithoutAsyncIndexing(t *testing.T) {
 	require.ErrorContains(t, err, "async indexing is not enabled")
 	requireNoTasks(t, shard)
 	assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+}
+
+// Every file of the index is synced: one that cannot be opened fails it, and
+// one already gone does not.
+func TestSyncIndexFiles(t *testing.T) {
+	shardDir := t.TempDir()
+	lsmDir := filepath.Join(shardDir, "lsm")
+	id := "vectors_" + testCandidateID
+	bucket := filepath.Join(lsmDir, helpers.VectorsBucketNameForID(id))
+	require.NoError(t, os.MkdirAll(bucket, 0o755))
+	segment := filepath.Join(bucket, "segment-1.db")
+	require.NoError(t, os.WriteFile(segment, []byte("x"), 0o600))
+	commitLog := filepath.Join(shardDir, helpers.HNSWCommitLogDirNameForID(id))
+	require.NoError(t, os.MkdirAll(commitLog, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(commitLog, "1"), []byte("x"), 0o600))
+
+	require.NoError(t, syncIndexFiles(shardDir, lsmDir, id))
+
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file without permissions")
+	}
+	require.NoError(t, os.Chmod(segment, 0))
+	t.Cleanup(func() { os.Chmod(segment, 0o600) })
+	require.ErrorIs(t, syncIndexFiles(shardDir, lsmDir, id), fs.ErrPermission)
 }
