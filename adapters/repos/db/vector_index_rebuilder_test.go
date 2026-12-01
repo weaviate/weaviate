@@ -214,6 +214,39 @@ func TestVectorIndexRebuilder_SameTypeSurvivesARestart(t *testing.T) {
 	requireNoTasks(t, shard)
 }
 
+// Writes made while the rebuild runs, over a fill of several batches, all
+// reach the candidate: the scan or the replay carries each one.
+func TestVectorIndexRebuilder_WritesDuringTheBuild(t *testing.T) {
+	ctx := testCtx()
+	shard, _, _ := rebuildTestShard(t, ctx)
+	const stored = 2*vectorRebuildBatchSize + 100
+	for i := queuedObjectCount; i < stored; i++ {
+		require.NoError(t, shard.PutObject(ctx, fooObject(i)))
+	}
+	waitForQueueToDrain(t, shard, "foo")
+
+	const written = 300
+	writes := make(chan error, 1)
+	go func() {
+		for i := stored; i < stored+written; i++ {
+			err := shard.PutObject(ctx, fooObject(i))
+			if err != nil {
+				writes <- err
+				return
+			}
+		}
+		writes <- nil
+	}()
+	require.NoError(t, fooRebuild(shard, flatRebuildConfig()).Run(ctx))
+	require.NoError(t, <-writes)
+	waitForQueueToDrain(t, shard, "foo")
+
+	assert.EqualValues(t, common.IndexTypeFlat, fooIndexType(t, shard))
+	for id, ok := range containedDocs(t, shard, docRange(0, stored+written)...) {
+		assert.True(t, ok, "doc %d is in the candidate", id)
+	}
+}
+
 // A rebuild cancelled before the switch leaves the source active with every
 // write, and removes the candidate, the task and the retention.
 func TestVectorIndexRebuilder_DiscardsWhenCancelled(t *testing.T) {
