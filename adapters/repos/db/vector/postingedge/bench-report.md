@@ -7836,7 +7836,7 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **Los tests de antes** esperan a la pasada (`rebuildFar`) antes de mirar la lista.
 - **Mis tests tenían un fallo,** corregido: comprobaban con el lock de lectura tomado, y uno que fallaba dejaba el lock y colgaba la corrida diez minutos.
 
-**Integración** (local, sin subir hasta que pasen sus tests enteros).
+**Integración** (subida a las 15:46 como `35a9a30b2d`, la cabeza de la PR #14023).
 - **La fusión** (`30488a9fdf`) y, encima:
   - **el filtro** (`98710924fa`). `scoreFar` devolvía el vector lejano que el filtro deja fuera, y primero: el defecto que se esperaba.
     - **Arreglo:** salta lo que el filtro deja fuera, como `visit` con los miembros.
@@ -7850,7 +7850,7 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
   - **la fusión de la pasada en segundo plano** (`a027aa5275`).
 - **Las búsquedas que construyen una búsqueda** son dos, y las dos ponen el filtro antes de `scoreFar`.
 
-**Backup** (local, sin subir hasta que pasen sus tests enteros).
+**Backup** (subido a las 15:46 como `6214ac374c`, con la pasada en segundo plano ya dentro).
 - **Lleva filtros,** porque desciende de integración. Las fusiones son `a95b8a9582`, `a05ed94151` y `170b8f0d52`.
 - **El fichero de la lista no va en la copia:** la copia lleva una lista cerrada de ficheros. La lista se escribe en cada sincronización, también mientras una copia retiene el índice, antes de su salida temprana.
 - **Un índice restaurado,** que no tiene el fichero, abre y la rehace en segundo plano.
@@ -7859,9 +7859,19 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
   - **La causa:** esperaba a que apareciera la meta, pero el índice sigue «construyendo su base» un momento después. La parada de la réplica en ese momento se rechaza con el error de «inténtalo luego», que deshace la parada.
   - **El arreglo:** el test lo intenta de nuevo, como hace quien llama a un shard. En verde cinco veces seguidas con la máquina cargada.
 
-**None-direct** (local): las fusiones `36f5f213cf`, `f2cd6f3924` y `37f8c43f1c`, sin conflictos. Su lectura directa es la de la búsqueda plana, que no usa la lista.
+**None-direct** (subido a las 15:46 como `c5da437185`): las fusiones `36f5f213cf`, `f2cd6f3924` y `37f8c43f1c`, sin conflictos. Su lectura directa es la de la búsqueda plana, que no usa la lista.
 
 **Todo lo que cambia el posting de un vector** son las mismas seis asignaciones en las cuatro ramas, y todas pasan por la lista.
+
+**Una carrera de datos al final de la pasada** (encontrada a las 15:50, arreglada en m2 como `771c5546e0`).
+- **Quién la encontró:** un test de `db` de backup, `TestPostingEdge_TransferSnapshotWriteBetweenFlushAndCounter`, con `-race`.
+- **Qué era:** el final de la pasada marcaba el índice para el siguiente flush (`dirty`) con solo el lock del índice. `Flush` lee esa marca con el de las escrituras. Todos los que escriben toman los dos; el final de la pasada, uno.
+- **El arreglo:** el final toma también el de las escrituras, antes que el del índice, como el final de la reordenación de los vectores. `Shutdown` y `Drop` paran el mantenimiento antes de tomarlo, así que no hay abrazo.
+- **Su test,** `TestPersistentFarListMadeAgainNextToFlushes`: la pasada en una goroutine y un flush tras otro al lado. Con `-race`, rojo sin el arreglo (diez avisos, todos de esa marca) y verde tres veces seguidas con él. Comprueba además que el flush de después escribe el fichero.
+- **m2 estuvo subida con la carrera,** de `1e2d6b6e8a` hasta este arreglo.
+- **Llevado a las tres:** integración `35a9a30b2d`, backup `6214ac374c` y none-direct `c5da437185`.
+- **Las cuatro ramas, en verde con sus cabezas** (`pe-work/reach/*-tests4.out`): el paquete con `-race`, `db` con `-run PostingEdge`, el lint y el de goroutines. Subidas a las 15:46.
+- **Lo demás de aquella corrida de backup:** el lint salió con código 3 porque corrían tres a la vez («parallel golangci-lint is running»), no por el código. Ahora se pasan uno tras otro.
 
 #### El rescoreLimit efectivo por defecto, en la base y en la PR #14023, y lo que fija el benchmarker (lectura de código, 1 de diciembre a las 11:40, por pregunta del usuario)
 
