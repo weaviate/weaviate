@@ -15,12 +15,16 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
+	"github.com/weaviate/weaviate/entities/diskio"
 )
 
 // vectorRebuildBatchSize is how many scanned vectors go into the candidate
@@ -162,7 +166,41 @@ func (r *vectorIndexRebuilder) build(ctx context.Context, e vectormanifest.Entry
 	if err != nil {
 		return candidate, fmt.Errorf("flush the candidate: %w", err)
 	}
+	// the flushes leave the files in the page cache, and the source is
+	// deleted once the switch is recorded
+	err = syncIndexFiles(s.path(), s.pathLSM(), e.StorageID)
+	if err != nil {
+		return candidate, fmt.Errorf("sync the candidate: %w", err)
+	}
 	return candidate, nil
+}
+
+// syncIndexFiles fsyncs every file and directory of the index at storageID.
+// One a memtable flush removes while it runs needs nothing.
+func syncIndexFiles(shardDir, lsmDir, storageID string) error {
+	names := helpers.VectorIndexArtifactNamesForID(storageID)
+	var roots []string
+	for _, bucket := range names.LSMBuckets {
+		roots = append(roots, filepath.Join(lsmDir, bucket))
+	}
+	for _, name := range names.ShardDirs {
+		roots = append(roots, filepath.Join(shardDir, name))
+	}
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+			if err == nil {
+				err = diskio.Fsync(path)
+			}
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fill adds every vector the object store holds for the named vector to the
