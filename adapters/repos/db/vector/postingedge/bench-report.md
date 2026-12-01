@@ -7484,6 +7484,20 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Spotlight,** arriba.
 - **Una corrida por combinación:** lo que se mueve una repetición no está medido aquí. La repetición de la parte 3 lo dice para W = 8 y ritmo 1.
 
+**En qué segundo quedan los votos (i) con W = 8 a un 10 % de su calidad final** (pregunta del usuario de las 11:25, solo con lo medido). Su calidad final es la asentada: 18.42 cargas a 0.95 y 69.68 a 0.99, las del índice de hoy.
+
+| medida | reloj, s (primera y segunda lectura) | 0.95: cargas | frente a la final | 0.99: cargas | frente a la final |
+| --- | --- | --- | --- | --- | --- |
+| t272:r1 | 272.1 y 315.9 | 21.50 | +16.7 % | 90.62 | +30.1 % |
+| t396:r2 | 352.3 y 396.0 | 21.10 | +14.6 % | 85.12 | +22.2 % |
+| t396:r1 | 396.0 y 439.7 | 20.37 | +10.6 % | 82.78 | +18.8 % |
+| asentada | 480.4 y 524.2 | 18.42 | 0 | 69.68 | 0 |
+
+- **A los 396 s, el criterio del usuario** (2 veces las colas vacías de HFresh), no está a un 10 % de su final en ninguno de los dos: +10.6 % a 0.95 y +18.8 % a 0.99.
+- **Cruza el 10 % entre los 396 s y el asentamiento a los 480 s,** en los dos. Entre medias no hay medida.
+- **Por la recta entre esas dos medidas** (*mía*, una interpolación, no una medida): a 0.95 hacia los 401 s, y a 0.99 hacia los 436 s; en la segunda lectura, 445 y 479 s.
+- **Lo que no dice:** cómo baja la curva entre 396 y 480 s. Una medida más fina pide repetir la corrida con más instantes.
+
 **Archivo:** `testdata/bench/block-healing/time/`.
 - **En `1m/`,** las salidas de la parte 4 y de su invocación en pequeño: JSON, tablas, log y puntos.
 - **Al lado:**
@@ -7621,6 +7635,96 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - **El test rojo pasa a verde con este arreglo** en el juguete: está por comprobar cuando se escriba.
 
 **Frente a lo que esperaba** (*mío*, de las 08:45): «a 1M unos 63» sí. «Falta contarlos a 10M»: ninguno.
+
+#### El rescoreLimit efectivo por defecto, en la base y en la PR #14023, y lo que fija el benchmarker (lectura de código, 1 de diciembre a las 11:40, por pregunta del usuario)
+
+**La regla** (`persistent.go`, igual en la base, `dd84eebdf2`, y en `feat/posting-edge-integration`, la rama de la PR #14023, desde su `fea9e96399` del 23 de noviembre). Con `rq.rescoreLimit` en automático (−1, el valor por defecto):
+- **el límite** es `max(64, ⌈150 × (768 / bits)³⌉)`, con un techo de 1 200, donde `bits` es el ancho del código con que se ordena;
+- **y una query rescora al menos 4 × k.**
+
+**Los anchos.** El código completo tiene tantos bits como dimensiones: 1 536 a 1536d y 768 a 768d, como dicen las metas de los dos índices de las medidas. El de rutado es de 512 bits en los dos, porque el completo es más ancho.
+
+| búsqueda | dónde | ordena con | a 1536d | a 768d |
+| --- | --- | --- | --- | --- |
+| normal | base y PR #14023 | el código completo | 64, o 4 × k si es más (k = 10: 64; k = 100: 400) | 150, o 4 × k (k = 10: 150; k = 100: 400) |
+| plana con filtro, `routing` | solo la PR #14023 (la base no tiene filtros: lo rechaza) | el código de rutado, 512 bits | 507, o el mayor de 4 × k y ef si es más | 507, igual |
+| plana con filtro, `none` | solo la PR #14023 | el código completo | el mayor de 64, 4 × k y ef | el mayor de 150, 4 × k y ef |
+
+- **En la búsqueda normal, ef no cambia el rescore;** en la plana sí: lo sube si pasa de 507.
+- **Qué build usó Rodrigo, no lo sé.** La regla es la misma en cualquier cabeza de la PR desde el 23 de noviembre a las 12:10.
+
+**El benchmarker, PR #109** (`b5c6518fba`, leída por la API sin tocar el checkout). Con `--indexType postingedge` manda:
+- `distance` siempre;
+- `rq.cacheMode` siempre, `routing` por defecto, que es también el del índice;
+- `rq.rescoreLimit` solo si no es −1. El valor por defecto de la opción es −1, así que no lo manda, y el índice usa el automático;
+- `efConstruction` y `maxPostingSizeKB` solo si se dan. Si no, el índice usa los suyos: 160, no los 256 de la opción, y el tamaño automático, no los 48 KB de HFresh;
+- `ef`, el de cada punto del barrido, cambiando la clase entre puntos. Por defecto 16, 24, 32, 48, 64, 96, 128, 256 y 512;
+- **y dos claves más que pone a todo índice,** también a este:
+  - `filterStrategy`, `sweeping` por defecto;
+  - `vectorCacheMaxObjects`, solo con `--cacheSize`.
+
+  El índice no las lee: su configuración solo toma `distance`, `ef`, `efConstruction`, `maxPostingSizeKB` y `rq`, y calla el resto.
+- **El `limit` de las queries** (el k) es 10 por defecto. **`flatSearchCutoff`** no lo manda a este índice, que usa el suyo, 40 000, el mismo valor.
+
+#### Sanado por bloques, parte 4 a 10M: los votos (i) con W = 8, desde cero, a igual tiempo que HFresh (pre-registro, 1 de diciembre a las 11:45, antes de su prueba en pequeño; no se lanza hasta el primer hueco)
+
+**El encargo** (del usuario, a las 11:25). Prepararla sin lanzarla, con pre-registro y humo, con los votos (i) y W = 8, para el primer hueco.
+
+**Qué corre.** Lo mismo que a 1M (la parte 4 de arriba), con lo de 10M.
+- **Una corrida:** `zero:votes16:w8:recent`.
+  - **La forma:** los votos (i).
+  - **W = 8.**
+  - **La política, «más recientes»:** la parte 3, que la elegiría, corre esta noche, y es lo que el pre-registro dice si ninguna gana.
+- **El índice:** vacío, con la partición del índice crecido de 10M (`grow10m`, sobre un clon APFS, nunca el índice), y el mismo motor y el mismo binario de la parte 4 a 1M (`TestSimTime`, `58a6d0b5c5`).
+- **Las llegadas:** los 10 millones, a 5 244 por segundo, el ritmo estimado de la llegada con 8 llamadores a 10M (pre-registro del 30). Duran 1 907 s.
+- **El reloj:** la CPU de sanar del paso entre W, como a 1M.
+  - **La segunda lectura,** con los 10 núcleos repartidos, va 1.4 veces más lenta mientras llegan. A 10M los llamadores también ocupan unos 6 núcleos: 1.13 ms por vector × 5 244 por segundo.
+- **Cuándo se mide:** en los instantes de HFresh a 10M, y a 2 y 4 veces cada uno. Acaba en el último, o antes si se asienta.
+  - su último insert, 37.5 minutos (2 250 s);
+  - sus colas vacías, 54.9 minutos (3 294 s);
+  - 2 y 4 veces cada uno: 4 500, 6 588, 9 000 y 13 176 s.
+- **Qué se mide:** lo de 1M. Vectores presentes y pendientes; recall y cargas a 0.95 y a 0.99 sobre los presentes; la latencia estimada.
+- **La latencia:** la recta del índice crecido de 10M (p50 con 1 hilo).
+  - **En caliente,** 0.42 ms más 0.072 por carga.
+  - **En frío,** 3.09 más 0.182.
+  - **Fuera de 19.5 a 62.9 cargas** es una extrapolación, y se dice.
+- **Al lado, HFresh a 10M,** de la sesión de v4.0 (22 de noviembre), postings uno a uno con 1 hilo:
+  - **a 0.95,** 18.45 ms en caliente y 92.62 en frío;
+  - **a 0.99,** 87.91 y 595.74.
+- **La pregunta,** la de 1M: cuando HFresh termina, ¿hay ya un índice tan bueno como el suyo, y cómo sigue mejorando después? Y, leído contra el criterio provisional sin decidir nada: a qué segundo queda a un 10 % de su calidad final, frente a 2 veces las colas vacías de HFresh, 6 588 s.
+
+**El guion** (*mío*): `heal/time10m.sh`, uno nuevo. `time.sh` está en la cola de esta noche y no se toca.
+- **`smoke10m`:** la invocación exacta en pequeño, sin cronometrar. Llegan los primeros 100 000 vectores, con instantes de 10, 20, 40 y 80 s, sobre el mismo clon. Dice si arranca, cuánta memoria pide el índice de 10M en la simulación y lo que tarda.
+- **`part4-10m`:** la corrida.
+  - **Las condiciones de cada medida:** la marca, la espera de 15 minutos sin uso, `caffeinate`, y la repetición si se usa el Mac.
+  - **El lector,** `time.py`, con la recta y las cifras de HFresh de 10M como argumentos, sin cambiar su código.
+
+**Cuándo:** en el primer hueco, sin lanzarla hasta entonces.
+- **Esta noche no cabe:** la parte 3, y detrás la cuenta de 10M.
+- **El primer hueco** es al acabar la parte 3, por la mañana. La cuenta de 10M no está cronometrada, pero corta antes de que esta corra: no comparten máquina.
+
+**Lo que cuesta** (*mío*, estimado de 1M). Los votos con W = 8 tardaron 20 minutos de pared a 1M. A 10M hay 10 veces más vectores, y cada medida es más cara.
+- **Estimo de 4 a 6 horas.**
+- **La prueba en pequeño** da el ritmo de pared por vector, y con él una estimación mejor antes de lanzarla.
+
+**Qué espero** (*mío*).
+- **Los votos con W = 8 van al día también a 10M.** A 1M quedaba pendiente un 29 % al acabar las llegadas; a 10M llegan a un 58 % de aquel ritmo.
+- **A los 2 250 s,** el último insert de HFresh:
+  - pendiente, menos de un 20 %;
+  - cargas a 0.95, como mucho un 20 % sobre las del índice de hoy de 10M;
+  - y 0.99 alcanzado.
+- **La latencia estimada,** muy por debajo de la de HFresh en frío (92.62 ms) y por debajo en caliente (18.45).
+- **Asentada antes de los 6 588 s.**
+- **Lo que puede salir distinto:** el umbral de 1M (con 4 trabajadores no arrancaba) puede caer a 10M en otro sitio. Si con W = 8 no arranca, se dice y no se arregla aquí.
+
+**Lo que no es comparable,** lo de 1M:
+- **el reloj** es de una simulación en memoria, sin escrituras ni splits;
+- **desde cero con la partición de hoy,** los centroides ya están donde acabarán;
+- **las latencias** son estimadas, y las de HFresh, medidas.
+
+**Y lo propio de 10M:**
+- **las cifras de HFresh** son de otra sesión que las de 1M;
+- **el índice de hoy** es el crecido de 10M, no uno construido de una vez.
 
 **Archivo:** `testdata/bench/runaway/reach/`: la cuenta de 1M y de 10M (JSON y log), su código, el diagnóstico del juguete y el parche del test rojo.
 
