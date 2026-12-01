@@ -389,6 +389,7 @@ func TestServerKeyHosts(t *testing.T) {
 		{name: "huggingface host in the path", url: "https://attacker.example/router.huggingface.co"},
 		{name: "huggingface host in the fragment", url: "https://attacker.example#.huggingface.co"},
 		{name: "other huggingface.co subdomain", url: "https://x.huggingface.co/e"},
+		{name: "inference endpoint with the default https port", url: "https://abc123.endpoints.huggingface.cloud:443/embed", accepted: true},
 		{name: "port on a huggingface host", url: "https://router.huggingface.co:8443/e"},
 		{name: "trailing dot on a huggingface host", url: "https://router.huggingface.co./e"},
 		{name: "sub-delimiter in an inference endpoint host", url: "https://attacker.example;.endpoints.huggingface.cloud/e"},

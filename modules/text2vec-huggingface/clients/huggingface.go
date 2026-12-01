@@ -309,7 +309,7 @@ func (v *vectorizer) ReturnsRateLimit() bool { return false }
 // when it is a Hugging Face host or Inference Endpoint over https on the default port.
 func serverKeyHosts(requestURL string) []string {
 	parsed, err := url.Parse(requestURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Port() != "" {
+	if err != nil || parsed.Scheme != "https" || (parsed.Port() != "" && parsed.Port() != "443") {
 		return []string{DefaultOrigin}
 	}
 	host := strings.ToLower(parsed.Hostname())
