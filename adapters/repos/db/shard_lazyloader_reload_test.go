@@ -581,6 +581,7 @@ func TestTeardownFailingUnderAWaitingReloadSurfacesTheTornShard(t *testing.T) {
 }
 
 func TestReloadPanicReachesTheWaitersAndIsNotCached(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	f := newIdleUnloadedFixture(t)
 	var panicked atomic.Bool
 	hook := func() error {
