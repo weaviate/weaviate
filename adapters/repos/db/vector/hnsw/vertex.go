@@ -82,6 +82,13 @@ func (v *vertex) isUnderMaintenance() bool {
 	return m
 }
 
+// levelAndLayers unlocks in a defer: decoding a malformed layer panics.
+func (v *vertex) levelAndLayers() (int, [][]uint64) {
+	v.Lock()
+	defer v.Unlock()
+	return v.levelNoLock(), v.connections.GetAllLayers()
+}
+
 func (v *vertex) connectionsAtLevelNoLock(level int) []uint64 {
 	return v.connections.GetLayer(uint8(level))
 }

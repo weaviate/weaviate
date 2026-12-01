@@ -40,11 +40,7 @@ func (h *hnsw) Dump(labels ...string) {
 			continue
 		}
 
-		node.Lock()
-		level := node.levelNoLock()
-		layers := node.connections.GetAllLayers()
-		node.Unlock()
-
+		level, layers := node.levelAndLayers()
 		fmt.Printf("  Node %d (level %d)\n", i, level)
 		for layer, conns := range layers {
 			fmt.Printf("    Level %d: Connections: %v\n", layer, conns)
@@ -68,14 +64,8 @@ func (h *hnsw) DumpJSON(labels ...string) {
 			continue
 		}
 
-		node.Lock()
-		dumpNode := JSONDumpNode{
-			ID:          uint64(i),
-			Level:       node.levelNoLock(),
-			Connections: node.connections.GetAllLayers(),
-		}
-		node.Unlock()
-		dump.Nodes = append(dump.Nodes, dumpNode)
+		level, layers := node.levelAndLayers()
+		dump.Nodes = append(dump.Nodes, JSONDumpNode{ID: uint64(i), Level: level, Connections: layers})
 	}
 
 	out, err := json.Marshal(dump)
