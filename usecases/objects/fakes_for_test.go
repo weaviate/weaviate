@@ -305,6 +305,27 @@ func (f *fakeObjectFinder) ObjectsByID(ctx context.Context, id strfmt.UUID,
 	return nil, args.Error(1)
 }
 
+func (f *fakeObjectFinder) ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID,
+	props search.SelectProperties, additional additional.Properties,
+	tenant, namespace string, check func(class string) (bool, error),
+) (search.Results, error) {
+	results, err := f.ObjectsByID(ctx, id, props, additional, tenant, namespace)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(search.Results, 0, len(results))
+	for _, result := range results {
+		ok, err := check(result.ClassName)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			allowed = append(allowed, result)
+		}
+	}
+	return allowed, nil
+}
+
 func (f *fakeObjectFinder) ObjectSearch(ctx context.Context, offset, limit int, filters *filters.LocalFilter,
 	sort []filters.Sort, additional additional.Properties, tenant string,
 ) (search.Results, error) {
@@ -476,6 +497,12 @@ func (p *fakeModulesProvider) UpdateVector(ctx context.Context, object *models.O
 	default:
 		return args.Error(1)
 	}
+}
+
+func (p *fakeModulesProvider) UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class,
+	findObjFn modulecapabilities.FindObjectFn, logger logrus.FieldLogger,
+) error {
+	return p.UpdateVector(ctx, object, class, findObjFn, logger)
 }
 
 func (p *fakeModulesProvider) BatchUpdateVector(ctx context.Context, class *models.Class, objects []*models.Object,

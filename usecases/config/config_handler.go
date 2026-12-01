@@ -266,6 +266,10 @@ type Config struct {
 	// the backup path performs no reindex check.
 	RuntimeReindexEnabled bool `json:"runtime_reindex_enabled" yaml:"runtime_reindex_enabled"`
 
+	// RedactInternals (REDACT_INTERNALS) removes the hostname, the license ID and
+	// the backup modules' MetaInfo from /v1/meta.
+	RedactInternals bool `json:"redact_internals" yaml:"redact_internals"`
+
 	// TenantActivityReadLogLevel is 'debug' by default as every single READ
 	// interaction with a tenant leads to a log line. However, this may
 	// temporarily be desired, e.g. for analysis or debugging purposes. In this
@@ -434,6 +438,10 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateStaticAPIKeyUserNames(); err != nil {
+		return configErr(err)
+	}
+
 	if err := c.Persistence.Validate(); err != nil {
 		return configErr(err)
 	}
@@ -490,6 +498,22 @@ func (c *Config) validateOIDCNamespaceClaims() error {
 
 	if nsClaim != "" || globalClaim != "" {
 		return fmt.Errorf("AUTHENTICATION_OIDC_NAMESPACE_CLAIM and AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM must not be set when NAMESPACES_ENABLED=false")
+	}
+	return nil
+}
+
+// validateStaticAPIKeyUserNames rejects a static API-key user named like
+// "acme:ops" on a namespace-enabled cluster. Permission checks and namespace
+// deletion would treat that global user as a user of namespace acme.
+func (c *Config) validateStaticAPIKeyUserNames() error {
+	if !c.Namespaces.Enabled || !c.Authentication.APIKey.Enabled {
+		return nil
+	}
+	for _, u := range c.Authentication.APIKey.Users {
+		if strings.Contains(u, schema.NamespaceSeparator) {
+			return fmt.Errorf("NAMESPACES_ENABLED=true requires static API-key user names without ':', got %q; "+
+				"revoke its roles before renaming it, or a dynamic user created later as %q inherits them", u, u)
+		}
 	}
 	return nil
 }
