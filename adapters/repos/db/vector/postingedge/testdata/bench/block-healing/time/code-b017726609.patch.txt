@@ -1,0 +1,254 @@
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go b/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go
+new file mode 100644
+index 0000000000..bebc2a9e44
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go
+@@ -0,0 +1,44 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import "os"
++
++// simHealEstCache keeps the estimator of a recent vector from its first
++// crossing to its settling, in place of one a block it crosses in (the
++// user's order of 2026-12-01: what building it once a recent and pass saves,
++// next to building it a block). The completion of the rule of the batch
++// takes the one kept too: a vector is still recent when it is completed.
++// Nothing a block decides changes: the estimator of a vector is the same
++// whenever it is built. In the prototype by default since the user's order
++// of 2026-12-01 at 14:00, after the CPU breakdown at 1M measured it (-31 %
++// of the CPU of the votes (i)); PE_ESTCACHE=0 builds one a block, as
++// before.
++var simHealEstCache = os.Getenv("PE_ESTCACHE") != "0"
++
++// estimatorOf is the estimator of v, whose vector is vector: the one kept
++// for it with PE_ESTCACHE, or a new one. It tells whether it built one. A
++// recent vector crosses in one block at a time, and a completion works on
++// vectors of its own, so the slot of v is touched by one goroutine at a time.
++func (h *simHeal) estimatorOf(v uint32, vector []float32, quantizer codec) (codeEstimator, bool) {
++	if h.est == nil {
++		return quantizer.NewEstimator(vector), true
++	}
++	if e := h.est[v]; e != nil {
++		return e, false
++	}
++	e := quantizer.NewEstimator(vector)
++	h.est[v] = e
++	return e, true
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+index 2e434cac3c..aceb56f808 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+@@ -782,16 +782,72 @@ func (h *simHeal) knowNearest(ids []uint32, width int) {
+ 			todo = append(todo, v)
+ 		}
+ 	}
+-	tops := make([]topK, runtime.GOMAXPROCS(0))
++	// By tiles: a block of vectors goes through a tile of centroids that
++	// stays in cache before the next tile, instead of every vector through
++	// every centroid from memory. At 10M the centroids are 124 MB, and one
++	// vector at a time read them all from memory for each: hours. Every
++	// vector still goes through the centroids in the order of s.live into a
++	// top of its own, so its postings are those of nearestPostings, ties
++	// and all (checkNearest).
++	const block, tile = 64, 512
++	tops := make([][]topK, runtime.GOMAXPROCS(0))
+ 	dot := distancer.NewCosineDistanceProvider()
+-	s.parallelBy(len(todo), 64, func(worker, from, to int) {
+-		for _, v := range todo[from:to] {
+-			s.nearestPostings(dot, &tops[worker], s.vec(v), near.rows[int(v)*width:(int(v)+1)*width])
++	s.parallelBy(len(todo), block, func(worker, from, to int) {
++		if tops[worker] == nil {
++			tops[worker] = make([]topK, block)
++		}
++		vs := todo[from:to]
++		mine := tops[worker][:len(vs)]
++		for i := range mine {
++			mine[i].reset(width)
++		}
++		for c := 0; c < len(s.live); c += tile {
++			centroids := s.live[c:min(c+tile, len(s.live))]
++			for i, v := range vs {
++				vector, top := s.vec(v), &mine[i]
++				for _, q := range centroids {
++					if dist, _ := dot.SingleDist(vector, s.centroids[q]); dist < top.worst() {
++						top.push(uint64(q), dist)
++					}
++				}
++			}
++		}
++		for i, v := range vs {
++			row := near.rows[int(v)*width : (int(v)+1)*width]
++			k := 0
++			for _, found := range mine[i].sorted() {
++				row[k] = uint32(found.id)
++				k++
++			}
++			for j := k; j < width; j++ {
++				row[j] = simDemandNoPosting
++			}
+ 			near.known[v] = true
+ 		}
+ 	})
+ }
+ 
++// checkNearest compares, for every step-th of ids, the postings knowNearest
++// found ahead for it with those nearestPostings gives, and tells the first
++// that differs, if any.
++func (h *simHeal) checkNearest(ids []uint32, width, step int) (uint32, bool) {
++	near := h.near[width]
++	var top topK
++	dot := distancer.NewCosineDistanceProvider()
++	row := make([]uint32, width)
++	for i := 0; i < len(ids); i += step {
++		v := ids[i]
++		if near == nil || !near.known[v] {
++			return v, false
++		}
++		h.s.nearestPostings(dot, &top, h.s.vec(v), row)
++		if !slices.Equal(row, near.rows[int(v)*width:(int(v)+1)*width]) {
++			return v, false
++		}
++	}
++	return 0, true
++}
++
+ // simNearestGraph is the search of the postings nearest to vectors through
+ // the centroid graph of the index, as a search or an insert does it
+ // (centroidIndex.nearest: ef centroidEF, limit k), next to the brute force
+@@ -1072,7 +1128,7 @@ func (h *simHeal) completeBatch(p uint32) {
+ 			i := int(p2.chosen[b])
+ 			v := p2.look[i]
+ 			vector := s.vec(v)
+-			estimator := quantizer.NewEstimator(vector)
++			estimator, _ := h.estimatorOf(v, vector, quantizer)
+ 			top.reset(rescue)
+ 			worst := inf
+ 			scan := func(q uint32) bool {
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+index 19d7b62970..a1f3f1118d 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+@@ -379,6 +379,9 @@ type simHeal struct {
+ 	poolDist []float32
+ 	poolN    []uint8
+ 	poolK    int
++	// est keeps the estimator of every recent vector from its first crossing
++	// to its settling (simHealEstCache, simHeal.estimatorOf).
++	est []codeEstimator
+ 	// stamp holds arrival for the postings the arrival at hand reopened, hit
+ 	// tells the postings a removal takes members from, and clock is the place
+ 	// in the order of arrival of the next vector to come.
+@@ -508,6 +511,10 @@ func (h *simHeal) start(arm simHealArm, first int) {
+ 	h.anyPair = arm.Pairs == simHealPairsVotes || arm.CompleteN > 0 || arm.BatchN > 0
+ 	h.justSettled = h.justSettled[:0]
+ 	h.poolK = arm.CodeK
++	h.est = nil
++	if simHealEstCache {
++		h.est = make([]codeEstimator, s.keys)
++	}
+ 	if h.poolK > 0 {
+ 		if len(h.pool) != s.keys*h.poolK {
+ 			h.pool, h.poolDist = make([]uint32, s.keys*h.poolK), make([]float32, s.keys*h.poolK)
+@@ -601,6 +608,9 @@ func (h *simHeal) arrive(t *testing.T, ids []uint32) simHealArrival {
+ 		if h.poolK > 0 {
+ 			h.poolN[v] = 0
+ 		}
++		if h.est != nil {
++			h.est[v] = nil
++		}
+ 		if h.stamp[q] != h.arrival {
+ 			h.stamp[q] = h.arrival
+ 			h.reopen(q)
+@@ -1086,8 +1096,11 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 						}
+ 					default:
+ 						if !ranked {
+-							estimator = quantizer.NewEstimator(vector)
+-							blk.Estimators++
++							var built bool
++							estimator, built = h.estimatorOf(a, vector, quantizer)
++							if built {
++								blk.Estimators++
++							}
+ 						}
+ 						for i := 0; i < size; i++ {
+ 							if base+i == la {
+@@ -1222,6 +1235,9 @@ func (h *simHeal) settle(p uint32, exhausted bool) {
+ 			continue
+ 		}
+ 		h.recent[id] = false
++		if h.est != nil {
++			h.est[id] = nil
++		}
+ 		if h.old != nil {
+ 			h.old(uint32(id))
+ 		}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_time_test.go b/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
+index 33638464eb..c22f981419 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
+@@ -699,9 +699,18 @@ func TestSimTime(t *testing.T) {
+ 	// the completions would find, one vector at a time and in no CPU.
+ 	arriving := e.h.byPlace[e.first:]
+ 	widths := map[int]bool{}
++	// With PE_TIME_MAX_ARRIVALS, a smoke, only the vectors that arrive in
++	// some run: those of part 3 from e.first, those of part 4 from the first
++	// (the runs cut their arrivals as much). Pieces cut none.
++	cut, part3, part4 := e.cfg.MaxArrivals > 0, false, false
+ 	for _, sp := range specs {
+-		if sp.Part == simTimePart4 {
+-			arriving = e.h.byPlace
++		switch sp.Part {
++		case simTimePart4:
++			arriving, part4 = e.h.byPlace, true
++		case simTimePart3:
++			part3 = true
++		default:
++			cut = false
+ 		}
+ 		switch sp.Mechanism {
+ 		case simTimeBatch:
+@@ -711,11 +720,29 @@ func TestSimTime(t *testing.T) {
+ 			widths[parseSimHealArm(t, sp.Arm).CompleteN] = true
+ 		}
+ 	}
++	if cut {
++		end := 0
++		if part3 {
++			end = e.first + e.cfg.MaxArrivals
++		}
++		if part4 {
++			end = max(end, e.cfg.MaxArrivals)
++		}
++		start := len(e.h.byPlace) - len(arriving)
++		arriving = arriving[:max(0, min(len(arriving), end-start))]
++	}
+ 	for width := range widths {
+ 		began := time.Now()
+ 		e.h.knowNearest(arriving, width)
+ 		t.Logf("the %d postings nearest to each of the %d vectors that arrive, found ahead in %s", width, len(arriving),
+ 			time.Since(began).Round(time.Millisecond))
++		// What was found ahead by tiles is what one vector at a time finds:
++		// every 997th vector, against nearestPostings.
++		began = time.Now()
++		v, same := e.h.checkNearest(arriving, width, 997)
++		require.True(t, same, "the %d postings nearest to vector %d found ahead are not those of nearestPostings", width, v)
++		t.Logf("the %d postings nearest to every 997th of them, as nearestPostings finds them, in %s", width,
++			time.Since(began).Round(time.Millisecond))
+ 	}
+ 
+ 	// The index of today, with the global queries and their 10 nearest.

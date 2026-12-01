@@ -1,0 +1,21 @@
+**1M: part4-1m.json, 990 000 vectores en 4 107 postings; parte de 495 000 vectores y llegan 495 000. Queries: globales 0 a 999, vecinos recientes 1000 a 5999, tráfico 6000 a 9999.**
+
+- **El índice de hoy, en la misma invocación:** 18.51 cargas a 0.95 (ef 20) y 69.60 a 0.99 (ef 154); recall 0.9503 con ef 20 y 0.9901 con ef 160.
+- **El reloj:** un paso cruza hasta 8 × W bloques; avanza la CPU de sanar del paso entre W. El ritmo 1 es 241 vectores por segundo y trabajador; desde cero llegan 9 058 por segundo. Tráfico: 16 queries por paso lleno, con ef 20; búsquedas propias de por demanda con ef 80. El vaciado se corta a 4 veces lo que duran las llegadas.
+- **Humo:** solo llegan 49 500 vectores; el conjunto no llega a ser el entero.
+
+**desde cero: los votos, forma (i), W = 8, más recientes** (`zero:votes16:w8:recent`): asentada; 2 medidas en 2.0 min de pared.
+Llegan 49 500 vectores a 9 058.0 por segundo, en 5.5 simulados; segunda lectura del reloj 1.40 veces más lenta mientras llegan.
+
+| medida | reloj, s | reloj × W | segunda lectura, s | llegados | recientes | postings abiertos | espera del más viejo, s | pendiente, del índice | cargas a 0.95 | a 0.99 | recall ef 20 | ef 160 | queries de vecinos recientes | su recall, ef 20 y 160 | recall de recientes, ef 20 y 160 | espera p50, p90, p99, s | CPU de sanar, ms por vector llegado | postings cargados por vector llegado | pasos | pared |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| arrived | 5.46 | 43.7 | 7.65 | 49 500 | 1 | 1 | 0.00 | 0.0 % | 39.71 | 299.78 | 0.9210 | 0.9839 | 1 | 1.0000 y 1.0000 | 1.0000 y 1.0000 | 0.00, 0.00, 0.00 | 0.405 | 90.17 | 306 306 | 84 s |
+| settled | 5.46 | 43.7 | 7.65 | 49 500 | 0 | 0 | 0.00 | 0.0 % | 39.71 | 299.78 | 0.9210 | 0.9839 | 0 | – y – | – y – | 0.00, 0.00, 0.00 | 0.405 | 90.17 | 306 309 | 2.0 min |
+
+La parte 4 en los instantes de HFresh (primera lectura: procesadores propios; segunda: los 10 núcleos repartidos, todo 1.40 veces más lento mientras llegan), con la latencia estimada por la recta del índice crecido y, al lado, la medida de HFresh al mismo recall:
+
+| medida | lecturas | reloj, s (primera y segunda lectura) | presentes | pendientes, del índice | recall ef 20 y 160 | 0.95: cargas | latencia estimada, caliente y frío, ms | HFresh | 0.99: cargas | latencia estimada | HFresh |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| arrived | – | 5.5 y 7.7 | 49 500 | 1 (0.0 %) | 0.9210 y 0.9839 | 39.71 | 2.54 y 7.09 | 3.40 y 51.96 | 299.78 | 17.89 y 39.08 (extrapolada) | 15.21 y 182.11 |
+| settled | – | 5.5 y 7.7 | 49 500 | 0 (0.0 %) | 0.9210 y 0.9839 | 39.71 | 2.54 y 7.09 | 3.40 y 51.96 | 299.78 | 17.89 y 39.08 (extrapolada) | 15.21 y 182.11 |
+

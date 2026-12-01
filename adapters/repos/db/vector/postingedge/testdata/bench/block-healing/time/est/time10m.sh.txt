@@ -1,0 +1,234 @@
+#!/bin/bash
+# Part 4 of the healing by blocks at 10M (bench-report.md of
+# feat/posting-edge-index, pre-registered on 2026-12-01 before its smoke):
+# from scratch with the partition of the grown index of 10M, every vector
+# arriving at 5 244 a second, healed by the votes in form (i) with 8 workers
+# and the policy of the most recent, measured at the instants of HFresh at 10M
+# (its last insert at 2 250 s, its queues empty at 3 294 s) and at 2 and 4
+# times each. The engine of 1M (TestSimTime of local/diag-insert at
+# 58a6d0b5c5) with the amendment of 2026-12-01 at 14:30 (bench-report.md):
+# the estimator of a recent vector kept from its first crossing to its
+# settling, the postings nearest to every arriving vector found ahead by
+# tiles (the same postings, checked), and in a smoke only for the vectors that
+# arrive; built into heal/time-est.test, heal/time.test left to part 3. Over
+# an APFS clone of /Volumes/v40bench/grow10m/index, never the index itself.
+# time.sh is not used: the night chain has it queued.
+#
+# Usage: time10m.sh <step> [...]
+#   smoke10m   the exact invocation in small, not timed: the first
+#              TIME10M_SMOKE_ARRIVALS (100 000) vectors arriving, instants of
+#              TIME10M_SMOKE_INSTANTS (10,20,40,80) s; results in
+#              heal/smoke-time10m/. Refused while a timed measure is on, or
+#              with TIME_WAIT=1 it waits.
+#   smoke1m    the invocation of part4-1m in small, not timed: the first
+#              49 500 vectors arriving (as mini1m of time.sh); results in
+#              heal/smoke-time10m/part4-1m.*.
+#   part4-1m   the same run at 1M with this binary, timed as part4-10m, before
+#              it in the same gap (the amendment of 2026-12-01 at 14:30):
+#              results in heal/1m/time-part4-est.*.
+#   part4-10m  the run, timed: the marker, the wait for 15 minutes of an idle
+#              machine, the run, the reader, the run again if the machine was
+#              used during it, the clone removed, the marker down. Results in
+#              heal/10m/time-part4.*. TIME_DEADLINE (HH:MM or unix seconds)
+#              cuts it after a step. Run under caffeinate -i -s.
+# Never edited while it is queued or running.
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=$S/heal
+B=$W/time-est.test
+P=$S/diag/src/adapters/repos/db/vector/postingedge
+D10=${TIME_D10:-$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin}
+WORDS=zero:votes16:w8:recent
+ANCHOR=241
+ZERORATE=5244
+INSTANTS=2250,3294,4500,6588,9000,13176
+QUERIES=1000
+DEADLINE_AT=${TIME_DEADLINE:-}
+DEADLINE=0
+CLONE=/Volumes/v40bench/grow10m/clones/time10m
+D1=${TIME_D1:-$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin}
+ZERORATE1M=9058
+CLONE1M=/Volumes/v40bench/sim1m/clonetimeest
+# The reader with the line of the grown index of 10M (0.95 and 0.99, p50 with
+# 1 thread, 19.5 to 62.9 loads) and HFresh at 10M, postings one by one with 1
+# thread (the session of v4.0, 22 November).
+READ10M="--size 10M --warm 0.42,0.072 --cold 3.09,0.182 --range 19.5,62.9 --hfresh95 18.45,92.62 --hfresh99 87.91,595.74"
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+gate() {
+  if busy; then
+    [ -n "${TIME_WAIT:-}" ] || { echo "a timed measure is on: $(bash $S/timed-check.sh)"; exit 9; }
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+unmark() {
+  rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+}
+deadline_unix() { # HH:MM, the next one from now, or unix seconds
+  case $1 in
+  *:*)
+    local at
+    at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $1:00" +%s) || return 1
+    [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+    echo "$at"
+    ;;
+  *[!0-9]* | '') return 1 ;;
+  *) echo "$1" ;;
+  esac
+}
+clone() {
+  mkdir -p $CLONE
+  find /Volumes/v40bench/grow10m/clones/time10m -type d -name index -prune -exec rm -rf {} +
+  cp -c -R /Volumes/v40bench/grow10m/index $CLONE/index
+}
+unclone() {
+  find /Volumes/v40bench/grow10m/clones/time10m -type d -name index -prune -exec rm -rf {} +
+}
+clone1m() {
+  mkdir -p $CLONE1M
+  find /Volumes/v40bench/sim1m/clonetimeest -type d -name index -prune -exec rm -rf {} +
+  cp -c -R /Volumes/v40bench/sim1m/index $CLONE1M/index
+}
+unclone1m() {
+  find /Volumes/v40bench/sim1m/clonetimeest -type d -name index -prune -exec rm -rf {} +
+}
+# simtime1m out-json [env...]: one invocation of TestSimTime at 1M, as chain1m
+# of time.sh runs it, with this binary.
+simtime1m() {
+  local out=$1
+  shift
+  date "+== %Y-%m-%d %H:%M:%S time-est.test ${out##*/}: $WORDS at 1M (idle $(hid_idle) s)"
+  : > $out
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_QUERIES -u PE_TIME_MAX_ARRIVALS -u PE_TIME_INSTANTS -u PE_TIME_DRAIN \
+    -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 PE_OUT=$out PE_TIME="$WORDS" PE_TIME_ANCHOR=$ANCHOR \
+    PE_TIME_ZERO_RATE=$ZERORATE1M PE_DEADLINE=$DEADLINE PE_DATASET=$D1 PE_DIR=$CLONE1M/index PE_DENSE=1 \
+    PE_QUERIES=$QUERIES "$@" $B -test.run '^TestSimTime$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "${out##*/} exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut|not started' ${out%.json}.log
+}
+read1m() { # json md
+  python3 -I -B $W/time.py $1 --size 1M --dump ${1%.json}-points.json > $2 2>&1
+  echo "reader exit $? ($(wc -l < $2) lines in $2)"
+}
+# simtime out-json [env...]: one invocation of TestSimTime at 10M.
+simtime() {
+  local out=$1
+  shift
+  date "+== %Y-%m-%d %H:%M:%S time.test ${out##*/}: $WORDS (idle $(hid_idle) s)"
+  : > $out
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_QUERIES -u PE_TIME_MAX_ARRIVALS -u PE_TIME_INSTANTS -u PE_TIME_DRAIN \
+    -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 PE_OUT=$out PE_TIME="$WORDS" PE_TIME_ANCHOR=$ANCHOR \
+    PE_TIME_ZERO_RATE=$ZERORATE PE_TIME_INSTANTS=$INSTANTS PE_DEADLINE=$DEADLINE PE_DATASET=$D10 \
+    PE_DIR=$CLONE/index PE_QUERIES=$QUERIES "$@" $B -test.run '^TestSimTime$' -test.v -test.timeout 0 \
+    > ${out%.json}.log 2>&1)
+  echo "${out##*/} exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut|not started' ${out%.json}.log
+}
+read10m() { # json md
+  # shellcheck disable=SC2086
+  python3 -I -B $W/time.py $1 $READ10M --dump ${1%.json}-points.json > $2 2>&1
+  echo "reader exit $? ($(wc -l < $2) lines in $2)"
+}
+
+[ -x $B ] || { echo "no $B"; exit 4; }
+for step in "$@"; do
+  case $step in
+  smoke10m)
+    gate
+    out=$W/smoke-time10m
+    mkdir -p $out
+    clone || exit 3
+    simtime $out/part4.json PE_TIME_MAX_ARRIVALS=${TIME10M_SMOKE_ARRIVALS:-100000} \
+      PE_TIME_INSTANTS=${TIME10M_SMOKE_INSTANTS:-10,20,40,80}
+    read10m $out/part4.json $out/part4.md
+    echo "touched: $(python3 -I -B $W/time.py $out/part4.json --touched)"
+    unclone
+    date "+== %Y-%m-%d %H:%M:%S smoke of part 4 at 10M done"
+    ;;
+  smoke1m)
+    gate
+    out=$W/smoke-time10m
+    mkdir -p $out
+    clone1m || exit 3
+    simtime1m $out/part4-1m.json PE_TIME_MAX_ARRIVALS=49500
+    read1m $out/part4-1m.json $out/part4-1m.md
+    echo "touched: $(python3 -I -B $W/time.py $out/part4-1m.json --touched)"
+    unclone1m
+    date "+== %Y-%m-%d %H:%M:%S smoke of part 4 at 1M with this binary done"
+    ;;
+  part4-1m)
+    gate
+    if [ -n "$DEADLINE_AT" ]; then
+      DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+    fi
+    printf '%s (heal/time10m.sh), timed, since %s; taken down by the script when it ends\n' \
+      "part 4 of the healing by blocks at 1M with the kept estimator" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    idle_wait
+    mkdir -p $W/1m
+    if clone1m; then
+      find $CLONE1M/index -type f -exec cat {} + > /dev/null
+      simtime1m $W/1m/time-part4-est.json
+      read1m $W/1m/time-part4-est.json $W/1m/time-part4-est.md
+      again=$(python3 -I -B $W/time.py $W/1m/time-part4-est.json --touched)
+      if [ -n "$again" ]; then
+        date "+== %Y-%m-%d %H:%M:%S 1M: touched, the machine was used during it: run again"
+        idle_wait
+        simtime1m $W/1m/time-part4-est-again.json
+        read1m $W/1m/time-part4-est-again.json $W/1m/time-part4-est-again.md
+        again=$(python3 -I -B $W/time.py $W/1m/time-part4-est-again.json --touched)
+        [ -z "$again" ] || echo "== touched AGAIN, and not run a third time"
+      else
+        date "+== %Y-%m-%d %H:%M:%S 1M: not touched"
+      fi
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    unclone1m
+    date "+== %Y-%m-%d %H:%M:%S 1M with the kept estimator, part 4 done (idle $(hid_idle) s)" | tee $W/end-time-part4-1m-est.txt
+    unmark
+    ;;
+  part4-10m)
+    gate
+    if [ -n "$DEADLINE_AT" ]; then
+      DEADLINE=$(deadline_unix "$DEADLINE_AT") || { echo "no deadline in '$DEADLINE_AT'"; exit 5; }
+      date -r $DEADLINE "+== the deadline: no run begins, and one at work is cut, after %Y-%m-%d %H:%M:%S"
+    fi
+    printf '%s (heal/time10m.sh), timed, since %s; taken down by the script when it ends\n' \
+      "part 4 of the healing by blocks at 10M" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    idle_wait
+    mkdir -p $W/10m
+    if clone; then
+      find $CLONE/index -type f -exec cat {} + > /dev/null
+      simtime $W/10m/time-part4.json
+      read10m $W/10m/time-part4.json $W/10m/time-part4.md
+      again=$(python3 -I -B $W/time.py $W/10m/time-part4.json --touched)
+      if [ -n "$again" ]; then
+        date "+== %Y-%m-%d %H:%M:%S 10M: touched, the machine was used during it: run again"
+        idle_wait
+        simtime $W/10m/time-part4-again.json
+        read10m $W/10m/time-part4-again.json $W/10m/time-part4-again.md
+        again=$(python3 -I -B $W/time.py $W/10m/time-part4-again.json --touched)
+        [ -z "$again" ] || echo "== touched AGAIN, and not run a third time"
+      else
+        date "+== %Y-%m-%d %H:%M:%S 10M: not touched"
+      fi
+    else
+      echo "== 10M: the clone could not be made"
+    fi
+    unclone
+    date "+== %Y-%m-%d %H:%M:%S 10M, part 4 done (idle $(hid_idle) s)" | tee $W/end-time-part4-10m.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

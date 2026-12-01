@@ -7334,6 +7334,20 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Con el ritmo 2,** no aguantan.
 - **W solo cambia la escala** con la regla del lote.
 
+**Enmienda (1 de diciembre a las 15:20, por orden del usuario, antes de lanzarla).** La orden, de las 15:05: «Esta noche, desde las 20:00: primero part4-10m con el estimador guardado, y después la parte 3 con el tiempo que quede hasta las 09:00. Lo que no quepa de la parte 3 va a la noche siguiente. Enmienda el pre-registro de la parte 3 con el recorte antes de lanzarla.»
+- **Cuándo:** detrás de la parte 4 a 10M, que empieza a las 20:00 y acaba (estimado, *mío*) entre la 01:00 y las 04:00. Antes de empezar, su espera de 15 minutos sin uso.
+- **Hasta cuándo:** ninguna corrida empieza después de las 09:00 del 2, y la que esté en marcha a esa hora se corta (`TIME_DEADLINE`). Si a las 08:30 no ha empezado, no empieza.
+- **En qué orden,** el pre-registrado: los 9 de votos, los 3 de la regla del lote, los 3 por demanda y, en una invocación aparte, la repetición. Las 16 corridas, de 30 a 45 minutos cada una, no caben enteras.
+- **Lo que no quepa va a la noche siguiente,** en el mismo orden: lo que no empezó y la corrida cortada, entera.
+- **Con el binario de siempre** (`heal/time.test`, sin el estimador guardado), como se pre-registró. Su resumen dará también, por orden del usuario, la escala estimada con el estimador guardado: la CPU de sanar por 0.69 en los votos (i) y por 0.88 en la regla del lote (i).
+  - **Es una estimación lineal.** Un sanado que no da abasto puede pasar a darlo, y eso solo lo dice una corrida.
+
+**Qué espero** (*mío*): de 5 a 8 horas, de 7 a 16 corridas. Los 9 de votos sí, la regla del lote en parte, y por demanda y la repetición la noche siguiente.
+
+**Lo que no es comparable, dicho antes.**
+- **Las corridas de dos noches son de dos sesiones,** y lo diré al leerlas.
+- **La repetición,** que decide si una política gana, puede caer en otra sesión que la corrida que repite. Entonces mide el ruido entre tiradas y el de entre sesiones juntos.
+
 #### La base: las búsquedas desbocadas, lo que se contó, el tope de 600 + 7 × ef y un defecto aparte, los vectores lejos de todo que no se alcanzan (1 de diciembre a las 08:45)
 
 **Estado.**
@@ -7706,6 +7720,8 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 
 **Frente a lo que esperaba** (*mío*, de las 08:45): «a 1M unos 63» sí. «Falta contarlos a 10M»: ninguno.
 
+**Archivo:** `testdata/bench/runaway/reach/`: la cuenta de 1M y de 10M (JSON y log), su código, el diagnóstico del juguete y el parche del test rojo.
+
 #### La base: vectores que no se alcanzan, el arreglo: la lista de vectores lejanos en los dos modos, guardada en disco, y el test rojo en verde (1 de diciembre a las 13:25, por orden del usuario; rama local, sin subir)
 
 **El encargo** (del usuario, a las 11:25). Escribir el arreglo con la lista de vectores lejanos guardada en disco, en los dos modos, con el test rojo en verde, en una rama local. «No lo subas hasta que lo vea.»
@@ -7782,6 +7798,70 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **El coste medido,** por query y de la pasada al abrir a 10M.
 - **El port a la PR #14023** con los filtros.
 - **No hay PR:** lo quieres ver antes.
+
+#### La lista de lejanos, subida a m2 y llevada a integración, backup y none-direct, con la pasada en segundo plano (1 de diciembre a las 15:10, por orden del usuario)
+
+**Los encargos** (del usuario).
+- **A las 14:00:** «Arreglo de alcanzabilidad: visto. Súbelo a m2 con el test rojo delante y propágalo como el tope. Al fusionar en integración, que tiene filtros, scoreFar tiene que respetar search.allow, con su propio test (un vector lejano excluido por el filtro nunca sale en los resultados), antes de subir la rama de Rodrigo. Haz lo mismo en backup y none-direct si llevan filtros.»
+- **A las 14:40:** «Lista de lejanos: si falta far.json (tras una restauración o por cualquier otro motivo), que el índice abra sin esperar y la rehaga en segundo plano. Mientras tanto, los lejanos pueden no encontrarse, y nada más. Si la pasada ya va en segundo plano, ignora esto. Tiene que estar antes de subir backup.»
+
+**m2, subida.**
+- **El test rojo y el arreglo,** `e27ab869db` y `ace875c693`: los mismos commits de la rama local, con los tests del árbol en que se probaron.
+- **La pasada en segundo plano,** `1e2d6b6e8a`. Antes era síncrona, dentro de la apertura.
+- **Todo en verde con el commit:** el paquete con `-race` (221 s), `db` con `-run PostingEdge` (418 s), el lint y el de goroutines.
+
+**La pasada en segundo plano** (*mío* el diseño; es el de la reordenación de los vectores).
+- **Cuándo:** un índice que abre sin un fichero de su lista en que pueda confiar. Puede faltar (una restauración, un índice escrito antes del arreglo, cualquier otro motivo), o el diario puede traer escrituras tras una caída.
+  - **Lo de tras una caída es *mío*:** es otro motivo para no confiar en el fichero.
+- **Qué hace al abrir:**
+  - abre sin lista, y las búsquedas no puntúan ninguna;
+  - borra el fichero viejo. Una sincronización vacía el diario antes de que acabe la pasada, y el índice que abriera después confiaría en un fichero atrasado.
+- **La pasada:** la hace la goroutine de mantenimiento, 64 postings cada vez bajo el lock de lectura, al lado de las búsquedas y de las escrituras. `Settle` espera a que acabe.
+- **Mientras dura, las escrituras guardan lo último que le hicieron a cada vector:** una llegada, un split, una fusión o una salida definitiva.
+- **Al acabar, bajo el lock de escritura,** eso manda sobre lo que la pasada leyó de ese vector. Un vector que una escritura movió, antes o después de que la pasada lo leyera, está donde lo dejó la escritura.
+- **El histograma cuenta las llegadas al llegar.** Le puede faltar un vector que un split o una fusión movió antes de que la pasada lo leyera; la mediana de todos los demás es la misma.
+- **Hasta que acaba, ninguna sincronización escribe el fichero de la lista.** La primera tras el final lo escribe.
+
+**Sus tests** (en disco, en `routing` y en `none`).
+- **`TestPersistentFarListMadeAgainInTheBackground`:**
+  - el índice abre con la pasada pendiente y sin lista, y busca;
+  - la pasada lee todos los postings menos el último;
+  - después salen definitivamente un lejano y todos los miembros no lejanos del posting de otro lejano, y la limpieza funde lo que queda de ese posting en otro: el lejano se mueve;
+  - llegan 400 vectores, lejanos entre ellos, y hay splits;
+  - una sincronización en medio no escribe el fichero;
+  - una caída en medio deja un índice que la rehace;
+  - al acabar, todos los lejanos están en la lista con su posting y su código de ahora, y se encuentran;
+  - tras reiniciar, la lista sale del fichero.
+- **Muerde:** sin lo que guarda cada escritura (la llegada, el split o la fusión, uno cada vez, quitado a mano y sin commit) el test falla.
+- **Los tests de antes** esperan a la pasada (`rebuildFar`) antes de mirar la lista.
+- **Mis tests tenían un fallo,** corregido: comprobaban con el lock de lectura tomado, y uno que fallaba dejaba el lock y colgaba la corrida diez minutos.
+
+**Integración** (local, sin subir hasta que pasen sus tests enteros).
+- **La fusión** (`30488a9fdf`) y, encima:
+  - **el filtro** (`98710924fa`). `scoreFar` devolvía el vector lejano que el filtro deja fuera, y primero: el defecto que se esperaba.
+    - **Arreglo:** salta lo que el filtro deja fuera, como `visit` con los miembros.
+    - **Su test,** `TestFarVectorsOutOfAFilter`: un vector lejano que el filtro deja fuera nunca sale, con un filtro sin él o sin ningún lejano, y con todo permitido sale primero. Cubre el índice en lote, y en disco en `routing` y en `none`, por el índice y en plano. Rojo sin el arreglo en los tres.
+  - **un defecto que no esperaba** (`ae2c51d600`):
+    - **Qué pasaba:** integración apunta en una lista lo que escribe la construcción de la base, para que la limpieza de una construcción que no acabó borre eso y nada más. `far.json` no estaba en ella.
+    - **Consecuencia:** una construcción que muriera entre escribir `far.json` y la meta dejaba un índice que no abría.
+    - **Arreglo:** `far.json` y su `.tmp` van en la lista.
+    - **Su test:** un caso nuevo de `TestPersistentCleansWhatABuildLeft`, que muere justo en ese punto; sin el arreglo, el índice no abre.
+    - **En m2 no pasa:** sin meta borra el directorio entero.
+  - **la fusión de la pasada en segundo plano** (`a027aa5275`).
+- **Las búsquedas que construyen una búsqueda** son dos, y las dos ponen el filtro antes de `scoreFar`.
+
+**Backup** (local, sin subir hasta que pasen sus tests enteros).
+- **Lleva filtros,** porque desciende de integración. Las fusiones son `a95b8a9582`, `a05ed94151` y `170b8f0d52`.
+- **El fichero de la lista no va en la copia:** la copia lleva una lista cerrada de ficheros. La lista se escribe en cada sincronización, también mientras una copia retiene el índice, antes de su salida temprana.
+- **Un índice restaurado,** que no tiene el fichero, abre y la rehace en segundo plano.
+- **Su test** (`564df15b9c`, adaptado en la última fusión): los lejanos que llegaron mientras la copia retenía el índice están en la lista del restaurado, y todos se encuentran.
+- **Un test de `db` que falló con la máquina cargada** (`71c8721a9a`), `TestPostingEdge_ReplicaSnapshotCopiesWhatChangesInPlace`.
+  - **La causa:** esperaba a que apareciera la meta, pero el índice sigue «construyendo su base» un momento después. La parada de la réplica en ese momento se rechaza con el error de «inténtalo luego», que deshace la parada.
+  - **El arreglo:** el test lo intenta de nuevo, como hace quien llama a un shard. En verde cinco veces seguidas con la máquina cargada.
+
+**None-direct** (local): las fusiones `36f5f213cf`, `f2cd6f3924` y `37f8c43f1c`, sin conflictos. Su lectura directa es la de la búsqueda plana, que no usa la lista.
+
+**Todo lo que cambia el posting de un vector** son las mismas seis asignaciones en las cuatro ramas, y todas pasan por la lista.
 
 #### El rescoreLimit efectivo por defecto, en la base y en la PR #14023, y lo que fija el benchmarker (lectura de código, 1 de diciembre a las 11:40, por pregunta del usuario)
 
@@ -7873,7 +7953,86 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **las cifras de HFresh** son de otra sesión que las de 1M;
 - **el índice de hoy** es el crecido de 10M, no uno construido de una vez.
 
-**Archivo:** `testdata/bench/runaway/reach/`: la cuenta de 1M y de 10M (JSON y log), su código, el diagnóstico del juguete y el parche del test rojo.
+**Enmienda 1 (1 de diciembre a las 14:30, por orden del usuario, antes de lanzarla; la primera prueba en pequeño se paró)**
+
+**El encargo** (del usuario, a las 14:00): «Estimador guardado: entra en el prototipo. Corre la parte 4 a 10M de mañana con él; enmienda su pre-registro antes de lanzarla.»
+
+**Qué cambia en el motor.** Un binario nuevo, `heal/time-est.test`, del árbol de diagnóstico (`b017726609`, local, sobre `58a6d0b5c5`). `heal/time.test` se queda como está para la parte 3 de esta noche.
+- **Archivo:** el parche y, en `est/`, los guiones (`time10m.sh`, la cadena, la comprobación), la comprobación a 100k y las dos pruebas en pequeño, en `testdata/bench/block-healing/time/`.
+1. **El estimador guardado, por defecto** (`PE_ESTCACHE=0` lo quita): el de cada reciente, de su primer cruce a su asentamiento, como en el desglose a 1M. Allí quitó un 31 % de la CPU de los votos (i) sin cambiar listas ni búsquedas.
+   - **El reloj de la simulación es la CPU de sanar:** con él, corre menos por vector llegado. Eso es lo que se mide.
+   - **La comprobación al portarlo, cumplida** (de 14:16 a 14:34, `heal/estcheck.sh`): `TestSimHeal` a 100k con las dos formas (i), con él y sin él. Salen las mismas listas, búsquedas y contadores; solo difieren los tiempos, la CPU, los estimadores construidos y el directorio del clon.
+   - **Memoria:** un estimador por reciente, unos 0.75 KB a 768 dimensiones, más un puntero por vector (160 MB a 10M). A 1M los recientes llegaron a 283 000 (un 28.6 %); a 10M, con la misma parte, unos 2.9 millones: unos 2 GB más.
+2. **Los postings más cercanos a cada vector que llega, buscados de antemano, por teselas.**
+   - **Por qué:** la primera prueba en pequeño, de las 13:13, los buscaba para los 10 millones. Lo hacía uno a uno contra los 40 284 centroides, 124 MB leídos de memoria por cada vector.
+     - A 1M fueron 3 minutos; a 10M es 100 veces el trabajo, limitado por la memoria.
+     - A los 59 minutos seguía, con la cuenta de 10M al lado, y la paré a las 14:13.
+     - **No estaba en mi estimación** de 4 a 6 horas.
+   - **El cambio:** bloques de 64 vectores contra teselas de 512 centroides que quedan en caché.
+     - Cada vector recorre los centroides en el mismo orden y con su propio top: salen los mismos postings, empates incluidos.
+     - **Cada corrida lo comprueba** contra la búsqueda uno a uno en uno de cada 997 vectores, y se para si alguno difiere.
+   - **Este paso no cuenta en el reloj,** como antes: solo cambia el tiempo de pared.
+3. **En una prueba en pequeño** (`PE_TIME_MAX_ARRIVALS`), se buscan solo para los vectores que llegan. Las corridas no cambian.
+
+**Lo que no cambia:** la corrida (votos (i), W = 8, más recientes), las llegadas, los instantes, lo que se mide, el lector y las condiciones.
+
+**Nuevo** (*mío*): **en el mismo hueco, antes de la de 10M, la parte 4 a 1M con el binario nuevo,** la misma corrida cronometrada (`zero:votes16:w8:recent`).
+- **Por qué:** la de 1M de esta mañana corrió sin el estimador guardado. Sin ella, la de 10M no se compara con la de 1M.
+- **Cuesta unos 20 minutos de pared,** más su espera.
+
+**Lo que no es comparable, dicho antes.**
+- **La de 10M frente a la de 1M de esta mañana:** solo frente a la nueva de 1M.
+- **La parte 3 de esta noche** corre con el binario viejo. Su resumen dará, por tu orden, la escala estimada con el estimador guardado: la CPU de sanar por 0.69 en los votos (i) y por 0.88 en el lote (i), que son los cocientes del desglose.
+  - **Es una estimación lineal:** el motor sigue al reloj, y un sanado que con el binario viejo no da abasto puede pasar a darlo. Eso solo lo dice una corrida.
+
+**Lo que cuesta, otra vez** (*mío*, estimado):
+- **Buscar los cercanos por teselas:** 400 000 millones de distancias de 768 dimensiones. A unos 50 ns cada una por núcleo, unos 35 minutos con la máquina entera. La prueba en pequeño lo mide en 100 000 vectores.
+- **La comprobación,** unos 10 000 vectores uno a uno: alrededor de un minuto.
+- **La simulación,** de 4 a 6 horas, algo menos con el estimador guardado.
+- **En total, de 5 a 7 horas** para la de 10M, y 20 minutos más la de 1M.
+
+**La prueba en pequeño, otra vez,** con el binario nuevo, ahora y sin cronometrar, al lado de la cuenta.
+
+**Enmienda 2 (1 de diciembre a las 15:20, por orden del usuario de las 15:05, antes de lanzarla).**
+
+**La orden:** «Hoy, en cuanto pasen los tests de las tres ramas y la comprobación del estimador: part4-1m con el binario nuevo. Si la cuenta de 10M estorba, córtala; se reanuda sola. Después, la prueba en pequeño de 10M. Esta noche, desde las 20:00: primero part4-10m con el estimador guardado, y después la parte 3 con el tiempo que quede hasta las 09:00.»
+
+**Las dos pruebas en pequeño con el binario nuevo, hechas** (sin cronometrar, al lado de los tests de las ramas y de la cuenta).
+- **A 1M,** 49 500 llegadas: pasa en 188 s, y los cercanos buscados por teselas coinciden con los de uno a uno.
+- **A 10M,** 100 000 llegadas: pasa en 686 s y se asienta.
+  - **No se repite** (*mío*). La orden la ponía después de la parte 4 a 1M, pero ya estaba hecha a las 15:07, con el mismo binario y la misma invocación, y no coincidió con ninguna medida cronometrada.
+  - **Los pasos de preparación:**
+    - cargar los postings, 13 s;
+    - las distancias de las aristas, 84 s;
+    - los vecinos de cada posting, 3 minutos;
+    - los cercanos de las 100 000 llegadas, 2.5 minutos;
+    - su comprobación, 1 s.
+- **El ritmo de buscar los cercanos,** medido con la máquina cargada: 27 millones de distancias por segundo. Los 10 millones son 400 000 millones: unas 4 horas así, y de 1 a 1.5 con la máquina entera (estimado). **Corrige los 35 minutos de la enmienda 1.**
+- **A 10M hay 500 queries globales, no 1 000:** el conjunto trae 1 000, y el motor reparte la mitad para las globales y la otra mitad para el tráfico. **No es comparable** con las 1 000 de 1M sin decirlo.
+
+**El orden** (`pe-work/chain-1201b.sh`, bajo `caffeinate`, en lugar de la cadena de la noche, parada a las 15:10).
+1. **Espera a que pasen los tests** de integración, backup y none-direct. Después no se compila ni se prueba nada.
+2. **Corta la cuenta de 10M.** Se reanuda sola desde lo que escribió.
+3. **La parte 4 a 1M con el binario nuevo,** cronometrada: `zero:votes16:w8:recent`, la misma corrida de esta mañana.
+4. **La cuenta otra vez,** hasta las 19:50.
+5. **A las 20:00, la parte 4 a 10M,** cronometrada y sin hora de corte.
+6. **La parte 3,** con lo que quede hasta las 09:00 (su enmienda).
+7. **La cuenta otra vez.**
+
+**Un defecto de la cadena de la noche, encontrado al escribir la nueva y sin efecto.**
+- **Qué pasaba:** su `pkill` de la cuenta llevaba la ruta entera, y el `+` de `hnsw+pq` es un cuantificador en una expresión regular: no encontraba nada.
+- **Lo que habría pasado:** a las 20:00 la cadena mataba el shell de la cuenta, pero el binario de la cuenta seguía, y la parte 3 habría corrido a su lado.
+- **No llegó a pasar:** se paró antes. La nueva no lleva el `+` en sus patrones, y lo he comprobado contra la cuenta en marcha.
+
+**La tabla de mañana** (orden del usuario).
+- **A 1M y a 10M:**
+  - los dos instantes de HFresh;
+  - nuestra latencia estimada en caliente y en frío en esos instantes, junto a la medida de HFresh;
+  - cuándo quedamos a un 10 % de la calidad de hoy y cuándo nos asentamos;
+  - esos tiempos divididos entre los dos de HFresh.
+- **A 1M,** con y sin el estimador guardado.
+- **«A un 10 % de la calidad de hoy»** (*mío*): las cargas a 0.95 y a 0.99 a no más de un 10 % sobre las del índice de hoy de la misma invocación, las dos. Es el primer instante medido en que se cumple; si cae entre dos medidas, se da el intervalo.
+- **Las salvedades:** simulación, una tirada, W = 8, y lo que pasa con 4.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

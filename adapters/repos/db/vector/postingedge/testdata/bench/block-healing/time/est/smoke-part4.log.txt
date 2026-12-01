@@ -1,0 +1,21 @@
+=== RUN   TestSimTime
+    bench_sim_time_test.go:657: 40284 postings loaded in 13.212s
+    bench_sim_time_test.go:657: the distances of the edges in 1m24.447s
+    bench_sim_time_test.go:657: the nearest postings of every posting in 3m8.304s
+    bench_sim_time_test.go:688: the copy by blocks: 10000000 vectors (10000000 listed in the postings, 10000000 live in the index) in 40284 postings, 360 the largest, in 119ms
+    bench_sim_time_test.go:689: the lists of today: 4716 of 10000000 are not in the order of the exact distances of their edges; the worst of a list is its farthest entry, wherever it is
+    bench_sim_time_test.go:689: the edges a vector has today, by tenth of the order of arrival, the oldest first: 10.60 11.21 11.39 11.49 11.57 11.63 11.68 11.72 11.75 11.76
+    bench_sim_time_test.go:737: the 16 postings nearest to each of the 100000 vectors that arrive, found ahead in 2m30.199s
+    bench_sim_time_test.go:744: the 16 postings nearest to every 997th of them, as nearestPostings finds them, in 1.16s
+    bench_sim_time_test.go:755: today: 114809099 edges, 134133 vectors with none | 0.95: ef 24, 19.77 loads | 0.99: ef 109, 64.18 loads | ef 20: 0.9392, 17.32 | ef 160: 0.9924, 87.41 | 500 global queries (0 to 499), a pool of 500 recent-neighbour ones (0 to 499), 500 of traffic (500 to 999) | start with 5000000 vectors, 5000000 arrive
+    bench_sim_time_test.go:790: zero:votes16:w8:recent, t10:r2: clock 7.14 s, 37458 arrived, 3 recent in 3 open postings (0.01 % of the index), oldest waits 0.00 s, waits p50 0.00 p90 0.00 p99 0.01 s over 37455 | 1.061 ms of healing CPU and 133.49 postings loaded a vector arrived, 230529 steps | 0.95: not reached | 0.99: not reached | ef 20: 0.3942, 17.01 | ef 160: 0.4700, 94.45 (1m1s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent: 230529 steps, clock 7.1 s, 37458 of 100000 arrived, 3 recent in 3 open postings, 1.061 ms of healing CPU a vector arrived (1m1s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent, t10:r1: clock 10.00 s, 52441 arrived, 1 recent in 1 open postings (0.00 % of the index), oldest waits 0.00 s, waits p50 0.00 p90 0.00 p99 0.01 s over 52440 | 1.090 ms of healing CPU and 136.19 postings loaded a vector arrived, 333077 steps | 0.95: not reached | 0.99: not reached | ef 20: 0.5052, 21.23 | ef 160: 0.5988, 117.49 (1m31s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent: 427235 steps, clock 13.0 s, 68255 of 100000 arrived, 2 recent in 2 open postings, 1.124 ms of healing CPU a vector arrived (2m1s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent, t20:r2: clock 14.29 s, 74915 arrived, 2 recent in 2 open postings (0.00 % of the index), oldest waits 0.00 s, waits p50 0.00 p90 0.00 p99 0.01 s over 74913 | 1.123 ms of healing CPU and 138.23 postings loaded a vector arrived, 477274 steps | 0.95: not reached | 0.99: not reached | ef 20: 0.5898, 23.96 | ef 160: 0.7020, 132.34 (2m25s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent: 609166 steps, clock 17.9 s, 93770 of 100000 arrived, 1 recent in 1 open postings, 1.125 ms of healing CPU a vector arrived (3m1s)
+    bench_sim_time_test.go:1285: zero:votes16:w8:recent, arrived: clock 19.07 s, 100000 arrived, 1 recent in 1 open postings (0.00 % of the index), oldest waits 0.00 s, waits p50 0.00 p90 0.00 p99 0.01 s over 99999 | 1.123 ms of healing CPU and 139.33 postings loaded a vector arrived, 656985 steps | 0.95: not reached | 0.99: not reached | ef 20: 0.6386, 26.01 | ef 160: 0.7564, 141.39 (3m25s)
+    bench_sim_time_test.go:790: zero:votes16:w8:recent, settled: clock 19.07 s, 100000 arrived, 0 recent in 0 open postings (0.00 % of the index), oldest waits 0.00 s, waits p50 0.00 p90 0.00 p99 0.01 s over 100000 | 1.123 ms of healing CPU and 139.34 postings loaded a vector arrived, 656995 steps | 0.95: not reached | 0.99: not reached | ef 20: 0.6386, 26.01 | ef 160: 0.7564, 141.40 (3m34s)
+    bench_sim_time_test.go:797: zero:votes16:w8:recent: settled, 5 checkpoints in 3m34s
+--- PASS: TestSimTime (685.80s)
+PASS

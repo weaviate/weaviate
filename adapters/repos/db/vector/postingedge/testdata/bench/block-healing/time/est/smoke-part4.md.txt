@@ -1,0 +1,27 @@
+**10M: part4.json, 10 000 000 vectores en 40 284 postings; parte de 5 000 000 vectores y llegan 5 000 000. Queries: globales 0 a 499, vecinos recientes 0 a 499, tráfico 500 a 999.**
+
+- **El índice de hoy, en la misma invocación:** 19.77 cargas a 0.95 (ef 24) y 64.18 a 0.99 (ef 109); recall 0.9392 con ef 20 y 0.9924 con ef 160.
+- **El reloj:** un paso cruza hasta 8 × W bloques; avanza la CPU de sanar del paso entre W. El ritmo 1 es 241 vectores por segundo y trabajador; desde cero llegan 5 244 por segundo. Tráfico: 16 queries por paso lleno, con ef 20; búsquedas propias de por demanda con ef 80. El vaciado se corta a 4 veces lo que duran las llegadas.
+- **Humo:** solo llegan 100 000 vectores; el conjunto no llega a ser el entero.
+
+**desde cero: los votos, forma (i), W = 8, más recientes** (`zero:votes16:w8:recent`): asentada; 5 medidas en 3.6 min de pared.
+Llegan 100 000 vectores a 5 244.0 por segundo, en 19.1 simulados; segunda lectura del reloj 1.40 veces más lenta mientras llegan.
+
+| medida | reloj, s | reloj × W | segunda lectura, s | llegados | recientes | postings abiertos | espera del más viejo, s | pendiente, del índice | cargas a 0.95 | a 0.99 | recall ef 20 | ef 160 | queries de vecinos recientes | su recall, ef 20 y 160 | recall de recientes, ef 20 y 160 | espera p50, p90, p99, s | CPU de sanar, ms por vector llegado | postings cargados por vector llegado | pasos | pared |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t10:r2 | 7.14 | 57.1 | 10.00 | 37 458 | 3 | 3 | 0.00 | 0.0 % | no llega | no llega | 0.3942 | 0.4700 | 0 | – y – | – y – | 0.00, 0.00, 0.01 | 1.061 | 133.49 | 230 529 | 61 s |
+| t10:r1 | 10.00 | 80.0 | 14.00 | 52 441 | 1 | 1 | 0.00 | 0.0 % | no llega | no llega | 0.5052 | 0.5988 | 0 | – y – | – y – | 0.00, 0.00, 0.01 | 1.090 | 136.19 | 333 077 | 91 s |
+| t20:r2 | 14.29 | 114.3 | 20.00 | 74 915 | 2 | 2 | 0.00 | 0.0 % | no llega | no llega | 0.5898 | 0.7020 | 0 | – y – | – y – | 0.00, 0.00, 0.01 | 1.123 | 138.23 | 477 274 | 2.4 min |
+| arrived | 19.07 | 152.6 | 26.70 | 100 000 | 1 | 1 | 0.00 | 0.0 % | no llega | no llega | 0.6386 | 0.7564 | 0 | – y – | – y – | 0.00, 0.00, 0.01 | 1.123 | 139.33 | 656 985 | 3.4 min |
+| settled | 19.07 | 152.6 | 26.70 | 100 000 | 0 | 0 | 0.00 | 0.0 % | no llega | no llega | 0.6386 | 0.7564 | 0 | – y – | – y – | 0.00, 0.00, 0.01 | 1.123 | 139.34 | 656 995 | 3.6 min |
+
+La parte 4 en los instantes de HFresh (primera lectura: procesadores propios; segunda: los 10 núcleos repartidos, todo 1.40 veces más lento mientras llegan), con la latencia estimada por la recta del índice crecido y, al lado, la medida de HFresh al mismo recall:
+
+| medida | lecturas | reloj, s (primera y segunda lectura) | presentes | pendientes, del índice | recall ef 20 y 160 | 0.95: cargas | latencia estimada, caliente y frío, ms | HFresh | 0.99: cargas | latencia estimada | HFresh |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t10:r2 | 2 | 7.1 y 10.0 | 37 458 | 3 (0.0 %) | 0.3942 y 0.4700 | no llega | – | 18.45 y 92.62 | no llega | – | 87.91 y 595.74 |
+| t10:r1 | 1 | 10.0 y 14.0 | 52 441 | 1 (0.0 %) | 0.5052 y 0.5988 | no llega | – | 18.45 y 92.62 | no llega | – | 87.91 y 595.74 |
+| t20:r2 | 2 | 14.3 y 20.0 | 74 915 | 2 (0.0 %) | 0.5898 y 0.7020 | no llega | – | 18.45 y 92.62 | no llega | – | 87.91 y 595.74 |
+| arrived | – | 19.1 y 26.7 | 100 000 | 1 (0.0 %) | 0.6386 y 0.7564 | no llega | – | 18.45 y 92.62 | no llega | – | 87.91 y 595.74 |
+| settled | – | 19.1 y 26.7 | 100 000 | 0 (0.0 %) | 0.6386 y 0.7564 | no llega | – | 18.45 y 92.62 | no llega | – | 87.91 y 595.74 |
+

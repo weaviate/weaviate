@@ -1,0 +1,88 @@
+#!/bin/bash
+# The chain of the afternoon and the night of 2026-12-01 to 02, in the order of
+# the user's message of 15:05 (bench-report.md of feat/posting-edge-index),
+# in place of night-chain.sh, which was stopped at 15:10 before its part 3:
+#   1. waits for reach/tests3.ok, which the experiments session puts once the
+#      tests of integration, backup and none-direct have passed: nothing is
+#      compiled nor tested after it;
+#   2. cuts the count at 10M (runaway/night-10m.sh, not timed): it writes
+#      every 2^20 searches and goes on from there when run again (PE_RESUME);
+#   3. part 4 at 1M with the kept estimator (heal/time10m.sh part4-1m, timed);
+#   4. the count again, from where it was, until 19:50;
+#   5. from 20:00, part 4 at 10M with the kept estimator (heal/time10m.sh
+#      part4-10m, timed);
+#   6. part 3 at 1M (heal/time.sh part3-night, timed), with no run beginning
+#      after 09:00 of the 2nd, if it can begin before 08:30 of the 2nd; what
+#      does not fit goes to the next night;
+#   7. the count again, from where it was.
+# Run under caffeinate -i -s. Never edited while it is queued or running.
+set -u
+P=/Users/abdel/Documents/Projects/hnsw+pq/pe-work
+S=$P/scratch
+R=$P/runaway
+OK=$P/reach/tests3.ok
+AT20=1796151600     # 2026-12-01 20:00:00
+STOP1950=1796151000 # 2026-12-01 19:50:00
+LAST3=1796196600    # 2026-12-02 08:30:00
+DEADLINE3=1796198400 # 2026-12-02 09:00:00
+
+# pkill and pgrep take a regular expression, and the + of hnsw+pq is not a
+# plus sign in one: the patterns leave it out.
+COUNTSH='pe-work/runaway/night-10m[.]sh'
+COUNTBIN='pe-work/runaway/bin/night[.]test'
+count_stop() {
+  pkill -f "$COUNTSH"
+  sleep 2
+  pkill -f "$COUNTBIN"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$COUNTBIN" > /dev/null || break
+    sleep 3
+  done
+  pkill -9 -f "$COUNTBIN"
+  sleep 2
+  date "+== %Y-%m-%d %H:%M:%S the count cut (night.test left: $(pgrep -f "$COUNTBIN" | wc -l | tr -d ' '), night-10m.sh left: $(pgrep -f "$COUNTSH" | wc -l | tr -d ' '))"
+}
+# count_until unix: the count, from where it was, until it ends or unix.
+count_until() {
+  local until=$1 count
+  if [ "$(date +%s)" -ge "$until" ]; then
+    date "+== %Y-%m-%d %H:%M:%S no time for the count before the next step"
+    return
+  fi
+  date "+== %Y-%m-%d %H:%M:%S the count at 10M again, until $(date -r "$until" '+%H:%M')"
+  bash $R/night-10m.sh &
+  count=$!
+  while kill -0 $count 2>/dev/null && [ "$(date +%s)" -lt "$until" ]; do sleep 30; done
+  if kill -0 $count 2>/dev/null; then
+    count_stop
+  else
+    wait $count
+    date "+== %Y-%m-%d %H:%M:%S the count ended"
+  fi
+}
+
+date "+== %Y-%m-%d %H:%M:%S waiting for the tests of the three branches (reach/tests3.ok)"
+until [ -e $OK ]; do sleep 30; done
+date "+== %Y-%m-%d %H:%M:%S the tests passed: $(head -1 $OK)"
+
+count_stop
+TIME_WAIT=1 bash $S/heal/time10m.sh part4-1m
+echo "part 4 at 1M exit $?"
+
+count_until $STOP1950
+while [ "$(date +%s)" -lt $AT20 ]; do sleep 30; done
+
+TIME_WAIT=1 bash $S/heal/time10m.sh part4-10m
+echo "part 4 at 10M exit $?"
+
+if [ "$(date +%s)" -lt $LAST3 ]; then
+  date "+== %Y-%m-%d %H:%M:%S part 3, with what is left until 09:00"
+  TIME_WAIT=1 TIME_DEADLINE=$DEADLINE3 bash $S/heal/time.sh part3-night
+  echo "part 3 exit $?"
+else
+  date "+== %Y-%m-%d %H:%M:%S part 3 does not begin: it is past 08:30; it goes to the next night"
+fi
+
+date "+== %Y-%m-%d %H:%M:%S the count at 10M again, from where it was"
+bash $R/night-10m.sh
+date "+== %Y-%m-%d %H:%M:%S chain done" | tee $P/chain-1201b.done

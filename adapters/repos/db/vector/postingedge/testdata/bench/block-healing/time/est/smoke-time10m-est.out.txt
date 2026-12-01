@@ -1,0 +1,14 @@
+== 2026-12-01 14:53:00 time-est.test part4-1m.json: zero:votes16:w8:recent at 1M (idle 12720 s)
+part4-1m.json exit 0
+--- PASS: TestSimTime (187.86s)
+PASS
+reader exit 0 (      21 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-time10m/part4-1m.md)
+touched: 
+== 2026-12-01 14:56:08 smoke of part 4 at 1M with this binary done
+== 2026-12-01 14:56:09 time.test part4.json: zero:votes16:w8:recent (idle 12908 s)
+part4.json exit 0
+--- PASS: TestSimTime (685.80s)
+PASS
+reader exit 0 (      27 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-time10m/part4.md)
+touched: 
+== 2026-12-01 15:07:35 smoke of part 4 at 10M done

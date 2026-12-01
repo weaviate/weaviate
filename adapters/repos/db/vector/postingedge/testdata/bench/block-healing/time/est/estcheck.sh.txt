@@ -1,0 +1,35 @@
+#!/bin/bash
+# The kept estimator, ported to the time engine (heal/time-est.test, built
+# from the diagnostic tree on 2026-12-01 at 14:16), checked as in crossbench:
+# TestSimHeal at 100k, the two forms (i), with PE_ESTCACHE=0 (one estimator a
+# block) and with the default (kept): the same lists, searches and counters
+# but the estimators built and the times. Not timed. Results in heal/estcheck/.
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=$S/heal/estcheck
+B=$S/heal/time-est.test
+P=$S/diag/src/adapters/repos/db/vector/postingedge
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+ARMS=0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+mkdir -p $W/off $W/on
+for c in off on; do
+  find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/estcheck -type d -name index -prune -path "*/$c/*" -exec rm -rf {} +
+  cp -c -R $S/diag/i100k/index $W/$c/index || exit 3
+done
+run() { # name, env...
+  local name=$1
+  shift
+  date "+== %Y-%m-%d %H:%M:%S $name"
+  : > $W/$name.json
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_ESTCACHE PE_DATASET=$D10 PE_DIR=$W/$name/index PE_OUT=$W/$name.json \
+    PE_QUERIES=1000 PE_HEAL="$ARMS" PE_HEAL_BURSTS=10 PE_HEAL_SHARE=0.05 PE_HEAL_ROUNDS=3 PE_DEADLINE=0 \
+    PE_HEAL_CPU_MS=0 PE_HEAL_OVER_95=1000 PE_HEAL_OVER_99=1000 PE_ARRIVAL_MS=0.69 PE_EXACT=1 "$@" \
+    $B -test.run '^TestSimHeal$' -test.v -test.timeout 0 > $W/$name.log 2>&1)
+  echo "$name exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)' $W/$name.log
+}
+run off PE_ESTCACHE=0 &
+run on &
+wait
+find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/estcheck -type d -name index -prune -exec rm -rf {} +
+date "+== %Y-%m-%d %H:%M:%S done"

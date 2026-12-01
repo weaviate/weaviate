@@ -1,0 +1,9 @@
+== 2026-12-01 14:16:51 off
+== 2026-12-01 14:16:51 on
+on exit 0
+--- PASS: TestSimHeal (1015.86s)
+PASS
+off exit 0
+--- PASS: TestSimHeal (1064.57s)
+PASS
+== 2026-12-01 14:34:37 done
