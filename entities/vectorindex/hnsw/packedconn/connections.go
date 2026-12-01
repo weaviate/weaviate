@@ -106,14 +106,15 @@ func (layer *LayerData) clear() {
 // Connections holds a node's neighbours per layer. Layer 0 is stored in the
 // struct itself; the upper layers, which few nodes have, sit behind a pointer.
 type Connections struct {
-	// a copy would carry or drop the owner byte: go vet reports one
+	// a copy would carry or drop the owner byte: go vet reports most copies,
+	// not one of a call's result (*f()) or a fresh value; hnsw tests catch those
 	_      noCopy
 	layer0 LayerData
 	upper  *[]LayerData // layers 1 and up, nil for single-layer nodes
 }
 
-// noCopy makes the copylocks check of go vet report copies of a struct that
-// holds it. It has no size.
+// noCopy makes the copylocks check of go vet report most copies of a struct
+// that holds it. It has no size.
 type noCopy struct{}
 
 func (*noCopy) Lock()   {}
