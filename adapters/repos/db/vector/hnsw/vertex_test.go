@@ -312,6 +312,12 @@ func TestConvertEntityNodes(t *testing.T) {
 		return connections
 	}
 
+	withOwnerByte := func() *packedconn.Connections {
+		connections := withLayers()
+		connections.SetOwnerByte(0xFF)
+		return connections
+	}
+
 	tests := []struct {
 		name       string
 		node       *ent.Vertex
@@ -319,6 +325,7 @@ func TestConvertEntityNodes(t *testing.T) {
 		wantLayers [][]uint64
 	}{
 		{name: "level and connections", node: &ent.Vertex{Level: 1, Connections: withLayers()}, wantLevel: 1, wantLayers: [][]uint64{{1, 2}, {3}}},
+		{name: "owner byte of the loaded connections", node: &ent.Vertex{Level: 1, Connections: withOwnerByte()}, wantLevel: 1, wantLayers: [][]uint64{{1, 2}, {3}}},
 		{name: "nil node"},
 		{name: "level without connections", node: &ent.Vertex{Level: 3}, wantLevel: 3, wantLayers: [][]uint64{}},
 		{name: "empty connections", node: &ent.Vertex{Connections: &packedconn.Connections{}}, wantLayers: [][]uint64{}},
