@@ -138,3 +138,31 @@ func TestReadsDuringAnIdleUnloadNeverMissTheShard(t *testing.T) {
 		})
 	}
 }
+
+func TestReadsWhenAReloadClearsIdleUnloadedFindTheShardPublished(t *testing.T) {
+	for _, mode := range dimensionsModes {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newIdleDimensionsFixture(t, mode.multiTenant, true, mode.grouped, legacyVectorClass(nil))
+			putVectors(t, f, idleDimsObjects, objectVectors{legacy: filledVector(64)})
+			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
+			want := readUnloadWindow(t, f)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			var reads *unloadWindowReads
+			var done <-chan struct{}
+			finished := false
+			hook := func() {
+				reads, done = startUnloadWindowReads(f)
+				select {
+				case <-done:
+					finished = true
+				case <-time.After(2 * time.Second):
+				}
+			}
+			f.unloader.onRegistry.Store(&hook)
+			forceLoad(t, f)
+			<-done
+			require.True(t, finished, "a read waited on the reload after idleUnloaded was cleared")
+			require.Equal(t, want, *reads)
+		})
+	}
+}
