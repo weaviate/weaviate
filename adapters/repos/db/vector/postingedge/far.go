@@ -361,21 +361,31 @@ func (s *postingSearch) scoreFar() error {
 	sc := s.sc
 	separateStop := s.stop != &sc.pool
 	deleted := s.st.deleted
+	// A far vector the filter leaves out is no candidate, as a member of a
+	// posting it leaves out is not (visit); being a source of edges is what
+	// it would be to the search, and the list has none.
+	allow := s.allow
+	scored := 0
 	for i, key := range far.keys {
 		if deleted != nil && int(key) < len(deleted) && deleted[key] {
 			continue
 		}
+		docID := far.docIDs[i]
+		if allow != nil && !allow.Contains(docID) {
+			continue
+		}
 		dist, err := s.scan.Distance(far.code(i))
 		if err != nil {
-			return errors.Wrapf(err, "estimate distance to doc %d of the list of far vectors", far.docIDs[i])
+			return errors.Wrapf(err, "estimate distance to doc %d of the list of far vectors", docID)
 		}
-		sc.pool.push(far.docIDs[i], dist)
+		sc.pool.push(docID, dist)
 		if separateStop {
-			sc.stop.push(far.docIDs[i], dist)
+			sc.stop.push(docID, dist)
 		}
+		scored++
 	}
 	if s.stats != nil {
-		s.stats.FarScored += len(far.keys)
+		s.stats.FarScored += scored
 	}
 	return nil
 }
