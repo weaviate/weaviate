@@ -322,6 +322,11 @@ func validateReferenceMultiTenancy(ctx context.Context,
 	if err != nil {
 		return 0, err
 	}
+	// The checks below read both objects, which this node finds only once it has
+	// applied both classes, e.g. right after a create through another node.
+	if err := schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return 0, fmt.Errorf("wait for local schema to catch up to version %d: %w", schemaVersion, err)
+	}
 
 	sourceEnabled := schema.MultiTenancyEnabled(sourceClass)
 	targetEnabled := schema.MultiTenancyEnabled(targetClass)
@@ -401,6 +406,7 @@ func getReferenceClasses(ctx context.Context,
 		return sourceClass, targetClass, schemaVersion, err
 	}
 	targetClass = toClass.Class
+	schemaVersion = max(schemaVersion, toClass.Version)
 
 	return sourceClass, targetClass, schemaVersion, err
 }
