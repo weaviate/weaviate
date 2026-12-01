@@ -440,7 +440,7 @@ func (s *Service) classGetterWithAuthzFunc(ctx context.Context, principal *model
 			if err := s.authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.READ, name, resources...); err != nil {
 				return nil, err
 			}
-			class = s.schemaManager.AwaitReadOnlyClass(ctx, name)
+			class = s.schemaManager.ReadOnlyClass(name)
 			authorizedCollections[classTenantName] = class
 		}
 		if class == nil {
