@@ -316,6 +316,16 @@ func TestVectorIndexRebuilder_Refusals(t *testing.T) {
 			wantErr: "the index is creating, not ready",
 		},
 		{
+			// the scan would read no vector, and the kept writes are single ones
+			name: "a multi-vector candidate for a single-vector source",
+			prepare: func(_ *testing.T, _ *Shard, r *vectorIndexRebuilder) {
+				cfg := enthnsw.NewDefaultUserConfig()
+				cfg.Multivector.Enabled = true
+				r.rebuild.Config = cfg
+			},
+			wantErr: "the source is single-vector and the candidate multi-vector",
+		},
+		{
 			name:    "a candidate at the source's ID",
 			prepare: func(_ *testing.T, _ *Shard, r *vectorIndexRebuilder) { r.rebuild.CandidateID = "vectors_foo" },
 			wantErr: "is not a generated ID",
