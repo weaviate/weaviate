@@ -7303,6 +7303,32 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **En `none`, lo mismo que en `routing`:** el halo guarda códigos de 512 bits.
 - **Las cifras publicadas:** las medias de cargas de 1M y 10M no llevan desbocadas, porque la 3842 no está entre las 1 000 primeras. Si lleva alguna, la media sube un par de cargas.
 
+#### Sanado por bloques, parte 3 a 1M: el recorte para que quepa en una noche, por orden del usuario (pre-registro, 1 de diciembre a las 08:10; antes de correrla)
+
+**Por qué.**
+- **El motor está hecho, con su comprobación de piezas y sus humos a 100k** (`58a6d0b5c5` en la rama de diagnóstico). Con las llegadas por ráfagas enteras, da las mismas listas y búsquedas que `TestSimHeal` en las 21 medidas, con las dos formas.
+- **Su estimación de coste dobla la de la enmienda de las 05:10:** unas 45 horas-corrida al día y unas 20 en sobrecarga, de 14 a 18 horas la regla del lote y de 7 a 9 lo demás.
+- **Y el humo a 100k enseñó un coste que la parte 2 no veía.** Cuando el sanado va al día, la regla del lote completa cada vector solo y carga unos 375 postings por vector, frente a unos 30 en las ráfagas de la parte 2. La CPU no sube; las lecturas sí.
+
+**La orden del usuario.** La forma principal es votos (i): corre entera. La regla del lote, solo en el subconjunto que comprueba W. Que quepa en una noche.
+
+**Qué corre** (*mío* lo que la orden no fija):
+- **Votos (i):** W = 8 × los 3 ritmos × las 3 políticas, 9 corridas. Es la parte 3 entera para una forma, como la enmienda de las 05:10 la daba si W solo cambia la escala.
+- **La regla del lote (i), donde comprueba W:** W = 1, 4 y 8, con el ritmo 1 y «más recientes», 3 corridas.
+  - **La regla de W se lee solo ahí:** las tres curvas contra el reloj por W, a menos de 0.002 de recall con ef 20 y de un punto de fracción pendiente.
+  - **Si W no solo cambia la escala,** los votos con W = 1 y 4 van a la noche siguiente, y lo digo.
+- **Por demanda:** W = 8 × los 3 ritmos, 3 corridas.
+- **La repetición pasa a votos,** la forma principal: `votes16:w8:r1:recent` otra vez, en una invocación aparte. Decide, como antes, si una política gana.
+- **El orden:** los votos, la regla del lote, por demanda y la repetición. Con una hora de corte (`TIME_DEADLINE`) que deja la máquina libre por la mañana; lo que no empiece antes se dice.
+- **Son 16 corridas, de 30 a 45 minutos cada una** según el motor: **de 8 a 12 horas.** La versión en pequeño de la parte 4 mide antes lo que dura una corrida a 1M; si da más, el corte cae en la repetición y en por demanda, y lo digo.
+- **Lo demás no cambia:** los ritmos absolutos anclados en 241 por segundo y trabajador, las políticas, el tráfico, las medidas y las entregas de la enmienda de las 05:10.
+- **Detrás, esa misma noche,** el resto de la cuenta de búsquedas desbocadas a 10M, que no mide tiempo.
+
+**Qué espero** (*mío*; lo de las 05:10 para los votos sigue):
+- **Con el ritmo 1** quedan pendientes un 8 % al acabar las llegadas, y aguantan.
+- **Con el ritmo 2,** no aguantan.
+- **W solo cambia la escala** con la regla del lote.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
