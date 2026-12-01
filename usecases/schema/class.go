@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
@@ -1547,21 +1548,23 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 }
 
 // validateNewTargetVectors checks each named vector the schema does not store
-// yet. Its name must be valid, and its vectorizer must be exactly one module. A stored invalid name is accepted, after
+// yet. Its name must be valid and fit its index file names, and its vectorizer
+// must be exactly one module. A stored name that fails these is accepted, after
 // confirming it with the leader, so its class can still be updated.
 func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
-	var stored []string
+	stored := map[string]error{}
 	for targetVector, cfg := range class.VectorConfig {
+		nameErr := h.targetVectorNameError(targetVector, cfg.VectorIndexType)
 		if initial != nil {
 			if _, ok := initial.VectorConfig[targetVector]; ok {
-				if schema.ValidateTargetVectorName(targetVector) != nil {
-					stored = append(stored, targetVector)
+				if nameErr != nil {
+					stored[targetVector] = nameErr
 				}
 				continue
 			}
 		}
-		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
-			return err
+		if nameErr != nil {
+			return nameErr
 		}
 		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
 			return err
@@ -1579,10 +1582,26 @@ func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
 		leaderVectorConfig = vcls.VectorConfig
 	}
-	for _, targetVector := range stored {
+	for targetVector, nameErr := range stored {
 		if _, ok := leaderVectorConfig[targetVector]; !ok {
-			return schema.ValidateTargetVectorName(targetVector)
+			return nameErr
 		}
+	}
+	return nil
+}
+
+// targetVectorNameError returns why targetVector cannot name a new vector with
+// an index of indexType, or nil.
+func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
+	if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+		return err
+	}
+	// The regex above admits ASCII only, so the byte limit is also the
+	// character limit the message names.
+	if !helpers.TargetVectorIndexable(targetVector, indexType) {
+		return fmt.Errorf("class.VectorConfig target vector name %q is not valid for vector index type %q: "+
+			"names can have at most %d characters for this index type",
+			targetVector, indexType, helpers.MaxTargetVectorNameLen(indexType))
 	}
 	return nil
 }
