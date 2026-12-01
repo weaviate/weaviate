@@ -1,0 +1,118 @@
+#!/bin/bash
+# The chain of the evening and the night of 2026-12-01 to 02, by the user's
+# messages of 16:30 and 16:35 (bench-report.md of feat/posting-edge-index), in
+# place of chain-1201c.sh, stopped at 16:40 while the two runs at 1M it had
+# begun went on in their own process:
+#   1. waits for the two runs at 1M with the kept estimator to end
+#      (heal/time-est.sh part4-1m-w8b part4-1m-w4, timed, begun at 16:33);
+#   2. the smoke of part 3 with the kept estimator (heal/time-est.sh
+#      smoke-part3, not timed): if it passes it puts heal/part3-est.ok, which
+#      the experiments session may also put after a fix and a smoke of its own;
+#   3. the count at 10M again, until 19:50;
+#   4. from 20:00, part 4 at 10M with the kept estimator (heal/time10m.sh
+#      part4-10m, timed);
+#   5. with heal/part3-est.ok, part 3 with the kept estimator (heal/time-est.sh
+#      part3-night-est) if it can begin before 08:30, no run beginning after
+#      09:00 of the 2nd. Without it, part 3 does not run as it was (the user's
+#      message of 16:35): part 4 at 10M is run again if its run looks wrong (no
+#      PASS in its log, or a JSON that does not read), its first outputs kept
+#      aside, with no run beginning after 09:00; otherwise the slot goes to the
+#      count;
+#   6. the count again, from where it was (ef 160).
+# Run under caffeinate -i -s. Never edited while it is queued or running.
+set -u
+P=/Users/abdel/Documents/Projects/hnsw+pq/pe-work
+S=$P/scratch
+W=$S/heal
+R=$P/runaway
+OK3=$W/part3-est.ok
+AT20=1796151600      # 2026-12-01 20:00:00
+STOP1950=1796151000  # 2026-12-01 19:50:00
+LAST3=1796196600     # 2026-12-02 08:30:00
+DEADLINE3=1796198400 # 2026-12-02 09:00:00
+
+# pkill and pgrep take a regular expression, and the + of hnsw+pq is not a
+# plus sign in one: the patterns leave it out.
+COUNTSH='pe-work/runaway/night-10m[.]sh'
+COUNTBIN='pe-work/runaway/bin/night[.]test'
+RUNS1M='scratch/heal/time-est[.]sh part4-1m-w8b'
+count_stop() {
+  pkill -f "$COUNTSH"
+  sleep 2
+  pkill -f "$COUNTBIN"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$COUNTBIN" > /dev/null || break
+    sleep 3
+  done
+  pkill -9 -f "$COUNTBIN"
+  sleep 2
+  date "+== %Y-%m-%d %H:%M:%S the count cut (night.test left: $(pgrep -f "$COUNTBIN" | wc -l | tr -d ' '), night-10m.sh left: $(pgrep -f "$COUNTSH" | wc -l | tr -d ' '))"
+}
+# count_until unix: the count, from where it was, until it ends or unix.
+count_until() {
+  local until=$1 count
+  if [ "$(date +%s)" -ge "$until" ]; then
+    date "+== %Y-%m-%d %H:%M:%S no time for the count before the next step"
+    return
+  fi
+  date "+== %Y-%m-%d %H:%M:%S the count at 10M again, until $(date -r "$until" '+%H:%M')"
+  bash $R/night-10m.sh &
+  count=$!
+  while kill -0 $count 2>/dev/null && [ "$(date +%s)" -lt "$until" ]; do sleep 30; done
+  if kill -0 $count 2>/dev/null; then
+    count_stop
+  else
+    wait $count
+    date "+== %Y-%m-%d %H:%M:%S the count ended"
+  fi
+}
+# part4_10m_ok: whether the run of part 4 at 10M passed and its JSON reads.
+part4_10m_ok() {
+  grep -q '^--- PASS: TestSimTime' $W/10m/time-part4.log 2>/dev/null &&
+    python3 -I -B -c 'import json, sys; json.load(open(sys.argv[1]))' $W/10m/time-part4.json 2>/dev/null
+}
+
+date "+== %Y-%m-%d %H:%M:%S waiting for the two runs at 1M (time-est.sh part4-1m-w8b part4-1m-w4) to end"
+while pgrep -f "$RUNS1M" > /dev/null; do sleep 20; done
+date "+== %Y-%m-%d %H:%M:%S they ended: $(tail -1 $W/end-time-part4-est-w4-1m.txt 2>/dev/null)"
+
+if bash $W/time-est.sh smoke-part3 > $W/smoke-est-part3.out 2>&1; then
+  date "+== %Y-%m-%d %H:%M:%S smoke of part 3 with the kept estimator passed" | tee $OK3
+else
+  date "+== %Y-%m-%d %H:%M:%S smoke of part 3 with the kept estimator did NOT pass"
+fi
+tail -3 $W/smoke-est-part3.out
+
+count_until $STOP1950
+while [ "$(date +%s)" -lt $AT20 ]; do sleep 30; done
+
+TIME_WAIT=1 bash $W/time10m.sh part4-10m
+echo "part 4 at 10M exit $?"
+if part4_10m_ok; then
+  date "+== %Y-%m-%d %H:%M:%S part 4 at 10M: its log passed and its JSON reads"
+else
+  date "+== %Y-%m-%d %H:%M:%S part 4 at 10M looks WRONG: no PASS in its log, or its JSON does not read"
+fi
+
+if [ "$(date +%s)" -ge $LAST3 ]; then
+  date "+== %Y-%m-%d %H:%M:%S it is past 08:30: nothing more begins before the count"
+elif [ -e $OK3 ]; then
+  date "+== %Y-%m-%d %H:%M:%S part 3 with the kept estimator, with what is left until 09:00"
+  TIME_WAIT=1 TIME_DEADLINE=$DEADLINE3 bash $W/time-est.sh part3-night-est
+  echo "part 3 exit $?"
+elif ! part4_10m_ok; then
+  date "+== %Y-%m-%d %H:%M:%S part 3 is not ready and part 4 at 10M looks wrong: it runs again, its first outputs kept aside"
+  mkdir -p $W/10m/first
+  for f in time-part4.json time-part4.log time-part4.md time-part4-points.json time-part4-again.json time-part4-again.log \
+    time-part4-again.md time-part4-again-points.json; do
+    [ -e $W/10m/$f ] && mv $W/10m/$f $W/10m/first/$f
+  done
+  TIME_WAIT=1 TIME_DEADLINE=$DEADLINE3 bash $W/time10m.sh part4-10m
+  echo "part 4 at 10M, again, exit $?"
+else
+  date "+== %Y-%m-%d %H:%M:%S part 3 is not ready and part 4 at 10M looks right: the slot goes to the count"
+fi
+
+date "+== %Y-%m-%d %H:%M:%S the count at 10M again, from where it was"
+bash $R/night-10m.sh
+date "+== %Y-%m-%d %H:%M:%S chain done" | tee $P/chain-1201d.done

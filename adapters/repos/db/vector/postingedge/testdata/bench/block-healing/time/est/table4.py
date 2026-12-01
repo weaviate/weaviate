@@ -56,17 +56,20 @@ def clock_of(p, reading):
     return p["clock"] if reading == 1 else p["clock2"]
 
 
-def within_from(points, reading, limit=10.0):
+def within_from(points, reading, limit=10.0, limit95=None):
     """The first checkpoint, in the order of the clock of the reading, from
-    which on the loads at 0.95 and 0.99 are within limit % of today's; and the
-    one before it, for the interval."""
+    which on the loads at 0.95 are within limit95 % (limit if not given) and
+    those at 0.99 within limit % of today's; and the one before it, for the
+    interval."""
+    if limit95 is None:
+        limit95 = limit
     seq = sorted((p for p in points if p["label"] == "arrived" or p["label"] == "settled"
                   or p["label"].endswith(f":r{reading}") or p["label"].endswith(":r12")),
                  key=lambda p: clock_of(p, reading))
 
     def ok(p):
         return p.get("over95") is not None and p.get("over99") is not None and \
-            p["over95"] <= limit and p["over99"] <= limit
+            p["over95"] <= limit95 and p["over99"] <= limit
 
     for i, p in enumerate(seq):
         if all(ok(q) for q in seq[i:]):
@@ -88,12 +91,14 @@ def main():
             sys.exit(f"no points of {run} in {path}")
         rows.append((label, size, run, cfg, points))
 
-    print("| | lectura | HFresh: último insert y colas vacías, s | a 0.95 en t1: nuestra estimada, caliente y frío, ms | HFresh | en t2 | a 0.99 en t1 | HFresh | en t2 | a un 10 % de hoy, s | / t1 | / t2 | asentado, s | / t1 | / t2 |")
-    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    print("| | lectura | HFresh: último insert y colas vacías, s | a 0.95 en t1: nuestra estimada, caliente y frío, ms | HFresh | en t2 | a 0.99 en t1 | HFresh | en t2 | a un 10 % de hoy, s | / t1 | / t2 | asentado, s | / t1 | / t2 | criterio: en la calidad de hoy (5 % y 10 %), s | cargas al asentarse, sobre hoy | ¿cumple? |")
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for label, size, run, cfg, points in rows:
         t1, t2 = cfg["t"]
-        for reading in (1, 2):
-            cells = [label, str(reading), f"{t1} y {t2}"]
+        # The second reading first: the main one by the user's order of
+        # 2026-12-01 at 16:30 (the 10 cores shared with the arrivals).
+        for reading in (2, 1):
+            cells = [label, {2: "2.ª (principal)", 1: "1.ª"}[reading], f"{t1} y {t2}"]
             for which, hf in (("loads95", cfg["hf95"]), ("loads99", cfg["hf99"])):
                 for k, t in enumerate((t1, t2)):
                     p = at_instant(points, t, reading)
@@ -119,6 +124,19 @@ def main():
                 cells += [num(s, 0), num(s / t1), num(s / t2)]
             else:
                 cells += ["sin asentar", "–", "–"]
+            # The user's criterion of 2026-12-01 at 16:35: settled at today's
+            # quality (5 % at 0.95, 10 % at 0.99) no later than HFresh empties
+            # its queues, by the second reading.
+            good, _ = within_from(points, reading, limit=10.0, limit95=5.0)
+            end = settled or max(points, key=lambda p: clock_of(p, reading))
+            def signed(x):
+                return ("+" if x >= 0 else "") + num(x) + " %"
+            over = f"{signed(end['over95'])} y {signed(end['over99'])}" if end.get("over95") is not None else "–"
+            if good:
+                g = clock_of(good, reading)
+                cells += [num(g, 0), over, "sí" if g <= t2 else f"no: {num(g, 0)} > {t2}"]
+            else:
+                cells += ["no llega", over, "no"]
             print("| " + " | ".join(cells) + " |")
     print()
     for size in sorted({size for _, size, _, _, _ in rows}):

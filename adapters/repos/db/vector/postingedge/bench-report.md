@@ -7365,6 +7365,16 @@ El 3 va en la sección del veredicto, añadido con su hora.
 
 **Lo que no es comparable, dicho antes.** Si la parte 3 corre con el estimador, no se compara con ninguna corrida de la parte 3 sin él: no hay ninguna.
 
+**Enmienda 3 (1 de diciembre a las 16:40, por orden del usuario de las 16:35, antes de lanzarla).** «Si la parte 3 con el binario del estimador no está lista cuando le toque, no corras la versión vieja. Usa ese hueco para la cuenta de 10M a ef 160 o para repetir part4-10m si algo sale raro.»
+- **La versión vieja ya no corre.** La parte 3 corre con el estimador solo si está `heal/part3-est.ok`.
+  - **Lo pone su prueba en pequeño si pasa.** También puedo ponerlo yo tras arreglar algo y pasar otra prueba, antes de su turno.
+- **Sin él, el hueco** (*mío* el «raro»):
+  - **Si la corrida de la parte 4 a 10M parece mal** (sin `PASS` en su registro, o un JSON que no se lee), se repite, con lo primero apartado en `heal/10m/first/` y ninguna corrida que empiece tras las 09:00.
+  - **Si no, va a la cuenta de 10M,** que sigue en ef 160.
+- **La cadena** es `pe-work/chain-1201d.sh`, desde las 16:36. Sustituye a `chain-1201c.sh`, parada a las 16:36 sin tocar las dos corridas de 1M, que siguieron en su propio proceso.
+  - **Espera a que acaben, y después:** la prueba en pequeño de la parte 3, la cuenta hasta las 19:50, la parte 4 a 10M a las 20:00, la parte 3 o el hueco, y la cuenta.
+  - **Parar la cadena vieja** solo mató su shell, su `caffeinate` y su muestreo de Spotlight. La nueva tenía ya su `caffeinate`.
+
 #### La base: las búsquedas desbocadas, lo que se contó, el tope de 600 + 7 × ef y un defecto aparte, los vectores lejos de todo que no se alcanzan (1 de diciembre a las 08:45)
 
 **Estado.**
@@ -8172,7 +8182,7 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Las tiradas son de invocaciones distintas del mismo día:** la primera a las 15:47, estas detrás.
 - **La de W = 4 sin el estimador** es de esta mañana, de otra sesión, con las seis corridas en una invocación.
 
-**El criterio del usuario** (pre-registro, 1 de diciembre a las 16:36). Su texto: «Criterio, pre-registrado antes de lanzar: el índice se asienta en la calidad de hoy (dentro del 5 % de cargas a 0,95 y del 10 % a 0,99) en no más tiempo que HFresh tarda en vaciar sus colas: 198 s a 1M y 54,9 min a 10M. Se mide con la segunda lectura (núcleos compartidos con las llegadas). A 1M tiene que cumplirse en las dos tiradas con W = 8. Da aparte qué pasa con W = 4, sin que decida.»
+**El criterio del usuario** (pre-registro, 1 de diciembre a las 16:35). Su texto: «Criterio, pre-registrado antes de lanzar: el índice se asienta en la calidad de hoy (dentro del 5 % de cargas a 0,95 y del 10 % a 0,99) en no más tiempo que HFresh tarda en vaciar sus colas: 198 s a 1M y 54,9 min a 10M. Se mide con la segunda lectura (núcleos compartidos con las llegadas). A 1M tiene que cumplirse en las dos tiradas con W = 8. Da aparte qué pasa con W = 4, sin que decida.»
 - **Cómo lo leo** (*mío* lo que el texto no fija):
   - **«Asentado en la calidad de hoy»** es la primera medida desde la que, hasta el final, las cargas a 0.95 quedan a no más de un 5 % sobre las del índice de hoy de la misma invocación, y las de 0.99 a no más de un 10 %.
   - **Su instante,** en la segunda lectura del reloj, tiene que ser como mucho 198 s a 1M y 3 294 s a 10M.
