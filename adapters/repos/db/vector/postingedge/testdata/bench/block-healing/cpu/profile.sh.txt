@@ -1,0 +1,165 @@
+#!/bin/bash
+# Where the CPU of the healing by blocks goes (crossbench/brief.md, part 1):
+# TestSimHeal under a CPU profile labeled by piece of the healing
+# (bench_sim_prof_test.go of local/crossbench), and breakdown.py, which splits
+# it into the user's five parts next to the counters of the same steps.
+#
+# The regime: the bursts as the chains run them (10 of 5 %), then 3 rounds of
+# turnover, the profile over the three rounds alone (PE_PROFILE_FROM=r1). In
+# the 1M chain of the four forms the CPU a vector of every round is flat from
+# r1 to r20 (the crossings of batch(i) 2.19 to 2.27 ms, of votes(i) 5.92 to
+# 6.26 ms; the completions 2.74 to 2.76 ms), and every burst differs (b1 far
+# above, then climbing), so the rounds are the regime and three of them give
+# some 150 000 vectors arrived and plenty of samples. The bursts have to run:
+# they are what leaves the copy as the rounds find it. The stops are off (no
+# cost cut, the quality limits at 1000 %) so that no arm ends before r3, and
+# the checkpoints search with 300 queries, which only shortens them: they are
+# outside the profile's pieces (fuera/medida) and decide nothing here.
+#
+# Usage: profile.sh <step> [...]
+#   build   gofmt, vet and build the test binary (bin/crossbench.test); not
+#           timed, refused while a timed measure is on
+#   smoke   over a clone of the index of 100k: the pieces that need no index,
+#           the two arms without a profile and with one (they have to give
+#           the same lists, searches and counters, breakdown.py --same), and
+#           the reader over the profiled run; the profiled run also draws 16
+#           real blocks an arm of the first step profiled for matrix.sh
+#           (smoke/blocks.json); not timed, refused while a timed measure is
+#           on. Results in smoke/
+#   run1m   the timed run at 1M over a clone of /Volumes/v40bench/sim1m/index:
+#           the marker, the wait for 15 minutes of an idle machine, the two
+#           arms under caffeinate, and the reader with the counters of the 1M
+#           chain next to it (ref/codearms-1m.json). Refused while a timed
+#           measure is on, or with PROFILE_WAIT=1 it waits for it to end.
+#           Results in 1m/: profile.json, profile.log, prof/*.pprof,
+#           breakdown.md, and blocks.json, 64 real blocks an arm of r1 for
+#           matrix.sh run1m. Some 50 minutes after the idle wait.
+# Every knob is a variable of the environment with a default; the script is
+# never edited while it is queued or running.
+#   PROFILE_ARMS     0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+#   PROFILE_ROUNDS   3       the rounds of turnover after the 10 bursts
+#   PROFILE_FROM     r1      the first step profiled
+#   PROFILE_QUERIES  300     the queries of the checkpoints
+#   PROFILE_WAIT             not empty: run1m waits for a timed measure to end
+#   PROFILE_OUT      1m      the folder of run1m's results, under pe-work/crossbench
+#   PE_ESTCACHE              not empty: the estimator of a recent vector is built
+#                            once from its first crossing to its settling
+#                            (bench_sim_estcache_test.go), in smoke-cache always
+# smoke-cache: over a clone of 100k, the two arms with PE_ESTCACHE against the
+# plain run of smoke: the same lists, searches and counters but the estimators
+# built (breakdown.py --same). Not timed. Results in smoke/cache.*
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench
+SRC=$W/src
+PK=adapters/repos/db/vector/postingedge
+P=$SRC/$PK
+B=$W/bin/crossbench.test
+D1=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+ARMS=${PROFILE_ARMS:-0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16}
+ROUNDS=${PROFILE_ROUNDS:-3}
+FROM=${PROFILE_FROM:-r1}
+QUERIES=${PROFILE_QUERIES:-300}
+OUT=$W/${PROFILE_OUT:-1m}
+RUN=
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+# heal: one invocation of TestSimHeal. out-json dataset index [env...]
+heal() {
+  local out=$1 data=$2 index=$3
+  shift 3
+  date "+== %Y-%m-%d %H:%M:%S ${out##*/}: $ARMS"
+  : > $out
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_PROFILE -u PE_PROFILE_FROM -u PE_HEAL_MID_MS -u PE_DEMAND -u PE_ZERO \
+    PE_DATASET=$data PE_DIR=$index PE_OUT=$out PE_QUERIES=$QUERIES PE_HEAL="$ARMS" PE_HEAL_BURSTS=10 \
+    PE_HEAL_SHARE=0.05 PE_HEAL_ROUNDS=$ROUNDS PE_DEADLINE=0 PE_HEAL_CPU_MS=0 PE_HEAL_OVER_95=1000 PE_HEAL_OVER_99=1000 \
+    PE_ARRIVAL_MS=0.69 "$@" $RUN $B -test.run '^TestSimHeal$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1)
+  echo "exit $?"
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut, |CPU profile|WARNING' ${out%.json}.log
+}
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W/bin
+    date "+== %H:%M:%S build"
+    (cd $SRC && gofmt -l $PK; go vet -tags postingedgebench ./$PK/ &&
+      go test -c -trimpath -tags postingedgebench -o $B ./$PK/) > $W/bin/build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/bin/build.log) lines in $W/bin/build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke/clone
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/clone/index || exit 3
+    (cd $P && $B -test.run '^TestSimHeal(Offer|Settle|Part2|Pool|ProfNames)$' -test.v > $W/smoke/pieces.log 2>&1)
+    echo "pieces exit $?"
+    heal $W/smoke/plain.json $D10 $W/smoke/clone/index PE_EXACT=1
+    heal $W/smoke/prof.json $D10 $W/smoke/clone/index PE_EXACT=1 PE_PROFILE=$W/smoke/prof PE_PROFILE_FROM=$FROM \
+      PE_DUMP_BLOCKS=$W/smoke/blocks.json PE_DUMP_N=16
+    echo "== with the profile against without it:"
+    python3 -I -B $W/breakdown.py $W/smoke/prof.json --same $W/smoke/plain.json
+    echo "same exit $?"
+    python3 -I -B $W/breakdown.py $W/smoke/prof.json > $W/smoke/breakdown.md 2>&1
+    echo "reader exit $? ($(wc -l < $W/smoke/breakdown.md) lines in $W/smoke/breakdown.md)"
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/clone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  smoke-cache)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    [ -f $W/smoke/plain.json ] || { echo "no smoke/plain.json: run smoke first"; exit 4; }
+    mkdir -p $W/smoke/clone
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/clone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/clone/index || exit 3
+    heal $W/smoke/cache.json $D10 $W/smoke/clone/index PE_EXACT=1 PE_ESTCACHE=1
+    echo "== with the estimators kept against without them (only work.estimators may differ):"
+    python3 -I -B $W/breakdown.py $W/smoke/cache.json --same $W/smoke/plain.json
+    echo "same exit $?"
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/clone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke-cache done"
+    ;;
+  run1m)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    if busy; then
+      [ -n "${PROFILE_WAIT:-}" ] || quiet
+      date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+      while busy; do sleep 60; done
+    fi
+    printf '%s (pe-work/crossbench/profile.sh run1m), timed, since %s; taken down by the script when it ends\n' \
+      "the CPU profile of the healing by blocks at 1M (${OUT##*/})" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+    while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+    date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+    mkdir -p $OUT /Volumes/v40bench/sim1m/clonecrossbench
+    find /Volumes/v40bench/sim1m/clonecrossbench -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonecrossbench/index; then
+      find /Volumes/v40bench/sim1m/clonecrossbench/index -type f -exec cat {} + > /dev/null
+      RUN="caffeinate -i -s"
+      heal $OUT/profile.json $D1 /Volumes/v40bench/sim1m/clonecrossbench/index PE_DENSE=1 \
+        PE_PROFILE=$OUT/prof PE_PROFILE_FROM=$FROM PE_DUMP_BLOCKS=$OUT/blocks.json PE_DUMP_N=64
+      python3 -I -B $W/breakdown.py $OUT/profile.json --ref $W/ref/codearms-1m.json > $OUT/breakdown.md 2>&1
+      echo "reader exit $? ($(wc -l < $OUT/breakdown.md) lines in $OUT/breakdown.md)"
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/clonecrossbench -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M profile done (idle $(hid_idle) s)" | tee $OUT/end.txt
+    rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

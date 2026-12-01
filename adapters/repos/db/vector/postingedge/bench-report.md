@@ -7567,6 +7567,76 @@ El 3 va en la sección del veredicto, añadido con su hora.
 
 **Lo que cuesta:** unos 50 minutos cada perfil y 20 el micro-benchmark, más las esperas: unas 2 horas y cuarto. Antes, la prueba en pequeño de cada invocación exacta.
 
+#### Sanado por bloques: dónde va la CPU, resultados: de los 6.3 ms se quitan 2 medidos guardando el estimador, y Accelerate no gana 2 veces al núcleo de hoy (1 de diciembre a las 13:10; cadena de 11:36 a 12:55)
+
+**Estado: hecho como se pre-registró a las 11:00 (`6ab022db33`).**
+- **La cadena,** con la marca, la espera de 15 minutos sin uso y `caffeinate`. Se relanzó entera porque el usuario usó el Mac de 11:15 a 11:19. Arrancó a las 11:36 con 920 s sin uso y acabó con 5 668: no se tocó.
+- **Spotlight** (`mds`), de 11:36 a 12:13, durante el primer perfil (el de hoy, sin caché), usó entre 0.7 y 1.7 núcleos. Desde las 12:14, en el segundo perfil y el micro-benchmark, menos del 5 % de un núcleo.
+  - **Los contadores del primer perfil, frente a la cadena de los cuatro brazos** (otra sesión, r1 a r3): los cruces quedan de −0.5 a +0.9 %, completar de −1.5 a −0.6 % y los votos de −1.0 a −0.3 %.
+  - **No lo repito** (*mío*). Tu regla es para tu uso, y el efecto queda por debajo del 1.5 %, lejos de lo que decide nada.
+- **La comprobación de la caché, cumplida:** los dos `profile.json` difieren solo en tiempos, CPU y estimadores construidos (de 121.0 a 1.0 por vector llegado en los votos (i), de 39.1 a 1.0 en el lote (i)). Las listas, las búsquedas y los demás contadores, iguales.
+- **Código:** el del subagente (`7dedc171e9`) más la caché y la carpeta por corrida (`fa821f1489`, local, en `pe-work/crossbench/src`).
+- **Archivo:** `testdata/bench/block-healing/cpu/`, con los perfiles, los `profile.json` y los bloques comprimidos, los registros, las tablas del micro-benchmark, la cadena y el muestreo de Spotlight.
+
+**Veredicto.**
+- **De los 6.3 ms se quitan 2.0 medidos.** Guardar el estimador de cada reciente de su primer cruce a su asentamiento baja el coste de los votos (i) de 6.27 a 4.32 ms por vector llegado, sin la llegada: un −31.2 %. Con la llegada, de 6.96 a 5.01.
+  - **En el lote (i),** de 4.97 a 4.38: un −11.9 %. Con la llegada, de 5.66 a 5.07.
+- **Más allá, por la regla pre-registrada, nada.** Ningún núcleo que guarde lo mismo que el de hoy le gana por par útil con su preparación: el de hoy es el más rápido de los que guardan lo mismo.
+- **Fuera de la regla** (*mío*), con el estimador ya guardado, FastScan quitaría hasta 1 ms más, pero solo si los postings guardaran sus códigos en su disposición.
+  - **Sin su preparación,** cuesta 20.6 ns por par útil, frente a 33.6 del núcleo de hoy sin la suya, en los bloques reales de los votos (i): 1.0 ms por vector llegado.
+  - **Disponer los códigos de un bloque cuesta 1.67 ms,** 1.26 por vector llegado si se hace en cada bloque: más de lo que ahorra.
+  - **Guardarlos así es un cambio de formato que no está medido.**
+- **En total, de 2 a 3 ms de los 6.3:** el borde bajo de lo que esperaba.
+- **Accelerate frente al núcleo de hoy, con 1 hilo y en los bloques reales:** 1.68 veces en los de los votos (i), de 52.9 a 31.5 ns por par útil, y 1.88 en los del lote (i), de 48.6 a 25.9.
+  - **No llega a 2 veces: no propongo el núcleo en ensamblador.**
+  - **Frente al núcleo de hoy sin su preparación,** que es lo que deja la caché: 1.07 y 1.25 veces.
+  - **Con los 10 hilos pierde:** 111.6 ns por par útil frente a 66.6 en los votos, y 91.0 frente a 62.1 en el lote. Por qué no escala no lo he comprobado.
+  - **En los bloques sorteados sí gana 3.5 veces** (34.2 frente a 9.8 ns). Allí el producto completo calcula 1.49 veces los pares útiles; en los reales, 5.2 veces en los votos y 4.3 en el lote: los bloques reales son dispersos.
+  - **Guarda las distancias exactas:** el 79 % de los 32 de hoy y todos los 16 más cercanos exactos. Cambiar a él cambia lo que se cruza.
+
+**Las partes que cuenta el coste,** ms por vector llegado, r1 a r3, escaladas a los contadores. El cruce, las inversas y la contabilidad del bloque y de las ofertas reparten un mismo contador, el de los cruces.
+
+| parte | votos (i) | con el estimador guardado | lote (i) | con el estimador guardado |
+| --- | --- | --- | --- | --- |
+| cruce | 5.800 | 3.769 | 2.061 | 1.407 |
+| asentar | 0.010 | 0.013 | 2.684 | 2.716 |
+| inversas | 0.145 | 0.165 | 0.058 | 0.070 |
+| contabilidad | 0.317 | 0.368 | 0.163 | 0.183 |
+| **el coste, sin la llegada** | **6.273** | **4.315** | **4.966** | **4.377** |
+| con la llegada (0.69) | 6.963 | 5.005 | 5.656 | 5.067 |
+
+**Dónde va el cruce de los votos (i),** por el perfil crudo dentro del cruce (4.31 ms):
+- **Construir el estimador:** 1.57 ms, el 36 %. Es la codificación de la consulta: el máximo absoluto, la rotación y la transformada.
+- **Las distancias por código:** 1.50, el 35 %.
+- **Limpiar la memoria recién pedida:** 0.83, el 19 %.
+- **El bucle del bloque y el top-k:** 0.63.
+
+Con el estimador guardado desaparecen la construcción y casi toda la memoria: de 2.64 ms crudos, las distancias son 1.71 (el 65 %), el bucle 0.46 y el top-k 0.36.
+
+**Lo esperado, frente a lo medido.**
+- **El estimador, entre un tercio y la mitad del cruce de los votos (i):** cumplido. Es el 36 % del perfil crudo, y quitarlo quita el 35 % del cruce escalado.
+- **La caché, del 25 al 40 % de la CPU de los votos (i), y menos en el lote (i):** cumplido, un 31 y un 12 %.
+- **En el lote (i), asentar pesa más que el cruce:** cumplido, 2.68 frente a 2.06, con menos diferencia que en la prueba en pequeño (2.3 frente a 1.0).
+- **Accelerate completo, de 3 a 10 veces con 1 hilo:** fallido. Da 1.7 y 1.9 en los bloques reales y 3.5 en los sorteados. Por parejas, menos: 1.40 y 1.24.
+- **De 2 a 4 ms que quitar:** en el borde bajo, 2 medidos y hasta 3.
+
+**Los votos fuera del coste.** En el perfil de los votos (i), recontar los votos cuesta 7.0 ms por vector llegado, fuera del coste, como en toda lectura desde la parte 2.
+- **El simulador recuenta los votos de todos los postings abiertos cada ronda.** Los recuentos que planean un bloque son 0.28 ms por tiempo y 0.21 por listas. Es esa parte la que carga el motor de la parte 4, por listas.
+- **El 61 % de la CPU del recuento** (3.07 de 5.0 ms crudos) es la distancia entre centroides que calcula el comparador de la ordenación para los postings fuera de la copia de los más cercanos, dos veces por comparación. Es un coste del simulador: una implementación la calcula una vez por posting. No cambia ni el coste ni la parte 4.
+
+**Lo que no es comparable.**
+- **El régimen de r1 a r3 no es la media de la cadena de los cuatro brazos:** los 6.34 ms son el acumulado de b1 a r20, y las ráfagas cruzan menos por vector.
+- **El perfil cubre del 65 al 75 % de la CPU del proceso:** por eso se escala a los contadores.
+- **El micro-benchmark mide un bloque aislado y caliente.** Su núcleo de hoy da 4.27 ms por vector llegado en los votos (i), frente a los 5.80 del cruce en el perfil. Le falta en torno a un 25 % del cruce: memoria, ofertas y el bucle.
+- **Accelerate es cgo:** no se puede desplegar.
+- **Spotlight, durante el primer perfil.**
+
+**Lo que propongo** (*mío*).
+- **Guardar el estimador de cada reciente** de su primer cruce a su asentamiento.
+  - **Memoria:** unos 1.2 KB por reciente a 1536 dimensiones (5 planos de 25 palabras), y su vector, que el reciente ya guarda. Con los 50 000 recientes de una ráfaga del 5 % a 1M, unos 60 MB.
+  - **Ahorra un 31 % de la CPU de los votos (i)** y un 12 % de la del lote (i), sin cambiar nada de lo que se decide.
+- **FastScan y Accelerate, no por ahora.** El primero pide un cambio de formato para quitar 1 ms; el segundo no se despliega y con los 10 hilos pierde.
+
 #### La base: vectores que no se alcanzan buscándolos a ellos mismos; el test rojo y el diseño de una lista de vectores lejanos, sin arreglo (1 de diciembre a las 11:05, por orden del usuario)
 
 **El encargo** (del usuario, esta mañana). Es un defecto aparte del de las cargas, y va detrás de la parte 4 y del desglose de CPU.

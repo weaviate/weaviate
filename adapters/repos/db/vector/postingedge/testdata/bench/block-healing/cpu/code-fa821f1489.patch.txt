@@ -1,0 +1,2496 @@
+diff --git a/adapters/repos/db/vector/postingedge/bench_cross_matrix_test.go b/adapters/repos/db/vector/postingedge/bench_cross_matrix_test.go
+new file mode 100644
+index 0000000000..f662ed006a
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_cross_matrix_test.go
+@@ -0,0 +1,1334 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"encoding/json"
++	"fmt"
++	"math"
++	"math/rand/v2"
++	"os"
++	"reflect"
++	"runtime"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/pkg/errors"
++	"github.com/stretchr/testify/require"
++	"gonum.org/v1/gonum/blas"
++	"gonum.org/v1/gonum/blas/blas32"
++
++	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
++	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
++	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/crossaccel"
++	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/kernelproto"
++	enterrors "github.com/weaviate/weaviate/entities/errors"
++)
++
++// A block of the healing crossed as matrix operations (crossbench/brief.md,
++// part 2). BenchmarkCrossMatrix builds realistic blocks from the index of
++// PE_DIR (PE_DENSE as TestSimHeal): a seed posting and its G-1 nearest, the
++// pairs crossed as plan makes them in a seed's first block with every posting
++// open (the seed with every other and with itself, two others when one is
++// among the G-1 the other would take next), and some 5 % of the members of
++// every posting recent (12 of 241 at 1M, as a burst or a round leaves them).
++// Every recent vector ranks the members of the postings its own is crossed
++// with, but itself, and keeps the 32 best: the useful pairs, those
++// crossBlock computes. The forms:
++//
++//	hoy           the estimator of today over the full code, a Distance a
++//	              candidate, a top-32 heap: the ranking of crossBlock
++//	cc            the bits that differ between the two codes (the Hamming
++//	              kernel of the cc arms), keeping 32 as the others
++//	exact         the exact distance pair by pair, with the SIMD dot of the
++//	              repository (the provider of the index)
++//	dot-tiled     the same SIMD dot, a pair of postings at a time with the
++//	              recent vectors of one held in cache and the members of the
++//	              other streamed once, the distances to a matrix and the heap
++//	              after
++//	gemm-go       the exact distances as matrix products in pure Go, with a
++//	              register tile of 4×4 over cache blocks; full is one product
++//	              of every recent vector with every member of the block (the
++//	              pairs not crossed computed and thrown away), pairs one
++//	              product per pair of postings crossed
++//	gemm-gonum    the same products with gonum's blas32.Gemm, on one thread
++//	              (GOMAXPROCS 1 while it runs alone)
++//	accelerate    the same products with Apple Accelerate's cblas_sgemm
++//	              through cgo (package crossaccel, build tag crossaccel): the
++//	              ceiling of this machine, not deployable, since the server
++//	              builds with CGO_ENABLED=0
++//	fastscan      the codes as a matrix: the candidates' codes laid out by
++//	              blocks of 32 (kernelproto.Block, FastScan) and every recent
++//	              vector's query code as a table of 16 entries a group of 4
++//	              dimensions, read from the estimator of today; the same
++//	              distances as hoy
++//	select        the top-32 heap alone over the exact distances of the useful
++//	              pairs, computed before: what is left of a form that gives
++//	              every distance at once
++//
++// Each form runs on one thread (/1) and on every processor at once, each
++// crossing the blocks from a block of its own (/all): the ns a pair per core
++// then tell what sharing the caches, the memory and Accelerate's matrix
++// units costs. For each: ns a pair (useful pairs, everything in), the part of
++// it that prepares a ranking vector (the estimator, the table of FastScan),
++// computes the distances and selects; µs a block; the 32 kept against those
++// of hoy (the share of hoy's that are kept, a mean over the recent vectors)
++// and against the 16 nearest by exact distance; and the ms a vector arrived
++// it implies with the code distances a vector arrived of the two forms (i) at
++// 1M (crossMatrixArms), both as ns a pair times them and with the
++// preparations counted by the estimators a vector arrived of the same run. A
++// table of every form that ran is logged at the end.
++//
++// PE_CROSS_BLOCKS (8) blocks, PE_CROSS_G (16) postings a block,
++// PE_CROSS_RECENT_SHARE (0.05) of a posting recent, PE_CROSS_SEED (31) for
++// the draw of the seeds. With PE_CROSS_BLOCKS_FILE the blocks are instead the
++// real ones TestSimHeal drew with PE_DUMP_BLOCKS over the same index
++// (bench_sim_prof_test.go), the first PE_CROSS_BLOCKS of the first arm whose
++// name has PE_CROSS_ARM in it: the postings, members, pairs crossed and
++// ranking vectors a round of the healing had. PE_CROSS_OUT, when given, is a
++// file the table is written to too.
++
++// crossMatrixArms are the code distances and the estimators a vector arrived
++// of the crossings of the two forms (i) at 1M, accumulated over b1 to r20 of
++// the chain of 1 December (heal/1m/codearms.json; bench-report.md, "las cuatro
++// formas completan a 1M"). The rule of the batch also ranks 58 640 code
++// distances a vector arrived in its completions, which the same kernel costs.
++var crossMatrixArms = []struct {
++	name                             string
++	dists, estimators, completeDists float64
++}{
++	{name: "batch(i)", dists: 31681.442, estimators: 38.068, completeDists: 58640.079},
++	{name: "votes(i)", dists: 80807.763, estimators: 115.609, completeDists: 82.595},
++}
++
++// crossKeep is what a recent vector keeps by code in a block of the two
++// forms (i).
++const crossKeep = 32
++
++// How a matrix of the distances is made from dot products.
++const (
++	crossDistances = iota
++	crossDotCosine
++	crossDotDot
++	crossDotL2
++)
++
++// crossBlock is one block, copied to memory of its own as a block loads it:
++// its postings (the seed first), where the members of each begin, the
++// posting of every member, their codes and exact vectors, and their squared
++// norms; the postings each is crossed with (crossed, ascending, its own among
++// them for the seed); the recent vectors by place in the block, posting after
++// posting, where those of each posting begin among them (rStart) and their
++// vectors (a, a row each); the useful pairs; the layout of FastScan of every
++// posting, blocks of 32 codes and the place of the first of each; and the
++// references: the exact distances of the useful pairs (a row a recent
++// vector, a column a member), the 32 hoy keeps and the 16 nearest by exact
++// distance, by recent vector.
++type crossBlock struct {
++	seed     uint32
++	posts    []uint32
++	start    []int
++	post     []uint8
++	codes    []uint64
++	vecs     []float32
++	norms    []float32
++	crossed  [][]int
++	recent   []int
++	rStart   []int
++	a        []float32
++	aNorms   []float32
++	pairs    int64
++	fast     [][]*kernelproto.Block
++	fastBase [][]int
++	exact    []float32
++	hoyTop   [][]int32
++	exact16  [][]int32
++}
++
++func (blk *crossBlock) size() int {
++	return len(blk.post)
++}
++
++// crossFixture is what every form crosses: the blocks, the codec and the
++// provider of the index, how distances come from dot products, and what
++// FastScan needs.
++type crossFixture struct {
++	s         *simIndex
++	dims      int
++	words     int
++	quantizer codec
++	kind      int
++	blocks    []*crossBlock
++	maxR      int
++	maxC      int
++	rankings  int64
++	pairs     int64
++	// fastSkip says why FastScan cannot run, empty when it can; fastLayout
++	// is the time the layout of every posting of every block took.
++	fastSkip   string
++	fastLayout time.Duration
++	fastDiff   float64
++	// about says what the blocks are, for the table.
++	about string
++}
++
++var crossCache struct {
++	sync.Mutex
++	dir string
++	f   *crossFixture
++}
++
++func crossEnvInt(b *testing.B, name string, def int) int {
++	b.Helper()
++	raw := os.Getenv(name)
++	if raw == "" {
++		return def
++	}
++	v, err := strconv.Atoi(raw)
++	require.NoError(b, err, name)
++	return v
++}
++
++func crossEnvFloat(b *testing.B, name string, def float64) float64 {
++	b.Helper()
++	raw := os.Getenv(name)
++	if raw == "" {
++		return def
++	}
++	v, err := strconv.ParseFloat(raw, 64)
++	require.NoError(b, err, name)
++	return v
++}
++
++// crossSplitmix is a fixed hash of a doc id: the order the recent vectors of
++// a posting are drawn in.
++func crossSplitmix(id uint64) uint64 {
++	z := id + 0x9e3779b97f4a7c15
++	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
++	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
++	return z ^ (z >> 31)
++}
++
++// crossMatrixSetup opens the index of PE_DIR once a process and lays out the
++// blocks and their references.
++func crossMatrixSetup(b *testing.B) *crossFixture {
++	b.Helper()
++	dir := os.Getenv("PE_DIR")
++	if dir == "" {
++		b.Skip("no PE_DIR: the index to build the blocks from")
++	}
++	crossCache.Lock()
++	defer crossCache.Unlock()
++	if crossCache.f != nil && crossCache.dir == dir {
++		return crossCache.f
++	}
++	g := crossEnvInt(b, "PE_CROSS_G", 16)
++	nBlocks := crossEnvInt(b, "PE_CROSS_BLOCKS", 8)
++	share := crossEnvFloat(b, "PE_CROSS_RECENT_SHARE", 0.05)
++	seed := crossEnvInt(b, "PE_CROSS_SEED", 31)
++	require.True(b, g >= 2 && g <= simHealMaxBlock, "PE_CROSS_G")
++	require.Positive(b, nBlocks, "PE_CROSS_BLOCKS")
++	require.True(b, share > 0 && share <= 1, "PE_CROSS_RECENT_SHARE")
++
++	s := openSim(b, dir, os.Getenv("PE_DENSE") != "")
++	quantizer := s.g.st.scanQuantizer
++	if quantizer == nil {
++		quantizer = s.g.st.quantizer
++	}
++	f := &crossFixture{s: s, dims: s.dims, words: s.words, quantizer: quantizer}
++	switch s.g.provider.Type() {
++	case "cosine-dot":
++		f.kind = crossDotCosine
++	case "dot":
++		f.kind = crossDotDot
++	case "l2-squared":
++		f.kind = crossDotL2
++	default:
++		f.kind = crossDistances
++	}
++
++	source := fmt.Sprintf("drawn: %d postings a block, the pairs of a seed's first block with every posting open, "+
++		"%.0f %% of a posting recent", g, 100*share)
++	if path := os.Getenv("PE_CROSS_BLOCKS_FILE"); path != "" {
++		arm, blocks, err := f.loadDump(path, os.Getenv("PE_CROSS_ARM"), nBlocks)
++		require.NoError(b, err)
++		f.blocks, source = blocks, "real, of "+arm+" in "+path
++	} else {
++		var seeds []uint32
++		for _, q := range s.live {
++			if len(s.members[q]) > 0 && len(s.near[q]) >= 2*g {
++				seeds = append(seeds, q)
++			}
++		}
++		require.NotEmpty(b, seeds, "postings with %d nearest", 2*g)
++		rng := rand.New(rand.NewPCG(uint64(seed), 5))
++		rng.Shuffle(len(seeds), func(i, j int) { seeds[i], seeds[j] = seeds[j], seeds[i] })
++		for _, sd := range seeds[:min(nBlocks, len(seeds))] {
++			blk, err := f.layOut(sd, g, share)
++			require.NoError(b, err)
++			f.blocks = append(f.blocks, blk)
++		}
++	}
++	for _, blk := range f.blocks {
++		f.maxR, f.maxC = max(f.maxR, len(blk.recent)), max(f.maxC, blk.size())
++		f.rankings += int64(len(blk.recent))
++		f.pairs += blk.pairs
++	}
++	f.references(b)
++	f.fastLayOut(b)
++
++	var members, recent, posts int
++	for _, blk := range f.blocks {
++		members, recent, posts = members+blk.size(), recent+len(blk.recent), posts+len(blk.posts)
++	}
++	nb := float64(len(f.blocks))
++	f.about = fmt.Sprintf("%d blocks (%s) from %s (%d dims, codes of %d words, %s): %.1f postings, %.0f members and "+
++		"%.1f recent vectors a block, %.0f useful pairs a block, %.0f candidates a ranking vector (the 1M chain: %.0f "+
++		"in batch(i), %.0f in votes(i)); one full product computes %.0f pairs a block", len(f.blocks), source, dir,
++		f.dims, f.words, s.g.provider.Type(), float64(posts)/nb, float64(members)/nb, float64(recent)/nb,
++		float64(f.pairs)/nb, float64(f.pairs)/float64(f.rankings), crossMatrixArms[0].dists/crossMatrixArms[0].estimators,
++		crossMatrixArms[1].dists/crossMatrixArms[1].estimators, crossFullPairs(f)/nb)
++	b.Log(f.about)
++	crossCache.dir, crossCache.f = dir, f
++	return f
++}
++
++// crossFullPairs is the pairs one full product of every block computes.
++func crossFullPairs(f *crossFixture) float64 {
++	var n float64
++	for _, blk := range f.blocks {
++		n += float64(len(blk.recent)) * float64(blk.size())
++	}
++	return n
++}
++
++// layOut copies the block of a seed: the seed and its g-1 nearest, the pairs
++// crossed as in the seed's first block with every posting open, and the
++// recent vectors drawn.
++func (f *crossFixture) layOut(seed uint32, g int, share float64) (*crossBlock, error) {
++	s := f.s
++	posts := append([]uint32{seed}, s.near[seed][:g-1]...)
++	// The near pairs: two others are crossed when one is among the g-1
++	// postings the other would take next, the seed being crossed already.
++	next := make([][]uint32, g)
++	for a := 1; a < g; a++ {
++		for _, q := range s.near[posts[a]] {
++			if len(next[a]) == g-1 {
++				break
++			}
++			if q != seed {
++				next[a] = append(next[a], q)
++			}
++		}
++	}
++	cross := make([]bool, g*g)
++	cross[0] = true
++	for k := 1; k < g; k++ {
++		cross[k], cross[k*g] = true, true
++	}
++	for a := 1; a < g; a++ {
++		for c := a + 1; c < g; c++ {
++			if slices.Contains(next[a], posts[c]) || slices.Contains(next[c], posts[a]) {
++				cross[a*g+c], cross[c*g+a] = true, true
++			}
++		}
++	}
++	members, recent := make([][]uint32, g), make([][]bool, g)
++	for j, q := range posts {
++		for _, id := range s.members[q] {
++			members[j] = append(members[j], uint32(id))
++		}
++		order := make([]int, len(members[j]))
++		for m := range order {
++			order[m] = m
++		}
++		slices.SortFunc(order, func(x, y int) int {
++			hx, hy := crossSplitmix(uint64(members[j][x])), crossSplitmix(uint64(members[j][y]))
++			switch {
++			case hx < hy:
++				return -1
++			case hx > hy:
++				return 1
++			}
++			return 0
++		})
++		recent[j] = make([]bool, len(members[j]))
++		for _, m := range order[:min(max(1, int(math.Round(share*float64(len(order))))), len(order))] {
++			recent[j][m] = true
++		}
++	}
++	return f.fill(posts, members, cross, recent)
++}
++
++// crossDump is the file of real blocks TestSimHeal draws with
++// PE_DUMP_BLOCKS (bench_sim_prof_test.go).
++type crossDump struct {
++	Step   string             `json:"step"`
++	Blocks []simHealDumpBlock `json:"blocks"`
++}
++
++// loadDump copies the first n real blocks of the first arm of the file whose
++// name has arm in it: their postings, the members each had then, the pairs
++// crossed and the vectors that ranked.
++func (f *crossFixture) loadDump(path, arm string, n int) (string, []*crossBlock, error) {
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		return "", nil, err
++	}
++	var dump crossDump
++	if err := json.Unmarshal(raw, &dump); err != nil {
++		return "", nil, errors.Wrap(err, path)
++	}
++	chosen := ""
++	var out []*crossBlock
++	for _, d := range dump.Blocks {
++		if chosen == "" && strings.Contains(d.Arm, arm) {
++			chosen = d.Arm
++		}
++		if d.Arm != chosen || len(out) == n {
++			continue
++		}
++		g := len(d.Posts)
++		if g > simHealMaxBlock || len(d.Members) != g {
++			return "", nil, errors.Errorf("%s: a block of %d postings and %d lists of members", path, g, len(d.Members))
++		}
++		cross := make([]bool, g*g)
++		for _, pair := range d.Pairs {
++			a, b := int(pair[0]), int(pair[1])
++			if a >= g || b >= g {
++				return "", nil, errors.Errorf("%s: the pair %d-%d of a block of %d", path, a, b, g)
++			}
++			cross[a*g+b], cross[b*g+a] = true, true
++		}
++		ranking := make(map[uint32]bool, len(d.Ranking))
++		for _, id := range d.Ranking {
++			ranking[id] = true
++		}
++		recent := make([][]bool, g)
++		for j := range d.Members {
++			recent[j] = make([]bool, len(d.Members[j]))
++			for m, id := range d.Members[j] {
++				recent[j][m] = ranking[id]
++			}
++		}
++		blk, err := f.fill(d.Posts, d.Members, cross, recent)
++		if err != nil {
++			return "", nil, err
++		}
++		out = append(out, blk)
++	}
++	if len(out) == 0 {
++		return "", nil, errors.Errorf("%s: no block of an arm with %q in its name", path, arm)
++	}
++	return chosen + ", step " + dump.Step, out, nil
++}
++
++// fill copies a block: its postings, the members of each (doc ids of the
++// index, their codes those it has), the pairs crossed (cross, g×g) and
++// which members are recent.
++func (f *crossFixture) fill(posts []uint32, members [][]uint32, cross []bool, recent [][]bool) (*crossBlock, error) {
++	s, dims, words, g := f.s, f.dims, f.words, len(posts)
++	blk := &crossBlock{seed: posts[0], posts: posts, crossed: make([][]int, g)}
++	for j := 0; j < g; j++ {
++		for k := 0; k < g; k++ {
++			if cross[j*g+k] {
++				blk.crossed[j] = append(blk.crossed[j], k)
++			}
++		}
++	}
++	blk.start = make([]int, 0, g+1)
++	blk.rStart = make([]int, 0, g+1)
++	for j, q := range posts {
++		if len(s.codes[q]) != len(s.members[q])*words {
++			return nil, errors.Errorf("posting %d: %d members and %d words of codes", q, len(s.members[q]), len(s.codes[q]))
++		}
++		slot := make(map[uint32]int, len(s.members[q]))
++		for m, id := range s.members[q] {
++			slot[uint32(id)] = m
++		}
++		base := len(blk.post)
++		blk.start = append(blk.start, base)
++		blk.rStart = append(blk.rStart, len(blk.recent))
++		for m, id := range members[j] {
++			at, found := slot[id]
++			if !found {
++				return nil, errors.Errorf("doc id %d is not a member of posting %d in the index", id, q)
++			}
++			blk.codes = append(blk.codes, s.codes[q][at*words:(at+1)*words]...)
++			vector := s.vec(id)
++			blk.vecs = append(blk.vecs, vector...)
++			blk.post = append(blk.post, uint8(j))
++			var norm float32
++			for _, x := range vector {
++				norm += x * x
++			}
++			blk.norms = append(blk.norms, norm)
++			if recent[j][m] {
++				blk.recent = append(blk.recent, base+m)
++			}
++		}
++	}
++	blk.start = append(blk.start, len(blk.post))
++	blk.rStart = append(blk.rStart, len(blk.recent))
++	for _, la := range blk.recent {
++		blk.a = append(blk.a, blk.vecs[la*dims:(la+1)*dims]...)
++		blk.aNorms = append(blk.aNorms, blk.norms[la])
++		for _, k := range blk.crossed[blk.post[la]] {
++			blk.pairs += int64(blk.start[k+1] - blk.start[k])
++			if k == int(blk.post[la]) {
++				blk.pairs--
++			}
++		}
++	}
++	return blk, nil
++}
++
++// references computes, for every block, the exact distances of its useful
++// pairs and the 16 nearest by them, and the 32 hoy keeps.
++func (f *crossFixture) references(b *testing.B) {
++	b.Helper()
++	dims, provider := f.dims, f.s.g.provider
++	w := f.scratch()
++	for bi, blk := range f.blocks {
++		c := blk.size()
++		blk.exact = make([]float32, len(blk.recent)*c)
++		blk.exact16 = make([][]int32, len(blk.recent))
++		var top topK
++		for row, la := range blk.recent {
++			top.reset(16)
++			for _, k := range blk.crossed[blk.post[la]] {
++				for i := blk.start[k]; i < blk.start[k+1]; i++ {
++					if i == la {
++						continue
++					}
++					d, err := provider.SingleDist(blk.a[row*dims:(row+1)*dims], blk.vecs[i*dims:(i+1)*dims])
++					require.NoError(b, err)
++					blk.exact[row*c+i] = d
++					top.push(uint64(i), d)
++				}
++			}
++			blk.exact16[row] = crossIDs(top.items)
++		}
++		require.NoError(b, crossHoy(f, w, bi, blk))
++		blk.hoyTop = make([][]int32, len(blk.recent))
++		for row := range blk.recent {
++			blk.hoyTop[row] = slices.Clone(w.keptOf(bi, row))
++			slices.Sort(blk.hoyTop[row])
++		}
++	}
++}
++
++func crossIDs(items []scored) []int32 {
++	out := make([]int32, 0, len(items))
++	for _, item := range items {
++		out = append(out, int32(item.id))
++	}
++	slices.Sort(out)
++	return out
++}
++
++// fastLayOut lays out the codes of every posting of every block for
++// FastScan, and checks the distances it gives against those of the
++// estimator of today over the first block.
++func (f *crossFixture) fastLayOut(b *testing.B) {
++	b.Helper()
++	words := f.words
++	begin := time.Now()
++	for _, blk := range f.blocks {
++		blk.fast, blk.fastBase = make([][]*kernelproto.Block, len(blk.posts)), make([][]int, len(blk.posts))
++		for j := range blk.posts {
++			for first := blk.start[j]; first < blk.start[j+1]; first += kernelproto.BlockCodes {
++				var codes [][]uint64
++				for c := first; c < min(first+kernelproto.BlockCodes, blk.start[j+1]); c++ {
++					codes = append(codes, blk.codes[c*words:(c+1)*words])
++				}
++				fb, err := kernelproto.NewBlock(codes)
++				if err != nil {
++					f.fastSkip = "FastScan cannot lay out these codes: " + err.Error()
++					return
++				}
++				blk.fast[j], blk.fastBase[j] = append(blk.fast[j], fb), append(blk.fastBase[j], first)
++			}
++		}
++	}
++	f.fastLayout = time.Since(begin)
++	blk := f.blocks[0]
++	la := blk.recent[0]
++	est := f.quantizer.NewEstimator(blk.vecs[la*f.dims : (la+1)*f.dims])
++	q, consts, err := crossFastQuery(est)
++	if err != nil {
++		f.fastSkip = err.Error()
++		return
++	}
++	var sums [kernelproto.BlockCodes]uint16
++	for _, k := range blk.crossed[blk.post[la]] {
++		for bi, fb := range blk.fast[k] {
++			kernelproto.ScanBlock(q, fb, &sums)
++			for c := 0; c < fb.Len(); c++ {
++				pos := blk.fastBase[k][bi] + c
++				want, err := est.Distance(blk.codes[pos*words : (pos+1)*words])
++				require.NoError(b, err)
++				got := consts.distance(blk.codes[pos*words], int(sums[c]))
++				f.fastDiff = max(f.fastDiff, math.Abs(float64(got-want)))
++			}
++		}
++	}
++	if f.fastDiff > 1e-4 {
++		f.fastSkip = "FastScan gives other distances than the estimator: " + strconv.FormatFloat(f.fastDiff, 'g', 3, 64)
++	}
++}
++
++// crossFastConsts are the constants of the estimate of a query code, as
++// compressionhelpers.CenteredBinaryRQDistancer.Distance computes it.
++type crossFastConsts struct {
++	dims                                 int
++	step, squared, corrQ, l2, cos, dotFm float32
++}
++
++// distance is the estimate for a code of the given header word and S, the
++// weighted Hamming distance of the query planes to its bits, in the order of
++// the operations of the estimator of today.
++func (c *crossFastConsts) distance(header uint64, s int) float32 {
++	step := math.Float32frombits(uint32(header))
++	norm2 := math.Float32frombits(uint32(uint16(header>>32)) << 16)
++	dmu := math.Float32frombits(uint32(uint16(header>>48)) << 16)
++	var corr float32
++	if c.dotFm != 0 {
++		corr = dmu + c.corrQ
++	}
++	dot := float32(31*c.dims - 2*s)
++	dotEstimate := c.step * step * dot
++	return c.l2*(norm2+c.squared) + c.cos - (1.0+c.l2)*dotEstimate - corr
++}
++
++// crossFastQuery reads the query code of an estimator of today (the five
++// planes of its 5-bit values and its constants, unexported fields read by
++// reflection: a prototype, not a way to ship) and lays it out for FastScan,
++// its dimensions padded with zeros to whole chunks, which ScanBlock never
++// reads.
++func crossFastQuery(est codeEstimator) (*kernelproto.Query, *crossFastConsts, error) {
++	v := reflect.ValueOf(est)
++	if v.Kind() != reflect.Pointer || v.Elem().Type() != reflect.TypeOf(compressionhelpers.CenteredBinaryRQDistancer{}) {
++		return nil, nil, errors.Errorf("FastScan needs the estimator of the full code, not %T", est)
++	}
++	d := v.Elem()
++	cq, rq := d.FieldByName("cq"), d.FieldByName("rq").Elem()
++	c := &crossFastConsts{
++		dims: int(cq.FieldByName("Dimension").Int()), step: float32(cq.FieldByName("Step").Float()),
++		squared: float32(cq.FieldByName("SquaredNorm").Float()), corrQ: float32(d.FieldByName("corrQ").Float()),
++		l2: float32(rq.FieldByName("l2").Float()), cos: float32(rq.FieldByName("cos").Float()),
++		dotFm: float32(rq.FieldByName("dotFam").Float()),
++	}
++	padded := (c.dims + 127) / 128 * 128
++	values := make([]uint8, padded)
++	for p := 0; p < kernelproto.Planes; p++ {
++		plane := cq.FieldByName("bits" + strconv.Itoa(p))
++		if plane.Len()*64 < c.dims {
++			return nil, nil, errors.Errorf("plane %d has %d words for %d dimensions", p, plane.Len(), c.dims)
++		}
++		for word := 0; word < plane.Len(); word++ {
++			bits := plane.Index(word).Uint()
++			for bit := 0; bit < 64 && word*64+bit < c.dims; bit++ {
++				values[word*64+bit] |= uint8(bits>>bit&1) << p
++			}
++		}
++	}
++	q, err := kernelproto.NewQuery(values, c.step, c.squared, c.corrQ, c.cos != 0)
++	return q, c, err
++}
++
++// crossScratch is the working memory of one worker: the heap, a matrix of
++// distances, what every recent vector of every block kept, the sums of a
++// FastScan block, and the time spent preparing ranking vectors, computing
++// distances and selecting.
++type crossScratch struct {
++	top   topK
++	d     []float32
++	kept  [][]int32
++	keptN [][]int32
++	sums  [kernelproto.BlockCodes]uint16
++	prep  time.Duration
++	dist  time.Duration
++	sel   time.Duration
++}
++
++func (f *crossFixture) scratch() *crossScratch {
++	w := &crossScratch{d: make([]float32, f.maxR*f.maxC)}
++	for _, blk := range f.blocks {
++		w.kept = append(w.kept, make([]int32, len(blk.recent)*crossKeep))
++		w.keptN = append(w.keptN, make([]int32, len(blk.recent)))
++	}
++	return w
++}
++
++// keep notes what the heap holds as what recent vector row of block bi kept.
++func (w *crossScratch) keep(bi, row int) {
++	out := w.kept[bi][row*crossKeep : (row+1)*crossKeep]
++	for i, item := range w.top.items {
++		out[i] = int32(item.id)
++	}
++	w.keptN[bi][row] = int32(len(w.top.items))
++}
++
++func (w *crossScratch) keptOf(bi, row int) []int32 {
++	return w.kept[bi][row*crossKeep : row*crossKeep+int(w.keptN[bi][row])]
++}
++
++// crossHoy is the ranking of crossBlock: the estimator of today for every
++// recent vector, a Distance a candidate, the heap.
++func crossHoy(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	dims, words := f.dims, f.words
++	inf := float32(math.Inf(1))
++	for row, la := range blk.recent {
++		began := time.Now()
++		estimator := f.quantizer.NewEstimator(blk.vecs[la*dims : (la+1)*dims])
++		w.prep += time.Since(began)
++		w.top.reset(crossKeep)
++		worst := inf
++		for _, k := range blk.crossed[blk.post[la]] {
++			for i := blk.start[k]; i < blk.start[k+1]; i++ {
++				if i == la {
++					continue
++				}
++				d, err := estimator.Distance(blk.codes[i*words : (i+1)*words])
++				if err != nil {
++					return err
++				}
++				if d <= worst {
++					w.top.push(uint64(i), d)
++					worst = w.top.worst()
++				}
++			}
++		}
++		w.keep(bi, row)
++	}
++	return nil
++}
++
++// crossCC is the Hamming distance between the two codes, past their header
++// words.
++func crossCC(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	words := f.words
++	inf := float32(math.Inf(1))
++	for row, la := range blk.recent {
++		mine := blk.codes[la*words+1 : (la+1)*words]
++		w.top.reset(crossKeep)
++		worst := inf
++		for _, k := range blk.crossed[blk.post[la]] {
++			for i := blk.start[k]; i < blk.start[k+1]; i++ {
++				if i == la {
++					continue
++				}
++				d := compressionhelpers.HammingDistSIMD(mine, blk.codes[i*words+1:(i+1)*words])
++				if d <= worst {
++					w.top.push(uint64(i), d)
++					worst = w.top.worst()
++				}
++			}
++		}
++		w.keep(bi, row)
++	}
++	return nil
++}
++
++// crossExact is the exact distance pair by pair, in the order of crossBlock.
++func crossExact(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	dims, provider := f.dims, f.s.g.provider
++	inf := float32(math.Inf(1))
++	for row, la := range blk.recent {
++		vector := blk.a[row*dims : (row+1)*dims]
++		w.top.reset(crossKeep)
++		worst := inf
++		for _, k := range blk.crossed[blk.post[la]] {
++			for i := blk.start[k]; i < blk.start[k+1]; i++ {
++				if i == la {
++					continue
++				}
++				d, err := provider.SingleDist(vector, blk.vecs[i*dims:(i+1)*dims])
++				if err != nil {
++					return err
++				}
++				if d <= worst {
++					w.top.push(uint64(i), d)
++					worst = w.top.worst()
++				}
++			}
++		}
++		w.keep(bi, row)
++	}
++	return nil
++}
++
++// crossDotTiled is the SIMD dot of the provider a pair of postings at a
++// time: the recent vectors of one held in cache, every member of the other
++// read once against all of them, the distances to the matrix; then the heap.
++func crossDotTiled(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	dims, provider, c := f.dims, f.s.g.provider, blk.size()
++	began := time.Now()
++	for j := range blk.posts {
++		r0, r1 := blk.rStart[j], blk.rStart[j+1]
++		if r0 == r1 {
++			continue
++		}
++		for _, k := range blk.crossed[j] {
++			for i := blk.start[k]; i < blk.start[k+1]; i++ {
++				member := blk.vecs[i*dims : (i+1)*dims]
++				for row := r0; row < r1; row++ {
++					d, err := provider.SingleDist(blk.a[row*dims:(row+1)*dims], member)
++					if err != nil {
++						return err
++					}
++					w.d[row*c+i] = d
++				}
++			}
++		}
++	}
++	w.dist += time.Since(began)
++	began = time.Now()
++	crossSelect(f, w, bi, blk, w.d, crossDistances)
++	w.sel += time.Since(began)
++	return nil
++}
++
++// crossGemm is a matrix product c = a·bᵀ: m rows of a, n rows of b, k
++// columns each, with their strides.
++type crossGemm func(m, n, k int, a []float32, lda int, b []float32, ldb int, c []float32, ldc int)
++
++// crossProduct crosses a block with a matrix product: full, one product of
++// every recent vector with every member, or one a pair of postings crossed;
++// then the heap over the dot products.
++func crossProduct(gemm crossGemm, full bool) func(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	return func(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++		dims, c := f.dims, blk.size()
++		began := time.Now()
++		if full {
++			gemm(len(blk.recent), c, dims, blk.a, dims, blk.vecs, dims, w.d, c)
++		} else {
++			for j := range blk.posts {
++				r0, r1 := blk.rStart[j], blk.rStart[j+1]
++				if r0 == r1 {
++					continue
++				}
++				for _, k := range blk.crossed[j] {
++					c0, c1 := blk.start[k], blk.start[k+1]
++					gemm(r1-r0, c1-c0, dims, blk.a[r0*dims:], dims, blk.vecs[c0*dims:], dims, w.d[r0*c+c0:], c)
++				}
++			}
++		}
++		w.dist += time.Since(began)
++		began = time.Now()
++		crossSelect(f, w, bi, blk, w.d, f.kind)
++		w.sel += time.Since(began)
++		return nil
++	}
++}
++
++// crossSelectExact is the heap alone, over the exact distances computed
++// before.
++func crossSelectExact(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	began := time.Now()
++	crossSelect(f, w, bi, blk, blk.exact, crossDistances)
++	w.sel += time.Since(began)
++	return nil
++}
++
++// crossSelect is the top-32 heap of every recent vector over its row of d,
++// the columns of the postings its own is crossed with but itself; kind tells
++// how a distance comes from what d holds.
++func crossSelect(f *crossFixture, w *crossScratch, bi int, blk *crossBlock, d []float32, kind int) {
++	c := blk.size()
++	inf := float32(math.Inf(1))
++	for row, la := range blk.recent {
++		line := d[row*c : (row+1)*c]
++		w.top.reset(crossKeep)
++		worst := inf
++		for _, k := range blk.crossed[blk.post[la]] {
++			base := blk.start[k]
++			seg := line[base:blk.start[k+1]]
++			switch kind {
++			case crossDistances:
++				for i, x := range seg {
++					if x <= worst && base+i != la {
++						w.top.push(uint64(base+i), x)
++						worst = w.top.worst()
++					}
++				}
++			case crossDotCosine:
++				for i, x := range seg {
++					x = 1 - x
++					if x < 0 {
++						x = 0
++					}
++					if x <= worst && base+i != la {
++						w.top.push(uint64(base+i), x)
++						worst = w.top.worst()
++					}
++				}
++			case crossDotDot:
++				for i, x := range seg {
++					if -x <= worst && base+i != la {
++						w.top.push(uint64(base+i), -x)
++						worst = w.top.worst()
++					}
++				}
++			default:
++				norms := blk.norms[base:blk.start[k+1]]
++				for i, x := range seg {
++					x = blk.aNorms[row] + norms[i] - 2*x
++					if x <= worst && base+i != la {
++						w.top.push(uint64(base+i), x)
++						worst = w.top.worst()
++					}
++				}
++			}
++		}
++		w.keep(bi, row)
++	}
++}
++
++// crossFast is FastScan: the query table of every recent vector from the
++// estimator of today, the sums of every block of 32 codes of the postings
++// its own is crossed with, the estimate of each, the heap.
++func crossFast(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error {
++	dims, words := f.dims, f.words
++	inf := float32(math.Inf(1))
++	for row, la := range blk.recent {
++		began := time.Now()
++		q, consts, err := crossFastQuery(f.quantizer.NewEstimator(blk.vecs[la*dims : (la+1)*dims]))
++		if err != nil {
++			return err
++		}
++		w.prep += time.Since(began)
++		w.top.reset(crossKeep)
++		worst := inf
++		for _, k := range blk.crossed[blk.post[la]] {
++			for at, fb := range blk.fast[k] {
++				kernelproto.ScanBlock(q, fb, &w.sums)
++				base := blk.fastBase[k][at]
++				for c := 0; c < fb.Len(); c++ {
++					pos := base + c
++					d := consts.distance(blk.codes[pos*words], int(w.sums[c]))
++					if d <= worst && pos != la {
++						w.top.push(uint64(pos), d)
++						worst = w.top.worst()
++					}
++				}
++			}
++		}
++		w.keep(bi, row)
++	}
++	return nil
++}
++
++// crossGemmGo is c = a·bᵀ in pure Go: over chunks of 256 of k and of 32 rows
++// of b, which then sit in the first-level cache, every 4 rows of a against
++// every 4 rows of b in a register tile of 16 sums.
++func crossGemmGo(m, n, k int, a []float32, lda int, b []float32, ldb int, c []float32, ldc int) {
++	const kc, nc = 256, 32
++	for i := 0; i < m; i++ {
++		clear(c[i*ldc : i*ldc+n])
++	}
++	for k0 := 0; k0 < k; k0 += kc {
++		k1 := min(k0+kc, k)
++		for j0 := 0; j0 < n; j0 += nc {
++			j1 := min(j0+nc, n)
++			i := 0
++			for ; i+4 <= m; i += 4 {
++				a0, a1 := a[i*lda+k0:i*lda+k1], a[(i+1)*lda+k0:(i+1)*lda+k1]
++				a2, a3 := a[(i+2)*lda+k0:(i+2)*lda+k1], a[(i+3)*lda+k0:(i+3)*lda+k1]
++				c0, c1 := c[i*ldc:i*ldc+n], c[(i+1)*ldc:(i+1)*ldc+n]
++				c2, c3 := c[(i+2)*ldc:(i+2)*ldc+n], c[(i+3)*ldc:(i+3)*ldc+n]
++				j := j0
++				for ; j+4 <= j1; j += 4 {
++					t := crossMicro4x4(a0, a1, a2, a3, b[j*ldb+k0:j*ldb+k1], b[(j+1)*ldb+k0:(j+1)*ldb+k1],
++						b[(j+2)*ldb+k0:(j+2)*ldb+k1], b[(j+3)*ldb+k0:(j+3)*ldb+k1])
++					c0[j], c0[j+1], c0[j+2], c0[j+3] = c0[j]+t[0], c0[j+1]+t[1], c0[j+2]+t[2], c0[j+3]+t[3]
++					c1[j], c1[j+1], c1[j+2], c1[j+3] = c1[j]+t[4], c1[j+1]+t[5], c1[j+2]+t[6], c1[j+3]+t[7]
++					c2[j], c2[j+1], c2[j+2], c2[j+3] = c2[j]+t[8], c2[j+1]+t[9], c2[j+2]+t[10], c2[j+3]+t[11]
++					c3[j], c3[j+1], c3[j+2], c3[j+3] = c3[j]+t[12], c3[j+1]+t[13], c3[j+2]+t[14], c3[j+3]+t[15]
++				}
++				for ; j < j1; j++ {
++					bj := b[j*ldb+k0 : j*ldb+k1]
++					c0[j] += crossDotGo(a0, bj)
++					c1[j] += crossDotGo(a1, bj)
++					c2[j] += crossDotGo(a2, bj)
++					c3[j] += crossDotGo(a3, bj)
++				}
++			}
++			for ; i < m; i++ {
++				ai := a[i*lda+k0 : i*lda+k1]
++				for j := j0; j < j1; j++ {
++					c[i*ldc+j] += crossDotGo(ai, b[j*ldb+k0:j*ldb+k1])
++				}
++			}
++		}
++	}
++}
++
++// crossMicro4x4 is the 16 dot products of a0..a3 with b0..b3, all of the
++// length of a0.
++func crossMicro4x4(a0, a1, a2, a3, b0, b1, b2, b3 []float32) [16]float32 {
++	n := len(a0)
++	a1, a2, a3 = a1[:n], a2[:n], a3[:n]
++	b0, b1, b2, b3 = b0[:n], b1[:n], b2[:n], b3[:n]
++	var c00, c01, c02, c03, c10, c11, c12, c13 float32
++	var c20, c21, c22, c23, c30, c31, c32, c33 float32
++	for t, x0 := range a0 {
++		x1, x2, x3 := a1[t], a2[t], a3[t]
++		y0, y1, y2, y3 := b0[t], b1[t], b2[t], b3[t]
++		c00 += x0 * y0
++		c01 += x0 * y1
++		c02 += x0 * y2
++		c03 += x0 * y3
++		c10 += x1 * y0
++		c11 += x1 * y1
++		c12 += x1 * y2
++		c13 += x1 * y3
++		c20 += x2 * y0
++		c21 += x2 * y1
++		c22 += x2 * y2
++		c23 += x2 * y3
++		c30 += x3 * y0
++		c31 += x3 * y1
++		c32 += x3 * y2
++		c33 += x3 * y3
++	}
++	return [16]float32{c00, c01, c02, c03, c10, c11, c12, c13, c20, c21, c22, c23, c30, c31, c32, c33}
++}
++
++func crossDotGo(a, b []float32) float32 {
++	b = b[:len(a)]
++	var sum float32
++	for i, x := range a {
++		sum += x * b[i]
++	}
++	return sum
++}
++
++// crossGemmGonum is c = a·bᵀ with gonum's blas32.Gemm.
++func crossGemmGonum(m, n, k int, a []float32, lda int, b []float32, ldb int, c []float32, ldc int) {
++	blas32.Gemm(blas.NoTrans, blas.Trans, 1,
++		blas32.General{Rows: m, Cols: k, Stride: lda, Data: a[:(m-1)*lda+k]},
++		blas32.General{Rows: n, Cols: k, Stride: ldb, Data: b[:(n-1)*ldb+k]}, 0,
++		blas32.General{Rows: m, Cols: n, Stride: ldc, Data: c[:(m-1)*ldc+n]})
++}
++
++// crossForm is one way to cross a block. alone, when given, sets up what the
++// form needs to run on one thread and undoes it after.
++type crossForm struct {
++	name  string
++	skip  string
++	run   func(f *crossFixture, w *crossScratch, bi int, blk *crossBlock) error
++	alone func() func()
++}
++
++func crossForms(f *crossFixture) []crossForm {
++	accel := ""
++	if !crossaccel.Available {
++		accel = "built without -tags crossaccel (cgo and Apple Accelerate)"
++	}
++	oneThread := func() func() {
++		prev := runtime.GOMAXPROCS(1)
++		return func() { runtime.GOMAXPROCS(prev) }
++	}
++	dots := ""
++	if f.kind == crossDistances {
++		dots = "the distances of " + f.s.g.provider.Type() + " do not come from dot products here"
++	}
++	return []crossForm{
++		{name: "hoy", run: crossHoy},
++		{name: "cc", run: crossCC},
++		{name: "exact", run: crossExact},
++		{name: "dot-tiled", run: crossDotTiled},
++		{name: "gemm-go-full", skip: dots, run: crossProduct(crossGemmGo, true)},
++		{name: "gemm-go-pairs", skip: dots, run: crossProduct(crossGemmGo, false)},
++		{name: "gemm-gonum-full", skip: dots, run: crossProduct(crossGemmGonum, true), alone: oneThread},
++		{name: "gemm-gonum-pairs", skip: dots, run: crossProduct(crossGemmGonum, false), alone: oneThread},
++		{name: "accelerate-full", skip: accel + dots, run: crossProduct(crossaccel.SgemmNT, true)},
++		{name: "accelerate-pairs", skip: accel + dots, run: crossProduct(crossaccel.SgemmNT, false)},
++		{name: "fastscan", skip: f.fastSkip, run: crossFast},
++		{name: "select", run: crossSelectExact},
++	}
++}
++
++// crossRow is what a form did, for the table.
++type crossRow struct {
++	form, threads                string
++	nsPair, prep, dist, sel      float64
++	usBlock                      float64
++	hoyShare, exactShare         float64
++	implied, impliedByEstimators [2]float64
++	completeImplied              float64
++	prepPerRanking               float64
++	computedOverUseful           float64
++}
++
++// run crosses every block b.N times with a form, on one thread or on every
++// processor, and tells what it did.
++func (f *crossFixture) run(b *testing.B, form crossForm, all bool) crossRow {
++	b.Helper()
++	workers := 1
++	if all {
++		workers = runtime.GOMAXPROCS(0)
++	}
++	scratches := make([]*crossScratch, workers)
++	for i := range scratches {
++		scratches[i] = f.scratch()
++	}
++	var failed atomic.Pointer[error]
++	pass := func(w *crossScratch, first int) {
++		for n := 0; n < b.N; n++ {
++			for i := range f.blocks {
++				bi := (first + i) % len(f.blocks)
++				if err := form.run(f, w, bi, f.blocks[bi]); err != nil {
++					failed.Store(&err)
++					return
++				}
++			}
++		}
++	}
++	b.ResetTimer()
++	if !all {
++		pass(scratches[0], 0)
++	} else {
++		var wg sync.WaitGroup
++		for i, w := range scratches {
++			wg.Add(1)
++			enterrors.GoWrapper(func() {
++				defer wg.Done()
++				pass(w, i)
++			}, f.s.logger)
++		}
++		wg.Wait()
++	}
++	b.StopTimer()
++	if err := failed.Load(); err != nil {
++		require.NoError(b, *err)
++	}
++	threads := "1"
++	if all {
++		threads = "all " + strconv.Itoa(workers)
++	}
++	row := crossRow{form: form.name, threads: threads}
++	// The time of a core: on every processor, the wall times the workers,
++	// over their work.
++	work := float64(b.N) * float64(workers)
++	core := float64(b.Elapsed().Nanoseconds()) * float64(workers)
++	row.nsPair = core / (work * float64(f.pairs))
++	row.usBlock = core / (work * float64(len(f.blocks))) / 1e3
++	var prep, dist, sel time.Duration
++	for _, w := range scratches {
++		prep, dist, sel = prep+w.prep, dist+w.dist, sel+w.sel
++	}
++	pairs := work * float64(f.pairs)
++	row.prep, row.dist, row.sel = float64(prep)/pairs, float64(dist)/pairs, float64(sel)/pairs
++	row.prepPerRanking = float64(prep) / (work * float64(f.rankings)) / 1e3
++	for at, arm := range crossMatrixArms {
++		row.implied[at] = row.nsPair * arm.dists / 1e6
++		row.impliedByEstimators[at] = ((row.nsPair-row.prep)*arm.dists + row.prepPerRanking*1e3*arm.estimators) / 1e6
++	}
++	row.completeImplied = (row.nsPair - row.prep) * crossMatrixArms[0].completeDists / 1e6
++	if strings.HasSuffix(form.name, "-full") {
++		row.computedOverUseful = crossFullPairs(f) / float64(f.pairs)
++	}
++
++	// What was kept, against hoy and against the 16 nearest by exact
++	// distance: a mean over the recent vectors of the share kept.
++	w := scratches[0]
++	var hoy, exact float64
++	var n int
++	for bi, blk := range f.blocks {
++		for row := range blk.recent {
++			kept := slices.Clone(w.keptOf(bi, row))
++			slices.Sort(kept)
++			hoy += crossShare(kept, blk.hoyTop[row])
++			exact += crossShare(kept, blk.exact16[row])
++			n++
++		}
++	}
++	row.hoyShare, row.exactShare = hoy/float64(n), exact/float64(n)
++	return row
++}
++
++// crossShare is the share of want, sorted, that is in kept, sorted.
++func crossShare(kept, want []int32) float64 {
++	if len(want) == 0 {
++		return 1
++	}
++	in := 0
++	for _, id := range want {
++		if _, found := slices.BinarySearch(kept, id); found {
++			in++
++		}
++	}
++	return float64(in) / float64(len(want))
++}
++
++// BenchmarkCrossMatrix times the crossing of realistic blocks in every form
++// (see the top of this file). It needs PE_DIR.
++func BenchmarkCrossMatrix(b *testing.B) {
++	f := crossMatrixSetup(b)
++	fast := "FastScan runs"
++	if f.fastSkip != "" {
++		fast = "FastScan does not run: " + f.fastSkip
++	}
++	b.Logf("%s; the layout of the codes of every block took %s; its distances against the estimator of today, the "+
++		"largest difference %.2g", fast, f.fastLayout.Round(time.Microsecond), f.fastDiff)
++	// A sub-benchmark runs again with a larger b.N unless -benchtime says
++	// how many: the row of its last run is the one kept.
++	rows := map[string]crossRow{}
++	var order []string
++	for _, form := range crossForms(f) {
++		for _, all := range []bool{false, true} {
++			name := form.name + "/1"
++			if all {
++				name = form.name + "/all"
++			}
++			b.Run(name, func(b *testing.B) {
++				if form.skip != "" {
++					b.Skip(form.skip)
++				}
++				if form.alone != nil && !all {
++					defer form.alone()()
++				}
++				row := f.run(b, form, all)
++				if _, seen := rows[name]; !seen {
++					order = append(order, name)
++				}
++				rows[name] = row
++				b.ReportMetric(row.nsPair, "ns/pair")
++				b.ReportMetric(row.usBlock, "us/block")
++				b.ReportMetric(row.hoyShare, "keptOfHoy")
++				b.ReportMetric(row.exactShare, "exact16Kept")
++				b.ReportMetric(row.implied[0], "ms/v-batch(i)")
++				b.ReportMetric(row.implied[1], "ms/v-votes(i)")
++			})
++		}
++	}
++	if len(rows) == 0 {
++		return
++	}
++	var sb strings.Builder
++	sb.WriteString("\n| form | threads | ns a pair | prepare | distances | select | µs a block | of hoy's 32 kept | " +
++		"of the 16 nearest kept | ms/v batch(i) | ms/v votes(i) | with the estimators a vector: batch(i) | votes(i) | " +
++		"completions of batch(i) | µs to prepare a ranking | pairs computed / useful |\n")
++	sb.WriteString("|" + strings.Repeat(" --- |", 16) + "\n")
++	for _, name := range order {
++		r := rows[name]
++		cells := []string{
++			r.form, r.threads, crossNum(r.nsPair, 1), crossNum(r.prep, 1), crossNum(r.dist, 1), crossNum(r.sel, 1),
++			crossNum(r.usBlock, 0), crossNum(r.hoyShare, 4), crossNum(r.exactShare, 4), crossNum(r.implied[0], 3),
++			crossNum(r.implied[1], 3), crossNum(r.impliedByEstimators[0], 3), crossNum(r.impliedByEstimators[1], 3),
++			crossNum(r.completeImplied, 3), crossNum(r.prepPerRanking, 2), crossNum(r.computedOverUseful, 2),
++		}
++		sb.WriteString("| " + strings.Join(cells, " | ") + " |\n")
++	}
++	text := fmt.Sprintf("%s.\n\n%s; the layout of the codes of every block took %s; against the estimator of today its "+
++		"largest difference is %.2g.\n\nCrossing a block, every form. The ns a pair are of the useful pairs, the time "+
++		"of one core, and split into preparing a ranking vector (the estimator, the table of FastScan), the distances "+
++		"and the selection where a form keeps them apart. The ms a vector arrived are those ns times the code "+
++		"distances a vector arrived at 1M, %.0f in batch(i) and %.0f in votes(i); with the estimators a vector, %.1f "+
++		"and %.1f, the preparation is counted a ranking vector instead. The completions of batch(i) rank %.0f a vector "+
++		"with the same kernel, here without their preparation (a product would need the completed vectors of a posting "+
++		"crossed together). accelerate is cgo and not deployable: the server builds with CGO_ENABLED=0. "+
++		"VECLIB_MAXIMUM_THREADS=%q; GOMAXPROCS %d.\n%s", f.about, fast, f.fastLayout.Round(time.Microsecond), f.fastDiff,
++		crossMatrixArms[0].dists, crossMatrixArms[1].dists, crossMatrixArms[0].estimators, crossMatrixArms[1].estimators,
++		crossMatrixArms[0].completeDists, os.Getenv("VECLIB_MAXIMUM_THREADS"), runtime.GOMAXPROCS(0), sb.String())
++	b.Log(text)
++	if out := os.Getenv("PE_CROSS_OUT"); out != "" {
++		require.NoError(b, os.WriteFile(out, []byte(text), 0o644))
++	}
++}
++
++func crossNum(x float64, d int) string {
++	if x == 0 {
++		return "–"
++	}
++	return strconv.FormatFloat(x, 'f', d, 64)
++}
++
++// TestCrossMatrixKernels checks, with no index, the matrix products against
++// a plain dot product (odd sizes, strides wider than the rows, a product
++// into the middle of a larger matrix), and FastScan's distances, read from
++// the estimator of today, against the estimator's, at the widths of wiki-dpr
++// and dbpedia.
++func TestCrossMatrixKernels(t *testing.T) {
++	rng := rand.New(rand.NewPCG(7, 11))
++	random := func(n int) []float32 {
++		out := make([]float32, n)
++		for i := range out {
++			out[i] = float32(rng.NormFloat64())
++		}
++		return out
++	}
++	gemms := map[string]crossGemm{"go": crossGemmGo, "gonum": crossGemmGonum}
++	if crossaccel.Available {
++		gemms["accelerate"] = crossaccel.SgemmNT
++	}
++	for _, size := range [][3]int{{1, 1, 1}, {4, 4, 256}, {7, 13, 300}, {12, 241, 1536}, {9, 33, 768}} {
++		m, n, k := size[0], size[1], size[2]
++		lda, ldb, ldc := k+3, k+5, n+7
++		a, bm := random(m*lda), random(n*ldb)
++		for name, gemm := range gemms {
++			c := random((m + 2) * ldc)
++			before := slices.Clone(c)
++			gemm(m, n, k, a, lda, bm, ldb, c[ldc+2:], ldc)
++			for i := 0; i < m+2; i++ {
++				for j := 0; j < ldc; j++ {
++					at := i*ldc + j
++					inside := i >= 1 && i <= m && j >= 2 && j < n+2
++					if !inside {
++						require.Equal(t, before[at], c[at], "%s %v: c[%d][%d] outside the product", name, size, i, j)
++						continue
++					}
++					want := float64(0)
++					for x := 0; x < k; x++ {
++						want += float64(a[(i-1)*lda+x]) * float64(bm[(j-2)*ldb+x])
++					}
++					require.InDelta(t, want, float64(c[at]), 1e-3*(1+math.Sqrt(float64(k))), "%s %v: c[%d][%d]", name, size, i-1, j-2)
++				}
++			}
++		}
++	}
++
++	for _, dims := range []int{768, 1536} {
++		quantizer, err := compressionhelpers.NewCenteredBinaryRotationalQuantizer(dims,
++			compressionhelpers.DefaultFastRotationSeed, random(dims), distancer.NewCosineDistanceProvider())
++		require.NoError(t, err)
++		var codes [][]uint64
++		for i := 0; i < 70; i++ {
++			codes = append(codes, quantizer.Encode(random(dims)))
++		}
++		est := fullCodec{quantizer}.NewEstimator(random(dims))
++		q, consts, err := crossFastQuery(est)
++		require.NoError(t, err)
++		var sums [kernelproto.BlockCodes]uint16
++		for first := 0; first < len(codes); first += kernelproto.BlockCodes {
++			chunk := codes[first:min(first+kernelproto.BlockCodes, len(codes))]
++			fb, err := kernelproto.NewBlock(chunk)
++			require.NoError(t, err)
++			kernelproto.ScanBlock(q, fb, &sums)
++			for c, code := range chunk {
++				want, err := est.Distance(code)
++				require.NoError(t, err)
++				require.InDelta(t, want, consts.distance(code[0], int(sums[c])), 1e-5, "%d dims, code %d", dims, first+c)
++			}
++		}
++	}
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_night_grow_test.go b/adapters/repos/db/vector/postingedge/bench_night_grow_test.go
+index c9c81298b5..f71a1c49cd 100644
+--- a/adapters/repos/db/vector/postingedge/bench_night_grow_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_night_grow_test.go
+@@ -193,7 +193,7 @@ type nightStore struct {
+ 	managers               []cyclemanager.CycleManager
+ }
+ 
+-func openNightStore(t *testing.T, dir string, logger logrus.FieldLogger, cycles bool) *nightStore {
++func openNightStore(t testing.TB, dir string, logger logrus.FieldLogger, cycles bool) *nightStore {
+ 	s := &nightStore{}
+ 	if !cycles {
+ 		noop := cyclemanager.NewCallbackGroupNoop()
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_code_test.go b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+index d305560882..36e9776592 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+@@ -129,12 +129,16 @@ func (h *simHeal) crossByCode(w *simHealScratch, blk *simHealBlock, la, j, n int
+ 		if h.poolOffer(a, u, dc) {
+ 			w.entered[j*n+other]++
+ 		}
+-		switch {
+-		case w.fresh[lb]:
++		if w.fresh[lb] {
+ 			if h.poolOffer(u, a, dc) {
+ 				w.entered[other*n+j]++
+ 			}
+-		case h.accepts(u, a, dc):
++			continue
++		}
++		// An old candidate: what it costs is the inverse offer's (the label
++		// of a profile, bench_sim_prof_test.go).
++		h.tagWorker(profInversas)
++		if h.accepts(u, a, dc) {
+ 			d, err := s.g.provider.SingleDist(vector, s.vec(u))
+ 			if err != nil {
+ 				return err
+@@ -145,6 +149,7 @@ func (h *simHeal) crossByCode(w *simHealScratch, blk *simHealBlock, la, j, n int
+ 				w.entered[other*n+j]++
+ 			}
+ 		}
++		h.tagWorker(profContabOffer)
+ 	}
+ 	return nil
+ }
+@@ -182,12 +187,14 @@ func (h *simHeal) flushPool(v uint32) int64 {
+ 		if !h.present[u] {
+ 			continue
+ 		}
++		h.tag(profAsentarDeposit)
+ 		d, err := s.g.provider.SingleDist(vector, s.vec(u))
+ 		reads++
+ 		if err != nil {
+ 			h.failed.Store(&err)
+ 			continue
+ 		}
++		h.tag(profContabDeposit)
+ 		h.offer(v, u, d, postingOf[u] == postingOf[v])
+ 	}
+ 	h.poolN[v] = 0
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go b/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go
+new file mode 100644
+index 0000000000..885942cc3b
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_estcache_test.go
+@@ -0,0 +1,41 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import "os"
++
++// simHealEstCache keeps the estimator of a recent vector from its first
++// crossing to its settling, in place of one a block it crosses in (the
++// user's order of 2026-12-01: what building it once a recent and pass saves,
++// next to building it a block). The completion of the rule of the batch
++// takes the one kept too: a vector is still recent when it is completed.
++// Nothing a block decides changes: the estimator of a vector is the same
++// whenever it is built.
++var simHealEstCache = os.Getenv("PE_ESTCACHE") != ""
++
++// estimatorOf is the estimator of v, whose vector is vector: the one kept
++// for it with PE_ESTCACHE, or a new one. It tells whether it built one. A
++// recent vector crosses in one block at a time, and a completion works on
++// vectors of its own, so the slot of v is touched by one goroutine at a time.
++func (h *simHeal) estimatorOf(v uint32, vector []float32, quantizer codec) (codeEstimator, bool) {
++	if h.est == nil {
++		return quantizer.NewEstimator(vector), true
++	}
++	if e := h.est[v]; e != nil {
++		return e, false
++	}
++	e := quantizer.NewEstimator(vector)
++	h.est[v] = e
++	return e, true
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+index 036c6e41aa..d8be945324 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+@@ -244,6 +244,9 @@ type simHeal2 struct {
+ 	voteSeen        [][]uint32
+ 	rstamp          [][]uint32
+ 	rgen            []uint32
++	// voteNanos is, by open posting, the time its last recount took on the
++	// clock of its worker, when the recounts are timed (simHeal.timing).
++	voteNanos []int64
+ 
+ 	checks []uint32
+ 	look   []uint32
+@@ -286,14 +289,20 @@ func (h *simHeal) vote() {
+ 		for w := range p2.rstamp {
+ 			p2.rstamp[w] = make([]uint32, len(s.members))
+ 		}
++		p2.voteNanos = make([]int64, len(s.members))
+ 	}
+ 	open := h.order
+ 	dot := distancer.NewCosineDistanceProvider()
++	timed := h.timing()
+ 	s.parallelBy(len(open), 4, func(worker, from, to int) {
+ 		counts, touched := p2.counts[worker], p2.touched[worker]
+ 		rstamp, rgen := p2.rstamp[worker], p2.rgen[worker]
+ 		for i := from; i < to; i++ {
+ 			p := open[i]
++			var began time.Time
++			if timed {
++				began = time.Now()
++			}
+ 			touched = touched[:0]
+ 			rgen++
+ 			rows := p2.voteRows[p][:0]
+@@ -359,6 +368,9 @@ func (h *simHeal) vote() {
+ 				return cmp.Compare(x.p, y.p)
+ 			})
+ 			p2.voted[p] = list
++			if timed {
++				p2.voteNanos[p] = time.Since(began).Nanoseconds()
++			}
+ 		}
+ 		p2.touched[worker], p2.rgen[worker] = touched, rgen
+ 	})
+@@ -373,6 +385,10 @@ func (h *simHeal) voteUsed(seed uint32, block []uint32) {
+ 	if w == nil {
+ 		return
+ 	}
++	defer h.tag(h.tag(profContabCounters))
++	if h.timing() {
++		w.VoteUsedNanos += p2.voteNanos[seed]
++	}
+ 	w.VoteUsedRecounts++
+ 	w.VoteUsedListsRecent += p2.voteFirstRecent[seed]
+ 	w.VoteUsedListsOld += p2.voteFirstOld[seed]
+@@ -438,6 +454,7 @@ func (h *simHeal) pickVotes(p uint32, want int, out *[simBlockMaxG]uint32) int {
+ // among the G-1 it would take by its own votes, after this block. The votes
+ // are those of the lists as the round finds them, counted again every round.
+ func (h *simHeal) planVotes() int {
++	h.tag(profVotosPlan)
+ 	s, g := h.s, h.arm.G
+ 	h.order = h.order[:0]
+ 	for _, p := range s.live {
+@@ -447,9 +464,11 @@ func (h *simHeal) planVotes() int {
+ 	}
+ 	// The CPU of counting the votes is taken around it alone, and with it
+ 	// what every recount read: counters only.
++	h.tag(profVotosRecount)
+ 	before, errBefore := readDiagRusage()
+ 	h.vote()
+ 	after, errAfter := readDiagRusage()
++	h.tag(profVotosPlan)
+ 	if w := h.roundWork; w != nil {
+ 		if errBefore == nil && errAfter == nil {
+ 			w.VoteCPU += float64(after.UserNs+after.SystemNs-before.UserNs-before.SystemNs) / 1e9
+@@ -459,6 +478,9 @@ func (h *simHeal) planVotes() int {
+ 			w.VoteListsRecent += h.p2.voteFirstRecent[p]
+ 			w.VoteListsOld += h.p2.voteFirstOld[p]
+ 			w.VoteSecondHop += h.p2.voteSecond[p]
++			if h.timing() {
++				w.VoteNanos += h.p2.voteNanos[p]
++			}
+ 		}
+ 	}
+ 	h.order = h.seeds(h, h.order)
+@@ -567,6 +589,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 	}
+ 
+ 	// Who is badly covered.
++	h.tag(profAsentarNearest)
+ 	detecting := time.Now()
+ 	p2.missing, p2.missed = resized(p2.missing, len(checked)*n), resized(p2.missed, len(checked))
+ 	p2.detectRows = resized(p2.detectRows, len(checked)*n)
+@@ -600,12 +623,14 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 	work.CompleteDetect += time.Since(detecting).Seconds()
+ 	work.CompleteChecked += int64(len(checked))
+ 	// The same postings through the centroid graph, counters only.
++	h.tag(profOutGraph)
+ 	work.GraphDetect = work.GraphDetect.plus(s.graphNearest(t, checked, n, func(i int) []uint32 {
+ 		return p2.detectRows[i*n : (i+1)*n]
+ 	}))
+ 
+ 	// The badly covered, and what the completion of each posting loads: the
+ 	// postings missing for at least one of its vectors.
++	h.tag(profContabComplete)
+ 	p2.bad = p2.bad[:0]
+ 	last, started := uint32(0), false
+ 	for i, v := range checked {
+@@ -633,6 +658,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 
+ 	// The ranking: every badly covered vector on its own, nothing written
+ 	// but what it kept.
++	h.tag(profAsentarBadRank)
+ 	before, err := readDiagRusage()
+ 	require.NoError(t, err)
+ 	keep, words, quantizer := h.keep, s.words, h.b.quantizer
+@@ -650,6 +676,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 			i := int(p2.bad[b])
+ 			v := checked[i]
+ 			vector := s.vec(v)
++			h.tagWorker(profAsentarBadRank)
+ 			top.reset(keep)
+ 			worst := inf
+ 			var mine []uint64
+@@ -681,6 +708,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 				ranked += int64(len(s.members[q]))
+ 			}
+ 			kept := p2.cands[b*keep : b*keep : (b+1)*keep]
++			h.tagWorker(profAsentarBadExact)
+ 			for _, candidate := range top.items {
+ 				dist, err := s.g.provider.SingleDist(vector, s.vec(uint32(candidate.id)))
+ 				if err != nil {
+@@ -702,6 +730,7 @@ func (h *simHeal) complete(t *testing.T, work *simHealWork) {
+ 	// The offers, one badly covered vector after another. A candidate that
+ 	// is still on its provisional list takes none: that list is dropped
+ 	// whole, with its notices, when its vector enters its first block.
++	h.tag(profContabComplete)
+ 	for b, at := range p2.bad {
+ 		v := checked[at]
+ 		for _, candidate := range p2.cands[b*keep : b*keep+int(p2.candN[b])] {
+@@ -915,6 +944,7 @@ func (h *simHeal) completeBatch(p uint32) {
+ 		return
+ 	}
+ 	width := max(group, n)
++	h.tag(profAsentarNearest)
+ 	detecting := time.Now()
+ 	p2.near, p2.nearN = resized(p2.near, len(p2.look)*width), resized(p2.nearN, len(p2.look))
+ 	dot := distancer.NewCosineDistanceProvider()
+@@ -946,6 +976,7 @@ func (h *simHeal) completeBatch(p uint32) {
+ 	}
+ 
+ 	// Who is completed: every one drawn, or the badly covered.
++	h.tag(profContabComplete)
+ 	p2.chosen = p2.chosen[:0]
+ 	if n == 0 {
+ 		for i := range p2.look {
+@@ -964,9 +995,11 @@ func (h *simHeal) completeBatch(p uint32) {
+ 			}
+ 		}
+ 		work.CompleteBad += int64(len(p2.chosen))
++		h.tag(profOutGraph)
+ 		work.GraphDetect = work.GraphDetect.plus(s.graphNearest(t, p2.look, n, func(i int) []uint32 {
+ 			return rowOf(i, n)
+ 		}))
++		h.tag(profContabComplete)
+ 	}
+ 	work.CompleteDone += int64(len(p2.chosen))
+ 	if len(p2.chosen) == 0 {
+@@ -984,12 +1017,14 @@ func (h *simHeal) completeBatch(p uint32) {
+ 			}
+ 		}
+ 	}
++	h.tag(profOutGraph)
+ 	work.GraphBatch = work.GraphBatch.plus(s.graphNearest(t, completed, group, func(b int) []uint32 {
+ 		return rowOf(int(p2.chosen[b]), group)
+ 	}))
+ 
+ 	// The ranking: every vector completed on its own, nothing written but
+ 	// what it kept.
++	h.tag(profAsentarBatchRank)
+ 	before, err := readDiagRusage()
+ 	require.NoError(t, err)
+ 	words, quantizer := s.words, h.b.quantizer
+@@ -1007,7 +1042,8 @@ func (h *simHeal) completeBatch(p uint32) {
+ 			i := int(p2.chosen[b])
+ 			v := p2.look[i]
+ 			vector := s.vec(v)
+-			estimator := quantizer.NewEstimator(vector)
++			h.tagWorker(profAsentarBatchRank)
++			estimator, _ := h.estimatorOf(v, vector, quantizer)
+ 			top.reset(rescue)
+ 			worst := inf
+ 			scan := func(q uint32) bool {
+@@ -1040,6 +1076,7 @@ func (h *simHeal) completeBatch(p uint32) {
+ 				return
+ 			}
+ 			kept := p2.cands[b*rescue : b*rescue : (b+1)*rescue]
++			h.tagWorker(profAsentarBatchExact)
+ 			for _, candidate := range top.items {
+ 				dist, err := s.g.provider.SingleDist(vector, s.vec(uint32(candidate.id)))
+ 				if err != nil {
+@@ -1059,6 +1096,7 @@ func (h *simHeal) completeBatch(p uint32) {
+ 	}
+ 
+ 	// The offers, one vector completed after another.
++	h.tag(profContabComplete)
+ 	for b, i := range p2.chosen {
+ 		v := p2.look[i]
+ 		for _, candidate := range p2.cands[b*rescue : b*rescue+int(p2.candN[b])] {
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+index 41417e66eb..ce9b717ac0 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+@@ -379,6 +379,9 @@ type simHeal struct {
+ 	poolDist []float32
+ 	poolN    []uint8
+ 	poolK    int
++	// est keeps the estimator of every recent vector from its first crossing
++	// to its settling, with PE_ESTCACHE (simHeal.estimatorOf).
++	est []codeEstimator
+ 	// stamp holds arrival for the postings the arrival at hand reopened, hit
+ 	// tells the postings a removal takes members from, and clock is the place
+ 	// in the order of arrival of the next vector to come.
+@@ -412,6 +415,11 @@ type simHeal struct {
+ 	// the batch (completeBatch), and where the counters of the votes go.
+ 	roundT    *testing.T
+ 	roundWork *simHealWork
++
++	// prof is the CPU profile of the arm at hand, with its labels, and dump
++	// the drawing of real blocks (bench_sim_prof_test.go); nil with none.
++	prof *simHealProf
++	dump *simHealDump
+ }
+ 
+ // simHealMostRecent is the order of the seeds of the pre-registration: the
+@@ -491,6 +499,10 @@ func (h *simHeal) start(arm simHealArm, first int) {
+ 	h.anyPair = arm.Pairs == simHealPairsVotes || arm.CompleteN > 0 || arm.BatchN > 0
+ 	h.justSettled = h.justSettled[:0]
+ 	h.poolK = arm.CodeK
++	h.est = nil
++	if simHealEstCache {
++		h.est = make([]codeEstimator, s.keys)
++	}
+ 	if h.poolK > 0 {
+ 		if len(h.pool) != s.keys*h.poolK {
+ 			h.pool, h.poolDist = make([]uint32, s.keys*h.poolK), make([]float32, s.keys*h.poolK)
+@@ -564,6 +576,7 @@ type simHealArrival struct {
+ // provisional lists and the notices alone.
+ func (h *simHeal) arrive(t *testing.T, ids []uint32) simHealArrival {
+ 	t.Helper()
++	h.tag(profContabArrival)
+ 	s, postingOf, words := h.s, h.b.postingOf, h.s.words
+ 	begin := time.Now()
+ 	before, err := readDiagRusage()
+@@ -584,6 +597,9 @@ func (h *simHeal) arrive(t *testing.T, ids []uint32) simHealArrival {
+ 		if h.poolK > 0 {
+ 			h.poolN[v] = 0
+ 		}
++		if h.est != nil {
++			h.est[v] = nil
++		}
+ 		if h.stamp[q] != h.arrival {
+ 			h.stamp[q] = h.arrival
+ 			h.reopen(q)
+@@ -641,6 +657,7 @@ func (h *simHeal) unnotice(u, v uint32) {
+ // block where they rank. Their lists are made by blocks from here on, of 16
+ // entries.
+ func (h *simHeal) enter(p uint32) {
++	defer h.tag(h.tag(profContabProvisional))
+ 	s := h.s
+ 	for _, id := range s.members[p] {
+ 		v := uint32(id)
+@@ -880,6 +897,7 @@ func (h *simHeal) plan() int {
+ 	if h.arm.Pairs == simHealPairsVotes {
+ 		return h.planVotes()
+ 	}
++	h.tag(profContabPlan)
+ 	s, g := h.s, h.arm.G
+ 	h.order = h.order[:0]
+ 	for _, p := range s.live {
+@@ -981,6 +999,7 @@ func (h *simHeal) plan() int {
+ // no posting.
+ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealPair) (simHealBlock, error) {
+ 	begin := time.Now()
++	h.tagWorker(profContabBlock)
+ 	s, quantizer := h.s, h.b.quantizer
+ 	words, keep, n := s.words, h.keep, len(posts)
+ 	if n > simHealMaxBlock {
+@@ -1032,6 +1051,7 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 			}
+ 			a := w.doc[la]
+ 			vector := s.vec(a)
++			h.tagWorker(profCruceRank)
+ 			w.top.reset(keep)
+ 			worst, ranked := inf, false
+ 			var mine []uint64
+@@ -1060,8 +1080,11 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 						}
+ 					default:
+ 						if !ranked {
+-							estimator = quantizer.NewEstimator(vector)
+-							blk.Estimators++
++							var built bool
++							estimator, built = h.estimatorOf(a, vector, quantizer)
++							if built {
++								blk.Estimators++
++							}
+ 						}
+ 						for i := 0; i < size; i++ {
+ 							if base+i == la {
+@@ -1087,6 +1110,7 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 			if !ranked {
+ 				continue
+ 			}
++			h.tagWorker(profContabOffer)
+ 			if h.poolK > 0 {
+ 				if err := h.crossByCode(w, &blk, la, j, n, vector); err != nil {
+ 					return blk, err
+@@ -1100,10 +1124,12 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 			for _, candidate := range w.top.items {
+ 				lb := int(candidate.id)
+ 				u := w.doc[lb]
++				h.tagWorker(profCruceExact)
+ 				d, err := s.g.provider.SingleDist(vector, s.vec(u))
+ 				if err != nil {
+ 					return blk, err
+ 				}
++				h.tagWorker(profContabOffer)
+ 				blk.ExactDists++
+ 				if w.used[lb] != w.gen {
+ 					w.used[lb] = w.gen
+@@ -1128,6 +1154,7 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 			}
+ 		}
+ 	}
++	h.tagWorker(profContabBlock)
+ 	for i := range pairs {
+ 		a, b := int(pairs[i].a), int(pairs[i].b)
+ 		if a == b {
+@@ -1183,12 +1210,15 @@ func (h *simHeal) settles(entries int64, recent uint32, pairs int32) bool {
+ // arm that completes with the rule of the batch, its recent vectors are
+ // completed first, still recent (completeBatch).
+ func (h *simHeal) settle(p uint32, exhausted bool) {
++	defer h.tag(h.tag(profContabSettle))
+ 	s := h.s
+ 	if h.poolK > 0 {
+ 		h.flushPools(p)
++		h.tag(profContabSettle)
+ 	}
+ 	if h.arm.batch() {
+ 		h.completeBatch(p)
++		h.tag(profContabSettle)
+ 	}
+ 	h.forgetVoteRows(p)
+ 	for _, id := range s.members[p] {
+@@ -1196,6 +1226,9 @@ func (h *simHeal) settle(p uint32, exhausted bool) {
+ 			continue
+ 		}
+ 		h.recent[id] = false
++		if h.est != nil {
++			h.est[id] = nil
++		}
+ 		if h.arm.Holes == simHealHolesEdges && !h.prov[id] {
+ 			h.held[id], h.capacity[id] = s.deg[id], s.deg[id]
+ 		}
+@@ -1334,6 +1367,10 @@ type simHealWork struct {
+ 	VoteRowsNoCacheBlock int64   `json:"voteEdgesRowsNoCacheTheBlockLoads,omitempty"`
+ 	VoteRowsCache        int64   `json:"voteEdgesRowsSeedCache,omitempty"`
+ 	VoteRowsCacheBlock   int64   `json:"voteEdgesRowsSeedCacheTheBlockLoads,omitempty"`
++	// With a CPU profile, every recount timed on the clock of its worker:
++	// the nanoseconds of all of them, and of the used ones.
++	VoteNanos     int64 `json:"voteRecountNanos,omitempty"`
++	VoteUsedNanos int64 `json:"voteUsedRecountNanos,omitempty"`
+ 	// The postings nearest to a vector looked for through the centroid graph
+ 	// too, counters only (simNearestGraph): for the detection of complete=N/m
+ 	// and batch=N/m, for the rule of the batch, and for the rule of coverage
+@@ -1377,6 +1414,8 @@ func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+ 		h.complete(t, work)
+ 		return 0
+ 	}
++	h.dumpRound()
++	h.tag(profContabBlock)
+ 	before, err := readDiagRusage()
+ 	require.NoError(t, err)
+ 	crossing := time.Now()
+@@ -1389,6 +1428,7 @@ func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+ 	if err := h.failed.Load(); err != nil {
+ 		require.NoError(t, *err)
+ 	}
++	h.tag(profContabClose)
+ 	closing := time.Now()
+ 	for i := range h.tasks {
+ 		task := &h.tasks[i]
+@@ -1630,6 +1670,12 @@ type simHealPlan struct {
+ 	// it. arrivalMs, when positive, is the CPU of an arrival, a vector,
+ 	// counted in place of the one the arrivals take in the copy.
+ 	midMs, arrivalMs float64
++	// profDir, when given, has every arm write a CPU profile there, from the
++	// step profFrom on; dumpPath, when given, has every arm draw dumpN real
++	// blocks of the step dumpStep there (bench_sim_prof_test.go).
++	profDir, profFrom  string
++	dumpPath, dumpStep string
++	dumpN              int
+ 	// queries and truth are the queries of the checkpoints and their
+ 	// neighbors among every vector; allQueries and allTruth, every query of
+ 	// the dataset.
+@@ -1691,12 +1737,14 @@ type simHealCut struct {
+ 
+ // simHealResult is one arm. Unfinished tells that the invocation ended
+ // before the arm did; StartUnix and StartIdle are the time it began at and
+-// the seconds the machine had gone unused then.
++// the seconds the machine had gone unused then. Profile is its CPU profile,
++// with PE_PROFILE (bench_sim_prof_test.go).
+ type simHealResult struct {
+ 	Name        string              `json:"arm"`
+ 	Config      simHealArm          `json:"config"`
+ 	Checkpoints []simHealCheckpoint `json:"checkpoints"`
+ 	Cut         *simHealCut         `json:"cut,omitempty"`
++	Profile     *simHealProfile     `json:"profile,omitempty"`
+ 	Unfinished  bool                `json:"unfinished,omitempty"`
+ 	StartUnix   float64             `json:"startUnix"`
+ 	StartIdle   float64             `json:"startHidIdleSeconds"`
+@@ -1777,6 +1825,8 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 	begin := time.Now()
+ 	res := simHealResult{Name: arm.Name, Config: arm, Unfinished: true, StartUnix: simHealNow(), StartIdle: simHealIdle()}
+ 	h.start(arm, plan.first)
++	h.profArm(t, plan, arm)
++	h.dumpArm(plan, arm)
+ 	// arrived is the vectors arrived since the start, and cpuSeconds the CPU
+ 	// of their arrivals (the one given, or else the one they took here) and
+ 	// of the crossings of the bursts and rounds healed; cpuMs adds the
+@@ -1811,6 +1861,7 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 
+ 	// measure takes a checkpoint of the arm and publishes it.
+ 	measure := func(label, phase string, burst int, work *simHealWork, all bool) *simHealCheckpoint {
++		h.tag(profOutCheckpoint)
+ 		cp := h.checkpoint(t, plan, label, phase, burst, work, all)
+ 		cp.Index, cp.Arrived, cp.CPUMs, cp.Seconds = len(res.Checkpoints), arrived, cpuMs(work), time.Since(begin).Seconds()
+ 		cp.LoadsSoFar = loadsPer(work)
+@@ -1854,9 +1905,12 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 	// the healing, with their two checkpoints. It tells the early stop it
+ 	// ends with, if any.
+ 	step := func(label string, burst int, ids []uint32, turnover, all bool) string {
++		h.profStep(t, label)
++		h.dumpStep(label)
+ 		stepped := time.Now()
+ 		work := &simHealWork{Vectors: len(ids)}
+ 		if turnover {
++			h.tag(profOutRemoval)
+ 			removal := h.remove(ids)
+ 			work.Removal = &removal
+ 		}
+@@ -1959,6 +2013,8 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ 			break
+ 		}
+ 	}
++	res.Profile = h.profEnd(t)
++	h.dumpEnd(t)
+ 	res.Unfinished = false
+ 	res.Seconds = time.Since(begin).Seconds()
+ 	return res
+@@ -1998,6 +2054,14 @@ func (h *simHeal) run(t *testing.T, arm simHealArm, plan *simHealPlan, publish f
+ // to it in any case. With PE_HEAL_MID_MS the copy is also searched inside the
+ // healing of every burst and round, every so many ms of CPU of its crossings
+ // a vector of it (checkpoints "healing"); part 1 runs without it.
++//
++// PE_PROFILE, when given, is a directory where every arm writes a CPU
++// profile of its own, labeled by piece of the healing, from the start of the
++// step PE_PROFILE_FROM (r1, or b1 with no rounds) to the end of the arm
++// (bench_sim_prof_test.go); its result says which steps it covers.
++// PE_DUMP_BLOCKS, when given, is a file where every arm writes PE_DUMP_N real
++// blocks (64) of the step PE_DUMP_STEP (that of the profile, or r1, or b1
++// with no rounds), drawn at random, for BenchmarkCrossMatrix.
+ func TestSimHeal(t *testing.T) {
+ 	datasetDir, dir, out, spec := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_HEAL")
+ 	if datasetDir == "" || dir == "" || out == "" || spec == "" {
+@@ -2019,6 +2083,32 @@ func TestSimHeal(t *testing.T) {
+ 	share := simBlockEnvFloat(t, "PE_HEAL_SHARE", 0.05)
+ 	require.Positive(t, plan.bursts, "PE_HEAL_BURSTS")
+ 	require.GreaterOrEqual(t, plan.rounds, 0, "PE_HEAL_ROUNDS")
++	if plan.profDir = os.Getenv("PE_PROFILE"); plan.profDir != "" {
++		plan.profFrom = os.Getenv("PE_PROFILE_FROM")
++		if plan.profFrom == "" {
++			plan.profFrom = "b1"
++			if plan.rounds > 0 {
++				plan.profFrom = "r1"
++			}
++		}
++		kind, number := plan.profFrom[:1], plan.profFrom[1:]
++		at, err := strconv.Atoi(number)
++		require.True(t, err == nil && at >= 1 && ((kind == "b" && at <= plan.bursts) || (kind == "r" && at <= plan.rounds)),
++			"PE_PROFILE_FROM %q: a burst b1 to b%d or a round r1 to r%d", plan.profFrom, plan.bursts, plan.rounds)
++	}
++	if plan.dumpPath = os.Getenv("PE_DUMP_BLOCKS"); plan.dumpPath != "" {
++		plan.dumpStep, plan.dumpN = os.Getenv("PE_DUMP_STEP"), int(nightEnvInt(t, "PE_DUMP_N", 64))
++		if plan.dumpStep == "" {
++			plan.dumpStep = plan.profFrom
++		}
++		if plan.dumpStep == "" {
++			plan.dumpStep = "b1"
++			if plan.rounds > 0 {
++				plan.dumpStep = "r1"
++			}
++		}
++		require.Positive(t, plan.dumpN, "PE_DUMP_N")
++	}
+ 	dense := os.Getenv("PE_DENSE") != ""
+ 	exact := os.Getenv("PE_EXACT") != ""
+ 	var trainRows int
+@@ -2069,6 +2159,7 @@ func TestSimHeal(t *testing.T) {
+ 		"startVectors": plan.first, "rounds": plan.rounds, "limits": plan.limits, "thetaPairs": simHealThetaPairs,
+ 		"startUnix": simHealNow(), "startHidIdleSeconds": simHealIdle(), "arrivalMsGiven": plan.arrivalMs,
+ 		"midCheckpointMs": plan.midMs, "todayEdgesAVectorByTenthOfArrival": h.todayByAge,
++		"profileDir": plan.profDir, "profileFrom": plan.profFrom, "dumpBlocks": plan.dumpPath, "dumpStep": plan.dumpStep,
+ 		"today": map[string]any{
+ 			"search": plan.today, "edges": todayEdges, "vectorsWithNoEdge": todayNone, "allQueries": todayAll,
+ 		},
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_prof_test.go b/adapters/repos/db/vector/postingedge/bench_sim_prof_test.go
+new file mode 100644
+index 0000000000..3ac5ef2e28
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_prof_test.go
+@@ -0,0 +1,395 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"context"
++	"encoding/json"
++	"hash/fnv"
++	"math/rand/v2"
++	"os"
++	"path/filepath"
++	"runtime/pprof"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Where the CPU of the healing by blocks goes: a CPU profile of TestSimHeal
++// whose samples carry, as pprof labels, the piece of the healing they were
++// taken in (crossbench/brief.md, part 1). With PE_PROFILE set to a directory,
++// every arm writes there a profile of its own, <arm>.pprof, from the start of
++// the step PE_PROFILE_FROM (r1 by default, b1 with no rounds) to its end, and
++// says so in its result (simHealResult.Profile). The labels are
++//
++//	parte  cruce, votos, asentar, inversas, contabilidad or fuera
++//	trozo  the piece, parte/name (simProfNames)
++//	paso   the burst or round the sample was taken in (b1, r1, ...)
++//
++// and they are set where the pieces begin: on the test goroutine with tag,
++// which goroutines it starts then inherit, and inside the workers of a block
++// or a completion with tagWorker. With no PE_PROFILE no label is set and
++// nothing is timed: the simulation is the one of before, and does the same
++// with a profile (the labels and the clocks read nothing it decides on).
++
++// simProfPiece is a piece of the healing, the value of the label trozo.
++type simProfPiece uint8
++
++const (
++	// profNone is no label: what the profile cannot tell apart, the
++	// background work of the garbage collector among it.
++	profNone simProfPiece = iota
++	// cruce: ranking by code in the blocks (the estimators, the distances by
++	// code and the top-K heap), and in an arm that crosses exactly, the exact
++	// comparisons of the candidates kept.
++	profCruceRank
++	profCruceExact
++	// votos: counting the votes of every open posting (vote), and planning
++	// the blocks from them (planVotes but vote).
++	profVotosRecount
++	profVotosPlan
++	// asentar: when a posting settles, reading the deposits exactly
++	// (flushPool); the postings nearest to a vector, by brute force over the
++	// centroids, for the rule of the batch and for complete=N/m; the ranking
++	// by code and the exact reads of the rule of the batch (completeBatch) and
++	// of the completion of the badly covered (complete).
++	profAsentarDeposit
++	profAsentarNearest
++	profAsentarBatchRank
++	profAsentarBatchExact
++	profAsentarBadRank
++	profAsentarBadExact
++	// inversas: an offer to the list of an old vector crossing by code:
++	// accepts, the exact read, offerAt.
++	profInversas
++	// contabilidad: the bookkeeping of a block (crossBlock but the ranking
++	// and the offers); its offers to deposits and lists (poolOffer; offer in an
++	// arm that crosses exactly); the offers of a deposit read to the list of
++	// its vector; the offers of the completions; the loops of settle; the
++	// plan by centroids, outside the votes; the provisional lists dropped
++	// with their notices (enter); the close of a round of blocks (the stop
++	// rule, the work added); the arrival (the provisional lists and the
++	// notices); and the counters that decide nothing (voteUsed).
++	profContabBlock
++	profContabOffer
++	profContabDeposit
++	profContabComplete
++	profContabSettle
++	profContabPlan
++	profContabProvisional
++	profContabClose
++	profContabArrival
++	profContabCounters
++	// fuera: what is not the healing: the deletes of a round of turnover,
++	// the searches and tallies of the checkpoints, and the searches of the
++	// centroid graph, which are counters only.
++	profOutRemoval
++	profOutCheckpoint
++	profOutGraph
++	simProfPieces
++)
++
++// simProfNames are the values of the label trozo; the part, the label parte,
++// is what comes before the slash.
++var simProfNames = [simProfPieces]string{
++	profNone:              "",
++	profCruceRank:         "cruce/rank",
++	profCruceExact:        "cruce/exactas",
++	profVotosRecount:      "votos/recuento",
++	profVotosPlan:         "votos/plan",
++	profAsentarDeposit:    "asentar/deposito",
++	profAsentarNearest:    "asentar/cercanos",
++	profAsentarBatchRank:  "asentar/lote-rank",
++	profAsentarBatchExact: "asentar/lote-exactas",
++	profAsentarBadRank:    "asentar/mal-rank",
++	profAsentarBadExact:   "asentar/mal-exactas",
++	profInversas:          "inversas/inversas",
++	profContabBlock:       "contabilidad/bloque",
++	profContabOffer:       "contabilidad/oferta",
++	profContabDeposit:     "contabilidad/deposito",
++	profContabComplete:    "contabilidad/completar",
++	profContabSettle:      "contabilidad/settle",
++	profContabPlan:        "contabilidad/plan",
++	profContabProvisional: "contabilidad/provisional",
++	profContabClose:       "contabilidad/cierre",
++	profContabArrival:     "contabilidad/llegada",
++	profContabCounters:    "contabilidad/contadores",
++	profOutRemoval:        "fuera/retirada",
++	profOutCheckpoint:     "fuera/medida",
++	profOutGraph:          "fuera/grafo",
++}
++
++// simHealProfile is what an arm says of its profile: the file, the step it
++// starts at and the steps it covers, the CPU of the process over it (user and
++// system, from the resource usage) and its time on the clock.
++type simHealProfile struct {
++	File       string   `json:"file"`
++	From       string   `json:"from"`
++	Steps      []string `json:"steps"`
++	CPUSeconds float64  `json:"cpuSeconds"`
++	Seconds    float64  `json:"seconds"`
++}
++
++// simHealProf is the profile of the arm at hand: where it goes and from which
++// step, the label of every piece for the step at hand, the piece the test
++// goroutine is in, and, once started, its file, what it says of itself and
++// the resource usage and time it started at.
++type simHealProf struct {
++	path, from string
++	ctx        [simProfPieces]context.Context
++	cur        simProfPiece
++	file       *os.File
++	rec        *simHealProfile
++	before     diagRusage
++	began      time.Time
++}
++
++// simHealProfName is the file of the profile of an arm: its name with what is
++// not a letter, a digit, a point, an equals sign or a dash made an
++// underscore.
++func simHealProfName(arm string) string {
++	return strings.Map(func(r rune) rune {
++		switch {
++		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '=', r == '-':
++			return r
++		}
++		return '_'
++	}, arm) + ".pprof"
++}
++
++// profArm gets the profile of an arm ready, when the plan has one: nothing is
++// labeled before its first step.
++func (h *simHeal) profArm(t *testing.T, plan *simHealPlan, arm simHealArm) {
++	t.Helper()
++	h.prof = nil
++	if plan.profDir == "" {
++		return
++	}
++	require.NoError(t, os.MkdirAll(plan.profDir, 0o755))
++	path, err := filepath.Abs(filepath.Join(plan.profDir, simHealProfName(arm.Name)))
++	require.NoError(t, err)
++	h.prof = &simHealProf{path: path, from: plan.profFrom}
++	h.prof.labels("b0")
++}
++
++// labels makes the label of every piece for the step at hand.
++func (p *simHealProf) labels(step string) {
++	p.ctx[profNone] = context.Background()
++	for piece := profNone + 1; piece < simProfPieces; piece++ {
++		name := simProfNames[piece]
++		part, _, _ := strings.Cut(name, "/")
++		p.ctx[piece] = pprof.WithLabels(context.Background(), pprof.Labels("parte", part, "trozo", name, "paso", step))
++	}
++}
++
++// profStep labels the step that begins from here on, and starts the profile
++// when it is the first one profiled.
++func (h *simHeal) profStep(t *testing.T, label string) {
++	t.Helper()
++	p := h.prof
++	if p == nil {
++		return
++	}
++	p.labels(label)
++	if p.rec == nil && label == p.from {
++		file, err := os.Create(p.path)
++		require.NoError(t, err)
++		require.NoError(t, pprof.StartCPUProfile(file), "a CPU profile of its own")
++		p.file, p.rec, p.began = file, &simHealProfile{File: p.path, From: p.from}, time.Now()
++		p.before, err = readDiagRusage()
++		require.NoError(t, err)
++		t.Logf("%s: the CPU profile from %s on, in %s", h.arm.Name, label, p.path)
++	}
++	if p.rec != nil {
++		p.rec.Steps = append(p.rec.Steps, label)
++	}
++	h.tag(p.cur)
++}
++
++// profEnd stops the profile of the arm, if it started, and tells what it
++// says of itself; no label is left on the test goroutine.
++func (h *simHeal) profEnd(t *testing.T) *simHealProfile {
++	t.Helper()
++	p := h.prof
++	if p == nil {
++		return nil
++	}
++	h.prof = nil
++	pprof.SetGoroutineLabels(context.Background())
++	if p.rec == nil {
++		t.Logf("%s: no CPU profile, the arm never got to %s", h.arm.Name, p.from)
++		return nil
++	}
++	pprof.StopCPUProfile()
++	after, err := readDiagRusage()
++	require.NoError(t, err)
++	require.NoError(t, p.file.Close())
++	p.rec.Seconds = time.Since(p.began).Seconds()
++	p.rec.CPUSeconds = float64(after.UserNs+after.SystemNs-p.before.UserNs-p.before.SystemNs) / 1e9
++	return p.rec
++}
++
++// tag labels what the test goroutine does from here on, and the goroutines it
++// starts, with a piece, and tells the piece it was in. It is for the test
++// goroutine alone; a worker labels itself with tagWorker.
++func (h *simHeal) tag(piece simProfPiece) simProfPiece {
++	p := h.prof
++	if p == nil {
++		return profNone
++	}
++	prev := p.cur
++	p.cur = piece
++	pprof.SetGoroutineLabels(p.ctx[piece])
++	return prev
++}
++
++// tagWorker labels what a worker does from here on with a piece.
++func (h *simHeal) tagWorker(piece simProfPiece) {
++	if p := h.prof; p != nil {
++		pprof.SetGoroutineLabels(p.ctx[piece])
++	}
++}
++
++// timing tells whether the recounts of the votes are timed one by one: with
++// a profile, to give apart the CPU of those that plan a block.
++func (h *simHeal) timing() bool {
++	return h.prof != nil
++}
++
++// Real blocks, for BenchmarkCrossMatrix (bench_cross_matrix_test.go): with
++// PE_DUMP_BLOCKS set to a file, every arm draws PE_DUMP_N blocks (64) at
++// random, every block of the step PE_DUMP_STEP (that of the profile, or r1,
++// or b1 with no rounds) with the same chance (a reservoir with a fixed seed),
++// and the file is written with those of every arm so far when an arm ends. A
++// block is written as plan made it, before it is crossed: its postings, the
++// members each has then, the pairs crossed, and the vectors that rank in it.
++// Drawing them reads the copy and writes nothing to it.
++
++// simHealDumpBlock is one block drawn.
++type simHealDumpBlock struct {
++	Arm     string     `json:"arm"`
++	Step    string     `json:"step"`
++	Posts   []uint32   `json:"posts"`
++	Members [][]uint32 `json:"members"`
++	Pairs   [][2]uint8 `json:"pairs"`
++	Ranking []uint32   `json:"ranking"`
++}
++
++// simHealDump is the drawing of the blocks of an invocation: where they go,
++// the step and how many an arm, the step at hand, the blocks of the step
++// seen so far by the arm at hand, its draw and its blocks, and those of the
++// arms before.
++type simHealDump struct {
++	path, step string
++	n          int
++	label      string
++	seen       int
++	rng        *rand.Rand
++	arm, done  []simHealDumpBlock
++}
++
++// dumpArm starts the drawing of the blocks of an arm, with a draw seeded by
++// its name.
++func (h *simHeal) dumpArm(plan *simHealPlan, arm simHealArm) {
++	if plan.dumpPath == "" {
++		h.dump = nil
++		return
++	}
++	if h.dump == nil {
++		h.dump = &simHealDump{path: plan.dumpPath, step: plan.dumpStep, n: plan.dumpN}
++	}
++	d := h.dump
++	name := fnv.New64a()
++	name.Write([]byte(arm.Name))
++	d.label, d.seen, d.arm, d.rng = "", 0, nil, rand.New(rand.NewPCG(name.Sum64(), 17))
++}
++
++// dumpStep notes the step that begins.
++func (h *simHeal) dumpStep(label string) {
++	if h.dump != nil {
++		h.dump.label = label
++	}
++}
++
++// dumpRound draws among the blocks of the round of blocks just planned.
++func (h *simHeal) dumpRound() {
++	d := h.dump
++	if d == nil || d.label != d.step {
++		return
++	}
++	for i := range h.tasks {
++		task := &h.tasks[i]
++		d.seen++
++		at := len(d.arm)
++		if at >= d.n {
++			if at = d.rng.IntN(d.seen); at >= d.n {
++				continue
++			}
++		}
++		blk := simHealDumpBlock{Arm: h.arm.Name, Step: d.label, Posts: slices.Clone(h.posts[task.first : task.first+task.n])}
++		for _, q := range blk.Posts {
++			members := make([]uint32, 0, len(h.s.members[q]))
++			for _, id := range h.s.members[q] {
++				members = append(members, uint32(id))
++				if h.crosses[id] {
++					blk.Ranking = append(blk.Ranking, uint32(id))
++				}
++			}
++			blk.Members = append(blk.Members, members)
++		}
++		for _, pair := range h.pairs[task.pairFirst : task.pairFirst+task.pairs] {
++			blk.Pairs = append(blk.Pairs, [2]uint8{pair.a, pair.b})
++		}
++		if at == len(d.arm) {
++			d.arm = append(d.arm, blk)
++		} else {
++			d.arm[at] = blk
++		}
++	}
++}
++
++// dumpEnd writes the blocks of every arm so far, the one that ends with
++// them.
++func (h *simHeal) dumpEnd(t *testing.T) {
++	t.Helper()
++	d := h.dump
++	if d == nil {
++		return
++	}
++	d.done, d.arm = append(d.done, d.arm...), nil
++	raw, err := json.Marshal(map[string]any{"step": d.step, "blocksAnArm": d.n, "blocks": d.done})
++	require.NoError(t, err)
++	require.NoError(t, os.WriteFile(d.path, raw, 0o644))
++	t.Logf("%s: %d blocks of %s drawn so far in %s", h.arm.Name, len(d.done), d.step, d.path)
++}
++
++// TestSimHealProfNames checks that every piece has a name of a known part,
++// once.
++func TestSimHealProfNames(t *testing.T) {
++	parts := map[string]bool{"cruce": true, "votos": true, "asentar": true, "inversas": true, "contabilidad": true, "fuera": true}
++	seen := map[string]bool{}
++	for piece := profNone + 1; piece < simProfPieces; piece++ {
++		name := simProfNames[piece]
++		part, rest, found := strings.Cut(name, "/")
++		require.True(t, found && rest != "", "piece %d: %q", piece, name)
++		require.True(t, parts[part], "piece %d: the part of %q", piece, name)
++		require.False(t, seen[name], "%q twice", name)
++		seen[name] = true
++	}
++	require.Equal(t, "0.5_hoy_16_batch=100_code16.pprof", simHealProfName("0.5:hoy:16:batch=100:code16"))
++	require.Equal(t, "0_hoy_16_votes_complete=16_1_code16.pprof", simHealProfName("0:hoy:16:votes:complete=16/1:code16"))
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_test.go b/adapters/repos/db/vector/postingedge/bench_sim_test.go
+index 7d7ee28f58..5e57c6e14a 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_test.go
+@@ -120,7 +120,7 @@ func simOrder(rows int) []uint64 {
+ // openSim opens the index of dir with no cycle and no maintenance and loads
+ // it into memory. With dense, the doc id of a vector is its place in the
+ // order of arrival (PE_DENSE of TestNightGrow); without, its row.
+-func openSim(t *testing.T, dir string, dense bool) *simIndex {
++func openSim(t testing.TB, dir string, dense bool) *simIndex {
+ 	t.Helper()
+ 	logger := logrus.New()
+ 	logger.SetLevel(logrus.WarnLevel)
+@@ -250,7 +250,7 @@ func openSim(t *testing.T, dir string, dense bool) *simIndex {
+ 	return s
+ }
+ 
+-func (s *simIndex) close(t *testing.T) {
++func (s *simIndex) close(t testing.TB) {
+ 	t.Helper()
+ 	ctx := context.Background()
+ 	require.NoError(t, syscall.Munmap(s.mapped))
+diff --git a/adapters/repos/db/vector/postingedge/crossaccel/doc.go b/adapters/repos/db/vector/postingedge/crossaccel/doc.go
+new file mode 100644
+index 0000000000..985e9d8025
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/crossaccel/doc.go
+@@ -0,0 +1,19 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++// Package crossaccel is Apple Accelerate's single-precision matrix product
++// (cblas_sgemm) through cgo, for one benchmark of the postingedge package
++// (BenchmarkCrossMatrix, bench_cross_matrix_test.go): the ceiling of this
++// machine for crossing a block as one matrix product. It is not deployable:
++// the server builds with CGO_ENABLED=0. It is compiled only with the build
++// tag crossaccel on darwin with cgo; anywhere else Available is false and
++// SgemmNT panics.
++package crossaccel
+diff --git a/adapters/repos/db/vector/postingedge/crossaccel/sgemm_accelerate.go b/adapters/repos/db/vector/postingedge/crossaccel/sgemm_accelerate.go
+new file mode 100644
+index 0000000000..a50e1b11ed
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/crossaccel/sgemm_accelerate.go
+@@ -0,0 +1,48 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build crossaccel && darwin && cgo
++
++package crossaccel
++
++/*
++#cgo CFLAGS: -DACCELERATE_NEW_LAPACK
++#cgo LDFLAGS: -framework Accelerate
++#include <Accelerate/Accelerate.h>
++
++static void crossaccel_sgemm_nt(int m, int n, int k, const float *a, int lda, const float *b, int ldb, float *c,
++	int ldc) {
++	cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, m, n, k, 1.0f, a, lda, b, ldb, 0.0f, c, ldc);
++}
++*/
++import "C"
++
++// Available tells that this build has Accelerate.
++const Available = true
++
++// SgemmNT writes into c, row-major with stride ldc, the m×n product of a,
++// m rows of k with stride lda, and the transpose of b, n rows of k with
++// stride ldb: c[i*ldc+j] = Σ_t a[i*lda+t]·b[j*ldb+t]. The slices must hold
++// every row they are said to.
++func SgemmNT(m, n, k int, a []float32, lda int, b []float32, ldb int, c []float32, ldc int) {
++	if m == 0 || n == 0 {
++		return
++	}
++	if k == 0 {
++		for i := 0; i < m; i++ {
++			clear(c[i*ldc : i*ldc+n])
++		}
++		return
++	}
++	_, _, _ = a[(m-1)*lda+k-1], b[(n-1)*ldb+k-1], c[(m-1)*ldc+n-1]
++	C.crossaccel_sgemm_nt(C.int(m), C.int(n), C.int(k), (*C.float)(&a[0]), C.int(lda), (*C.float)(&b[0]), C.int(ldb),
++		(*C.float)(&c[0]), C.int(ldc))
++}
+diff --git a/adapters/repos/db/vector/postingedge/crossaccel/sgemm_none.go b/adapters/repos/db/vector/postingedge/crossaccel/sgemm_none.go
+new file mode 100644
+index 0000000000..8fc43bf358
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/crossaccel/sgemm_none.go
+@@ -0,0 +1,23 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build !(crossaccel && darwin && cgo)
++
++package crossaccel
++
++// Available tells that this build has Accelerate: not without the build tag
++// crossaccel on darwin with cgo.
++const Available = false
++
++// SgemmNT is not in this build.
++func SgemmNT(m, n, k int, a []float32, lda int, b []float32, ldb int, c []float32, ldc int) {
++	panic("crossaccel: built without the tag crossaccel on darwin with cgo")
++}

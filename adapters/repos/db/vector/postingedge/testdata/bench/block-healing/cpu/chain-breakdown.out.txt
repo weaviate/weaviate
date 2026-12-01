@@ -1,0 +1,39 @@
+== 2026-12-01 11:22:17 waiting for the propagation tests and the smoke of part 3
+== 2026-12-01 11:22:18 the machine is free of them: the chain begins
+== 2026-12-01 11:22:18 chain begins
+== 11:22:18 waiting for 900 s of idle (now 77 s)
+== 2026-12-01 11:36:20 idle for 920 s
+== 2026-12-01 11:36:21 profile.json: 0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+exit 0
+    bench_sim_heal_test.go:1908: 0.5:hoy:16:batch=100:code16: the CPU profile from r1 on, in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m/prof/0.5_hoy_16_batch=100_code16.pprof
+    bench_sim_heal_test.go:1908: 0:hoy:16:votes:complete=16/1:code16: the CPU profile from r1 on, in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m/prof/0_hoy_16_votes_complete=16_1_code16.pprof
+--- PASS: TestSimHeal (2278.59s)
+PASS
+reader exit 0 (     370 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m/breakdown.md)
+== 2026-12-01 12:14:20 1M profile done (idle 3200 s)
+profile exit 0
+== 12:14:20 waiting for 900 s of idle (now 3200 s)
+== 2026-12-01 12:14:21 idle for 3200 s
+== 2026-12-01 12:14:22 profile.json: 0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+exit 0
+    bench_sim_heal_test.go:1908: 0.5:hoy:16:batch=100:code16: the CPU profile from r1 on, in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m-cache/prof/0.5_hoy_16_batch=100_code16.pprof
+    bench_sim_heal_test.go:1908: 0:hoy:16:votes:complete=16/1:code16: the CPU profile from r1 on, in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m-cache/prof/0_hoy_16_votes_complete=16_1_code16.pprof
+--- PASS: TestSimHeal (2088.83s)
+PASS
+reader exit 0 (     370 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/1m-cache/breakdown.md)
+== 2026-12-01 12:49:11 1M profile done (idle 5291 s)
+profile with the estimator kept exit 0
+== 12:49:11 waiting for 900 s of idle (now 5291 s)
+== 2026-12-01 12:49:11 idle for 5291 s
+== 2026-12-01 12:49:11 matrix.log: -benchtime=2s over /Volumes/v40bench/sim1m/clonecrossmatrix/index
+exit 0
+PASS
+== 2026-12-01 12:51:02 matrix-batch.log: -benchtime=2s over /Volumes/v40bench/sim1m/clonecrossmatrix/index
+exit 0
+PASS
+== 2026-12-01 12:53:26 matrix-votes.log: -benchtime=2s over /Volumes/v40bench/sim1m/clonecrossmatrix/index
+exit 0
+PASS
+== 2026-12-01 12:55:28 1M matrix done (idle 5668 s)
+matrix exit 0
+== 2026-12-01 12:55:28 chain done

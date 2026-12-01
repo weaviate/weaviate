@@ -1,0 +1,18 @@
+#!/bin/bash
+# The timed chain of the CPU breakdown at 1M (bench-report.md of
+# feat/posting-edge-index, pre-registered on 2026-12-01 at 11:00): the profile
+# of the two forms (i), the same with the estimator kept (PE_ESTCACHE, results
+# in 1m-cache/), and the matrix benchmark over drawn blocks and the real r1
+# blocks of the first profile (1m/blocks.json). Each step puts up the marker,
+# waits for 15 minutes of an idle machine and takes the marker down. Run under
+# caffeinate -i -s. Never edited while it is queued or running.
+set -u
+C=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench
+date "+== %Y-%m-%d %H:%M:%S chain begins"
+env -u PE_ESTCACHE bash $C/profile.sh run1m
+echo "profile exit $?"
+env PE_ESTCACHE=1 PROFILE_OUT=1m-cache bash $C/profile.sh run1m
+echo "profile with the estimator kept exit $?"
+env -u PE_ESTCACHE bash $C/matrix.sh run1m
+echo "matrix exit $?"
+date "+== %Y-%m-%d %H:%M:%S chain done" | tee $C/chain-breakdown.done

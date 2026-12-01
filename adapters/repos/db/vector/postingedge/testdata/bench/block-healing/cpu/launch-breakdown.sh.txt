@@ -1,0 +1,18 @@
+#!/bin/bash
+# Starts the timed chain of the CPU breakdown (chain-breakdown.sh) once the
+# untimed work of the morning has ended: the tests of the propagation of the
+# limit (runaway/propagate-tests.out says done) and the smoke of part 3's night
+# cut (scratch/heal/smoke-part3-night.out says done), and no test binary or go
+# test of those is left. Then the chain under caffeinate, with the Spotlight
+# sampler beside it until the chain ends.
+set -u
+P=/Users/abdel/Documents/Projects/hnsw+pq/pe-work
+date "+== %Y-%m-%d %H:%M:%S waiting for the propagation tests and the smoke of part 3"
+until grep -q -E '^== [0-9:]+ done$' $P/runaway/propagate-tests.out 2>/dev/null &&
+  grep -q 'smoke of part3-night done' $P/scratch/heal/smoke-part3-night.out 2>/dev/null; do
+  sleep 30
+done
+while pgrep -f 'go test|go-build.*\.test|heal/time\.test' > /dev/null; do sleep 30; done
+date "+== %Y-%m-%d %H:%M:%S the machine is free of them: the chain begins"
+bash $P/spotlight-sampler.sh $P/crossbench/chain-breakdown.done $P/crossbench/spotlight-during-breakdown.txt &
+caffeinate -i -s bash $P/crossbench/chain-breakdown.sh

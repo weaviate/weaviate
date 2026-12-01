@@ -1,0 +1,127 @@
+#!/bin/bash
+# A block of the healing crossed as matrix operations (crossbench/brief.md,
+# part 2): BenchmarkCrossMatrix of bench_cross_matrix_test.go on
+# local/crossbench, built with Apple Accelerate (build tag crossaccel, cgo),
+# over realistic blocks of the index the simulation uses. Its table of every
+# form is logged at the end of the run (matrix.log).
+#
+# Usage: matrix.sh <step> [...]
+#   build   vet and build the binary with cgo and Accelerate
+#           (bin/crossmatrix.test); not timed, refused while a timed measure is on
+#   smoke   every form once (-benchtime=1x) over blocks of a clone of the index
+#           of 100k: the blocks drawn here, and, when profile.sh smoke left
+#           smoke/blocks.json, the real blocks of each arm; not timed, refused
+#           while a timed measure is on. Results in smoke/matrix*.log and
+#           smoke/matrix*.md (the tables)
+#   run1m   the timed run over a clone of /Volumes/v40bench/sim1m/index: the
+#           marker, the wait for 15 minutes of an idle machine, the benchmark
+#           under caffeinate (MATRIX_BENCHTIME a form, 2s) over the blocks
+#           drawn here and, after profile.sh run1m, over the real blocks of r1
+#           of each arm (1m/blocks.json; 1m/matrix-batch.*, 1m/matrix-votes.*),
+#           the clone removed.
+#           Refused while a timed measure is on, or with MATRIX_WAIT=1 it
+#           waits. Results in 1m/matrix*.log and 1m/matrix*.md (the tables).
+#           Some 20 minutes after the wait.
+# Accelerate runs with VECLIB_MAXIMUM_THREADS=1: one thread a product, as a
+# worker of the healing would call it; the forms /all put every processor to
+# work at once, each on its own block.
+#   MATRIX_BENCHTIME   2s     -test.benchtime of run1m
+#   MATRIX_BLOCKS      8      PE_CROSS_BLOCKS: the blocks drawn here crossed (of
+#                             the real ones, 16 in the smoke and 32 at 1M)
+#   MATRIX_WAIT               not empty: run1m waits for a timed measure to end
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench
+SRC=$W/src
+PK=adapters/repos/db/vector/postingedge
+P=$SRC/$PK
+B=$W/bin/crossmatrix.test
+BENCHTIME=${MATRIX_BENCHTIME:-2s}
+BLOCKS=${MATRIX_BLOCKS:-8}
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+quiet() {
+  if busy; then
+    echo "a timed measure is on: $(bash $S/timed-check.sh)"
+    exit 9
+  fi
+}
+# bench: out-log index benchtime [env...]; the table goes to the log and to
+# the same name with .md
+bench() {
+  local out=$1 index=$2 benchtime=$3
+  shift 3
+  date "+== %Y-%m-%d %H:%M:%S ${out##*/}: -benchtime=$benchtime over $index"
+  (cd $P && env -u PE_DENSE VECLIB_MAXIMUM_THREADS=1 PE_DIR=$index PE_CROSS_BLOCKS=$BLOCKS PE_CROSS_OUT=${out%.log}.md \
+    "$@" $RUN $B -test.run '^$' -test.bench '^BenchmarkCrossMatrix$' -test.benchtime $benchtime -test.timeout 0 \
+    -test.v > $out 2>&1)
+  echo "exit $?"
+  grep -h -E '^(--- FAIL|FAIL|ok|PASS|panic)' $out
+}
+RUN=
+
+for step in "$@"; do
+  case $step in
+  build)
+    quiet
+    mkdir -p $W/bin
+    date "+== %H:%M:%S build"
+    (cd $SRC && gofmt -l $PK $PK/crossaccel; CGO_ENABLED=1 go vet -tags 'postingedgebench crossaccel' ./$PK/ ./$PK/crossaccel/ &&
+      CGO_ENABLED=1 go test -c -trimpath -tags 'postingedgebench crossaccel' -o $B ./$PK/) > $W/bin/matrix-build.log 2>&1
+    echo "build exit $? ($(wc -l < $W/bin/matrix-build.log) lines in $W/bin/matrix-build.log)"
+    ;;
+  smoke)
+    quiet
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    mkdir -p $W/smoke/mclone
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/mclone -type d -name index -prune -exec rm -rf {} +
+    cp -c -R $S/diag/i100k/index $W/smoke/mclone/index || exit 3
+    (cd $P && $B -test.run '^TestCrossMatrixKernels$' -test.v > $W/smoke/matrix-kernels.log 2>&1)
+    echo "kernels exit $?"
+    bench $W/smoke/matrix.log $W/smoke/mclone/index 1x
+    if [ -s $W/smoke/blocks.json ]; then
+      bench $W/smoke/matrix-batch.log $W/smoke/mclone/index 1x PE_CROSS_BLOCKS_FILE=$W/smoke/blocks.json PE_CROSS_ARM=batch PE_CROSS_BLOCKS=16
+      bench $W/smoke/matrix-votes.log $W/smoke/mclone/index 1x PE_CROSS_BLOCKS_FILE=$W/smoke/blocks.json PE_CROSS_ARM=votes PE_CROSS_BLOCKS=16
+    fi
+    find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/crossbench/smoke/mclone -type d -name index -prune -exec rm -rf {} +
+    date "+== %H:%M:%S smoke done"
+    ;;
+  run1m)
+    [ -x $B ] || { echo "no $B"; exit 4; }
+    if busy; then
+      [ -n "${MATRIX_WAIT:-}" ] || quiet
+      date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+      while busy; do sleep 60; done
+    fi
+    printf '%s (pe-work/crossbench/matrix.sh run1m), timed, since %s; taken down by the script when it ends\n' \
+      "a block crossed as matrix operations at 1M" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+    while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+    date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+    mkdir -p $W/1m /Volumes/v40bench/sim1m/clonecrossmatrix
+    find /Volumes/v40bench/sim1m/clonecrossmatrix -type d -name index -prune -exec rm -rf {} +
+    if cp -c -R /Volumes/v40bench/sim1m/index /Volumes/v40bench/sim1m/clonecrossmatrix/index; then
+      RUN="caffeinate -i -s"
+      bench $W/1m/matrix.log /Volumes/v40bench/sim1m/clonecrossmatrix/index $BENCHTIME PE_DENSE=1
+      if [ -s $W/1m/blocks.json ]; then
+        for arm in batch votes; do
+          bench $W/1m/matrix-$arm.log /Volumes/v40bench/sim1m/clonecrossmatrix/index $BENCHTIME PE_DENSE=1 \
+            PE_CROSS_BLOCKS_FILE=$W/1m/blocks.json PE_CROSS_ARM=$arm PE_CROSS_BLOCKS=32
+        done
+      else
+        echo "== no 1m/blocks.json (profile.sh run1m draws it): the drawn blocks alone"
+      fi
+    else
+      echo "== 1M: the clone could not be made"
+    fi
+    find /Volumes/v40bench/sim1m/clonecrossmatrix -type d -name index -prune -exec rm -rf {} +
+    date "+== %Y-%m-%d %H:%M:%S 1M matrix done (idle $(hid_idle) s)" | tee $W/1m/matrix-end.txt
+    rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done
