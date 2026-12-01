@@ -113,6 +113,27 @@ func (h *Handler) GetCachedClassNoAuth(ctxWithClassCache context.Context, names 
 	}, names...)
 }
 
+// collectionsAtLimit reports whether namespace ("" for all) holds limit
+// collections or more. This node's schema can lag the leader, e.g. right after
+// a delete through it, so a full local count is confirmed with the leader; if
+// the leader can't be asked, the local count stands.
+func (h *Handler) collectionsAtLimit(namespace string, limit int) bool {
+	if h.schemaReader.CollectionsCount(namespace) < limit {
+		return false
+	}
+	leader, err := h.schemaManager.QuerySchema()
+	if err != nil {
+		return true
+	}
+	count := 0
+	for _, class := range leader.Classes {
+		if namespace == "" || namespacing.NamespaceFromQualified(class.Class) == namespace {
+			count++
+		}
+	}
+	return count >= limit
+}
+
 // AddClass to the schema
 func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	cls *models.Class,
@@ -187,8 +208,28 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		return nil, 0, err
 	}
 
-	// The collection cap is checked only on the leader, in the schema FSM's
-	// PreApplyFilter: this node's schema can lag it, e.g. right after a delete.
+	// This check fails fast on the local schema, which can lag the leader, so a
+	// full local count is confirmed with the leader. The authoritative cap check
+	// runs in the schema FSM's PreApplyFilter before the AddClass commits.
+	limit := h.schemaConfig.MaximumAllowedCollectionsCount.Get()
+	if limit != config.DefaultMaximumAllowedCollectionsCount {
+		// On namespace-enabled clusters the cap is enforced per namespace.
+		// QualifyForCreate above already required principal.Namespace for this
+		// flow, so it is the correct selector here.
+		countNamespace := ""
+		if h.config.Namespaces.Enabled {
+			countNamespace = principal.Namespace
+		}
+
+		if h.collectionsAtLimit(countNamespace, limit) {
+			// Migrated from a free-text 422 to a typed 429 / RESOURCE_EXHAUSTED
+			// in the usage-limits work; see docs/usage_limits.md for the wire
+			// contract.
+			return nil, 0, usagelimits.NewLimitExceededError(
+				h.errorMessageTemplate(), usagelimits.LimitCollections, int64(limit))
+		}
+	}
+
 	candidates, err := h.namespaceCandidates(cls.Class)
 	if err != nil {
 		return nil, 0, err
