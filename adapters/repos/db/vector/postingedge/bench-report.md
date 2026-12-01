@@ -7220,7 +7220,7 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - y las entregas.
 - **Lo escribe un subagente sin cronometrar nada.**
 - **Antes de la cadena:**
-  - **la comprobación de las piezas,** con el lector `--same`. Con W = 8 y un solo paso por ráfaga, sin tráfico, las mismas listas y búsquedas que `TestSimHeal` en las 10 ráfagas.
+  - **la comprobación de las piezas,** con el lector `--same`. Con las llegadas por ráfagas enteras, pasos del tamaño de las rondas de `TestSimHeal`, su orden de semillas y sin tráfico, las mismas listas y búsquedas que `TestSimHeal` en las 10 ráfagas.
   - **el humo a 100k.**
   - **la invocación exacta en pequeño a 1M.**
 
