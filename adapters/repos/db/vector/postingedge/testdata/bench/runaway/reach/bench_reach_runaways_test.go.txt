@@ -1,0 +1,138 @@
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// TestReachRunaways opens the grown index of PE_DIR with the code of the
+// list of far vectors (bench-report.md of feat/posting-edge-index, the
+// user's order of 2026-12-01 at 16:25): an index written before it, with no
+// file of its list, opens without the list and makes it again with a pass,
+// timed here. Then the histogram, the threshold and the list, and for every
+// row of PE_SELF_ROWS whether it is in the list, its distance to the
+// centroid of its posting, exact and by code, against the median and the
+// threshold, and the search of its own vector at every ef of PE_EFS with the
+// limit of loads, the list scored. Not timed, read only, over a clone.
+func TestReachRunaways(t *testing.T) {
+	datasetDir, dir, rowsEnv := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_SELF_ROWS")
+	if datasetDir == "" || dir == "" || rowsEnv == "" {
+		t.Skip("no PE_DATASET, PE_DIR and PE_SELF_ROWS given")
+	}
+	const k = 10
+	ctx := context.Background()
+	var efs []int
+	for _, s := range strings.Split(nightEnv("PE_EFS", "24,160"), ",") {
+		ef, err := strconv.Atoi(s)
+		require.NoError(t, err, "PE_EFS")
+		efs = append(efs, ef)
+	}
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	opened := time.Now()
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	t.Logf("opened in %s", time.Since(opened).Round(time.Millisecond))
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	provider := distancer.NewCosineDistanceProvider()
+
+	p.mu.RLock()
+	pending, from := p.g.far != nil && p.g.far.rebuild != nil, ""
+	if p.g.far != nil {
+		from = p.g.far.from
+	}
+	p.mu.RUnlock()
+	t.Logf("the list when opened: made again later %v, from %q", pending, from)
+	began := time.Now()
+	require.NoError(t, p.rebuildFar(ctx))
+	t.Logf("the list made again with a pass over every posting in %s", time.Since(began).Round(time.Millisecond))
+
+	p.mu.RLock()
+	g := p.g
+	threshold, known := g.far.hist.threshold()
+	median := threshold / farFactor
+	listed := len(g.far.members)
+	var listedDocs []uint64
+	for docID := range g.far.members {
+		listedDocs = append(listedDocs, docID)
+	}
+	slices.Sort(listedDocs)
+	refused := g.far.refused
+	total := g.far.hist.Total
+	p.mu.RUnlock()
+	t.Logf("histogram of %d vectors: median %.4f, threshold %.4f (%d times, known %v); %d listed, %d refused; listed %v",
+		total, median, threshold, farFactor, known, listed, refused, listedDocs[:min(len(listedDocs), 20)])
+
+	for _, s := range strings.Split(rowsEnv, ",") {
+		row, err := strconv.ParseUint(s, 10, 64)
+		require.NoError(t, err, "PE_SELF_ROWS")
+		vecs, _, err := train.read([]uint64{row}, nil)
+		require.NoError(t, err)
+		vec := distancer.Normalize(vecs[0])
+		docID := row
+
+		p.mu.RLock()
+		own, live := g.st.side.postingOf[docID], g.live[docID]
+		_, inList := g.far.members[docID]
+		centroid, err := g.centroidOf(own)
+		require.NoError(t, err)
+		exact, err := provider.SingleDist(vec, centroid)
+		require.NoError(t, err)
+		var dp diskPosting
+		require.NoError(t, g.fetchMembers(own, &dp))
+		at := slices.Index(dp.docIDs, docID)
+		require.GreaterOrEqual(t, at, 0, "doc %d in its posting %d", docID, own)
+		words := g.meta.ScanCodeWords
+		estimator, err := g.centroidEstimator(own)
+		require.NoError(t, err)
+		byCode, err := estimator.Distance(dp.codes[at*words : (at+1)*words])
+		require.NoError(t, err)
+		p.mu.RUnlock()
+		t.Logf("row %d: doc %d, live %v, posting %d, in the list %v; to the centroid of its posting %.4f exact and %.4f by code: %.2f and %.2f times the median, %.2f and %.2f of the threshold",
+			row, docID, live, own, inList, exact, byCode, exact/median, byCode/median, exact/threshold, byCode/threshold)
+
+		for _, ef := range efs {
+			searching := uc
+			searching.EF = ef
+			require.NoError(t, p.UpdateUserConfig(searching, func() {}))
+			work := &SearchStats{}
+			stats := diskSearchStats{KeepLoaded: true, Work: work}
+			p.mu.RLock()
+			found, dists, err := p.g.search(ctx, vecs[0], k, &stats)
+			p.mu.RUnlock()
+			require.NoError(t, err)
+			first := float32(-1)
+			if len(dists) > 0 {
+				first = dists[0]
+			}
+			t.Logf("  ef %d, with the limit of loads (%d past the entry ones): %d postings loaded in %d rounds; its posting loaded %v (at %d); found itself %v (rank %d); nearest %.4f; %d of the list scored",
+				ef, searchLoadLimit(ef), stats.Postings, stats.Rounds, slices.Contains(stats.Loaded, own), slices.Index(stats.Loaded, own),
+				slices.Contains(found, docID), slices.Index(found, docID), first, work.FarScored)
+		}
+	}
+}

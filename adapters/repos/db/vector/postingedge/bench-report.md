@@ -7873,6 +7873,48 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **Las cuatro ramas, en verde con sus cabezas** (`pe-work/reach/*-tests4.out`): el paquete con `-race`, `db` con `-run PostingEdge`, el lint y el de goroutines. Subidas a las 15:46.
 - **Lo demás de aquella corrida de backup:** el lint salió con código 3 porque corrían tres a la vez («parallel golangci-lint is running»), no por el código. Ahora se pasan uno tras otro.
 
+#### Las 3 desbocadas de la cuenta de 10M a ef 24: se encuentran a sí mismas con el tope, no están en la lista, y quedan a 0.34–0.43 del umbral; el umbral no necesita revisión (1 de diciembre a las 16:25, por orden del usuario)
+
+**El encargo** (del usuario, a las 16:20). Decir de las 3 desbocadas:
+- si se encuentran a sí mismas con el tope;
+- si están en la lista de vectores lejanos;
+- si no lo están, a qué distancia de su centroide quedan frente al umbral de «lejos».
+
+Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si alguno no se encuentra y no está en la lista, el umbral necesita revisión antes de dar por cerrado el arreglo.»
+
+**Cómo** (de 16:21 a 16:23, con la cuenta de 10M corriendo al lado, sin cronometrar).
+- **Las 3:** de la cuenta entera de 10M a ef 24, sin tope, las que cargan más de 20 veces la media (507): las filas 9854986 (633 cargas), 5352848 (533) y 6972058 (517). En el índice crecido, el doc id es la fila.
+- **Con el código de antes del arreglo y el tope** (`runaway/bin/self.test`, el de la mañana a 1M, con el tope de 600 + 7 × ef):
+  - si cada una se encuentra a sí misma, por su doc id;
+  - si su búsqueda carga su posting y cuándo;
+  - y el puesto de su centroide.
+- **Con el código del arreglo** (m2, `771c5546e0`, `TestReachRunaways`):
+  - el índice abierto sin `far.json`;
+  - la lista hecha con la pasada;
+  - y las mismas búsquedas, con la lista puntuada.
+- **Sobre dos clones APFS del índice crecido,** nunca el índice, borrados después.
+- **Archivo:** `testdata/bench/runaway/reach/`, con los dos registros y el test.
+
+**Lo que dio.**
+
+| fila (doc id) | en la lista | a su centroide, exacta y por código | veces la mediana | del umbral | ef 24, con tope | ef 160, con tope |
+| --- | --- | --- | --- | --- | --- | --- |
+| 9854986 | no | 0.1422 y 0.1446 | 1.27 y 1.29 | 0.42 y 0.43 | se encuentra, primera; 633 cargas, su posting el 34.º | se encuentra; 1 525 |
+| 5352848 | no | 0.1197 y 0.1160 | 1.07 y 1.03 | 0.36 y 0.34 | se encuentra, primera; 533, su posting el primero | se encuentra; 989 |
+| 6972058 | no | 0.1238 y 0.1238 | 1.10 y 1.10 | 0.37 y 0.37 | se encuentra, primera; 517, su posting el primero | se encuentra; 1 401 |
+
+- **Las tres se encuentran a sí mismas con el tope,** con el código de antes y con el del arreglo, a ef 24 y a ef 160. El tope no las corta: 768 y 1 720 cargas pasadas las de entrada.
+- **Ninguna está en la lista:** quedan a entre 1.0 y 1.3 veces la mediana, de un tercio a menos de la mitad del umbral.
+  - **Su centroide** es el más cercano en dos y el segundo en la otra, a 0.0001 del primero.
+- **No son vectores lejanos:** se desbocan porque su búsqueda tarda en parar, no porque no se alcancen. Lo encuentran en la primera ronda y siguen cargando.
+- **Por la regla del usuario, el umbral no necesita revisión:** ninguna deja de encontrarse.
+
+**Lo que esto prueba además del encargo.**
+- **El índice real de 10M,** escrito antes del arreglo y sin `far.json`, abre con el código del arreglo en 9.6 s sin esperar la lista.
+- **La pasada en segundo plano la hace en 6.8 s,** en `routing`, sobre los 40 284 postings y los 10 millones de vectores.
+- **El histograma da una mediana de 0.1122 y un umbral de 0.3365,** y nadie en la lista, como el censo de la mañana con distancias exactas (0.111 y ninguno).
+- **En `none`,** la pasada lee los postings del disco: no se ha medido.
+
 #### El rescoreLimit efectivo por defecto, en la base y en la PR #14023, y lo que fija el benchmarker (lectura de código, 1 de diciembre a las 11:40, por pregunta del usuario)
 
 **La regla** (`persistent.go`, igual en la base, `dd84eebdf2`, y en `feat/posting-edge-integration`, la rama de la PR #14023, desde su `fea9e96399` del 23 de noviembre). Con `rq.rescoreLimit` en automático (−1, el valor por defecto):
