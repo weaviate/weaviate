@@ -7248,6 +7248,61 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Un aviso sobre el criterio:** como un 10 % reciente sobre avisos ya está dentro de la puerta, el ritmo máximo que aguanta puede quedar por encima de lo que el sanado absorbe. Lo digo con la fracción pendiente de cada ritmo al lado.
 - **La parte 4:** la regla del lote (i) desde cero sana como un insert de hoy por vector y se asienta hacia los 520 s simulados con W = 8, entre 2 y 4 veces el último insert de HFresh. Allí queda dentro de la puerta. Los votos desde cero, en el borde de no arrancar. Por demanda con su arranque, como a las 4 ms de la variante: un 15 a 25 % por encima a 0.95 en los instantes de HFresh.
 
+#### La base: las búsquedas desbocadas, cuántas hay y su arreglo (pre-registro, 1 de diciembre a las 06:35, por orden del usuario; antes de las corridas enteras)
+
+**El encargo** (del usuario, esta mañana). Es un defecto de la base, así que se arregla en la base.
+1. Llevar el test rojo a m2.
+2. Con el binario de la base, medir cuántas queries y vectores del índice se desbocan, a 10M y en modo `none` a 1M, y cuántos postings cargan. Decir si afecta a alguna cifra publicada.
+3. Proponer el arreglo con datos: el tope como múltiplo de ef u otra opción. El criterio: ninguna búsqueda normal cambia de resultado ni de cargas a 1M y a 10M, y la peor queda acotada.
+4. El arreglo en m2 con su test y los tests enteros, propagado a integración, backup y none-direct.
+
+**Hecho ya.**
+- **El test rojo está en m2** (`bf6d98b5d2`, sin subir todavía): con el código de rutado de 512 bits, una query lejos de todo carga 185 de 200 postings. Sube junto al arreglo.
+- **La prueba de la medida,** sobre una copia del índice de 1M en `routing`, con las 10 000 queries a ef 21 y los 20 000 primeros vectores: recall 0.9520.
+  - **La query 3842 carga 2 937 postings** en 734 rondas, y el vector 17 822, 1 945. El p99.9 es de 125 y 113.
+  - **Las desbocadas siguen mejorando de vez en cuando hasta el final.** La 3842 mete algo en sus ef mejores por última vez a las 2 681 cargas, y su racha más larga sin meter nada es de 124 rondas.
+  - **Y una query normal también tiene rachas largas:** la 899 carga 237 postings, con una racha de 29 rondas, y acaba sola.
+
+**Qué se mide.** Con el binario de la base, m2 `8ed921ed59` con el test rojo, y el arnés de la noche.
+- **Lo único que añado al binario** es un contador que no cambia ninguna decisión: si cada ronda metió algo en los ef mejores. De él salen la racha más larga sin meter nada y las cargas a las que cada racha llegó a cada longitud.
+- **Sobre copias APFS,** abiertas sin mantenimiento:
+  - **10M:** el índice crecido (`routing`). Las 1 000 queries a ef 24 y 106, los puntos de 0.95 y 0.99. Los 10 millones de vectores del índice a ef 24.
+  - **1M en `routing`:** el índice crecido de las medidas definitivas (`def1m/routing-dense`). Las 10 000 queries a ef 21 y 152, y los 990 000 vectores a ef 21.
+  - **1M en `none`:** un índice de 1M crecido esta mañana en `none` con el binario de la base, con 8 llamadores y doc ids densos. No había ninguno con halo, que es lo que lee `none`. Sus puntos de 0.95 y 0.99 salen de su pasada de puntos. Las queries y los vectores, como en `routing`.
+- **De cada búsqueda:** los postings cargados, las rondas, la racha más larga y un hash de los ids que devuelve. De las que cargan más de 8 veces la media de su conjunto, todo.
+
+**Qué es desbocada** (*mío*): cargar más de 20 veces la media de su conjunto (queries o vectores) a su ef. Al lado va la distribución entera, por si otro umbral se lee mejor.
+
+**Las cifras publicadas.** Las de cargas y recall son medias sobre las 1 000 primeras queries, a 1M y a 10M.
+- **Si alguna de esas 1 000 se desboca,** doy la media con ella y sin ella, y qué cifras publicadas cambian.
+- **Las de inserts** buscan las aristas de cada vector nuevo con su propio ef. Un vector desbocado cuesta lo que cargue. Estimo su parte del tiempo de un crecimiento con lo que carguen los vectores desbocados, y digo que es una estimación.
+
+**Las opciones de arreglo, y cómo se eligen** (*mío*).
+- **A. Un tope de postings cargados,** c veces ef.
+- **B. Parar tras R rondas seguidas que no meten nada** en los ef mejores.
+- **Para cada una, el menor parámetro que deja igual toda búsqueda no desbocada** de todos los conjuntos medidos:
+  - para A, la mayor razón de cargas a ef;
+  - para B, la mayor racha.
+- **Por encima, un margen de 1.5 veces.**
+- **De ahí, cuánto acota a la peor:**
+  - con A, c veces ef;
+  - con B, las cargas a las que las desbocadas llegan a R rondas sin meter nada.
+- **Se elige la que acote más a la peor con ese margen.** Si quedan a menos de 2 veces una de otra, A, por sencilla.
+- **Lo que espero:** A. Por la prueba, B necesita R por encima de 30, y las desbocadas llegan a eso tarde.
+- **Otras dos que descarto antes de medir:**
+  - **un margen para el error del código en la regla de parada:** cambia las búsquedas normales;
+  - **detectar los vectores lejanos al insertarlos:** no cubre las queries.
+
+**Cómo se comprueba el arreglo.**
+- **Con el binario arreglado, las mismas búsquedas** de los tres conjuntos. Toda búsqueda no desbocada tiene que dar las mismas cargas y el mismo hash de ids. Las desbocadas, como mucho el tope.
+- **El test rojo en verde,** y los tests del paquete enteros, con `-race`.
+- **Las búsquedas de un índice en memoria** (`search.go`) van con la misma regla.
+
+**Qué espero** (*mío*).
+- **A 10M,** entre 0.001 y 0.01 % de los vectores desbocados, y alguna de las 1 000 queries.
+- **En `none`, lo mismo que en `routing`:** el halo guarda códigos de 512 bits.
+- **Las cifras publicadas:** las medias de cargas de 1M y 10M no llevan desbocadas, porque la 3842 no está entre las 1 000 primeras. Si lleva alguna, la media sube un par de cargas.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
