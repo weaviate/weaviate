@@ -602,15 +602,17 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	if err := load(sc.batch); err != nil {
 		return nil, nil, err
 	}
+	limit, loaded := searchLoadLimit(ef), 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		sc.selectBatch(batch)
-		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() {
+		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() || loaded >= limit {
 			break
 		}
 		stats.Rounds++
+		loaded += len(sc.batch)
 		if err := load(sc.batch); err != nil {
 			return nil, nil, err
 		}
