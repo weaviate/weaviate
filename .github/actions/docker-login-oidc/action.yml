@@ -10,13 +10,17 @@ inputs:
   connection-id:
     description: Docker Hub OIDC connection ID
     required: true
+  expire-in:
+    description: >-
+      Docker Hub token lifetime in seconds, 300 to 21600. It must outlast the
+      job's last registry call: once it expires, pushes and pulls fail instead
+      of falling back to anonymous access.
+    required: false
+    default: "3600"
 runs:
   using: composite
   # login-action retries the token exchange only on HTTP 429, so retry the
-  # whole login here, as docker-login does for token logins.
-  # DOCKERHUB_OIDC_EXPIREIN: push_docker.sh builds for a long time before it
-  # pushes, and a token that expires first fails the push. 3600 s covers the
-  # 45-minute job timeout; older 4.x releases default to 300 s.
+  # whole login here.
   steps:
     - name: Log in (attempt 1)
       id: attempt-1
@@ -24,7 +28,7 @@ runs:
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       env:
         DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
-        DOCKERHUB_OIDC_EXPIREIN: "3600"
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
       with:
         username: ${{ inputs.namespace }}
     - name: Wait before retrying
@@ -38,7 +42,7 @@ runs:
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       env:
         DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
-        DOCKERHUB_OIDC_EXPIREIN: "3600"
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
       with:
         username: ${{ inputs.namespace }}
     - name: Wait before retrying
@@ -50,6 +54,6 @@ runs:
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       env:
         DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
-        DOCKERHUB_OIDC_EXPIREIN: "3600"
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
       with:
         username: ${{ inputs.namespace }}
