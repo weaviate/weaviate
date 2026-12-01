@@ -44,7 +44,7 @@ func (c *capturingSearchClient) SearchShard(_ context.Context, host, _, _ string
 	_ []models.Vector, _ []string, _ float32, _ int, _ *filters.LocalFilter,
 	_ *searchparams.KeywordRanking, _ []filters.Sort, _ *filters.Cursor,
 	_ *searchparams.GroupBy, _ additional.Properties, _ *dto.TargetCombination,
-	_ []string, params *searchparams.VectorIndexParams,
+	_ []string, params *searchparams.VectorIndexParams, _ uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -95,7 +95,7 @@ func TestRemoteShardSearchForwardsVectorIndexParams(t *testing.T) {
 				nodeResolver.EXPECT().NodeHostname(n).Return(n+"-host", true).Maybe()
 			}
 			client := &capturingSearchClient{params: map[string]*searchparams.VectorIndexParams{}}
-			idx.remote = remote.NewIndex(className, nodes, nodeResolver, client)
+			idx.remote = remote.NewIndex(className, nodes, nil, nodeResolver, client)
 
 			_, _, err := idx.remoteShardSearch(context.Background(),
 				[]models.Vector{[]float32{1, 2}, []float32{3, 4}}, []string{"title", "body"}, 0, 10,

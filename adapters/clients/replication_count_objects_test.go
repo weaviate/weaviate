@@ -76,6 +76,7 @@ func TestFinderCountObjects_ReplicaInMaintenance(t *testing.T) {
 			metrics, err := replica.NewMetrics(nil)
 			require.NoError(t, err)
 			finder := replica.NewFinder("C1", nil, nil, "node0", newReplicationClient(t, http.DefaultClient),
+				nil,
 				metrics, logger, func() string { return "" })
 
 			plan := types.ReadRoutingPlan{

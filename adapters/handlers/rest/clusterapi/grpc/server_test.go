@@ -120,7 +120,7 @@ func Test_ServerReplicationService(t *testing.T) {
 				// fast instead of waiting for the client's own query timeout
 				callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer callCancel()
-				_, err := client.DigestObjects(callCtx, host, "C", "S", []strfmt.UUID{"id1"}, 9)
+				_, err := client.DigestObjects(callCtx, host, "C", "S", []strfmt.UUID{"id1"}, 9, 0)
 				require.Equal(t, codes.Unauthenticated, status.Code(err))
 				return
 			}
@@ -129,11 +129,11 @@ func Test_ServerReplicationService(t *testing.T) {
 				c := "C"
 				s := "S"
 				ids := []strfmt.UUID{"id1", "id2"}
-				mockReplicator.EXPECT().DigestObjects(mock.Anything, c, s, ids).Return([]routerTypes.RepairResponse{
+				mockReplicator.EXPECT().DigestObjects(mock.Anything, c, s, ids, mock.Anything).Return([]routerTypes.RepairResponse{
 					{ID: "id1"},
 					{ID: "id2"},
 				}, nil)
-				resp, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+				resp, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, "id1", resp[0].ID)
@@ -148,11 +148,11 @@ func Test_ServerReplicationService(t *testing.T) {
 				initialUUID := strfmt.UUID(id1.String())
 				finalUUID := strfmt.UUID(id2.String())
 				limit := 10
-				mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, c, s, initialUUID, finalUUID, limit).Return([]routerTypes.RepairDigest{
+				mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, c, s, initialUUID, finalUUID, limit, mock.Anything).Return([]routerTypes.RepairDigest{
 					{ID: id1, UpdateTime: 1},
 					{ID: id2, UpdateTime: 2},
 				}, nil)
-				resp, err := client.DigestObjectsInRange(context.Background(), host, c, s, initialUUID, finalUUID, limit)
+				resp, err := client.DigestObjectsInRange(context.Background(), host, c, s, initialUUID, finalUUID, limit, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, id1, resp[0].ID)
@@ -318,8 +318,8 @@ func Test_ServerReplicationService(t *testing.T) {
 					Deleted:                 true,
 					LastUpdateTimeUnixMilli: 1234567890000,
 				}
-				mockReplicator.EXPECT().FetchObject(mock.Anything, c, s, uuid).Return(expectedReplica, nil)
-				resp, err := client.FetchObject(context.Background(), host, c, s, uuid, nil, additional.Properties{}, 0)
+				mockReplicator.EXPECT().FetchObject(mock.Anything, c, s, uuid, mock.Anything).Return(expectedReplica, nil)
+				resp, err := client.FetchObject(context.Background(), host, c, s, uuid, nil, additional.Properties{}, 0, 0)
 				require.NoError(t, err)
 				require.Equal(t, uuid, resp.ID)
 				require.True(t, resp.Deleted)
@@ -334,8 +334,8 @@ func Test_ServerReplicationService(t *testing.T) {
 					{ID: "fetch-id-1", Deleted: true, LastUpdateTimeUnixMilli: 100},
 					{ID: "fetch-id-2", Deleted: false, LastUpdateTimeUnixMilli: 200},
 				}
-				mockReplicator.EXPECT().FetchObjects(mock.Anything, c, s, ids).Return(expectedReplicas, nil)
-				resp, err := client.FetchObjects(context.Background(), host, c, s, ids)
+				mockReplicator.EXPECT().FetchObjects(mock.Anything, c, s, ids, mock.Anything).Return(expectedReplicas, nil)
+				resp, err := client.FetchObjects(context.Background(), host, c, s, ids, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, strfmt.UUID("fetch-id-1"), resp[0].ID)
@@ -547,7 +547,7 @@ func Test_ServerNodeNotReady(t *testing.T) {
 		c := "C"
 		s := "S"
 		ids := []strfmt.UUID{"id1", "id2"}
-		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 		require.Error(t, err)
 		require.Equal(t, codes.Unavailable, status.Code(err))
 	})
@@ -597,7 +597,7 @@ func Test_ServerInMaintenanceMode(t *testing.T) {
 		c := "C"
 		s := "S"
 		ids := []strfmt.UUID{"id1", "id2"}
-		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 		require.Error(t, err)
 		require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	})

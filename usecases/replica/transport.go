@@ -144,11 +144,11 @@ type RClient interface {
 	// FetchObject fetches one object
 	FetchObject(_ context.Context, host, index, shard string,
 		id strfmt.UUID, props search.SelectProperties,
-		additional additional.Properties, numRetries int) (Replica, error)
+		additional additional.Properties, numRetries int, schemaVersion uint64) (Replica, error)
 
 	// FetchObjects fetches objects specified in ids list.
 	FetchObjects(_ context.Context, host, index, shard string,
-		ids []strfmt.UUID) ([]Replica, error)
+		ids []strfmt.UUID, schemaVersion uint64) ([]Replica, error)
 
 	// OverwriteObjects conditionally updates existing objects.
 	OverwriteObjects(_ context.Context, host, index, shard string,
@@ -159,13 +159,13 @@ type RClient interface {
 	// number of bytes transferred over the network when fetching a replicated
 	// object
 	DigestObjects(ctx context.Context, host, index, shard string,
-		ids []strfmt.UUID, numRetries int) ([]types.RepairResponse, error)
+		ids []strfmt.UUID, numRetries int, schemaVersion uint64) ([]types.RepairResponse, error)
 
 	FindUUIDs(ctx context.Context, host, index, shard string,
 		filters *filters.LocalFilter, limit int) ([]strfmt.UUID, error)
 
 	DigestObjectsInRange(ctx context.Context, host, index, shard string,
-		initialUUID, finalUUID strfmt.UUID, limit int) ([]types.RepairDigest, error)
+		initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) ([]types.RepairDigest, error)
 
 	// CompareDigests sends the source's local digests to the target and returns
 	// only the subset needing source-side action: objects missing on the target
@@ -193,14 +193,24 @@ type RClient interface {
 	DeleteAsyncCheckpoint(ctx context.Context, host, index string, shardNames []string) error
 }
 
-// FinderClient extends RClient with consistency checks
+// FinderClient extends RClient with consistency checks. Each read carries
+// classVersion, the coordinator's class version, so a replica waits until it
+// has applied that version before it looks the class up.
 type FinderClient struct {
-	cl  RClient
-	log logrus.FieldLogger
+	cl           RClient
+	classVersion func() uint64 // nil sends 0, which does not wait
+	log          logrus.FieldLogger
 }
 
-func NewFinderClient(cl RClient, log logrus.FieldLogger) FinderClient {
-	return FinderClient{cl: cl, log: log}
+func NewFinderClient(cl RClient, classVersion func() uint64, log logrus.FieldLogger) FinderClient {
+	return FinderClient{cl: cl, classVersion: classVersion, log: log}
+}
+
+func (fc FinderClient) schemaVersion() uint64 {
+	if fc.classVersion == nil {
+		return 0
+	}
+	return fc.classVersion()
 }
 
 // FullRead reads full object
@@ -211,7 +221,7 @@ func (fc FinderClient) FullRead(ctx context.Context,
 	additional additional.Properties,
 	numRetries int,
 ) (Replica, error) {
-	return fc.cl.FetchObject(ctx, host, index, shard, id, props, additional, numRetries)
+	return fc.cl.FetchObject(ctx, host, index, shard, id, props, additional, numRetries, fc.schemaVersion())
 }
 
 func (fc FinderClient) HashTreeLevel(ctx context.Context,
@@ -226,7 +236,7 @@ func (fc FinderClient) DigestReads(ctx context.Context,
 	ids []strfmt.UUID, numRetries int,
 ) ([]types.RepairResponse, error) {
 	n := len(ids)
-	rs, err := fc.cl.DigestObjects(ctx, host, index, shard, ids, numRetries)
+	rs, err := fc.cl.DigestObjects(ctx, host, index, shard, ids, numRetries, fc.schemaVersion())
 	if err == nil && len(rs) != n {
 		err = fmt.Errorf("malformed digest read response: length expected %d got %d", n, len(rs))
 	}
@@ -237,7 +247,7 @@ func (fc FinderClient) DigestObjectsInRange(ctx context.Context,
 	host, index, shard string,
 	initialUUID, finalUUID strfmt.UUID, limit int,
 ) ([]types.RepairDigest, error) {
-	return fc.cl.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit)
+	return fc.cl.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, fc.schemaVersion())
 }
 
 func (fc FinderClient) CompareDigests(ctx context.Context,
@@ -310,7 +320,7 @@ func (fc FinderClient) fullReadChunk(ctx context.Context,
 	host, index, shard string,
 	chunk []strfmt.UUID, offset int,
 ) ([]Replica, error) {
-	part, err := fc.cl.FetchObjects(ctx, host, index, shard, chunk)
+	part, err := fc.cl.FetchObjects(ctx, host, index, shard, chunk, fc.schemaVersion())
 	if err != nil {
 		return nil, err
 	}

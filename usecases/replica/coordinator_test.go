@@ -332,7 +332,7 @@ func Test_coordinatorPull(t *testing.T) {
 
 	op := func(client replica.Client) func(ctx context.Context, host string, fullRead bool) (types.RepairResponse, error) {
 		return func(ctx context.Context, host string, fullRead bool) (types.RepairResponse, error) {
-			xs, err := client.DigestObjects(ctx, host, class, shard, []strfmt.UUID{fakeObj.Object.ID}, 0)
+			xs, err := client.DigestObjects(ctx, host, class, shard, []strfmt.UUID{fakeObj.Object.ID}, 0, 0)
 			var x types.RepairResponse
 			if len(xs) == 1 {
 				x = xs[0]
