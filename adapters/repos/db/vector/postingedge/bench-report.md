@@ -7483,6 +7483,68 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - el parche del motor (`58a6d0b5c5`, en el árbol de diagnóstico, local), con `time.sh` y `time.py`;
   - el informe del subagente que lo escribió.
 
+#### Sanado por bloques: dónde va la CPU, y un bloque cruzado como producto de matrices (pre-registro, 1 de diciembre a las 11:00, antes de las corridas a 1M)
+
+**El encargo** (del usuario, esta mañana).
+- **El desglose de la CPU** de los votos (i) y de la regla del lote (i) en cinco partes: cruce, votos, asentar, inversas y contabilidad.
+- **Un micro-benchmark del cruce de un bloque como operación de matrices,** todos contra todos de golpe, sobre códigos o sobre exactos, frente al núcleo de hoy.
+- **La pregunta:** cuánto de los 6.3 ms se puede quitar. Son los 6.34 ms de CPU por vector llegado de los votos (i) en la cadena de los cuatro brazos, con la llegada contada a 0.69; la regla del lote (i) cuesta 5.31.
+- **Su segunda orden:**
+  - **El estimador:** si construirlo pesa tanto como las distancias, medir construirlo una vez por reciente y pasada en vez de por bloque.
+  - **Accelerate:** decir cuánto gana al núcleo de hoy a 1M; si es mucho, la vía sin cgo sería un núcleo en ensamblador de Go como los de distancia.
+
+**El código ya existe.**
+- **Lo escribió un subagente esta mañana,** en `pe-work/crossbench/src` (`local/crossbench`, `7dedc171e9`, local).
+- **Está compilado y probado en pequeño a 100k:** el perfil no cambia ni las listas, ni las búsquedas, ni los 36 contadores que no dependen del reloj.
+- **Nada se ha corrido a 1M.**
+- **Lo mío de hoy** (sin confirmar): la caché del estimador y una carpeta de salida por corrida.
+
+**Qué se corre a 1M**, en una cadena con la marca, la espera de 15 minutos sin uso y `caffeinate`:
+1. **El perfil:** `TestSimHeal` con las dos formas (i).
+   - Las 10 ráfagas del 5 % como en las cadenas, y después 3 rondas de recambio.
+   - Perfil de CPU de r1 a r3, el régimen: en la cadena de los cuatro brazos la CPU por vector es plana de r1 a r20.
+   - Cada muestra lleva su parte y su trozo.
+   - El lector reparte la CPU en las cinco partes, en ms por vector llegado, escalada a los contadores región por región, con el perfil crudo al lado.
+2. **Lo mismo con el estimador guardado** (`PE_ESTCACHE`).
+   - **Qué cambia:** se construye una vez por reciente, de su primer cruce a su asentamiento, en vez de una vez por bloque en que cruza.
+   - **Por qué así** (*mío*): en una ronda ningún posting está en dos bloques, así que cada reciente ya cruza en un solo bloque por ronda. «Una vez por pasada» sería lo de hoy; lo que se ahorra es entre rondas.
+   - **Corre sin condición:** la prueba en pequeño ya dijo que construirlo pesa tanto como las distancias. A 100k, en las funciones de más CPU del cruce, la construcción del estimador y sus reservas de memoria pesan como las distancias; queda por confirmar a 1M.
+   - **La comprobación:** las listas, las búsquedas y los contadores, iguales a los de la corrida sin caché, salvo los estimadores construidos.
+3. **El micro-benchmark** (`BenchmarkCrossMatrix`, con cgo y Accelerate), sobre bloques de la copia de 1M de dos clases: los sorteados, y 64 bloques reales de r1 de cada forma sacados de la corrida 1.
+   - **Cada forma** con 1 hilo y con todos:
+     - el núcleo de hoy;
+     - código contra código;
+     - exactas, y el producto escalar SIMD por parejas de postings;
+     - GEMM en Go puro y con gonum;
+     - Accelerate, completo y por parejas;
+     - FastScan sobre los códigos;
+     - y la selección sola.
+   - **Por forma:** ns por par útil, µs por bloque, qué parte guarda de los 32 de hoy y de los 16 más cercanos exactos, y los ms por vector llegado que supone.
+
+**Qué se lee y cómo se dice** (*mío*).
+- **Cuánto se puede quitar de los 6.3 ms,** por partes:
+  - **lo medido:** el ahorro del estimador guardado;
+  - **lo estimado:** la parte de distancias del cruce, por el cociente entre la mejor forma del micro-benchmark que guarde lo mismo y el núcleo de hoy, con 1 hilo y sobre los bloques reales.
+  - Cada número va con lo que no es comparable.
+- **Accelerate frente al núcleo de hoy:** el cociente de ns por par útil, con 1 hilo, en los bloques reales de cada forma.
+  - **«Mucho»** es 2 veces o más (*mío*). Si lo es, la propuesta es un núcleo en ensamblador de Go sin cgo, como los de distancia, sin escribirlo.
+  - **Accelerate guarda las distancias exactas, no las de código:** se dice qué parte de los vecinos guarda cada forma, y que cambiar de núcleo cambia también lo que se cruza.
+
+**Qué espero** (*mío*).
+- **El cruce de los votos (i):** el estimador, entre un tercio y la mitad; las distancias, el resto.
+- **La caché:** baja la CPU de los votos (i) entre un 25 y un 40 %, y la de la regla del lote (i) menos, porque su coste está en completar.
+- **En la regla del lote (i),** asentar (completar) pesa más que el cruce, como en la prueba en pequeño: 2.3 frente a 1.0 ms.
+- **Accelerate completo gana al núcleo de hoy entre 3 y 10 veces por par con 1 hilo,** y por parejas mucho menos.
+- **Lo que se puede quitar de los 6.3 ms:** entre 2 y 4.
+
+**Lo que no es comparable, dicho antes.**
+- **El perfil** muestrea a 100 Hz y cubre en torno al 80 % de la CPU del proceso. Las regiones paralelas quedan por debajo de sus contadores: por eso se escala a los contadores.
+- **El micro-benchmark** mide un bloque aislado, caliente en caché, sin el resto del sanado.
+- **Accelerate es cgo:** no se puede desplegar.
+- **Las cifras de 100k** se tomaron con la máquina cargada: no son resultado.
+
+**Lo que cuesta:** unos 50 minutos cada perfil y 20 el micro-benchmark, más las esperas: unas 2 horas y cuarto. Antes, la prueba en pequeño de cada invocación exacta.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
