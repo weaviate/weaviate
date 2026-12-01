@@ -1,0 +1,118 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package postingedge
+
+import (
+	"context"
+	"math/rand/v2"
+	"slices"
+	"sort"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+)
+
+// TestReachDiag (not committed) looks at the far vectors of the red test as
+// the 1M ones were looked at: the posting each is in, where its centroid
+// ranks among all by distance to the vector, its distance to it against the
+// nearest, the edges that lead to it, and whether the search loads its posting.
+func TestReachDiag(t *testing.T) {
+	const (
+		k    = 10
+		n    = 20000
+		far  = 40
+		dims = 1536
+	)
+	provider := distancer.NewCosineDistanceProvider()
+	vectors := manifoldVectors(n, dims, 16, 0.1, 7)
+	rng := rand.New(rand.NewPCG(13, 13))
+	for range far {
+		vec := make([]float32, dims)
+		for j := range vec {
+			vec[j] = float32(rng.NormFloat64())
+		}
+		vectors = append(vectors, vec)
+	}
+	for i := range vectors {
+		vectors[i] = distancer.Normalize(vectors[i])
+	}
+	uc := NewDefaultUserConfig()
+	uc.TargetPostingSize = 10
+	index := buildTestIndex(t, vectors, provider, uc)
+	st := index.state.Load()
+	routing, err := st.quantizer.withBits(512)
+	require.NoError(t, err)
+	st, err = haloState(context.Background(), testLogger(), st, routing,
+		func(id uint64) []float32 { return vectors[id] })
+	require.NoError(t, err)
+	index.state.Store(st)
+
+	postings := st.postings.postings()
+	inEdges := map[uint32]int{}
+	for slot := range uint32(len(st.side.postingOf)) {
+		for _, to := range st.postings.edgesOf(slot) {
+			if to >= n {
+				inEdges[to]++
+			}
+		}
+	}
+	type byDist struct {
+		p uint32
+		d float32
+	}
+	limit := searchLoadLimit
+	t.Cleanup(func() { searchLoadLimit = limit })
+	for _, lift := range []bool{true, false} {
+		if lift {
+			searchLoadLimit = func(int) int { return 1 << 30 }
+		} else {
+			searchLoadLimit = limit
+		}
+		lost, ranks, loadedOwn := 0, []int{}, 0
+		for id := n; id < n+far; id++ {
+			own := st.side.postingOf[id]
+			var ranked []byDist
+			for p := range uint32(postings) {
+				c, err := st.centroids.vector(p)
+				if err != nil || c == nil {
+					continue
+				}
+				d, err := provider.SingleDist(vectors[id], distancer.Normalize(c))
+				require.NoError(t, err)
+				ranked = append(ranked, byDist{p, d})
+			}
+			sort.Slice(ranked, func(i, j int) bool { return ranked[i].d < ranked[j].d })
+			rank, ownD := -1, float32(0)
+			for i, r := range ranked {
+				if r.p == own {
+					rank, ownD = i, r.d
+				}
+			}
+			ranks = append(ranks, rank)
+			found, _, stats, err := index.SearchByVectorWithStats(context.Background(), vectors[id], k, nil)
+			require.NoError(t, err)
+			if !slices.Contains(found, uint64(id)) {
+				lost++
+			}
+			if lift && id < n+5 {
+				t.Logf("vector %d: posting %d, its centroid number %d of %d at %.4f (nearest %.4f, 8th %.4f), %d edges lead to it; loads %d, found itself %v",
+					id, own, rank, len(ranked), ownD, ranked[0].d, ranked[7].d, inEdges[uint32(id)], stats.PostingsLoaded, slices.Contains(found, uint64(id)))
+			}
+			_ = loadedOwn
+		}
+		slices.Sort(ranks)
+		t.Logf("lifted %v: %d of %d lost; own centroid ranks: min %d, median %d, max %d; edges into far vectors: %d",
+			lift, lost, far, ranks[0], ranks[len(ranks)/2], ranks[len(ranks)-1], len(inEdges))
+	}
+}

@@ -1,0 +1,312 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"context"
+	"math"
+	"os"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+type reachCensusVector struct {
+	Row     uint64  `json:"row"`
+	DocID   uint64  `json:"docID"`
+	Posting uint32  `json:"posting"`
+	Own     float32 `json:"own"`
+	Nearest float32 `json:"nearest"`
+	In      int     `json:"in"`
+}
+
+type reachCensusThreshold struct {
+	T float64 `json:"t"`
+	// NearestOver counts the vectors whose nearest centroid (of the graph's 8)
+	// is at T or more, OwnOver those whose own posting's centroid is, and
+	// NoEdge those of NearestOver that no edge leads to.
+	NearestOver int `json:"nearestOver"`
+	OwnOver     int `json:"ownOver"`
+	NoEdge      int `json:"nearestOverNoEdge"`
+	// RowsOver counts the rows of PE_ROWS among NearestOver.
+	RowsOver int `json:"rowsOver"`
+}
+
+type reachCensusResult struct {
+	Dir          string                 `json:"dir"`
+	Dataset      string                 `json:"dataset"`
+	Vectors      int                    `json:"vectors"`
+	Postings     int                    `json:"postings"`
+	Edges        int64                  `json:"edges"`
+	InHistogram  map[string]int         `json:"inHistogram"`
+	OwnHist      []int                  `json:"ownHistogram"`
+	NearestHist  []int                  `json:"nearestHistogram"`
+	Bin          float64                `json:"bin"`
+	Thresholds   []reachCensusThreshold `json:"thresholds"`
+	Rows         []reachCensusVector    `json:"rows"`
+	Far          []reachCensusVector    `json:"far"`
+	FarFrom      float64                `json:"farFrom"`
+	Quantiles    map[string]float32     `json:"nearestQuantiles"`
+	OwnQuantiles map[string]float32     `json:"ownQuantiles"`
+	Seconds      float64                `json:"seconds"`
+}
+
+// TestReachCensus counts, over every vector of the index, how far it is from
+// the centroids and how many edges lead to it (the user's order of
+// 2026-12-01: the design of a list of far vectors, with how many there would
+// be at 1M and at 10M). Per vector: the distance to its own posting's
+// centroid, the least distance to the 8 centroids the graph of centroids
+// finds for it (a search, not the exact nearest), and the edges of the index
+// that end at it. Then, for thresholds of "far", how many vectors are past
+// each, how many of those no edge leads to, and how many of the rows of
+// PE_ROWS (the vectors that run away at 1M) are among them. Not timed.
+func TestReachCensus(t *testing.T) {
+	datasetDir, dir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if datasetDir == "" || dir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR and PE_OUT given")
+	}
+	ctx := context.Background()
+	threads := int(nightEnvInt(t, "PE_THREADS", 8))
+	farFrom := 0.85
+	if s := os.Getenv("PE_FAR_FROM"); s != "" {
+		f, err := strconv.ParseFloat(s, 64)
+		require.NoError(t, err, "PE_FAR_FROM")
+		farFrom = f
+	}
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+	place := make([]uint64, train.rows)
+	for i := range place {
+		place[i] = uint64(i)
+	}
+	if os.Getenv("PE_DENSE") != "" {
+		for at, row := range nightOrder(train.rows) {
+			place[row] = uint64(at)
+		}
+	}
+	marked := map[uint64]bool{}
+	if path := os.Getenv("PE_ROWS"); path != "" {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for _, f := range strings.FieldsFunc(string(raw), func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
+			row, err := strconv.ParseUint(f, 10, 64)
+			require.NoError(t, err, "PE_ROWS")
+			marked[row] = true
+		}
+	}
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	provider := distancer.NewCosineDistanceProvider()
+	begin := time.Now()
+
+	p.mu.RLock()
+	g := p.g
+	keys := len(g.st.side.postingOf)
+	var postings []uint32
+	seen := map[uint32]bool{}
+	for docID, live := range g.live {
+		if q := g.st.side.postingOf[docID]; live && q != unplaced && !seen[q] {
+			seen[q] = true
+			postings = append(postings, q)
+		}
+	}
+	slices.Sort(postings)
+	// The centroids, normalized, by posting.
+	most := slices.Max(postings)
+	centroids := make([][]float32, int(most)+1)
+	for _, q := range postings {
+		c, err := g.st.centroids.vector(q)
+		require.NoError(t, err)
+		centroids[q] = distancer.Normalize(slices.Clone(c))
+	}
+	// The edges that end at each vector.
+	in := make([]uint16, keys)
+	var edges int64
+	for _, q := range postings {
+		_, _, lists, err := g.readEdges(q)
+		require.NoError(t, err)
+		for _, list := range lists {
+			for _, e := range list {
+				edges++
+				if int(e) < keys && in[e] < math.MaxUint16 {
+					in[e]++
+				}
+			}
+		}
+	}
+	p.mu.RUnlock()
+	t.Logf("%d postings, %d edges read (%s)", len(postings), edges, time.Since(begin).Round(time.Second))
+
+	rows := train.rows
+	own, nearest := make([]float32, rows), make([]float32, rows)
+	postingOf := make([]uint32, rows)
+	errs := make([]error, threads)
+	var next atomic.Int64
+	var done atomic.Int64
+	var wg sync.WaitGroup
+	const chunk = 256
+	for w := 0; w < threads; w++ {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			var buf []byte
+			for {
+				lo := int(next.Add(chunk)) - chunk
+				if lo >= rows {
+					return
+				}
+				for row := lo; row < min(lo+chunk, rows); row++ {
+					var vecs [][]float32
+					vecs, buf, errs[w] = train.read([]uint64{uint64(row)}, buf)
+					if errs[w] != nil {
+						return
+					}
+					vec := distancer.Normalize(vecs[0])
+					docID := place[row]
+					p.mu.RLock()
+					q := g.st.side.postingOf[docID]
+					near, err := g.st.centroids.nearest(ctx, vec, 8)
+					p.mu.RUnlock()
+					if err != nil {
+						errs[w] = err
+						return
+					}
+					postingOf[row] = q
+					own[row] = float32(math.NaN())
+					if int(q) < len(centroids) && centroids[q] != nil {
+						own[row], errs[w] = provider.SingleDist(vec, centroids[q])
+						if errs[w] != nil {
+							return
+						}
+					}
+					best := float32(math.Inf(1))
+					for _, c := range near {
+						if int(c) < len(centroids) && centroids[c] != nil {
+							d, err := provider.SingleDist(vec, centroids[c])
+							if err != nil {
+								errs[w] = err
+								return
+							}
+							best = min(best, d)
+						}
+					}
+					nearest[row] = best
+				}
+				if n := done.Add(chunk); n%(1<<20) < chunk {
+					t.Logf("%d of %d vectors (%s)", n, rows, time.Since(begin).Round(time.Second))
+				}
+			}
+		}, logger)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	const bin = 0.02
+	bins := int(1.4/bin) + 1
+	res := reachCensusResult{
+		Dir: dir, Dataset: datasetDir, Vectors: rows, Postings: len(postings), Edges: edges,
+		InHistogram: map[string]int{}, OwnHist: make([]int, bins), NearestHist: make([]int, bins), Bin: bin, FarFrom: farFrom,
+	}
+	binOf := func(d float32) int {
+		if math.IsNaN(float64(d)) || math.IsInf(float64(d), 0) {
+			return bins - 1
+		}
+		return min(bins-1, max(0, int(float64(d)/bin)))
+	}
+	thresholds := []float64{0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95}
+	res.Thresholds = make([]reachCensusThreshold, len(thresholds))
+	for i, th := range thresholds {
+		res.Thresholds[i].T = th
+	}
+	vec := func(row int) reachCensusVector {
+		docID := place[row]
+		return reachCensusVector{
+			Row: uint64(row), DocID: docID, Posting: postingOf[row], Own: own[row], Nearest: nearest[row], In: int(in[docID]),
+		}
+	}
+	for row := 0; row < rows; row++ {
+		docID := place[row]
+		res.OwnHist[binOf(own[row])]++
+		res.NearestHist[binOf(nearest[row])]++
+		k := strconv.Itoa(min(int(in[docID]), 32))
+		res.InHistogram[k]++
+		for i, th := range thresholds {
+			if float64(nearest[row]) >= th {
+				res.Thresholds[i].NearestOver++
+				if in[docID] == 0 {
+					res.Thresholds[i].NoEdge++
+				}
+				if marked[uint64(row)] {
+					res.Thresholds[i].RowsOver++
+				}
+			}
+			if float64(own[row]) >= th {
+				res.Thresholds[i].OwnOver++
+			}
+		}
+		if marked[uint64(row)] {
+			res.Rows = append(res.Rows, vec(row))
+		}
+		if float64(nearest[row]) >= farFrom && len(res.Far) < 5000 {
+			res.Far = append(res.Far, vec(row))
+		}
+	}
+	quantiles := func(xs []float32) map[string]float32 {
+		sorted := slices.Clone(xs)
+		sorted = slices.DeleteFunc(sorted, func(x float32) bool { return math.IsNaN(float64(x)) })
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+		out := map[string]float32{}
+		for _, q := range []float64{0.5, 0.9, 0.99, 0.999, 0.9999, 0.99999} {
+			out[strconv.FormatFloat(q, 'f', -1, 64)] = sorted[min(len(sorted)-1, int(q*float64(len(sorted))))]
+		}
+		out["max"] = sorted[len(sorted)-1]
+		return out
+	}
+	res.Quantiles, res.OwnQuantiles = quantiles(nearest), quantiles(own)
+	res.Seconds = time.Since(begin).Seconds()
+	writeNightJSON(t, out, &res)
+	for _, th := range res.Thresholds {
+		t.Logf("far from %.2f: %d vectors by the nearest centroid (%d with no edge to them, %d of the marked rows), %d by their own",
+			th.T, th.NearestOver, th.NoEdge, th.RowsOver, th.OwnOver)
+	}
+	t.Logf("nearest centroid: %v; own centroid: %v; edges in: %v (%s)", res.Quantiles, res.OwnQuantiles, res.InHistogram,
+		time.Since(begin).Round(time.Second))
+}

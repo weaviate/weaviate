@@ -7545,6 +7545,77 @@ El 3 va en la sección del veredicto, añadido con su hora.
 
 **Lo que cuesta:** unos 50 minutos cada perfil y 20 el micro-benchmark, más las esperas: unas 2 horas y cuarto. Antes, la prueba en pequeño de cada invocación exacta.
 
+#### La base: vectores que no se alcanzan buscándolos a ellos mismos; el test rojo y el diseño de una lista de vectores lejanos, sin arreglo (1 de diciembre a las 11:05, por orden del usuario)
+
+**El encargo** (del usuario, esta mañana). Es un defecto aparte del de las cargas, y va detrás de la parte 4 y del desglose de CPU.
+- **Primero, el test rojo:** un vector casi ortogonal al resto que no se encuentra buscándose a sí mismo, con tope y sin él.
+- **Después, el diseño de la lista de vectores lejanos,** sin escribir el arreglo hasta que el usuario lo vea:
+  - el umbral de «lejos»;
+  - cuántos serían a 1M y a 10M;
+  - el coste por query;
+  - cómo entran y salen de la lista con inserts, borrados y splits.
+
+**El test rojo** (`TestSearchOfAFarVectorFindsItself`): commit `e27ab869db`, sobre el tope (`dd84eebdf2`), en una rama local (`local/posting-edge-reach`, árbol `pe-work/reach/src`). **No está subido:** en m2 pondría rojo el CI de toda la cadena de ramas.
+- **El índice:** 20 000 vectores que se agrupan como embeddings reales y 40 gaussianos en 1 536 dimensiones, casi ortogonales a todo. Unos 2 000 postings, con el código de rutado de 512 bits.
+- **Cada uno de los 40 se busca a sí mismo,** sin tope y con él. El test pide que todos se encuentren.
+- **Rojo en tres corridas:** de 23 a 35 de los 40 no se encuentran, los mismos con tope y sin él. La construcción no es determinista.
+- **El mismo mecanismo que a 1M:**
+  - el centroide de su propio posting queda entre el puesto 21 y el 1 795 de 2 004 por distancia a ellos (mediana, el 702), todos a entre 0.98 y 1.01;
+  - la búsqueda para sola antes de cargar su posting: aquí ninguna llega al tope;
+  - les llegan aristas, de 3 a 20 a cada uno de los cinco que miré, pero desde postings que la búsqueda no carga. De dónde salen no lo he mirado.
+- **Para levantar el tope en el test,** `searchLoadLimit` pasa de función a variable del paquete: un cambio de una línea, solo para el test.
+
+**Lo contado para el diseño** (`TestReachCensus`, árbol de medida, no cronometrado). Por cada vector del índice:
+- la distancia al centroide de su posting;
+- la menor a los 8 centroides que el grafo de centroides encuentra para él (una búsqueda, no el más cercano exacto);
+- las aristas del índice que acaban en él.
+
+| índice | vectores | postings | distancia a su centroide: mediana | p99.99 | p99.999 | máximo | al más cercano: máximo | sin ninguna arista que llegue |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1M, dbpedia-openai (el de las desbocadas) | 990 000 | 4 107 | 0.108 | 0.196 | 1.018 | 1.062 | 1.051 | 39 266 (3.97 %) |
+| 10M, wiki-dpr e5 (el crecido) | 10 000 000 | 40 284 | 0.111 | 0.179 | 0.198 | 0.234 | 0.230 | 142 417 (1.42 %) |
+
+- **A 1M hay un hueco limpio.** Por la distancia al centroide más cercano, nada cae entre 0.24 y 0.90.
+  - **Por encima del hueco** quedan exactamente los 63 vectores desbocados, de 0.90 a 1.05. Son los dos que no se encuentran y los 61 que sí, pero cargando casi todo el índice.
+  - **Por debajo del hueco** está todo lo demás.
+- **A 10M no hay ninguno:** el más alejado de su centroide más cercano está a 0.23.
+- **No tener aristas que lleguen no es el defecto.** Un 4 % de los vectores a 1M y un 1.4 % a 10M no tienen ninguna, y se alcanzan por el centroide de su posting. De los 63 lejanos, 25 no tienen ninguna y los otros 38 tienen de 1 a más de 3; de dónde salen no lo he mirado. Los dos que no se encuentran tienen una cada uno, desde un posting que su búsqueda no carga.
+
+**El diseño propuesto** (*mío* entero, sin código).
+- **Qué es «lejos»:** un vector cuya distancia al centroide de su posting es 3 veces o más la mediana de esa distancia en el índice.
+  - **Por qué relativo y no absoluto:** el hueco de 1M va de 0.24 a 0.90 en distancia coseno, y en otro conjunto o con otra métrica la escala cambia. 3 veces la mediana es 0.32 a 1M y 0.33 a 10M.
+  - **Lo que deja:** los 63 a 1M y ninguno a 10M. 2 veces quedaría a 0.22, dentro de la cola normal de 10M (máximo 0.234).
+  - **La mediana** se lleva en un histograma fijo de las distancias de cada vector a su centroide: se suma en cada insert y se resta en cada borrado, y se rehace al arrancar.
+- **Qué hace la lista:** toda búsqueda puntúa, además de lo que carga, el código de cada vector de la lista, con el estimador de la query que ya tiene. El que entra entre los ef mejores es un candidato más, y se rescora como los demás.
+- **Lo que arregla y lo que no:**
+  - **arregla** que un vector lejano no se encuentre buscándolo a él mismo, con tope o sin él: se puntúa en la primera ronda;
+  - **no hace barata** la búsqueda de una query lejana, que sigue cargando hasta el tope;
+  - **un vector lejano tampoco gana vecinos;** no hace falta, porque se le encuentra por la lista.
+- **El coste por query:** una distancia por código por vector de la lista, como la de un miembro de un posting cargado (de 41 a 56 ns por miembro a 1M en `none`).
+  - **A 1M,** 63 vectores: unos 3 µs, un 0.2 % de una query en caliente (1.30 ms a 0.95).
+  - **A 10M,** ninguno: nada.
+  - **Un techo de 1 024 vectores** (*mío*), unos 50 µs, un 4 % de esa query. Por encima no entra nadie más, se cuenta en una métrica y se avisa en el log: el defecto queda para el exceso. Un conjunto con tantos vectores lejos de todo necesita otra cosa.
+- **Cómo entran y salen:**
+  - **Insert:** el insert ya elige su posting por el centroide más cercano que da el grafo. Calcula su distancia exacta a ese centroide, la suma al histograma, y entra en la lista si es lejano.
+  - **Borrado:** sale de la lista y del histograma. Si no sale a tiempo, la búsqueda tiene que saltarlo como salta a un miembro borrado de un posting; está por comprobar en el código.
+  - **Split de un posting:** el 2-means ya calcula la distancia de cada miembro a los dos centroides nuevos. Cada miembro se vuelve a juzgar contra el suyo: entra o sale.
+  - **Fusión o retirada de un posting** (la limpieza): los miembros que cambian de posting se vuelven a juzgar igual.
+  - **Fuera de un split o una fusión,** un centroide no se mueve, así que un vector no cambia de lejano a cercano por sí solo. Sí se mueve despacio la mediana, y un vector cerca del umbral puede quedar del lado equivocado hasta el siguiente split de su posting. No importa: el hueco de 1M va de 0.24 a 0.90.
+  - **Al arrancar,** la lista y el histograma se rehacen con una pasada por los códigos contra el centroide de su posting, sin formato nuevo en disco. En `routing` los códigos están en memoria; a 10M serían 10 millones de distancias por código, unos segundos (estimado). En `none` los códigos están en disco: esa pasada leería todos. Hay dos opciones:
+    - guardar la lista en un bucket pequeño, o
+    - rehacerla en segundo plano.
+    Lo decide el usuario.
+  - **Concurrencia:** la lista es un slice inmutable tras un puntero atómico, que se copia al cambiar. Cambia en inserts de lejanos y en splits, que son raros.
+  - **Tras una caída,** a un vector lejano que falte en la lista le pasa lo de hoy, no algo peor, y uno de más se salta como borrado. Por eso la lista no necesita su propio diario.
+- **Lo que queda abierto:**
+  - **La regla alternativa,** que el vector esté casi a la misma distancia de sus 8 centroides más cercanos que del primero: está sin medir.
+  - **En `none` a 1M** sin tope se encuentran los 63, y con tope no lo he contado.
+  - **El test rojo pasa a verde con este arreglo** en el juguete: está por comprobar cuando se escriba.
+
+**Frente a lo que esperaba** (*mío*, de las 08:45): «a 1M unos 63» sí. «Falta contarlos a 10M»: ninguno.
+
+**Archivo:** `testdata/bench/runaway/reach/`: la cuenta de 1M y de 10M (JSON y log), su código, el diagnóstico del juguete y el parche del test rojo.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
