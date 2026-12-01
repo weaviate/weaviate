@@ -1,0 +1,18 @@
+#!/bin/bash
+# After the 1M index grown in none: its operating points at 0.95 and 0.99
+# (TestNightPoints of the base harness, dense ids, none), then the count of
+# the searches that run away over a clone of it, the ef sweep and the
+# insert's ef. Not timed.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/runaway
+D=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+grep -q "grow exit 0" $W/none1m/grow.out || { echo "the growth did not end well"; exit 3; }
+mkdir -p /Volumes/v40bench/runaway/n1m
+[ -d /Volumes/v40bench/runaway/n1m/index ] || cp -c -R /Volumes/v40bench/runaway/none1m/index /Volumes/v40bench/runaway/n1m/index
+date "+== %Y-%m-%d %H:%M:%S points none 1M"
+(cd $S/diag/m2/adapters/repos/db/vector/postingedge && PE_DENSE=1 PE_DATASET=$D PE_DIR=/Volumes/v40bench/runaway/n1m/index PE_CACHE=none \
+  PE_POINTS=$W/none1m/points.json PE_THREADS=8 PE_QUERIES=1000 $W/bin/dense.test -test.run '^TestNightPoints$' -test.v -test.timeout 0 \
+  > $W/none1m/points.log 2>&1)
+echo "points exit $?"
+grep -h "recall 0.9[59]: ef" $W/none1m/points.log

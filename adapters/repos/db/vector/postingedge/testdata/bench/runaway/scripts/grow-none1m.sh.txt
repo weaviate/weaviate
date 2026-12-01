@@ -1,0 +1,17 @@
+#!/bin/bash
+# A 1M index grown in none (dbpedia-openai 1M, 8 callers, dense doc ids) with
+# the base m2 8ed921ed59 and the night harness (def1m/dense.test of the 28th),
+# for the measure of the searches that run away in none (bench-report.md of
+# feat/posting-edge-index, 2026-12-01). Not timed: no marker, no idle wait.
+set -u
+S=/private/tmp/claude-501/-Users-abdel-Documents-Projects-hnsw-pq-wt-posting-edge-index/e94130d1-0af4-421d-89c2-936de2c15159/scratchpad
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/runaway
+D=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+BIN=$W/bin/dense.test
+BASE=$S/diag/m2/adapters/repos/db/vector/postingedge
+date "+== %Y-%m-%d %H:%M:%S grow none 1M"
+(cd $BASE && exec env PE_DENSE=1 PE_DATASET=$D PE_DIR=/Volumes/v40bench/runaway/none1m/index PE_OUT=$W/none1m/grow.json \
+  PE_CALLERS=8 PE_CACHE=none PE_STRETCH=60 PE_MINFREE=3 $BIN -test.run '^TestNightGrow$' -test.v -test.timeout 0 \
+  > $W/none1m/grow.log 2>&1)
+echo "grow exit $?"
+date "+== %H:%M:%S done"

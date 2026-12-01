@@ -1,0 +1,359 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"os"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// The searches that run away (bench-report.md of feat/posting-edge-index,
+// "las búsquedas desbocadas en la base", 2026-12-01): every query of the
+// dataset and every vector of the index searched over an index left by
+// TestNightGrow, with the postings each loads and the rounds that put nothing
+// into its best ef. Nothing here is timed, and nothing changes a decision of
+// the search.
+//
+// Parameters, from the environment, besides those of TestNightPoints:
+//   - PE_EFS: the ef of the queries, comma separated (the two of 0.95 and
+//     0.99).
+//   - PE_VEC_EF: the ef of the vectors searched, 0 for none.
+//   - PE_VEC_LIMIT: the first so many vectors, 0 for every one.
+//   - PE_VEC_STRIDE: with s above 1, the vectors searched are the rows 0, s,
+//     2s, ... (PE_VEC_LIMIT of them when given), listed in the set (Rows).
+//   - PE_ROWS: a file of rows, one a line; with it the vectors searched are
+//     those rows after the first PE_VEC_LIMIT, in the file's order, and the
+//     set lists them (Rows), so that its records follow that order.
+//   - PE_OUT: the JSON written at the end; PE_OUT.<kind>-<ef>.raw holds a
+//     record of 16 bytes for every search: the postings it loaded (uint32),
+//     its rounds (uint16), its longest streak of rounds that put nothing
+//     into its best ef (uint16) and a hash of the ids it found, in order
+//     (uint64, FNV-1a), little endian.
+//   - PE_DETAIL: a search loading more than this many times the mean of its
+//     set is written whole into the JSON (8).
+
+type runawaySearch struct {
+	Row          uint64  `json:"row"`
+	Loads        int     `json:"loads"`
+	Rounds       int     `json:"rounds"`
+	Longest      int     `json:"longestStreak"`
+	LastImproved int     `json:"lastImproved"`
+	At           []int   `json:"streakAt"`
+	Nearest      float32 `json:"nearestDist"`
+}
+
+type runawaySet struct {
+	Kind      string          `json:"kind"`
+	EF        int             `json:"ef"`
+	Count     int             `json:"count"`
+	Recall    float64         `json:"recall,omitempty"`
+	Mean      float64         `json:"meanLoads"`
+	Quantiles map[string]int  `json:"loadsQuantiles"`
+	Over      map[string]int  `json:"over"`
+	Longest   map[string]int  `json:"longestStreakHistogram"`
+	Detail    []runawaySearch `json:"detail"`
+	Raw       string          `json:"raw"`
+	Rows      []uint64        `json:"rows,omitempty"`
+	Seconds   float64         `json:"seconds"`
+}
+
+type runawayResult struct {
+	Dir          string       `json:"dir"`
+	Dataset      string       `json:"dataset"`
+	CacheMode    string       `json:"cacheMode"`
+	Meta         growMeta     `json:"meta"`
+	LivePostings int          `json:"livePostings"`
+	Threads      int          `json:"threads"`
+	Sets         []runawaySet `json:"sets"`
+}
+
+// runawayHash is the FNV-1a hash of the ids found, in order.
+func runawayHash(ids []uint64) uint64 {
+	h := uint64(14695981039346656037)
+	for _, id := range ids {
+		for b := 0; b < 8; b++ {
+			h ^= (id >> (8 * b)) & 0xff
+			h *= 1099511628211
+		}
+	}
+	return h
+}
+
+func TestRunawaySearches(t *testing.T) {
+	datasetDir, dir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT")
+	if datasetDir == "" || dir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR and PE_OUT given")
+	}
+	const k = 10
+	ctx := context.Background()
+	threads := int(nightEnvInt(t, "PE_THREADS", 8))
+	vecEF := int(nightEnvInt(t, "PE_VEC_EF", 0))
+	vecLimit := int(nightEnvInt(t, "PE_VEC_LIMIT", 0))
+	detail := float64(nightEnvInt(t, "PE_DETAIL", 8))
+	var efs []int
+	for _, s := range strings.Split(nightEnv("PE_EFS", ""), ",") {
+		if s == "" {
+			continue
+		}
+		ef, err := strconv.Atoi(s)
+		require.NoError(t, err, "PE_EFS")
+		efs = append(efs, ef)
+	}
+	queries, truth, trainRows := readNightQueries(t, datasetDir, k)
+	// With PE_DENSE the truth is in doc ids; a vector is still searched by its row.
+	nightTruthIDs(truth, trainRows)
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	p.mu.RLock()
+	g := p.g
+	require.NotNil(t, g, "the index has a base")
+	result := &runawayResult{Dir: dir, Dataset: datasetDir, CacheMode: uc.RQ.CacheMode, Meta: g.meta, Threads: threads}
+	p.mu.RUnlock()
+	result.LivePostings = livePostings(g)
+	require.Equal(t, trainRows, result.Meta.Live, "the rows of the dataset are the vectors of the index")
+
+	// run searches n rows, each by its vector, and keeps what each did.
+	run := func(kind string, ef, n int, vectorOf func(row int, buf []byte) ([]float32, []byte, error),
+		check func(row int, found []uint64) int,
+	) runawaySet {
+		searching := uc
+		searching.EF = ef
+		require.NoError(t, p.UpdateUserConfig(searching, func() {}))
+		loads := make([]uint32, n)
+		rounds := make([]uint16, n)
+		longest := make([]uint16, n)
+		hashes := make([]uint64, n)
+		var keepMu sync.Mutex
+		type kept struct {
+			row     int
+			streak  searchStreak
+			nearest float32
+		}
+		var keep []kept
+		hits := make([]int, threads)
+		errs := make([]error, threads)
+		var next atomic.Int64
+		var done atomic.Int64
+		var wg sync.WaitGroup
+		begin := time.Now()
+		const chunk = 256
+		for worker := 0; worker < threads; worker++ {
+			wg.Add(1)
+			enterrors.GoWrapper(func() {
+				defer wg.Done()
+				var buf []byte
+				for {
+					first := int(next.Add(chunk)) - chunk
+					if first >= n {
+						return
+					}
+					for row := first; row < min(first+chunk, n); row++ {
+						var vec []float32
+						vec, buf, errs[worker] = vectorOf(row, buf)
+						if errs[worker] != nil {
+							return
+						}
+						var stats diskSearchStats
+						var streak searchStreak
+						stats.Streak = &streak
+						p.mu.RLock()
+						found, dists, err := p.g.search(ctx, vec, k, &stats)
+						p.mu.RUnlock()
+						if err != nil {
+							errs[worker] = err
+							return
+						}
+						loads[row] = uint32(stats.Postings)
+						rounds[row] = uint16(min(stats.Rounds, 65535))
+						longest[row] = uint16(min(streak.Longest, 65535))
+						hashes[row] = runawayHash(found)
+						if check != nil {
+							hits[worker] += check(row, found)
+						}
+						if stats.Postings >= 200 {
+							nearest := float32(-1)
+							if len(dists) > 0 {
+								nearest = dists[0]
+							}
+							keepMu.Lock()
+							keep = append(keep, kept{row: row, streak: streak, nearest: nearest})
+							keepMu.Unlock()
+						}
+					}
+					if d := done.Add(chunk); d%(1<<20) < chunk {
+						t.Logf("%s ef %d: %d of %d searched (%s)", kind, ef, d, n, time.Since(begin).Round(time.Second))
+					}
+				}
+			}, logger)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			require.NoError(t, err)
+		}
+
+		set := runawaySet{Kind: kind, EF: ef, Count: n, Seconds: time.Since(begin).Seconds()}
+		total := 0.0
+		for _, l := range loads {
+			total += float64(l)
+		}
+		set.Mean = total / float64(n)
+		if check != nil {
+			all := 0
+			for _, h := range hits {
+				all += h
+			}
+			set.Recall = float64(all) / float64(n*k)
+		}
+		sorted := slices.Clone(loads)
+		slices.Sort(sorted)
+		set.Quantiles = map[string]int{}
+		for _, q := range []float64{0.5, 0.9, 0.99, 0.999, 0.9999, 0.99999} {
+			set.Quantiles[strconv.FormatFloat(q, 'f', -1, 64)] = int(sorted[min(n-1, int(q*float64(n)))])
+		}
+		set.Quantiles["max"] = int(sorted[n-1])
+		set.Over = map[string]int{}
+		for _, over := range []int{100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 10000} {
+			set.Over[strconv.Itoa(over)] = n - sort.Search(n, func(i int) bool { return int(sorted[i]) > over })
+		}
+		set.Longest = map[string]int{}
+		for _, l := range longest {
+			set.Longest[strconv.Itoa(int(l))]++
+		}
+		for _, kk := range keep {
+			if float64(loads[kk.row]) <= detail*set.Mean {
+				continue
+			}
+			set.Detail = append(set.Detail, runawaySearch{
+				Row: uint64(kk.row), Loads: int(loads[kk.row]), Rounds: int(rounds[kk.row]), Longest: kk.streak.Longest,
+				LastImproved: kk.streak.LastImproved, At: slices.Clone(kk.streak.At[:]), Nearest: kk.nearest,
+			})
+		}
+		sort.Slice(set.Detail, func(i, j int) bool { return set.Detail[i].Loads > set.Detail[j].Loads })
+
+		set.Raw = out + "." + kind + "-" + strconv.Itoa(ef) + ".raw"
+		file, err := os.Create(set.Raw)
+		require.NoError(t, err)
+		w := bufio.NewWriterSize(file, 1<<20)
+		var rec [16]byte
+		for i := range loads {
+			binary.LittleEndian.PutUint32(rec[0:], loads[i])
+			binary.LittleEndian.PutUint16(rec[4:], rounds[i])
+			binary.LittleEndian.PutUint16(rec[6:], longest[i])
+			binary.LittleEndian.PutUint64(rec[8:], hashes[i])
+			_, err := w.Write(rec[:])
+			require.NoError(t, err)
+		}
+		require.NoError(t, w.Flush())
+		require.NoError(t, file.Close())
+		t.Logf("%s ef %d: %d searches, mean %.2f loads, p99.9 %d, max %d, %d over 500, %d over %.0f×mean; recall %.4f (%s)",
+			kind, ef, n, set.Mean, set.Quantiles["0.999"], set.Quantiles["max"], set.Over["500"], len(set.Detail), detail,
+			set.Recall, time.Since(begin).Round(time.Second))
+		return set
+	}
+
+	for _, ef := range efs {
+		set := run("queries", ef, len(queries), func(row int, buf []byte) ([]float32, []byte, error) {
+			return queries[row], buf, nil
+		}, func(row int, found []uint64) int {
+			hits := 0
+			for _, want := range truth[row] {
+				if slices.Contains(found, want) {
+					hits++
+				}
+			}
+			return hits
+		})
+		result.Sets = append(result.Sets, set)
+		writeNightJSON(t, out, result)
+	}
+	if vecEF > 0 {
+		n := trainRows
+		if vecLimit > 0 {
+			n = min(n, vecLimit)
+		}
+		var rows []uint64
+		if stride := int(nightEnvInt(t, "PE_VEC_STRIDE", 1)); stride > 1 {
+			for row := 0; row < trainRows && (vecLimit == 0 || len(rows) < vecLimit); row += stride {
+				rows = append(rows, uint64(row))
+			}
+			n = len(rows)
+		} else if path := os.Getenv("PE_ROWS"); path != "" {
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			for row := range uint64(n) {
+				rows = append(rows, row)
+			}
+			for _, line := range strings.Fields(string(raw)) {
+				row, err := strconv.ParseUint(line, 10, 64)
+				require.NoError(t, err, "PE_ROWS")
+				require.Less(t, row, uint64(trainRows), "PE_ROWS")
+				if row >= uint64(n) {
+					rows = append(rows, row)
+				}
+			}
+			n = len(rows)
+		}
+		set := run("vectors", vecEF, n, func(at int, buf []byte) ([]float32, []byte, error) {
+			row := uint64(at)
+			if rows != nil {
+				row = rows[at]
+			}
+			vecs, buf, err := train.read([]uint64{row}, buf)
+			if err != nil {
+				return nil, buf, err
+			}
+			return vecs[0], buf, nil
+		}, nil)
+		if rows != nil {
+			// The detail names a place in rows: give it its row.
+			for i := range set.Detail {
+				set.Detail[i].Row = rows[set.Detail[i].Row]
+			}
+			set.Rows = rows
+		}
+		result.Sets = append(result.Sets, set)
+		writeNightJSON(t, out, result)
+	}
+}

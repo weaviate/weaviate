@@ -1,0 +1,70 @@
+diff --git a/adapters/repos/db/vector/postingedge/disk.go b/adapters/repos/db/vector/postingedge/disk.go
+index bedc3236ad..829fa181aa 100644
+--- a/adapters/repos/db/vector/postingedge/disk.go
++++ b/adapters/repos/db/vector/postingedge/disk.go
+@@ -434,6 +434,39 @@ type diskSearchStats struct {
+ 	MemberTime time.Duration
+ 	EdgeTime   time.Duration
+ 	HaloTime   time.Duration
++	// Streak, when set, follows the rounds that put nothing into the best ef
++	// (measure only: it changes no decision of the search).
++	Streak *searchStreak
++}
++
++// searchStreakMax is the longest streak of rounds that put nothing into the
++// best ef that searchStreak tells the postings at.
++const searchStreakMax = 32
++
++// searchStreak follows, round by round, whether a round put anything into
++// the best ef of the search: the longest run of rounds that put nothing, the
++// postings loaded when each run first reached each length, and those loaded
++// at the end of the last round that put something.
++type searchStreak struct {
++	run, Longest int
++	// At[r-1] is the postings loaded when a run first reached r rounds, 0 if
++	// none did.
++	At [searchStreakMax]int
++	// LastImproved is the postings loaded at the end of the last round that
++	// put something into the best ef.
++	LastImproved int
++}
++
++func (s *searchStreak) round(postings int, improved bool) {
++	if improved {
++		s.run, s.LastImproved = 0, postings
++		return
++	}
++	s.run++
++	s.Longest = max(s.Longest, s.run)
++	if s.run <= searchStreakMax && s.At[s.run-1] == 0 {
++		s.At[s.run-1] = postings
++	}
+ }
+ 
+ // fetchedSearch is the search of the index over postings that are fetched
+@@ -586,18 +619,24 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
+ 	if err := load(sc.batch); err != nil {
+ 		return nil, nil, err
+ 	}
++	limit, loaded := searchLoadLimit(ef), 0
+ 	for {
+ 		if err := ctx.Err(); err != nil {
+ 			return nil, nil, err
+ 		}
+ 		sc.selectBatch(batch)
+-		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() {
++		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() || loaded >= limit {
+ 			break
+ 		}
+ 		stats.Rounds++
++		loaded += len(sc.batch)
++		before, held := stop.worst(), stop.len()
+ 		if err := load(sc.batch); err != nil {
+ 			return nil, nil, err
+ 		}
++		if t := stats.Streak; t != nil {
++			t.round(stats.Postings, stop.worst() < before || stop.len() > held)
++		}
+ 	}
+ 	stats.BlockBytes = stats.MemberBytes + stats.EdgeBytes + stats.HaloBytes
+ 	if stats.Work != nil {

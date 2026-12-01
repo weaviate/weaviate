@@ -1,0 +1,30 @@
+#!/bin/bash
+# The 10M count of the searches that run away on a sample, by the user's
+# order of 2026-12-01 ~08:05 (stop when the normal maximum is stable and some
+# searches ran away; the whole count runs at night behind part 3): the
+# queries over the ef sweep, one vector in 20 at ef 24 (0.95), one in 50 at
+# ef 160 (an insert's). Not timed.
+# Usage: count3.sh <g10s|g10i> [binary]
+set -u
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/runaway
+BIN=${2:-$W/bin/runaway.test}
+OUT=$W/out-$(basename $BIN .test)
+mkdir -p $OUT
+P=$W/src/adapters/repos/db/vector/postingedge
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+G=/Volumes/v40bench/runaway/g10m/index
+mkdir -p /Volumes/v40bench/runaway/g10m
+[ -d $G ] || cp -c -R /Volumes/v40bench/grow10m/index $G
+one() { # name efs vecEF stride
+  date "+== %Y-%m-%d %H:%M:%S $1 ($BIN)"
+  (cd $P && env PE_DATASET=$D10 PE_DIR=$G PE_CACHE=routing PE_OUT=$OUT/$1.json PE_EFS=$2 PE_VEC_EF=$3 \
+    PE_VEC_STRIDE=$4 PE_THREADS=8 $BIN -test.run '^TestRunawaySearches$' -test.v -test.timeout 0 > $OUT/$1.log 2>&1)
+  echo "$1 exit $?"
+  grep -h 'searches, mean' $OUT/$1.log
+}
+case $1 in
+g10s) one g10s 10,16,24,32,48,64,106,160,256,512 24 20 ;;
+g10i) one g10i "" 160 50 ;;
+*) echo "no step $1" ;;
+esac
+date "+== %H:%M:%S done"

@@ -55,13 +55,13 @@
 - **Un lote devuelve sin error con vectores aún en un búfer** (indexado síncrono, desde v1.15.0). Con vectores con nombre pierde los vectores; con coordenadas, también las coordenadas.
 - **El put y el merge de un objeto suelto no vuelcan el índice de las coordenadas:** tras una caída, el objeto está y ningún filtro por rango lo encuentra. Encontrado el 29.
 - **El borrado de un objeto suelto con índice flat deja su vector:** el último borrado antes de la caída. Encontrado el 29.
-- **Fuera de la PR #14089, del índice de posting-edge: una búsqueda de un vector lejos de todo carga casi todo el índice** con el código de rutado de 512 bits (63 vectores y una query de dbpedia, de 1 509 a 2 925 postings de 4 107). Test rojo en `feat/posting-edge-heal` (`248f9b6721`), sin arreglar: la base está congelada y el arreglo cambia la búsqueda. Encontrado el 1 de diciembre.
+- **Fuera de la PR #14089, del índice de posting-edge: una búsqueda de un vector lejos de todo carga casi todo el índice** con el código de rutado de 512 bits (63 vectores y una query de dbpedia, de 1 509 a 2 925 postings de 4 107). Se arregla en la base por orden del usuario: un tope de 600 + 7 × ef postings por búsqueda, que no toca ninguna búsqueda normal medida a 1M ni a 10M. Está en m2 en local (`1f57d60b41`), sin subir. **Al mirarlo salió otro defecto:** vectores lejos de todo que no se alcanzan buscándolos a ellos mismos, y el tope deja sin alcanzar 3 a 5 más de los 63 de 1M. Encontrado el 1 de diciembre.
 
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
 3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide. Cruzar por código completa con las cuatro formas y deja las lecturas en la mitad o menos; siguen las partes 3 y 4. La recomendación de forma llega al cerrar las partes 1 a 4.
-4. **Las búsquedas desbocadas de los vectores lejos de todo:** qué arreglo, y si entra en la base congelada o solo en el prototipo.
+4. **Las búsquedas desbocadas:** si el tope sube ya, o junto con un arreglo de la alcanzabilidad de los vectores lejos de todo (propuesta: una lista de vectores lejanos que toda búsqueda puntúa).
 5. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 6. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
@@ -7328,6 +7328,78 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **Con el ritmo 1** quedan pendientes un 8 % al acabar las llegadas, y aguantan.
 - **Con el ritmo 2,** no aguantan.
 - **W solo cambia la escala** con la regla del lote.
+
+#### La base: las búsquedas desbocadas, lo que se contó, el tope de 600 + 7 × ef y un defecto aparte, los vectores lejos de todo que no se alcanzan (1 de diciembre a las 08:45)
+
+**Estado.**
+- **Contado, con el binario de la base:**
+  - **1M en `routing` y en `none`:** todas las queries y todos los vectores del índice.
+  - **10M:** las 1 000 queries, y por orden del usuario de las 08:05 una muestra de los vectores (1 de cada 20 a ef 24, 1 de cada 50 a ef 160). La cuenta entera de 10M corre esta noche detrás de la parte 3.
+- **El tope, en m2,** commit local `1f57d60b41` sobre el test (`bf6d98b5d2`). **No está subido:** el defecto de alcanzabilidad de abajo va antes al usuario.
+- **El índice de 1M en `none`** se creció esta mañana con el binario de la base: no había ninguno con halo.
+- **Lo que no es la base:** al binario de la medida le añado un contador que no cambia ninguna decisión (si cada ronda metió algo en los ef mejores).
+- **Datos y código** en `testdata/bench/runaway/`.
+
+**Lo contado.** «Desbocada» es cargar más de 20 veces la media de su conjunto, como se pre-registró. «Normal» es todo lo demás. Las cargas cuentan los postings de entrada.
+
+| índice | conjunto | búsquedas | desbocadas | cargan | normal: p99.9 | máximo | el tope a ese ef |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1M `routing` | queries, ef 21 (0.95) | 10 000 | 1 | 2 937 | 125 | 237 | 747 |
+| 1M `routing` | queries, ef 152 (0.99) | 10 000 | 1 | 3 501 | 365 | 561 | 1 664 |
+| 1M `routing` | vectores, ef 21 | 990 000 | 63 | 1 541 a 2 865 | 117 | 261 | 747 |
+| 1M `routing` | vectores, ef 160 (el de un insert) | 990 000 | 63 | 2 853 a 3 533 | 381 | 785 | 1 720 |
+| 1M `none` | queries, ef 21 (0.95) | 10 000 | 1 | 2 953 | 125 | 217 | 747 |
+| 1M `none` | queries, ef 190 (0.99) | 10 000 | 1 | 3 541 | 429 | 649 | 1 930 |
+| 1M `none` | vectores, ef 21 | 990 000 | 63 | 1 517 a 2 869 | 117 | 269 | 747 |
+| 10M | queries, ef 24 (0.95) | 1 000 | 0 | – | 85 | 85 | 768 |
+| 10M | queries, ef 106 (0.99) | 1 000 | 0 | – | 429 | 429 | 1 342 |
+| 10M | 1 de cada 20 vectores, ef 24 | 500 000 | 0 | – | 185 | 485 | 768 |
+| 10M | 1 de cada 50 vectores, ef 160 | 200 000 | 0 | – | 621 | 1 121 | 1 720 |
+
+- **Además, el barrido de las queries con ef de 10 a 512,** en los tres índices: la misma query desbocada a 1M a todos los ef (de 2 629 a 3 745 cargas), y ninguna a 10M.
+- **Las desbocadas son siempre la query 3842 y los mismos 63 vectores.** Los vectores tienen unas 190 coordenadas a 0 exacto; 50 de ellos están en el posting 2041.
+
+**Si afecta a alguna cifra publicada:**
+- **Las de búsqueda, no.** Las medias de cargas, el recall y las latencias publicadas salen de las 1 000 primeras queries. A 1M la 3842 no está entre ellas, y a 10M no se desboca ninguna.
+- **Las de inserts, en menos de un 0.3 %,** estimado y no medido en tiempo. A 1M, los 63 vectores son el 0.29 % de las cargas de la búsqueda de aristas de todos los inserts (ef 160). A 10M, ninguno en la muestra.
+
+**El arreglo: un tope de 600 + 7 × ef postings cargados tras los de entrada,** en los dos bucles de búsqueda: el del índice en disco, que también corre la búsqueda de aristas de un insert, y el del índice en memoria.
+- **B, parar tras R rondas sin meter nada, no sirve.** Las búsquedas normales llegan a rachas de 41 rondas, y la query desbocada a ef 152 se queda en 40: ningún R separa.
+- **A con su forma pre-registrada, c × ef, tampoco** (*mío*, cambio de forma frente al pre-registro). La carga normal más alta, medida en veces ef, baja con ef: de 15.7 a ef 10 a 2.1 a ef 512, a 1M. Un c que no corte a ef bajo deja a ef alto un tope de miles de cargas.
+- **Por eso, una parte fija y otra por ef.** Con el margen de 1.5 sobre el máximo normal de cada conjunto y cada ef medidos, lo que obliga es 10M: 485 cargas a ef 24 y 1 121 a ef 160. De ahí 600 + 7 × ef.
+- **Ninguna búsqueda normal medida llega al tope:** ninguna de 990 000 a 1M en los dos modos, ni de la muestra de 10M. Por construcción, una búsqueda que acaba sola antes del tope no cambia ni de resultado ni de cargas.
+- **Lo que acota a la peor:**
+  - **A ef 21,** de 2 937 a 747 cargas.
+  - **A ef 160,** de 3 533 a 1 720.
+  - **A 1M es una cota floja,** un 18 % del índice a ef 21, porque la marca la cola normal de 10M.
+- **No está estable el máximo de 10M a ef 160:** subió de 969 a 1 121 en el último cuarto de la muestra. La cuenta entera de esta noche lo dice. Si alguna búsqueda normal pasa del tope, el tope se revisa antes de subir.
+- **El test rojo pasa a comprobar el tope.** Sobre un índice de juguete de 2 000 postings:
+  - **sin tope,** la query lejana carga 981 y falla;
+  - **con el tope,** se para en 741, y las cercanas se quedan en 53 como mucho.
+  - **Lo que pedía antes,** cargar como mucho 4 veces lo que una cercana, no lo da el tope: el código de rutado no distingue a sus candidatos.
+
+**Un defecto aparte, encontrado al mirar los dos vectores que no se encontraban a sí mismos** (por encargo del usuario de las 08:10). **Hay vectores del índice que no se alcanzan buscándolos a ellos mismos.**
+- **Los dos, las filas 669617 y 441528,** están en el posting 2041. Su vector guardado es exactamente la fila. Con el código completo, cargando todos los postings de golpe, se encuentran los dos en el puesto 0.
+- **Su posting no se alcanza por centroide.** Uno está a 0.99–1.01 de todos los centroides; el otro, a 0.91–0.93.
+  - **Por distancia exacta,** su centroide es el número 121 y el 691 de 4 107.
+  - **El grafo de centroides** elige centroides de los puestos 40 a 885.
+- **Tampoco por aristas:** ningún posting cargado tiene una arista hacia ellos; si la tuviera, el código los pondría los primeros. Nadie los tiene de vecino.
+- **Sin tope,** a ef 21 no se encuentran tras cargar 2 300 postings. A ef 64 y 160, sí, tras 2 600 a 2 900 de 4 107.
+
+| los 63 vectores desbocados de 1M, `routing` | ef 21 | ef 64 | ef 160 |
+| --- | --- | --- | --- |
+| se encuentran a sí mismos, sin tope | 61 | 63 | 63 |
+| con el tope de 600 + 7 × ef | 58 | 59 | 60 |
+
+- **En `none`,** sin tope, los 63 se encuentran a ef 21.
+- **Lo que propongo** (*mío*, sin escribir): una lista de vectores lejanos. Serían los que quedan lejos del centroide de su posting, y toda búsqueda puntúa su código además de lo que carga. A 1M serían unos 63, de coste despreciable por query. Se alcanzarían con tope y sin él. Falta fijar el umbral de «lejos» y contar cuántos serían a 10M.
+- **El usuario decide** si el tope sube ya, o junto con este arreglo.
+
+**Frente a lo que esperaba.**
+- **A,** sí, aunque con otra forma.
+- **A 10M, entre 0.001 y 0.01 % de vectores desbocados:** ninguno en 500 000, por debajo. Tampoco ninguna query.
+- **En `none`, lo mismo que en `routing`:** sí, salvo que allí los 63 se encuentran a sí mismos.
+- **Las cifras publicadas, sin desbocadas:** sí.
 
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 

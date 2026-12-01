@@ -1,0 +1,33 @@
+#!/bin/bash
+# Second pass of the count of the searches that run away (bench-report.md of
+# feat/posting-edge-index, 2026-12-01): the queries over a sweep of ef, to
+# see how the loads of a normal search grow with ef (the shape of the cap),
+# and the vectors at the ef of an insert's search for its edges (160, the
+# default efConstruction). Not timed.
+# Usage: count2.sh <step> [binary]   steps: sweep1m, sweep10m, sweepn1m, ins1m, ins10m, insn1m
+set -u
+W=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/runaway
+BIN=${2:-$W/bin/runaway.test}
+OUT=$W/out-$(basename $BIN .test)
+mkdir -p $OUT
+P=$W/src/adapters/repos/db/vector/postingedge
+D1=$HOME/Documents/datasets/dbpedia-openai-1000k-angular.bin
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+SWEEP=10,16,32,48,64,96,128,160,256,512
+one() { # name dataset dir cache efs vecEF vecLimit dense
+  date "+== %Y-%m-%d %H:%M:%S $1 ($BIN)"
+  (cd $P && env ${8:+PE_DENSE=1} PE_DATASET=$2 PE_DIR=$3 PE_CACHE=$4 PE_OUT=$OUT/$1.json PE_EFS=$5 PE_VEC_EF=$6 \
+    PE_VEC_LIMIT=$7 PE_THREADS=8 $BIN -test.run '^TestRunawaySearches$' -test.v -test.timeout 0 > $OUT/$1.log 2>&1)
+  echo "$1 exit $?"
+  grep -h 'searches, mean' $OUT/$1.log
+}
+case $1 in
+sweep1m) one sweep1m $D1 /Volumes/v40bench/runaway/r1m/index routing $SWEEP 0 0 dense ;;
+sweep10m) one sweep10m $D10 /Volumes/v40bench/runaway/g10m/index routing $SWEEP 0 0 ;;
+sweepn1m) one sweepn1m $D1 /Volumes/v40bench/runaway/n1m/index none $SWEEP 0 0 dense ;;
+ins1m) one ins1m $D1 /Volumes/v40bench/runaway/r1m/index routing "" 160 0 dense ;;
+ins10m) one ins10m $D10 /Volumes/v40bench/runaway/g10m/index routing "" 160 1000000 ;;
+insn1m) one insn1m $D1 /Volumes/v40bench/runaway/n1m/index none "" 160 0 dense ;;
+*) echo "no step $1" ;;
+esac
+date "+== %H:%M:%S done"

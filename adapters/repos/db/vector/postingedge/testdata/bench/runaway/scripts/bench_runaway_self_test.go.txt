@@ -1,0 +1,193 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"context"
+	"os"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// TestRunawaySelf looks at vectors of the index that do not find themselves
+// when searched by their own vector (bench-report.md of
+// feat/posting-edge-index, 2026-12-01, the user's order of ~08:10): for each
+// row of PE_SELF_ROWS, its doc id and posting; whether the vector the index
+// stored is the row; at every ef of PE_EFS, whether the search loads its
+// posting, when, and whether it finds the vector; and the search entered at
+// every live posting at once, which scores every member by the full code and
+// rescores, as a flat search over the codes. Not timed; PE_NO_LIMIT lifts the
+// limit of loads to see the search as it was.
+func TestRunawaySelf(t *testing.T) {
+	datasetDir, dir, rowsEnv := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_SELF_ROWS")
+	if datasetDir == "" || dir == "" || rowsEnv == "" {
+		t.Skip("no PE_DATASET, PE_DIR and PE_SELF_ROWS given")
+	}
+	const k = 10
+	ctx := context.Background()
+	var efs []int
+	for _, s := range strings.Split(nightEnv("PE_EFS", "21,160"), ",") {
+		ef, err := strconv.Atoi(s)
+		require.NoError(t, err, "PE_EFS")
+		efs = append(efs, ef)
+	}
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+	place := make([]uint64, train.rows)
+	for i := range place {
+		place[i] = uint64(i)
+	}
+	if os.Getenv("PE_DENSE") != "" {
+		for at, row := range nightOrder(train.rows) {
+			place[row] = uint64(at)
+		}
+	}
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	provider := distancer.NewCosineDistanceProvider()
+
+	p.mu.RLock()
+	g := p.g
+	var all []uint64
+	seen := map[uint32]bool{}
+	for docID, live := range g.live {
+		if q := g.st.side.postingOf[docID]; live && q != unplaced && !seen[q] {
+			seen[q] = true
+			all = append(all, uint64(q))
+		}
+	}
+	p.mu.RUnlock()
+	slices.Sort(all)
+	t.Logf("%d live postings; the limit of loads is %s", len(all), map[bool]string{true: "lifted", false: "on"}[searchLoadUnlimited])
+
+	for _, s := range strings.Split(rowsEnv, ",") {
+		row, err := strconv.ParseUint(s, 10, 64)
+		require.NoError(t, err, "PE_SELF_ROWS")
+		vecs, _, err := train.read([]uint64{row}, nil)
+		require.NoError(t, err)
+		vec := distancer.Normalize(vecs[0])
+		docID := place[row]
+		zeros := 0
+		for _, x := range vecs[0] {
+			if x == 0 {
+				zeros++
+			}
+		}
+
+		p.mu.RLock()
+		own, live := g.st.side.postingOf[docID], g.live[docID]
+		_, stored, errStored := g.exact(docID, nil, nil)
+		p.mu.RUnlock()
+		storedDist := float32(-1)
+		if errStored == nil {
+			storedDist, err = provider.SingleDist(vec, distancer.Normalize(stored))
+			require.NoError(t, err)
+		}
+		t.Logf("row %d: doc id %d, live %v, posting %d, %d coordinates at 0; the stored vector at %.6f of the row (err %v)",
+			row, docID, live, own, zeros, storedDist, errStored)
+
+		for _, ef := range efs {
+			searching := uc
+			searching.EF = ef
+			require.NoError(t, p.UpdateUserConfig(searching, func() {}))
+			stats := diskSearchStats{KeepLoaded: true}
+			p.mu.RLock()
+			found, dists, err := p.g.search(ctx, vecs[0], k, &stats)
+			p.mu.RUnlock()
+			require.NoError(t, err)
+			at := slices.Index(stats.Loaded, own)
+			first := float32(-1)
+			if len(dists) > 0 {
+				first = dists[0]
+			}
+			t.Logf("  ef %d: %d postings loaded in %d rounds; its posting loaded %v (at %d of the load order); found itself %v; nearest %.4f",
+				ef, stats.Postings, stats.Rounds, at >= 0, at, slices.Contains(found, docID), first)
+		}
+
+		// Entered at every live posting: every member scored by the full
+		// code, the best rescored.
+		stats := diskSearchStats{}
+		p.mu.RLock()
+		found, dists, err := p.g.searcher().run(ctx, vecs[0], k, all, &stats)
+		p.mu.RUnlock()
+		require.NoError(t, err)
+		rank := slices.Index(found, docID)
+		t.Logf("  every posting loaded at once (%d): found itself %v (rank %d); nearest %.4f, then %v",
+			stats.Postings, rank >= 0, rank, dists[0], dists[1:min(4, len(dists))])
+
+		// Its distance to the centroid of its posting against the nearest
+		// centroids, as the entry of a search finds them.
+		p.mu.RLock()
+		nearest, err := g.st.centroids.nearest(ctx, vec, 8)
+		p.mu.RUnlock()
+		require.NoError(t, err)
+		// Every live centroid by its distance to the vector: where its own
+		// posting ranks, and where the graph's nearest do.
+		type byDist struct {
+			p uint64
+			d float32
+		}
+		var ranked []byDist
+		p.mu.RLock()
+		for _, q := range all {
+			c, err := g.st.centroids.vector(uint32(q))
+			require.NoError(t, err)
+			d, err := provider.SingleDist(vec, distancer.Normalize(c))
+			require.NoError(t, err)
+			ranked = append(ranked, byDist{p: q, d: d})
+		}
+		p.mu.RUnlock()
+		sort.Slice(ranked, func(i, j int) bool { return ranked[i].d < ranked[j].d })
+		rankOf := func(q uint64) (int, float32) {
+			for i, r := range ranked {
+				if r.p == q {
+					return i, r.d
+				}
+			}
+			return -1, 0
+		}
+		ownRank, ownDist := rankOf(uint64(own))
+		var graph []string
+		for _, q := range nearest {
+			r, d := rankOf(q)
+			graph = append(graph, strconv.FormatUint(q, 10)+"@"+strconv.Itoa(r)+":"+strconv.FormatFloat(float64(d), 'f', 4, 32))
+		}
+		t.Logf("  its posting %d is centroid number %d by distance (%.4f); the nearest is %d at %.4f, the 8th at %.4f; the graph's 8 (posting@rank:distance): %v",
+			own, ownRank, ownDist, ranked[0].p, ranked[0].d, ranked[7].d, graph)
+		sort.Slice(nearest, func(i, j int) bool { return nearest[i] < nearest[j] })
+		t.Logf("  its posting among the 8 nearest centroids of the graph: %v", slices.Contains(nearest, uint64(own)))
+	}
+}
