@@ -56,13 +56,17 @@
 - **Un lote devuelve sin error con vectores aún en un búfer** (indexado síncrono, desde v1.15.0). Con vectores con nombre pierde los vectores; con coordenadas, también las coordenadas.
 - **El put y el merge de un objeto suelto no vuelcan el índice de las coordenadas:** tras una caída, el objeto está y ningún filtro por rango lo encuentra. Encontrado el 29.
 - **El borrado de un objeto suelto con índice flat deja su vector:** el último borrado antes de la caída. Encontrado el 29.
-- **Fuera de la PR #14089, del índice de posting-edge: una búsqueda de un vector lejos de todo carga casi todo el índice** con el código de rutado de 512 bits (63 vectores y una query de dbpedia, de 1 509 a 2 925 postings de 4 107). Se arregla en la base por orden del usuario: un tope de 600 + 7 × ef postings por búsqueda, que no toca ninguna búsqueda normal medida a 1M ni a 10M. Está en m2 en local (`1f57d60b41`), sin subir. **Al mirarlo salió otro defecto:** vectores lejos de todo que no se alcanzan buscándolos a ellos mismos, y el tope deja sin alcanzar 3 a 5 más de los 63 de 1M. Encontrado el 1 de diciembre.
+- **Fuera de la PR #14089, del índice de posting-edge: una búsqueda de un vector lejos de todo carga casi todo el índice** con el código de rutado de 512 bits (63 vectores y una query de dbpedia, de 1 509 a 2 925 postings de 4 107). Se arregla en la base por orden del usuario: un tope de 600 + 7 × ef postings por búsqueda, que no toca ninguna búsqueda normal medida a 1M ni a 10M. Está subido en m2 (`dd84eebdf2`) y propagado a integración, backup y none-direct. **Al mirarlo salió otro defecto:** vectores lejos de todo que no se alcanzan buscándolos a ellos mismos, y el tope deja sin alcanzar 3 a 5 más de los 63 de 1M. Encontrado el 1 de diciembre; tiene test rojo, en local, y un diseño sin código.
 
 **Para decidir.**
 1. **La palanca del split,** encendida por defecto en `next` por la orden del 29, con una tirada alta más a la vista después: dejarla o apagarla (una línea).
 2. **El insert en dos tiempos:** cerrarlo, o pedir el diseño en una página pese a la puerta.
 3. **La mejora por bloques:** en investigación desde el 30 por orden del usuario. El prototipo solo sigue si alguna forma completa la calidad en régimen sostenido. A 1M completan dos. La variante por demanda no gana a los bloques por centroide. Cruzar por código completa con las cuatro formas y deja las lecturas en la mitad o menos. La parte 4 a 1M está hecha; la parte 3 corre la noche del 1 al 2. La recomendación de forma llega al cerrar las partes 1 a 4.
-4. **Las búsquedas desbocadas:** si el tope sube ya, o junto con un arreglo de la alcanzabilidad de los vectores lejos de todo (propuesta: una lista de vectores lejanos que toda búsqueda puntúa).
+4. **Los vectores que no se alcanzan buscándolos a ellos mismos:**
+   - si se escribe la lista de vectores lejanos como está diseñada: a 3 veces la mediana, 63 a 1M y ninguno a 10M;
+   - en `none`, si la lista se guarda en disco o se rehace en segundo plano;
+   - y dónde va su test rojo, hoy en local.
+   El tope ya está subido.
 5. **`next` hacia la base:** qué palancas pasan a la base congelada, y cuándo.
 6. **La PR #14089:** sigue en borrador por orden del usuario; ahora lleva tres arreglos y habría que decidir si va junta o partida, y frente a la #14054, con la que choca en dos líneas.
 
@@ -7337,6 +7341,10 @@ El 3 va en la sección del veredicto, añadido con su hora.
   - **1M en `routing` y en `none`:** todas las queries y todos los vectores del índice.
   - **10M:** las 1 000 queries, y por orden del usuario de las 08:05 una muestra de los vectores (1 de cada 20 a ef 24, 1 de cada 50 a ef 160). La cuenta entera de 10M corre esta noche detrás de la parte 3.
 - **El tope, en m2,** commit local `1f57d60b41` sobre el test (`bf6d98b5d2`). **No está subido:** el defecto de alcanzabilidad de abajo va antes al usuario.
+- **Puesto al día a las 11:20.** El usuario decidió que el tope suba como arreglo propio, tras la parte 4 y con los tests enteros de m2. Su commit dice que deja sin encontrarse 3 a 5 de los 63 lejanos de 1M, y que eso es otro defecto con su propio arreglo.
+  - **Subido en m2** como `dd84eebdf2` (el mismo cambio que `1f57d60b41`, con el mensaje que pidió).
+  - **Propagado:** integración `ec322479c0`, backup `a111380658` y none-direct `acb39edfd8`.
+  - **En cada rama pasaron** los tests del paquete con `-race`, los de integración de `PostingEdge` del paquete `db`, el lint y el de goroutines.
 - **El índice de 1M en `none`** se creció esta mañana con el binario de la base: no había ninguno con halo.
 - **Lo que no es la base:** al binario de la medida le añado un contador que no cambia ninguna decisión (si cada ronda metió algo en los ef mejores).
 - **Datos y código** en `testdata/bench/runaway/`.
@@ -7394,7 +7402,7 @@ El 3 va en la sección del veredicto, añadido con su hora.
 
 - **En `none`,** sin tope, los 63 se encuentran a ef 21.
 - **Lo que propongo** (*mío*, sin escribir): una lista de vectores lejanos. Serían los que quedan lejos del centroide de su posting, y toda búsqueda puntúa su código además de lo que carga. A 1M serían unos 63, de coste despreciable por query. Se alcanzarían con tope y sin él. Falta fijar el umbral de «lejos» y contar cuántos serían a 10M.
-- **El usuario decide** si el tope sube ya, o junto con este arreglo.
+- **El usuario decide** si el tope sube ya, o junto con este arreglo. *Decidido:* sube ya, como arreglo propio (arriba, 11:20). El test rojo y el diseño de la lista van en su propia sección.
 
 **Frente a lo que esperaba.**
 - **A,** sí, aunque con otra forma.
