@@ -78,7 +78,7 @@ jobs:
 
       - name: Upload SARIF file
         if: always() && steps.vuln-scan.outputs.exit_code != 1
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
         with:
           sarif_file: results/image.sarif
 
@@ -221,7 +221,7 @@ jobs:
 
       - name: Upload SARIF file
         if: always() && steps.vuln-scan.outputs.exit_code != 1
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
         with:
           sarif_file: results/image.sarif
 
@@ -585,6 +585,10 @@ jobs:
             test: "--only-module-text2vec-cohere"
           - name: "reranker-cohere"
             test: "--only-module-reranker-cohere"
+          - name: "reranker-typesafeai"
+            test: "--only-module-reranker-typesafeai"
+          - name: "reranker-openai"
+            test: "--only-module-reranker-openai"
           - name: "text2vec-voyageai"
             test: "--only-module-text2vec-voyageai"
           - name: "multi2vec-voyageai"
@@ -655,6 +659,7 @@ jobs:
           JINAAI_APIKEY: ${{ secrets.JINAAI_APIKEY }}
           DIGITALOCEAN_APIKEY: ${{ secrets.DIGITALOCEAN_APIKEY }}
           META_APIKEY: ${{ secrets.META_APIKEY }}
+          TYPESAFEAI_APIKEY: ${{ secrets.TYPESAFEAI_APIKEY }}
         run: ./test/run.sh ${{ matrix.test }}
   Acceptance-Tests:
     name: acceptance (${{ matrix.name }})
@@ -670,6 +675,10 @@ jobs:
             test: "--acceptance-only-fast-group-2"
           - name: "fast-group-3"
             test: "--acceptance-only-fast-group-3"
+          - name: "fast-group-4"
+            test: "--acceptance-only-fast-group-4"
+          - name: "fast-group-5"
+            test: "--acceptance-only-fast-group-5"
           - name: "fast-group-6"
             test: "--acceptance-only-fast-group-6"
           - name: "graphql"
@@ -704,6 +713,8 @@ jobs:
             test: "--acceptance-go-client-only-fast-group-2"
           - name: "go-client-group-3"
             test: "--acceptance-go-client-only-fast-group-3"
+          - name: "python"
+            test: "--acceptance-only-python"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -716,8 +727,6 @@ jobs:
           password: ${{secrets.DOCKER_PASSWORD}}
       - name: Acceptance tests
         env:
-          WCS_DUMMY_CI_PW: ${{ secrets.WCS_DUMMY_CI_PW }}
-          WCS_DUMMY_CI_PW_2: ${{ secrets.WCS_DUMMY_CI_PW_2 }}
           REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
         run: ./test/run.sh ${{ matrix.test }}
   Acceptance-Tests-4-cores:
@@ -737,10 +746,6 @@ jobs:
             test: "--acceptance-go-client-named-vectors-single-node"
           - name: "vector-cluster"
             test: "--acceptance-go-client-named-vectors-cluster"
-          - name: "fast-group-4"
-            test: "--acceptance-only-fast-group-4"
-          - name: "fast-group-5"
-            test: "--acceptance-only-fast-group-5"
           - name: "distributed-tasks"
             test: "--acceptance-distributed-tasks"
           - name: "compaction"
@@ -753,8 +758,6 @@ jobs:
             test: "--acceptance-self-recovery-lazy"
           - name: "self-recovery-intact"
             test: "--acceptance-self-recovery-intact"
-          - name: "python"
-            test: "--acceptance-only-python"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -778,7 +781,7 @@ jobs:
         env:
           MATRIX_TEST: ${{ matrix.name }}
         run: |
-          if [[ "$MATRIX_TEST" == "replica-slow" || "$MATRIX_TEST" == "replica-slow-grpc" || "$MATRIX_TEST" == "fast-group-4" || "$MATRIX_TEST" == "fast-group-5" || "$MATRIX_TEST" == "recovery" || "$MATRIX_TEST" == "self-recovery" || "$MATRIX_TEST" == "self-recovery-lazy" || "$MATRIX_TEST" == "self-recovery-intact" || "$MATRIX_TEST" == "distributed-tasks" || "$MATRIX_TEST" == "compaction" ]]; then
+          if [[ "$MATRIX_TEST" == "replica-slow" || "$MATRIX_TEST" == "replica-slow-grpc" || "$MATRIX_TEST" == "recovery" || "$MATRIX_TEST" == "self-recovery" || "$MATRIX_TEST" == "self-recovery-lazy" || "$MATRIX_TEST" == "self-recovery-intact" || "$MATRIX_TEST" == "distributed-tasks" || "$MATRIX_TEST" == "compaction" ]]; then
             echo "test_timeout_minutes=45" >> $GITHUB_ENV
           else
             echo "test_timeout_minutes=15" >> $GITHUB_ENV
@@ -841,6 +844,8 @@ jobs:
             test: "--acceptance-reindex-multinode-scale"
           - name: "multinode-changetok"
             test: "--acceptance-reindex-multinode-changetok"
+          - name: "multinode-postops"
+            test: "--acceptance-reindex-multinode-postops"
           - name: "singlenode-a"
             test: "--acceptance-reindex-singlenode-a"
           - name: "singlenode-b"
@@ -1028,7 +1033,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           install-only: true
       - name: goreleaser

@@ -365,6 +365,7 @@ func (f *FakeRemoteClient) SearchShard(ctx context.Context, hostName, indexName,
 	filters *filters.LocalFilter, _ *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
 	properties []string,
+	_ *searchparams.VectorIndexParams,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	return nil, nil, nil, nil
 }
@@ -414,12 +415,6 @@ func (f *FakeRemoteClient) GetShardStatus(ctx context.Context,
 		return "", errors.New(NodeUnresponsive)
 	}
 	return status, nil
-}
-
-func (f *FakeRemoteClient) UpdateShardStatus(ctx context.Context, hostName, indexName, shardName,
-	targetStatus string, schemaVersion uint64,
-) error {
-	return nil
 }
 
 func (f *FakeRemoteClient) PutFile(ctx context.Context, hostName, indexName, shardName,

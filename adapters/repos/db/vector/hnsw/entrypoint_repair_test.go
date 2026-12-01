@@ -75,7 +75,7 @@ func newEntrypointRepairIndex(t *testing.T, commitLogger MakeCommitLogger, gone 
 		VectorCacheMaxObjects: 100000,
 	}, cyclemanager.NewCallbackGroupNoop(), store)
 	require.NoError(t, err)
-	t.Cleanup(func() { index.Drop(ctx, false) })
+	t.Cleanup(func() { index.Drop(ctx) })
 	// all on level 0, so the descent cannot hop past the broken entrypoint
 	index.randFunc = func() float64 { return 0.5 }
 
@@ -107,7 +107,7 @@ func TestEntrypointRepair_GlobalEntrypointUnderMaintenance(t *testing.T) {
 
 	assert.Equal(t, originalEntrypoint, index.getEntrypoint(), "an entrypoint under maintenance is not replaced")
 	assert.Equal(t, persisted, commitLogger.setEntrypointCalls.Load(), "nothing to persist")
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 }
@@ -135,7 +135,7 @@ func TestEntrypointRepair_DeadEntrypoint(t *testing.T) {
 	assert.True(t, index.hasTombstone(originalEntrypoint), "the dead entrypoint is tombstoned")
 	assert.False(t, index.hasTombstone(repaired))
 	assert.Equal(t, persisted+1, commitLogger.setEntrypointCalls.Load(), "one repair persisted")
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 	assert.NotContains(t, ids, originalEntrypoint)
@@ -173,7 +173,7 @@ func TestEntrypointRepair_AllNodesUnderMaintenance(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("insert did not terminate while every node was under maintenance")
 	}
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 }
@@ -207,7 +207,7 @@ func TestEntrypointRepair_ConcurrentRepairAlreadyChanged(t *testing.T) {
 		VectorCacheMaxObjects: 100000,
 	}, cyclemanager.NewCallbackGroupNoop(), store)
 	require.NoError(t, err)
-	defer index.Drop(ctx, false)
+	defer index.Drop(ctx)
 
 	// Insert initial nodes
 	for i := 0; i < len(vectors); i++ {

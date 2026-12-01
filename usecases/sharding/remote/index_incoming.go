@@ -69,6 +69,7 @@ type IndexIncomingRepo interface {
 		filters *filters.LocalFilter, keywordRanking *searchparams.KeywordRanking,
 		sort []filters.Sort, cursor *filters.Cursor, groupBy *searchparams.GroupBy,
 		additional additional.Properties, targetCombination *dto.TargetCombination, properties []string,
+		vectorIndexParams *searchparams.VectorIndexParams,
 	) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error)
 	IncomingAggregate(ctx context.Context, shardName string,
 		params aggregation.Params, modules interface{}) (*aggregation.Result, error)
@@ -79,7 +80,6 @@ type IndexIncomingRepo interface {
 		uuids []strfmt.UUID, deletionTime time.Time, dryRun bool, schemaVersion uint64) objects.BatchSimpleObjects
 	IncomingGetShardQueueSize(ctx context.Context, shardName string) (int64, error)
 	IncomingGetShardStatus(ctx context.Context, shardName string) (string, error)
-	IncomingUpdateShardStatus(ctx context.Context, shardName, targetStatus string, schemaVersion uint64) error
 	IncomingOverwriteObjects(ctx context.Context, shard string,
 		vobjects []*objects.VObject) ([]types.RepairResponse, error)
 	IncomingDigestObjects(ctx context.Context, shardName string,
@@ -227,7 +227,7 @@ func (rii *IndexIncoming) Search(ctx context.Context, indexName, shardName strin
 	vectors []models.Vector, targetVectors []string, distance float32, limit int, filters *filters.LocalFilter,
 	keywordRanking *searchparams.KeywordRanking, sort []filters.Sort, cursor *filters.Cursor,
 	groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
-	properties []string,
+	properties []string, vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
 	if index == nil {
@@ -235,7 +235,7 @@ func (rii *IndexIncoming) Search(ctx context.Context, indexName, shardName strin
 	}
 
 	return index.IncomingSearch(
-		ctx, shardName, vectors, targetVectors, distance, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, properties)
+		ctx, shardName, vectors, targetVectors, distance, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, properties, vectorIndexParams)
 }
 
 func (rii *IndexIncoming) Aggregate(ctx context.Context, indexName, shardName string,
@@ -291,17 +291,6 @@ func (rii *IndexIncoming) GetShardStatus(ctx context.Context,
 	}
 
 	return index.IncomingGetShardStatus(ctx, shardName)
-}
-
-func (rii *IndexIncoming) UpdateShardStatus(ctx context.Context,
-	indexName, shardName, targetStatus string, schemaVersion uint64,
-) error {
-	index, err := rii.IndexForIncomingWrite(ctx, indexName, schemaVersion)
-	if err != nil {
-		return err
-	}
-
-	return index.IncomingUpdateShardStatus(ctx, shardName, targetStatus, schemaVersion)
 }
 
 func (rii *IndexIncoming) FilePutter(ctx context.Context,
