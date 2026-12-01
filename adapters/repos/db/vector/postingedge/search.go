@@ -263,6 +263,11 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 			return nil, nil, err
 		}
 	}
+	// The vectors far from every centroid, whatever the search loads
+	// (far.go).
+	if err := search.scoreFar(); err != nil {
+		return nil, nil, err
+	}
 
 	limit, loaded := searchLoadLimit(ef), 0
 	for {
@@ -415,6 +420,11 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 	sc.memberDist = sc.memberDist[:0]
 	deleted := s.st.deleted
 	asSources := s.st.deletedAsSources
+	// A member of the list of far vectors was scored as a candidate already
+	// (scoreFar): here it is a source like any other, and not a candidate
+	// twice.
+	far := s.st.far
+	farHere := far.inPosting(p)
 	skipped := 0
 	for i, docID := range post.docIDs {
 		gone := deleted != nil && deleted[post.key(i)]
@@ -430,6 +440,9 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 		sc.memberDist = append(sc.memberDist, dist)
 		if gone {
 			// A source like any other, and no candidate.
+			continue
+		}
+		if farHere && far.holds(post.key(i)) {
 			continue
 		}
 		sc.pool.push(docID, dist)

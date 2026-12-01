@@ -43,8 +43,8 @@ import (
 // as many with the limit as without it: their searches stop by themselves
 // before they reach it.
 //
-// Red: it pins the defect, which the limit worsens at 1M and does not cause.
-// Its fix is a separate change.
+// The list of far vectors (far.go) fixes it: every search scores the vectors
+// far from the centroid of their posting, whatever it loads.
 func TestSearchOfAFarVectorFindsItself(t *testing.T) {
 	const (
 		k    = 10
