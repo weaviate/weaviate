@@ -524,3 +524,26 @@ func TestDetachedReloadIsNotStartedForADoneContext(t *testing.T) {
 	require.Zero(t, calls.Load())
 	require.Nil(t, f.lazy.currentShard())
 }
+
+func TestReloadPanicReachesTheWaitersAndIsNotCached(t *testing.T) {
+	f := newIdleUnloadedFixture(t)
+	var panicked atomic.Bool
+	hook := func() error {
+		if panicked.CompareAndSwap(false, true) {
+			panic("injected load panic")
+		}
+		return nil
+	}
+	f.loadHook.hook.Store(&hook)
+	shard, release, err := f.index.GetShard(testCtx(), f.name)
+	release()
+	require.ErrorIs(t, err, errReloadFlightPanicked)
+	require.Nil(t, shard)
+	require.Nil(t, currentReload(f.lazy))
+	require.Nil(t, f.lazy.currentShard())
+
+	shard, release, err = f.index.GetShard(testCtx(), f.name)
+	require.NoError(t, err)
+	require.Same(t, f.lazy, shard)
+	release()
+}
