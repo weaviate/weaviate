@@ -397,13 +397,14 @@ func TestNewFromJSONDump_KeepsLevelsAndLinks(t *testing.T) {
 }
 
 func TestVertex_NoConnectionsCopy(t *testing.T) {
-	// copying a Connections into a vertex resets its level and maintenance flag;
+	// assigning a vertex's connections resets its level and maintenance flag;
 	// go vet misses a copy of a call's result such as *packedconn.NewWithData(b)
+	// and a fresh value such as packedconn.Connections{}
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 
 	fset := token.NewFileSet()
-	var copies []string
+	var assigns []string
 	for _, name := range files {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		require.NoError(t, err)
@@ -411,29 +412,21 @@ func TestVertex_NoConnectionsCopy(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.AssignStmt:
-				for i, lhs := range n.Lhs {
-					sel, ok := lhs.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "connections" || i >= len(n.Rhs) {
-						continue
-					}
-					if _, ok := n.Rhs[i].(*ast.StarExpr); ok {
-						copies = append(copies, fset.Position(n.Pos()).String())
+				for _, lhs := range n.Lhs {
+					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "connections" {
+						assigns = append(assigns, fset.Position(n.Pos()).String())
 					}
 				}
 			case *ast.KeyValueExpr:
-				key, ok := n.Key.(*ast.Ident)
-				if !ok || key.Name != "connections" {
-					return true
-				}
-				if _, ok := n.Value.(*ast.StarExpr); ok {
-					copies = append(copies, fset.Position(n.Pos()).String())
+				if key, ok := n.Key.(*ast.Ident); ok && key.Name == "connections" {
+					assigns = append(assigns, fset.Position(n.Pos()).String())
 				}
 			}
 			return true
 		})
 	}
 
-	assert.Empty(t, copies, "use vertexWithConnections or Connections.TakeFrom")
+	assert.Empty(t, assigns, "use vertexWithConnections or Connections.TakeFrom")
 }
 
 func TestVertex_Size(t *testing.T) {
