@@ -1487,3 +1487,68 @@ func TestValidateData(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateData_AcceptsEveryWritePath(t *testing.T) {
+	// one value per width, from 2 to 8 bytes
+	values := []uint64{1, 1 << 20, 1 << 30, 1 << 36, 1 << 60}
+	many := make([]uint64, 5000)
+	for i := range many {
+		many[i] = uint64(i)
+	}
+
+	tests := []struct {
+		name  string
+		write func(c *Connections)
+	}{
+		{name: "ReplaceLayer at each width", write: func(c *Connections) {
+			for i, v := range values {
+				c.ReplaceLayer(uint8(i), []uint64{v, 2, 3})
+			}
+		}},
+		{name: "InsertAtLayer widening each time", write: func(c *Connections) {
+			for _, v := range values {
+				c.InsertAtLayer(v, 0)
+			}
+		}},
+		{name: "InsertAtLayer past 4095 links", write: func(c *Connections) {
+			for _, v := range many {
+				c.InsertAtLayer(v, 0)
+			}
+		}},
+		{name: "BulkInsertAtLayer into an empty layer", write: func(c *Connections) {
+			c.BulkInsertAtLayer(values, 2)
+		}},
+		{name: "BulkInsertAtLayer at the same width", write: func(c *Connections) {
+			c.BulkInsertAtLayer([]uint64{1, 2}, 0)
+			c.BulkInsertAtLayer([]uint64{3, 4}, 0)
+		}},
+		{name: "BulkInsertAtLayer widening", write: func(c *Connections) {
+			c.BulkInsertAtLayer([]uint64{1, 2}, 0)
+			c.BulkInsertAtLayer([]uint64{1 << 40}, 0)
+		}},
+		{name: "BulkInsertAtLayer past 4095 links", write: func(c *Connections) {
+			c.BulkInsertAtLayer(many[:4000], 0)
+			c.BulkInsertAtLayer(many[4000:], 0)
+		}},
+		{name: "ClearLayer", write: func(c *Connections) {
+			c.ReplaceLayer(1, values)
+			c.ClearLayer(1)
+		}},
+		{name: "inserts into loaded layers", write: func(c *Connections) {
+			c.ReplaceLayer(0, []uint64{1, 2})
+			c.ReplaceLayer(1, []uint64{1 << 20})
+			*c = *NewWithData(c.Data())
+			c.InsertAtLayer(3, 0)
+			c.InsertAtLayer(1<<40, 1)
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := NewWithMaxLayer(0)
+			require.NoError(t, err)
+			tt.write(c)
+			require.NoError(t, ValidateData(c.Data()))
+		})
+	}
+}
