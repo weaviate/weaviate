@@ -57,10 +57,11 @@ func (tr *Transport) Requests() []*http.Request {
 	return append([]*http.Request(nil), tr.requests...)
 }
 
-// InstallAsDefault makes tr http.DefaultTransport until the test ends, for a
-// module whose client is out of reach. Call it before the module's New, which
-// reads http.DefaultTransport through modulecomponents.NewBaseHttpClient.
+// InstallAsDefault makes tr http.DefaultTransport until the test ends. Call it
+// before the module's New, which reads it through NewBaseHttpClient. It turns
+// off MODULES_VALIDATE_BASE_URL, whose SSRF check needs an *http.Transport.
 func (tr *Transport) InstallAsDefault(t *testing.T) {
+	t.Setenv("MODULES_VALIDATE_BASE_URL", "")
 	previous := http.DefaultTransport
 	http.DefaultTransport = tr
 	t.Cleanup(func() { http.DefaultTransport = previous })
