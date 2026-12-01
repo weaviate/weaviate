@@ -24,6 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && (startsWith(github.ref, 'refs/tags') || startsWith(github.head_ref, 'build') || github.head_ref == '') }} # no PRs from fork
     timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write  # upload-sarif
+      id-token: write         # Docker Hub OIDC login
     env:
       PROJECT_KEY: ${{ secrets.ORCA_PROJECT_KEY }}
     steps:
@@ -106,10 +110,10 @@ jobs:
           echo "All security scans passed - proceeding with push"
 
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
 
       - name: Push container (multi-arch)
         id: push
@@ -136,6 +140,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && !startsWith(github.ref, 'refs/tags') && !startsWith(github.head_ref, 'build') && !(github.head_ref == '') }} # no PRs from fork
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -153,10 +160,10 @@ jobs:
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
 
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
 
       - name: Push container
         id: push
