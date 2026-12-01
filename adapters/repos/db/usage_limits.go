@@ -45,16 +45,14 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 	var total int64
 	for _, idx := range indices {
 		if err := idx.shards.Range(func(name string, shard ShardLike) error {
-			if lazy, ok := shard.(*LazyLoadShard); ok {
-				if count, ok := lazy.idleUnloadedCount(); ok {
-					// A deactivated tenant leaves the map; its objects stop counting, as for a loaded one.
-					if idx.shards.Load(name) == shard {
-						total += count
-					}
-					return nil
-				}
+			if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+				total += count
+				return nil
 			}
 			if !shardIsLoaded(shard) {
+				// Read again: an unload deciding above saved its count before the shard read as unloaded.
+				count, _ := idleUnloadedShardCount(idx, name, shard)
+				total += count
 				return nil
 			}
 			// Guard against concurrent tenant deactivation between
@@ -81,6 +79,24 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 		}
 	}
 	return total, nil
+}
+
+// idleUnloadedShardCount is the count an idle unload saved for shard, and
+// whether shard is idle-unloaded with a known count. A deactivated tenant
+// leaves the map; its objects stop counting, as for a loaded one.
+func idleUnloadedShardCount(idx *Index, name string, shard ShardLike) (count int64, idle bool) {
+	lazy, ok := shard.(*LazyLoadShard)
+	if !ok {
+		return 0, false
+	}
+	count, ok = lazy.idleUnloadedCount()
+	if !ok {
+		return 0, false
+	}
+	if idx.shards.Load(name) != shard {
+		return 0, true
+	}
+	return count, true
 }
 
 // Compile-time assertion that DB satisfies usagelimits.ObjectCounter.

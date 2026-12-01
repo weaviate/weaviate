@@ -136,7 +136,7 @@ func (l *LazyLoadShard) deregisterShard(shard *Shard) {
 //
 // Lock order is the documented one: tryEnterRead, shardCreateLocks, l.mutex,
 // shutdownLock. shardCreateLocks and tryEnterRead are released once the shard is
-// marked shut, so a COLD apply, a drop or an index close waits only on l.mutex
+// marked shut and its figures are saved, so a COLD apply, a drop or an index close waits only on l.mutex
 // for this one teardown (LazyLoadShard.Shutdown and drop take it), and a
 // request for this shard reloads it once the teardown finished. l.mutex and
 // shut keep any reload out meanwhile. It clears the unloadPending claim on return.
@@ -212,18 +212,19 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		return len(shard.migrationMirrors.heldUnarmed()) == 0 && !shard.indexQueuesHoldWork()
 	}
 	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, func() {
-		// Shut, so no pin can change the status; published before Tearing, which sends status reads to coldStatus.
+		// Shut, so no pin can change what is saved. Saved, and idleUnloaded published, before
+		// Tearing, from which readers take the shard as unloaded and status reads go to coldStatus.
 		l.savedManualReadOnly.Store(shard.manualReadOnly.Load())
-		l.idleUnloaded.Store(true)
-		l.unloadPhase.Store(unloadPhaseTearing)
-		releaseCreateLock()
-		releaseRead()
 		if l.unloadCountHook != nil {
 			l.unloadCountHook()
 		}
 		l.coldCount.Store(l.countBeforeTeardown(ctx, shard))
 		l.savedDims.Store(l.dimensionsBeforeTeardown(ctx, shard))
 		l.savedCompressed.Store(isAnyVectorIndexCompressed(shard))
+		l.idleUnloaded.Store(true)
+		l.unloadPhase.Store(unloadPhaseTearing)
+		releaseCreateLock()
+		releaseRead()
 		if l.unloadMarkedHook != nil {
 			l.unloadMarkedHook()
 		}

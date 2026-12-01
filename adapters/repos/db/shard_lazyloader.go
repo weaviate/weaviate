@@ -1385,7 +1385,7 @@ func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
 		case unloadPhaseTearing:
 			return false, true
 		case unloadPhaseDeciding:
-			// TryUnload holds the mutex only for try-locks and atomics here.
+			// TryUnload holds the mutex only for try-locks, atomics and counting the shut shard here.
 			runtime.Gosched()
 			continue
 		default:
