@@ -1,0 +1,206 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build integrationTest
+
+package db
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
+	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
+	"github.com/weaviate/weaviate/entities/models"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/storobj"
+	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
+	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+)
+
+// rebuildTestShard is an async-indexing shard whose named vector "foo" is an
+// hnsw index holding queuedObjectCount objects, doc IDs 0 to 19.
+func rebuildTestShard(t *testing.T, ctx context.Context) (*Shard, *models.Class, []*storobj.Object) {
+	t.Helper()
+	tt := queuedVectorIndexCases()[2]
+	shard, _, class := newQueuedVectorShard(t, ctx, tt, false)
+	objects := make([]*storobj.Object, queuedObjectCount)
+	for i := range objects {
+		objects[i] = tt.object(i)
+		require.NoError(t, shard.PutObject(ctx, objects[i]))
+	}
+	waitForQueueToDrain(t, shard, "foo")
+	return shard, class, objects
+}
+
+// fooObject is object i of rebuildTestShard's kind, with a vector for "foo".
+func fooObject(i int) *storobj.Object {
+	return queuedVectorIndexCases()[2].object(i)
+}
+
+func flatRebuildConfig() entflat.UserConfig {
+	cfg := entflat.UserConfig{}
+	cfg.SetDefaults()
+	return cfg
+}
+
+// fooRebuild rebuilds "foo" with cfg at testCandidateID.
+func fooRebuild(shard *Shard, cfg schemaConfig.VectorIndexConfig) *vectorIndexRebuilder {
+	return newVectorIndexRebuilder(shard, "foo", vectormanifest.Rebuild{
+		TaskID: "task-1", TaskVersion: 1, CandidateID: testCandidateID, Config: cfg,
+	})
+}
+
+func requireNoTasks(t *testing.T, shard *Shard) {
+	t.Helper()
+	tasks, err := tasksOf(shard).Load()
+	require.NoError(t, err)
+	require.Empty(t, tasks)
+}
+
+// indexFiles lists the files of the shard's index at storageID that exist.
+func indexFiles(t *testing.T, shard *Shard, storageID string) []string {
+	t.Helper()
+	names := helpers.VectorIndexArtifactNamesForID(storageID)
+	var paths []string
+	for _, bucket := range names.LSMBuckets {
+		paths = append(paths, filepath.Join(shard.pathLSM(), bucket))
+	}
+	for _, dir := range names.ShardDirs {
+		paths = append(paths, filepath.Join(shard.path(), dir))
+	}
+	var existing []string
+	for _, path := range paths {
+		_, err := os.Stat(path)
+		if err == nil {
+			existing = append(existing, path)
+		}
+	}
+	return existing
+}
+
+// containedDocs lists which of docIDs foo's active index holds.
+func containedDocs(t *testing.T, shard *Shard, docIDs ...uint64) map[uint64]bool {
+	t.Helper()
+	contained := map[uint64]bool{}
+	found, err := shard.WithVectorIndex("foo", func(index VectorIndex) error {
+		for _, id := range docIDs {
+			contained[id] = index.ContainsDoc(id)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	return contained
+}
+
+func docRange(from, to uint64) []uint64 {
+	ids := make([]uint64, 0, to-from)
+	for id := from; id < to; id++ {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// fooIndexType is the type of foo's active index.
+func fooIndexType(t *testing.T, shard *Shard) common.IndexType {
+	t.Helper()
+	var typ common.IndexType
+	found, err := shard.WithVectorIndex("foo", func(index VectorIndex) error {
+		typ = index.Type()
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	return typ
+}
+
+// The candidate replaces the source: it holds every stored vector, the writes
+// made during the rebuild arrive by replay, the record names it with the
+// source's queue, and the source and the task are gone. The next load opens
+// it once the schema has its config.
+func TestVectorIndexRebuilder_ReplacesTheIndex(t *testing.T) {
+	ctx := testCtx()
+	shard, class, objects := rebuildTestShard(t, ctx)
+	sourceDir := filepath.Join(shard.path(), helpers.GetHNSWCommitLogDirName("foo"))
+	require.DirExists(t, sourceDir)
+
+	rebuild := fooRebuild(shard, flatRebuildConfig())
+	rebuild.afterFill = func() {
+		// after the scan: only the queue can carry these to the candidate
+		for i := queuedObjectCount; i < queuedObjectCount+5; i++ {
+			require.NoError(t, shard.PutObject(ctx, fooObject(i)))
+		}
+		require.NoError(t, shard.DeleteObject(ctx, objects[0].ID(), time.Now()))
+	}
+	require.NoError(t, rebuild.Run(ctx))
+	waitForQueueToDrain(t, shard, "foo")
+
+	rec, ok, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, manifestRecord{
+		PhysicalID: testCandidateID,
+		IndexType:  "flat",
+		State:      "ready",
+		QueueID:    "vectors_foo",
+		Config:     flatRebuildConfig(),
+	}, rec)
+	requireNoTasks(t, shard)
+	assert.NoDirExists(t, sourceDir)
+	assert.EqualValues(t, common.IndexTypeFlat, fooIndexType(t, shard))
+	want := map[uint64]bool{0: false}
+	for _, id := range docRange(1, queuedObjectCount+5) {
+		want[id] = true
+	}
+	assert.Equal(t, want, containedDocs(t, shard, docRange(0, queuedObjectCount+5)...))
+
+	class.VectorConfig["foo"] = models.VectorConfig{VectorIndexType: "flat", VectorIndexConfig: flatRebuildConfig()}
+	shard.index.vectorIndexUserConfigLock.Lock()
+	shard.index.vectorIndexUserConfigs["foo"] = flatRebuildConfig()
+	shard.index.vectorIndexUserConfigLock.Unlock()
+	shard = reload(t, ctx, shard, class)
+	waitForQueueToDrain(t, shard, "foo")
+	assert.EqualValues(t, common.IndexTypeFlat, fooIndexType(t, shard))
+	assert.Equal(t, want, containedDocs(t, shard, docRange(0, queuedObjectCount+5)...))
+	requireNoTasks(t, shard)
+}
+
+// A rebuild keeping the index type survives a restart with the schema
+// unchanged: the load opens the candidate's files.
+func TestVectorIndexRebuilder_SameTypeSurvivesARestart(t *testing.T) {
+	ctx := testCtx()
+	shard, class, _ := rebuildTestShard(t, ctx)
+	cfg := enthnsw.NewDefaultUserConfig()
+	cfg.EF = 200
+
+	require.NoError(t, fooRebuild(shard, cfg).Run(ctx))
+	shard = reload(t, ctx, shard, class)
+	waitForQueueToDrain(t, shard, "foo")
+
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, testCandidateID, rec.PhysicalID)
+	assert.Equal(t, "vectors_foo", rec.QueueID)
+	assert.NotEmpty(t, indexFiles(t, shard, rec.storageID()))
+	assert.Empty(t, indexFiles(t, shard, "vectors_foo"))
+	for id, ok := range containedDocs(t, shard, docRange(0, queuedObjectCount)...) {
+		assert.True(t, ok, "doc %d is in the candidate after the restart", id)
+	}
+	requireNoTasks(t, shard)
+}
