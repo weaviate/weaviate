@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 type idleFigures struct {
@@ -108,5 +109,29 @@ func TestIdleUnloadWhoseContextEndsMidCaptureSavesItsFigures(t *testing.T) {
 	require.True(t, f.lazy.TryUnload(ctx, UnloadRequest{}))
 	require.EqualValues(t, idleDimsObjects, f.lazy.coldCount.Load())
 	require.NotNil(t, f.lazy.savedDims.Load())
+	require.Equal(t, c.want, publishedDimensions(t, f))
+}
+
+func TestACopyRenamedInForgetsTheSavedCompression(t *testing.T) {
+	c := dimensionCategories()[0]
+	f := newIdleDimensionsFixture(t, false, true, true, c.class)
+	putVectors(t, f, idleDimsObjects, c.vectors)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	stale := map[string]bool{"": true}
+	f.lazy.savedCompression.Store(&stale)
+	renameCopyIn(t, f)
+	cold, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	forceLoad(t, f)
+	live, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	require.Equal(t, [2]bool{false, false}, [2]bool{cold.Compressed, live.Compressed})
+}
+
+func TestIdleUnloadWithDimensionMetricsDisabledSavesNoDimensions(t *testing.T) {
+	c := dimensionCategories()[0]
+	f := newIdleDimensionsFixture(t, false, true, true, c.class)
+	putVectors(t, f, idleDimsObjects, c.vectors)
+	f.index.Config.DisableDimensionMetrics = configRuntime.NewDynamicValue(true)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	require.Nil(t, f.lazy.savedDims.Load())
 	require.Equal(t, c.want, publishedDimensions(t, f))
 }
