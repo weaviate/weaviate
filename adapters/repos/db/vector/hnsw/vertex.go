@@ -38,10 +38,13 @@ func newVertex(level int) *vertex {
 	return v
 }
 
+// vertexWithConnections takes over the layers of connections, which may be
+// nil and must not be used afterwards.
 func vertexWithConnections(level int, connections *packedconn.Connections) *vertex {
-	// the level is stored in the connections, so they are copied first
-	v := &vertex{connections: *connections}
-	v.setLevelNoLock(level)
+	v := newVertex(level)
+	if connections != nil {
+		v.connections.TakeFrom(connections)
+	}
 	return v
 }
 
@@ -124,11 +127,7 @@ func convertEntityNodes(entNodes []*ent.Vertex) []*vertex {
 	nodes := make([]*vertex, len(entNodes))
 	for i, en := range entNodes {
 		if en != nil {
-			nodes[i] = &vertex{}
-			if en.Connections != nil {
-				nodes[i].connections = *en.Connections
-			}
-			nodes[i].setLevelNoLock(en.Level)
+			nodes[i] = vertexWithConnections(en.Level, en.Connections)
 		}
 	}
 	return nodes
