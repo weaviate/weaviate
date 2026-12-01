@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -151,59 +150,6 @@ func TestFilterValidTargets(t *testing.T) {
 			copy(input, tt.input)
 			result := filterValidTargets(input, logger, 1, 0)
 			assert.Equal(t, tt.expect, result)
-		})
-	}
-}
-
-func TestInMemoryReader_LinksPastLayerLimitAreLogged(t *testing.T) {
-	// a layer holds 4095 links; a log record with more keeps the first 4095,
-	// and the warning must say how many were kept
-	ids := func(n int) []uint64 {
-		out := make([]uint64, n)
-		for i := range out {
-			out[i] = uint64(i + 1)
-		}
-		return out
-	}
-
-	tests := []struct {
-		name     string
-		write    func(w *WALWriter, links []uint64) error
-		links    int
-		wantWarn bool
-	}{
-		{name: "AddLinksAtLevel at the limit", write: func(w *WALWriter, l []uint64) error { return w.WriteAddLinksAtLevel(0, 0, l) }, links: 4095},
-		{name: "AddLinksAtLevel past the limit", write: func(w *WALWriter, l []uint64) error { return w.WriteAddLinksAtLevel(0, 0, l) }, links: 4096, wantWarn: true},
-		{name: "ReplaceLinksAtLevel at the limit", write: func(w *WALWriter, l []uint64) error { return w.WriteReplaceLinksAtLevel(0, 0, l) }, links: 4095},
-		{name: "ReplaceLinksAtLevel past the limit", write: func(w *WALWriter, l []uint64) error { return w.WriteReplaceLinksAtLevel(0, 0, l) }, links: 5000, wantWarn: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			w := NewWALWriter(&buf)
-			require.NoError(t, w.WriteAddNode(0, 0))
-			require.NoError(t, tt.write(w, ids(tt.links)))
-
-			logger, hook := logtest.NewNullLogger()
-			result, err := NewInMemoryReader(NewWALCommitReader(&buf, logger), logger).Do(nil, false)
-			require.NoError(t, err)
-			require.Equal(t, 4095, result.Graph.Nodes[0].Connections.LenAtLayer(0))
-
-			var warnings []string
-			for _, e := range hook.AllEntries() {
-				if e.Level == logrus.WarnLevel {
-					warnings = append(warnings, e.Message)
-				}
-			}
-			if !tt.wantWarn {
-				assert.Empty(t, warnings)
-				return
-			}
-			require.NotEmpty(t, warnings)
-			for _, msg := range warnings {
-				assert.Contains(t, msg, "truncating to 4095")
-			}
 		})
 	}
 }

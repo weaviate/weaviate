@@ -321,11 +321,6 @@ func (r *InMemoryReader) readAddLinks(c *AddLinksAtLevelCommit, res *ent.Deseria
 	}
 
 	targets := c.Targets
-	if len(targets) > packedconn.MaxLayerLinks {
-		r.logger.Warnf("read AddLinksAtLevel with %v (> %d) connections for node %d at level %d, truncating to %d",
-			len(targets), packedconn.MaxLayerLinks, c.Source, c.Level, packedconn.MaxLayerLinks)
-		targets = targets[:packedconn.MaxLayerLinks]
-	}
 
 	newNodes, changed, err := growIndexToAccommodateNode(res.Graph.Nodes, c.Source, r.logger)
 	if errors.Is(err, errInvalidNodeID) {
@@ -369,11 +364,6 @@ func (r *InMemoryReader) readReplaceLinks(c *ReplaceLinksAtLevelCommit, res *ent
 	}
 
 	targets := c.Targets
-	if len(targets) > packedconn.MaxLayerLinks {
-		r.logger.Warnf("read ReplaceLinksAtLevel with %v (> %d) connections for node %d at level %d, truncating to %d",
-			len(targets), packedconn.MaxLayerLinks, c.Source, c.Level, packedconn.MaxLayerLinks)
-		targets = targets[:packedconn.MaxLayerLinks]
-	}
 
 	newNodes, changed, err := growIndexToAccommodateNode(res.Graph.Nodes, c.Source, r.logger)
 	if errors.Is(err, errInvalidNodeID) {
