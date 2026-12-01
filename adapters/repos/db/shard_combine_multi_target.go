@@ -12,8 +12,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -167,6 +169,11 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		}
 
 		joined := hybrid.FusionRelativeScore(weights, fusionInput, targetVectors, false)
+		// FusionRelativeScore orders exactly tied scores by the raw distance of the
+		// last target that returned the object and then by its hashed uuid. Neither
+		// means anything across targets; order tied runs by doc id instead so every
+		// combination method agrees on tie order.
+		sortTiedRunsByDocID(joined)
 		joinedResults := make([]uint64, len(joined))
 		joinedDists := make([]float32, len(joined))
 		for i := range joined {
@@ -233,25 +240,26 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		limit = len(combinedResults)
 	}
 
-	queue := priorityqueue.NewMin[float32](limit)
-	uuidCounter := make([]uint64, len(combinedResults))
-	count := uint64(0)
+	// combinedResults is a map, so it is drained in a random order. Objects with
+	// exactly equal combined distances must still come out in a fixed order
+	// (ascending doc id, the order hfresh uses for its own ties), otherwise an identical
+	// request can return them swapped and offset pagination skips or repeats
+	// objects. The queue breaks distance ties by id, so insertion order is
+	// irrelevant.
+	queue := priorityqueue.NewMinWithIdAscending[float32](len(combinedResults))
 	for id, res := range combinedResults {
 		if targetDist > 0 && res.distance > targetDist { // targetDist == 0 means no target distance is set
 			continue
 		}
-		uuidCounter[count] = id
-		queue.Insert(count, res.distance)
-		count++
-
+		queue.Insert(id, res.distance)
 	}
 	returnResults := make([]uint64, 0, queue.Len())
 	returnDists := make([]float32, 0, queue.Len())
 	lim := queue.Len()
 	for i := 0; i < lim; i++ {
 		item := queue.Pop()
-		returnResults = append(returnResults, combinedResults[uuidCounter[item.ID]].docId)
-		returnDists = append(returnDists, combinedResults[uuidCounter[item.ID]].distance)
+		returnResults = append(returnResults, item.ID)
+		returnDists = append(returnDists, item.Dist)
 	}
 
 	if limit > len(returnResults) {
@@ -259,6 +267,24 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 	}
 
 	return returnResults[:limit], returnDists[:limit], nil
+}
+
+// sortTiedRunsByDocID reorders runs of consecutive results with exactly equal
+// scores by ascending doc id. The input must already be sorted by score. A run
+// longer than one is rare, so the common case is a single pass with no writes.
+func sortTiedRunsByDocID(sorted []*search.Result) {
+	for start := 0; start < len(sorted); {
+		end := start + 1
+		for end < len(sorted) && sorted[end].Score == sorted[start].Score {
+			end++
+		}
+		if end-start > 1 {
+			slices.SortFunc(sorted[start:end], func(a, b *search.Result) int {
+				return cmp.Compare(*a.DocID, *b.DocID)
+			})
+		}
+		start = end
+	}
 }
 
 func collectMissingIds(localIDs map[uint64]struct{}, missingIDs map[uint64]targetVectorData, targetVectors []string, searchVectors []models.Vector, i int, weights []float32) {

@@ -225,3 +225,38 @@ func assertPqElementsMatch(t *testing.T, expectedResults []Item[any], pq *Queue[
 
 	assert.ElementsMatch(t, expectedResults, results)
 }
+
+func TestPriorityQueueMinWithIdAscending(t *testing.T) {
+	// three distance groups, ids inserted in descending order within each group
+	// so that insertion order alone would not produce the expected result
+	inserts := []Item[any]{
+		{ID: 7, Dist: 0.5},
+		{ID: 3, Dist: 0.5},
+		{ID: 5, Dist: 0.5},
+		{ID: 9, Dist: 0.1},
+		{ID: 1, Dist: 0.1},
+		{ID: 4, Dist: 0.9},
+	}
+	expected := []Item[any]{
+		{ID: 1, Dist: 0.1},
+		{ID: 9, Dist: 0.1},
+		{ID: 3, Dist: 0.5},
+		{ID: 5, Dist: 0.5},
+		{ID: 7, Dist: 0.5},
+		{ID: 4, Dist: 0.9},
+	}
+
+	// every insertion order must pop in the same (dist, id) ascending order
+	perms := [][]int{{0, 1, 2, 3, 4, 5}, {5, 4, 3, 2, 1, 0}, {3, 0, 5, 1, 4, 2}, {1, 4, 0, 2, 5, 3}}
+	for _, perm := range perms {
+		pq := NewMinWithIdAscending[any](len(inserts))
+		for _, i := range perm {
+			pq.Insert(inserts[i].ID, inserts[i].Dist)
+		}
+		got := make([]Item[any], 0, pq.Len())
+		for pq.Len() > 0 {
+			got = append(got, pq.Pop())
+		}
+		assert.Equal(t, expected, got, "insertion order %v", perm)
+	}
+}

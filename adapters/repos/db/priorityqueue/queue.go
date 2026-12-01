@@ -55,6 +55,23 @@ func NewMinWithId[T supportedValueType](capacity int) *Queue[T] {
 	}
 }
 
+// NewMinWithIdAscending pops the smallest distance first and breaks exact
+// distance ties by ascending ID, so the pop order is a total order over
+// (Dist, ID) and does not depend on the insertion order. Use it wherever
+// search results are re-ranked and tied objects must come out in the same
+// order on every request; hfresh orders its own ties the same way.
+func NewMinWithIdAscending[T supportedValueType](capacity int) *Queue[T] {
+	return &Queue[T]{
+		items: make([]Item[T], 0, capacity),
+		less: func(items []Item[T], i, j int) bool {
+			if items[i].Dist == items[j].Dist {
+				return items[i].ID < items[j].ID
+			}
+			return items[i].Dist < items[j].Dist
+		},
+	}
+}
+
 // NewMax constructs a priority queue which prioritizes items with greater distance
 func NewMax[T supportedValueType](capacity int) *Queue[T] {
 	return &Queue[T]{
