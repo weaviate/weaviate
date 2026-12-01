@@ -150,6 +150,14 @@ func TestVectorIndexRebuilder_ReplacesTheIndex(t *testing.T) {
 	}
 	require.NoError(t, rebuild.Run(ctx))
 	waitForQueueToDrain(t, shard, "foo")
+	found, err := shard.WithVectorIndexQueue("foo", func(q *VectorIndexQueue) error {
+		assert.False(t, q.switching.Load())
+		// the rebuild released its retention, so another one can retain
+		require.NoError(t, q.Retain())
+		return q.ReleaseRetention()
+	})
+	require.NoError(t, err)
+	require.True(t, found)
 
 	rec, ok, err := recordsOf(shard).Get("foo")
 	require.NoError(t, err)
@@ -243,6 +251,47 @@ func TestVectorIndexRebuilder_DiscardsWhenCancelled(t *testing.T) {
 	for id, ok := range containedDocs(t, shard, docRange(0, queuedObjectCount+5)...) {
 		assert.True(t, ok, "doc %d reaches the source", id)
 	}
+}
+
+// A switch that times out waiting for the source's users, after the kept
+// writes were queued again, leaves the source with every write.
+func TestVectorIndexRebuilder_DiscardsWhenTheSwitchTimesOut(t *testing.T) {
+	ctx := testCtx()
+	shard, _, _ := rebuildTestShard(t, ctx)
+	source := recorded(shard, "foo", "vectors_foo", "ready")
+	shard.vectors.drainTimeout = 200 * time.Millisecond
+
+	var release func()
+	rebuild := fooRebuild(shard, flatRebuildConfig())
+	rebuild.afterFill = func() {
+		for i := queuedObjectCount; i < queuedObjectCount+5; i++ {
+			require.NoError(t, shard.PutObject(ctx, fooObject(i)))
+		}
+		var ok bool
+		_, release, ok = shard.AcquireVectorIndex("foo")
+		require.True(t, ok)
+	}
+	err := rebuild.Run(ctx)
+	require.ErrorContains(t, err, "wait for the users")
+	release()
+
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, source, rec)
+	requireNoTasks(t, shard)
+	assert.Empty(t, indexFiles(t, shard, "vectors_"+testCandidateID))
+	waitForQueueToDrain(t, shard, "foo")
+	assert.EqualValues(t, common.IndexTypeHNSW, fooIndexType(t, shard))
+	for id, ok := range containedDocs(t, shard, docRange(0, queuedObjectCount+5)...) {
+		assert.True(t, ok, "doc %d reaches the source", id)
+	}
+	found, err := shard.WithVectorIndexQueue("foo", func(q *VectorIndexQueue) error {
+		assert.False(t, q.switching.Load())
+		require.NoError(t, q.Retain())
+		return q.ReleaseRetention()
+	})
+	require.NoError(t, err)
+	require.True(t, found)
 }
 
 // A backup that holds the queue at the switch fails it before the record
