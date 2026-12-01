@@ -780,6 +780,10 @@ type growOpen struct {
 	// its halo, and a write reads the codes it needs from their bucket. Only
 	// an index whose postings carry their halo opens so (growMeta.Halo).
 	noCodes bool
+	// farLater opens an index that has no file of its list of far vectors
+	// it can trust without making the list: whoever opened it makes it in
+	// the background (growIndex.openFar, Persistent.rebuildFar).
+	farLater bool
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -1488,7 +1492,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	// The list of far vectors: that of its file, or after a crash, which may
 	// have left the file behind the index, made again.
-	if err := g.openFar(len(journaled) > 0); err != nil {
+	if err := g.openFar(len(journaled) > 0, opts.farLater); err != nil {
 		return nil, errors.Wrap(err, "the list of far vectors")
 	}
 	if err := g.openJournal(ctx, opts, len(journaled)); err != nil {
