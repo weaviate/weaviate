@@ -23,14 +23,14 @@ import (
 func idleShardCollectorValues(c IdleShardCollector) map[string]any {
 	return map[string]any{
 		"idle_ttl": c.IdleTTL.Get(), "check_interval": c.CheckInterval.Get(), "unload_rate": c.UnloadRate.Get(),
-		"unload_workers": c.UnloadWorkers.Get(), "paused": c.Paused.Get(),
+		"unload_workers": c.UnloadWorkers.Get(), "paused": c.Paused.Get(), "max_shard_objects": c.MaxShardObjects.Get(),
 	}
 }
 
 func defaultIdleShardCollectorValues() map[string]any {
 	return map[string]any{
 		"idle_ttl": time.Duration(0), "check_interval": 30 * time.Second, "unload_rate": 300, "unload_workers": 4,
-		"paused": false,
+		"paused": false, "max_shard_objects": 1_000_000,
 	}
 }
 
@@ -42,11 +42,11 @@ func TestIdleShardCollectorIgnoresEnvironment(t *testing.T) {
 	}{
 		{name: "valid values", env: map[string]string{
 			"IDLE_SHARD_COLLECTOR_IDLE_TTL": "10m", "IDLE_SHARD_COLLECTOR_CHECK_INTERVAL": "1m",
-			"IDLE_SHARD_COLLECTOR_PAUSED": "true",
+			"IDLE_SHARD_COLLECTOR_PAUSED": "true", "IDLE_SHARD_COLLECTOR_MAX_SHARD_OBJECTS": "5",
 		}},
 		{name: "invalid values", env: map[string]string{
 			"IDLE_SHARD_COLLECTOR_CHECK_INTERVAL": "0s", "IDLE_SHARD_COLLECTOR_UNLOAD_WORKERS": "0",
-			"IDLE_SHARD_COLLECTOR_IDLE_TTL": "10ms",
+			"IDLE_SHARD_COLLECTOR_IDLE_TTL": "10ms", "IDLE_SHARD_COLLECTOR_MAX_SHARD_OBJECTS": "-1",
 		}},
 	}
 	for _, tt := range tests {
@@ -75,17 +75,27 @@ func TestIdleShardCollectorRuntimeOverrides(t *testing.T) {
 		{
 			name: "every knob set",
 			yaml: "idle_shard_collector_idle_ttl: 1h\nidle_shard_collector_check_interval: 2m\nidle_shard_collector_unload_rate: 7\n" +
-				"idle_shard_collector_unload_workers: 2\nidle_shard_collector_paused: true\n",
+				"idle_shard_collector_unload_workers: 2\nidle_shard_collector_paused: true\nidle_shard_collector_max_shard_objects: 5\n",
 			want: map[string]any{
 				"idle_ttl": time.Hour, "check_interval": 2 * time.Minute, "unload_rate": 7, "unload_workers": 2, "paused": true,
+				"max_shard_objects": 5,
 			},
 		},
 		{
 			name: "invalid values keep the previous one and a removed key reverts to its default",
 			yaml: "idle_shard_collector_unload_workers: 0\nidle_shard_collector_check_interval: 10ms\n" +
-				"idle_shard_collector_unload_rate: 5\nidle_shard_collector_idle_ttl: 500ms\n",
+				"idle_shard_collector_unload_rate: 5\nidle_shard_collector_idle_ttl: 500ms\nidle_shard_collector_max_shard_objects: -1\n",
 			want: map[string]any{
 				"idle_ttl": time.Hour, "check_interval": 2 * time.Minute, "unload_rate": 5, "unload_workers": 2, "paused": false,
+				"max_shard_objects": 5,
+			},
+		},
+		{
+			name: "0 lifts the size ceiling",
+			yaml: "idle_shard_collector_max_shard_objects: 0\n",
+			want: map[string]any{
+				"idle_ttl": time.Duration(0), "check_interval": 30 * time.Second, "unload_rate": 300, "unload_workers": 4,
+				"paused": false, "max_shard_objects": 0,
 			},
 		},
 		{name: "0 turns idle unloading off", yaml: "idle_shard_collector_idle_ttl: 0s\n", want: defaultIdleShardCollectorValues()},

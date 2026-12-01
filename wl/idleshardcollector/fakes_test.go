@@ -36,7 +36,8 @@ type fakeShard struct {
 	block      atomic.Pointer[chan struct{}]
 	panics     atomic.Bool
 	// refuse makes every TryUnload refuse, as a shard shutdown can.
-	refuse atomic.Bool
+	refuse  atomic.Bool
+	objects atomic.Int64
 
 	mu   sync.Mutex
 	reqs []db.UnloadRequest
@@ -47,6 +48,8 @@ func (f *fakeShard) LastAccess() uint32 { return f.lastAccess.Load() }
 func (f *fakeShard) UnloadCandidate() bool {
 	return f.loadedAt.Load() != 0 && !f.pending.Load() && !f.inUse.Load()
 }
+
+func (f *fakeShard) ObjectCountHint() (int64, bool) { return f.objects.Load(), f.loaded() }
 
 func (f *fakeShard) TryMarkUnloadPending() bool { return f.pending.CompareAndSwap(false, true) }
 
@@ -142,7 +145,7 @@ func (r *fakeRegistry) AppendChunk(dst []*fakeShard, from, limit int) ([]*fakeSh
 
 type testKnobs struct {
 	idleTTL, checkInterval *runtime.DynamicValue[time.Duration]
-	rate, workers          *runtime.DynamicValue[int]
+	rate, workers, maxObjs *runtime.DynamicValue[int]
 	paused                 *runtime.DynamicValue[bool]
 }
 
@@ -153,13 +156,14 @@ func newTestKnobs() *testKnobs {
 		rate:          runtime.NewDynamicValue(DefaultUnloadRate),
 		workers:       runtime.NewDynamicValue(1),
 		paused:        runtime.NewDynamicValue(false),
+		maxObjs:       runtime.NewDynamicValue(DefaultMaxShardObjects),
 	}
 }
 
 func (k *testKnobs) knobs() Knobs {
 	return Knobs{
 		IdleTTL: k.idleTTL, CheckInterval: k.checkInterval,
-		UnloadRate: k.rate, UnloadWorkers: k.workers, Paused: k.paused,
+		UnloadRate: k.rate, UnloadWorkers: k.workers, Paused: k.paused, MaxShardObjects: k.maxObjs,
 	}
 }
 

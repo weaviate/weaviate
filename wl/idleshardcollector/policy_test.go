@@ -343,6 +343,12 @@ func TestQueuedUnloadsFollowTheCurrentSettings(t *testing.T) {
 		},
 		{name: "idle_ttl turned off", change: func(t *testing.T, k *testKnobs) { set(t, k.idleTTL, 0) }},
 		{name: "paused", change: func(t *testing.T, k *testKnobs) { set(t, k.paused, true) }},
+		{name: "max_shard_objects lowered below the shard", change: func(t *testing.T, k *testKnobs) { set(t, k.maxObjs, 4) }},
+		{
+			name:   "max_shard_objects lowered to the shard",
+			change: func(t *testing.T, k *testKnobs) { set(t, k.maxObjs, 5); set(t, k.idleTTL, time.Hour) },
+			want:   []db.UnloadRequest{{IdleTTL: time.Hour}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -353,6 +359,9 @@ func TestQueuedUnloadsFollowTheCurrentSettings(t *testing.T) {
 					set(t, k.paused, true)
 				})
 				shards := h.loadN(4)
+				for _, s := range shards {
+					s.objects.Store(5)
+				}
 				time.Sleep(time.Minute)
 				synctest.Wait()
 				gate := make(chan struct{})
@@ -434,4 +443,91 @@ func TestRefreshConfigPublishesOverAnOlderRefresh(t *testing.T) {
 			require.True(t, tt.want(p.snap.Load()), "the refresh that read the knobs last publishes last")
 		})
 	}
+}
+
+func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
+	tests := []struct {
+		name       string
+		maxObjects int
+		objects    []int64
+		wantLoaded []bool
+	}{
+		{name: "above the ceiling stays loaded", maxObjects: 10, objects: []int64{0, 5, 10, 11, 1 << 40}, wantLoaded: []bool{false, false, false, true, true}},
+		{name: "0 means no ceiling", maxObjects: 0, objects: []int64{0, 11, 1 << 40}, wantLoaded: []bool{false, false, false}},
+		{name: "the default keeps a large shard", maxObjects: DefaultMaxShardObjects, objects: []int64{DefaultMaxShardObjects, DefaultMaxShardObjects + 1}, wantLoaded: []bool{false, true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, func(k *testKnobs) {
+					set(t, k.checkInterval, 10*time.Second)
+					set(t, k.idleTTL, 20*time.Second)
+					set(t, k.maxObjs, tt.maxObjects)
+				})
+				shards := make([]*fakeShard, len(tt.objects))
+				for i, n := range tt.objects {
+					shards[i] = h.reg.load()
+					shards[i].objects.Store(n)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				for i, s := range shards {
+					require.Equal(t, tt.wantLoaded[i], s.loaded(), "shard with %d objects", tt.objects[i])
+					require.Equal(t, tt.wantLoaded[i], len(s.requests()) == 0, "a shard above the ceiling is never handed to a worker")
+				}
+			})
+		})
+	}
+}
+
+func TestMaxShardObjectsChangeReachesTheNextSweep(t *testing.T) {
+	tests := []struct {
+		name   string
+		change int
+		want   bool
+	}{
+		{name: "raised above the shard", change: 100, want: false},
+		{name: "lifted", change: 0, want: false},
+		{name: "kept below the shard", change: 10, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, func(k *testKnobs) {
+					set(t, k.checkInterval, 10*time.Second)
+					set(t, k.idleTTL, 20*time.Second)
+					set(t, k.maxObjs, 10)
+				})
+				large := h.reg.load()
+				large.objects.Store(50)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.True(t, large.loaded())
+
+				set(t, h.knobs.maxObjs, tt.change)
+				tickOnce(10 * time.Second)
+				require.Equal(t, tt.want, large.loaded())
+			})
+		})
+	}
+}
+
+func TestShardsAboveMaxShardObjectsTakeNoUnloadBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, func(k *testKnobs) {
+			set(t, k.checkInterval, 10*time.Second)
+			set(t, k.idleTTL, 20*time.Second)
+			set(t, k.rate, 1)
+			set(t, k.maxObjs, 10)
+		})
+		large := h.loadN(3)
+		for _, s := range large {
+			s.objects.Store(11)
+		}
+		small := h.reg.load()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.False(t, small.loaded(), "least recently used shards above the ceiling must not use up unload_rate")
+		require.Equal(t, 3, h.loadedCount(large))
+	})
 }

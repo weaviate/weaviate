@@ -288,4 +288,41 @@ func TestRealIndexCountsUnloadedShards(t *testing.T) {
 	require.Zero(t, r.loaded(t))
 }
 
+func TestRealIndexKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
+	logger, _ := logrustest.NewNullLogger()
+	idle := runtime.NewDynamicValue(time.Duration(0))
+	u := New(Config{Logger: logger, Knobs: realKnobs(func(k *testKnobs) {
+		k.idleTTL = idle
+		k.maxObjs = runtime.NewDynamicValue(1)
+	})})
+	r := newRealDB(t, u, 4)
+	for i, tenant := range r.tenants {
+		r.put(t, tenant)
+		if i%2 == 1 {
+			r.put(t, tenant)
+		}
+	}
+	for i, tenant := range r.tenants {
+		shard, release, err := r.index.GetShard(context.Background(), tenant)
+		require.NoError(t, err)
+		count, ok := shard.(*db.LazyLoadShard).ObjectCountHint()
+		release()
+		require.True(t, ok)
+		require.EqualValues(t, 1+i%2, count)
+	}
+	set(t, idle, time.Second)
+	u.RefreshConfig()
+	require.Eventually(t, func() bool { return r.loaded(t) == 2 }, 30*time.Second, 20*time.Millisecond)
+	time.Sleep(2500 * time.Millisecond)
+	require.Equal(t, 2, r.loaded(t), "shards above max_shard_objects stay loaded")
+	require.NoError(t, r.index.ForEachShard(func(name string, s db.ShardLike) error {
+		count, ok := s.(*db.LazyLoadShard).ObjectCountHint()
+		require.Equal(t, name == r.tenants[1] || name == r.tenants[3], ok, name)
+		if ok {
+			require.EqualValues(t, 2, count)
+		}
+		return nil
+	}))
+}
+
 var _ db.ShardUnloader = (*Collector)(nil)

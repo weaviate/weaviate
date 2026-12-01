@@ -23,9 +23,13 @@ import (
 
 func TestKnobsShareTheRuntimeConfigValues(t *testing.T) {
 	require.Equal(t, config.MaxIdleShardCollectorUnloadWorkers, MaxUnloadWorkers)
+	require.Equal(t, config.DefaultIdleShardCollectorMaxShardObjects, DefaultMaxShardObjects)
 	c := config.NewIdleShardCollector()
 	knobs := KnobsFrom(c)
-	defaults := &snapshot{checkInterval: DefaultCheckInterval, rate: DefaultUnloadRate, workers: DefaultUnloadWorkers}
+	defaults := &snapshot{
+		checkInterval: DefaultCheckInterval, rate: DefaultUnloadRate, workers: DefaultUnloadWorkers,
+		maxShardObjects: DefaultMaxShardObjects,
+	}
 	require.Equal(t, defaults, readSnapshot(Knobs{}.withDefaults()))
 	require.Equal(t, defaults, readSnapshot(knobs), "the runtime config defaults match the collector's")
 
@@ -34,7 +38,10 @@ func TestKnobsShareTheRuntimeConfigValues(t *testing.T) {
 	set(t, c.UnloadRate, 7)
 	set(t, c.UnloadWorkers, 3)
 	set(t, c.Paused, true)
+	set(t, c.MaxShardObjects, 0)
 	require.Equal(t, &snapshot{idleTTL: 2 * time.Second, checkInterval: time.Second, rate: 7, workers: 3, paused: true}, readSnapshot(knobs))
+	set(t, c.MaxShardObjects, 5)
+	require.EqualValues(t, 5, readSnapshot(knobs).maxShardObjects)
 }
 
 func TestSnapshotSanitisesKnobs(t *testing.T) {
@@ -43,6 +50,7 @@ func TestSnapshotSanitisesKnobs(t *testing.T) {
 	set(t, k.checkInterval, -time.Second)
 	set(t, k.rate, -3)
 	set(t, k.workers, 1000)
+	set(t, k.maxObjs, -5)
 	require.Equal(t, &snapshot{checkInterval: DefaultCheckInterval, workers: MaxUnloadWorkers}, readSnapshot(k.knobs()))
 }
 
