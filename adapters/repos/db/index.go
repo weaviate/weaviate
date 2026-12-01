@@ -4102,12 +4102,13 @@ func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, 
 		}
 		return shard, release, nil, recoveringAsUnprocessable(err)
 	}
+	// The wrapper it waited on left the map, as a COLD apply or a tenant delete does: absent must not read as
+	// remote, which on a sole replica is this node, and creating would resurrect it.
+	if noCreate {
+		return nil, func() {}, nil, shardRemovedDuringReload(shardName)
+	}
 	if !ensureInit {
 		return nil, func() {}, nil, nil
-	}
-	// The wrapper it waited on left the map, as a COLD apply or a tenant delete does; creating would resurrect it.
-	if noCreate {
-		return nil, func() {}, nil, fmt.Errorf("local shard %q: %w", shardName, errShardRemovedDuringReload)
 	}
 
 	className := i.Config.ClassName.String()

@@ -17,6 +17,7 @@ import (
 	"fmt"
 
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 var (
@@ -26,6 +27,13 @@ var (
 	// errShardRemovedDuringReload is retriable: the shard a request waited on was removed meanwhile.
 	errShardRemovedDuringReload = fmt.Errorf("shard left the shard map while its reload ran: %w", errAlreadyShutdown)
 )
+
+// shardRemovedDuringReload answers 422 as for an inactive tenant: to clients through
+// ErrMultiTenancy, and to a replicating coordinator, which retries it, through ErrUnprocessable.
+func shardRemovedDuringReload(shardName string) error {
+	return objects.NewErrMultiTenancy(enterrors.NewErrUnprocessable(
+		fmt.Errorf("local shard %q: %w", shardName, errShardRemovedDuringReload)))
+}
 
 // detachedReload returns shard if it is a wrapper an idle unload closed, whose
 // reload requests wait on in the background instead of under their locks.

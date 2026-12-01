@@ -300,7 +300,7 @@ func TestDetachedReloadLoadsOnlyAMappedWrapperOfAnOpenIndex(t *testing.T) {
 				_, err := f.index.UnloadLocalShard(testCtx(), f.name)
 				require.NoError(t, err)
 			},
-			want: func(t *testing.T, f *unloadFixture, shard ShardLike) { require.Nil(t, shard) },
+			wantErr: errShardRemovedDuringReload,
 		},
 		{
 			name: "COLD then HOT apply",
