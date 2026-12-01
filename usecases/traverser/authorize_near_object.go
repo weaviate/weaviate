@@ -44,7 +44,8 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 	}
 
 	target := t.beaconReadClass(ref.Class)
-	// compared by lowercased name like the db's index lookup. EqualFold folds more.
+	// Lowercase both names, as the db's index lookup does. strings.EqualFold
+	// gives different answers: it does not match "İ" with "I".
 	searched := strings.ToLower(t.resolveAliasIfPresent(schema.UppercaseClassName(className)))
 	if strings.ToLower(target) == searched {
 		return nil
