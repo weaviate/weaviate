@@ -368,6 +368,9 @@ type growIndex struct {
 	// st has what a search keeps in memory: the routing codes and the
 	// posting map by doc id, the centroids and their graph.
 	st *state
+	// far is the list of the vectors far from every centroid as it changes
+	// (grow_far.go), nil for a distance that has none.
+	far *growFar
 	// noCodes tells that the index was opened with no routing code in memory
 	// (growOpen.noCodes): the sidecar of st has the posting map and no codes.
 	// haloAdded counts, by posting, the entries added to its halo since the
@@ -1082,6 +1085,9 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	if err := g.flushAll(); err != nil {
 		return err
 	}
+	if err := writeBaseFar(dir, st); err != nil {
+		return err
+	}
 	return g.writeMeta()
 }
 
@@ -1566,6 +1572,11 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	if err != nil {
 		return nil, errors.Wrap(err, "configure the search")
 	}
+	// The list of far vectors: that of its file, or after a crash, which may
+	// have left the file behind the index, made again.
+	if err := g.openFar(len(journaled) > 0); err != nil {
+		return nil, errors.Wrap(err, "the list of far vectors")
+	}
 	if err := g.openJournal(ctx, opts, len(journaled)); err != nil {
 		return nil, err
 	}
@@ -1613,6 +1624,11 @@ func (g *growIndex) sync() error {
 		}
 	}
 	if err := g.writeMeta(); err != nil {
+		return err
+	}
+	// The list of far vectors is no file a backup holds: an index it
+	// restores makes its list again with a pass (openFar).
+	if err := g.writeFar(); err != nil {
 		return err
 	}
 	if g.keepJournal {
@@ -2148,6 +2164,7 @@ func (g *growIndex) restate(side *sidecar) {
 		deleted:              g.deleted,
 		skipDeletedEndpoints: old.skipDeletedEndpoints,
 		deletedAsSources:     old.deletedAsSources,
+		far:                  old.far,
 	}
 	capacity := g.scratchPostings
 	st.scratch.New = func() any { return newSearchScratch(capacity) }
@@ -2465,6 +2482,9 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.live[docID] = true
 	g.size[p]++
 	g.meta.Live++
+	if err := g.farArrived(docID, p, vector, scanCode); err != nil {
+		return err
+	}
 	// Its edges are those of the index as it is with it.
 	if err := g.setBuilt(docID, g.held()); err != nil {
 		return err
@@ -2917,6 +2937,9 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 		st.side.postingOf[docID] = child
 	}
 	g.stats.SplitMap.add(n, 4*n)
+	if err := g.farSplit(&dp, sideOf, first, vectors, means); err != nil {
+		return err
+	}
 
 	// The centroids of the halves, on disk and in the graph, and the old one
 	// out of it.
