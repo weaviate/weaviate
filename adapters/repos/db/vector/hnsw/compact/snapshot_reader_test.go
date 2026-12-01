@@ -14,6 +14,7 @@ package compact
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"runtime"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 )
 
 // TestValidateSnapshotBlockRanges pins the tolerance policy: interior gaps
@@ -274,24 +277,48 @@ func snapshotBlock(t *testing.T, blockSize int, startID uint64, count int) []byt
 }
 
 func TestSnapshotReader_RefusesLayerCountPastStoredBytes(t *testing.T) {
-	// one layer that says 3 links (2-byte scheme) but stores the bytes of 2,
-	// written through the body streamer so the block checksum matches it
-	connData := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
-	var entry bytes.Buffer
-	_ = writeByte(&entry, 2) // exists without tombstone
-	_ = writeUint32(&entry, 0)
-	_ = writeUint32(&entry, uint32(len(connData)))
-	_, _ = entry.Write(connData)
+	// one layer that says 3 links (2-byte scheme) but stores the bytes of 2
+	badConns := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
+	good, err := packedconn.NewWithElements([][]uint64{{1, 2}})
+	require.NoError(t, err)
+	goodConns := good.Data()
+	require.Len(t, goodConns, len(badConns)) // so blocks hold the same nodes either way
 
-	var buf bytes.Buffer
-	sw := NewSnapshotWriter(&buf).WithScratchDir(t.TempDir())
-	sw.SetEntrypoint(0, 0)
-	require.NoError(t, sw.ensureBody())
-	require.NoError(t, sw.body.addLiveNode(0, entry.Bytes()))
-	require.NoError(t, sw.Flush())
+	tests := []struct {
+		name  string
+		badID uint64 // nodes before it are valid
+	}{
+		{name: "first node of the first block", badID: 0},
+		{name: "after valid nodes", badID: 1},
+		{name: "in a later block", badID: 3},
+	}
 
-	// a layer that cannot be read means the writer is wrong, so the whole
-	// snapshot is refused, the same way as a block failing its checksum
-	_, err := NewSnapshotReader(logrus.New()).Read(bytes.NewReader(buf.Bytes()))
-	require.ErrorContains(t, err, "node 0: connections: layer 0 of 1: 3 links need 6 bytes, 4 stored")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// two nodes per block, written through the body streamer so each
+			// block checksum matches
+			var buf bytes.Buffer
+			sw := NewSnapshotWriterWithBlockSize(&buf, 64).WithScratchDir(t.TempDir())
+			sw.SetEntrypoint(0, 0)
+			require.NoError(t, sw.ensureBody())
+			for id := uint64(0); id <= tt.badID; id++ {
+				connData := goodConns
+				if id == tt.badID {
+					connData = badConns
+				}
+				var entry bytes.Buffer
+				_ = writeByte(&entry, 2) // exists without tombstone
+				_ = writeUint32(&entry, 0)
+				_ = writeUint32(&entry, uint32(len(connData)))
+				_, _ = entry.Write(connData)
+				require.NoError(t, sw.body.addLiveNode(id, entry.Bytes()))
+			}
+			require.NoError(t, sw.Flush())
+
+			// a layer that cannot be read means the writer is wrong, so the whole
+			// snapshot is refused, the same way as a block failing its checksum
+			_, err := NewSnapshotReaderWithBlockSize(logrus.New(), 64).Read(bytes.NewReader(buf.Bytes()))
+			require.ErrorContains(t, err, fmt.Sprintf("node %d: connections: layer 0 of 1: 3 links need 6 bytes, 4 stored", tt.badID))
+		})
+	}
 }
