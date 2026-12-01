@@ -115,10 +115,19 @@ func (c *Connections) OwnerByte() uint8 {
 }
 
 // SetOwnerByte stores one byte for the struct that embeds the Connections.
-// Data() does not write it, a copy of the Connections carries it, and the
-// lock of the embedding struct must guard it.
+// Data() does not write it, TakeFrom keeps it, and the lock of the embedding
+// struct must guard it.
 func (c *Connections) SetOwnerByte(b uint8) {
 	c.layer0.extra[extraOwnerByte] = b
+}
+
+// TakeFrom makes c hold the layers of src and keeps the owner byte of c. The
+// two share the layers afterwards, so src must not be used again.
+func (c *Connections) TakeFrom(src *Connections) {
+	owner := c.OwnerByte()
+	c.layer0 = src.layer0
+	c.upper = src.upper
+	c.SetOwnerByte(owner)
 }
 
 func (c *Connections) layer(i uint8) *LayerData {

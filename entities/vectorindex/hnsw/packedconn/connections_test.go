@@ -1474,6 +1474,39 @@ func TestConnections_OwnerByte(t *testing.T) {
 	}
 }
 
+func TestConnections_TakeFrom(t *testing.T) {
+	tests := []struct {
+		name   string
+		layers [][]uint64
+	}{
+		{name: "no layers"},
+		{name: "layer 0 only", layers: [][]uint64{{1, 2, 3}}},
+		{name: "upper layers", layers: [][]uint64{{1, 2, 3}, {4}, {1 << 40}}},
+		{name: "empty layer 0 below a filled one", layers: [][]uint64{{}, {7}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var src Connections
+			for layer, conns := range tt.layers {
+				src.ReplaceLayer(uint8(layer), conns)
+			}
+			src.SetOwnerByte(0x11)
+			want := src.Data()
+
+			var dst Connections
+			dst.ReplaceLayer(1, []uint64{99})
+			dst.SetOwnerByte(0xA5)
+
+			dst.TakeFrom(&src)
+
+			assert.Equal(t, uint8(0xA5), dst.OwnerByte())
+			assert.Equal(t, uint8(len(tt.layers)), dst.Layers())
+			assert.Equal(t, want, dst.Data())
+		})
+	}
+}
+
 func TestConnections_MaxLinksPerLayer(t *testing.T) {
 	schemes := []struct {
 		name string
