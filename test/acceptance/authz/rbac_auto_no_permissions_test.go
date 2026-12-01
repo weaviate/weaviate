@@ -96,12 +96,6 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		"/namespaces/{namespace_id}/resume",
 	}
 
-	// Restore leaks 404 on a non-existent backup ID because the meta is read
-	// before class-aware authz runs. RBAC for restore is covered in backups_test.go.
-	ignoreEndpointMethods := map[string]map[string]bool{
-		"/backups/{backend}/{id}/restore": {http.MethodPost: true},
-	}
-
 	ignoreGetAll := []string{
 		"/authz/roles",
 		"/authz/groups/{groupType}", // returns 200 with an empty, per-group filtered list (same pattern as /authz/roles)
@@ -145,8 +139,7 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 			require.NotContains(t, url, "}")
 
 			shallIgnore := slices.Contains(ignoreEndpoints, endpoint.path) ||
-				(endpoint.method == http.MethodGet && slices.Contains(ignoreGetAll, endpoint.path)) ||
-				ignoreEndpointMethods[endpoint.path][strings.ToUpper(endpoint.method)]
+				(endpoint.method == http.MethodGet && slices.Contains(ignoreGetAll, endpoint.path))
 			if shallIgnore {
 				t.Skip("Endpoint is in ignore list")
 				return

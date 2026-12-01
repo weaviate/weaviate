@@ -13,7 +13,14 @@ package test
 
 import (
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/client/backups"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/backuptest"
 )
 
@@ -194,4 +201,68 @@ func TestFilesystemBackup_Incremental(t *testing.T) {
 	}
 
 	backuptest.RunFilesystemBackupTests(t, compose, backuptest.IncrementalTestCase())
+}
+
+// A request's backup path stays inside BACKUP_FILESYSTEM_PATH or an allowed directory.
+func TestFilesystemBackup_Path(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	if GetSharedCompose() == nil {
+		t.Fatal("shared compose not available - TestMain may have failed")
+	}
+
+	const backend = "filesystem"
+	className := "BackupPathClass"
+	helper.CreateClass(t, &models.Class{Class: className, Vectorizer: "none"})
+	t.Cleanup(func() { helper.DeleteClass(t, className) })
+	require.NoError(t, helper.CreateObject(t, &models.Object{Class: className, Properties: map[string]any{"name": "a"}}))
+
+	t.Run("path outside every root is refused", func(t *testing.T) {
+		cfg := helper.DefaultBackupConfig()
+		cfg.Path = "/etc/x"
+		_, err := helper.CreateBackup(t, cfg, className, backend, "path-refused")
+		var createErr *backups.BackupsCreateUnprocessableEntity
+		require.ErrorAs(t, err, &createErr)
+		assert.Contains(t, createErr.Payload.Error[0].Message, "BACKUP_FILESYSTEM_ALLOWED_PATHS")
+
+		_, err = helper.RestoreBackupStatus(t, backend, "path-refused", "", "/etc/x")
+		var statusErr *backups.BackupsRestoreStatusUnprocessableEntity
+		require.ErrorAs(t, err, &statusErr)
+	})
+
+	tests := []struct {
+		name     string
+		backupID string
+		path     string
+		wantHome string
+	}{
+		{name: "relative path resolves under the backups root", backupID: "path-relative", path: "nightly", wantHome: "/tmp/backups/nightly/path-relative"},
+		{name: "absolute path under an allowed directory", backupID: "path-allowed", path: "/tmp/extra/a", wantHome: "/tmp/extra/a/path-allowed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := helper.DefaultBackupConfig()
+			cfg.Path = tt.path
+			_, err := helper.CreateBackup(t, cfg, className, backend, tt.backupID)
+			require.NoError(t, err)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				resp, err := helper.CreateBackupStatus(t, backend, tt.backupID, "", tt.path)
+				require.NoError(c, err)
+				require.Equal(c, "SUCCESS", *resp.Payload.Status, resp.Payload.Error)
+				assert.Equal(c, tt.wantHome, resp.Payload.Path)
+			}, 30*time.Second, 500*time.Millisecond)
+
+			helper.DeleteClass(t, className)
+			rcfg := helper.DefaultRestoreConfig()
+			rcfg.Path = tt.path
+			_, err = helper.RestoreBackup(t, rcfg, className, backend, tt.backupID, nil, false)
+			require.NoError(t, err)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				resp, err := helper.RestoreBackupStatus(t, backend, tt.backupID, "", tt.path)
+				require.NoError(c, err)
+				require.Equal(c, "SUCCESS", *resp.Payload.Status, resp.Payload.Error)
+			}, 30*time.Second, 500*time.Millisecond)
+		})
+	}
 }

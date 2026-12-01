@@ -1331,6 +1331,14 @@ func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
 		{name: "the descriptors are mid-write", backup: []byte("{"), restore: []byte("{")},
 		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
 	}
+	warned := func(hook *test.Hook) bool {
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, ErrAny.Error()) {
+				return true
+			}
+		}
+		return false
+	}
 
 	for _, op := range ops {
 		for _, st := range states {
@@ -1354,16 +1362,28 @@ func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
 
 				require.ErrorAs(t, err, &authzerrors.Forbidden{})
 				require.EqualError(t, err, op.want)
-				var warned bool
-				for _, e := range hook.AllEntries() {
-					if e.Level == logrus.WarnLevel && strings.Contains(e.Message, ErrAny.Error()) {
-						warned = true
-					}
-				}
-				require.Equal(t, st.wantWarn, warned)
+				require.Equal(t, st.wantWarn, warned(hook))
 			})
 		}
 	}
+
+	// Restore filters a backup it can read rather than deny it, so only the read failure applies.
+	t.Run("Restore without include/the backend fails to read", func(t *testing.T) {
+		fs := newFakeScheduler(nil)
+		logger, hook := test.NewNullLogger()
+		fs.log = logger
+		fs.auth.(*mocks.FakeAuthorizer).Deny(authorization.Backups()...)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst").Maybe()
+		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, ErrAny)
+		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, ErrAny).Maybe()
+
+		_, err := fs.scheduler().Restore(ctx, bob, &BackupRequest{ID: id, Backend: backendName}, false)
+
+		require.ErrorAs(t, err, &authzerrors.Forbidden{})
+		require.EqualError(t, err, backupsForbidden(bob, authorization.CREATE).Error()+": "+
+			`no restore of backup "nightly" was found at this location, or it includes collections you may not manage`)
+		require.True(t, warned(hook))
+	})
 }
 
 func TestSchedulerCreateBackup(t *testing.T) {
