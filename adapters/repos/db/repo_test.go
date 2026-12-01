@@ -106,8 +106,8 @@ func TestGetIndex(t *testing.T) {
 }
 
 // TestIndexForIncoming checks a read another node sent waits for the asker's
-// class version only, never for a newer one this node is still applying, and
-// that an index this node has still answers when that wait fails.
+// class version only, and that an index this node has still answers when that
+// wait fails. The mock fails any read of this node's own class version.
 func TestIndexForIncoming(t *testing.T) {
 	const class = "Article"
 	errWait := errors.New("wait timed out")
@@ -117,51 +117,38 @@ func TestIndexForIncoming(t *testing.T) {
 		// registered: this node has the index from the start; registerOnWait:
 		// the wait's apply registers it.
 		registered, registerOnWait bool
-		localVersion, askerVersion uint64
+		askerVersion               uint64
 		waitErr                    error
-		wantWaitFor                uint64 // 0: no wait
 		wantIndex                  bool
 		wantErr                    error
 	}{
 		{
-			name: "a node up to date on the class answers", registered: true,
-			localVersion: 7, askerVersion: 7, wantWaitFor: 7, wantIndex: true,
+			name: "a node with the class waits for the asker's version", registered: true,
+			askerVersion: 7, wantIndex: true,
 		},
 		{
 			name: "a node without the class waits for the asker's version", registerOnWait: true,
-			askerVersion: 9, wantWaitFor: 9, wantIndex: true,
-		},
-		{
-			name: "a node behind on the class waits for the asker's version", registered: true,
-			localVersion: 5, askerVersion: 9, wantWaitFor: 9, wantIndex: true,
+			askerVersion: 9, wantIndex: true,
 		},
 		{
 			name: "a node stuck behind a slow apply still answers from its index", registered: true,
-			localVersion: 5, askerVersion: 9, waitErr: errWait, wantWaitFor: 9, wantIndex: true,
+			askerVersion: 9, waitErr: errWait, wantIndex: true,
 		},
 		{
 			name:         "a node without the class reports a failed wait",
-			askerVersion: 9, waitErr: errWait, wantWaitFor: 9, wantErr: errWait,
+			askerVersion: 9, waitErr: errWait, wantErr: errWait,
 		},
 		{
-			// e.g. a property add: the index answers without waiting for that apply
-			name: "a node applying a newer class version answers without waiting for it", registered: true,
-			localVersion: 9, askerVersion: 7, wantWaitFor: 7, wantIndex: true,
+			// e.g. a class created again after the asker's version
+			name:         "a node that has the asker's version but no index reads as missing",
+			askerVersion: 7,
 		},
 		{
-			name:         "a class recreated here after the asker's version reads as missing",
-			localVersion: 9, askerVersion: 7, wantWaitFor: 7,
+			name: "an older asker sends no version and reads a class this node has", registered: true,
+			wantIndex: true,
 		},
 		{
-			name: "an older asker sends no version and nothing waits",
-		},
-		{
-			name: "an older asker reads a class this node has without waiting", registered: true,
-			localVersion: 9, wantIndex: true,
-		},
-		{
-			name: "an older asker still waits for a class being created here", registerOnWait: true,
-			localVersion: 9, wantWaitFor: 9, wantIndex: true,
+			name: "an older asker sends no version and reads a class this node lacks as missing",
 		},
 	}
 
@@ -173,10 +160,8 @@ func TestIndexForIncoming(t *testing.T) {
 			if tt.registered {
 				db.indices["article"] = index
 			}
-			schemaReader.EXPECT().ReadOnlyVersionedClass(class).
-				Return(versioned.Class{Version: tt.localVersion}).Maybe()
-			if tt.wantWaitFor > 0 {
-				schemaReader.EXPECT().WaitForUpdate(mock.Anything, tt.wantWaitFor).
+			if tt.askerVersion > 0 {
+				schemaReader.EXPECT().WaitForUpdate(mock.Anything, tt.askerVersion).
 					RunAndReturn(func(context.Context, uint64) error {
 						if tt.registerOnWait {
 							db.indexLock.Lock()

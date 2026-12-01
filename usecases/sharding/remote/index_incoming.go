@@ -354,8 +354,7 @@ func (rii *IndexIncoming) DigestObjects(ctx context.Context,
 
 // indexForIncomingRead looks the index up for a read the coordinator sent with
 // its class version, which a node that has not applied the class yet, or is
-// behind on it, waits for. Version 0, sent by older coordinators, waits only
-// when this node has no index for a class its schema holds, as local reads do.
+// behind on it, waits for. Version 0, sent by older coordinators, does not wait.
 func (rii *IndexIncoming) indexForIncomingRead(ctx context.Context, indexName string,
 	schemaVersion uint64,
 ) (IndexIncomingRepo, error) {

@@ -763,16 +763,15 @@ func (db *DB) IndexForIncomingRead(ctx context.Context, className schema.ClassNa
 // indexForIncoming answers a read another node sent with the class as that node
 // has it: it waits for the asker's class version only, never for this node's
 // own, which may be an apply still in flight here that the asker has not seen.
-// Version 0, sent by older nodes, reads as indexForRead does. If the wait
-// fails, an index this node has still answers; the wait error is returned only
-// when it has none.
+// Older nodes send no version and get no wait. If the wait fails, an index this
+// node has still answers; the wait error is returned only when it has none.
 func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
 	schemaVersion uint64,
 ) (*Index, error) {
-	if schemaVersion == 0 {
-		return db.indexForRead(ctx, className)
+	var waitErr error
+	if schemaVersion > 0 {
+		waitErr = db.schemaReader.WaitForUpdate(ctx, schemaVersion)
 	}
-	waitErr := db.schemaReader.WaitForUpdate(ctx, schemaVersion)
 	if index := db.registeredIndex(className); index != nil {
 		return index, nil
 	}
