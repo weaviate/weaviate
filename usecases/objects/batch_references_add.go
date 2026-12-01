@@ -141,8 +141,10 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 	for _, vc := range fetchedClasses {
 		schemaVersion = max(schemaVersion, vc.Version)
 	}
-	var waitErr error // the rows' first failed wait for a source class
-	targetWaitFailed := false
+	// Wait once before the rows read their objects, as object batches do.
+	if err := b.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
+	}
 	for i, ref := range refs {
 		if ref.Err != nil {
 			continue
@@ -225,7 +227,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		targetQualified.Class = qualifiedTargets[i]
 		classVersion, err := validateReferenceMultiTenancy(ctx, principal, b.schemaManager,
 			b.authorizer, b.vectorRepo, ref.From, &targetQualified, ref.Tenant,
-			authorizedTargetTenants[i], fetchedClasses, &waitErr, &targetWaitFailed)
+			authorizedTargetTenants[i], fetchedClasses)
 		if err != nil {
 			if errors.As(err, &autherrs.Forbidden{}) {
 				return nil, err
@@ -236,10 +238,6 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		schemaVersion = max(schemaVersion, classVersion)
 	}
 
-	// Fail the batch where AddBatchReferences' own wait would, without waiting again.
-	if waitErr != nil {
-		return nil, NewErrInternal("could not add batch request to connector: %w", waitErr)
-	}
 	if res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion); err != nil {
 		return nil, NewErrInternal("could not add batch request to connector: %w", err)
 	} else {
@@ -358,7 +356,6 @@ func validateReferenceMultiTenancy(ctx context.Context,
 	authorizer authorization.Authorizer, repo VectorRepo,
 	source *crossref.RefSource, target *crossref.Ref,
 	tenant, authorizedTargetTenant string, fetchedClasses map[string]versioned.Class,
-	waitErr *error, targetWaitFailed *bool,
 ) (uint64, error) {
 	if source == nil || target == nil {
 		return 0, fmt.Errorf("can't validate multi-tenancy for nil refs")
@@ -368,17 +365,6 @@ func validateReferenceMultiTenancy(ctx context.Context,
 		ctx, principal, schemaManager, source.Class.String(), source.Property.String(), target.Class, fetchedClasses)
 	if err != nil {
 		return 0, err
-	}
-	// The checks below read both objects, so wait for both classes first. A
-	// failed wait for the source class is left in waitErr for the caller to
-	// report after its checks. The target class is waited for only if this node
-	// lacks it, and a failed wait for it is not reported: its check answers as it
-	// always did. After a failed wait, later calls skip theirs.
-	if *waitErr == nil && !*targetWaitFailed {
-		*waitErr = schemaManager.WaitForUpdate(ctx, schemaVersion)
-		if *waitErr == nil && schemaManager.ReadOnlyClass(targetClass.Class) == nil {
-			*targetWaitFailed = schemaManager.WaitForUpdate(ctx, fetchedClasses[targetClass.Class].Version) != nil
-		}
 	}
 
 	sourceEnabled := schema.MultiTenancyEnabled(sourceClass)

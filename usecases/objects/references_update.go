@@ -45,6 +45,9 @@ type PutReferenceInput struct {
 // UpdateObjectReferences of a specific data object. If the class contains a network
 // ref, it has a side-effect on the schema: The schema will be updated to
 // include this particular network ref class.
+// errLocalSchemaBehind reports a class version this node did not apply in time.
+var errLocalSchemaBehind = errors.New("local schema did not catch up in time")
+
 func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.Principal,
 	input *PutReferenceInput, repl *additional.ReplicationProperties, tenant string,
 ) *Error {
@@ -77,16 +80,16 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 	}
 
-	// Wait for the class before the reads below; getAuthorizedFromClass reuses
-	// this lookup. A failed wait is reported where this used to wait, so every
-	// check keeps its status. Target classes: see the loop below.
-	var waitErr error
 	if input.Class != "" {
+		// Wait before the first read, so a class created through another node is
+		// found. getAuthorizedFromClass reuses this lookup and reports a failed one.
 		if vclasses, err := m.schemaManager.GetCachedClassNoAuth(ctx, input.Class); err == nil {
-			waitErr = m.schemaManager.WaitForUpdate(ctx, vclasses[input.Class].Version)
+			if err := m.schemaManager.WaitForUpdate(ctx, vclasses[input.Class].Version); err != nil {
+				// The caller isn't authorized on the class yet: keep its version out.
+				return &Error{"error waiting for local schema", StatusInternalServerError, errLocalSchemaBehind}
+			}
 		}
 	}
-	targetWaitFailed := false
 	if err := m.checkExactClass(input.Class); err != nil {
 		return &Error{"source object", StatusNotFound, err}
 	}
@@ -178,12 +181,6 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			}
 		}
 
-		// A target class is waited for only if this node lacks it, and a failed
-		// wait for it is not reported: the read answers as it always did.
-		if target := parsedTargetRefs[i].Class; waitErr == nil && !targetWaitFailed && target != "" && m.schemaManager.ReadOnlyClass(target) == nil {
-			vclasses, err := m.schemaManager.GetCachedClassNoAuth(ctx, target)
-			targetWaitFailed = err != nil || m.schemaManager.WaitForUpdate(ctx, vclasses[target].Version) != nil
-		}
 		if err := validator.ValidateExistenceIn(ctx, parsedTargetRefs[i], targetClasses, "validate reference", tenant); err != nil {
 			if errors.As(err, &autherrs.Forbidden{}) || validation.IsReferenceAuthorizationError(err) {
 				return referenceAuthorizationError(err)
@@ -204,14 +201,11 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 	obj.LastUpdateTimeUnix = m.timeSource.Now()
 
 	// Ensure that the local schema has caught up to the version we used to validate
-	if waitErr == nil {
-		waitErr = m.schemaManager.WaitForUpdate(ctx, schemaVersion)
-	}
-	if waitErr != nil {
+	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
 		return &Error{
 			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
 			Code: StatusInternalServerError,
-			Err:  waitErr,
+			Err:  err,
 		}
 	}
 	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
