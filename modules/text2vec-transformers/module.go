@@ -25,7 +25,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-transformers/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-transformers/vectorizer"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 )
 
@@ -36,13 +35,12 @@ func New() *TransformersModule {
 }
 
 type TransformersModule struct {
-	vectorizer                   text2vecbase.TextVectorizer[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizer[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *TransformersModule) Name() string {
@@ -60,10 +58,6 @@ func (m *TransformersModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -131,11 +125,6 @@ func (m *TransformersModule) initVectorizer(ctx context.Context, timeout time.Du
 	return nil
 }
 
-func (m *TransformersModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *TransformersModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -166,10 +155,6 @@ func (m *TransformersModule) VectorizeBatch(ctx context.Context, objs []*models.
 
 func (m *TransformersModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *TransformersModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *TransformersModule) VectorizeInput(ctx context.Context,

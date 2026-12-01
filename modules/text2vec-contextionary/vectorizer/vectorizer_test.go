@@ -184,10 +184,11 @@ func TestVectorizingObjects(t *testing.T) {
 			client := &fakeClient{}
 			v := New(client)
 
-			vector, _, err := v.Object(context.Background(), test.input, ic)
+			vector, additionalProps, err := v.Object(context.Background(), test.input, ic)
 
 			require.Nil(t, err)
 			assert.Equal(t, []float32{0, 1, 2, 3}, vector)
+			assert.Nil(t, additionalProps)
 			expected := strings.Split(test.expectedClientCall[0], " ")
 			actual := strings.Split(client.lastInput[0], " ")
 			assert.ElementsMatch(t, expected, actual)
@@ -260,10 +261,11 @@ func TestVectorizingActions(t *testing.T) {
 				vectorizeClassName:    test.excludedClass != "Flight",
 				vectorizePropertyName: true,
 			}
-			vector, _, err := v.Object(context.Background(), test.input, ic)
+			vector, additionalProps, err := v.Object(context.Background(), test.input, ic)
 
 			require.Nil(t, err)
 			assert.Equal(t, []float32{0, 1, 2, 3}, vector)
+			assert.Nil(t, additionalProps)
 			expected := strings.Split(test.expectedClientCall[0], " ")
 			actual := strings.Split(client.lastInput[0], " ")
 			assert.ElementsMatch(t, expected, actual)

@@ -25,7 +25,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/weaviate/contextionary/contextionary"
-	txt2vecmodels "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/models"
 	"github.com/weaviate/weaviate/modules/text2vec-contextionary/vectorizer"
 	"github.com/weaviate/weaviate/usecases/traverser"
 )
@@ -157,7 +156,7 @@ func (c *Client) VectorForWord(ctx context.Context, word string) ([]float32, err
 		logConnectionRefused(c.logger, err)
 		return nil, fmt.Errorf("could not get vector from remote: %w", err)
 	}
-	v, _, _ := vectorFromProto(res)
+	v := vectorFromProto(res)
 	return v, nil
 }
 
@@ -189,70 +188,21 @@ func (c *Client) MultiVectorForWord(ctx context.Context, words []string) ([][]fl
 			continue
 		}
 
-		out[i], _, _ = vectorFromProto(elem)
+		out[i] = vectorFromProto(elem)
 	}
 
 	return out, nil
 }
 
-func (c *Client) MultiNearestWordsByVector(ctx context.Context, vectors [][]float32, k, n int) ([]*txt2vecmodels.NearestNeighbors, error) {
-	out := make([]*txt2vecmodels.NearestNeighbors, len(vectors))
-	searchParams := make([]*pb.VectorNNParams, len(vectors))
-
-	for i, vector := range vectors {
-		searchParams[i] = &pb.VectorNNParams{
-			Vector: vectorToProto(vector),
-			K:      int32(k),
-			N:      int32(n),
-		}
-	}
-
-	res, err := c.grpcClient.MultiNearestWordsByVector(ctx, &pb.VectorNNParamsList{Params: searchParams})
-	if err != nil {
-		logConnectionRefused(c.logger, err)
-		return nil, err
-	}
-
-	for i, elem := range res.Words {
-		out[i] = &txt2vecmodels.NearestNeighbors{
-			Neighbors: c.extractNeighbors(elem),
-		}
-	}
-
-	return out, nil
-}
-
-func (c *Client) extractNeighbors(elem *pb.NearestWords) []*txt2vecmodels.NearestNeighbor {
-	out := make([]*txt2vecmodels.NearestNeighbor, len(elem.Words))
-
-	for i := range out {
-		vec, _, _ := vectorFromProto(elem.Vectors.Vectors[i])
-		out[i] = &txt2vecmodels.NearestNeighbor{
-			Concept:  elem.Words[i],
-			Distance: elem.Distances[i],
-			Vector:   vec,
-		}
-	}
-	return out
-}
-
-func vectorFromProto(in *pb.Vector) ([]float32, []txt2vecmodels.InterpretationSource, error) {
+func vectorFromProto(in *pb.Vector) []float32 {
 	output := make([]float32, len(in.Entries))
 	for i, entry := range in.Entries {
 		output[i] = entry.Entry
 	}
-
-	source := make([]txt2vecmodels.InterpretationSource, len(in.Source))
-	for i, s := range in.Source {
-		source[i].Concept = s.Concept
-		source[i].Weight = float64(s.Weight)
-		source[i].Occurrence = s.Occurrence
-	}
-
-	return output, source, nil
+	return output
 }
 
-func (c *Client) VectorForCorpi(ctx context.Context, corpi []string, overridesMap map[string]string) ([]float32, []txt2vecmodels.InterpretationSource, error) {
+func (c *Client) VectorForCorpi(ctx context.Context, corpi []string, overridesMap map[string]string) ([]float32, error) {
 	overrides := overridesFromMap(overridesMap)
 	res, err := c.grpcClient.VectorForCorpi(ctx, &pb.Corpi{Corpi: corpi, Overrides: overrides})
 	if err != nil {
@@ -263,18 +213,17 @@ func (c *Client) VectorForCorpi(ctx context.Context, corpi []string, overridesMa
 		}
 		st, ok := status.FromError(err)
 		if !ok || st.Code() != codes.InvalidArgument {
-			return nil, nil, fmt.Errorf("could not get vector from remote: %w", err)
+			return nil, fmt.Errorf("could not get vector from remote: %w", err)
 		}
 
-		return nil, nil, vectorizer.NewErrNoUsableWordsf("%s", st.Message())
+		return nil, vectorizer.NewErrNoUsableWordsf("%s", st.Message())
 	}
 
-	return vectorFromProto(res)
+	return vectorFromProto(res), nil
 }
 
 func (c *Client) VectorOnlyForCorpi(ctx context.Context, corpi []string, overrides map[string]string) ([]float32, error) {
-	vec, _, err := c.VectorForCorpi(ctx, corpi, overrides)
-	return vec, err
+	return c.VectorForCorpi(ctx, corpi, overrides)
 }
 
 func (c *Client) NearestWordsByVector(ctx context.Context, vector []float32, n int, k int) ([]string, []float32, error) {

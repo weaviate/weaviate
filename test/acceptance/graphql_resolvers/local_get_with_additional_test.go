@@ -55,33 +55,11 @@ func gettingObjectsWithAdditionalProps(t *testing.T) {
 		}
 	})
 
-	t.Run("with _additional featureProjection set", func(t *testing.T) {
-		query := `
-		{
-			Get {
-				Company {
-					_additional {
-						featureProjection(dimensions:3){
-							vector
-						}
-					}
-					name
-				}
-			}
-		}
-		`
-		result := graphqlhelper.AssertGraphQL(t, helper.RootAuth, query)
-		companies := result.Get("Get", "Company").AsSlice()
-
-		extractProjections := func(in interface{}) []interface{} {
-			return in.(map[string]interface{})["_additional"].(map[string]interface{})["featureProjection"].(map[string]interface{})["vector"].([]interface{})
-		}
-
-		projections0 := extractProjections(companies[0])
-		projections1 := extractProjections(companies[1])
-		projections2 := extractProjections(companies[2])
-
-		validateProjections(t, 3, projections0, projections1, projections2)
+	t.Run("featureProjection is not a GraphQL additional property", func(t *testing.T) {
+		query := "{ Get { Company { _additional { featureProjection(dimensions:3) { vector } } name } } }"
+		errs := graphqlhelper.ErrorGraphQL(t, helper.RootAuth, query)
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Message, "featureProjection")
 	})
 
 	t.Run("with _additional vector set in reference", func(t *testing.T) {
@@ -137,12 +115,4 @@ func gettingObjectsWithAdditionalProps(t *testing.T) {
 		assert.NotNil(t, created)
 		assert.NotNil(t, updated)
 	})
-}
-
-func validateProjections(t *testing.T, dims int, vectors ...[]interface{}) {
-	for i := range vectors {
-		if len(vectors[i]) != dims {
-			t.Fatalf("expected feature projection vector to have length 3, got: %d", len(vectors[i]))
-		}
-	}
 }

@@ -13323,7 +13323,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },
@@ -17044,7 +17044,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -17273,7 +17273,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -17973,7 +17973,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           }
@@ -27200,7 +27200,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },

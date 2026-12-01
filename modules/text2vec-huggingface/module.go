@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-huggingface/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-huggingface/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 )
@@ -45,13 +44,12 @@ func New() *HuggingFaceModule {
 }
 
 type HuggingFaceModule struct {
-	vectorizer                   text2vecbase.TextVectorizerBatch[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *HuggingFaceModule) Name() string {
@@ -69,10 +67,6 @@ func (m *HuggingFaceModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -111,11 +105,6 @@ func (m *HuggingFaceModule) initVectorizer(ctx context.Context, timeout time.Dur
 	return nil
 }
 
-func (m *HuggingFaceModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *HuggingFaceModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -133,10 +122,6 @@ func (m *HuggingFaceModule) VectorizeBatch(ctx context.Context, objs []*models.O
 
 func (m *HuggingFaceModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *HuggingFaceModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *HuggingFaceModule) VectorizeInput(ctx context.Context,

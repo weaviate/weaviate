@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-digitalocean/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-digitalocean/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -46,13 +45,12 @@ func New() *DigitalOceanModule {
 }
 
 type DigitalOceanModule struct {
-	vectorizer                   text2vecbase.TextVectorizerBatch[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *DigitalOceanModule) Name() string {
@@ -70,10 +68,6 @@ func (m *DigitalOceanModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -115,11 +109,6 @@ func (m *DigitalOceanModule) initVectorizer(timeout time.Duration,
 	return nil
 }
 
-func (m *DigitalOceanModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *DigitalOceanModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -137,10 +126,6 @@ func (m *DigitalOceanModule) VectorizeBatch(ctx context.Context, objs []*models.
 
 func (m *DigitalOceanModule) MetaInfo() (map[string]any, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *DigitalOceanModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *DigitalOceanModule) VectorizeInput(ctx context.Context,

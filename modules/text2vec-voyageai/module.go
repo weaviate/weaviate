@@ -28,7 +28,6 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-voyageai/clients"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 )
 
 const Name = "text2vec-voyageai"
@@ -63,13 +62,12 @@ func New() *VoyageAIModule {
 }
 
 type VoyageAIModule struct {
-	vectorizer                   text2vecbase.TextVectorizerBatch[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *VoyageAIModule) Name() string {
@@ -87,10 +85,6 @@ func (m *VoyageAIModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -130,11 +124,6 @@ func (m *VoyageAIModule) initVectorizer(ctx context.Context, timeout time.Durati
 	return nil
 }
 
-func (m *VoyageAIModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *VoyageAIModule) VectorizeObject(ctx context.Context, obj *models.Object,
 	cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -159,10 +148,6 @@ func (m *VoyageAIModule) VectorizeInput(ctx context.Context,
 	input string, cfg moduletools.ClassConfig,
 ) ([]float32, error) {
 	return m.vectorizer.Texts(ctx, []string{input}, cfg)
-}
-
-func (m *VoyageAIModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *VoyageAIModule) MigrateProperties() []modulecapabilities.MigrateProperty {

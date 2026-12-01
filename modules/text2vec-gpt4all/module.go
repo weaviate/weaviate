@@ -25,7 +25,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-gpt4all/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-gpt4all/vectorizer"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 )
@@ -37,14 +36,13 @@ func New() *GPT4AllModule {
 }
 
 type GPT4AllModule struct {
-	vectorizer                   text2vecbase.TextVectorizer[[]float32]
-	batchSimple                  *batch.BatchSimple[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizer[[]float32]
+	batchSimple         *batch.BatchSimple[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *GPT4AllModule) Name() string {
@@ -62,10 +60,6 @@ func (m *GPT4AllModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -116,11 +110,6 @@ func (m *GPT4AllModule) initVectorizer(ctx context.Context, timeout time.Duratio
 	return nil
 }
 
-func (m *GPT4AllModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *GPT4AllModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -133,10 +122,6 @@ func (m *GPT4AllModule) VectorizeBatch(ctx context.Context, objs []*models.Objec
 
 func (m *GPT4AllModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *GPT4AllModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *GPT4AllModule) VectorizableProperties(cfg moduletools.ClassConfig) (bool, []string, error) {

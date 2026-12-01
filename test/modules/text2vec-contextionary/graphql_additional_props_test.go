@@ -12,10 +12,13 @@
 package test
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/test/helper"
@@ -61,203 +64,34 @@ func Test_Text2Vec_GraphQLAdditionalProps(t *testing.T) {
 		helper.AssertGetObjectEventually(t, obj.Class, obj.ID)
 	}
 
-	t.Run("with interpretation set", func(t *testing.T) {
-		query := `
-		{
-			Get {
-				Company {
-					_additional {
-						interpretation{
-							source {
-								concept
-							}
-						}
-					}
-					name
-				}
-			}
-		}
-		`
-		result := graphqlhelper.AssertGraphQL(t, helper.RootAuth, query)
-		companies := result.Get("Get", "Company").AsSlice()
+	for _, tc := range []struct {
+		name      string
+		selection string
+	}{
+		{name: "nearestNeighbors", selection: "nearestNeighbors { neighbors { concept } }"},
+		{name: "featureProjection", selection: "featureProjection { vector }"},
+		{name: "semanticPath", selection: "semanticPath { path { concept } }"},
+		{name: "interpretation", selection: "interpretation { source { concept } }"},
+	} {
+		t.Run(tc.name+" is not a GraphQL additional property", func(t *testing.T) {
+			query := fmt.Sprintf("{ Get { Company { _additional { %s } } } }", tc.selection)
+			errs := graphqlhelper.ErrorGraphQL(t, helper.RootAuth, query)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0].Message, tc.name)
+		})
+	}
 
-		expected := []interface{}{
-			map[string]interface{}{
-				"name": "Microsoft Inc.",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "microsoft",
-							},
-							map[string]interface{}{
-								"concept": "inc",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Microsoft Incorporated",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "microsoft",
-							},
-							map[string]interface{}{
-								"concept": "incorporated",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Microsoft",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "microsoft",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Apple Inc.",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "apple",
-							},
-							map[string]interface{}{
-								"concept": "inc",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Apple Incorporated",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "apple",
-							},
-							map[string]interface{}{
-								"concept": "incorporated",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Apple",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "apple",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Google Inc.",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "google",
-							},
-							map[string]interface{}{
-								"concept": "inc",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Google Incorporated",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "google",
-							},
-							map[string]interface{}{
-								"concept": "incorporated",
-							},
-						},
-					},
-				},
-			},
-			map[string]interface{}{
-				"name": "Google",
-				"_additional": map[string]interface{}{
-					"interpretation": map[string]interface{}{
-						"source": []interface{}{
-							map[string]interface{}{
-								"concept": "google",
-							},
-						},
-					},
-				},
-			},
-		}
-
-		assert.ElementsMatch(t, expected, companies)
-	})
-
-	t.Run("with _additional nearestNeighbors set", func(t *testing.T) {
-		t.Skip("skipping GraphQL nearestNeighbors test those additional params (and GraphQL) will be soon deprecated")
-		query := `
-		{
-			Get {
-				Company {
-					_additional {
-						nearestNeighbors{
-							neighbors {
-								concept
-								distance
-							}
-						}
-					}
-					name
-				}
-			}
-		}
-		`
-		result := graphqlhelper.AssertGraphQL(t, helper.RootAuth, query)
-		companies := result.Get("Get", "Company").AsSlice()
-
-		extractNeighbors := func(in interface{}) []interface{} {
-			return in.(map[string]interface{})["_additional"].(map[string]interface{})["nearestNeighbors"].(map[string]interface{})["neighbors"].([]interface{})
-		}
-
-		neighbors0 := extractNeighbors(companies[0])
-		neighbors1 := extractNeighbors(companies[1])
-		neighbors2 := extractNeighbors(companies[2])
-
-		validateNeighbors(t, neighbors0, neighbors1, neighbors2)
-	})
-}
-
-func validateNeighbors(t *testing.T, neighborsGroups ...[]interface{}) {
-	for i, group := range neighborsGroups {
-		if len(group) == 0 {
-			t.Fatalf("group %d: length of neighbors is 0", i)
-		}
-
-		for j, neighbor := range group {
-			asMap := neighbor.(map[string]interface{})
-			if len(asMap["concept"].(string)) == 0 {
-				t.Fatalf("group %d: element %d: concept has length 0", i, j)
-			}
-		}
+	for _, include := range []string{"nearestNeighbors", "featureProjection", "interpretation"} {
+		t.Run(include+" is not a REST include", func(t *testing.T) {
+			params := objects.NewObjectsClassGetParams().
+				WithClassName(companyClass.Class).
+				WithID(helper.IntToUUID(1)).
+				WithInclude(&include)
+			_, err := helper.Client(t).Objects.ObjectsClassGet(params, nil)
+			var badRequest *objects.ObjectsClassGetBadRequest
+			require.ErrorAs(t, err, &badRequest)
+			require.NotEmpty(t, badRequest.Payload.Error)
+			assert.Contains(t, badRequest.Payload.Error[0].Message, include)
+		})
 	}
 }

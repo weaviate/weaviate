@@ -248,7 +248,7 @@ func testObjects(t *testing.T) {
 
 	// tests
 	t.Run("listing objects", listingObjects)
-	t.Run("running a feature projection", featureProjection)
+	t.Run("featureProjection is not a REST include", featureProjectionRejected)
 	t.Run("creating objects", creatingObjects)
 
 	t.Run("custom vector journey", customVectors)
