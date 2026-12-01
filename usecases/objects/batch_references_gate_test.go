@@ -126,9 +126,15 @@ func Test_BatchReferences_NamespaceGate(t *testing.T) {
 		},
 	} {
 		t.Run("a "+tc.name+" class denied on two tenants names tenant t1 on every run", func(t *testing.T) {
+			// A target without multi-tenancy is authorized without a tenant, so
+			// only a multi-tenant one is checked per tenant.
+			classes := twoSourceNSSchema()
+			for _, c := range classes {
+				c.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+			}
 			// Map order varies, so a single run could pass by luck.
 			for range 50 {
-				_, b, _, _, authz := newNSManagers(t, twoSourceNSSchema(), true)
+				_, b, _, _, authz := newNSManagers(t, classes, true)
 				authz.Deny(authorization.ShardsData(tc.denied, "t1", "t2")...)
 				refs := []*models.BatchReference{
 					{From: twoSourceRefs[0].From, To: twoSourceRefs[0].To, Tenant: "t2"},
