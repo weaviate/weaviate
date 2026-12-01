@@ -193,9 +193,10 @@ func (r *vectorIndexRebuilder) fill(ctx context.Context, candidate VectorIndex) 
 	return add()
 }
 
-// activate switches the vector to the candidate: with the queue held, once
-// the source's users are gone, the queue is rewound, the manifest records the
-// switch and the queue feeds the candidate. It returns the retired source.
+// activate switches the vector to the candidate: with the queue held, the
+// kept writes are queued again, once the source's users are gone the manifest
+// records the switch, and the queue feeds the candidate. It returns the retired
+// source.
 func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorIndex) (VectorIndex, error) {
 	s := r.shard
 	// the waits below return at once when there is nothing to wait for
@@ -205,7 +206,21 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 	}
 	found, err := s.WithVectorIndexQueue(r.name, func(q *VectorIndexQueue) error {
 		q.switching.Store(true)
-		return q.Pause(ctx)
+		err := q.Pause(ctx)
+		if err != nil {
+			return err
+		}
+		// before the swap, which new searches wait for; nothing runs until the
+		// queue resumes, so the source cannot pass the kept writes again
+		err = q.Rewind()
+		if err != nil {
+			return fmt.Errorf("rewind the queue: %w", err)
+		}
+		err = q.ReleaseRetention()
+		if err != nil {
+			return fmt.Errorf("release the queue's retention: %w", err)
+		}
+		return nil
 	})
 	if !found {
 		return nil, errors.New("the vector has no index")
@@ -217,11 +232,7 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 			if u, ok := current.(upgradableIndexer); ok && u.UpgradeInProgress() {
 				return nil, errors.New("the source is being compressed")
 			}
-			err := q.Rewind()
-			if err != nil {
-				return nil, fmt.Errorf("rewind the queue: %w", err)
-			}
-			err = s.manifest.SwitchRebuild(r.name, r.rebuild)
+			err := s.manifest.SwitchRebuild(r.name, r.rebuild)
 			if err != nil {
 				return nil, err
 			}
@@ -231,22 +242,13 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 		})
 	}
 
-	_, resumeErr := s.WithVectorIndexQueue(r.name, func(q *VectorIndexQueue) error {
-		var err error
-		if retired != nil {
-			// everything kept is queued again for the candidate
-			err = q.ReleaseRetention()
-		}
+	_, _ = s.WithVectorIndexQueue(r.name, func(q *VectorIndexQueue) error {
 		q.switching.Store(false)
 		q.Resume()
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if resumeErr != nil {
-		s.index.logger.WithField("action", "rebuild_vector_index").WithField("target_vector", r.name).
-			Warnf("switched, but releasing the queue's retention failed: %v", resumeErr)
 	}
 	return retired, nil
 }
