@@ -24,6 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && (startsWith(github.ref, 'refs/tags') || startsWith(github.head_ref, 'build') || github.head_ref == '') }} # no PRs from fork
     timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write  # upload-sarif
+      id-token: write         # Docker Hub OIDC login
     env:
       PROJECT_KEY: ${{ secrets.ORCA_PROJECT_KEY }}
     steps:
@@ -106,10 +110,10 @@ jobs:
           echo "All security scans passed - proceeding with push"
 
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
 
       - name: Push container (multi-arch)
         id: push
@@ -136,6 +140,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && !startsWith(github.ref, 'refs/tags') && !startsWith(github.head_ref, 'build') && !(github.head_ref == '') }} # no PRs from fork
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -153,10 +160,10 @@ jobs:
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4
 
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
 
       - name: Push container
         id: push
@@ -395,6 +402,9 @@ jobs:
     name: modules (${{ matrix.name }})
     runs-on: ubicloud-standard-4
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -421,10 +431,11 @@ jobs:
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
-        uses: ./.github/actions/docker-login
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Determine timeout for test
         env:
           MATRIX_TEST: ${{ matrix.name }}
@@ -469,6 +480,9 @@ jobs:
     runs-on: ubicloud-standard-4-ubuntu-2404
     needs: [Modules-On-Demand-Tests-Check]
     if: ${{ needs.Modules-On-Demand-Tests-Check.outputs.run_pipeline == 'true' }}  # no PRs from fork
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -496,11 +510,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Acceptance tests Large (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -514,6 +529,9 @@ jobs:
     runs-on: ubicloud-standard-4
     needs: [Modules-On-Demand-Tests-Check]
     if: ${{ needs.Modules-On-Demand-Tests-Check.outputs.run_pipeline == 'true' }}  # no PRs from fork
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -529,11 +547,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Acceptance tests Large (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -660,6 +679,9 @@ jobs:
     name: acceptance (${{ matrix.name }})
     runs-on: ubicloud-standard-4
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -717,11 +739,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Acceptance tests
         env:
           REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
@@ -730,6 +753,9 @@ jobs:
     name: acceptance large (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -754,11 +780,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Determine retry max_attempts value
         env:
           MATRIX_TEST: ${{ matrix.name }}
@@ -790,6 +817,9 @@ jobs:
     name: reindex (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -825,11 +855,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Acceptance tests reindex
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -845,6 +876,9 @@ jobs:
     name: drop-vector-index (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -866,11 +900,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Acceptance tests drop-vector-index
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -882,6 +917,9 @@ jobs:
     name: acceptance large (${{ matrix.name }})
     runs-on: DB-ubuntu-24.04-4-cores
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
     strategy:
       fail-fast: false
       matrix:
@@ -893,11 +931,12 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go
       - name: Login to Docker Hub
-        uses: ./.github/actions/docker-login
         if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
         with:
-          username: ${{secrets.DOCKER_USERNAME}}
-          password: ${{secrets.DOCKER_PASSWORD}}
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+          expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
       - name: Determine retry max_attempts value
         env:
           MATRIX_TEST: ${{ matrix.name }}
