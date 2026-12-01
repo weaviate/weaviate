@@ -300,11 +300,12 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	}
 
 	// NewShard writes the segment sidecars a cold count reads and recovers the
-	// write-ahead log into segments, so the cached cold count is stale from here
-	// on — including when the load fails partway and leaves the shard cold.
-	l.unloadedCount = nil
-	l.coldCount.Store(-1)
-	l.savedDims.Store(nil)
+	// write-ahead log into segments, so a count read off disk is stale from here
+	// on — including when the load fails partway and leaves the shard cold. An
+	// idle unload's figures stay exact until the shard is published: nothing writes before.
+	if !l.idleUnloaded.Load() {
+		l.forgetColdFigures()
+	}
 
 	buildCtx := ctx
 	if l.loadedOnce.Load() {
@@ -340,6 +341,7 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		shard.deferredShutdownDone = func() { l.deregisterShard(shard) }
 	}
 
+	l.forgetColdFigures()
 	l.shard.Store(shard)
 	l.loadedOnce.Store(true)
 	if u != nil {
@@ -373,9 +375,15 @@ func (l *LazyLoadShard) clearLoadBlock() {
 	defer l.mutex.Unlock()
 	l.loadBlocked = false
 	l.loadBlockedErr = nil
-	l.unloadedCount = nil // stale once the copy is renamed in
+	l.forgetColdFigures() // stale once the copy is renamed in
+}
+
+// forgetColdFigures drops every figure kept for the shard while it is cold; callers hold l.mutex.
+func (l *LazyLoadShard) forgetColdFigures() {
+	l.unloadedCount = nil
 	l.coldCount.Store(-1)
 	l.savedDims.Store(nil)
+	l.savedCompression.Store(nil)
 }
 
 func (l *LazyLoadShard) isLoadBlocked() bool {

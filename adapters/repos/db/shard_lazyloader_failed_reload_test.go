@@ -83,3 +83,17 @@ func TestFailedReloadOfAnIdleUnloadedShardKeepsItsSavedFigures(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedLoadOfAShardNotIdleUnloadedForgetsItsDiskCount(t *testing.T) {
+	c := dimensionCategories()[0]
+	f := newIdleDimensionsFixture(t, false, true, true, c.class)
+	putVectors(t, f, idleDimsObjects, c.vectors)
+	require.NoError(t, f.lazy.Shutdown(testCtx()))
+	primeColdCount(t, f)
+	require.GreaterOrEqual(t, f.lazy.coldCount.Load(), int64(0))
+	restore := breakObjectsBucket(t, f)
+	_, _, err := f.lazy.loadIfCold(testCtx())
+	require.Error(t, err)
+	require.EqualValues(t, -1, f.lazy.coldCount.Load())
+	restore()
+}
