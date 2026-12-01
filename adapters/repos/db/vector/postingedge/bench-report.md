@@ -7706,6 +7706,83 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 
 **Frente a lo que esperaba** (*mío*, de las 08:45): «a 1M unos 63» sí. «Falta contarlos a 10M»: ninguno.
 
+#### La base: vectores que no se alcanzan, el arreglo: la lista de vectores lejanos en los dos modos, guardada en disco, y el test rojo en verde (1 de diciembre a las 13:25, por orden del usuario; rama local, sin subir)
+
+**El encargo** (del usuario, a las 11:25). Escribir el arreglo con la lista de vectores lejanos guardada en disco, en los dos modos, con el test rojo en verde, en una rama local. «No lo subas hasta que lo vea.»
+
+**Estado: escrito y probado, sin subir.**
+- **Dónde:** la rama local `local/posting-edge-reach` (árbol `pe-work/reach/src`), commit `ace875c693`, sobre el del test rojo (`e27ab869db`), que sigue en su sitio.
+- **El test rojo, en verde:** 0 de los 40 vectores lejanos dejan de encontrarse, sin tope y con él. Antes eran de 23 a 35.
+  - **Con la lista apagada a mano** (la búsqueda sin puntuarla, solo para comprobarlo, sin commit) vuelve a rojo: los 40.
+- **Todo en verde con el commit:**
+  - el paquete entero con `-race`, en 242 s, sin carreras;
+  - los tests de integración de `db` (`-run PostingEdge`, `-race`), en 426 s;
+  - el lint y el de goroutines, sin nada.
+  - **La salida,** en `testdata/bench/runaway/reach/fix-tests.out.txt`.
+  - **El código no va en el archivo:** subiría con el informe. Está solo en la rama local.
+
+**Lo que hace,** como el diseño de las 11:05 salvo lo que se dice:
+- **«Lejos»:** a 3 veces o más la mediana de las distancias de cada vector al centroide de su posting.
+  - **La mediana** se lleva en un histograma de 16 cajas por octava, en escala logarítmica.
+  - **Nuevo** (*mío*): nadie se juzga lejano hasta que el histograma tiene 1 000 vectores, porque la mediana de unos pocos dice poco. El insert que llega al millar rehace la lista con una pasada, para juzgar a los que vinieron antes.
+- **El techo de 1 024:** el que no cabe queda fuera, y se avisa una vez en el log. **La métrica no está:** el número de los que se quedan fuera va al fichero de la lista (`refused`).
+- **La búsqueda**, en los dos bucles (memoria y disco):
+  - puntúa por código a toda la lista tras los postings de entrada;
+  - al visitar un posting, salta como candidato a los miembros que la lista ya puntuó, para no contarlos dos veces (siguen siendo fuente de aristas);
+  - salta a los vectores marcados como borrados, como a los miembros.
+- **En memoria** (construido en lote): la lista sale de la distancia exacta de cada vector al centroide de su posting, y se identifica a cada vector por su slot.
+- **En disco:**
+  - **El fichero `far.json`,** al lado del índice: el histograma y los doc ids, sin los códigos. Se escribe al sincronizar si cambió, y al escribir la base.
+    - **No va en la meta:** la meta se serializa en cada registro del diario, y la lista la engordaría en cada insert.
+    - **De las dos opciones del diseño** (un bucket o rehacerla en segundo plano), *mía*: un fichero, por tu orden de guardarla en disco.
+  - **Al abrir,** la lista sale de su fichero, con el código de cada vector leído de su posting.
+  - **Si el diario no está vacío o no hay fichero, se rehace con una pasada por todos los postings,** con la distancia por código al centroide. Lo primero es una caída; lo segundo, un índice escrito antes de este cambio.
+    - **Esto es más de lo que decía el diseño,** que dejaba tras una caída los vectores que le faltaran a la lista.
+    - **En `none` a 10M, esa pasada lee todos los postings una vez.** No está medido.
+  - **El centroide es el exacto,** el de `centroids.f32` o el del paso del diario que lo escribe, y no el que el grafo decodifica de su código RQ8.
+    - El decodificado sale a las dimensiones de la rotación, 192 en los tests frente a 144 del vector, y es una estimación.
+    - El primer test lo encontró: la distancia exacta falló por las longitudes.
+    - **No es un defecto de la base:** la fusión busca con el decodificado en el grafo, que lo tolera.
+- **Cómo entran y salen,** todo bajo el lock del índice. Una búsqueda lee la lista inmutable de su estado.
+  - **Insert:** la distancia exacta al centroide de su posting; entra en el histograma y, si es lejano, en la lista.
+  - **Split:** cada miembro, por su distancia exacta al centroide de su mitad. El que perdió su vector conserva su sitio en la lista, en su mitad, hasta que la limpieza lo saque.
+  - **Fusión:** los miembros que llegan, por su distancia por código al centroide que los recibe.
+  - **Borrado:** un vector marcado sigue en la lista, y la búsqueda lo salta. Sale cuando la limpieza lo saca del índice.
+
+**Los tests** (en disco, en `routing` y en `none`).
+- **`TestSearchOfAFarVectorFindsItself`,** el rojo: verde.
+- **`TestPersistentFarVectorsFindThemselves`:**
+  - **cuatro vectores lejanos que llegan antes de que el histograma pueda juzgar,** y cuatro después, están en la lista;
+  - **cada uno se encuentra desde otro posting,** sin cargar nada más que el de entrada;
+  - **así sigue tras reiniciar** (la lista sale del fichero), tras reiniciar sin el fichero (sale de la pasada), con dos borrados (no se devuelven), cuando la limpieza los saca (salen de la lista) y tras otro reinicio.
+  - **Falla sin la lista.**
+- **`TestPersistentFarVectorsAfterACrash`:** una caída con pasos en el diario, entre ellos vectores lejanos que llegaron tras la última sincronización.
+  - **La lista se rehace con la pasada y los tiene todos;** todos se encuentran.
+  - **Tras reiniciar,** sale del fichero.
+  - **Con el fichero, sin la pasada,** le faltarían los de después de la sincronización.
+- **`TestFarListOfABatch`, `TestFarHist`, `TestFarGather`.**
+
+**Los recorridos de al lado que he mirado.**
+- **Todo lo que cambia el posting de un vector pasa por la lista:** insert, split, fusión y borrado definitivo. Las otras dos asignaciones son de arranque.
+  - **Importa:** una lista con un posting viejo contaría a un vector dos veces, porque el pool no quita repetidos.
+- **Los estados que se derivan de otro** (el halo) tienen los mismos postings y los mismos códigos, y llevan la misma lista. Ningún camino cambia los slots y se la lleva.
+- **Otra distancia:** la configuración solo admite coseno (`config.go:112`). La lista se apaga para el producto escalar por si acaso.
+- **Filtros:** la base y `Persistent` rechazan todo filtro, así que aquí no hay búsqueda filtrada.
+  - **Al llevarlo a la PR #14023,** `scoreFar` tiene que respetar la lista de permitidos (`search.allow`). Si no, una búsqueda filtrada devolvería vectores lejanos que el filtro deja fuera.
+  - Ese port necesita su test.
+
+**Lo que cuesta,** estimado y no medido en esta rama.
+- **Por query,** una distancia por código por vector de la lista: unos 3 µs a 1M (63), nada a 10M.
+- **Por insert,** una distancia exacta a su centroide y una suma en el histograma.
+- **Memoria:** la lista (como mucho 1 024 códigos), el histograma (8 KB) y un mapa por vector de la lista.
+- **Al abrir:** leer los postings de los vectores de la lista. Tras una caída o sin fichero, todos.
+
+**Lo que queda abierto.**
+- **La métrica de los que no caben.**
+- **El coste medido,** por query y de la pasada al abrir a 10M.
+- **El port a la PR #14023** con los filtros.
+- **No hay PR:** lo quieres ver antes.
+
 #### El rescoreLimit efectivo por defecto, en la base y en la PR #14023, y lo que fija el benchmarker (lectura de código, 1 de diciembre a las 11:40, por pregunta del usuario)
 
 **La regla** (`persistent.go`, igual en la base, `dd84eebdf2`, y en `feat/posting-edge-integration`, la rama de la PR #14023, desde su `fea9e96399` del 23 de noviembre). Con `rq.rescoreLimit` en automático (−1, el valor por defecto):

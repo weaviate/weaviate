@@ -1,0 +1,7 @@
+ok  	github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge	241.973s
+postingedge exit 0
+ok  	github.com/weaviate/weaviate/adapters/repos/db	426.034s
+db exit 0
+0 issues.
+lint exit 0
+goroutines exit 0
