@@ -77,7 +77,19 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 	}
 
-	m.schemaManager.AwaitReadOnlyClass(ctx, input.Class)
+	if input.Class != "" {
+		// Wait before the first read, so a class created through another node is
+		// found. getAuthorizedFromClass reuses this lookup and reports a failed one.
+		if vclasses, err := m.schemaManager.GetCachedClassNoAuth(ctx, input.Class); err == nil {
+			if err := m.schemaManager.WaitForUpdate(ctx, vclasses[input.Class].Version); err != nil {
+				return &Error{
+					Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", vclasses[input.Class].Version),
+					Code: StatusInternalServerError,
+					Err:  err,
+				}
+			}
+		}
+	}
 	if err := m.checkExactClass(input.Class); err != nil {
 		return &Error{"source object", StatusNotFound, err}
 	}

@@ -44,9 +44,6 @@ func TestReadsAwaitTheClass(t *testing.T) {
 		"Query": func(m fakeGetManager, class string) {
 			_, _ = m.Query(ctx, principal, &QueryParams{Class: class, Limit: ptInt64(10)})
 		},
-		"UpdateObjectReferences": func(m fakeGetManager, class string) {
-			_ = m.UpdateObjectReferences(ctx, principal, &PutReferenceInput{Class: class, ID: id, Property: "ref"}, nil, "")
-		},
 	}
 	newManager := func() fakeGetManager { return newReadTestManager(nil) }
 	for name, read := range reads {
@@ -71,9 +68,9 @@ func TestReadsAwaitTheClass(t *testing.T) {
 	})
 }
 
-// TestReferenceWritesWaitBeforeReading checks adding and deleting a reference
-// wait for the class version they looked up before reading any object, which
-// this node may not have applied yet after a create through another node.
+// TestReferenceWritesWaitBeforeReading checks reference writes wait for the
+// class version they look up before reading any object, which this node may not
+// have applied yet after a create through another node.
 func TestReferenceWritesWaitBeforeReading(t *testing.T) {
 	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
 	ctx, principal := context.Background(), &models.Principal{}
@@ -84,6 +81,9 @@ func TestReferenceWritesWaitBeforeReading(t *testing.T) {
 		},
 		"DeleteObjectReference": func(m fakeGetManager) {
 			_ = m.DeleteObjectReference(ctx, principal, &DeleteReferenceInput{Class: "MyClass", ID: id, Property: "ref", Reference: models.SingleRef{Beacon: beacon}}, nil, "")
+		},
+		"UpdateObjectReferences": func(m fakeGetManager) {
+			_ = m.UpdateObjectReferences(ctx, principal, &PutReferenceInput{Class: "MyClass", ID: id, Property: "ref", Refs: models.MultipleRef{{Beacon: beacon}}}, nil, "")
 		},
 	}
 	for name, write := range writes {
@@ -98,6 +98,12 @@ func TestReferenceWritesWaitBeforeReading(t *testing.T) {
 			for _, waited := range waitedAtReads {
 				assert.Equal(t, uint64(7), waited, "waited for the class version before the read")
 			}
+		})
+		t.Run(name+" denied", func(t *testing.T) {
+			m := newReadTestManager(nil)
+			m.authorizer.SetErr(errors.New("denied"))
+			write(m)
+			assert.Empty(t, m.schemaManager.(*fakeSchemaManager).WaitedVersions)
 		})
 	}
 }
