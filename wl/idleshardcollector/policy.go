@@ -31,6 +31,8 @@ type shard interface {
 	TryMarkUnloadPending() bool
 	ClearUnloadPending()
 	TryUnload(ctx context.Context, req db.UnloadRequest) bool
+	// ObjectCountHint is the loaded shard's object count; ok is false when it is not loaded.
+	ObjectCountHint() (count int64, ok bool)
 }
 
 // registry is what the policy needs of *db.LoadedShardRegistry.

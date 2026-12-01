@@ -75,7 +75,7 @@ func (p *policy[S]) sweepIdle(s *snapshot) {
 	p.enqueueRanked(p.rank(s), budget)
 }
 
-// rank walks every loaded shard in chunks and returns the idle ones, least recently used first.
+// rank walks every loaded shard in chunks and returns the idle ones within max_shard_objects, least recently used first.
 func (p *policy[S]) rank(s *snapshot) []ranked[S] {
 	p.loopBuf = p.loopBuf[:0]
 	for from := 0; from >= 0; {
@@ -93,12 +93,24 @@ func (p *policy[S]) rank(s *snapshot) []ranked[S] {
 		if clock <= at || clock-at <= idleSeconds {
 			continue
 		}
+		if aboveCeiling(c, s.maxShardObjects) {
+			continue
+		}
 		p.ranked = append(p.ranked, ranked[S]{shard: c, access: at})
 	}
 	clear(p.loopBuf)
 	p.loopBuf = p.loopBuf[:0]
 	slices.SortFunc(p.ranked, func(a, b ranked[S]) int { return cmp.Compare(a.access, b.access) })
 	return p.ranked
+}
+
+// aboveCeiling reports whether c holds more than ceiling objects, or an unknown count; a 0 ceiling never applies.
+func aboveCeiling[S shard](c S, ceiling int64) bool {
+	if ceiling <= 0 {
+		return false
+	}
+	count, ok := c.ObjectCountHint()
+	return !ok || count > ceiling
 }
 
 func (p *policy[S]) enqueueRanked(eligible []ranked[S], n int) int {

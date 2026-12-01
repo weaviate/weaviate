@@ -24,6 +24,8 @@ const (
 	DefaultIdleShardCollectorUnloadRate    = 300
 	DefaultIdleShardCollectorUnloadWorkers = 4
 	MaxIdleShardCollectorUnloadWorkers     = 64
+	// DefaultIdleShardCollectorMaxShardObjects keeps a large collection resident without operator action.
+	DefaultIdleShardCollectorMaxShardObjects = 1_000_000
 )
 
 // IdleShardCollector holds the runtime knobs of the licensed idle shard
@@ -37,6 +39,8 @@ type IdleShardCollector struct {
 	UnloadRate    *runtime.DynamicValue[int]  `json:"-" yaml:"-"`
 	UnloadWorkers *runtime.DynamicValue[int]  `json:"-" yaml:"-"`
 	Paused        *runtime.DynamicValue[bool] `json:"-" yaml:"-"`
+	// MaxShardObjects keeps a shard holding more objects loaded; 0 means no ceiling.
+	MaxShardObjects *runtime.DynamicValue[int] `json:"-" yaml:"-"`
 }
 
 // ValidateIdleShardCollectorOptionalDuration accepts 0 (off) or at least 1s.
@@ -69,11 +73,12 @@ func validateIntBetween(lo, hi int) func(int) error {
 // value. There are no env vars: the knobs come only from the overrides file.
 func NewIdleShardCollector() IdleShardCollector {
 	return IdleShardCollector{
-		IdleTTL:       mustDynamicValue(time.Duration(0), ValidateIdleShardCollectorOptionalDuration),
-		CheckInterval: mustDynamicValue(DefaultIdleShardCollectorCheckInterval, ValidateIdleShardCollectorInterval),
-		UnloadRate:    mustDynamicValue(DefaultIdleShardCollectorUnloadRate, validateIntBetween(0, math.MaxInt)),
-		UnloadWorkers: mustDynamicValue(DefaultIdleShardCollectorUnloadWorkers, validateIntBetween(1, MaxIdleShardCollectorUnloadWorkers)),
-		Paused:        runtime.NewDynamicValue(false),
+		IdleTTL:         mustDynamicValue(time.Duration(0), ValidateIdleShardCollectorOptionalDuration),
+		CheckInterval:   mustDynamicValue(DefaultIdleShardCollectorCheckInterval, ValidateIdleShardCollectorInterval),
+		UnloadRate:      mustDynamicValue(DefaultIdleShardCollectorUnloadRate, validateIntBetween(0, math.MaxInt)),
+		UnloadWorkers:   mustDynamicValue(DefaultIdleShardCollectorUnloadWorkers, validateIntBetween(1, MaxIdleShardCollectorUnloadWorkers)),
+		Paused:          runtime.NewDynamicValue(false),
+		MaxShardObjects: mustDynamicValue(DefaultIdleShardCollectorMaxShardObjects, validateIntBetween(0, math.MaxInt)),
 	}
 }
 

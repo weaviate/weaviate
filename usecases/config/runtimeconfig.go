@@ -129,11 +129,12 @@ type WeaviateRuntimeConfig struct {
 	OIDCSkipTLSVerify     *runtime.DynamicValue[bool]     `yaml:"authentication_oidc_insecure_skip_tls_verify" json:"authentication_oidc_insecure_skip_tls_verify"`
 
 	// Idle shard collector (licensed); see IdleShardCollector.
-	IdleShardCollectorIdleTTL       *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_idle_ttl" yaml:"idle_shard_collector_idle_ttl"`
-	IdleShardCollectorCheckInterval *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_check_interval" yaml:"idle_shard_collector_check_interval"`
-	IdleShardCollectorUnloadRate    *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_rate" yaml:"idle_shard_collector_unload_rate"`
-	IdleShardCollectorUnloadWorkers *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_workers" yaml:"idle_shard_collector_unload_workers"`
-	IdleShardCollectorPaused        *runtime.DynamicValue[bool]          `json:"idle_shard_collector_paused" yaml:"idle_shard_collector_paused"`
+	IdleShardCollectorIdleTTL         *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_idle_ttl" yaml:"idle_shard_collector_idle_ttl"`
+	IdleShardCollectorCheckInterval   *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_check_interval" yaml:"idle_shard_collector_check_interval"`
+	IdleShardCollectorUnloadRate      *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_rate" yaml:"idle_shard_collector_unload_rate"`
+	IdleShardCollectorUnloadWorkers   *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_workers" yaml:"idle_shard_collector_unload_workers"`
+	IdleShardCollectorPaused          *runtime.DynamicValue[bool]          `json:"idle_shard_collector_paused" yaml:"idle_shard_collector_paused"`
+	IdleShardCollectorMaxShardObjects *runtime.DynamicValue[int]           `json:"idle_shard_collector_max_shard_objects" yaml:"idle_shard_collector_max_shard_objects"`
 
 	// MCP Server settings
 	MCPEnabled            *runtime.DynamicValue[bool] `json:"mcp_server_enabled" yaml:"mcp_server_enabled"`
@@ -509,6 +510,7 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.IdleShardCollectorUnloadRate = cfg.IdleShardCollector.UnloadRate
 	registered.IdleShardCollectorUnloadWorkers = cfg.IdleShardCollector.UnloadWorkers
 	registered.IdleShardCollectorPaused = cfg.IdleShardCollector.Paused
+	registered.IdleShardCollectorMaxShardObjects = cfg.IdleShardCollector.MaxShardObjects
 
 	if cfg.Authentication.OIDC.Enabled {
 		registered.OIDCIssuer = cfg.Authentication.OIDC.Issuer

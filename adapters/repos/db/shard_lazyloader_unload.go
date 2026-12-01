@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/storagestate"
 )
 
@@ -62,6 +63,27 @@ func (l *LazyLoadShard) UnloadPending() bool { return l.unloadPending.Load() }
 func (l *LazyLoadShard) UnloadCandidate() bool {
 	s := l.currentShard()
 	return s != nil && !l.unloadPending.Load() && !s.shut.Load()
+}
+
+// ObjectCountHint is the live shard's approximate object count, read without
+// l.mutex and including the memtables, which an idle shard may not have flushed
+// yet; ok is false while the shard is not live.
+func (l *LazyLoadShard) ObjectCountHint() (count int64, ok bool) {
+	s := l.liveShard()
+	if s == nil {
+		return 0, false
+	}
+	b := s.store.Bucket(helpers.ObjectsBucketLSM)
+	if b == nil {
+		return 0, true
+	}
+	n, err := b.CountApproximate()
+	if err != nil {
+		l.shardOpts.index.logger.WithField("action", "lazy_shard_object_count_hint").WithField("shard", l.shardOpts.name).
+			Warnf("count objects; the shard stays loaded: %v", err)
+		return 0, false
+	}
+	return int64(n), true
 }
 
 // recordAccess stamps the current tick; a stalled clock ticker cannot make it stale.

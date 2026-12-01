@@ -24,6 +24,8 @@ const (
 	DefaultUnloadRate    = 300
 	DefaultUnloadWorkers = 4
 	MaxUnloadWorkers     = 64
+	// DefaultMaxShardObjects keeps a shard holding more objects loaded.
+	DefaultMaxShardObjects = 1_000_000
 )
 
 // Knobs are the runtime-config values the policy reads. They are snapshotted
@@ -34,16 +36,19 @@ type Knobs struct {
 	UnloadRate    *runtime.DynamicValue[int]
 	UnloadWorkers *runtime.DynamicValue[int]
 	Paused        *runtime.DynamicValue[bool]
+	// MaxShardObjects keeps a shard holding more objects loaded; 0 means no ceiling.
+	MaxShardObjects *runtime.DynamicValue[int]
 }
 
 // KnobsFrom shares c's runtime values, so a runtime-config reload reaches the policy.
 func KnobsFrom(c config.IdleShardCollector) Knobs {
 	return Knobs{
-		IdleTTL:       c.IdleTTL,
-		CheckInterval: c.CheckInterval,
-		UnloadRate:    c.UnloadRate,
-		UnloadWorkers: c.UnloadWorkers,
-		Paused:        c.Paused,
+		IdleTTL:         c.IdleTTL,
+		CheckInterval:   c.CheckInterval,
+		UnloadRate:      c.UnloadRate,
+		UnloadWorkers:   c.UnloadWorkers,
+		Paused:          c.Paused,
+		MaxShardObjects: c.MaxShardObjects,
 	}
 }
 
@@ -53,6 +58,7 @@ func (k Knobs) withDefaults() Knobs {
 	orDefault(&k.UnloadRate, DefaultUnloadRate)
 	orDefault(&k.UnloadWorkers, DefaultUnloadWorkers)
 	orDefault(&k.Paused, false)
+	orDefault(&k.MaxShardObjects, DefaultMaxShardObjects)
 	return k
 }
 
@@ -69,6 +75,8 @@ type snapshot struct {
 	rate          int
 	workers       int
 	paused        bool
+	// maxShardObjects is the ceiling above which a shard stays loaded, 0 for none.
+	maxShardObjects int64
 }
 
 // accessClockTicks rounds d up to whole ticks: rounded down, an idle selection runs ahead of TryUnload's own check.
@@ -82,11 +90,12 @@ func accessClockTicks(d time.Duration) uint32 {
 
 func readSnapshot(k Knobs) *snapshot {
 	s := &snapshot{
-		idleTTL:       max(k.IdleTTL.Get(), 0),
-		checkInterval: k.CheckInterval.Get(),
-		rate:          max(k.UnloadRate.Get(), 0),
-		workers:       min(max(k.UnloadWorkers.Get(), 1), MaxUnloadWorkers),
-		paused:        k.Paused.Get(),
+		idleTTL:         max(k.IdleTTL.Get(), 0),
+		checkInterval:   k.CheckInterval.Get(),
+		rate:            max(k.UnloadRate.Get(), 0),
+		workers:         min(max(k.UnloadWorkers.Get(), 1), MaxUnloadWorkers),
+		paused:          k.Paused.Get(),
+		maxShardObjects: int64(max(k.MaxShardObjects.Get(), 0)),
 	}
 	if s.checkInterval <= 0 {
 		s.checkInterval = DefaultCheckInterval
