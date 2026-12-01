@@ -163,7 +163,25 @@ func TestManifest_BeginRebuildRefuses(t *testing.T) {
 				plant(t, files(dir, "vectors_a-b")...)
 				return "title"
 			},
-			wantErr: `the candidate "a-b" already has files on disk`,
+			wantErr: `the candidate "a-b" already has`,
+		},
+		{
+			// an hnsw index opens a snapshot without its commit log
+			name: "a candidate with only a snapshot left",
+			prepare: func(t *testing.T, _ *Manifest, dir string, r *Rebuild) string {
+				r.Config = enthnsw.NewDefaultUserConfig()
+				plant(t, filepath.Join(dir, "vectors_a-b.hnsw.snapshot.d"))
+				return "title"
+			},
+			wantErr: `vectors_a-b.hnsw.snapshot.d" on disk`,
+		},
+		{
+			name: "a candidate with only a compressed bucket left",
+			prepare: func(t *testing.T, _ *Manifest, dir string, _ *Rebuild) string {
+				plant(t, filepath.Join(dir, "lsm", "vectors_compressed_a-b"))
+				return "title"
+			},
+			wantErr: `vectors_compressed_a-b" on disk`,
 		},
 	}
 	for _, tt := range tests {
