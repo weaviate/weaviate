@@ -91,7 +91,7 @@ func (m *Manifest) beginRebuild(name string, r Rebuild) error {
 	task := rebuildTask{
 		TaskID:      r.TaskID,
 		TaskVersion: r.TaskVersion,
-		Source:      taskIndex{PhysicalID: rec.PhysicalID, IndexType: rec.IndexType},
+		Source:      indexOf(rec),
 		Candidate:   r.candidate(),
 	}
 	err = task.validate()
