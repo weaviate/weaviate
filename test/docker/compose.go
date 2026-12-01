@@ -81,6 +81,10 @@ import (
 const (
 	// envTestWeaviateImage can be passed to tests to spin up docker compose with given image
 	envTestWeaviateImage = "TEST_WEAVIATE_IMAGE"
+	// envTestWeaviatePreviousImage overrides the released image PreviousReleaseImage returns
+	envTestWeaviatePreviousImage = "TEST_WEAVIATE_PREVIOUS_IMAGE"
+	// defaultWeaviatePreviousImage is the latest v1.39.x release; bump it after each patch release
+	defaultWeaviatePreviousImage = "semitechnologies/weaviate:1.39.17"
 	// envTestText2vecTransformersImage adds ability to pass a custom image to module tests
 	envTestText2vecTransformersImage = "TEST_TEXT2VEC_TRANSFORMERS_IMAGE"
 	// envTestText2vecContextionaryImage adds ability to pass a custom image to module tests
@@ -168,6 +172,7 @@ type Compose struct {
 	weaviateFiles                  []testcontainers.ContainerFile
 	weaviateHostGateway            bool
 	weaviateDataVolumes            bool
+	weaviateNodeImages             map[int]string
 }
 
 func New() *Compose {
@@ -673,6 +678,43 @@ func (d *Compose) WithWeaviateDataVolumes() *Compose {
 	return d
 }
 
+// WithWeaviateNodeImage runs weaviate-<n> (0-based) on image instead of TEST_WEAVIATE_IMAGE.
+func (d *Compose) WithWeaviateNodeImage(n int, image string) *Compose {
+	if d.weaviateNodeImages == nil {
+		d.weaviateNodeImages = make(map[int]string)
+	}
+	d.weaviateNodeImages[n] = image
+	return d
+}
+
+// PreviousReleaseImage returns TEST_WEAVIATE_PREVIOUS_IMAGE, or the pinned latest v1.39.x release.
+func PreviousReleaseImage() string {
+	if image := os.Getenv(envTestWeaviatePreviousImage); image != "" {
+		return image
+	}
+	return defaultWeaviatePreviousImage
+}
+
+func (d *Compose) validateNodeImages() error {
+	for n, image := range d.weaviateNodeImages {
+		if !d.withWeaviateCluster || n < 0 || n >= d.withWeaviateClusterSize {
+			return fmt.Errorf("WithWeaviateNodeImage: node %d is not in the cluster", n)
+		}
+		if image == "" {
+			return fmt.Errorf("WithWeaviateNodeImage: empty image for node %d", n)
+		}
+	}
+	return nil
+}
+
+func (d *Compose) nodeImageNames() map[string]string {
+	names := make(map[string]string, len(d.weaviateNodeImages))
+	for n, image := range d.weaviateNodeImages {
+		names[fmt.Sprintf("weaviate-%d", n)] = image
+	}
+	return names
+}
+
 // WithWeaviateFiles copies the given files into each Weaviate container
 // before it starts. Useful for injecting configuration files such as runtime
 // override YAML.
@@ -780,6 +822,9 @@ func (d *Compose) WithAutoschema() *Compose {
 }
 
 func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
+	if err := d.validateNodeImages(); err != nil {
+		return nil, err
+	}
 	// Telemetry is off by default so nothing reaches the real endpoint. Setting
 	// TELEMETRY_URL opts in and redirects every payload to that sink. An explicit
 	// DISABLE_TELEMETRY (either value) always wins.
@@ -1037,7 +1082,7 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 				containers = append(containers, c)
 			}
 		}
-		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, err
+		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes, nodeImages: d.nodeImageNames()}, err
 	}
 
 	if d.withSecondWeaviate {
@@ -1101,7 +1146,12 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	}
 
 	cs := make([]*DockerContainer, size)
-	image := os.Getenv(envTestWeaviateImage)
+	imageFor := func(n int) string {
+		if image := d.weaviateNodeImages[n]; image != "" {
+			return image
+		}
+		return os.Getenv(envTestWeaviateImage)
+	}
 	networkName := settings["network"]
 	// Start already resolves DISABLE_TELEMETRY; default it only if unset.
 	if _, ok := settings["DISABLE_TELEMETRY"]; !ok {
@@ -1218,7 +1268,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	const perAttemptTimeout = 90 * time.Second
 	const readinessTimeout = 120 * time.Second
 
-	startNodeWithRetry := func(cfg map[string]string, hostname string) (*DockerContainer, error) {
+	startNodeWithRetry := func(cfg map[string]string, hostname, image string) (*DockerContainer, error) {
 		var lastErr error
 		for attempt := 0; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
@@ -1251,7 +1301,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	eg := errgroup.Group{}
 
 	eg.Go(func() (err error) {
-		cs[0], err = startNodeWithRetry(config1, Weaviate0)
+		cs[0], err = startNodeWithRetry(config1, Weaviate0, imageFor(0))
 		return err
 	})
 
@@ -1262,7 +1312,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 		config2["CLUSTER_DATA_BIND_PORT"] = "7103"
 		config2["CLUSTER_JOIN"] = fmt.Sprintf("%s:7100", Weaviate0)
 		eg.Go(func() (err error) {
-			cs[1], err = startNodeWithRetry(config2, Weaviate1)
+			cs[1], err = startNodeWithRetry(config2, Weaviate1, imageFor(1))
 			return err
 		})
 	}
@@ -1274,7 +1324,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 		config3["CLUSTER_DATA_BIND_PORT"] = "7105"
 		config3["CLUSTER_JOIN"] = fmt.Sprintf("%s:7100", Weaviate0)
 		eg.Go(func() (err error) {
-			cs[2], err = startNodeWithRetry(config3, Weaviate2)
+			cs[2], err = startNodeWithRetry(config3, Weaviate2, imageFor(2))
 			return err
 		})
 	}

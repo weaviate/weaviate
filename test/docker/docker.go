@@ -43,6 +43,8 @@ type DockerCompose struct {
 	containers []*DockerContainer
 	// weaviate nodes mount a data volume, see WithWeaviateDataVolumes
 	dataVolumes bool
+	// container name -> image, for nodes not on TEST_WEAVIATE_IMAGE
+	nodeImages map[string]string
 }
 
 func (d *DockerCompose) Containers() []*DockerContainer {
@@ -367,28 +369,47 @@ func (d *DockerCompose) StartNode(ctx context.Context, n int) error {
 
 // ReplaceNodeWithEnv replaces the weaviate node named weaviate-<n> (0-based
 // name suffix, unlike GetWeaviateNode which is 1-based) with a new container,
-// like a Kubernetes rolling update. As at cluster start, the image comes from
-// TEST_WEAVIATE_IMAGE. If that variable is unset, the image is rebuilt from
-// the Dockerfile. The new container gets the old env with set applied on
-// top. It keeps the old hostname, IP, and data volume, so the node keeps its
-// data and Raft identity. The cluster must be built with
+// like a Kubernetes rolling update. The node keeps its image: the one set
+// with WithWeaviateNodeImage or ReplaceNodeImage, else TEST_WEAVIATE_IMAGE.
+// If that variable is unset, the image is rebuilt from the Dockerfile. The new
+// container gets the old env with set applied on top. It keeps the old
+// hostname, IP, and data volume, so the node keeps its data and Raft identity. The cluster must be built with
 // WithWeaviateDataVolumes. Files and the host gateway are not carried over.
 func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[string]string) error {
+	return d.replaceNode(ctx, n, set, "")
+}
+
+// ReplaceNodeImage is ReplaceNodeWithEnv with an unchanged env and a new image, for rolling upgrades and downgrades.
+func (d *DockerCompose) ReplaceNodeImage(ctx context.Context, n int, image string) error {
+	if image == "" {
+		return errors.New("ReplaceNodeImage: empty image")
+	}
+	return d.replaceNode(ctx, n, nil, image)
+}
+
+func (d *DockerCompose) replaceNode(ctx context.Context, n int, set map[string]string, image string) error {
 	if !d.dataVolumes {
-		return errors.New("ReplaceNodeWithEnv: cluster not built with WithWeaviateDataVolumes")
+		return errors.New("replace node: cluster not built with WithWeaviateDataVolumes")
 	}
 	idx, err := d.weaviateNodeIndex(n)
 	if err != nil {
 		return err
 	}
 	old := d.containers[idx]
+	newImage := image
+	if newImage == "" {
+		newImage = d.nodeImages[old.name]
+	}
+	if newImage == "" {
+		newImage = os.Getenv(envTestWeaviateImage)
+	}
 	if err := d.StopAt(ctx, idx, nil); err != nil {
-		return fmt.Errorf("ReplaceNodeWithEnv[%s]: stop: %w", old.name, err)
+		return fmt.Errorf("replace node[%s]: stop: %w", old.name, err)
 	}
 	// Remove the old container first: the new one reuses its hostname alias
 	// and static IP. Removing a container keeps its named volumes.
 	if err := testcontainers.TerminateContainer(old.container, testcontainers.StopContext(ctx)); err != nil {
-		return fmt.Errorf("ReplaceNodeWithEnv[%s]: remove old container: %w", old.name, err)
+		return fmt.Errorf("replace node[%s]: remove old container: %w", old.name, err)
 	}
 
 	env := maps.Clone(old.envSettings)
@@ -398,12 +419,18 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 	// Modules and the vectorizer are not passed: the cloned env already carries
 	// ENABLE_MODULES and DEFAULT_VECTORIZER_MODULE.
 	c, err := startWeaviate(ctx, nil /* enableModules */, "" /* defaultVectorizerModule */, env,
-		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug,
+		d.network.Name, d.netOctet, newImage, old.name, hasGRPC, hasDebug,
 		"/v1/.well-known/ready" /* wellKnownEndpoint */, nil /* files */, false /* hostGateway */, true /* dataVolume */)
 	if err != nil {
-		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
+		return fmt.Errorf("replace node[%s]: %w", old.name, err)
 	}
 	d.containers[idx] = c
+	if image != "" {
+		if d.nodeImages == nil {
+			d.nodeImages = make(map[string]string)
+		}
+		d.nodeImages[old.name] = image
+	}
 	return nil
 }
 
