@@ -7374,6 +7374,8 @@ El 3 va en la sección del veredicto, añadido con su hora.
 - **La cadena** es `pe-work/chain-1201d.sh`, desde las 16:36. Sustituye a `chain-1201c.sh`, parada a las 16:36 sin tocar las dos corridas de 1M, que siguieron en su propio proceso.
   - **Espera a que acaben, y después:** la prueba en pequeño de la parte 3, la cuenta hasta las 19:50, la parte 4 a 10M a las 20:00, la parte 3 o el hueco, y la cuenta.
   - **Parar la cadena vieja** solo mató su shell, su `caffeinate` y su muestreo de Spotlight. La nueva tenía ya su `caffeinate`.
+- **La prueba en pequeño con el estimador, pasada** (de 17:05 a 17:09, sin cronometrar). Las 15 corridas pasan (244 s) y la repetición también (17 s), y el lector las lee. Está puesto `heal/part3-est.ok`.
+  - **Esta noche, la parte 3 corre con el estimador,** detrás de la parte 4 a 10M.
 
 #### La base: las búsquedas desbocadas, lo que se contó, el tope de 600 + 7 × ef y un defecto aparte, los vectores lejos de todo que no se alcanzan (1 de diciembre a las 08:45)
 

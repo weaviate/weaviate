@@ -1,0 +1,11 @@
+== 17:05:28 part3-night.json: votes16:w8:r1:recent,votes16:w8:r1:oldest,votes16:w8:r1:touched,votes16:w8:r2:recent,votes16:w8:r2:oldest,votes16:w8:r2:touched,votes16:w8:r0.5:recent,votes16:w8:r0.5:oldest,votes16:w8:r0.5:touched,batch16:w1:r1:recent,batch16:w4:r1:recent,batch16:w8:r1:recent,demand:w8:r1,demand:w8:r2,demand:w8:r0.5
+part3-night.json exit 0
+--- PASS: TestSimTime (244.41s)
+PASS
+reader exit 0 (     372 lines)
+== 17:09:33 part3-repeat.json: votes16:w8:r1:recent
+part3-repeat.json exit 0
+--- PASS: TestSimTime (17.05s)
+PASS
+reader exit 0 (      45 lines)
+== 2026-12-01 17:09:50 smoke-part3 passed
