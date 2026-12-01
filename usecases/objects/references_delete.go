@@ -77,7 +77,6 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 		}
 	}
 
-	m.schemaManager.AwaitReadOnlyClass(ctx, input.Class)
 	deprecatedEndpoint := input.Class == ""
 	// we need to know which collection an object belongs to, so for the deprecated case we first need to fetch the
 	// object from any collection, to then know its collection to check for the correct permissions after wards
@@ -113,6 +112,14 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 	class, schemaVersion, _, typedErr := m.getAuthorizedFromClass(ctx, principal, input.Class)
 	if typedErr != nil {
 		return typedErr
+	}
+	// Wait before the first read, so a class created through another node is found.
+	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return &Error{
+			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
+			Code: StatusInternalServerError,
+			Err:  err,
+		}
 	}
 
 	res, err := m.getObjectFromRepo(ctx, input.Class, input.ID, additional.Properties{}, nil, tenant)
@@ -186,15 +193,6 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 		return nil
 	}
 	obj.LastUpdateTimeUnix = m.timeSource.Now()
-
-	// Ensure that the local schema has caught up to the version we used to validate
-	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
-		return &Error{
-			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
-			Code: StatusInternalServerError,
-			Err:  err,
-		}
-	}
 
 	vectors, multiVectors, err := dto.GetVectors(res.Vectors)
 	if err != nil {
