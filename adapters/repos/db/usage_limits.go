@@ -73,6 +73,10 @@ func (db *DB) loadedShardObjectCount(ctx context.Context, idx *Index, name strin
 	if idx.shards.Load(name) == nil {
 		return 0
 	}
+	// An unload since the shard read as loaded saved its count first; ObjectCountAsync would wait out its teardown.
+	if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+		return count
+	}
 	count, err := shard.ObjectCountAsync(ctx)
 	if err != nil {
 		// Per-shard counting failures are recoverable: a transient
