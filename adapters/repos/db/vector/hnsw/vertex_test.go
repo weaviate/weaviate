@@ -12,6 +12,7 @@
 package hnsw
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -344,6 +345,53 @@ func TestConvertEntityNodes(t *testing.T) {
 			require.Equal(t, tt.wantLevel, nodes[i].levelNoLock())
 			require.Equal(t, tt.wantLayers, nodes[i].connections.GetAllLayers())
 			require.False(t, nodes[i].isUnderMaintenance())
+		})
+	}
+}
+
+func TestNewFromJSONDump_KeepsLevelsAndLinks(t *testing.T) {
+	// the level lives in the connections, so building a vertex from a dump
+	// must keep it whatever order the layers are filled in
+	want := []struct {
+		id     uint64
+		level  int
+		layers [][]uint64
+	}{
+		{id: 0, level: 0, layers: [][]uint64{{1, 2}}},
+		{id: 1, level: 1, layers: [][]uint64{{0}, {2}}},
+		{id: 2, level: 3, layers: [][]uint64{{0}, {1}, {}, {}}},
+	}
+	vecForID := func(context.Context, uint64) ([]float32, error) { return []float32{1, 0}, nil }
+
+	tests := []struct {
+		name string
+		load func() (*hnsw, error)
+	}{
+		{name: "NewFromJSONDump", load: func() (*hnsw, error) {
+			return NewFromJSONDump([]byte(`{"id":"dump","entrypoint":2,"currentMaximumLayer":3,"nodes":[
+				{"id":0,"level":0,"connections":[[1,2]]},
+				{"id":1,"level":1,"connections":[[0],[2]]},
+				{"id":2,"level":3,"connections":[[0],[1],[],[]]}]}`), vecForID)
+		}},
+		{name: "NewFromJSONDumpMap", load: func() (*hnsw, error) {
+			return NewFromJSONDumpMap([]byte(`{"id":"dump","entrypoint":2,"currentMaximumLayer":3,"nodes":[
+				{"id":0,"level":0,"connections":{"0":[1,2]}},
+				{"id":1,"level":1,"connections":{"0":[0],"1":[2]}},
+				{"id":2,"level":3,"connections":{"0":[0],"1":[1],"2":[],"3":[]}}]}`), vecForID)
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			index, err := tt.load()
+			require.NoError(t, err)
+			for _, n := range want {
+				node := index.nodes[n.id]
+				require.NotNil(t, node, "node %d", n.id)
+				assert.Equal(t, n.level, node.levelNoLock(), "node %d", n.id)
+				assert.False(t, node.isUnderMaintenance(), "node %d", n.id)
+				assert.Equal(t, n.layers, node.connections.GetAllLayers(), "node %d", n.id)
+			}
 		})
 	}
 }
