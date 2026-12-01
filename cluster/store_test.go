@@ -209,7 +209,10 @@ func TestStoreApply(t *testing.T) {
 			name: "RestoreClass/Success",
 			req: raft.Log{Data: cmdAsBytes("C1",
 				cmd.ApplyRequest_TYPE_RESTORE_CLASS,
-				cmd.AddClassRequest{Class: cls, State: ss},
+				cmd.AddClassRequest{Class: cls, State: &sharding.State{
+					Physical:            map[string]sharding.Physical{"T1": {Name: "T1", BelongsToNodes: []string{"Node-1"}}},
+					PartitioningEnabled: true,
+				}},
 				nil)},
 			resp: Response{Error: nil},
 			doBefore: func(m *MockStore) {
@@ -1256,7 +1259,7 @@ func TestStoreApply(t *testing.T) {
 						Physical: map[string]sharding.Physical{
 							"T1": {
 								Name:           "T1",
-								BelongsToNodes: []string{"THIS", "THAT"},
+								BelongsToNodes: []string{"Node-1", "THAT"},
 								Status:         models.TenantActivityStatusHOT,
 							},
 						},

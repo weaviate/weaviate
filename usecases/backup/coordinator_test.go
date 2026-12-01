@@ -1404,3 +1404,130 @@ func TestCoordinatorCommitPollsQuicklyAtFirst(t *testing.T) {
 	assert.Equal(t, backup.Transferred, c.descriptor.Status)
 	fc.client.AssertNumberOfCalls(t, "Status", 3)
 }
+
+type abortRecorder struct {
+	mu    sync.Mutex
+	nodes map[string]bool
+}
+
+func (r *abortRecorder) record(args mock.Arguments) {
+	req := args.Get(2).(*AbortRequest)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.nodes == nil {
+		r.nodes = map[string]bool{}
+	}
+	if req.Method == OpRestore {
+		r.nodes[args.String(1)+"/"+req.ID] = true
+	}
+}
+
+func (r *abortRecorder) aborted(node, id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.nodes[node+"/"+id]
+}
+
+func awaitSlotFreed(t *testing.T, c *coordinator) {
+	t.Helper()
+	require.Eventually(t, func() bool { return c.lastOp.get().ID == "" }, testHangGuard, time.Millisecond, "restore did not finish")
+}
+
+func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
+	const (
+		backendName = "s3"
+		backupID    = "restore-abort-participants"
+	)
+	nodes := []string{"N1", "N2"}
+	success := &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
+	failed := &StatusResponse{Status: backup.Failed, ID: backupID, Method: OpRestore, Err: "staging failed"}
+	transferring := &StatusResponse{Status: backup.Transferring, ID: backupID, Method: OpRestore}
+
+	tests := []struct {
+		name        string
+		n1, n2      *StatusResponse
+		setup       func(fc *fakeCoordinator)
+		onN1Status  func(c *coordinator, fb *fakeBackend)
+		wantStatus  backup.Status
+		wantAborted []string
+	}{
+		{
+			name:        "one participant failed",
+			n1:          success,
+			n2:          failed,
+			onN1Status:  func(*coordinator, *fakeBackend) {},
+			wantStatus:  backup.Failed,
+			wantAborted: []string{"N1"},
+		},
+		{
+			name: "cancelled in storage during commit",
+			n1:   success,
+			n2:   success,
+			onN1Status: func(_ *coordinator, fb *fakeBackend) {
+				fb.Lock()
+				defer fb.Unlock()
+				fb.glMeta.Status = backup.Cancelling
+			},
+			wantStatus:  backup.Cancelled,
+			wantAborted: nodes,
+		},
+		{
+			name: "cancelled via lastOp during commit polling",
+			n1:   transferring,
+			n2:   transferring,
+			onN1Status: func(c *coordinator, _ *fakeBackend) {
+				c.lastOp.set(backup.Cancelled)
+			},
+			wantStatus:  backup.Cancelled,
+			wantAborted: nodes,
+		},
+		{
+			name:        "class restore failed after staging",
+			n1:          success,
+			n2:          success,
+			setup:       func(fc *fakeCoordinator) { fc.schema.errRestoreClass = ErrAny },
+			onN1Status:  func(*coordinator, *fakeBackend) {},
+			wantStatus:  backup.Failed,
+			wantAborted: nodes,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+			fc := newFakeCoordinator(newFakeNodeResolver(nodes))
+			if tc.setup != nil {
+				tc.setup(fc)
+			}
+			c := fc.coordinator()
+			rec := &abortRecorder{}
+			fc.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).Return(&CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}, nil)
+			fc.client.On("Commit", mock.Anything, mock.Anything, sReq).Return(nil)
+			fc.client.On("Status", mock.Anything, "N1", sReq).Run(func(mock.Arguments) { tc.onN1Status(c, fc.backend) }).Return(tc.n1, nil)
+			fc.client.On("Status", mock.Anything, "N2", sReq).Return(tc.n2, nil)
+			fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(rec.record).Return(nil)
+			fc.backend.On("HomeDir", mock.Anything, mock.Anything, backupID).Return("bucket/" + backupID)
+			fc.backend.On("GetObject", ctx, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+			fc.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Return(nil)
+
+			desc := &backup.DistributedBackupDescriptor{
+				StartedAt: time.Now().UTC(), ID: backupID, Status: backup.Success,
+				Version: Version, ServerVersion: config.ServerVersion,
+				Nodes: map[string]*backup.NodeDescriptor{
+					nodes[0]: {Classes: []string{"Class-A"}},
+					nodes[1]: {Classes: []string{"Class-A"}},
+				},
+			}
+			store := coordStore{objectStore{fc.backend, backupID, "", "", ""}}
+			req := newReq([]string{}, backendName, "")
+			schema := []backup.ClassDescriptor{{Name: "Class-A"}}
+			require.NoError(t, c.Restore(ctx, store, &req, desc, schema, rolesAndUsersBlobs{}))
+			awaitSlotFreed(t, c)
+			require.Equal(t, tc.wantStatus, c.descriptor.Status)
+
+			for _, node := range tc.wantAborted {
+				assert.True(t, rec.aborted(node, backupID), "participant %s must be told to abort restore %s", node, backupID)
+			}
+		})
+	}
+}

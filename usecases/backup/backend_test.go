@@ -1275,6 +1275,40 @@ func TestRestoreClassDir_OnlyAdoptsIndexDir(t *testing.T) {
 	}
 }
 
+// TestFileWriter_Write_ZeroShardsResetsStaleStaging pins that a class with no local shards leaves no stale staging behind.
+func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
+	tests := []struct {
+		name         string
+		descName     string
+		materialized string
+		shards       []*backup.ShardDescriptor
+	}{
+		{name: "nil shards", descName: "Movies", materialized: "Movies"},
+		{name: "empty shards", descName: "Movies", materialized: "Movies", shards: []*backup.ShardDescriptor{}},
+		{name: "strip nil shards", descName: "ns1:Foo", materialized: "Foo"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			classTempDir := filepath.Join(tempDir, TempDirectory, tc.materialized)
+			stale := filepath.Join(classTempDir, strings.ToLower(tc.materialized), "somefile")
+			require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+			require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
+
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New())
+			desc := &backup.ClassDescriptor{Name: tc.descName, Shards: tc.shards}
+
+			require.NoError(t, fw.Write(context.Background(), desc, tc.materialized, "", "", backup.CompressionNone))
+			_, err := os.Lstat(classTempDir)
+			require.True(t, os.IsNotExist(err), "stale staging dir %s must be removed, got %v", classTempDir, err)
+		})
+	}
+}
+
 // incrementalTestEnv provides shared infrastructure for incremental backup round-trip tests.
 // It holds an in-memory chunk store (mock backend) and helpers for running production
 // processShard (backup) and writeTempFiles (restore) code paths.

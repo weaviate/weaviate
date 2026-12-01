@@ -505,3 +505,112 @@ func tarGzWithFile(t *testing.T, names ...string) []byte {
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
 }
+
+func (r *restorer) waitForTerminalStatus(t *testing.T, backend, id string) Status {
+	t.Helper()
+	var st Status
+	require.Eventually(t, func() bool {
+		got, err := r.status(backend, id)
+		if err != nil {
+			return false
+		}
+		st = got
+		return got.Status == backup.Success || got.Status == backup.Failed || got.Status == backup.Cancelled
+	}, testHangGuard, 10*time.Millisecond)
+	return st
+}
+
+const testHangGuard = 30 * time.Second
+
+const (
+	twoClassBackend  = "gcs"
+	twoClassBackupID = "staging-cleanup"
+	twoClassGood     = "Article"
+	twoClassBad      = "Paragraph"
+)
+
+func twoClassDesc(t *testing.T, cls string) backup.ClassDescriptor {
+	t.Helper()
+	state, err := json.Marshal(&sharding.State{
+		IndexID: cls,
+		Physical: map[string]sharding.Physical{"Shard1": {
+			Name:           "Shard1",
+			BelongsToNodes: []string{nodeName},
+		}},
+	})
+	require.NoError(t, err)
+	schema, err := json.Marshal(&models.Class{Class: cls})
+	require.NoError(t, err)
+	return backup.ClassDescriptor{
+		Name:          cls,
+		Schema:        schema,
+		ShardingState: state,
+		Chunks:        map[int32][]string{1: {"dir1/file1"}},
+		Shards:        []*backup.ShardDescriptor{{Name: "Shard1", Node: nodeName, Files: []string{"dir1/file1"}}},
+	}
+}
+
+// runTwoClassParticipantRestore stages twoClassGood, then fails (or, with abort, cancels) the read of twoClassBad.
+func runTwoClassParticipantRestore(t *testing.T, dataPath string, abort bool) Status {
+	t.Helper()
+	ctx := context.Background()
+	nodeHome := twoClassBackupID + "/" + nodeName
+	meta := backup.BackupDescriptor{
+		ID:            twoClassBackupID,
+		StartedAt:     time.Now().UTC(),
+		Version:       Version,
+		ServerVersion: "1.23",
+		Status:        backup.Success,
+		Classes:       []backup.ClassDescriptor{twoClassDesc(t, twoClassGood), twoClassDesc(t, twoClassBad)},
+	}
+	started := make(chan struct{})
+	badRead := func(mock.Arguments) {}
+	if abort {
+		badRead = func(args mock.Arguments) {
+			close(started)
+			<-args.Get(0).(context.Context).Done()
+		}
+	}
+	backend := newFakeBackend()
+	backend.chunks = map[string][]byte{chunkKey(twoClassGood, 1): tarGzWithFile(t, strings.ToLower(twoClassGood)+"/Shard1/marker")}
+	backend.On("GetObject", ctx, nodeHome, BackupFile).Return(marshalMeta(meta), nil)
+	backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/backups/" + nodeHome)
+	backend.On("SourceDataPath").Return(dataPath)
+	backend.On("Read", any, nodeHome, chunkKey(twoClassGood, 1), mock.Anything).Return(int64(0), nil)
+	backend.On("Read", any, nodeHome, chunkKey(twoClassBad, 1), mock.Anything).Run(badRead).Return(int64(0), ErrAny)
+	m := createManager(&fakeSourcer{}, nil, backend, nil)
+
+	req := Request{Method: OpRestore, ID: twoClassBackupID, Backend: twoClassBackend, Classes: []string{twoClassGood, twoClassBad}, Duration: time.Hour}
+	require.Empty(t, m.OnCanCommit(ctx, &req).Err)
+	require.NoError(t, m.OnCommit(ctx, &StatusRequest{Method: OpRestore, ID: twoClassBackupID, Backend: twoClassBackend}))
+	if abort {
+		select {
+		case <-started:
+		case <-time.After(testHangGuard):
+			require.FailNow(t, "second class read never started")
+		}
+		require.NoError(t, m.OnAbort(ctx, &AbortRequest{Method: OpRestore, ID: twoClassBackupID}))
+	}
+	return m.restorer.waitForTerminalStatus(t, twoClassBackend, twoClassBackupID)
+}
+
+func TestParticipantRestoreLeavesNoStagingOnFailure(t *testing.T) {
+	tests := []struct {
+		name  string
+		abort bool
+	}{
+		{name: "second class read fails"},
+		{name: "coordinator aborts after first class staged", abort: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			st := runTwoClassParticipantRestore(t, dataPath, tc.abort)
+			require.NotEqual(t, backup.Success, st.Status)
+			for _, cls := range []string{twoClassGood, twoClassBad} {
+				_, err := os.Lstat(filepath.Join(dataPath, TempDirectory, cls))
+				assert.True(t, os.IsNotExist(err), "staging dir for %s must be removed, got %v", cls, err)
+			}
+		})
+	}
+}
