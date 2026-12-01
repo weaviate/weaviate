@@ -168,6 +168,8 @@ message QueryRequest {
     TYPE_GET_REPLICATION_SCALE_PLAN = 208;
 
     TYPE_DISTRIBUTED_TASK_LIST = 300;
+
+    TYPE_GET_APPLIED_INDEX_BARRIER = 400;
   }
 
   Type type = 1;
