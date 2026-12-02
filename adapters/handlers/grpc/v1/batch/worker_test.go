@@ -810,7 +810,8 @@ func TestSendObjectsBatcherPanic(t *testing.T) {
 		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).RunAndReturn(
 			func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
 				panic("batcher exploded")
-			}).Once()
+			},
+		).Once()
 
 		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: false})
 
@@ -832,7 +833,8 @@ func TestSendObjectsBatcherPanic(t *testing.T) {
 					panic("batcher exploded")
 				}
 				return &pb.BatchObjectsReply{Took: 1}, nil
-			}).Times(10)
+			},
+		).Times(10)
 
 		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: true})
 
@@ -851,7 +853,8 @@ func TestSendReferencesBatcherPanic(t *testing.T) {
 	mockBatcher.EXPECT().BatchReferences(mock.Anything, mock.Anything).RunAndReturn(
 		func(context.Context, *pb.BatchReferencesRequest) (*pb.BatchReferencesReply, error) {
 			panic("batcher exploded")
-		}).Once()
+		},
+	).Once()
 
 	rep := processOneRequest(t, mockBatcher, nil, refs, nil)
 
@@ -864,16 +867,55 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 	collection := "TestCollection"
 	okObjs := newObjs(collection, 1)
 
+	validObj := newObjs(collection, 1)[0]
+	refs := []*pb.BatchReference{
+		{FromCollection: "Class", FromUuid: uuid.New().String(), Name: "ref", ToUuid: uuid.New().String()},
+		{FromCollection: "Class", FromUuid: uuid.New().String(), Name: "ref", ToUuid: uuid.New().String()},
+	}
+	// the nil object panics in sendObjects, outside the batcher call
+	withNilObj := func(refs []*pb.BatchReference) func(done func()) *processRequest {
+		return func(done func()) *processRequest {
+			return &processRequest{
+				objects:    []*pb.BatchObject{nil, validObj},
+				references: refs,
+				streamId:   StreamId,
+				streamCtx:  context.Background(),
+				onComplete: done,
+				onStart:    func() {},
+			}
+		}
+	}
+
 	tests := []struct {
 		name string
 		// first returns the request whose processing panics
 		first func(done func()) *processRequest
 		setup func(b *mocks.MockBatcher)
+		// wantFirstErrors is the number of errors the first request must report
+		// with no successes; zero means it need not report at all
+		wantFirstErrors int
+		wantErrUuids    []string
+		wantErrBeacons  []string
 	}{
 		{
-			name: "panic outside the batcher call",
+			name:            "panic outside the batcher call fails every object",
+			first:           withNilObj(nil),
+			setup:           func(b *mocks.MockBatcher) {},
+			wantFirstErrors: 2,
+			wantErrUuids:    []string{"", validObj.GetUuid()},
+			wantErrBeacons:  []string{"", ""},
+		},
+		{
+			name:            "panic in the objects part also fails the references",
+			first:           withNilObj(refs),
+			setup:           func(b *mocks.MockBatcher) {},
+			wantFirstErrors: 4,
+			wantErrUuids:    []string{"", validObj.GetUuid(), "", ""},
+			wantErrBeacons:  []string{"", "", toBeacon(refs[0]), toBeacon(refs[1])},
+		},
+		{
+			name: "nil stream context",
 			first: func(done func()) *processRequest {
-				// a nil stream context panics inside process
 				return &processRequest{streamId: StreamId, onComplete: done, onStart: func() {}}
 			},
 			setup: func(b *mocks.MockBatcher) {},
@@ -896,6 +938,7 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 					panic("batcher exploded")
 				}).Once()
 			},
+			wantFirstErrors: 1,
 		},
 	}
 
@@ -927,15 +970,30 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 
 			rq, ok := reportingQueues.Get(StreamId)
 			require.True(t, ok)
-			// the first request may or may not produce a report; the second one must
-			var rep *report
-			timeout := time.After(10 * time.Second)
-			for rep == nil || len(rep.Successes) == 0 {
+			next := func() *report {
 				select {
-				case rep = <-rq:
-				case <-timeout:
-					t.Fatal("the worker did not process the request after the panic")
+				case rep := <-rq:
+					return rep
+				case <-time.After(10 * time.Second):
+					t.Fatal("the worker did not report after the panic")
+					return nil
 				}
+			}
+
+			if tt.wantFirstErrors > 0 {
+				rep := next()
+				require.Empty(t, rep.Successes, "a panicked request must not report successes")
+				require.Len(t, rep.Errors, tt.wantFirstErrors)
+				if tt.wantErrUuids != nil {
+					require.ElementsMatch(t, tt.wantErrUuids, errorUuids(rep))
+					require.ElementsMatch(t, tt.wantErrBeacons, errorBeacons(rep))
+				}
+			}
+
+			// without a first report the second one may still be preceded by an empty one
+			rep := next()
+			for len(rep.Successes) == 0 && tt.wantFirstErrors == 0 {
+				rep = next()
 			}
 			require.ElementsMatch(t, uuidsOf(okObjs, 0), successUuids(rep))
 			select {
@@ -943,7 +1001,11 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("onComplete of the panicked request did not run")
 			}
-			<-secondDone
+			select {
+			case <-secondDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("onComplete of the second request did not run")
+			}
 
 			close(processingQueue)
 			done := make(chan struct{})
