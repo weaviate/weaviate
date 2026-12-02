@@ -88,5 +88,8 @@ func ParseQueries(ds Dataset, limit int) (Queries, error) {
 		q = append(q, Query{Query: queryStr, MatchingIds: matchingIds})
 	}
 
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read queries: %w", err)
+	}
 	return q, nil
 }

@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -52,6 +53,8 @@ func ParseCorpi(ds Dataset, multiply int) (*Corpi, error) {
 	return c, nil
 }
 
+// Next loads up to count objects into c.Data. It returns io.EOF, with the
+// objects read so far in c.Data, once the corpus is exhausted.
 func (c *Corpi) Next(count int) error {
 	i := 0
 
@@ -59,13 +62,16 @@ func (c *Corpi) Next(count int) error {
 
 	for i < count {
 
-		if !c.scanner.Scan() && c.scanner.Err() != nil {
-			return c.scanner.Err()
+		if !c.scanner.Scan() {
+			if err := c.scanner.Err(); err != nil {
+				return fmt.Errorf("read corpus: %w", err)
+			}
+			return io.EOF
 		}
 
 		obj := map[string]interface{}{}
 		if err := json.Unmarshal(c.scanner.Bytes(), &obj); err != nil {
-			return err
+			return fmt.Errorf("parse corpus line: %w", err)
 		}
 
 		corp := Corpus{}
