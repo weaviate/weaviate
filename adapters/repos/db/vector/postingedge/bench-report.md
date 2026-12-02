@@ -8478,6 +8478,70 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **Para empezar falta quitar la marca** de la corrida cortada: mientras esté puesta, el gate de los scripts no deja arrancar ni la prueba en pequeño.
 
+**La marca, quitada a las 06:39 por confirmación del usuario,** tras comprobar que no quedaba vivo ningún proceso de la corrida cortada: ni la cadena, ni `time10m.sh`, ni `time-est.test`, ni la cuenta. Solo seguía mi `caffeinate`, que no es de ella.
+
+#### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
+
+**La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
+
+**Lo ya medido de ese tramo son dos cosas,** y ninguna lo cubre entero:
+- **las 58 líneas por minuto de la corrida cortada,** hasta el reloj 541 s: llegados, recientes, pasos y CPU de sanar acumulada. No tienen bloques ni extremos;
+- **la prueba en pequeño de 10M de ayer a las 15:07,** con los contadores, pero solo hasta 100 000 llegados (reloj 19 s).
+  - **No sirve para los niveles:** corrió junto a los tests de las tres ramas, y su coste por vector, de 1.06 a 1.20 ms, no se parece al de la corrida al mismo tamaño (0.70 a 0.73).
+- **Por eso lo que falta** (bloques y extremos a lo largo del tramo, y la paginación) sale de la corrida pre-registrada arriba, que tampoco compila.
+
+**Con las líneas por minuto, por quintos del tramo:**
+
+| quinto | llegados | ms de CPU por vector asentado | pasos por vector asentado | reloj por paso (µs) | CPU por paso (ms) | pasos por segundo de reloj |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | de 0.06 a 0.61 M | 0.731 | 9.59 | 19.9 | 0.076 | 50 297 |
+| 2 | de 0.66 a 1.17 M | 0.806 | 10.01 | 19.0 | 0.081 | 52 520 |
+| 3 | de 1.22 a 1.70 M | 0.889 | 9.92 | 19.2 | 0.090 | 52 010 |
+| 4 | de 1.74 a 2.20 M | 0.961 | 9.71 | 19.6 | 0.099 | 50 891 |
+| 5 | de 2.25 a 2.83 M | 1.053 | 9.09 | 21.0 | 0.116 | 47 690 |
+
+- **Sube poco a poco, sin salto.**
+  - Por minutos, la recta es 0.676 más 0.147 ms por millón llegado, y ninguna línea se aparta de ella más de un +6.4 % ni de un −5.1 %.
+  - Ningún par de líneas seguidas queda un 25 % por encima, que es la regla de salto pre-registrada.
+  - De un minuto al siguiente, el cambio más grande es de un +9 %.
+- **No suben los pasos por vector, sino lo que cuesta cada paso.**
+  - Los pasos por vector asentado se quedan entre 9.1 y 10.0.
+  - La CPU por paso sube un 53 %, de 0.076 a 0.116 ms.
+  - Los pasos cuentan también los de espera. En la prueba en pequeño eran 9 de cada 10 con trabajo, con 1.3 a 1.4 bloques cada uno.
+- **El reloj por paso** se queda entre 19 y 21 µs: la CPU del paso entre 8 más las esperas a la siguiente llegada.
+- **Una nota del modelo** (*mía*):
+  - Con casi nada abierto, un paso con trabajo cruza uno o dos bloques, y el reloj avanza su CPU entre 8, como si los 8 trabajadores se lo repartieran.
+  - En agregado es la misma capacidad que 8 trabajadores, y no cambia dónde se pierde el paso. Las esperas, en cambio, salen algo más cortas de lo que serían.
+- **Bloques y extremos por vector** solo están en la prueba en pequeño, a 37 000–100 000 llegados, con la salvedad de arriba:
+  - de 7.8 a 8.6 bloques y de 134 a 143 postings cargados por vector asentado;
+  - de 214 a 535 distancias por código y de 16 a 25 exactas;
+  - de 1 640 a 2 270 extremos contados por los votos.
+  - **Los votos se llevan ahí más de la mitad de la CPU,** de 0.65 a 0.71 ms por vector, frente a un 0.064 a 1M. Si eso crece con el tamaño, la corrida de diagnóstico lo dirá.
+
+**Las tres alternativas, con lo ya medido:**
+- **El orden del dataset: descartado.** A 10M las llegadas van en una permutación de las filas con PCG(1, 1), no por artículos (`simOrder`).
+- **La paginación: no se puede descartar con la regla pre-registrada,** porque de ese tramo no hay muestras de memoria.
+  - Lo que se ve es una subida sin saltos desde el primer minuto, dentro de ±6.4 % de una recta. La paginación suele dar saltos, pero eso no la descarta.
+  - La corrida de diagnóstico lleva su muestreador.
+- **El código de 768 bits: no se puede descartar con lo ya medido.**
+  - Los pasos por vector no crecen, y eso apunta a que los postings no tardan más en asentarse. Una mala precisión del código daría más bloques por posting.
+  - Las distancias exactas y las entradas por vector, que son las de la regla, no están medidas a lo largo del tramo.
+
+**De dónde sale B** (pre-registro de las 05:41):
+- **La regla** (*mía*): la mayor densidad de recientes por posting vivo con la que el coste por vector asentado a 10M quedó a no más de un 25 % del de sin atraso.
+- **Los dos minutos que la deciden,** justo después del vuelco:
+  - el del reloj 549.7 s acaba con 1 136 recientes (0.028 por posting) y cuesta un 21 % más que el último quinto sin atraso (1.27 frente a 1.05 ms);
+  - el del 555.0 s acaba con 5 096 (0.13 por posting) y cuesta un 67 % más.
+- **1/32 por posting** (0.031) es la densidad redonda que queda entre las dos y cerca de la primera. B = ⌈postings vivos / 32⌉: **40 284 / 32 = 1 258.9, es decir 1 259 a 10M; y 4 107 / 32 = 128.3, es decir 129 a 1M.**
+- **Lo débil de ese número:**
+  - sale de un solo minuto, en el que el atraso pasó de 3 a 1 136, no de un atraso que se mantuviera;
+  - y la división por posting supone que lo que cuenta es la densidad, no el número total.
+- **¿Lo cambia el diagnóstico de hoy? Con lo ya medido, no:** no añade ningún punto con atraso.
+- **Enmienda 2, antes de la corrida de diagnóstico** (*mía*):
+  - si la corrida de diagnóstico vuelca antes del 600 s y tiene tramos que acaban con entre 100 y 50 000 recientes, B se recalcula con la misma regla sobre esos tramos, antes de lanzar el freno;
+  - si no vuelca, se queda en 1/32.
+  - **Y una cosa que no cambia con B:** sin atraso, el coste por sí solo agota a W = 8 hacia los 5.8 M (extrapolación). Desde ahí el freno solo puede dejar entrar al ritmo al que se sana, sea cual sea B.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
