@@ -668,6 +668,9 @@ type Task struct {
 
 	header TaskHeader
 
+	// summary is set only on a copy the header query returned, which carries no units.
+	summary *UnitSummary
+
 	PreparedGroups map[string]map[string]PostCompletionAck `json:"preparedGroups,omitempty"`
 
 	// SwapDecidedGroups outlives FAILED/CANCELLED: a decided group must swap on every replica or they diverge.
@@ -704,7 +707,7 @@ type PostCompletionAck struct {
 
 // unitCount counts one node's units, and unbound units count under node "".
 type unitCount struct {
-	total, notTerminal, failed int
+	total, notTerminal, failed, pending int
 }
 
 func (t *Task) IndexGroups() {
@@ -738,6 +741,9 @@ func (t *Task) countUnit(u *Unit, delta int) {
 	c.total += delta
 	if u.Status == UnitStatusFailed {
 		c.failed += delta
+	}
+	if u.Status == UnitStatusPending {
+		c.pending += delta
 	}
 	if u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
 		c.notTerminal += delta

@@ -14,7 +14,6 @@ package reindex_mt
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func testTenantScopedRebuildCancel(t *testing.T, restURI string) {
 		reindexhelpers.WithTenants(targeted))
 	t.Logf("tenant-scoped rebuild task: %s", taskID)
 
-	// Read before cancelling: the units are the only record of the enrolled tenants.
+	// Read before cancelling: the unit groups count the enrolled tenants.
 	var rebuildTask models.DistributedTask
 	require.Eventually(t, func() bool {
 		tasks, ok := reindexhelpers.TryFetchTasks(restURI)
@@ -117,17 +116,9 @@ func testTenantScopedRebuildCancel(t *testing.T, restURI string) {
 	require.Equal(t, targeted, payload.Tenants,
 		"rebuild payload must record only the targeted tenants")
 
-	// MT shard names are tenant names, so the unit list is the in-flight tenant set.
-	enrolled := make([]string, 0, len(rebuildTask.Units))
-	for _, unit := range rebuildTask.Units {
-		enrolled = append(enrolled, strings.SplitN(unit.ID, "__", 2)[0])
-	}
-	require.NotEmpty(t, enrolled, "rebuild task should enroll at least one unit")
-	require.NotContains(t, enrolled, untouched,
-		"tenant %s was never targeted and must not be enrolled as a task unit; units: %v", untouched, enrolled)
-	for _, tn := range targeted {
-		require.Contains(t, enrolled, tn, "targeted tenant %s must be enrolled; units: %v", tn, enrolled)
-	}
+	require.NotNil(t, rebuildTask.UnitSummary)
+	require.Equal(t, int64(len(targeted)), rebuildTask.UnitSummary.Groups,
+		"only the targeted tenants must be enrolled, never %s", untouched)
 
 	require.Eventually(t, func() bool {
 		tasks, ok := reindexhelpers.TryFetchTasks(restURI)

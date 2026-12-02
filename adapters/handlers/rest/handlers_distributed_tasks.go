@@ -26,7 +26,7 @@ import (
 	distributedtaskUC "github.com/weaviate/weaviate/usecases/distributedtask"
 )
 
-func setupDistributedTasksHandlers(api *operations.WeaviateAPI, authorizer authorization.Authorizer, taskLister distributedtask.TaskLister) {
+func setupDistributedTasksHandlers(api *operations.WeaviateAPI, authorizer authorization.Authorizer, taskLister distributedtask.TaskHeaderLister) {
 	h := distributedTasksHandlers{
 		handler: distributedtaskUC.NewHandler(authorizer, taskLister,
 			[]string{db.ReindexNamespace, db.DropVectorIndexNamespace}, listRetryingCatchUp),

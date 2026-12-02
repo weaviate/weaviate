@@ -184,8 +184,8 @@ func TestMultiNode_PostRestartMigration_NoStallPlateau(t *testing.T) {
 }
 
 // tryFetchTaskStatusAndProgress reads the named task from /v1/tasks and
-// returns its current status and a human-readable summary of per-unit
-// progress (used as the equality key for plateau detection). Returns
+// returns its current status and its unit totals per status (used as the
+// equality key for plateau detection). Returns
 // `ok=false` when the request errors or the task is not in the
 // response.
 func tryFetchTaskStatusAndProgress(restURI, taskID string) (status, progress string, ok bool) {
@@ -198,18 +198,14 @@ func tryFetchTaskStatusAndProgress(restURI, taskID string) (status, progress str
 	if err != nil {
 		return "", "", false
 	}
-	// Tolerant parse: only need the namespaced task list + per-unit
-	// fields. The full DistributedTasks model in entities has more
-	// nesting than necessary here, so unmarshal into a tight shape.
+	// Only the namespaced task list and unit totals are needed, so unmarshal
+	// into a tight shape instead of the full DistributedTasks model.
 	var resp1 map[string][]struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Units  []struct {
-			ID       string  `json:"id"`
-			NodeID   string  `json:"nodeId"`
-			Status   string  `json:"status"`
-			Progress float32 `json:"progress"`
-		} `json:"units"`
+		ID      string `json:"id"`
+		Status  string `json:"status"`
+		Summary struct {
+			Counts map[string]int `json:"counts"`
+		} `json:"unitSummary"`
 	}
 	if err := json.Unmarshal(body, &resp1); err != nil {
 		return "", "", false
@@ -218,14 +214,8 @@ func tryFetchTaskStatusAndProgress(restURI, taskID string) (status, progress str
 		if task.ID != taskID {
 			continue
 		}
-		// Build a stable equality key from the per-unit status +
-		// progress fingerprint. Two consecutive polls with the same
-		// fingerprint mean "no forward motion".
-		fp := ""
-		for _, u := range task.Units {
-			fp += fmt.Sprintf("%s=%s/%.2f|", u.ID, u.Status, u.Progress)
-		}
-		return task.Status, fp, true
+		// fmt sorts map keys, so equal totals on two polls mean no forward motion.
+		return task.Status, fmt.Sprint(task.Summary.Counts), true
 	}
 	return "", "", false
 }

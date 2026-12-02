@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -27,7 +26,7 @@ import (
 
 type Handler struct {
 	authorizer       authorization.Authorizer
-	taskLister       distributedtask.TaskLister
+	taskLister       distributedtask.TaskHeaderLister
 	headerNamespaces []string
 	retry            ListRetrier
 }
@@ -37,7 +36,7 @@ type ListRetrier func(ctx context.Context,
 	list func(context.Context) (map[string][]*distributedtask.Task, error),
 ) (map[string][]*distributedtask.Task, error)
 
-func NewHandler(authorizer authorization.Authorizer, taskLister distributedtask.TaskLister, headerNamespaces []string,
+func NewHandler(authorizer authorization.Authorizer, taskLister distributedtask.TaskHeaderLister, headerNamespaces []string,
 	retry ListRetrier,
 ) *Handler {
 	return &Handler{authorizer: authorizer, taskLister: taskLister, headerNamespaces: headerNamespaces, retry: retry}
@@ -49,7 +48,7 @@ func (h *Handler) ListTasks(ctx context.Context, principal *models.Principal) (m
 		return nil, err
 	}
 
-	tasksByNamespace, err := h.retry(ctx, h.taskLister.ListDistributedTasks)
+	tasksByNamespace, err := h.retry(ctx, h.taskLister.ListDistributedTaskHeaders)
 	if err != nil {
 		return nil, fmt.Errorf("list distributed tasks: %w", err)
 	}
@@ -63,13 +62,13 @@ func (h *Handler) ListTasks(ctx context.Context, principal *models.Principal) (m
 		resp[namespace] = make([]models.DistributedTask, 0, len(visible))
 		for _, task := range visible {
 			dt := models.DistributedTask{
-				ID:         task.ID,
-				Version:    int64(task.Version),
-				Status:     task.Status.String(),
-				Error:      task.Error,
-				StartedAt:  strfmt.DateTime(task.StartedAt),
-				FinishedAt: optionalDateTime(task.FinishedAt),
-				Units:      mapUnits(task),
+				ID:          task.ID,
+				Version:     int64(task.Version),
+				Status:      task.Status.String(),
+				Error:       task.Error,
+				StartedAt:   strfmt.DateTime(task.StartedAt),
+				FinishedAt:  optionalDateTime(task.FinishedAt),
+				UnitSummary: mapSummary(task.UnitSummary()),
 			}
 			if _, redact := redacted[task]; redact {
 				dt.Payload = visiblePayload(task)
@@ -179,31 +178,23 @@ func redactTenants(dt *models.DistributedTask) {
 	if dt.Error != "" {
 		dt.Error = redactedError
 	}
-	for _, u := range dt.Units {
-		u.ID = ""
-		if u.Error != "" {
-			u.Error = redactedError
+	// A unit error embeds its unit's ID, which names the tenant.
+	if dt.UnitSummary != nil {
+		for i := range dt.UnitSummary.Errors {
+			dt.UnitSummary.Errors[i] = redactedError
 		}
 	}
 }
 
-func mapUnits(task *distributedtask.Task) []*models.DistributedTaskUnit {
-	units := make([]*models.DistributedTaskUnit, 0, len(task.Units))
-	for _, u := range task.Units {
-		units = append(units, &models.DistributedTaskUnit{
-			ID:         u.ID,
-			NodeID:     u.NodeID,
-			Status:     string(u.Status),
-			Progress:   u.Progress,
-			Error:      u.Error,
-			UpdatedAt:  optionalDateTime(u.UpdatedAt),
-			FinishedAt: optionalDateTime(u.FinishedAt),
-		})
+func mapSummary(s *distributedtask.UnitSummary) *models.DistributedTaskUnitSummary {
+	if s == nil {
+		return nil
 	}
-	sort.Slice(units, func(i, j int) bool {
-		return units[i].ID < units[j].ID
-	})
-	return units
+	counts := make(map[string]int64, len(s.Counts))
+	for status, n := range s.Counts {
+		counts[string(status)] = int64(n)
+	}
+	return &models.DistributedTaskUnitSummary{Groups: int64(s.Groups), Counts: counts, Errors: slices.Clone(s.Errors)}
 }
 
 // optionalDateTime nils out a zero time so the JSON response omits it — a

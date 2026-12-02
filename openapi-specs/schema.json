@@ -2855,53 +2855,33 @@
           "description": "The payload of the task.",
           "type": "object"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "x-omitempty": true,
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          }
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals. A caller without read permission on the collection's tenants sees the counts but not the errors.",
       "type": "object",
       "properties": {
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
+        "groups": {
+          "description": "The number of unit groups (tenants) the task has.",
+          "type": "integer"
         },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "errors": {
+          "description": "The errors of the first 20 failed units, ordered by unit ID.",
+          "type": "array",
+          "x-omitempty": true,
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

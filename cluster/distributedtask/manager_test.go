@@ -467,6 +467,28 @@ func TestManager_DecodeTaskListDerivesTheHeader(t *testing.T) {
 	}
 }
 
+// The header query reports totals from the running counts, so they must match a walk of the leader's units.
+func TestManager_TaskHeadersCarryUnitTotals(t *testing.T) {
+	h := newTestHarness(t).init(t)
+	addTaskWithUnits(t, h, "ns", "T", 1, []string{"su-1", "su-2", "su-3", "su-4", "su-5"})
+	updateProgress(t, h, "ns", "T", 1, "n1", "su-1", 0.5)
+	completeUnit(t, h, "ns", "T", 1, "n1", "su-2")
+	failUnit(t, h, "ns", "T", 1, "n2", "su-3", "boom")
+
+	want := UnitSummary{Groups: 1, Counts: map[UnitStatus]int{
+		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
+	}, Errors: []string{"su-3: boom"}}
+	for _, u := range h.manager.tasks["ns"]["T"].Units {
+		want.Counts[u.Status]++
+	}
+	raw, err := h.manager.ListTaskHeadersPayload()
+	require.NoError(t, err)
+	headers, err := h.manager.DecodeTaskHeaders(raw)
+	require.NoError(t, err)
+	require.Equal(t, &want, headers["ns"][0].UnitSummary())
+	require.Equal(t, 2, want.Counts[UnitStatusPending])
+}
+
 // A writer must not wait while a decoder counts a received copy's units: only the lookup of the held copy runs under the lock.
 func TestManager_DecodeTaskListLetsWritersInDuringTheUnitWalk(t *testing.T) {
 	const units = 300_000

@@ -1056,7 +1056,13 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 			r.UnitId, r.Namespace, r.Id, r.Version, r.Progress)
 	}
 
-	task.updateUnit(u, func() { u.NodeID = r.NodeId })
+	wasPending := u.Status == UnitStatusPending
+	task.updateUnit(u, func() {
+		u.NodeID = r.NodeId
+		if wasPending {
+			u.Status = UnitStatusInProgress
+		}
+	})
 	if r.Progress > u.Progress {
 		u.Progress = r.Progress
 	} else if r.Progress < u.Progress {
@@ -1071,11 +1077,6 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 			Debug("distributedtask: clamping unit-progress regression (sender bug)")
 	}
 	u.UpdatedAt = time.UnixMilli(r.UpdatedAtUnixMillis)
-
-	wasPending := u.Status == UnitStatusPending
-	if wasPending {
-		u.Status = UnitStatusInProgress
-	}
 
 	// Wake the scheduler on first-progress (Pending → InProgress) so it
 	// can launch a freshly-claimed task without waiting for the next
@@ -1294,10 +1295,50 @@ func (m *Manager) adoptHeader(namespace string, task *Task, held heldCopy) {
 	task.header = m.headerFor(namespace, task.Payload)
 }
 
-// taskHeaderEntry carries a task without its units, plus the group IDs a header copy cannot derive from units.
+// taskHeaderEntry carries a task without its units, plus the group IDs and unit summary a header copy cannot derive from units.
 type taskHeaderEntry struct {
-	Task   *Task    `json:"task"`
-	Groups []string `json:"groups"`
+	Task    *Task       `json:"task"`
+	Groups  []string    `json:"groups"`
+	Summary UnitSummary `json:"summary"`
+}
+
+const maxSummaryErrors = 20
+
+type UnitSummary struct {
+	Groups int                `json:"groups"`
+	Counts map[UnitStatus]int `json:"counts"`
+	Errors []string           `json:"errors,omitempty"`
+}
+
+func (t *Task) UnitSummary() *UnitSummary {
+	return t.summary
+}
+
+// summarize walks units only for failed ones, which fail the task at once, so a running task costs one step per node.
+func (t *Task) summarize() UnitSummary {
+	s := UnitSummary{Groups: t.groupCount, Counts: map[UnitStatus]int{
+		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
+	}}
+	for _, c := range t.unitCounts {
+		s.Counts[UnitStatusPending] += c.pending
+		s.Counts[UnitStatusInProgress] += c.notTerminal - c.pending
+		s.Counts[UnitStatusCompleted] += c.total - c.notTerminal - c.failed
+		s.Counts[UnitStatusFailed] += c.failed
+	}
+	if s.Counts[UnitStatusFailed] == 0 {
+		return s
+	}
+	failed := make([]string, 0, s.Counts[UnitStatusFailed])
+	for id, u := range t.Units {
+		if u.Status == UnitStatusFailed {
+			failed = append(failed, id)
+		}
+	}
+	slices.Sort(failed)
+	for _, id := range failed[:min(len(failed), maxSummaryErrors)] {
+		s.Errors = append(s.Errors, id+": "+t.Units[id].Error)
+	}
+	return s
 }
 
 type listTaskHeadersResponse struct {
@@ -1318,7 +1359,7 @@ func (m *Manager) ListTaskHeadersPayload() ([]byte, error) {
 			sortTasksForDisplay(tasks)
 			for _, task := range tasks {
 				response.Tasks[namespace] = append(response.Tasks[namespace],
-					taskHeaderEntry{Task: task.cloneWithoutUnits(), Groups: task.Groups()})
+					taskHeaderEntry{Task: task.cloneWithoutUnits(), Groups: task.Groups(), Summary: task.summarize()})
 			}
 		}
 	}()
@@ -1345,6 +1386,7 @@ func (m *Manager) DecodeTaskHeaders(data []byte) (map[string][]*Task, error) {
 				task.groups[group] = nil
 			}
 			task.groupCount = len(task.groups)
+			task.summary = &entry.Summary
 			m.adoptHeader(namespace, task, held[namespace][i])
 		}
 	}

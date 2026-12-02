@@ -81,6 +81,9 @@ func walkedUnitCounts(task *Task) map[string]unitCount {
 		if u.Status == UnitStatusFailed {
 			c.failed++
 		}
+		if u.Status == UnitStatusPending {
+			c.pending++
+		}
 		if u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
 			c.notTerminal++
 		}
