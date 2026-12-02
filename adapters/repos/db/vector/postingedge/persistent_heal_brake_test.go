@@ -307,9 +307,9 @@ func TestPersistentHealBrakeFailsWhileCallersWait(t *testing.T) {
 		done <- errs
 	}, testLogger())
 	waitFull(t, f, func() bool { return workers.waiting.Load() > 0 })
-	f.index.mu.Lock()
-	f.index.failed = errors.New("a write that failed halfway, for the test")
-	f.index.mu.Unlock()
+	// The callers wait for the brake without writeMu, and the held workers
+	// have not taken it: it is free in a moment.
+	f.failIndex(errors.New("a write that failed halfway, for the test"))
 	select {
 	case errs := <-done:
 		failed := 0
@@ -325,6 +325,47 @@ func TestPersistentHealBrakeFailsWhileCallersWait(t *testing.T) {
 	}
 	// The fixture closes the index, which stopped, when the test ends.
 	workers.let()
+}
+
+// failIndex stops the index as a write that fails halfway does: with writeMu
+// and mu held, so that whoever reads the failure under either sees it
+// (Persistent.usable).
+func (f *persistentFixture) failIndex(err error) {
+	f.index.writeMu.Lock()
+	defer f.index.writeMu.Unlock()
+	f.index.mu.Lock()
+	defer f.index.mu.Unlock()
+	f.index.failed = err
+}
+
+// An index stopped by a write that failed halfway tells the next caller,
+// whatever orders the two: here nothing but the locks of the index, the
+// caller waiting by the clock, which orders nothing. A caller reads the
+// failure with writeMu alone (AddBatch, admit), so whoever stops the index
+// holds writeMu too, as every write of the index does; a test that stopped it
+// with mu alone raced with such a caller (TestPersistentHealBrakeFailsWhile
+// CallersWait, -race, flaky).
+func TestPersistentHealFailedIndexTellsTheNextCaller(t *testing.T) {
+	t.Parallel()
+	const total = brakeBase + 1
+	f := newHealFixture(t, total, healConfig{}, func(cfg *PersistentConfig) {
+		cfg.BaseSize = brakeBase
+	})
+	f.add(t, 0, brakeBase)
+	var ready atomic.Bool
+	result := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		for !ready.Load() {
+			time.Sleep(time.Millisecond)
+		}
+		// The failure comes right after ready: a wait by the clock, no
+		// synchronization.
+		time.Sleep(100 * time.Millisecond)
+		result <- f.index.AddBatch(persistentCtx(), sequentialIDs(1, brakeBase), f.vectors[brakeBase:])
+	}, testLogger())
+	ready.Store(true)
+	f.failIndex(errors.New("a write that failed halfway, for the test"))
+	require.ErrorContains(t, <-result, "for the test")
 }
 
 // With nothing in the background, a caller that finds the backlog at B
