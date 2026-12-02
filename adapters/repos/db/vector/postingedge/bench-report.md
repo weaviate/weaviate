@@ -9474,6 +9474,18 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - se corta si el atraso de las líneas por minuto pasa de 3 × B dos líneas seguidas y sigue subiendo;
     - B se estima como el tope por ceil(llegados / (240 × 32)), los postings vivos de un índice de unos 240 miembros por posting, como en las corridas a 300 000.
   - **Un binario con otro arnés:** b4 y b8 llevan el interruptor de B y fc4 no. Sin la variable hace lo mismo, así que fc4 sigue siendo su «antes».
+- **El arreglo de la limpieza, escrito sin compilar** (21:05; un subagente, `local/cleanup-nearest-first` desde `771c5546e0`, que es la punta de `feat/posting-edge-integration-m2`; informe `heal1m/diag/agent-report-cleanup.md`):
+  - **El test rojo**, `f36bae27d3`.
+  - **El arreglo**, `1501158f5a`: un sustituto entra en el sitio que le da su distancia, con la regla de `enterNeighbors`.
+    - El gemelo en memoria de los tests de equivalencia lleva un interruptor para colocar igual; solo lo encienden los gemelos del índice en disco.
+    - Las celdas de los experimentos se quedan como se midieron.
+  - **Otros caminos revisados, que mantienen el orden:** los vectores marcados, el merge, el split, el merge de buckets, el diario y la construcción de la base.
+  - **Se verifica** (rojo, verde, paquete y lint) cuando acaben las corridas de la noche.
+- **Escalado, sin arreglo: con `rq.rescoreLimit` 0, los inserts de hoy también dejan listas fuera de orden** (`95848e254e`, `TestPersistentInsertsKeepListsNearestFirst/no_rescore`, rojo a propósito y sin verificar todavía).
+  - **El caso:** la configuración permite 0, también por una actualización. La búsqueda del insert devuelve entonces estimaciones de 1 bit.
+  - **El efecto:** `applyWrites` guarda las aristas en el orden de la estimación con distancias exactas, y `enterNeighbors` compara una estimación con distancias exactas guardadas. El refresco hace lo mismo.
+  - **El arreglo posible:** ordenar las aristas propias por la distancia exacta, que no cuesta nada, y comparar la distancia exacta en `enterNeighbors` cuando la búsqueda no recalculó, lo que cuesta una lectura de vector por oferta.
+  - **Toca el camino del insert de la base:** la decisión es del usuario.
 - **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
 
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
