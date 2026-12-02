@@ -29,6 +29,32 @@ import (
 
 var inf32 = float32(math.Inf(1))
 
+// searchLoadBase and searchLoadPerEF bound the postings a search loads past
+// its entry ones to searchLoadBase + searchLoadPerEF × ef (searchLoadLimit).
+//
+// A search stops when no unloaded posting holds an endpoint whose estimate
+// beats its ef-th candidate. For a query far from every vector, the estimates
+// of its candidates lie in a band narrower than the error of the code that
+// ranks the endpoints (the routing code of 512 bits), so some endpoint always
+// seems to beat the ef-th one and the search loads most of the index: at 1M,
+// 2 937 of 4 107 postings at ef 21 for a query, and up to 3 533 for the search
+// of an insert at its ef of 160, where no other search loads more than 785.
+// The limit is 1.5 times above every search that stops by itself in the
+// measures, at 1M and at 10M, for every ef from 10 to 512 (bench-report.md of
+// feat/posting-edge-index, "las búsquedas desbocadas"), so it changes none of
+// them: it only bounds the searches that run away.
+const (
+	searchLoadBase  = 600
+	searchLoadPerEF = 7
+)
+
+// searchLoadLimit is how many postings a search of the given ef loads at
+// most past its entry ones, a round over at most. A variable only so that a
+// test can lift the limit to see a search as it was without it.
+var searchLoadLimit = func(ef int) int {
+	return searchLoadBase + searchLoadPerEF*ef
+}
+
 // deletedDist stands in the member estimates of a posting for a member that
 // is marked deleted and was not scored. It is not a number, so that it is
 // within no source cut, not even an infinite one.
@@ -237,7 +263,13 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 			return nil, nil, err
 		}
 	}
+	// The vectors far from every centroid, whatever the search loads
+	// (far.go).
+	if err := search.scoreFar(); err != nil {
+		return nil, nil, err
+	}
 
+	limit, loaded := searchLoadLimit(ef), 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -251,9 +283,11 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 		}
 		// Stop once no known unloaded posting holds an endpoint closer
 		// than the ef-th candidate: nothing reachable can enter the top ef.
-		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() {
+		// Or once the search has loaded its limit (searchLoadLimit).
+		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() || loaded >= limit {
 			break
 		}
+		loaded += len(sc.batch)
 		if stats != nil {
 			stats.Rounds++
 		}
@@ -392,6 +426,11 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 		marks = nil
 	}
 	asSources := s.st.deletedAsSources
+	// A member of the list of far vectors was scored as a candidate already
+	// (scoreFar): here it is a source like any other, and not a candidate
+	// twice.
+	far := s.st.far
+	farHere := far.inPosting(p)
 	skipped := 0
 	for i, docID := range post.docIDs {
 		gone := marks != nil && marks[post.key(i)]
@@ -407,6 +446,9 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 		sc.memberDist = append(sc.memberDist, dist)
 		if gone {
 			// A source like any other, and no candidate.
+			continue
+		}
+		if farHere && far.holds(post.key(i)) {
 			continue
 		}
 		sc.pool.push(docID, dist)

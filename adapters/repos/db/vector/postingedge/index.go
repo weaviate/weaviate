@@ -128,6 +128,11 @@ type state struct {
 	// search of an insert. Only the index that grows on disk sets it, where
 	// it is asked to (growOpen.postingMarks).
 	markedPostings []bool
+	// far is the list of the vectors far from every centroid, which every
+	// search scores (far.go); nil for none. farHist is the histogram the
+	// build made it from, which the index on disk starts from.
+	far     *farList
+	farHist *farHist
 }
 
 // New creates an empty index.

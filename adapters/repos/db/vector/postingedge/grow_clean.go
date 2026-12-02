@@ -705,6 +705,7 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 	g.size[p]--
 	g.meta.Live--
 	g.deletedCount--
+	g.farForget(docID)
 	return nil
 }
 
@@ -825,6 +826,9 @@ func (c *growClean) join(p, target uint32) error {
 			return errors.Wrap(err, "write the posting map")
 		}
 		g.st.side.postingOf[docID] = target
+	}
+	if err := g.farMoved(target, c.dp.docIDs, c.dp.codes); err != nil {
+		return err
 	}
 	g.size[target] += uint32(len(c.dp.docIDs))
 	// The vectors that came may be marked, as its own may.

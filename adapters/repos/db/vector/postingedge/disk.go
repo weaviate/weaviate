@@ -600,15 +600,22 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	if err := load(sc.batch); err != nil {
 		return nil, nil, err
 	}
+	// The vectors far from every centroid, whatever the search loads
+	// (far.go).
+	if err := search.scoreFar(); err != nil {
+		return nil, nil, err
+	}
+	limit, loaded := searchLoadLimit(ef), 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		sc.selectBatch(batch)
-		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() {
+		if len(sc.batch) == 0 || sc.batch[0].dist >= stop.worst() || loaded >= limit {
 			break
 		}
 		stats.Rounds++
+		loaded += len(sc.batch)
 		if err := load(sc.batch); err != nil {
 			return nil, nil, err
 		}
@@ -691,6 +698,9 @@ func haloState(ctx context.Context, logger logrus.FieldLogger, st *state, routin
 		side:          &sidecar{codeWords: words, codes: codes, postingOf: st.side.postingOf},
 		visited:       visited.NewPool(n),
 		build:         st.build,
+		// The same postings, with the same codes: the same list.
+		far:     st.far,
+		farHist: st.farHist,
 	}
 	postings := store.postings()
 	halo.scratch.New = func() any { return newSearchScratch(postings) }

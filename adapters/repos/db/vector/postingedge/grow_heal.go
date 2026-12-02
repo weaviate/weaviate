@@ -295,14 +295,6 @@ type growHeal struct {
 	recordsDropped atomic.Int64
 }
 
-// scanCodec is the codec of the codes the members of a posting carry.
-func scanCodec(st *state) codec {
-	if st.scanQuantizer != nil {
-		return st.scanQuantizer
-	}
-	return st.quantizer
-}
-
 // openHeal ends the opening of an index that heals by blocks: it reads the
 // byte of every doc id and builds what the healing keeps in memory. A nil
 // config leaves the index without it, as every index was.

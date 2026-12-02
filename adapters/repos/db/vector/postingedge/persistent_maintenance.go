@@ -158,7 +158,7 @@ func (p *Persistent) Settle(ctx context.Context) error {
 		due := !p.closed && p.failed == nil && p.g != nil &&
 			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
 		p.mu.RUnlock()
-		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() {
+		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() && !p.farOn() {
 			return nil
 		}
 		if err := p.maintain(ctx, true); err != nil {
@@ -180,6 +180,13 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	// the index has taken them every search reads them all.
 	if err := p.settleBase(ctx); err != nil {
 		return err
+	}
+	// The list of far vectors, if the index opened without one: until it
+	// is made a far vector may not be found.
+	if p.farOn() {
+		if err := p.rebuildFar(ctx); err != nil {
+			return err
+		}
 	}
 	p.mergeRows()
 	if p.cleanOn() {

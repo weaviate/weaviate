@@ -84,6 +84,9 @@ type SearchStats struct {
 	PostingsLoaded int
 	// VectorsScanned is the number of posting members scored by code.
 	VectorsScanned int
+	// FarScored is the number of vectors of the list of far vectors scored
+	// by code (scoreFar), whatever the search loaded.
+	FarScored int
 	// ScannedAgain is the number of those that had already been scored as an
 	// edge endpoint before their posting was loaded. Such an estimate is
 	// only folded into the rank of the posting, not kept, so the scan
