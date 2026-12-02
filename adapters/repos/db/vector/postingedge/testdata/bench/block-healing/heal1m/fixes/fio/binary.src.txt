@@ -1,0 +1,10 @@
+built 2026-12-02 16:38:02 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healfix
+4004365d84 postingedge: the healing by blocks reads the rows of the postings it loads, and of its votes, with no lock of the index held: a hold plans them with the count of the writes to each posting's rows (growIndex.rowSeq, counted at every write to a row of members or of edges) and its size, they are read and decoded between two holds from the store's bucket, and the next hold uses them only if the count and the size are unchanged, with what waits in memory over them, or reads them under the lock as before; release waits for a read in flight; fix 1 of the diagnosis, healConfig.noPrefetch keeps the old path
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  6ca3d909e8278e2e2d81e06f015f524d bench_heal1m_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  1427e4ba88bfbe03e6733be0ecea5664 bench_heal1m_covscore_test.go
+  4dc45847073eb99b72fa2355f32e15d9 bench_heal1m_heal_test.go

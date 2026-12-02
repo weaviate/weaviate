@@ -9312,6 +9312,35 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **El arreglo posible:** que esos postings vuelvan a cruzar T. Cuesta CPU, y la decisión es del usuario.
   - **Hasta entonces** el paquete queda en rojo en esa rama, y no se sube.
 
+**La serie de arreglos, a 300 000** (enmienda 4; cada uno frente a su «antes», con `quality300k.sh`, el mismo arnés y la marca subida; lector `fixmetrics.py`)
+
+| medida | h1 (sin arreglos) | arreglo 1: E/S fuera del cerrojo (fio, `4004365d84`) |
+| --- | --- | --- |
+| CPU por vector, último décimo (ms) | 14.09 | **12.12 (−14.0 %)** |
+| núcleos, último décimo | 3.81 | 3.68 |
+| inserts por segundo | 227.7 | 244.0 (+7.2 %) |
+| espera de `p.mu` (lectura + escritura, parte de la pared) | 32.5 % | 31.0 % |
+| espera de `writeMu` | 3.6 % | 4.0 % |
+| espera de `pickMu` | 7.4 % | 9.2 % |
+| llamadores esperando al freno | 91.9 % | 91.9 % |
+| cargas a 0.95 / 0.99 | 13.49 / 40.72 | 13.28 / 42.34 |
+
+- **Arreglo 1** (fio, de 16:38 a 17:02; un subagente, informe `heal1m/diag/agent-report-fixio.md`):
+  - **Qué hace:** un posting lleva la cuenta de las escrituras de sus filas (`rowSeq`). Bajo el cerrojo de lectura se planifican los postings que vienen, con esa cuenta y su tamaño. Las filas se leen y decodifican sin cerrojo entre dos tomas, y la toma siguiente las usa solo si la cuenta y el tamaño no cambiaron; si cambiaron, las lee con el cerrojo, como antes.
+  - **Se probó:** escrituras inyectadas entre la lectura y su uso (fallan sin la comprobación); mismas listas con y sin; el cierre espera a una lectura en vuelo.
+  - **En la corrida:** 40.8 M aciertos y 7 555 fallos. Las lecturas de filas pasan del 17.4 % de la pared con cerrojo a un 13.2 % sin él.
+  - **Se queda:** la CPU por vector baja más de un 10 %.
+  - **La espera de `p.mu` no baja a la mitad:** del 28.7 % al 27.4 % en lectura y del 3.8 % al 3.6 % en escritura.
+    - Las tomas de lectura siguen largas: el escritor espera de media 313 µs a que se vacíen, frente a 352 antes.
+    - Dentro de ellas queda trabajo: `compose`, que espera a `pickMu` con el cerrojo de lectura cogido (9.2 %), y el cálculo bajo el cerrojo, que sube del 10.1 % al 12.6 %.
+  - **Por la regla de la enmienda 4, toca aplicar por tandas.**
+  - **La calidad,** que el arreglo no debe cambiar (mismas listas en los tests): 42.34 frente a 40.72 a 0.99, +4.0 %, dentro del ruido entre las dos bases a 1M (7.7 %).
+- **El orden en marcha** (*mío*):
+  - El arreglo 2 (`pickMu` y caché de centroides) ya estaba escrito y probado. Se mide ahora, encima del 1, con el 1 como «antes».
+  - Mientras, un subagente escribe las tandas encima de los dos. Se medirán con el 2 como «antes».
+  - Cada medida sigue difiriendo de su «antes» en un solo arreglo.
+  - **El gancho del arnés del binario del arreglo 2** lleva el interruptor del brazo de 256 (`PE_HEAL_COMPLETE`). Sin la variable hace lo de antes: lo doy por neutro.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;
