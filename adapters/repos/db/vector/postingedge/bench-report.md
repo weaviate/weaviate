@@ -9092,6 +9092,16 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - **«Pasaron por la comprobación completa»** son los que el prototipo o la simulación marcaron como mal cubiertos y completaron. El prototipo anota quiénes, con un interruptor apagado por defecto.
     - **Los lejanos** son los de la lista de lejanos de cada índice. En la simulación, los que esa misma regla marcaría.
     - **Calidad a 0.99 de un arreglo:** se lee contra la base a 300 000 de la misma sesión, con la misma regla de +10 %.
+- **Enmienda 3, el orden de los arreglos, por orden del usuario** (2 de diciembre a las 15:10). Para entonces la corrida con perfiles había acabado (14:59), pero yo no había leído sus resultados: «Al cerrar el diagnóstico, decide el orden de los arreglos por la parte del tiempo de pared que mida cada causa, no por el orden de la enmienda 1, que escribí sin saber del Flush ni de pickMu. Anota el cambio en el informe. Candidatos: - sync: no sincronizar en cada healAll. Que las aristas sanadas vayan con el flush normal del store, y que la marca de "asentado" sea durable en el mismo flush que sus aristas, nunca antes. - pickMu: componer el bloque fuera del cerrojo (consultas al grafo de centroides incluidas) y usar el cerrojo solo para reclamar los postings. - códigos: cruzar contra los códigos en RAM, sin leerlos del store en cada bloque. Como antes: un arreglo cada vez, en la corrida corta, con la calidad a 0,99 si el arnés lo permite. Compara la CPU por vector con la simulación al final del prefijo, no a 300 000.»
+  - **Esta enmienda sustituye el orden de la enmienda 1.** El freno sigue sin tocarse.
+  - **Cómo lo leo** (*mío*):
+    - **El orden de los arreglos** lo da la parte del tiempo de pared de los trabajadores que el reparto de la corrida sin perfiles (p0) atribuye a cada causa:
+      - **sync:** la espera de `writeMu` en `Flush` más el `sync` de los `Flush` de los trabajadores;
+      - **pickMu:** la espera de `pickMu` más lo que se hace con él cogido;
+      - **códigos:** la lectura de las filas de miembros en `loadSome`.
+      - Va primero el que más pese.
+    - **«Al final del prefijo»:** la CPU por vector del último 10 % del prefijo (de 270 000 a 300 000 llegados), en las dos, y no la media desde el principio. En el prototipo sale de la CPU del proceso cada 10 s y de las llegadas; en la simulación, de sus puntos de control a 270 000 y 300 000.
+    - **La regla de la enmienda 1 sigue:** un arreglo se queda si baja la CPU por vector o sube los inserts por segundo más de un 10 %. Además, ahora la calidad a 0.99 no puede quedar peor que antes del arreglo más allá del ruido entre las dos bases.
 
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
