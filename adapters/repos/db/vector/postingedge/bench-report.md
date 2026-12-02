@@ -6,7 +6,7 @@
 
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
-*Escrito el 3 de diciembre a las 00:40, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
+*Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
 
 **Qué se probó.**
 - **El insert sin búsqueda, y un sanado de fondo por bloques de postings,** en el índice real, apagado por defecto: dbpedia, 990 000 vectores de 1 536d, 8 llamadores en lotes de 100.
