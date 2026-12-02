@@ -478,6 +478,19 @@ type growIndex struct {
 	// store asks, from wherever it runs.
 	retiredMu sync.RWMutex
 	retired   []bool
+	// rowSeq counts, by posting, the writes to its row of members and to its
+	// row of edges (rowWritten): a posting past its end has had none. A block
+	// of the healing that read the rows of a posting with no lock of the index
+	// held uses them only if the count is still the one it noted before the
+	// read (grow_heal_prefetch.go). Whoever writes a row writes alone, and
+	// whoever reads the count holds what a search holds.
+	rowSeq []uint64
+	// freeMu keeps the buckets of the index open for the reads that run with
+	// no lock of the index held (healBlock.prefetch): they hold it for
+	// reading, and look at freeGone first; release takes it for writing and
+	// sets freeGone before it closes anything.
+	freeMu   sync.RWMutex
+	freeGone bool
 
 	sums  []float64
 	l2    distancer.Provider
@@ -1053,6 +1066,7 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 				return errors.Wrapf(err, "write the vector of doc %d", docID)
 			}
 		}
+		g.rowWritten(uint32(p))
 		if err := g.postings.SetAdd(diskKey(uint32(p), diskBlockMembers), members); err != nil {
 			return errors.Wrapf(err, "write the members of posting %d", p)
 		}
@@ -1662,6 +1676,11 @@ func (g *growIndex) close(ctx context.Context) error {
 // meta stays as the last sync left it. It is how close ends, and what is left
 // to do with an index that a write left halfway.
 func (g *growIndex) release(ctx context.Context) error {
+	// The reads with no lock of the index held that are in flight end first,
+	// and those that come after find the index gone and read nothing.
+	g.freeMu.Lock()
+	g.freeGone = true
+	g.freeMu.Unlock()
 	var first error
 	keep := func(err error) {
 		if first == nil {
@@ -1779,26 +1798,41 @@ func (g *growIndex) row(p uint32, block byte) ([][]byte, error) {
 }
 
 func (g *growIndex) fetchMembers(p uint32, dp *diskPosting) error {
-	values, err := g.row(p, diskBlockMembers)
+	return readMembers(g.postings, g.meta.ScanCodeWords, p, int(g.size[p]), dp)
+}
+
+// growSetReader reads the rows of a bucket of sets: the bucket of postings
+// as the writes of the index see it (growBucket), or as the store holds it
+// (lsmkv.Bucket) for a read with no lock of the index held.
+type growSetReader interface {
+	SetList(key []byte) ([][]byte, error)
+	SetRawList(key []byte) ([][]byte, error)
+}
+
+// readMembers is fetchMembers from the given reader of the bucket of
+// postings, for a posting of size members whose codes take words words. It
+// reads nothing of the index in memory: with the lock of the index not held
+// it reads the row as the store holds it (healBlock.prefetch).
+func readMembers(set growSetReader, words int, p uint32, size int, dp *diskPosting) error {
+	values, err := set.SetRawList(diskKey(p, diskBlockMembers))
 	if err != nil {
-		return err
+		return errors.Wrapf(err, "read row %d of posting %d", diskBlockMembers, p)
 	}
-	words := g.meta.ScanCodeWords
 	n := len(values)
-	if n != int(g.size[p]) {
+	if n != size {
 		// A member that a cleanup took out (grow_clean.go) is under a
 		// tombstone until the store compacts it away, and the row as the
 		// store holds it has more values than the posting has members: it
 		// is read again with its tombstones resolved, which keeps the order
 		// of those that are left. Without a cleanup the two counts are the
 		// same, and this is not on the way of a search.
-		if values, err = g.postings.SetList(diskKey(p, diskBlockMembers)); err != nil {
+		if values, err = set.SetList(diskKey(p, diskBlockMembers)); err != nil {
 			return errors.Wrapf(err, "read row %d of posting %d", diskBlockMembers, p)
 		}
 		n = len(values)
 	}
-	if n != int(g.size[p]) {
-		return errors.Errorf("the row of posting %d holds %d members, the index counts %d", p, n, g.size[p])
+	if n != size {
+		return errors.Errorf("the row of posting %d holds %d members, the index counts %d", p, n, size)
 	}
 	dp.docIDs, dp.codes = resized(dp.docIDs, n), resized(dp.codes, n*words)
 	bytes := 0
@@ -2480,6 +2514,7 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, dist)
 	}
 	member := growMemberValue(docID, scanCode)
+	g.rowWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}
@@ -3088,6 +3123,7 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	}
 	for c := range uint32(2) {
 		values := rows[c]
+		g.rowWritten(first + c)
 		if err := g.postings.SetAdd(diskKey(first+c, diskBlockMembers), values); err != nil {
 			return errors.Wrapf(err, "write row %d of posting %d", diskBlockMembers, first+c)
 		}

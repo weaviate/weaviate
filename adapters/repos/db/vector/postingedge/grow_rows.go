@@ -400,7 +400,25 @@ func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
 	}
-	values, err := g.postings.SetList(diskKey(p, diskBlockEdges))
+	return edgesRowOf(g.postings, p)
+}
+
+// getRowFree is getRow for a read with no lock of the index held
+// (healBlock.prefetch): the row as the store holds it, which is what getRow
+// reads whenever no step of the index runs, and nothing of the index in
+// memory. withMembers is growMeta.RowsWithMembers, which the caller read
+// under the lock.
+func (g *growIndex) getRowFree(p uint32, withMembers bool) ([]byte, error) {
+	if !withMembers {
+		return g.edges.Bucket.Get(growPostingKey(p))
+	}
+	return edgesRowOf(g.postings.Bucket, p)
+}
+
+// edgesRowOf reads the row of edges of posting p, next to its members, from
+// the given reader of the bucket of postings: nil if it has none.
+func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
+	values, err := set.SetList(diskKey(p, diskBlockEdges))
 	if err != nil {
 		return nil, err
 	}
@@ -413,11 +431,31 @@ func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	return nil, errors.Errorf("STOP: the store holds %d rows of edges for posting %d, not one", len(values), p)
 }
 
+// rowWritten counts a write to the row of members or to the row of edges of
+// posting p (growIndex.rowSeq). Every write to either calls it, in the step
+// that writes. The caller writes alone.
+func (g *growIndex) rowWritten(p uint32) {
+	if int(p) >= len(g.rowSeq) {
+		g.rowSeq = append(g.rowSeq, make([]uint64, int(p)+1-len(g.rowSeq))...)
+	}
+	g.rowSeq[p]++
+}
+
+// rowVersion returns the count of the writes to the rows of posting p. The
+// caller holds what a search holds.
+func (g *growIndex) rowVersion(p uint32) uint64 {
+	if int(p) >= len(g.rowSeq) {
+		return 0
+	}
+	return g.rowSeq[p]
+}
+
 // putRow writes the row of edges of posting p, whose row so far is old, nil
 // if it has none. In a bucket of its own the new row replaces it. Next to the
 // members there is no replacing: the old row is taken out, with a tombstone
 // that carries it, and the new one is added.
 func (g *growIndex) putRow(p uint32, old, block []byte) error {
+	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
 		return g.edges.Put(growPostingKey(p), block)
 	}
@@ -441,6 +479,8 @@ func (g *growIndex) putRow(p uint32, old, block []byte) error {
 // segment: until a compaction gets to it the store still holds that row,
 // which nothing reads, because the posting is never loaded again.
 func (g *growIndex) dropRow(p uint32) error {
+	// Counted as a write either way: the rows of p are not what they were.
+	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
 		return g.edges.Delete(growPostingKey(p))
 	}
@@ -450,12 +490,31 @@ func (g *growIndex) dropRow(p uint32) error {
 // joinRows lays the edges of a fetched posting out by member, in the order
 // of its members, from its row with what waits in memory over it.
 func (g *growIndex) joinRows(p uint32, dp *diskPosting) error {
+	if err := dp.decodeRow(p); err != nil {
+		return err
+	}
+	return g.mergeRow(p, dp)
+}
+
+// decodeRow decodes the row of edges of posting p that was read (dp.block)
+// into dp.row, empty if the posting has none. It reads nothing of the index:
+// a read with no lock of the index held decodes there (healBlock.prefetch).
+func (dp *diskPosting) decodeRow(p uint32) error {
 	row := &dp.row
 	if dp.block == nil {
 		row.ids, row.start, row.edges = row.ids[:0], append(row.start[:0], 0), row.edges[:0]
-	} else if err := row.decode(dp.block); err != nil {
+		return nil
+	}
+	if err := row.decode(dp.block); err != nil {
 		return errors.Wrapf(err, "posting %d", p)
 	}
+	return nil
+}
+
+// mergeRow is the rest of joinRows, over the row decodeRow decoded: the
+// edges laid out by member, with what waits in memory over the row.
+func (g *growIndex) mergeRow(p uint32, dp *diskPosting) error {
+	row := &dp.row
 	pend := g.pending[p]
 	n := len(dp.docIDs)
 	dp.edgeStart, dp.edges = resized(dp.edgeStart, n+1), dp.edges[:0]

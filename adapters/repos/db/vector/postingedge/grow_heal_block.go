@@ -225,6 +225,14 @@ type healBlock struct {
 	raw   []byte
 	top   topK
 
+	// The rows it reads next with no lock of the index held
+	// (grow_heal_prefetch.go): the first preN of pre, which keeps its
+	// buffers from block to block. withMembers is growMeta.RowsWithMembers,
+	// noted under the lock for those reads.
+	pre         []healPre
+	preN        int
+	withMembers bool
+
 	// clock is the clock of whoever crosses the block, nil when the healing
 	// is not timed (grow_heal_timing.go), and readFor what the exact vectors
 	// readSome reads next are for (healReadFor).
@@ -314,6 +322,7 @@ func (b *healBlock) reset() {
 	b.scanStart, b.scanPosts = b.scanStart[:0], b.scanPosts[:0]
 	b.stats = growHealStats{}
 	b.clock, b.readFor = nil, healReadToRank
+	b.preN = 0
 }
 
 // newBlock returns an empty block of the given kind, with what its crossing
@@ -329,6 +338,7 @@ func (h *growHeal) newBlock(kind healKind) *healBlock {
 	b.seq, b.removed = g.seq, g.removedSeq
 	b.scan, b.provider, b.kernel = scanCodec(g.st), g.provider, h.cfg.kernel
 	b.words, b.dims, b.limit = g.meta.ScanCodeWords, g.meta.Dims, g.meta.Neighbors
+	b.withMembers = g.meta.RowsWithMembers
 	b.keep = h.cfg.keep
 	if kind == healByQuery || kind == healByOwn {
 		b.keep = h.cfg.demandKeep
@@ -663,28 +673,39 @@ func (b *healBlock) fromDisk(p uint32, docID uint64, list []uint32) (*healList, 
 
 // loadSome loads up to the given number of the postings of the block that
 // are not loaded yet, and tells whether all are: the two rows of each, and of
-// every member a copy of what the crossing reads of it. The caller holds what
-// a search holds.
+// every member a copy of what the crossing reads of it. The rows of a posting
+// the block read with no lock held are taken if they are still those of the
+// index (prefetched), with what waits in memory over them; the others are
+// read here. The caller holds what a search holds.
 func (b *healBlock) loadSome(postings int) (done bool, err error) {
 	h := b.h
 	g := h.g
 	clock := time.Now()
 	defer func() { b.stats.LoadTime += time.Since(clock) }()
-	dp := &b.dp
 	for ; postings > 0 && b.loaded < len(b.posts); postings-- {
 		j, p := b.loaded, b.posts[b.loaded]
-		dp.bytes = [3]int{}
 		b.clock.lap(healComputeHeld)
-		if err := g.fetchMembers(p, dp); err != nil {
-			return false, err
+		dp := &b.dp
+		if pre := b.prefetched(p, healPreMembers|healPreRow); pre != nil {
+			// Read with no lock held: what waits in memory goes over its row
+			// of edges, as the rest of the hold.
+			dp = &pre.dp
+			if err := g.mergeRow(p, dp); err != nil {
+				return false, err
+			}
+		} else {
+			dp.bytes = [3]int{}
+			if err := g.fetchMembers(p, dp); err != nil {
+				return false, err
+			}
+			if err := g.fetchLists(p, dp); err != nil {
+				return false, err
+			}
+			if err := g.joinLists(p, dp); err != nil {
+				return false, err
+			}
+			b.clock.lap(healStoreRows)
 		}
-		if err := g.fetchLists(p, dp); err != nil {
-			return false, err
-		}
-		if err := g.joinLists(p, dp); err != nil {
-			return false, err
-		}
-		b.clock.lap(healStoreRows)
 		b.stats.PostingsLoaded++
 		b.stats.RowsRead.add(2, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
 		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
@@ -1683,6 +1704,8 @@ func (h *growHeal) done(b *healBlock) {
 		h.line = append(h.line, b.own)
 	}
 	h.pickMu.Unlock()
+	// What it read with no lock held and did not come to use.
+	b.dropPlan()
 	clock.lap(healComputeFree)
 	h.statsMu.Lock()
 	clock.lap(healWaitStats)
@@ -1755,7 +1778,11 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *healClock) (worked bool, err error) {
 	var b *healBlock
 	err = read(func() (err error) {
-		b, err = h.pickAny(ctx, clock)
+		if b, err = h.pickAny(ctx, clock); b != nil && err == nil {
+			// What its first piece reads, it reads with nothing held before
+			// the next hold (grow_heal_prefetch.go).
+			b.planNext()
+		}
 		return err
 	})
 	if err != nil || b == nil {
@@ -1778,15 +1805,20 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 		h.done(b)
 	}()
 	// reading runs a step of the block that reads the index, a piece a hold,
-	// until it is done or the block is stale.
+	// until it is done or the block is stale. Before every hold the rows the
+	// hold before planned are read with nothing held, and every hold plans
+	// those of the next.
 	reading := func(piece func() (bool, error)) (stale bool, err error) {
 		for done := false; !done; {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
+			b.prefetch(ctx)
 			err := read(func() (err error) {
 				if stale = b.stale(); !stale {
-					done, err = piece()
+					if done, err = piece(); err == nil {
+						b.planNext()
+					}
 				}
 				return err
 			})
@@ -1801,7 +1833,14 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 		// The votes of the seed, and its block made of them.
 		stale, err := reading(func() (bool, error) { return b.voteSome(healLoadStep) })
 		if err == nil && !stale {
-			err = read(func() error { return h.compose(ctx, b) })
+			err = read(func() error {
+				if err := h.compose(ctx, b); err != nil {
+					return err
+				}
+				// The first postings it loads, if it was made.
+				b.planNext()
+				return nil
+			})
 		}
 		if err != nil {
 			return false, err
@@ -1846,6 +1885,8 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 			defer h.pickMu.Unlock()
 			if claimed = !h.anyBusy(task.posts); claimed {
 				h.claimCompletion(b)
+				// The first postings it loads.
+				b.planNext()
 			}
 			return nil
 		}); err != nil {

@@ -86,6 +86,16 @@ const (
 	// healFlushSync is a Flush with writeMu held: the log of the vectors
 	// kept aside and the sync of the index (growIndex.sync).
 	healFlushSync
+	// The reads of the store with no lock of the index held, between two
+	// holds (healBlock.prefetch), by what is read: the rows of members and
+	// of edges of the postings a block loads, and the row of members of the
+	// seed of the votes, decoded; and the rows of edges the votes read,
+	// decoded. Where the block uses them, what waits in memory goes over
+	// them in the next hold, as healComputeHeld; where it does not, they
+	// are read again there, as healStoreRows and healStoreVoteRows. They
+	// come last so that the buckets before keep their places.
+	healStoreRowsFree
+	healStoreVoteRowsFree
 	healBuckets
 )
 
@@ -95,6 +105,7 @@ var healBucketNames = [healBuckets]string{
 	"waitReadLock", "waitWriteMu", "waitWriteLock", "waitFlushWriteMu", "waitPickMu", "waitStatsMu",
 	"storeRows", "storeVoteRows", "storeVectors", "storeDists",
 	"computeHeld", "computeFree", "writeStore", "writeRest", "flushSync",
+	"storeRowsFree", "storeVoteRowsFree",
 }
 
 // healTimes is the wall time of the workers, or of the callers, by bucket, in

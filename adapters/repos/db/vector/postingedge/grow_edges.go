@@ -86,6 +86,7 @@ func (l growLists) writePosting(p uint32, docIDs []uint64, lists [][]uint32, spl
 		values[i] = growEdgesValue(docID, lists[i])
 		bytes += len(values[i])
 	}
+	l.g.rowWritten(p)
 	if err := l.g.postings.SetAdd(diskKey(p, diskBlockEdges), values); err != nil {
 		return errors.Wrapf(err, "write the edges of posting %d", p)
 	}
@@ -119,6 +120,7 @@ func (l growLists) join(p uint32, dp *diskPosting) error {
 func (l growLists) add(p uint32, docID uint64, edges []uint32, dists []float32) error {
 	g := l.g
 	list, distsValue := growEdgesValue(docID, edges), growDistsValue(dists)
+	g.rowWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockEdges), [][]byte{list}); err != nil {
 		return errors.Wrapf(err, "write the edges of doc %d", docID)
 	}
@@ -133,6 +135,7 @@ func (l growLists) add(p uint32, docID uint64, edges []uint32, dists []float32) 
 func (l growLists) replace(p uint32, docID uint64, old, updated []uint32, dists []float32) error {
 	g := l.g
 	gone, list, distsValue := growEdgesValue(docID, old), growEdgesValue(docID, updated), growDistsValue(dists)
+	g.rowWritten(p)
 	if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockEdges), gone); err != nil {
 		return errors.Wrapf(err, "take the old edges of doc %d out", docID)
 	}
@@ -153,8 +156,12 @@ func (l growLists) distsOf(_ uint32, docID uint64) (dists []float32, read int, e
 }
 
 // retire has nothing to write: the rows of a posting that was split are never
-// read again, and the store skips their keys (growIndex.skipKey).
-func (l growLists) retire(uint32) error { return nil }
+// read again, and the store skips their keys (growIndex.skipKey). It counts
+// as a write to them all the same (rowWritten).
+func (l growLists) retire(p uint32) error {
+	l.g.rowWritten(p)
+	return nil
+}
 
 func (l growLists) settle() error { return nil }
 

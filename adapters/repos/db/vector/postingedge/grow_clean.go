@@ -671,6 +671,7 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 		}
 	}
 	key := growDocKey(docID)
+	g.rowWritten(p)
 	if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockMembers), member); err != nil {
 		return errors.Wrapf(err, "take doc %d out of posting %d", docID, p)
 	}
@@ -814,6 +815,7 @@ func (c *growClean) join(p, target uint32) error {
 	if err := g.retirePosting(p); err != nil {
 		return err
 	}
+	g.rowWritten(target)
 	if err := g.postings.SetAdd(diskKey(target, diskBlockMembers), members); err != nil {
 		return errors.Wrapf(err, "write the members of posting %d", target)
 	}

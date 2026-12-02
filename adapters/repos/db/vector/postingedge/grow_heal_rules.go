@@ -216,6 +216,16 @@ type healConfig struct {
 	// the edge coverage of a diagnosis: off by default, when nothing is
 	// marked.
 	markCompletions bool
+	// noPrefetch has a block read the rows of the postings it loads, and
+	// those of its votes, with the index held as a search holds it, as it
+	// did before (grow_heal_prefetch.go): off by default, when it reads them
+	// with no lock held between two holds, and uses them if they were not
+	// written since. afterPrefetch, when set, is called by a block right
+	// after such a read, with no lock held, with the context of whoever
+	// crosses it and the block: for the tests, which write between the read
+	// and its use.
+	noPrefetch    bool
+	afterPrefetch func(ctx context.Context, b *healBlock)
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.
@@ -223,6 +233,10 @@ func (c *healConfig) votes() bool { return c.form == healFormVotes }
 
 // byCode tells whether the blocks cross by code, with deposits.
 func (c *healConfig) byCode() bool { return c.deposit > 0 }
+
+// prefetches tells whether the blocks read the rows of their postings, and
+// of their votes, with no lock of the index held.
+func (c *healConfig) prefetches() bool { return !c.noPrefetch }
 
 // completes tells whether the vectors of a posting that settles are
 // completed.

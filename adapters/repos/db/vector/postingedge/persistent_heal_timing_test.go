@@ -12,6 +12,7 @@
 package postingedge
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -43,26 +44,42 @@ func healWorkCounted(t *testing.T, s growHealStats) {
 	assert.LessOrEqual(t, s.CompleteRanked, s.CompleteBad)
 }
 
+// healRowsUnderLock are the buckets of the rows read under the lock, and
+// healRowsFree those of the rows read with no lock held: a block reads its
+// rows one way or the other (grow_heal_prefetch.go), and under the lock with
+// the reads with no lock on only when the rows changed in between.
+var (
+	healRowsUnderLock = []string{"storeRows", "storeVoteRows"}
+	healRowsFree      = []string{"storeRowsFree", "storeVoteRowsFree"}
+)
+
 // With workers in the background and callers that add at once, the blocks
 // count what they read, compared, kept and wrote, by kind, whether the
 // healing is timed or not; the workers count their wakes, their steps and
 // their flushes. Timed, the wall time of the workers is split into its
 // buckets, every one of which they spent time in, and the buckets add up to
 // the workers × the time since they started, short of the stretch each is in
-// when the stats are read. Not timed, nothing is.
+// when the stats are read. Not timed, nothing is. The rows of the blocks are
+// read with no lock held, or, with those reads off, under the lock: the
+// buckets of the other way have nothing, or what the rows that changed in
+// between took.
 func TestPersistentHealTimingSplitsTheWorkers(t *testing.T) {
 	t.Parallel()
-	for _, timing := range []bool{false, true} {
-		name := "not timed"
-		if timing {
-			name = "timed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		timing, noPrefetch bool
+	}{
+		{name: "not timed"},
+		{name: "timed", timing: true},
+		{name: "timed, the rows read under the lock", timing: true, noPrefetch: true},
+	} {
+		timing := test.timing
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			const total = brakeBase + 400
 			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
 				cfg.BaseSize = brakeBase
-				cfg.blockHeal = &healConfig{brakeEvery: 2, workers: 2, timing: timing}
+				cfg.blockHeal = &healConfig{brakeEvery: 2, workers: 2, timing: timing, noPrefetch: test.noPrefetch}
 			})
 			f.add(t, 0, brakeBase)
 			errs, _ := f.addConcurrently(concurrentCtx(), brakeBase, total, 4, 10, nil)
@@ -92,6 +109,7 @@ func TestPersistentHealTimingSplitsTheWorkers(t *testing.T) {
 				assert.Positive(t, n, name)
 			}
 			assert.Greater(t, stats.SeedMembersLoaded, stats.SeedPostingsLoaded, "members by posting")
+			healPrefetchCounted(t, stats, !test.noPrefetch)
 			w := stats.Workers
 			assert.Positive(t, w.Wakes+w.Ticks, "wakes")
 			assert.Positive(t, w.Steps, "steps")
@@ -107,11 +125,25 @@ func TestPersistentHealTimingSplitsTheWorkers(t *testing.T) {
 			tm := w.Timing
 			require.NotNil(t, tm)
 			assert.Equal(t, 2, tm.Workers)
+			// The buckets of the rows of the way that is off.
+			off := healRowsUnderLock
+			if test.noPrefetch {
+				off = healRowsFree
+			}
 			var sum time.Duration
 			for _, bucket := range healBucketNames {
 				sum += tm.ByWorkers.Ns[bucket]
-				assert.Positive(t, tm.ByWorkers.Ns[bucket], bucket)
-				assert.Positive(t, tm.ByWorkers.N[bucket], bucket)
+				switch {
+				case test.noPrefetch && slices.Contains(off, bucket):
+					assert.Zero(t, tm.ByWorkers.Ns[bucket], bucket)
+					assert.Zero(t, tm.ByWorkers.N[bucket], bucket)
+				case slices.Contains(off, bucket):
+					// Only the rows that changed between their read with no lock
+					// and their use are read under the lock.
+				default:
+					assert.Positive(t, tm.ByWorkers.Ns[bucket], bucket)
+					assert.Positive(t, tm.ByWorkers.N[bucket], bucket)
+				}
 			}
 			assert.Equal(t, tm.ByWorkers.Total, sum)
 			assert.GreaterOrEqual(t, tm.Unaccounted, time.Duration(0), "the split holds no more than the wall")
@@ -151,8 +183,9 @@ func TestPersistentHealTimingSplitsTheCallers(t *testing.T) {
 	assert.Zero(t, tm.Workers)
 	assert.Zero(t, tm.WorkerWall)
 	assert.Zero(t, tm.ByWorkers.Total)
+	healPrefetchCounted(t, stats, true)
 	for _, bucket := range []string{
-		"waitReadLock", "waitWriteMu", "waitWriteLock", "storeRows", "storeVoteRows", "storeVectors", "storeDists",
+		"waitReadLock", "waitWriteMu", "waitWriteLock", "storeRowsFree", "storeVoteRowsFree", "storeVectors", "storeDists",
 		"computeHeld", "computeFree", "writeStore", "writeRest",
 	} {
 		assert.Positive(t, tm.ByCallers.Ns[bucket], bucket)

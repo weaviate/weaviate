@@ -258,6 +258,23 @@ type growHealStats struct {
 	// EdgesWritten is the entries of the lists the blocks applied wrote
 	// (ListsWritten).
 	EdgesWritten int64 `json:"edgesWritten"`
+	// The rows the blocks read with no lock of the index held, by posting
+	// (grow_heal_prefetch.go): those used; those not, because the rows of
+	// the posting were written, or its count of members changed, since they
+	// were planned (read again under the lock); those with nothing written
+	// whose read failed or did not run, the index closing (read again under
+	// the lock); those read that the block did not come to use (it was
+	// dropped, or the posting retired); and the
+	// postings loaded, or rows of the votes read, under the lock with
+	// nothing planned for them while the reads are on. PrefetchWasted is
+	// what was read and not used, and PrefetchTime the time of the reads.
+	PrefetchHits      int64         `json:"prefetchHits"`
+	PrefetchMisses    int64         `json:"prefetchMisses"`
+	PrefetchUnread    int64         `json:"prefetchUnread"`
+	PrefetchUnused    int64         `json:"prefetchUnused"`
+	PrefetchUnplanned int64         `json:"prefetchUnplanned"`
+	PrefetchWasted    growIO        `json:"prefetchWasted"`
+	PrefetchTime      time.Duration `json:"prefetchNs"`
 
 	// Workers is what the workers and the callers that cross blocks counted
 	// of themselves (grow_heal_timing.go): not of the blocks, and filled by
@@ -394,6 +411,13 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.CompleteDistReads.add(int(o.CompleteDistReads.N), int(o.CompleteDistReads.Bytes))
 	s.ListsTaken += o.ListsTaken
 	s.EdgesWritten += o.EdgesWritten
+	s.PrefetchHits += o.PrefetchHits
+	s.PrefetchMisses += o.PrefetchMisses
+	s.PrefetchUnread += o.PrefetchUnread
+	s.PrefetchUnused += o.PrefetchUnused
+	s.PrefetchUnplanned += o.PrefetchUnplanned
+	s.PrefetchWasted.add(int(o.PrefetchWasted.N), int(o.PrefetchWasted.Bytes))
+	s.PrefetchTime += o.PrefetchTime
 }
 
 // healRecord is what a query handed over: the postings its search loaded
@@ -849,6 +873,7 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, plan.dists[i])
 	}
 	member := growMemberValue(docID, scanCode)
+	g.rowWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}

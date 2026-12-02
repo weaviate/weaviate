@@ -226,7 +226,11 @@ func (h *growHeal) anyBusy(posts []uint32) bool {
 // to the given number of rows of edges, and tells whether they are counted:
 // first the members of the seed, of which the recent vectors vote, and the
 // postings of the old vectors of their first hop; then the rows of those, a
-// few at a time; and with the last, the count. The caller holds what a search
+// few at a time; and with the last, the count. A row the block read with no
+// lock held is taken if it is still that of the index (prefetched), with what
+// waits in memory over it; the others are read here. Where the rows are read
+// with no lock held, the hold that reads the members of the seed reads no row
+// of edges: it does not know which before. The caller holds what a search
 // holds.
 func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	h := b.h
@@ -236,16 +240,21 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	seed := b.posts[0]
 	if !b.voteStarted {
 		b.voteStarted = true
-		b.clock.lap(healComputeHeld)
-		err = g.fetchMembers(seed, &b.dp)
-		b.clock.lap(healStoreRows)
-		if err != nil {
-			return false, err
+		dp := &b.dp
+		if pre := b.prefetched(seed, healPreMembers); pre != nil {
+			dp = &pre.dp
+		} else {
+			b.clock.lap(healComputeHeld)
+			err = g.fetchMembers(seed, dp)
+			b.clock.lap(healStoreRows)
+			if err != nil {
+				return false, err
+			}
 		}
-		b.stats.RowsRead.add(1, b.dp.bytes[diskBlockMembers])
-		b.stats.MemberRowReads.add(1, b.dp.bytes[diskBlockMembers])
+		b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
+		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 		b.voters = b.voters[:0]
-		for _, docID := range b.dp.docIDs {
+		for _, docID := range dp.docIDs {
 			if g.holds(docID) && h.state[docID]&healRecentBit != 0 {
 				b.voters = append(b.voters, uint32(docID))
 			}
@@ -269,9 +278,15 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 				}
 			}
 		}
+		if h.cfg.prefetches() && len(b.voteRows) > 0 {
+			// The rows of edges are read with nothing held before the next
+			// hold, which this one plans.
+			return false, nil
+		}
 	}
-	// The rows are timed together, with what little is done with each: a
-	// mark a hold, not one a row.
+	// A row read here is timed with what little is done with it, and one
+	// read with no lock held, taken with what waits over it, as the rest of
+	// the hold: a mark a row.
 	b.clock.lap(healComputeHeld)
 	for ; rows > 0 && b.voteRead < len(b.voteRows); rows-- {
 		q := b.voteRows[b.voteRead]
@@ -279,9 +294,15 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		if int(q) >= len(g.retired) || g.retired[q] {
 			continue
 		}
+		if pre := b.prefetched(q, healPreRow); pre != nil {
+			b.stats.VoteRows.add(1, pre.dp.bytes[diskBlockEdges])
+			b.voteTake(q, &pre.dp.row)
+			b.clock.lap(healComputeHeld)
+			continue
+		}
 		row, ids, lists, err := g.readEdges(q)
+		b.clock.lap(healStoreVoteRows)
 		if err != nil {
-			b.clock.lap(healStoreVoteRows)
 			return false, err
 		}
 		b.stats.VoteRows.add(1, len(row))
@@ -291,7 +312,6 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		}
 	}
-	b.clock.lap(healStoreVoteRows)
 	if b.voteRead < len(b.voteRows) {
 		return false, nil
 	}
