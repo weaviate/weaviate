@@ -47,91 +47,80 @@ func breakObjectsBucket(t *testing.T, f *unloadFixture) func() {
 	t.Helper()
 	dir := filepath.Join(shardPathLSM(f.index.path(), f.name), helpers.ObjectsBucketLSM)
 	require.NoError(t, os.Chmod(dir, 0o500))
-	restore := func() { require.NoError(t, os.Chmod(dir, 0o755)) }
 	t.Cleanup(func() {
 		if err := os.Chmod(dir, 0o755); err != nil {
 			t.Logf("restore %s: %v", dir, err)
 		}
 	})
-	return restore
+	return func() { require.NoError(t, os.Chmod(dir, 0o755)) }
 }
 
 func TestFailedReloadOfAnIdleUnloadedShardKeepsItsSavedFigures(t *testing.T) {
-	tests := []struct {
-		name        string
-		multiTenant bool
-		class       func(*testing.T) dimensionCategory
-	}{
-		{name: "single tenant, rq", class: func(*testing.T) dimensionCategory { return dimensionCategories()[5] }},
-		{name: "multi tenant, standard", multiTenant: true, class: func(*testing.T) dimensionCategory { return dimensionCategories()[0] }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := tt.class(t)
-			f := newIdleDimensionsFixture(t, tt.multiTenant, true, true, c.class)
-			putVectors(t, f, idleDimsObjects, c.vectors)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			cold := readIdleFigures(t, f)
-			require.EqualValues(t, idleDimsObjects, cold.Local)
-			restore := breakObjectsBucket(t, f)
-			_, _, err := f.lazy.loadIfCold(testCtx())
-			require.Error(t, err)
-			require.False(t, f.lazy.isLoaded())
-			require.NotNil(t, f.lazy.savedDims.Load())
-			require.Equal(t, cold, readIdleFigures(t, f))
-			restore()
-			forceLoad(t, f)
-			require.Equal(t, cold, readIdleFigures(t, f))
-		})
-	}
-}
-
-func TestFailedLoadOfAShardNotIdleUnloadedForgetsItsDiskCount(t *testing.T) {
-	c := dimensionCategories()[0]
+	c := dimensionCategories()[5]
 	f := newIdleDimensionsFixture(t, false, true, true, c.class)
 	putVectors(t, f, idleDimsObjects, c.vectors)
-	require.NoError(t, f.lazy.Shutdown(testCtx()))
-	primeColdCount(t, f)
-	require.GreaterOrEqual(t, f.lazy.coldCount.Load(), int64(0))
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	cold := readIdleFigures(t, f)
+	require.Equal(t, idleFigures{Local: idleDimsObjects, NodeCount: idleDimsObjects, Exported: idleDimsObjects, Compressed: true, Dims: c.want}, cold)
 	restore := breakObjectsBucket(t, f)
 	_, _, err := f.lazy.loadIfCold(testCtx())
 	require.Error(t, err)
-	require.EqualValues(t, -1, f.lazy.coldCount.Load())
+	require.False(t, f.lazy.isLoaded())
+	require.Equal(t, cold, readIdleFigures(t, f))
 	restore()
-}
-
-func TestIdleUnloadWhoseContextEndsMidCaptureSavesItsFigures(t *testing.T) {
-	c := dimensionCategories()[0]
-	f := newIdleDimensionsFixture(t, false, true, true, c.class)
-	putVectors(t, f, idleDimsObjects, c.vectors)
-	ctx, cancel := context.WithCancel(testCtx())
-	f.lazy.unloadCountHook = cancel
-	require.True(t, f.lazy.TryUnload(ctx, UnloadRequest{}))
-	require.EqualValues(t, idleDimsObjects, f.lazy.coldCount.Load())
-	require.NotNil(t, f.lazy.savedDims.Load())
-	require.Equal(t, c.want, publishedDimensions(t, f))
-}
-
-func TestACopyRenamedInForgetsTheSavedCompression(t *testing.T) {
-	c := dimensionCategories()[0]
-	f := newIdleDimensionsFixture(t, false, true, true, c.class)
-	putVectors(t, f, idleDimsObjects, c.vectors)
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	stale := map[string]bool{"": true}
-	f.lazy.savedCompression.Store(&stale)
-	renameCopyIn(t, f)
-	cold, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
 	forceLoad(t, f)
-	live, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-	require.Equal(t, [2]bool{false, false}, [2]bool{cold.Compressed, live.Compressed})
+	require.Equal(t, cold, readIdleFigures(t, f))
 }
 
-func TestIdleUnloadWithDimensionMetricsDisabledSavesNoDimensions(t *testing.T) {
+func TestIdleUnloadSavesOrForgetsItsFigures(t *testing.T) {
 	c := dimensionCategories()[0]
-	f := newIdleDimensionsFixture(t, false, true, true, c.class)
-	putVectors(t, f, idleDimsObjects, c.vectors)
-	f.index.Config.DisableDimensionMetrics = configRuntime.NewDynamicValue(true)
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	require.Nil(t, f.lazy.savedDims.Load())
-	require.Equal(t, c.want, publishedDimensions(t, f))
+	tests := []struct {
+		name string
+		run  func(t *testing.T, f *unloadFixture)
+	}{
+		{name: "failed load of a shard not idle unloaded forgets its disk count", run: func(t *testing.T, f *unloadFixture) {
+			require.NoError(t, f.lazy.Shutdown(testCtx()))
+			primeColdCount(t, f)
+			require.GreaterOrEqual(t, f.lazy.coldCount.Load(), int64(0))
+			restore := breakObjectsBucket(t, f)
+			_, _, err := f.lazy.loadIfCold(testCtx())
+			require.Error(t, err)
+			require.EqualValues(t, -1, f.lazy.coldCount.Load())
+			restore()
+		}},
+		{name: "context ending mid-capture still saves the figures", run: func(t *testing.T, f *unloadFixture) {
+			ctx, cancel := context.WithCancel(testCtx())
+			f.lazy.unloadCountHook = cancel
+			require.True(t, f.lazy.TryUnload(ctx, UnloadRequest{}))
+			require.EqualValues(t, idleDimsObjects, f.lazy.coldCount.Load())
+			require.NotNil(t, f.lazy.savedDims.Load())
+			require.Equal(t, c.want, publishedDimensions(t, f))
+		}},
+		{name: "a copy renamed in forgets the saved count and compression", run: func(t *testing.T, f *unloadFixture) {
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			stale := map[string]bool{"": true}
+			f.lazy.savedCompression.Store(&stale)
+			renameCopyIn(t, f)
+			cold, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			local, err := f.index.db.LocalObjectCount(testCtx(), "")
+			require.NoError(t, err)
+			require.Equal(t, [3]int64{}, [3]int64{cold.ObjectCount, total, local})
+			forceLoad(t, f)
+			live, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			require.Equal(t, [2]bool{false, false}, [2]bool{cold.Compressed, live.Compressed})
+		}},
+		{name: "dimension metrics disabled saves no dimensions", run: func(t *testing.T, f *unloadFixture) {
+			f.index.Config.DisableDimensionMetrics = configRuntime.NewDynamicValue(true)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.Nil(t, f.lazy.savedDims.Load())
+			require.Equal(t, c.want, publishedDimensions(t, f))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newIdleDimensionsFixture(t, false, true, true, c.class)
+			putVectors(t, f, idleDimsObjects, c.vectors)
+			tt.run(t, f)
+		})
+	}
 }

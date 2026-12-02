@@ -23,66 +23,12 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/backup"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
-
-func TestInternalShardWorkDoesNotCountAsAccess(t *testing.T) {
-	tests := []struct {
-		name string
-		read func(t *testing.T, f *unloadFixture) error
-	}{
-		{name: "hashbeat-style loaded pin", read: func(t *testing.T, f *unloadFixture) error {
-			_, release, err := f.index.getLoadedShard(f.name)
-			release()
-			return err
-		}},
-		{name: "nodes verbose", read: func(t *testing.T, f *unloadFixture) error {
-			var status []*models.NodeShardStatus
-			_, n, err := f.index.getShardsNodeStatus(testCtx(), &status, "")
-			require.EqualValues(t, 1, n)
-			return err
-		}},
-		{name: "loaded shard walk", read: func(t *testing.T, f *unloadFixture) error {
-			walked := 0
-			require.NoError(t, f.index.withEachLoadedShard(func(string, ShardLike) error { walked++; return nil }))
-			require.Equal(t, 1, walked)
-			return nil
-		}},
-		{name: "add property", read: func(t *testing.T, f *unloadFixture) error {
-			return f.index.addProperty(testCtx(), textProp("added", true))
-		}},
-		{name: "status reads", read: func(t *testing.T, f *unloadFixture) error {
-			_, _, err := f.index.getShardsStorageStatus(testCtx(), "")
-			require.NoError(t, err)
-			_, err = f.index.getShardsQueueSize(testCtx(), "")
-			require.NoError(t, err)
-			_, err = f.index.IncomingGetShardStatus(testCtx(), f.name)
-			require.NoError(t, err)
-			_, err = f.index.IncomingGetShardQueueSize(testCtx(), f.name)
-			return err
-		}},
-		{name: "backup", read: func(t *testing.T, f *unloadFixture) error {
-			backupShard(t, f)
-			return nil
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			f.put(t)
-			require.NotZero(t, AccessClockNow())
-			f.lazy.lastAccess.Store(0)
-
-			require.NoError(t, tt.read(t, f))
-
-			require.True(t, f.lazy.isLoaded())
-			require.Zero(t, f.lazy.LastAccess())
-		})
-	}
-}
 
 type unloadAtFirstLookup struct {
 	fired  atomic.Bool
@@ -153,7 +99,7 @@ func backupShard(t *testing.T, f *unloadFixture) {
 	require.NoError(t, f.index.ReleaseBackup(testCtx(), "bak"))
 }
 
-func TestBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
+func TestInternalWorkAndBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 	bg := func() context.Context { return withBackgroundShardAccess(testCtx()) }
 	pin := func(t *testing.T, f *unloadFixture, ctx context.Context) {
 		_, release, err := f.index.GetShard(ctx, f.name)
@@ -185,12 +131,41 @@ func TestBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name          string
-		collecting    bool
-		staysUnloaded bool
-		load          func(t *testing.T, f *unloadFixture)
-		wantStamped   bool
+		name                       string
+		loaded, collecting         bool
+		staysUnloaded, wantStamped bool
+		load                       func(t *testing.T, f *unloadFixture)
 	}{
+		{name: "hashbeat-style loaded pin", loaded: true, collecting: true, load: func(t *testing.T, f *unloadFixture) {
+			_, release, err := f.index.getLoadedShard(f.name)
+			release()
+			require.NoError(t, err)
+		}},
+		{name: "nodes verbose", loaded: true, collecting: true, load: func(t *testing.T, f *unloadFixture) {
+			var status []*models.NodeShardStatus
+			_, n, err := f.index.getShardsNodeStatus(testCtx(), &status, "")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+		}},
+		{name: "loaded shard walk", loaded: true, collecting: true, load: func(t *testing.T, f *unloadFixture) {
+			walked := 0
+			require.NoError(t, f.index.withEachLoadedShard(func(string, ShardLike) error { walked++; return nil }))
+			require.Equal(t, 1, walked)
+		}},
+		{name: "add property", loaded: true, collecting: true, load: func(t *testing.T, f *unloadFixture) {
+			require.NoError(t, f.index.addProperty(testCtx(), textProp("added", true)))
+		}},
+		{name: "status reads", loaded: true, collecting: true, load: func(t *testing.T, f *unloadFixture) {
+			_, _, err := f.index.getShardsStorageStatus(testCtx(), "")
+			require.NoError(t, err)
+			_, err = f.index.getShardsQueueSize(testCtx(), "")
+			require.NoError(t, err)
+			_, err = f.index.IncomingGetShardStatus(testCtx(), f.name)
+			require.NoError(t, err)
+			_, err = f.index.IncomingGetShardQueueSize(testCtx(), f.name)
+			require.NoError(t, err)
+		}},
+		{name: "backup of a loaded shard", loaded: true, collecting: true, load: backupShard},
 		{name: "backup", staysUnloaded: true, load: backupShard},
 		{name: "background write pin initializing an absent shard", load: func(t *testing.T, f *unloadFixture) {
 			evict(t, f)
@@ -239,11 +214,11 @@ func TestBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 			done := make(chan error, 1)
 			hook := func() error {
 				if fired.CompareAndSwap(false, true) {
-					go func() {
+					enterrors.GoWrapper(func() {
 						_, release, err := f.index.GetShard(testCtx(), f.name)
 						release()
 						done <- err
-					}()
+					}, f.index.logger)
 					time.Sleep(20 * time.Millisecond)
 				}
 				return nil
@@ -262,7 +237,9 @@ func TestBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 			advanceAccessClock()
 			f := newUnloadFixture(t)
 			f.put(t)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			if !tt.loaded {
+				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			}
 			f.unloader.idle.Store(!tt.collecting)
 			f.lazy.lastAccess.Store(0)
 

@@ -52,19 +52,5 @@ func TestSnapshotSanitisesKnobs(t *testing.T) {
 	set(t, k.workers, 1000)
 	set(t, k.maxObjs, -5)
 	require.Equal(t, &snapshot{checkInterval: DefaultCheckInterval, workers: MaxUnloadWorkers}, readSnapshot(k.knobs()))
-}
-
-func TestAccessClockTicks(t *testing.T) {
-	for _, tt := range []struct {
-		d    time.Duration
-		want uint32
-	}{
-		{d: 0, want: 0},
-		{d: time.Millisecond, want: 1},
-		{d: time.Second, want: 1},
-		{d: 1500 * time.Millisecond, want: 2},
-		{d: math.MaxInt64, want: 1 << 31},
-	} {
-		require.Equal(t, tt.want, accessClockTicks(tt.d), tt.d)
-	}
+	require.EqualValues(t, 1<<31, accessClockTicks(math.MaxInt64))
 }

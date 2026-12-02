@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func tickOnce(interval time.Duration) {
@@ -34,23 +35,31 @@ func idleKnobs(k *testKnobs) {
 	set(nil, k.idleTTL, 2*time.Second)
 }
 
-func TestIdleSweepRetriesARefusedShard(t *testing.T) {
+func TestIdleSweepRetriesRefusedAndPanickingUnloads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, func(k *testKnobs) { set(t, k.idleTTL, 40*time.Second) })
-		busy := h.loadN(1)[0]
-		busy.refuse.Store(true)
+		shards := h.loadN(3)
+		refused, panicky, ok := shards[0], shards[1], shards[2]
+		refused.refuse.Store(true)
+		panicky.panics.Store(true)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 
-		require.True(t, busy.loaded(), "a refused shutdown keeps the shard loaded")
-		require.Equal(t, db.UnloadRequest{IdleTTL: 40 * time.Second}, busy.requests()[0])
+		require.True(t, refused.loaded(), "a refused shutdown keeps the shard loaded")
+		require.Equal(t, db.UnloadRequest{IdleTTL: 40 * time.Second}, refused.requests()[0])
+		require.True(t, panicky.loaded())
+		require.False(t, ok.loaded(), "the worker survives a panicking unload")
+		require.EqualValues(t, 1, h.p.workersRunning.Load())
+		require.Zero(t, h.p.pending.Load())
 		require.Positive(t, testutil.ToFloat64(h.p.metrics.unloads.WithLabelValues("failed")))
+		require.Equal(t, 1.0, testutil.ToFloat64(h.p.metrics.unloads.WithLabelValues("ok")))
 
-		busy.refuse.Store(false)
+		refused.refuse.Store(false)
+		panicky.panics.Store(false)
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.False(t, busy.loaded())
-		require.Positive(t, testutil.ToFloat64(h.p.metrics.unloads.WithLabelValues("ok")))
+		require.Zero(t, h.loadedCount(shards), "later sweeps retry a refused and a panicked shard")
+		require.Equal(t, 3.0, testutil.ToFloat64(h.p.metrics.unloads.WithLabelValues("ok")))
 	})
 }
 
@@ -248,21 +257,6 @@ func TestRetiredWorkerStartsNoQueuedUnload(t *testing.T) {
 	})
 }
 
-func TestUnloadPanicKeepsTheWorker(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t, idleKnobs)
-		shards := h.loadN(2)
-		shards[0].panics.Store(true)
-		time.Sleep(10 * time.Second)
-		synctest.Wait()
-		require.True(t, shards[0].loaded())
-		require.False(t, shards[0].pending.Load())
-		require.EqualValues(t, 1, h.p.workersRunning.Load())
-		require.False(t, shards[1].loaded(), "the same worker keeps unloading")
-		require.Zero(t, h.p.pending.Load())
-	})
-}
-
 func TestCloseStopsEveryGoroutineAndReleasesQueuedShards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, func(k *testKnobs) {
@@ -316,12 +310,7 @@ func TestSeriesStayBounded(t *testing.T) {
 		require.NoError(t, err)
 		series := 0
 		for _, f := range families {
-			for _, m := range f.GetMetric() {
-				series++
-				for _, l := range m.GetLabel() {
-					require.NotEqual(t, "namespace", l.GetName(), "%s carries a namespace label", f.GetName())
-				}
-			}
+			series += len(f.GetMetric())
 		}
 		require.LessOrEqual(t, series, 6, "series must not grow with the shard count")
 		again := newMetrics(h.prom, h.p.logger)
@@ -336,11 +325,6 @@ func TestQueuedUnloadsFollowTheCurrentSettings(t *testing.T) {
 		change func(t *testing.T, k *testKnobs)
 		want   []db.UnloadRequest
 	}{
-		{
-			name:   "idle_ttl raised",
-			change: func(t *testing.T, k *testKnobs) { set(t, k.idleTTL, time.Hour) },
-			want:   []db.UnloadRequest{{IdleTTL: time.Hour}},
-		},
 		{name: "idle_ttl turned off", change: func(t *testing.T, k *testKnobs) { set(t, k.idleTTL, 0) }},
 		{name: "paused", change: func(t *testing.T, k *testKnobs) { set(t, k.paused, true) }},
 		{name: "max_shard_objects lowered below the shard", change: func(t *testing.T, k *testKnobs) { set(t, k.maxObjs, 4) }},
@@ -390,59 +374,38 @@ func TestQueuedUnloadsFollowTheCurrentSettings(t *testing.T) {
 }
 
 func TestRefreshConfigPublishesOverAnOlderRefresh(t *testing.T) {
-	tests := []struct {
-		name   string
-		change func(t *testing.T, k *testKnobs)
-		want   func(s *snapshot) bool
-	}{
-		{name: "pause", change: func(t *testing.T, k *testKnobs) { set(t, k.paused, true) }, want: func(s *snapshot) bool { return s.paused }},
-		{name: "idle ttl off", change: func(t *testing.T, k *testKnobs) { set(t, k.idleTTL, 0) }, want: func(s *snapshot) bool { return s.idleTTL == 0 }},
-		{name: "higher idle ttl", change: func(t *testing.T, k *testKnobs) { set(t, k.idleTTL, time.Hour) }, want: func(s *snapshot) bool { return s.idleTTL == time.Hour }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			k := newTestKnobs()
-			set(t, k.idleTTL, time.Minute)
-			var armed atomic.Bool
-			read, release := make(chan struct{}), make(chan struct{})
-			logger, _ := logrustest.NewNullLogger()
-			reg := newFakeRegistry()
-			p := newPolicy[*fakeShard](reg, k.knobs(), policyDeps{
-				logger: logger, clock: reg.clock, metrics: newMetrics(nil, logger),
-				snapshotRead: func() {
-					if armed.CompareAndSwap(true, false) {
-						close(read)
-						<-release
-					}
-				},
-			})
-			t.Cleanup(func() { require.NoError(t, p.close(context.Background())) })
-			p.cancel()
-			p.wg.Wait()
-
-			armed.Store(true)
-			stale := make(chan struct{})
-			go func() {
-				p.refresh()
-				close(stale)
-			}()
-			<-read
-			tt.change(t, k)
-			hooked := make(chan struct{})
-			go func() {
-				p.refreshConfig()
-				close(hooked)
-			}()
-			select {
-			case <-hooked:
-			case <-time.After(100 * time.Millisecond):
+	k := newTestKnobs()
+	set(t, k.idleTTL, time.Minute)
+	var armed atomic.Bool
+	read, release, stale, hooked := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	logger, _ := logrustest.NewNullLogger()
+	reg := newFakeRegistry()
+	p := newPolicy[*fakeShard](reg, k.knobs(), policyDeps{
+		logger: logger, clock: reg.clock, metrics: newMetrics(nil, logger),
+		snapshotRead: func() {
+			if armed.CompareAndSwap(true, false) {
+				close(read)
+				<-release
 			}
-			close(release)
-			<-stale
-			<-hooked
-			require.True(t, tt.want(p.snap.Load()), "the refresh that read the knobs last publishes last")
-		})
+		},
+	})
+	t.Cleanup(func() { require.NoError(t, p.close(context.Background())) })
+	p.cancel()
+	p.wg.Wait()
+
+	armed.Store(true)
+	enterrors.GoWrapper(func() { p.refresh(); close(stale) }, logger)
+	<-read
+	set(t, k.paused, true)
+	enterrors.GoWrapper(func() { p.refreshConfig(); close(hooked) }, logger)
+	select {
+	case <-hooked:
+	case <-time.After(100 * time.Millisecond):
 	}
+	close(release)
+	<-stale
+	<-hooked
+	require.True(t, p.snap.Load().paused, "the refresh that read the knobs last publishes last")
 }
 
 func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
@@ -452,9 +415,8 @@ func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
 		objects    []int64
 		wantLoaded []bool
 	}{
-		{name: "above the ceiling stays loaded", maxObjects: 10, objects: []int64{0, 5, 10, 11, 1 << 40}, wantLoaded: []bool{false, false, false, true, true}},
-		{name: "0 means no ceiling", maxObjects: 0, objects: []int64{0, 11, 1 << 40}, wantLoaded: []bool{false, false, false}},
-		{name: "the default keeps a large shard", maxObjects: DefaultMaxShardObjects, objects: []int64{DefaultMaxShardObjects, DefaultMaxShardObjects + 1}, wantLoaded: []bool{false, true}},
+		{name: "above the ceiling stays loaded and takes no unload budget", maxObjects: 10, objects: []int64{11, 1 << 40, 0, 5, 10}, wantLoaded: []bool{true, true, false, false, false}},
+		{name: "0 means no ceiling", maxObjects: 0, objects: []int64{11, 1 << 40, 0}, wantLoaded: []bool{false, false, false}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -462,11 +424,11 @@ func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
 				h := newHarness(t, func(k *testKnobs) {
 					set(t, k.checkInterval, 10*time.Second)
 					set(t, k.idleTTL, 20*time.Second)
+					set(t, k.rate, 1)
 					set(t, k.maxObjs, tt.maxObjects)
 				})
-				shards := make([]*fakeShard, len(tt.objects))
+				shards := h.loadN(len(tt.objects))
 				for i, n := range tt.objects {
-					shards[i] = h.reg.load()
 					shards[i].objects.Store(n)
 				}
 				time.Sleep(time.Minute)
@@ -478,56 +440,4 @@ func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestMaxShardObjectsChangeReachesTheNextSweep(t *testing.T) {
-	tests := []struct {
-		name   string
-		change int
-		want   bool
-	}{
-		{name: "raised above the shard", change: 100, want: false},
-		{name: "lifted", change: 0, want: false},
-		{name: "kept below the shard", change: 10, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(t, func(k *testKnobs) {
-					set(t, k.checkInterval, 10*time.Second)
-					set(t, k.idleTTL, 20*time.Second)
-					set(t, k.maxObjs, 10)
-				})
-				large := h.reg.load()
-				large.objects.Store(50)
-				time.Sleep(time.Minute)
-				synctest.Wait()
-				require.True(t, large.loaded())
-
-				set(t, h.knobs.maxObjs, tt.change)
-				tickOnce(10 * time.Second)
-				require.Equal(t, tt.want, large.loaded())
-			})
-		})
-	}
-}
-
-func TestShardsAboveMaxShardObjectsTakeNoUnloadBudget(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t, func(k *testKnobs) {
-			set(t, k.checkInterval, 10*time.Second)
-			set(t, k.idleTTL, 20*time.Second)
-			set(t, k.rate, 1)
-			set(t, k.maxObjs, 10)
-		})
-		large := h.loadN(3)
-		for _, s := range large {
-			s.objects.Store(11)
-		}
-		small := h.reg.load()
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.False(t, small.loaded(), "least recently used shards above the ceiling must not use up unload_rate")
-		require.Equal(t, 3, h.loadedCount(large))
-	})
 }

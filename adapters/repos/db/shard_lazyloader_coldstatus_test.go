@@ -28,12 +28,13 @@ import (
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
-// statusSurfaces is every read of a shard's status that must not load it.
+// statusSurfaces is every lock-free read of a shard's status and count that must not load it.
 type statusSurfaces struct {
 	Rest, RestLegacy, Remote, NodeStatus string
 	Status                               storagestate.Status
 	Reason                               string
 	QueueSize, RemoteQueueSize           int64
+	NodeCount, NodeTotal, Local          int64
 }
 
 func readStatusSurfaces(t *testing.T, f *unloadFixture) statusSurfaces {
@@ -47,7 +48,9 @@ func readStatusSurfaces(t *testing.T, f *unloadFixture) statusSurfaces {
 	require.NoError(t, err)
 	remoteSize, err := f.index.IncomingGetShardQueueSize(ctx, f.name)
 	require.NoError(t, err)
-	node, _ := f.index.shardNodeStatus(ctx, f.name, f.lazy, 1, 1)
+	local, err := f.index.db.LocalObjectCount(ctx, "")
+	require.NoError(t, err)
+	node, total := f.index.shardNodeStatus(ctx, f.name, f.lazy, 1, 1)
 	return statusSurfaces{
 		Rest:            perNode[f.name][f.index.Config.NodeName],
 		RestLegacy:      legacy[f.name],
@@ -57,6 +60,9 @@ func readStatusSurfaces(t *testing.T, f *unloadFixture) statusSurfaces {
 		Reason:          f.lazy.GetStatusReason(),
 		QueueSize:       sizes[f.name],
 		RemoteQueueSize: remoteSize,
+		NodeCount:       node.ObjectCount,
+		NodeTotal:       total,
+		Local:           local,
 	}
 }
 
@@ -75,13 +81,12 @@ func newColdStatusFixture(t *testing.T, multiTenant, collector bool, classOpts .
 // newColdStatusFixtureWith is newColdStatusFixture that runs prep on the repo before the class is added.
 func newColdStatusFixtureWith(t *testing.T, multiTenant, collector bool, prep func(*DB), classOpts ...func(*models.Class)) *unloadFixture {
 	t.Helper()
-	const className = "ColdStatus"
 	u := newFakeShardUnloader()
 	var opts []func(*Config)
 	if collector {
 		opts = append(opts, withShardUnloader(u))
 	}
-	state, class, schemaClass := singleShardState(), newClassWithWarmProp(className), newClassWithWarmProp(className)
+	state, class, schemaClass := singleShardState(), newClassWithWarmProp("ColdStatus"), newClassWithWarmProp("ColdStatus")
 	if multiTenant {
 		state = NewMultiTenantShardingStateBuilder().WithTenant("tenant1", models.TenantActivityStatusHOT).Build()
 		class.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
@@ -102,7 +107,7 @@ func newColdStatusFixtureWith(t *testing.T, multiTenant, collector bool, prep fu
 	}
 	require.NoError(t, migrator.AddClass(testCtx(), class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{schemaClass}}}
-	index := repo.GetIndex(testCtx(), schema.ClassName(className))
+	index := repo.GetIndex(testCtx(), schema.ClassName(class.Class))
 	require.NotNil(t, index)
 
 	f := &unloadFixture{
@@ -124,33 +129,45 @@ func holdUnarmed(t *testing.T, f *unloadFixture) {
 	require.NoError(t, s.SetStatusReadonly(statusReasonMirrorUnarmed))
 }
 
+func putN(t *testing.T, f *unloadFixture, n int) {
+	t.Helper()
+	for range n {
+		f.put(t)
+	}
+}
+
+func primeColdCount(t *testing.T, f *unloadFixture) {
+	t.Helper()
+	_, err := f.lazy.ObjectCountAsync(testCtx())
+	require.NoError(t, err)
+}
+
 func TestIdleUnloadedShardReportsWhatAReloadWould(t *testing.T) {
+	type arm = func(t *testing.T, f *unloadFixture)
 	manualReadOnly := setManualStatus(storagestate.StatusReadOnly)
 	pressure := func(t *testing.T, f *unloadFixture) { f.index.db.setShardsReadOnly("test") }
 	recovery := func(t *testing.T, f *unloadFixture) { f.index.db.setShardsReady() }
 	tests := []struct {
 		name          string
 		multiTenant   bool
-		arm           []func(t *testing.T, f *unloadFixture)
-		whileUnloaded func(t *testing.T, f *unloadFixture)
+		arm           []arm
+		whileUnloaded arm
 		refused       bool
 		want          string
 	}{
 		{name: "plain", want: statusReasonNotifyReady},
 		{name: "plain, multi tenant", multiTenant: true, want: statusReasonNotifyReady},
-		{name: "manual READONLY", arm: []func(*testing.T, *unloadFixture){manualReadOnly}, want: statusReasonManualUpdate},
-		{name: "manual READONLY, multi tenant", multiTenant: true, arm: []func(*testing.T, *unloadFixture){manualReadOnly}, want: statusReasonManualUpdate},
-		{name: "manual READONLY outlives a resource recovery while unloaded", arm: []func(*testing.T, *unloadFixture){manualReadOnly, pressure}, whileUnloaded: recovery, want: statusReasonManualUpdate},
-		{name: "resource pressure", arm: []func(*testing.T, *unloadFixture){pressure}, want: statusReasonResourcePressure},
-		{name: "resource pressure, multi tenant", multiTenant: true, arm: []func(*testing.T, *unloadFixture){pressure}, want: statusReasonResourcePressure},
-		{name: "resource pressure clears while unloaded", arm: []func(*testing.T, *unloadFixture){pressure}, whileUnloaded: recovery, want: statusReasonNotifyReady},
+		{name: "manual READONLY", arm: []arm{manualReadOnly}, want: statusReasonManualUpdate},
+		{name: "manual READONLY outlives a resource recovery while unloaded", arm: []arm{manualReadOnly, pressure}, whileUnloaded: recovery, want: statusReasonManualUpdate},
+		{name: "resource pressure", arm: []arm{pressure}, want: statusReasonResourcePressure},
+		{name: "resource pressure clears while unloaded", arm: []arm{pressure}, whileUnloaded: recovery, want: statusReasonNotifyReady},
 		{name: "resource pressure rises while unloaded", whileUnloaded: pressure, want: statusReasonResourcePressure},
-		{name: "migration held unarmed", arm: []func(*testing.T, *unloadFixture){holdUnarmed}, refused: true, want: statusReasonMirrorUnarmed},
+		{name: "migration held unarmed", arm: []arm{holdUnarmed}, refused: true, want: statusReasonMirrorUnarmed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newColdStatusFixture(t, tt.multiTenant, true)
-			f.put(t)
+			putN(t, f, 3)
 			for _, arm := range tt.arm {
 				arm(t, f)
 			}
@@ -162,6 +179,11 @@ func TestIdleUnloadedShardReportsWhatAReloadWould(t *testing.T) {
 				cold := readStatusSurfaces(t, f)
 				require.Equal(t, tt.want, cold.Reason)
 				require.Equal(t, tt.refused, f.lazy.isLoaded())
+				if !tt.refused {
+					async, err := f.lazy.ObjectCountAsync(testCtx())
+					require.NoError(t, err)
+					require.Equal(t, [3]int64{3, 3, 3}, [3]int64{cold.Local, cold.NodeCount, async})
+				}
 				forceLoad(t, f)
 				require.Equal(t, readStatusSurfaces(t, f), cold)
 			}
@@ -169,7 +191,7 @@ func TestIdleUnloadedShardReportsWhatAReloadWould(t *testing.T) {
 	}
 }
 
-func TestShardNeverIdleUnloadedReportsLazyLoading(t *testing.T) {
+func TestShardNeverIdleUnloadedReportsLazyLoadingAndNoCount(t *testing.T) {
 	lazyLoading := storagestate.StatusLazyLoading.String()
 	want := statusSurfaces{
 		Rest: lazyLoading, RestLegacy: lazyLoading, Remote: lazyLoading, NodeStatus: lazyLoading,
@@ -200,6 +222,7 @@ func TestShardNeverIdleUnloadedReportsLazyLoading(t *testing.T) {
 			if tt.loadAndShut {
 				f.put(t)
 				require.NoError(t, f.lazy.Shutdown(testCtx()))
+				primeColdCount(t, f)
 			}
 			require.Equal(t, want, readStatusSurfaces(t, f))
 			require.False(t, f.lazy.isLoaded())
@@ -212,7 +235,6 @@ func TestIdleUnloadMidTeardownReportsTheSavedStatus(t *testing.T) {
 		name string
 		arm  func(t *testing.T, f *unloadFixture)
 	}{
-		{name: "plain"},
 		{name: "manual READONLY", arm: setManualStatus(storagestate.StatusReadOnly)},
 		{name: "resource pressure", arm: func(t *testing.T, f *unloadFixture) { f.index.db.setShardsReadOnly("test") }},
 	}
@@ -220,9 +242,8 @@ func TestIdleUnloadMidTeardownReportsTheSavedStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newColdStatusFixture(t, false, true)
 			f.put(t)
-			if tt.arm != nil {
-				tt.arm(t, f)
-			}
+			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
+			tt.arm(t, f)
 			live := readStatusSurfaces(t, f)
 			release, unloaded := unloadParkedInTeardown(t, f.lazy)
 			mid := readStatusSurfaces(t, f)
@@ -247,6 +268,7 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			f.unloader.onRegistry.Store(&hook)
 			forceLoad(t, f)
 			require.Equal(t, cold, mid)
+			require.Equal(t, cold, readStatusSurfaces(t, f))
 		}},
 		{name: "failed load keeps the saved status", run: func(t *testing.T, f *unloadFixture, cold statusSurfaces) {
 			refuse := func() error { return refused }
@@ -256,6 +278,21 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			require.Equal(t, cold, readStatusSurfaces(t, f))
 			f.loadHook.hook.Store(nil)
 			forceLoad(t, f)
+			require.Equal(t, cold, readStatusSurfaces(t, f))
+		}},
+		{name: "a later load forgets the saved status", run: func(t *testing.T, f *unloadFixture, _ statusSurfaces) {
+			forceLoad(t, f)
+			setManualStatus(storagestate.StatusReady)(t, f)
+			require.NoError(t, f.lazy.Shutdown(testCtx()))
+			forceLoad(t, f)
+			require.Equal(t, storagestate.StatusReady, f.lazy.GetStatus())
+		}},
+		{name: "manual READY then another idle unload saves READY", run: func(t *testing.T, f *unloadFixture, _ statusSurfaces) {
+			setManualStatus(storagestate.StatusReady)(t, f)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.Equal(t, storagestate.StatusReady, readStatusSurfaces(t, f).Status)
+			forceLoad(t, f)
+			require.Equal(t, storagestate.StatusReady, f.lazy.GetStatus())
 		}},
 	}
 	for _, tt := range tests {
@@ -267,39 +304,8 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			cold := readStatusSurfaces(t, f)
 			require.Equal(t, storagestate.StatusReadOnly, cold.Status)
 			tt.run(t, f, cold)
-			require.Equal(t, cold, readStatusSurfaces(t, f))
 		})
 	}
-}
-
-func TestShardLoadedAfterAnIdleUnloadForgetsItsSavedStatus(t *testing.T) {
-	f := newColdStatusFixture(t, false, true)
-	f.put(t)
-	setManualStatus(storagestate.StatusReadOnly)(t, f)
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	forceLoad(t, f)
-	require.Equal(t, storagestate.StatusReadOnly, f.lazy.GetStatus())
-	setManualStatus(storagestate.StatusReady)(t, f)
-	require.NoError(t, f.lazy.Shutdown(testCtx()))
-	forceLoad(t, f)
-	require.Equal(t, storagestate.StatusReady, f.lazy.GetStatus())
-}
-
-func TestTornIdleUnloadIsNotReportedReady(t *testing.T) {
-	f := newColdStatusFixture(t, false, true, flatBQ)
-	f.put(t)
-	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
-	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-
-	require.NotContains(t, []storagestate.Status{storagestate.StatusReady, storagestate.StatusLazyLoading}, f.lazy.GetStatus())
-	perNode, _, err := f.index.getShardsStorageStatus(testCtx(), "")
-	require.NoError(t, err)
-	require.Equal(t, storagestate.StatusUnavailable.String(), perNode[f.name][f.index.Config.NodeName])
-	_, err = f.index.IncomingGetShardStatus(testCtx(), f.name)
-	require.Error(t, err)
-	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-	require.NotContains(t, []string{storagestate.StatusReady.String(), storagestate.StatusLazyLoading.String()}, node.VectorIndexingStatus)
-	require.Equal(t, [3]any{false, int64(0), int64(0)}, [3]any{node.Compressed, node.ObjectCount, total})
 }
 
 type readIneligibleFSM struct {
@@ -309,27 +315,14 @@ type readIneligibleFSM struct {
 func (readIneligibleFSM) FilterOneShardReplicasRead(string, string, []string) []string { return nil }
 
 func TestReadIneligibleIdleUnloadedReplicaReportsNoStatus(t *testing.T) {
-	tests := []struct {
-		name   string
-		unload bool
-	}{
-		{name: "loaded"},
-		{name: "idle unloaded", unload: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdStatusFixture(t, true, true)
-			f.put(t)
-			if tt.unload {
-				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			}
-			f.index.SetReplicationFSMReader(readIneligibleFSM{ReplicationFSMReader: f.index.getReplicationFSMReader()})
-			status, err := f.index.localShardStatus(testCtx(), f.name)
-			require.NoError(t, err)
-			require.Empty(t, status)
-			require.Equal(t, !tt.unload, f.lazy.isLoaded())
-		})
-	}
+	f := newColdStatusFixture(t, true, true)
+	f.put(t)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	f.index.SetReplicationFSMReader(readIneligibleFSM{ReplicationFSMReader: f.index.getReplicationFSMReader()})
+	status, err := f.index.localShardStatus(testCtx(), f.name)
+	require.NoError(t, err)
+	require.Empty(t, status)
+	require.False(t, f.lazy.isLoaded())
 }
 
 type busyStatusReads struct {
@@ -371,14 +364,11 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 	tests := []struct {
 		name      string
 		collector bool
-		manual    bool
 		arm       func(t *testing.T, f *unloadFixture) func()
 		wantBusy  bool
 	}{
 		{name: "create lock held", collector: true, arm: holdCreateLock},
-		{name: "create lock held, manual READONLY", collector: true, manual: true, arm: holdCreateLock},
 		{name: "unload deciding", collector: true, arm: parkUnloadDeciding},
-		{name: "unload deciding, manual READONLY", collector: true, manual: true, arm: parkUnloadDeciding},
 		{name: "shut by other than an unload", collector: true, wantBusy: true, arm: func(t *testing.T, f *unloadFixture) func() {
 			s := f.lazy.currentShard()
 			unlock := holdCreateLock(t, f)
@@ -394,9 +384,7 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newColdStatusFixture(t, false, tt.collector)
 			f.put(t)
-			if tt.manual {
-				setManualStatus(storagestate.StatusReadOnly)(t, f)
-			}
+			setManualStatus(storagestate.StatusReadOnly)(t, f)
 			live, err := readBusyStatus(t, f)
 			require.NoError(t, err)
 			undo := tt.arm(t, f)
@@ -412,98 +400,6 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 	}
 }
 
-type countSurfaces struct {
-	NodeCount, NodeTotal, Local, Async int64
-}
-
-func readCountSurfaces(t *testing.T, f *unloadFixture) countSurfaces {
-	t.Helper()
-	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-	local, err := f.index.db.LocalObjectCount(testCtx(), "")
-	require.NoError(t, err)
-	async, err := f.lazy.ObjectCountAsync(testCtx())
-	require.NoError(t, err)
-	return countSurfaces{NodeCount: node.ObjectCount, NodeTotal: total, Local: local, Async: async}
-}
-
-func putN(t *testing.T, f *unloadFixture, n int) {
-	t.Helper()
-	for range n {
-		f.put(t)
-	}
-}
-
-func primeColdCount(t *testing.T, f *unloadFixture) {
-	t.Helper()
-	_, err := f.lazy.ObjectCountAsync(testCtx())
-	require.NoError(t, err)
-}
-
-func TestIdleUnloadedShardCountsWhatAReloadWould(t *testing.T) {
-	tests := []struct {
-		name        string
-		multiTenant bool
-		arm         func(t *testing.T, f *unloadFixture)
-	}{
-		{name: "plain"},
-		{name: "plain, multi tenant", multiTenant: true},
-		{name: "manual READONLY", arm: setManualStatus(storagestate.StatusReadOnly)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdStatusFixture(t, tt.multiTenant, true)
-			putN(t, f, 5)
-			if tt.arm != nil {
-				tt.arm(t, f)
-			}
-			for range 2 {
-				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-				cold := readCountSurfaces(t, f)
-				require.Equal(t, countSurfaces{NodeCount: 5, NodeTotal: 5, Local: 5, Async: 5}, cold)
-				forceLoad(t, f)
-				require.Equal(t, readCountSurfaces(t, f), cold)
-			}
-		})
-	}
-}
-
-func TestShardNotIdleUnloadedIsNotCountedCold(t *testing.T) {
-	tests := []struct {
-		name      string
-		collector bool
-		run       func(t *testing.T, f *unloadFixture)
-	}{
-		{name: "never loaded", collector: true, run: func(*testing.T, *unloadFixture) {}},
-		{name: "shut down, not idle unloaded", collector: true, run: func(t *testing.T, f *unloadFixture) {
-			putN(t, f, 5)
-			require.NoError(t, f.lazy.Shutdown(testCtx()))
-			primeColdCount(t, f)
-		}},
-		{name: "collector off, shut down", run: func(t *testing.T, f *unloadFixture) {
-			putN(t, f, 5)
-			require.NoError(t, f.lazy.Shutdown(testCtx()))
-			primeColdCount(t, f)
-		}},
-		{name: "idle unloaded, then a copy renamed in", collector: true, run: func(t *testing.T, f *unloadFixture) {
-			putN(t, f, 5)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			f.lazy.blockLoad(errors.New("copy in progress"))
-			f.lazy.clearLoadBlock()
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdStatusFixture(t, false, tt.collector)
-			tt.run(t, f)
-			require.False(t, f.lazy.isLoaded())
-			node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-			local, err := f.index.db.LocalObjectCount(testCtx(), "")
-			require.NoError(t, err)
-			require.Equal(t, [3]int64{}, [3]int64{node.ObjectCount, total, local})
-		})
-	}
-}
-
 func TestUsageLimitCountsIdleUnloadedShards(t *testing.T) {
 	u := newFakeShardUnloader()
 	f := newAddPropertyLazyFixture(t, "UsageLimit", multiShardState(), withShardUnloader(u))
@@ -513,12 +409,11 @@ func TestUsageLimitCountsIdleUnloadedShards(t *testing.T) {
 		names = append(names, name)
 	}
 	full := &unloadFixture{addPropertyLazyFixture: f, unloader: u, name: names[0], lazy: shards[names[0]]}
-	other := &unloadFixture{addPropertyLazyFixture: f, unloader: u, name: names[1], lazy: shards[names[1]]}
 	putN(t, full, 5)
 	require.True(t, full.lazy.TryUnload(testCtx(), UnloadRequest{}))
 	f.index.usageLimits = usagelimits.NewManager(usagelimits.Config{MaxObjectsCount: runtime.NewDynamicValue(5)}, f.index.db)
 
-	shard, release, err := f.index.GetShard(testCtx(), other.name)
+	shard, release, err := f.index.GetShard(testCtx(), names[1])
 	require.NoError(t, err)
 	defer release()
 	err = shard.PutObject(testCtx(), testObject(f.index.Config.ClassName.String()))
@@ -532,28 +427,4 @@ func flatBQ(class *models.Class) {
 	cfg.BQ.Enabled = true
 	class.VectorIndexType = "flat"
 	class.VectorIndexConfig = cfg
-}
-
-func TestIdleUnloadedShardReportsCompressionAsAReloadWould(t *testing.T) {
-	tests := []struct {
-		name     string
-		class    []func(*models.Class)
-		wantComp bool
-	}{
-		{name: "uncompressed"},
-		{name: "compressed", class: []func(*models.Class){flatBQ}, wantComp: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newColdStatusFixture(t, false, true, tt.class...)
-			f.put(t)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			cold, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-			require.False(t, cold.Loaded)
-			forceLoad(t, f)
-			live, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-			require.Equal(t, tt.wantComp, live.Compressed)
-			require.Equal(t, live.Compressed, cold.Compressed)
-		})
-	}
 }

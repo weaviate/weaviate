@@ -28,45 +28,27 @@ import (
 	"github.com/weaviate/weaviate/entities/storagestate"
 )
 
-type statusReadHits struct {
-	mu      sync.Mutex
-	samples []string
-	hits    atomic.Int64
-}
-
-func (h *statusReadHits) record(op string, err error, status string) {
-	if err == nil && status == storagestate.StatusReady.String() {
-		return
-	}
-	h.hits.Add(1)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.samples) < 5 {
-		h.samples = append(h.samples, fmt.Sprintf("%s: status=%q err=%v", op, status, err))
-	}
-}
-
 func TestLazyLoadShard_StatusReadsNeverErrOnAnIdleUnload(t *testing.T) {
 	prev := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	f := newUnloadFixture(t)
 	f.put(t)
 	ctx := context.Background()
-	reads := []func() (string, string, error){
-		func() (string, string, error) {
-			s, err := f.index.IncomingGetShardStatus(ctx, f.name)
-			return "IncomingGetShardStatus", s, err
-		},
-		func() (string, string, error) {
-			_, err := f.index.IncomingGetShardQueueSize(ctx, f.name)
-			return "IncomingGetShardQueueSize", storagestate.StatusReady.String(), err
-		},
-		func() (string, string, error) {
-			s, err := f.index.localShardStatus(ctx, f.name)
-			return "localShardStatus", s, err
-		},
+	ready := func(op, status string, err error) error {
+		if err == nil && status != storagestate.StatusReady.String() {
+			return fmt.Errorf("%s: status %q", op, status)
+		}
+		return err
 	}
-	hits := &statusReadHits{}
+	reads := []func() error{
+		func() error {
+			s, err := f.index.IncomingGetShardStatus(ctx, f.name)
+			return ready("remote status", s, err)
+		},
+		func() error { _, err := f.index.IncomingGetShardQueueSize(ctx, f.name); return err },
+		func() error { s, err := f.index.localShardStatus(ctx, f.name); return ready("local status", s, err) },
+	}
+	var failure atomic.Pointer[error]
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range 6 {
@@ -83,13 +65,14 @@ func TestLazyLoadShard_StatusReadsNeverErrOnAnIdleUnload(t *testing.T) {
 					time.Sleep(20 * time.Microsecond)
 					continue
 				}
-				op, status, err := reads[i%len(reads)]()
-				hits.record(op, err, status)
+				if err := reads[i%len(reads)](); err != nil {
+					failure.CompareAndSwap(nil, &err)
+				}
 			}
 		}, f.index.logger)
 	}
 	cycles := 0
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && hits.hits.Load() == 0; {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && failure.Load() == nil; {
 		if f.lazy.TryUnload(ctx, UnloadRequest{}) {
 			cycles++
 		}
@@ -100,5 +83,7 @@ func TestLazyLoadShard_StatusReadsNeverErrOnAnIdleUnload(t *testing.T) {
 	close(stop)
 	wg.Wait()
 	require.Positive(t, cycles)
-	require.Zero(t, hits.hits.Load(), "a status read failed on an idle unload: %v", hits.samples)
+	if err := failure.Load(); err != nil {
+		require.NoError(t, *err, "a status read failed on an idle unload")
+	}
 }

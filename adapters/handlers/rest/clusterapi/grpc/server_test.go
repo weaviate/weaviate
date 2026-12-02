@@ -188,22 +188,6 @@ func Test_ServerReplicationService(t *testing.T) {
 				require.Equal(t, strfmt.UUID("uuid2"), resp[1])
 			})
 
-			t.Run("FindUUIDs carries the background mark", func(t *testing.T) {
-				for _, background := range []bool{false, true} {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					if background {
-						ctx = backgroundaccess.With(ctx)
-					}
-					mockReplicator.EXPECT().FindUUIDs(mock.MatchedBy(func(ctx context.Context) bool {
-						return backgroundaccess.Is(ctx) == background
-					}), "C", "S", (*filters.LocalFilter)(nil), 10).Return([]strfmt.UUID{"uuid1"}, nil).Once()
-					resp, err := client.FindUUIDs(ctx, host, "C", "S", nil, 10)
-					cancel()
-					require.NoError(t, err)
-					require.Equal(t, []strfmt.UUID{"uuid1"}, resp)
-				}
-			})
-
 			t.Run("DeleteObject", func(t *testing.T) {
 				c := "C"
 				s := "S"
@@ -231,17 +215,19 @@ func Test_ServerReplicationService(t *testing.T) {
 				require.Empty(t, resp.Errors)
 			})
 
-			t.Run("DeleteObjects carries the background mark", func(t *testing.T) {
-				uuids := []strfmt.UUID{"del1"}
-				deletionTime := time.UnixMilli(1234567890000)
+			t.Run("FindUUIDs and DeleteObjects carry the background mark", func(t *testing.T) {
+				uuids, deletionTime := []strfmt.UUID{"del1"}, time.UnixMilli(1234567890000)
 				for _, background := range []bool{false, true} {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					if background {
 						ctx = backgroundaccess.With(ctx)
 					}
-					mockReplicator.EXPECT().ReplicateDeletions(mock.MatchedBy(func(ctx context.Context) bool {
-						return backgroundaccess.Is(ctx) == background
-					}), "C", "S", "req-ttl", uuids, deletionTime, false, uint64(1)).Return(replica.SimpleResponse{}).Once()
+					marked := mock.MatchedBy(func(ctx context.Context) bool { return backgroundaccess.Is(ctx) == background })
+					mockReplicator.EXPECT().FindUUIDs(marked, "C", "S", (*filters.LocalFilter)(nil), 10).Return(uuids, nil).Once()
+					mockReplicator.EXPECT().ReplicateDeletions(marked, "C", "S", "req-ttl", uuids, deletionTime, false, uint64(1)).Return(replica.SimpleResponse{}).Once()
+					found, err := client.FindUUIDs(ctx, host, "C", "S", nil, 10)
+					require.NoError(t, err)
+					require.Equal(t, uuids, found)
 					resp, err := client.DeleteObjects(ctx, host, "C", "S", "req-ttl", uuids, deletionTime, false, 1)
 					cancel()
 					require.NoError(t, err)

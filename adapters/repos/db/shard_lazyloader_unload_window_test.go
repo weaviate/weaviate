@@ -29,7 +29,7 @@ type unloadWindowReads struct {
 	Local, NodeCount, NodeTotal int64
 	Compressed                  bool
 	Dims                        DimensionMetrics
-	Errs                        []error
+	LocalErr                    error
 }
 
 func publishAndReadDimensions(f *unloadFixture) DimensionMetrics {
@@ -45,149 +45,64 @@ func publishAndReadDimensions(f *unloadFixture) DimensionMetrics {
 	}
 }
 
-// startUnloadWindowReads runs each read on its own goroutine; done closes once all returned.
-func startUnloadWindowReads(f *unloadFixture) (reads *unloadWindowReads, done <-chan struct{}) {
-	reads = &unloadWindowReads{}
-	var mu sync.Mutex
+// readUnloadWindow runs each read on its own goroutine, so one that blocks never delays the others.
+func readUnloadWindow(f *unloadFixture) unloadWindowReads {
+	var reads unloadWindowReads
 	var wg sync.WaitGroup
-	run := func(read func()) {
+	for _, read := range []func(){
+		func() { reads.Local, reads.LocalErr = f.index.db.LocalObjectCount(testCtx(), "") },
+		func() {
+			node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+			reads.NodeCount, reads.NodeTotal, reads.Compressed = node.ObjectCount, total, node.Compressed
+		},
+		func() { reads.Dims = publishAndReadDimensions(f) },
+	} {
 		wg.Add(1)
 		enterrors.GoWrapper(func() {
 			defer wg.Done()
 			read()
 		}, f.index.logger)
 	}
-	run(func() {
-		local, err := f.index.db.LocalObjectCount(testCtx(), "")
-		mu.Lock()
-		defer mu.Unlock()
-		reads.Local = local
-		if err != nil {
-			reads.Errs = append(reads.Errs, err)
-		}
-	})
-	run(func() {
-		node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-		mu.Lock()
-		defer mu.Unlock()
-		reads.NodeCount, reads.NodeTotal, reads.Compressed = node.ObjectCount, total, node.Compressed
-	})
-	run(func() {
-		dims := publishAndReadDimensions(f)
-		mu.Lock()
-		defer mu.Unlock()
-		reads.Dims = dims
-	})
-	closed := make(chan struct{})
-	enterrors.GoWrapper(func() {
-		wg.Wait()
-		close(closed)
-	}, f.index.logger)
-	return reads, closed
+	wg.Wait()
+	return reads
 }
 
-func readUnloadWindow(t *testing.T, f *unloadFixture) unloadWindowReads {
-	t.Helper()
-	reads, done := startUnloadWindowReads(f)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("reads never returned")
-	}
-	return *reads
-}
-
-func TestReadsDuringAnIdleUnloadNeverMissTheShard(t *testing.T) {
-	legacy := objectVectors{legacy: filledVector(64)}
+func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 	tests := []struct {
-		name        string
-		multiTenant bool
-		grouped     bool
-		class       func(*models.Class)
+		name                 string
+		multiTenant, grouped bool
+		class                func(*models.Class)
 	}{
 		{name: "single tenant, grouped", grouped: true, class: legacyVectorClass(nil)},
 		{name: "single tenant, per shard", class: legacyVectorClass(nil)},
 		{name: "multi tenant, grouped", multiTenant: true, grouped: true, class: legacyVectorClass(nil)},
+		{name: "multi tenant, per shard", multiTenant: true, class: legacyVectorClass(nil)},
 		{name: "compressed", grouped: true, class: flatBQ},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newIdleDimensionsFixture(t, tt.multiTenant, true, tt.grouped, tt.class)
-			putVectors(t, f, idleDimsObjects, legacy)
-			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
-			want := readUnloadWindow(t, f)
-			require.EqualValues(t, idleDimsObjects, want.Local)
-			require.NotZero(t, want.Dims)
-			var reads *unloadWindowReads
-			var done <-chan struct{}
-			f.lazy.unloadCountHook = func() {
-				reads, done = startUnloadWindowReads(f)
-				select {
-				case <-done:
-				case <-time.After(300 * time.Millisecond):
-				}
-			}
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatal("reads never returned")
-			}
-			require.Equal(t, want, *reads)
-			require.Equal(t, want, readUnloadWindow(t, f))
-		})
-	}
-}
-
-func TestReadsWhenAReloadClearsIdleUnloadedFindTheShardPublished(t *testing.T) {
-	for _, mode := range dimensionsModes {
-		t.Run(mode.name, func(t *testing.T) {
-			f := newIdleDimensionsFixture(t, mode.multiTenant, true, mode.grouped, legacyVectorClass(nil))
 			putVectors(t, f, idleDimsObjects, objectVectors{legacy: filledVector(64)})
 			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
-			want := readUnloadWindow(t, f)
+			want := readUnloadWindow(f)
+			require.EqualValues(t, idleDimsObjects, want.Local)
+			require.NotZero(t, want.Dims)
+
+			var reads unloadWindowReads
+			var wait func()
+			f.lazy.unloadCountHook = func() { _, wait = returnsWithin(300*time.Millisecond, func() { reads = readUnloadWindow(f) }) }
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			var reads *unloadWindowReads
-			var done <-chan struct{}
-			finished := false
-			hook := func() {
-				reads, done = startUnloadWindowReads(f)
-				select {
-				case <-done:
-					finished = true
-				case <-time.After(2 * time.Second):
-				}
-			}
+			wait()
+			require.Equal(t, want, reads, "a read while the unload counts the shut shard")
+			require.Equal(t, want, readUnloadWindow(f), "a read of the idle-unloaded shard")
+
+			var returned bool
+			hook := func() { returned, wait = returnsWithin(2*time.Second, func() { reads = readUnloadWindow(f) }) }
 			f.unloader.onRegistry.Store(&hook)
 			forceLoad(t, f)
-			<-done
-			require.True(t, finished, "a read waited on the reload after idleUnloaded was cleared")
-			require.Equal(t, want, *reads)
-		})
-	}
-}
-
-func TestUsageLimitCountOfAShardUnloadedSinceItReadAsLoadedDoesNotWaitOnTheTeardown(t *testing.T) {
-	for _, multiTenant := range []bool{false, true} {
-		t.Run(map[bool]string{false: "single tenant", true: "multi tenant"}[multiTenant], func(t *testing.T) {
-			f := newIdleDimensionsFixture(t, multiTenant, true, true, legacyVectorClass(nil))
-			putVectors(t, f, idleDimsObjects, objectVectors{legacy: filledVector(8)})
-			release, unloaded := unloadParkedInTeardown(t, f.lazy)
-			counted := make(chan int64, 1)
-			enterrors.GoWrapper(func() {
-				counted <- f.index.db.loadedShardObjectCount(testCtx(), f.index, f.name, f.lazy)
-			}, f.index.logger)
-			var got int64 = -1
-			select {
-			case got = <-counted:
-			case <-time.After(2 * time.Second):
-			}
-			release()
-			require.True(t, <-unloaded)
-			if got < 0 {
-				<-counted
-			}
-			require.EqualValues(t, idleDimsObjects, got, "the count waited on the teardown")
+			wait()
+			require.True(t, returned, "a read waited on the reload after idleUnloaded was cleared")
+			require.Equal(t, want, reads, "a read once a reload cleared idleUnloaded")
 		})
 	}
 }

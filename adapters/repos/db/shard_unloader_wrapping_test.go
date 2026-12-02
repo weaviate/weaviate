@@ -25,103 +25,41 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 )
 
-func TestLazyShardUnloadingWrapsEagerPaths(t *testing.T) {
+func TestLazyShardUnloadingWrapsEagerPathsAndKeepsAutoEagerLoadsEager(t *testing.T) {
+	const bare, loaded, cold = "bare", "loaded wrapper", "cold wrapper"
 	paths := []struct {
-		name string
-		init func(t *testing.T, f *addPropertyLazyFixture, name string)
+		name      string
+		autoEager bool
+		init      func(index *Index, name string) error
 	}{
-		{name: "movement target", init: func(t *testing.T, f *addPropertyLazyFixture, name string) {
-			require.NoError(t, f.index.LoadLocalShardForMovement(testCtx(), name))
+		{name: "movement target", init: func(index *Index, name string) error { return index.LoadLocalShardForMovement(testCtx(), name) }},
+		{name: "new replica", init: func(index *Index, name string) error { return index.LoadLocalShardForNewReplica(testCtx(), name) }},
+		{name: "tenant process", init: func(index *Index, name string) error { return index.LoadLocalShardForTenantProcess(testCtx(), name) }},
+		{name: "namespace reopen", init: func(index *Index, name string) error {
+			return index.db.ReopenShard(testCtx(), index.Config.ClassName.String(), name)
 		}},
-		{name: "new replica", init: func(t *testing.T, f *addPropertyLazyFixture, name string) {
-			require.NoError(t, f.index.LoadLocalShardForNewReplica(testCtx(), name))
-		}},
-		{name: "tenant process", init: func(t *testing.T, f *addPropertyLazyFixture, name string) {
-			require.NoError(t, f.index.LoadLocalShardForTenantProcess(testCtx(), name))
-		}},
-		{name: "namespace reopen", init: func(t *testing.T, f *addPropertyLazyFixture, name string) {
-			require.NoError(t, f.index.db.ReopenShard(testCtx(), f.index.Config.ClassName.String(), name))
-		}},
-		{name: "write init", init: func(t *testing.T, f *addPropertyLazyFixture, name string) {
-			_, release, err := f.index.getOrInitShard(testCtx(), name)
-			require.NoError(t, err)
+		{name: "write init", init: func(index *Index, name string) error {
+			_, release, err := index.getOrInitShard(testCtx(), name)
 			release()
+			return err
 		}},
+		{name: "tenant add", autoEager: true, init: func(index *Index, name string) error { return index.LoadLocalShardForTenantAdd(testCtx(), name) }},
+		{name: "tenant activation", autoEager: true, init: func(index *Index, name string) error {
+			return index.LoadLocalShardForTenantActivation(testCtx(), name, false)
+		}},
+		{name: "schema reload", autoEager: true, init: func(index *Index, name string) error { return index.loadLocalShardForReload(testCtx(), name) }},
 	}
 	modes := []struct {
-		name     string
-		opts     func() []func(*Config)
-		wantLazy bool
+		name             string
+		lazy             *bool
+		unloader         bool
+		eager, autoEager string
 	}{
-		{name: "no unloader", opts: func() []func(*Config) { return nil }},
-		{
-			name: "unloader with lazy loading forced off",
-			opts: func() []func(*Config) {
-				return []func(*Config){withShardUnloader(newFakeShardUnloader()), func(c *Config) { c.EnableLazyLoadShards = boolPtr(false) }}
-			},
-		},
-		{
-			name:     "unloader",
-			opts:     func() []func(*Config) { return []func(*Config){withShardUnloader(newFakeShardUnloader())} },
-			wantLazy: true,
-		},
-	}
-	for _, mode := range modes {
-		for _, path := range paths {
-			t.Run(mode.name+"/"+path.name, func(t *testing.T) {
-				f := newAddPropertyLazyFixture(t, "Wrap", singleShardState(), mode.opts()...)
-				var name string
-				f.index.ForEachShard(func(n string, _ ShardLike) error { name = n; return nil })
-				require.NotEmpty(t, name)
-				_, err := f.index.UnloadLocalShard(testCtx(), name)
-				require.NoError(t, err)
-				require.Nil(t, f.index.shards.Load(name))
-
-				path.init(t, f, name)
-
-				got := f.index.shards.Load(name)
-				require.NotNil(t, got)
-				if !mode.wantLazy {
-					_, bare := got.(*Shard)
-					require.True(t, bare, "today's eager paths build a bare shard, got %T", got)
-					return
-				}
-				lazy, ok := got.(*LazyLoadShard)
-				require.True(t, ok, "got %T", got)
-				require.True(t, lazy.isLoaded(), "the eager path still loads, into the wrapper")
-				require.EqualValues(t, 1, f.index.Config.ShardUnloader.Registry().Loaded())
-				require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
-				require.Same(t, lazy, f.index.shards.Load(name))
-			})
-		}
-	}
-}
-
-func TestLazyShardUnloadingKeepsAutoEagerShardLoadsEager(t *testing.T) {
-	paths := []struct {
-		name string
-		init func(t *testing.T, index *Index, name string)
-	}{
-		{name: "tenant add", init: func(t *testing.T, index *Index, name string) {
-			require.NoError(t, index.LoadLocalShardForTenantAdd(testCtx(), name))
-		}},
-		{name: "tenant activation", init: func(t *testing.T, index *Index, name string) {
-			require.NoError(t, index.LoadLocalShardForTenantActivation(testCtx(), name, false))
-		}},
-		{name: "schema reload", init: func(t *testing.T, index *Index, name string) {
-			require.NoError(t, index.loadLocalShardForReload(testCtx(), name))
-		}},
-	}
-	modes := []struct {
-		name       string
-		lazy       *bool
-		unloader   bool
-		wantBare   bool
-		wantLoaded bool
-	}{
-		{name: "auto-detected eager without unloader", wantBare: true, wantLoaded: true},
-		{name: "auto-detected eager with unloader", unloader: true, wantLoaded: true},
-		{name: "lazy loading on with unloader", lazy: boolPtr(true), unloader: true},
+		{name: "lazy loading on without unloader", lazy: boolPtr(true), eager: bare, autoEager: cold},
+		{name: "lazy loading off with unloader", lazy: boolPtr(false), unloader: true, eager: bare, autoEager: bare},
+		{name: "lazy loading on with unloader", lazy: boolPtr(true), unloader: true, eager: loaded, autoEager: cold},
+		{name: "auto-detected without unloader", eager: bare, autoEager: bare},
+		{name: "auto-detected with unloader", unloader: true, eager: loaded, autoEager: loaded},
 	}
 	for _, mode := range modes {
 		for _, path := range paths {
@@ -130,24 +68,29 @@ func TestLazyShardUnloadingKeepsAutoEagerShardLoadsEager(t *testing.T) {
 				if mode.unloader {
 					opts = append(opts, withShardUnloader(newFakeShardUnloader()))
 				}
-				index := newAddPropertyLazyFixture(t, "AutoEager", singleShardState(), opts...).index
+				index := newAddPropertyLazyFixture(t, "Wrap", singleShardState(), opts...).index
 				var name string
-				index.ForEachShard(func(n string, _ ShardLike) error { name = n; return nil })
-				require.NotEmpty(t, name)
+				require.NoError(t, index.ForEachShard(func(n string, _ ShardLike) error { name = n; return nil }))
 				_, err := index.UnloadLocalShard(testCtx(), name)
 				require.NoError(t, err)
+				require.Nil(t, index.shards.Load(name))
 
-				path.init(t, index, name)
+				require.NoError(t, path.init(index, name))
 
+				want := map[bool]string{false: mode.eager, true: mode.autoEager}[path.autoEager]
 				got := index.shards.Load(name)
-				require.NotNil(t, got)
-				_, bare := got.(*Shard)
-				require.Equal(t, mode.wantBare, bare, "got %T", got)
+				lazy, isLazy := got.(*LazyLoadShard)
+				require.Equal(t, want != bare, isLazy, "got %T", got)
 				var status []*models.NodeShardStatus
 				_, _, err = index.getShardsNodeStatus(testCtx(), &status, "")
 				require.NoError(t, err)
 				require.Len(t, status, 1)
-				require.Equal(t, mode.wantLoaded, status[0].Loaded)
+				require.Equal(t, want != cold, status[0].Loaded)
+				if want == loaded {
+					require.EqualValues(t, 1, index.Config.ShardUnloader.Registry().Loaded())
+					require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+					require.Same(t, lazy, index.shards.Load(name))
+				}
 			})
 		}
 	}
@@ -173,7 +116,7 @@ func TestLazyShardUnloadingRestartLoadsEveryAutoEagerShard(t *testing.T) {
 		require.True(t, index.Config.EnableLazyLoadShards, "an unloader makes an auto-detected collection lazy")
 		require.False(t, index.Config.lazyLoadsShards(), "auto-detection still picks eager loading")
 		var name string
-		index.ForEachShard(func(n string, _ ShardLike) error { name = n; return nil })
+		require.NoError(t, index.ForEachShard(func(n string, _ ShardLike) error { name = n; return nil }))
 		shard, release, err := index.GetShard(testCtx(), name)
 		require.NoError(t, err)
 		defer release()

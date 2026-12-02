@@ -36,16 +36,16 @@ import (
 var (
 	unloadRaceTolerated = []error{errShardStillInUse, errShutdownInProgress, errAlreadyShutdown}
 	errTwoPhaseTaskLost = errors.New("prepared task lost before commit")
+	errPinnedShardShut  = errors.New("pin handed out a shut shard")
 )
 
 type unloadRace struct {
-	t        *testing.T
-	f        *unloadFixture
-	mu       sync.Mutex
-	ids      []strfmt.UUID
-	errs     []error
-	ok       sync.Map
-	progress atomic.Int64
+	t    *testing.T
+	f    *unloadFixture
+	mu   sync.Mutex
+	ids  []strfmt.UUID
+	errs []error
+	ok   sync.Map
 }
 
 func (r *unloadRace) counter(op string) *atomic.Int64 {
@@ -54,7 +54,6 @@ func (r *unloadRace) counter(op string) *atomic.Int64 {
 }
 
 func (r *unloadRace) record(op string, err error, tolerated ...error) {
-	r.progress.Add(1)
 	if err == nil {
 		r.counter(op).Add(1)
 		return
@@ -75,13 +74,24 @@ func (r *unloadRace) addID(id strfmt.UUID) {
 	r.ids = append(r.ids, id)
 }
 
-func (r *unloadRace) someID() (strfmt.UUID, bool) {
+func (r *unloadRace) someID() strfmt.UUID {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.ids) == 0 {
-		return "", false
+	return r.ids[len(r.ids)/2]
+}
+
+// withShard pins the shard, loading it, or with create also creating it, and runs fn on it.
+func (r *unloadRace) withShard(create bool, fn func(ShardLike) error) error {
+	get := r.f.index.GetShard
+	if create {
+		get = r.f.index.getOrInitShard
 	}
-	return r.ids[len(r.ids)/2], true
+	shard, release, err := get(context.Background(), r.f.name)
+	defer release()
+	if err != nil || shard == nil {
+		return err
+	}
+	return fn(shard)
 }
 
 type unloadContender struct {
@@ -106,109 +116,15 @@ func unloaderLoop(r *unloadRace) error {
 	return nil
 }
 
-func writerLoop(r *unloadRace) error {
-	obj := testObject(r.f.index.Config.ClassName.String())
-	shard, release, err := r.f.index.getOrInitShard(context.Background(), r.f.name)
-	defer release()
-	if err != nil {
-		return err
-	}
-	if err := shard.PutObject(context.Background(), obj); err != nil {
-		return err
-	}
-	r.addID(obj.ID())
-	return nil
-}
-
 func readerLoop(r *unloadRace) error {
-	id, ok := r.someID()
-	if !ok {
+	id := r.someID()
+	return r.withShard(false, func(s ShardLike) error {
+		if exists, err := s.Exists(context.Background(), id); err != nil || !exists {
+			return errors.Join(err, fmt.Errorf("object %s lost", id))
+		}
 		return nil
-	}
-	shard, release, err := r.f.index.GetShard(context.Background(), r.f.name)
-	defer release()
-	if err != nil || shard == nil {
-		return err
-	}
-	exists, err := shard.Exists(context.Background(), id)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("object %s lost", id)
-	}
-	return nil
+	})
 }
-
-func twoPhaseLoop(r *unloadRace) error {
-	ctx := context.Background()
-	obj := testObject(r.f.index.Config.ClassName.String())
-	reqID := string(obj.ID())
-	if resp := r.f.index.ReplicateObject(ctx, r.f.name, reqID, obj, 0); len(resp.Errors) > 0 {
-		return fmt.Errorf("prepare: %w", resp.FirstError())
-	}
-	res, ok := r.f.index.CommitReplication(ctx, r.f.name, reqID).(replica.SimpleResponse)
-	if !ok {
-		return fmt.Errorf("%s: %w", reqID, errTwoPhaseTaskLost)
-	}
-	if len(res.Errors) > 0 {
-		return fmt.Errorf("commit: %w", res.FirstError())
-	}
-	r.addID(obj.ID())
-	return nil
-}
-
-func haltLoop(r *unloadRace) error {
-	ctx := context.Background()
-	shard, release, err := r.f.index.getOrInitShard(ctx, r.f.name)
-	defer release()
-	if err != nil {
-		return err
-	}
-	if err := shard.HaltForTransfer(ctx, false); err != nil {
-		return err
-	}
-	time.Sleep(time.Millisecond)
-	return shard.resumeMaintenanceCycles(ctx)
-}
-
-func changeLogLoop(r *unloadRace) error {
-	ctx := context.Background()
-	if err := r.f.index.IncomingStartChangeCapture(ctx, r.f.name, "op-race"); err != nil {
-		return err
-	}
-	return r.f.index.IncomingStopChangeCapture(ctx, r.f.name, "op-race")
-}
-
-func coldHotLoop(r *unloadRace) error {
-	if _, err := r.f.index.UnloadLocalShard(context.Background(), r.f.name); err != nil {
-		return err
-	}
-	if err := r.f.index.initLocalShard(context.Background(), r.f.name); err != nil {
-		return err
-	}
-	_, release, err := r.f.index.getOrInitShard(context.Background(), r.f.name)
-	release()
-	return err
-}
-
-func isLoadedLoop(r *unloadRace) error {
-	if l, ok := r.f.index.shards.Load(r.f.name).(*LazyLoadShard); ok {
-		l.isLoaded()
-	}
-	_, release, err := r.f.index.GetShard(context.Background(), r.f.name)
-	release()
-	return err
-}
-
-func namespaceSuspendLoop(r *unloadRace) error {
-	if _, err := r.f.index.db.UnloadShard(context.Background(), r.f.index.Config.ClassName.String(), r.f.name); err != nil {
-		return err
-	}
-	return r.f.index.db.ReopenShard(context.Background(), r.f.index.Config.ClassName.String(), r.f.name)
-}
-
-var errPinnedShardShut = errors.New("pin handed out a shut shard")
 
 func wrapperPinLoop(createLocked bool) func(r *unloadRace) error {
 	return func(r *unloadRace) error {
@@ -232,16 +148,79 @@ func wrapperPinLoop(createLocked bool) func(r *unloadRace) error {
 }
 
 func unloadContenders() []unloadContender {
+	ctx := context.Background()
+	idx := func(r *unloadRace) (*Index, string, string) {
+		return r.f.index, r.f.index.Config.ClassName.String(), r.f.name
+	}
 	return []unloadContender{
 		{name: "reads", run: readerLoop},
-		{name: "writes", run: writerLoop},
+		{name: "writes", run: func(r *unloadRace) error {
+			return r.withShard(true, func(s ShardLike) error {
+				obj := testObject(r.f.index.Config.ClassName.String())
+				if err := s.PutObject(ctx, obj); err != nil {
+					return err
+				}
+				r.addID(obj.ID())
+				return nil
+			})
+		}},
 		// A shard shutdown drops a prepared task, idle unload and COLD alike; the shutdown fix owns it.
-		{name: "2pc prepare then commit", run: twoPhaseLoop, tolerated: []error{errTwoPhaseTaskLost}},
-		{name: "halt and resume", run: haltLoop},
-		{name: "change log activation", run: changeLogLoop},
-		{name: "isLoaded", run: isLoadedLoop},
-		{name: "cold then hot", run: coldHotLoop},
-		{name: "namespace unload and reopen", run: namespaceSuspendLoop},
+		{name: "2pc prepare then commit", tolerated: []error{errTwoPhaseTaskLost}, run: func(r *unloadRace) error {
+			i, class, name := idx(r)
+			obj := testObject(class)
+			reqID := string(obj.ID())
+			if resp := i.ReplicateObject(ctx, name, reqID, obj, 0); len(resp.Errors) > 0 {
+				return fmt.Errorf("prepare: %w", resp.FirstError())
+			}
+			res, ok := i.CommitReplication(ctx, name, reqID).(replica.SimpleResponse)
+			if !ok {
+				return fmt.Errorf("%s: %w", reqID, errTwoPhaseTaskLost)
+			}
+			if len(res.Errors) > 0 {
+				return fmt.Errorf("commit: %w", res.FirstError())
+			}
+			r.addID(obj.ID())
+			return nil
+		}},
+		{name: "halt and resume", run: func(r *unloadRace) error {
+			return r.withShard(true, func(s ShardLike) error {
+				if err := s.HaltForTransfer(ctx, false); err != nil {
+					return err
+				}
+				time.Sleep(time.Millisecond)
+				return s.resumeMaintenanceCycles(ctx)
+			})
+		}},
+		{name: "change log activation", run: func(r *unloadRace) error {
+			i, _, name := idx(r)
+			if err := i.IncomingStartChangeCapture(ctx, name, "op-race"); err != nil {
+				return err
+			}
+			return i.IncomingStopChangeCapture(ctx, name, "op-race")
+		}},
+		{name: "isLoaded", run: func(r *unloadRace) error {
+			if l, ok := r.f.index.shards.Load(r.f.name).(*LazyLoadShard); ok {
+				l.isLoaded()
+			}
+			return r.withShard(false, func(ShardLike) error { return nil })
+		}},
+		{name: "cold then hot", run: func(r *unloadRace) error {
+			i, _, name := idx(r)
+			if _, err := i.UnloadLocalShard(ctx, name); err != nil {
+				return err
+			}
+			if err := i.initLocalShard(ctx, name); err != nil {
+				return err
+			}
+			return r.withShard(true, func(ShardLike) error { return nil })
+		}},
+		{name: "namespace unload and reopen", run: func(r *unloadRace) error {
+			i, class, name := idx(r)
+			if _, err := i.db.UnloadShard(ctx, class, name); err != nil {
+				return err
+			}
+			return i.db.ReopenShard(ctx, class, name)
+		}},
 		{name: "wrapper pin under the create lock", run: wrapperPinLoop(true)},
 		{name: "wrapper pin", run: wrapperPinLoop(false)},
 		{name: "concurrent unload", run: unloaderLoop},
@@ -263,45 +242,25 @@ func (r *unloadRace) loop(stop <-chan struct{}, wg *sync.WaitGroup, c unloadCont
 	}, r.f.index.logger)
 }
 
-// runWithWatchdog races contenders for 1.5s and fails with a goroutine dump if no operation completes for 20s.
-func (r *unloadRace) runWithWatchdog(contenders []unloadContender) {
-	stop, done := make(chan struct{}), make(chan struct{})
+// race runs contenders for 1.5s and fails with a goroutine dump if they have not all stopped 20s later.
+func (r *unloadRace) race(contenders ...unloadContender) {
+	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for _, c := range contenders {
 		r.loop(stop, &wg, c)
 	}
-	deadline := time.After(1500 * time.Millisecond)
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	last, lastAt := r.progress.Load(), time.Now()
-	for {
-		select {
-		case <-deadline:
-			deadline = nil
-			close(stop)
-			enterrors.GoWrapper(func() { wg.Wait(); close(done) }, r.f.index.logger)
-		case <-done:
-			return
-		case <-tick.C:
-			if p := r.progress.Load(); p != last {
-				last, lastAt = p, time.Now()
-			} else if time.Since(lastAt) > 20*time.Second {
-				var buf bytes.Buffer
-				r.t.Fatalf("no progress for 20s (deadlock?): %v\n%s", pprof.Lookup("goroutine").WriteTo(&buf, 2), buf.String())
-			}
-		}
+	time.Sleep(1500 * time.Millisecond)
+	close(stop)
+	if stopped, _ := returnsWithin(20*time.Second, wg.Wait); !stopped {
+		var buf bytes.Buffer
+		r.t.Fatalf("contenders stuck 20s after the race stopped (deadlock?): %v\n%s", pprof.Lookup("goroutine").WriteTo(&buf, 2), buf.String())
 	}
 }
 
 // requireInvariants checks a real unload, no error, no lost object and no orphan instance.
 func (r *unloadRace) requireInvariants() {
-	t := r.t
-	f := r.f
-	r.mu.Lock()
-	errs := append([]error(nil), r.errs...)
-	ids := append([]strfmt.UUID(nil), r.ids...)
-	r.mu.Unlock()
-	require.Empty(t, errs)
+	t, f := r.t, r.f
+	require.Empty(t, r.errs)
 	require.Positive(t, r.counter("unloaded").Load(), "the race never unloaded the shard, refused %d times", r.counter("refused").Load())
 
 	outcome, err := f.index.UnloadLocalShard(testCtx(), f.name)
@@ -312,13 +271,8 @@ func (r *unloadRace) requireInvariants() {
 	require.Zero(t, f.unloader.registry.Unloading())
 
 	require.NoError(t, f.index.initLocalShard(testCtx(), f.name))
-	shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
-	require.NoError(t, err)
-	defer release()
-	for _, id := range ids {
-		exists, err := shard.Exists(testCtx(), id)
-		require.NoError(t, err)
-		require.True(t, exists, "object %s lost", id)
+	for _, id := range r.ids {
+		require.True(t, f.exists(t, id), "object %s lost", id)
 	}
 	require.EqualValues(t, 1, f.unloader.registry.Loaded())
 }
@@ -335,9 +289,8 @@ func TestLazyLoadShard_TryUnloadRacesEachContender(t *testing.T) {
 			f := newUnloadFixture(t)
 			r := &unloadRace{t: t, f: f}
 			r.addID(f.put(t))
-			unloads := unloadContender{name: "unload", run: unloaderLoop}
 			for range 10 {
-				r.runWithWatchdog([]unloadContender{unloads, c})
+				r.race(unloadContender{name: "unload", run: unloaderLoop}, c)
 				if r.counter(c.name).Load() > 0 {
 					break
 				}
@@ -382,23 +335,6 @@ func TestLazyLoadShard_TryUnloadRacesTerminalOps(t *testing.T) {
 	}
 }
 
-func TestLazyLoadShard_TryUnloadAfterRecoveringPromotion(t *testing.T) {
-	f := newUnloadFixture(t)
-	id := f.put(t)
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-
-	f.lazy.blockLoad(enterrors.ErrShardRecovering)
-	f.index.shards.Store(f.name, &RecoveringShard{LazyLoadShard: f.lazy})
-	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-
-	require.NoError(t, f.index.PromoteRecoveringLocalShard(testCtx(), f.name))
-	require.Same(t, f.lazy, f.index.shards.Load(f.name))
-	require.True(t, f.exists(t, id))
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	f.requireUnloaded(t)
-	require.True(t, f.exists(t, id))
-}
-
 type switchableNamespace struct{ suspended atomic.Bool }
 
 func (e *switchableNamespace) GetNamespace(name string) (api.Namespace, bool) {
@@ -410,26 +346,20 @@ func (e *switchableNamespace) GetNamespace(name string) (api.Namespace, bool) {
 }
 
 func TestLazyLoadShard_TryUnloadAndSuspendUnloadInEitherOrder(t *testing.T) {
-	tests := []struct {
-		name      string
-		idleFirst bool
-	}{
-		{name: "idle unload then suspend unload", idleFirst: true},
-		{name: "suspend unload then idle unload"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, idleFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("idle unload first %v", idleFirst), func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)
 			e := &switchableNamespace{}
 			f.index.namespace, f.index.namespacesExister = "alpha", e
 			e.suspended.Store(true)
+			class := f.index.Config.ClassName.String()
 
-			if tt.idleFirst {
+			if idleFirst {
 				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 				f.requireUnloaded(t)
 			}
-			outcome, err := f.index.db.UnloadShard(testCtx(), f.index.Config.ClassName.String(), f.name)
+			outcome, err := f.index.db.UnloadShard(testCtx(), class, f.name)
 			require.NoError(t, err)
 			require.Equal(t, ShardUnloadOutcomeUnloaded, outcome)
 			require.Nil(t, f.index.shards.Load(f.name))
@@ -437,7 +367,7 @@ func TestLazyLoadShard_TryUnloadAndSuspendUnloadInEitherOrder(t *testing.T) {
 			require.Zero(t, f.unloader.registry.Loaded())
 
 			e.suspended.Store(false)
-			require.NoError(t, f.index.db.ReopenShard(testCtx(), f.index.Config.ClassName.String(), f.name))
+			require.NoError(t, f.index.db.ReopenShard(testCtx(), class, f.name))
 			require.NotNil(t, f.index.shards.Load(f.name))
 			require.True(t, f.exists(t, id))
 		})

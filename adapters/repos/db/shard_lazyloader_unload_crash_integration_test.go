@@ -26,7 +26,6 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -42,13 +41,7 @@ func (c crashImageVectorIndex) Shutdown(ctx context.Context) error {
 	return err
 }
 
-type crashImageRepo struct {
-	repo  *DB
-	index *Index
-	shard string
-}
-
-func openCrashImageRepo(t *testing.T, root string, state *sharding.State, class *models.Class) crashImageRepo {
+func openCrashImageShard(t *testing.T, root string, state *sharding.State, class *models.Class) (*LazyLoadShard, ShardLike, func()) {
 	t.Helper()
 	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, state, true, -1,
 		func(c *Config) { c.RootPath = root }, withShardUnloader(newFakeShardUnloader()))
@@ -56,19 +49,12 @@ func openCrashImageRepo(t *testing.T, root string, state *sharding.State, class 
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 	require.NoError(t, migrator.AddClass(testCtx(), class))
 	index := repo.GetIndex(testCtx(), schema.ClassName(class.Class))
-	require.NotNil(t, index)
-	r := crashImageRepo{repo: repo, index: index}
-	require.NoError(t, index.ForEachShard(func(name string, _ ShardLike) error { r.shard = name; return nil }))
-	require.NotEmpty(t, r.shard)
-	return r
-}
-
-func (r crashImageRepo) withShard(t *testing.T, fn func(ShardLike)) {
-	t.Helper()
-	shard, release, err := r.index.GetShard(testCtx(), r.shard)
+	var lazy *LazyLoadShard
+	require.NoError(t, index.ForEachShard(func(_ string, s ShardLike) error { lazy, _ = s.(*LazyLoadShard); return nil }))
+	require.NotNil(t, lazy)
+	shard, release, err := index.GetShard(testCtx(), lazy.Name())
 	require.NoError(t, err)
-	defer release()
-	fn(shard)
+	return lazy, shard, release
 }
 
 func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.T) {
@@ -90,26 +76,22 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 		t.Run(tt.name, func(t *testing.T) {
 			class := newClassWithWarmProp("CrashImage")
 			root, crashRoot, state := t.TempDir(), filepath.Join(t.TempDir(), "crash"), singleShardState()
-			live := openCrashImageRepo(t, root, state, class)
-
+			lazy, s, release := openCrashImageShard(t, root, state, class)
 			var kept, deleted []strfmt.UUID
-			live.withShard(t, func(s ShardLike) {
-				for i := range 40 {
-					obj := testObject(class.Class)
-					obj.Object.Properties = map[string]any{"warm": "acknowledged"}
-					obj.Vector = []float32{rand.Float32(), rand.Float32(), rand.Float32(), rand.Float32()}
-					require.NoError(t, s.PutObject(testCtx(), obj))
-					if i%4 == 0 {
-						require.NoError(t, s.DeleteObject(testCtx(), obj.ID(), time.Now()))
-						deleted = append(deleted, obj.ID())
-						continue
-					}
+			for i := range 40 {
+				obj := testObject(class.Class)
+				obj.Object.Properties = map[string]any{"warm": "acknowledged"}
+				obj.Vector = []float32{rand.Float32(), rand.Float32(), rand.Float32(), rand.Float32()}
+				require.NoError(t, s.PutObject(testCtx(), obj))
+				if i%4 == 0 {
+					require.NoError(t, s.DeleteObject(testCtx(), obj.ID(), time.Now()))
+					deleted = append(deleted, obj.ID())
+				} else {
 					kept = append(kept, obj.ID())
 				}
-			})
+			}
+			release()
 
-			lazy, ok := live.index.shards.Load(live.shard).(*LazyLoadShard)
-			require.True(t, ok)
 			imaged := false
 			image := func() {
 				require.False(t, imaged, "one crash image per unload")
@@ -122,27 +104,19 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 				image()
 			}
 
-			restarted := openCrashImageRepo(t, crashRoot, state, class)
-			restarted.withShard(t, func(s ShardLike) {
-				for _, id := range kept {
-					obj, err := s.ObjectByID(testCtx(), id, nil, additional.Properties{})
-					require.NoError(t, err)
-					require.NotNil(t, obj, "acknowledged write %s lost", id)
-					requireWarmProp(t, obj)
-				}
-				for _, id := range deleted {
-					ok, err := s.Exists(testCtx(), id)
-					require.NoError(t, err)
-					require.False(t, ok, "acknowledged delete %s resurrected", id)
-				}
-			})
+			_, s, release = openCrashImageShard(t, crashRoot, state, class)
+			defer release()
+			for _, id := range kept {
+				obj, err := s.ObjectByID(testCtx(), id, nil, additional.Properties{})
+				require.NoError(t, err)
+				require.NotNil(t, obj, "acknowledged write %s lost", id)
+				require.Equal(t, map[string]any{"warm": "acknowledged"}, obj.Object.Properties)
+			}
+			for _, id := range deleted {
+				ok, err := s.Exists(testCtx(), id)
+				require.NoError(t, err)
+				require.False(t, ok, "acknowledged delete %s resurrected", id)
+			}
 		})
 	}
-}
-
-func requireWarmProp(t *testing.T, obj *storobj.Object) {
-	t.Helper()
-	props, ok := obj.Object.Properties.(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "acknowledged", props["warm"])
 }

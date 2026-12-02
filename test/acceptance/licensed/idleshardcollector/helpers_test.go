@@ -9,10 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-// Package idleshardcollector holds the end-to-end tests of the licensed idle shard
-// collector: every knob is set through the runtime overrides file, loaded
-// shards are read from the unloader's gauges, and every workload checks that
-// no request fails and no write is lost while shards unload.
+// Package idleshardcollector holds the end-to-end tests of the licensed idle shard collector.
 package idleshardcollector
 
 import (
@@ -64,16 +61,11 @@ const (
 	gaugeStable = 1500 * time.Millisecond
 )
 
-// overrides makes the collector check every second; an empty idle ttl leaves idle unloading off.
+// overrides makes the collector check every second.
 func overrides(ttl string) []byte {
-	y := "idle_shard_collector_check_interval: 1s\n"
-	if ttl != "" {
-		y += "idle_shard_collector_idle_ttl: " + ttl + "\n"
-	}
-	return []byte(y)
+	return []byte("idle_shard_collector_check_interval: 1s\nidle_shard_collector_idle_ttl: " + ttl + "\n")
 }
 
-// newCompose is a cluster whose knobs come only from the runtime overrides file.
 func newCompose(t *testing.T, licensed bool, nodeCount int, ttl string) *docker.Compose {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime-overrides.yaml")
@@ -94,7 +86,6 @@ func newCompose(t *testing.T, licensed bool, nodeCount int, ttl string) *docker.
 	return b
 }
 
-// start brings the compose up and tears it down with the test, dumping logs on failure.
 func start(ctx context.Context, t *testing.T, b *docker.Compose) *docker.DockerCompose {
 	t.Helper()
 	compose, err := b.Start(ctx)
@@ -121,28 +112,11 @@ func newClient(uri string) *apiclient.Weaviate {
 	return apiclient.New(httptransport.New(uri, "/v1", []string{"http"}), strfmt.Default)
 }
 
-func newGRPCClient(t *testing.T, uri string) pb.WeaviateClient {
-	t.Helper()
-	conn, err := helper.CreateGrpcConnectionClient(uri)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
-	return helper.CreateGrpcWeaviateClient(conn)
-}
-
-// setIdleTTL rewrites the overrides file on every node; callers wait on the gauge for the reload.
-func setIdleTTL(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount int, ttl string) {
+// setOverrides rewrites the overrides file on every node; callers wait on the gauge for the reload.
+func setOverrides(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount int, ttl string) {
 	t.Helper()
 	for i := 1; i <= nodeCount; i++ {
 		require.NoError(t, compose.GetWeaviateNode(i).Container().CopyToContainer(ctx, overrides(ttl), overridesPath, 0o644))
-	}
-}
-
-// setIdleTTLAndMaxShardObjects is setIdleTTL that also sets max_shard_objects.
-func setIdleTTLAndMaxShardObjects(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount int, ttl string, maxObjects int) {
-	t.Helper()
-	y := append(overrides(ttl), []byte("idle_shard_collector_max_shard_objects: "+strconv.Itoa(maxObjects)+"\n")...)
-	for i := 1; i <= nodeCount; i++ {
-		require.NoError(t, compose.GetWeaviateNode(i).Container().CopyToContainer(ctx, y, overridesPath, 0o644))
 	}
 }
 
@@ -197,31 +171,31 @@ func eventuallyLoaded(ctx context.Context, t *testing.T, compose *docker.DockerC
 	}, 2*time.Minute, 250*time.Millisecond, msg)
 }
 
-// loadedShards reads node's shard load states from the verbose nodes API, which pins every loaded shard it reports.
-func loadedShards(ctx context.Context, cl *apiclient.Weaviate, class, node string) (map[string]bool, error) {
+// nodeShards reads node's shards from the verbose nodes API, which pins every loaded shard it reports.
+func nodeShards(ctx context.Context, cl *apiclient.Weaviate, class, node string) (map[string]models.NodeShardStatus, error) {
 	out := verbosity.OutputVerbose
 	resp, err := cl.Nodes.NodesGetClass(nodes.NewNodesGetClassParams().WithContext(ctx).WithClassName(class).WithOutput(&out), nil)
 	if err != nil {
 		return nil, err
 	}
-	shards := map[string]bool{}
+	shards := map[string]models.NodeShardStatus{}
 	for _, n := range resp.Payload.Nodes {
 		for _, s := range n.Shards {
 			if n.Name == node {
-				shards[s.Name] = s.Loaded
+				shards[s.Name] = *s
 			}
 		}
 	}
 	return shards, nil
 }
 
-// shardReport is what the shards status endpoint and the verbose nodes API report for a single-shard collection's shard on node.
 type shardReport struct {
 	Status      string
 	ObjectCount int64
 	Loaded      bool
 }
 
+// singleShardReport is what the shards status endpoint and the verbose nodes API report for a single-shard class on node.
 func singleShardReport(ctx context.Context, cl *apiclient.Weaviate, class, node string) (shardReport, error) {
 	statuses, err := cl.Schema.SchemaObjectsShardsGet(schema.NewSchemaObjectsShardsGetParams().WithContext(ctx).WithClassName(class), nil)
 	if err != nil {
@@ -230,87 +204,59 @@ func singleShardReport(ctx context.Context, cl *apiclient.Weaviate, class, node 
 	if len(statuses.Payload) != 1 {
 		return shardReport{}, fmt.Errorf("%s has %d shards, want 1", class, len(statuses.Payload))
 	}
-	out := verbosity.OutputVerbose
-	resp, err := cl.Nodes.NodesGetClass(nodes.NewNodesGetClassParams().WithContext(ctx).WithClassName(class).WithOutput(&out), nil)
-	if err != nil {
-		return shardReport{}, err
-	}
-	r := shardReport{Status: statuses.Payload[0].PerNodeStatus[node]}
-	for _, n := range resp.Payload.Nodes {
-		for _, s := range n.Shards {
-			if n.Name == node && s.Name == statuses.Payload[0].Name {
-				r.ObjectCount, r.Loaded = s.ObjectCount, s.Loaded
-			}
-		}
-	}
-	return r, nil
+	shards, err := nodeShards(ctx, cl, class, node)
+	s := shards[statuses.Payload[0].Name]
+	return shardReport{Status: statuses.Payload[0].PerNodeStatus[node], ObjectCount: s.ObjectCount, Loaded: s.Loaded}, err
 }
 
-func setShardStatus(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, class, status string) {
+// seedClass creates class, multi-tenant for tenantCount > 0 and single-shard otherwise, and writes perShard objects to each shard.
+func seedClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *ledger, class string, tenantCount, perShard int, rf int64, consistency *string) []string {
 	t.Helper()
-	statuses, err := cl.Schema.SchemaObjectsShardsGet(schema.NewSchemaObjectsShardsGetParams().WithContext(ctx).WithClassName(class), nil)
-	require.NoError(t, err)
-	for _, s := range statuses.Payload {
-		_, err := cl.Schema.SchemaObjectsShardsUpdate(schema.NewSchemaObjectsShardsUpdateParams().WithContext(ctx).
-			WithClassName(class).WithShardName(s.Name).WithBody(&models.ShardStatus{Status: status}), nil)
-		require.NoError(t, err)
-	}
-}
-
-func tenantNames(n int) []string {
-	names := make([]string, n)
-	for i := range names {
-		names[i] = fmt.Sprintf("t%04d", i)
-	}
-	return names
-}
-
-func vectorClass(name string, multiTenant bool, rf int64) *models.Class {
 	c := &models.Class{
-		Class:      name,
+		Class:      class,
 		Vectorizer: "none",
 		Properties: []*models.Property{
 			{Name: "owner", DataType: []string{"text"}},
 			{Name: "seq", DataType: []string{"int"}},
 		},
-		ReplicationConfig: &models.ReplicationConfig{Factor: rf},
+		ReplicationConfig: &models.ReplicationConfig{Factor: rf, DeletionStrategy: models.ReplicationConfigDeletionStrategyDeleteOnConflict},
+		ShardingConfig:    map[string]any{"desiredCount": 1},
 	}
-	if multiTenant {
-		c.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
-	} else {
-		c.ShardingConfig = map[string]any{"desiredCount": 1}
-	}
-	return c
-}
-
-func createClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, c *models.Class) {
-	t.Helper()
-	_, err := cl.Schema.SchemaObjectsCreate(schema.NewSchemaObjectsCreateParams().WithContext(ctx).WithObjectClass(c), nil)
-	require.NoError(t, err, "create class %s", c.Class)
-}
-
-func createTenants(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, class string, names []string) {
-	t.Helper()
-	for chunk := range slices.Chunk(names, 20) {
-		tenants := make([]*models.Tenant, len(chunk))
-		for i, n := range chunk {
-			tenants[i] = &models.Tenant{Name: n, ActivityStatus: models.TenantActivityStatusHOT}
+	tenants := []string{""}
+	if tenantCount > 0 {
+		c.ShardingConfig, c.MultiTenancyConfig = nil, &models.MultiTenancyConfig{Enabled: true}
+		tenants = make([]string, tenantCount)
+		for i := range tenants {
+			tenants[i] = fmt.Sprintf("t%04d", i)
 		}
-		_, err := cl.Schema.TenantsCreate(schema.NewTenantsCreateParams().WithContext(ctx).WithClassName(class).WithBody(tenants), nil)
-		require.NoError(t, err)
 	}
+	_, err := cl.Schema.SchemaObjectsCreate(schema.NewSchemaObjectsCreateParams().WithContext(ctx).WithObjectClass(c), nil)
+	require.NoError(t, err, "create class %s", class)
+	if tenantCount > 0 {
+		for chunk := range slices.Chunk(tenants, 20) {
+			body := make([]*models.Tenant, len(chunk))
+			for i, n := range chunk {
+				body[i] = &models.Tenant{Name: n, ActivityStatus: models.TenantActivityStatusHOT}
+			}
+			_, err := cl.Schema.TenantsCreate(schema.NewTenantsCreateParams().WithContext(ctx).WithClassName(class).WithBody(body), nil)
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, forEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		return writeObjects(ctx, cl, l, class, tenant, perShard, consistency)
+	}))
+	return tenants
 }
 
-func setTenantStatus(ctx context.Context, cl *apiclient.Weaviate, class, status string, names ...string) error {
-	tenants := make([]*models.Tenant, len(names))
-	for i, n := range names {
-		tenants[i] = &models.Tenant{Name: n, ActivityStatus: status}
+func forEachTenant(ctx context.Context, tenants []string, fn func(ctx context.Context, tenant string) error) error {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(8)
+	for _, tenant := range tenants {
+		g.Go(func() error { return fn(gctx, tenant) })
 	}
-	_, err := cl.Schema.TenantsUpdate(schema.NewTenantsUpdateParams().WithContext(ctx).WithClassName(class).WithBody(tenants), nil)
-	return err
+	return g.Wait()
 }
 
-// requireAllHot fails unless the class has want tenants, every one HOT.
 func requireAllHot(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, class string, want int) {
 	t.Helper()
 	resp, err := cl.Schema.TenantsGet(schema.NewTenantsGetParams().WithContext(ctx).WithClassName(class), nil)
@@ -399,97 +345,67 @@ func readObject(ctx context.Context, cl *apiclient.Weaviate, class, tenant strin
 	return nil
 }
 
-// verify checks every acknowledged object reads back and every shard lists only its own objects, each once;
-// exact also forbids objects whose write was never acknowledged, which is what catches a resurrected delete.
+// matchAcked fails on an acknowledged ID missing from found; exact also fails on unacknowledged ones, which catches a resurrected delete.
+func matchAcked(what string, found map[strfmt.UUID]bool, acked []strfmt.UUID, exact bool) error {
+	if exact && len(found) != len(acked) {
+		return fmt.Errorf("%s returns %d objects, %d acknowledged", what, len(found), len(acked))
+	}
+	for _, id := range acked {
+		if !found[id] {
+			return fmt.Errorf("%s misses acknowledged %s", what, id)
+		}
+	}
+	return nil
+}
+
+// verify lists every shard over REST and requires each object once, with its own properties.
 func verify(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *ledger, class string, tenants []string, exact bool) {
 	t.Helper()
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for _, tenant := range tenants {
-		g.Go(func() error {
-			limit := int64(listLimit)
-			resp, err := cl.Objects.ObjectsList(objects.NewObjectsListParams().WithContext(gctx).WithClass(&class).
-				WithTenant(tenantPtr(tenant)).WithLimit(&limit), nil)
-			if err != nil {
-				return fmt.Errorf("list %s/%s: %w", class, tenant, err)
+	require.NoError(t, forEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		limit := int64(listLimit)
+		resp, err := cl.Objects.ObjectsList(objects.NewObjectsListParams().WithContext(ctx).WithClass(&class).
+			WithTenant(tenantPtr(tenant)).WithLimit(&limit), nil)
+		if err != nil {
+			return fmt.Errorf("list %s/%s: %w", class, tenant, err)
+		}
+		listed := map[strfmt.UUID]bool{}
+		for _, o := range resp.Payload.Objects {
+			if props, ok := o.Properties.(map[string]any); listed[o.ID] || !ok || props["owner"] != tenant {
+				return fmt.Errorf("%s/%s lists %s twice or with foreign properties %v", class, tenant, o.ID, o.Properties)
 			}
-			listed := map[strfmt.UUID]bool{}
-			for _, o := range resp.Payload.Objects {
-				if props, ok := o.Properties.(map[string]any); listed[o.ID] || !ok || props["owner"] != tenant {
-					return fmt.Errorf("%s/%s lists %s twice or with foreign properties %v", class, tenant, o.ID, o.Properties)
-				}
-				listed[o.ID] = true
-			}
-			acked := l.ids(class, tenant)
-			if exact && len(listed) != len(acked) {
-				return fmt.Errorf("%s/%s holds %d objects, %d acknowledged", class, tenant, len(listed), len(acked))
-			}
-			for _, id := range acked {
-				if !listed[id] {
-					return fmt.Errorf("%s/%s does not list acknowledged %s", class, tenant, id)
-				}
-				if err := readObject(gctx, cl, class, tenant, id, nil); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-	require.NoError(t, g.Wait())
+			listed[o.ID] = true
+		}
+		return matchAcked("list "+class+"/"+tenant, listed, l.ids(class, tenant), exact)
+	}))
 }
 
 // verifyGRPC searches every tenant over gRPC and fails unless it returns exactly its acknowledged objects.
-func verifyGRPC(ctx context.Context, t *testing.T, c pb.WeaviateClient, l *ledger, class string, tenants []string) {
+func verifyGRPC(ctx context.Context, t *testing.T, uri string, l *ledger, class string, tenants []string) {
 	t.Helper()
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for _, tenant := range tenants {
-		g.Go(func() error {
-			resp, err := c.Search(gctx, &pb.SearchRequest{
-				Collection:  class,
-				Tenant:      tenant,
-				Limit:       listLimit,
-				Metadata:    &pb.MetadataRequest{Uuid: true},
-				Properties:  &pb.PropertiesRequest{NonRefProperties: []string{"owner"}},
-				Uses_123Api: true,
-				Uses_125Api: true,
-				Uses_127Api: true,
-			})
-			if err != nil {
-				return fmt.Errorf("grpc search %s/%s: %w", class, tenant, err)
-			}
-			found := map[strfmt.UUID]bool{}
-			for _, r := range resp.GetResults() {
-				id := strfmt.UUID(r.GetMetadata().GetId())
-				if owner := r.GetProperties().GetNonRefProps().GetFields()["owner"].GetTextValue(); found[id] || owner != tenant {
-					return fmt.Errorf("grpc search %s/%s returns %s twice or owned by %q", class, tenant, id, owner)
-				}
-				found[id] = true
-			}
-			acked := l.ids(class, tenant)
-			if len(found) != len(acked) {
-				return fmt.Errorf("grpc search %s/%s returns %d objects, %d acknowledged", class, tenant, len(found), len(acked))
-			}
-			for _, id := range acked {
-				if !found[id] {
-					return fmt.Errorf("grpc search %s/%s misses acknowledged %s", class, tenant, id)
-				}
-			}
-			return nil
+	conn, err := helper.CreateGrpcConnectionClient(uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	c := helper.CreateGrpcWeaviateClient(conn)
+	require.NoError(t, forEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		resp, err := c.Search(ctx, &pb.SearchRequest{
+			Collection: class, Tenant: tenant, Limit: listLimit,
+			Metadata:    &pb.MetadataRequest{Uuid: true},
+			Properties:  &pb.PropertiesRequest{NonRefProperties: []string{"owner"}},
+			Uses_123Api: true, Uses_125Api: true, Uses_127Api: true,
 		})
-	}
-	require.NoError(t, g.Wait())
-}
-
-// seed writes perShard objects to every shard concurrently.
-func seed(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *ledger, class string, tenants []string, perShard int, consistency *string) {
-	t.Helper()
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for _, tenant := range tenants {
-		g.Go(func() error { return writeObjects(gctx, cl, l, class, tenant, perShard, consistency) })
-	}
-	require.NoError(t, g.Wait())
+		if err != nil {
+			return fmt.Errorf("grpc search %s/%s: %w", class, tenant, err)
+		}
+		found := map[strfmt.UUID]bool{}
+		for _, r := range resp.GetResults() {
+			id := strfmt.UUID(r.GetMetadata().GetId())
+			if owner := r.GetProperties().GetNonRefProps().GetFields()["owner"].GetTextValue(); found[id] || owner != tenant {
+				return fmt.Errorf("grpc search %s/%s returns %s twice or owned by %q", class, tenant, id, owner)
+			}
+			found[id] = true
+		}
+		return matchAcked("grpc search "+class+"/"+tenant, found, l.ids(class, tenant), true)
+	}))
 }
 
 // randomWorkload runs ops random reads and writes across shards; the first failure is returned.

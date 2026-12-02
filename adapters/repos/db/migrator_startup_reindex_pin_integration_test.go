@@ -70,8 +70,7 @@ type startupReindexFixture struct {
 func newStartupReindexFixture(t *testing.T, lazy bool, opts ...func(*Config)) *startupReindexFixture {
 	t.Helper()
 	ctx := testCtx()
-	shardState := singleShardState()
-	repo, migrator, fake, _ := newLazyLoadRepoWithConfig(t, shardState, lazy, -1, opts...)
+	repo, migrator, fake, _ := newLazyLoadRepoWithConfig(t, singleShardState(), lazy, -1, opts...)
 	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 	getter := &scanHookSchemaGetter{fakeSchemaGetter: fake}
 	repo.SetSchemaGetter(getter)
@@ -85,11 +84,7 @@ func newStartupReindexFixture(t *testing.T, lazy bool, opts ...func(*Config)) *s
 	index := repo.GetIndex(testCtx(), schema.ClassName(className))
 	require.NotNil(t, index)
 	f := &startupReindexFixture{migrator: migrator, index: index, getter: getter, class: className}
-	index.shards.Range(func(name string, _ ShardLike) error {
-		f.name = name
-		return nil
-	})
-	require.NotEmpty(t, f.name)
+	require.NoError(t, index.ForEachShard(func(name string, _ ShardLike) error { f.name = name; return nil }))
 
 	shard, release, err := index.GetShard(ctx, f.name)
 	require.NoError(t, err)
@@ -102,18 +97,11 @@ func newStartupReindexFixture(t *testing.T, lazy bool, opts ...func(*Config)) *s
 	return f
 }
 
-func (f *startupReindexFixture) loaded(t *testing.T) *Shard {
-	t.Helper()
-	switch s := f.index.shards.Load(f.name).(type) {
-	case *Shard:
-		return s
-	case *LazyLoadShard:
-		require.NotNil(t, s.currentShard())
-		return s.currentShard()
-	default:
-		t.Fatalf("unexpected shard type %T", s)
-		return nil
+func (f *startupReindexFixture) loaded() *Shard {
+	if lazy, ok := f.index.shards.Load(f.name).(*LazyLoadShard); ok {
+		return lazy.currentShard()
 	}
+	return f.index.shards.Load(f.name).(*Shard)
 }
 
 func (f *startupReindexFixture) requireIntact(t *testing.T) {
@@ -141,8 +129,7 @@ type startupReindexLoop struct {
 func startupReindexLoops() []startupReindexLoop {
 	return []startupReindexLoop{
 		{
-			name:  "inverted reindex",
-			setup: func(*testing.T, *startupReindexFixture) {},
+			name: "inverted reindex",
 			run: func(ctx context.Context, f *startupReindexFixture) error {
 				return f.migrator.doInvertedReindex(ctx, map[string]any{
 					"ShardInvertedReindexTask_SpecifiedIndex": map[string][]string{f.class: {"warm"}},
@@ -230,8 +217,11 @@ func TestStartupReindexPinsTheShardForTheWholeScan(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(loop.name+"/"+tt.name, func(t *testing.T) {
 				f := newStartupReindexFixture(t, tt.lazy, tt.opts...)
-				loop.setup(t, f)
-				inner := f.loaded(t)
+				if loop.setup != nil {
+					loop.setup(t, f)
+				}
+				inner := f.loaded()
+				require.NotNil(t, inner)
 				out := &midScanOutcome{}
 				hook := func() {
 					out.ran = true

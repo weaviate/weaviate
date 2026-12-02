@@ -14,19 +14,25 @@ package db
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -151,12 +157,74 @@ func replaceLegacyVectorIndex(t *testing.T, s *Shard, wrap func(VectorIndex) Vec
 	return func() { s.vectors.Replace("", orig) }
 }
 
+func (f *unloadFixture) setReindexLookup(b ShardReindexActivityLookupBuilder) func() {
+	f.index.db.SetShardReindexActivityLookup(b)
+	return func() {
+		f.index.db.SetShardReindexActivityLookup(nil)
+		f.index.db.unloadGateOnce, f.index.db.unloadGate = sync.Once{}, nil
+	}
+}
+
+func pauseFilledQueue(t *testing.T, each func(func(string, *VectorIndexQueue) error) error, fill func()) func() {
+	var q *VectorIndexQueue
+	require.NoError(t, each(func(_ string, vq *VectorIndexQueue) error { q = vq; return nil }))
+	require.NotNil(t, q)
+	require.NoError(t, q.Pause(testCtx()))
+	fill()
+	require.Positive(t, q.Size())
+	return func() {
+		q.Resume()
+		require.Eventually(t, func() bool { return q.Size() == 0 }, 10*time.Second, 10*time.Millisecond)
+	}
+}
+
+// returnsWithin runs fn on a goroutine and reports whether it returned within d; wait blocks until it has.
+func returnsWithin(d time.Duration, fn func()) (returned bool, wait func()) {
+	done := make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(done)
+		fn()
+	}, logrus.New())
+	select {
+	case <-done:
+		return true, func() {}
+	case <-time.After(d):
+		return false, func() { <-done }
+	}
+}
+
+// stampAndReleaseInRegistry pins s and, inside TryUnload just before tryShutdownIdle, records an access under ctx and releases the pin.
+func stampAndReleaseInRegistry(ctx context.Context) func(t *testing.T, f *unloadFixture, s *Shard) func() {
+	return func(t *testing.T, f *unloadFixture, s *Shard) func() {
+		require.Eventually(t, func() bool { return time.Since(accessClockEpoch) >= 3*time.Second }, 5*time.Second, 10*time.Millisecond)
+		advanceAccessClock()
+		release, err := s.preventShutdown()
+		require.NoError(t, err)
+		f.lazy.lastAccess.Store(0)
+		hook := func() {
+			f.index.recordShardAccess(ctx, f.lazy)
+			release()
+		}
+		f.unloader.onRegistry.Store(&hook)
+		return nil
+	}
+}
+
+func tryUnloadPromptly(t *testing.T, l *LazyLoadShard, req UnloadRequest) bool {
+	t.Helper()
+	var unloaded bool
+	returned, _ := returnsWithin(10*time.Second, func() { unloaded = l.TryUnload(testCtx(), req) })
+	require.True(t, returned, "TryUnload blocked instead of refusing")
+	return unloaded
+}
+
 func TestLazyLoadShard_TryUnloadClauses(t *testing.T) {
 	tests := []struct {
-		name string
-		req  UnloadRequest
-		arm  func(t *testing.T, f *unloadFixture, s *Shard) func()
-		want bool
+		name  string
+		req   UnloadRequest
+		async bool
+		arm   func(t *testing.T, f *unloadFixture, s *Shard) func()
+		want  bool
 	}{
 		{name: "idle shard unloads", want: true},
 		{name: "cold shard", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
@@ -206,17 +274,46 @@ func TestLazyLoadShard_TryUnloadClauses(t *testing.T) {
 			return func() { f.index.shards.Store(f.name, f.lazy) }
 		}},
 		{name: "not idle", req: UnloadRequest{IdleTTL: time.Hour}},
+		{name: "request stamps before its pin is released", req: UnloadRequest{IdleTTL: time.Second}, arm: stampAndReleaseInRegistry(testCtx())},
+		{name: "background work releases without a stamp", req: UnloadRequest{IdleTTL: time.Second}, arm: stampAndReleaseInRegistry(withBackgroundShardAccess(testCtx())), want: true},
 		{name: "movement source", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() { return f.setMovement(true, false) }},
 		{name: "movement target", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() { return f.setMovement(false, true) }},
 		{name: "migration held unarmed", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
 			s.migrationMirrors.holdUnarmed([]*ShardReindexTaskGeneric{{}})
 			return s.migrationMirrors.releaseHeld
 		}},
+		{name: "live reindex on the shard", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			return f.setReindexLookup(makeActivityBuilder(map[[2]string]bool{{f.index.Config.ClassName.String(), f.name}: true}))
+		}},
+		{name: "reindex task list unavailable", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			return f.setReindexLookup(unreachableActivityBuilder)
+		}},
+		{name: "vector queue holds work", async: true, arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			return pauseFilledQueue(t, s.ForEachVectorQueue, func() {
+				for _, obj := range createRandomObjects(rand.New(rand.NewSource(1)), f.index.Config.ClassName.String(), 20, 8) {
+					require.NoError(t, s.PutObject(testCtx(), obj))
+				}
+			})
+		}},
+		{name: "geo queue holds work", async: true, arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			prop := &models.Property{Name: "where", DataType: schema.DataTypeGeoCoordinates.PropString()}
+			f.schemaClass.Properties = append(f.schemaClass.Properties, prop)
+			require.NoError(t, f.index.addProperty(testCtx(), prop))
+			return pauseFilledQueue(t, s.ForEachGeoQueue, func() {
+				for i := range 20 {
+					lat, lon := float32(i), float32(i)
+					require.NoError(t, s.PutObject(testCtx(), &storobj.Object{MarshallerVersion: 1, Object: models.Object{
+						ID: strfmt.UUID(uuid.NewString()), Class: f.index.Config.ClassName.String(),
+						Properties: map[string]any{"where": &models.GeoCoordinates{Latitude: &lat, Longitude: &lon}},
+					}}))
+				}
+			})
+		}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
+			f := newUnloadFixture(t, func(c *Config) { c.AsyncIndexingEnabled = tt.async })
 			id := f.put(t)
 			s := f.lazy.currentShard()
 			before := time.Now()
@@ -259,123 +356,6 @@ func TestLazyLoadShard_TryUnloadClauses(t *testing.T) {
 	}
 }
 
-func TestLazyLoadShard_TryUnloadSeesAStampMadeBeforeThePinReleased(t *testing.T) {
-	tests := []struct {
-		name         string
-		ctx          context.Context
-		wantUnloaded bool
-	}{
-		{name: "request stamps and releases", ctx: testCtx()},
-		{name: "background work releases without a stamp", ctx: withBackgroundShardAccess(testCtx()), wantUnloaded: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			id := f.put(t)
-			s := f.lazy.currentShard()
-			require.Eventually(t, func() bool { return time.Since(accessClockEpoch) >= 3*time.Second },
-				5*time.Second, 10*time.Millisecond)
-			advanceAccessClock()
-
-			release, err := s.preventShutdown()
-			require.NoError(t, err)
-			f.lazy.lastAccess.Store(0)
-			released := false
-			hook := func() {
-				f.index.recordShardAccess(tt.ctx, f.lazy)
-				release()
-				released = true
-			}
-			f.unloader.onRegistry.Store(&hook)
-
-			require.Equal(t, tt.wantUnloaded, f.lazy.TryUnload(testCtx(), UnloadRequest{IdleTTL: time.Second}))
-			require.True(t, released)
-			require.Equal(t, !tt.wantUnloaded, f.lazy.isLoaded())
-			require.True(t, f.exists(t, id))
-		})
-	}
-}
-
-func TestLazyLoadShard_TryUnloadRefusesWhileAReindexIsLive(t *testing.T) {
-	tests := []struct {
-		name   string
-		lookup func(collection, shard string) ShardReindexActivityLookupBuilder
-	}{
-		{name: "live reindex on the shard", lookup: func(collection, shard string) ShardReindexActivityLookupBuilder {
-			return makeActivityBuilder(map[[2]string]bool{{collection, shard}: true})
-		}},
-		{name: "task list unavailable", lookup: func(string, string) ShardReindexActivityLookupBuilder { return unreachableActivityBuilder }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			f.put(t)
-			s := f.lazy.currentShard()
-			f.index.db.SetShardReindexActivityLookup(tt.lookup(f.index.Config.ClassName.String(), f.name))
-
-			require.False(t, tryUnloadPromptly(t, f.lazy, UnloadRequest{}))
-			require.Same(t, s, f.lazy.currentShard())
-			require.False(t, s.shut.Load())
-			require.EqualValues(t, 1, f.unloader.registry.Loaded())
-		})
-	}
-}
-
-func tryUnloadPromptly(t *testing.T, l *LazyLoadShard, req UnloadRequest) bool {
-	t.Helper()
-	done := make(chan bool, 1)
-	go func() { done <- l.TryUnload(testCtx(), req) }()
-	select {
-	case got := <-done:
-		return got
-	case <-time.After(10 * time.Second):
-		require.FailNow(t, "TryUnload blocked instead of refusing")
-		return false
-	}
-}
-
-func TestTryUnload_ReadOnlyStatusAcrossReload(t *testing.T) {
-	manualReadOnly := setManualStatus(storagestate.StatusReadOnly)
-	resourcePressure := func(t *testing.T, f *unloadFixture) { f.index.db.setShardsReadOnly("test") }
-	resourcesRecover := func(t *testing.T, f *unloadFixture) { f.index.db.setShardsReady() }
-	tests := []struct {
-		name          string
-		arm           func(t *testing.T, f *unloadFixture)
-		whileUnloaded func(t *testing.T, f *unloadFixture)
-		want          storagestate.Status
-	}{
-		{name: "manual READONLY survives repeated idle unloads", arm: manualReadOnly, want: storagestate.StatusReadOnly},
-		{name: "manual READY on an unloaded READONLY shard lifts it", arm: manualReadOnly, whileUnloaded: setManualStatus(storagestate.StatusReady), want: storagestate.StatusReady},
-		{name: "manual READONLY outlives a resource recovery while unloaded", arm: manualReadOnly, whileUnloaded: resourcesRecover, want: storagestate.StatusReadOnly},
-		{name: "resource pressure READONLY is re-read at load", arm: resourcePressure, want: storagestate.StatusReadOnly},
-		{name: "resource pressure READONLY lifted while unloaded loads READY", arm: resourcePressure, whileUnloaded: resourcesRecover, want: storagestate.StatusReady},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			f.put(t)
-			tt.arm(t, f)
-			for range 2 {
-				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-				f.requireUnloaded(t)
-				if tt.whileUnloaded != nil {
-					tt.whileUnloaded(t, f)
-				}
-				shard, release, err := f.index.GetShard(testCtx(), f.name)
-				require.NoError(t, err)
-				require.Equal(t, tt.want, shard.GetStatus())
-				err = shard.PutObject(testCtx(), testObject(f.index.Config.ClassName.String()))
-				release()
-				if tt.want == storagestate.StatusReadOnly {
-					require.ErrorContains(t, err, storagestate.ErrStatusReadOnly.Error())
-				} else {
-					require.NoError(t, err)
-				}
-			}
-		})
-	}
-}
-
 func setManualStatus(status storagestate.Status) func(t *testing.T, f *unloadFixture) {
 	return func(t *testing.T, f *unloadFixture) {
 		require.NoError(t, f.index.withShardForWrite(testCtx(), f.name, func(w shardWriter) error {
@@ -385,65 +365,38 @@ func setManualStatus(status storagestate.Status) func(t *testing.T, f *unloadFix
 }
 
 func TestLazyLoadShard_ReloadAfterUnloadIsObservedOnce(t *testing.T) {
-	refused := errors.New("injected memory pressure")
-	load := func(t *testing.T, f *unloadFixture) error {
+	f := newUnloadFixture(t)
+	require.NotSame(t, monitoring.GetMetrics(), f.lazy.shardOpts.promMetrics)
+	h := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "reload_after_unload_test"})
+	f.lazy.shardOpts.promMetrics.LazyShardReloadAfterUnload = h
+	observed := func() uint64 {
+		var m dto.Metric
+		require.NoError(t, h.Write(&m))
+		return m.GetHistogram().GetSampleCount()
+	}
+	load := func() error {
 		_, release, err := f.index.GetShard(testCtx(), f.name)
 		if err == nil {
 			release()
 		}
 		return err
 	}
-	tests := []struct {
-		name         string
-		run          func(t *testing.T, f *unloadFixture)
-		wantObserved uint64
-	}{
-		{name: "first load of a never unloaded shard", run: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, load(t, f))
-		}},
-		{name: "reload after an unload", wantObserved: 1, run: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, load(t, f))
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			require.NoError(t, load(t, f))
-			require.Zero(t, f.lazy.unloadedAt.Load())
-		}},
-		{name: "pin of an already loaded shard", wantObserved: 1, run: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, load(t, f))
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			require.NoError(t, load(t, f))
-			require.NoError(t, load(t, f))
-		}},
-		{name: "refused load keeps the stamp for the next load", wantObserved: 1, run: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, load(t, f))
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			refuse := func() error { return refused }
-			f.loadHook.hook.Store(&refuse)
-			require.ErrorIs(t, load(t, f), refused)
-			require.NotZero(t, f.lazy.unloadedAt.Load())
-			f.loadHook.hook.Store(nil)
-			require.NoError(t, load(t, f))
-		}},
-		{name: "every unload and reload is observed", wantObserved: 3, run: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, load(t, f))
-			for range 3 {
-				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-				require.NoError(t, load(t, f))
-			}
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			require.NotSame(t, monitoring.GetMetrics(), f.lazy.shardOpts.promMetrics)
-			h := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "reload_after_unload_test"})
-			f.lazy.shardOpts.promMetrics.LazyShardReloadAfterUnload = h
 
-			tt.run(t, f)
-
-			var m dto.Metric
-			require.NoError(t, h.Write(&m))
-			require.Equal(t, tt.wantObserved, m.GetHistogram().GetSampleCount())
-		})
+	require.NoError(t, load())
+	require.Zero(t, observed(), "a first load is no reload")
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	refused := errors.New("injected memory pressure")
+	refuse := func() error { return refused }
+	f.loadHook.hook.Store(&refuse)
+	require.ErrorIs(t, load(), refused)
+	require.NotZero(t, f.lazy.unloadedAt.Load(), "a refused load keeps the stamp for the next load")
+	f.loadHook.hook.Store(nil)
+	for want := uint64(1); want <= 3; want++ {
+		require.NoError(t, load())
+		require.NoError(t, load())
+		require.Equal(t, want, observed(), "each reload is observed once, a pin of a loaded shard never")
+		require.Zero(t, f.lazy.unloadedAt.Load())
+		require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 	}
 }
 
@@ -468,30 +421,20 @@ func TestLazyLoadShard_TryUnloadReleasesAdmissionBeforeTheStatusRead(t *testing.
 }
 
 func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
-	tests := []struct {
-		name     string
-		pinned   bool
-		wantRuns bool
-	}{
-		{name: "pinned", pinned: true},
-		{name: "unpinned", wantRuns: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			f.put(t)
-			s := f.lazy.currentShard()
-			if tt.pinned {
-				release, err := s.preventShutdown()
-				require.NoError(t, err)
-				defer release()
-			}
-			ran := false
-			unloaded, err := s.tryShutdownIdle(testCtx(), func() bool { ran = true; return false }, nil)
-			require.NoError(t, err)
-			require.False(t, unloaded)
-			require.Equal(t, tt.wantRuns, ran, "the idle check runs only once the in-use check passed")
-			require.False(t, s.shut.Load())
-		})
+	f := newUnloadFixture(t)
+	f.put(t)
+	s := f.lazy.currentShard()
+	release, err := s.preventShutdown()
+	require.NoError(t, err)
+	for _, pinned := range []bool{true, false} {
+		if !pinned {
+			release()
+		}
+		ran := false
+		unloaded, err := s.tryShutdownIdle(testCtx(), func() bool { ran = true; return false }, nil)
+		require.NoError(t, err)
+		require.False(t, unloaded)
+		require.Equal(t, !pinned, ran, "the idle check runs only once the in-use check passed")
+		require.False(t, s.shut.Load())
 	}
 }

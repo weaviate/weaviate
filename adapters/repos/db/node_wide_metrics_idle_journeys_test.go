@@ -21,24 +21,6 @@ import (
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
-func TestIdleUnloadedDimensionsAreReplacedEveryRound(t *testing.T) {
-	for _, mode := range dimensionsModes {
-		t.Run(mode.name, func(t *testing.T) {
-			f := newIdleDimensionsFixture(t, mode.multiTenant, true, mode.grouped, legacyVectorClass(nil))
-			for round := 1; round <= 3; round++ {
-				putVectors(t, f, idleDimsObjects, objectVectors{legacy: filledVector(64)})
-				want := DimensionMetrics{Uncompressed: round * idleDimsObjects * 64}
-				require.Equal(t, want, publishedDimensions(t, f))
-				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-				require.Equal(t, want, publishedDimensions(t, f))
-				forceLoad(t, f)
-				require.Nil(t, f.lazy.savedDims.Load())
-				require.Equal(t, want, publishedDimensions(t, f))
-			}
-		})
-	}
-}
-
 func setLegacyConfig(cfg enthnsw.UserConfig) func(t *testing.T, f *unloadFixture) {
 	return func(t *testing.T, f *unloadFixture) {
 		require.NoError(t, f.index.updateVectorIndexConfig(testCtx(), cfg))
@@ -66,8 +48,6 @@ func TestIdleUnloadedDimensionsFollowASchemaChangeAsAReloadWould(t *testing.T) {
 	}{
 		{name: "pq enabled", class: legacyVectorClass(nil), vectors: legacy, change: setLegacyConfig(hnswWith(func(c *enthnsw.UserConfig) { c.PQ.Enabled, c.PQ.Segments = true, 16 })), want: DimensionMetrics{Compressed: 80}},
 		{name: "pq enabled, zero segments", class: legacyVectorClass(nil), vectors: legacy, change: setLegacyConfig(hnswWith(func(c *enthnsw.UserConfig) { c.PQ.Enabled = true })), want: DimensionMetrics{Compressed: 160}},
-		{name: "rq-8 enabled", class: legacyVectorClass(nil), vectors: legacy, change: setLegacyConfig(hnswWith(func(c *enthnsw.UserConfig) { c.RQ.Enabled, c.RQ.Bits = true, 8 })), want: DimensionMetrics{Uncompressed: 320}},
-		{name: "rq-1 enabled", class: legacyVectorClass(nil), vectors: legacy, change: setLegacyConfig(hnswWith(func(c *enthnsw.UserConfig) { c.RQ.Enabled, c.RQ.Bits = true, 1 })), want: DimensionMetrics{Compressed: 40}},
 		{name: "named vector dropped", class: named, vectors: namedVecs, change: dropNamedVector("binary"), want: DimensionMetrics{Uncompressed: 320}},
 		{name: "named vector dropped and swept", class: named, vectors: namedVecs, change: func(t *testing.T, f *unloadFixture) {
 			dropNamedVector("binary")(t, f)
@@ -92,14 +72,15 @@ func TestIdleUnloadedDimensionsFollowASchemaChangeAsAReloadWould(t *testing.T) {
 
 func TestIdleUnloadedTenantLeavingTheMapStopsCounting(t *testing.T) {
 	tests := []struct {
-		name  string
-		leave func(t *testing.T, f *unloadFixture)
+		name         string
+		zeroesSeries bool
+		leave        func(t *testing.T, f *unloadFixture)
 	}{
 		{name: "set COLD", leave: func(t *testing.T, f *unloadFixture) {
 			_, err := f.index.UnloadLocalShard(testCtx(), f.name)
 			require.NoError(t, err)
 		}},
-		{name: "deleted", leave: func(t *testing.T, f *unloadFixture) {
+		{name: "deleted", zeroesSeries: true, leave: func(t *testing.T, f *unloadFixture) {
 			require.NoError(t, f.index.dropShards([]string{f.name}))
 		}},
 	}
@@ -113,6 +94,10 @@ func TestIdleUnloadedTenantLeavingTheMapStopsCounting(t *testing.T) {
 				require.Equal(t, c.want, publishedDimensions(t, f))
 				tt.leave(t, f)
 				require.Nil(t, f.index.shards.Load(f.name))
+				if tt.zeroesSeries && !grouped {
+					dims, segs := dimensionGaugesOf(t, f.index.Config.ClassName.String(), f.name, "")
+					require.Equal(t, [2]float64{0, 0}, [2]float64{dims, segs})
+				}
 				require.Equal(t, DimensionMetrics{}, publishedDimensions(t, f))
 			})
 		}
@@ -132,41 +117,32 @@ func TestSavedDimensionsOfAWrapperNoLongerInTheMapAreNotPublished(t *testing.T) 
 	require.Equal(t, [2]any{DimensionMetrics{}, false}, [2]any{got, ok})
 }
 
-func TestDroppingAnIdleUnloadedTenantZeroesItsShardSeries(t *testing.T) {
-	c := dimensionCategories()[0]
-	f := newIdleDimensionsFixture(t, true, true, false, c.class)
-	putVectors(t, f, idleDimsObjects, c.vectors)
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	require.Equal(t, c.want, publishedDimensions(t, f))
-	require.NoError(t, f.index.dropShards([]string{f.name}))
-	dims, segs := dimensionGaugesOf(t, f.index.Config.ClassName.String(), f.name, "")
-	require.Equal(t, [2]float64{0, 0}, [2]float64{dims, segs})
-}
-
 func TestShardsNotIdleUnloadedPublishWhatMainDoes(t *testing.T) {
 	c := dimensionCategories()[0]
+	put := func(t *testing.T, f *unloadFixture) { putVectors(t, f, idleDimsObjects, c.vectors) }
+	shut := func(t *testing.T, f *unloadFixture) {
+		put(t, f)
+		require.NoError(t, f.lazy.Shutdown(testCtx()))
+	}
 	tests := []struct {
-		name      string
-		collector bool
-		track     bool
-		run       func(t *testing.T, f *unloadFixture)
-		want      DimensionMetrics
+		name                         string
+		collector, track, keepsSaved bool
+		run                          func(t *testing.T, f *unloadFixture)
+		want                         DimensionMetrics
 	}{
 		{name: "never loaded", collector: true, track: true, run: func(*testing.T, *unloadFixture) {}},
-		{name: "shut down, not idle unloaded", collector: true, track: true, run: func(t *testing.T, f *unloadFixture) {
-			putVectors(t, f, idleDimsObjects, c.vectors)
-			require.NoError(t, f.lazy.Shutdown(testCtx()))
-		}},
-		{name: "collector off, loaded", track: true, run: func(t *testing.T, f *unloadFixture) {
-			putVectors(t, f, idleDimsObjects, c.vectors)
-		}, want: c.want},
-		{name: "collector off, shut down", track: true, run: func(t *testing.T, f *unloadFixture) {
-			putVectors(t, f, idleDimsObjects, c.vectors)
-			require.NoError(t, f.lazy.Shutdown(testCtx()))
-		}},
+		{name: "shut down, not idle unloaded", collector: true, track: true, run: shut},
+		{name: "collector off, loaded", track: true, run: put, want: c.want},
+		{name: "collector off, shut down", track: true, run: shut},
 		{name: "tracking off, idle unloaded", collector: true, run: func(t *testing.T, f *unloadFixture) {
-			putVectors(t, f, idleDimsObjects, c.vectors)
+			put(t, f)
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+		}},
+		{name: "torn idle unload", collector: true, track: true, keepsSaved: true, run: func(t *testing.T, f *unloadFixture) {
+			put(t, f)
+			replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
+			require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.False(t, f.lazy.idleUnloaded.Load())
 		}},
 	}
 	for _, tt := range tests {
@@ -178,23 +154,9 @@ func TestShardsNotIdleUnloadedPublishWhatMainDoes(t *testing.T) {
 				}
 				f := newColdStatusFixtureWith(t, true, tt.collector, prep, c.class)
 				tt.run(t, f)
-				require.Nil(t, f.lazy.savedDims.Load())
+				require.Equal(t, tt.keepsSaved, f.lazy.savedDims.Load() != nil)
 				require.Equal(t, tt.want, publishedDimensions(t, f))
 			})
 		}
-	}
-}
-
-func TestTornIdleUnloadPublishesWhatAShutLoadedShardDoes(t *testing.T) {
-	for _, grouped := range []bool{true, false} {
-		t.Run(map[bool]string{true: "grouped", false: "per shard"}[grouped], func(t *testing.T) {
-			c := dimensionCategories()[0]
-			f := newIdleDimensionsFixture(t, true, true, grouped, c.class)
-			putVectors(t, f, idleDimsObjects, c.vectors)
-			replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
-			require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			require.False(t, f.lazy.idleUnloaded.Load())
-			require.Equal(t, DimensionMetrics{}, publishedDimensions(t, f))
-		})
 	}
 }

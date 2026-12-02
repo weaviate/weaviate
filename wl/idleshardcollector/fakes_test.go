@@ -13,6 +13,7 @@ package idleshardcollector
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -112,12 +113,7 @@ func (r *fakeRegistry) load() *fakeShard {
 func (r *fakeRegistry) remove(f *fakeShard) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i, s := range r.shards {
-		if s == f {
-			r.shards = append(r.shards[:i], r.shards[i+1:]...)
-			return
-		}
-	}
+	r.shards = slices.DeleteFunc(r.shards, func(s *fakeShard) bool { return s == f })
 }
 
 func (r *fakeRegistry) Loaded() int64 {

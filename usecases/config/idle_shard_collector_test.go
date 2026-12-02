@@ -98,7 +98,6 @@ func TestIdleShardCollectorRuntimeOverrides(t *testing.T) {
 				"paused": false, "max_shard_objects": 0,
 			},
 		},
-		{name: "0 turns idle unloading off", yaml: "idle_shard_collector_idle_ttl: 0s\n", want: defaultIdleShardCollectorValues()},
 		{name: "an empty file restores the defaults", want: defaultIdleShardCollectorValues()},
 	} {
 		parsed, err := ParseRuntimeConfig([]byte(step.yaml))

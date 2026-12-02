@@ -89,7 +89,6 @@ type fastPathResult struct {
 	err   error
 }
 
-// runFastPathOp runs op and reports the shard the wrapper holds once it returned.
 func runFastPathOp(f *unloadFixture, op fastPathOp, id strfmt.UUID) <-chan fastPathResult {
 	done := make(chan fastPathResult, 1)
 	enterrors.GoWrapper(func() {
@@ -99,14 +98,18 @@ func runFastPathOp(f *unloadFixture, op fastPathOp, id strfmt.UUID) <-chan fastP
 	return done
 }
 
-func TestLazyLoadShard_LoadedWrapperServesWhileItsMutexIsHeld(t *testing.T) {
+func TestLazyLoadShard_LoadedWrapperSkipsItsMutexUnlessAnUnloadDecides(t *testing.T) {
 	for _, op := range append(fastPathOps(), readOnlyFastPathOps()...) {
 		t.Run(op.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)
 			loaded := f.lazy.currentShard()
-
-			t.Cleanup(f.lazy.blockLoading())
+			f.lazy.mutex.Lock()
+			undo := sync.OnceFunc(func() {
+				f.lazy.unloadPhase.Store(unloadPhaseNone)
+				f.lazy.mutex.Unlock()
+			})
+			t.Cleanup(undo)
 			select {
 			case r := <-runFastPathOp(f, op, id):
 				require.NoError(t, r.err)
@@ -114,51 +117,8 @@ func TestLazyLoadShard_LoadedWrapperServesWhileItsMutexIsHeld(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				require.FailNow(t, "a request on a loaded wrapper waited on the loading mutex")
 			}
-		})
-	}
-}
 
-func TestLazyLoadShard_FastPathWaitsOnAnUnloadTeardown(t *testing.T) {
-	for _, op := range fastPathOps() {
-		t.Run(op.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			id := f.put(t)
-			victim := f.lazy.currentShard()
-			proceed, unloaded := unloadParkedInTeardown(t, f.lazy)
-
-			done := runFastPathOp(f, op, id)
-			select {
-			case r := <-done:
-				t.Fatalf("finished during the teardown: %+v", r)
-			case <-time.After(100 * time.Millisecond):
-			}
-			proceed()
-			require.True(t, <-unloaded)
-			r := <-done
-			require.NoError(t, r.err)
-			require.NotSame(t, victim, r.shard, "the request reloads a fresh instance")
-			require.False(t, r.shard.shut.Load())
-			require.True(t, victim.shut.Load())
-			require.EqualValues(t, 1, f.unloader.registry.Loaded())
-		})
-	}
-}
-
-func TestLazyLoadShard_FastPathWaitsOnAnUnloadDecision(t *testing.T) {
-	for _, op := range append(fastPathOps(), readOnlyFastPathOps()...) {
-		t.Run(op.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			id := f.put(t)
-			loaded := f.lazy.currentShard()
-
-			f.lazy.mutex.Lock()
 			f.lazy.unloadPhase.Store(unloadPhaseDeciding)
-			undo := sync.OnceFunc(func() {
-				f.lazy.unloadPhase.Store(unloadPhaseNone)
-				f.lazy.mutex.Unlock()
-			})
-			t.Cleanup(undo)
-
 			done := runFastPathOp(f, op, id)
 			select {
 			case r := <-done:
@@ -173,8 +133,40 @@ func TestLazyLoadShard_FastPathWaitsOnAnUnloadDecision(t *testing.T) {
 	}
 }
 
-func TestLazyLoadShard_TornWrapperIsNotServedOrReloaded(t *testing.T) {
-	f := newUnloadFixture(t)
+func TestLazyLoadShard_ConcurrentRequestsWaitOnAnUnloadTeardownAndReloadOnce(t *testing.T) {
+	for _, op := range fastPathOps() {
+		t.Run(op.name, func(t *testing.T) {
+			f := newUnloadFixture(t)
+			id := f.put(t)
+			victim := f.lazy.currentShard()
+			proceed, unloaded := unloadParkedInTeardown(t, f.lazy)
+
+			results := make([]<-chan fastPathResult, 8)
+			for i := range results {
+				results[i] = runFastPathOp(f, op, id)
+			}
+			select {
+			case r := <-results[0]:
+				t.Fatalf("finished during the teardown: %+v", r)
+			case <-time.After(100 * time.Millisecond):
+			}
+			proceed()
+			require.True(t, <-unloaded)
+			for _, done := range results {
+				r := <-done
+				require.NoError(t, r.err)
+				require.NotSame(t, victim, r.shard, "the request reloads a fresh instance")
+				require.False(t, r.shard.shut.Load())
+				require.Same(t, f.lazy.currentShard(), r.shard, "concurrent callers loaded more than once")
+			}
+			require.True(t, victim.shut.Load())
+			require.EqualValues(t, 1, f.unloader.registry.Loaded())
+		})
+	}
+}
+
+func TestLazyLoadShard_TornWrapperIsNotServedReloadedOrReportedReady(t *testing.T) {
+	f := newColdStatusFixture(t, false, true, flatBQ)
 	id := f.put(t)
 	s := f.lazy.currentShard()
 	replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
@@ -185,39 +177,20 @@ func TestLazyLoadShard_TornWrapperIsNotServedOrReloaded(t *testing.T) {
 	_, _, err := f.index.getOrInitShard(testCtx(), f.name)
 	require.ErrorContains(t, err, "injected vector index shutdown failure")
 	for _, op := range fastPathOps()[:3] {
-		t.Run(op.name, func(t *testing.T) {
-			require.Error(t, op.run(f, id))
-			require.Same(t, s, f.lazy.currentShard(), "the torn shard stays published")
-		})
+		require.Error(t, op.run(f, id), op.name)
+		require.Same(t, s, f.lazy.currentShard(), "the torn shard stays published")
 	}
-}
 
-func TestLazyLoadShard_ColdWrapperLoadsOnceUnderConcurrentPins(t *testing.T) {
-	for _, op := range fastPathOps() {
-		t.Run(op.name, func(t *testing.T) {
-			f := newUnloadFixture(t)
-			id := f.put(t)
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-
-			const callers = 16
-			start := make(chan struct{})
-			results := make([]<-chan fastPathResult, callers)
-			for i := range results {
-				results[i] = runFastPathOp(f, fastPathOp{run: func(f *unloadFixture, id strfmt.UUID) error {
-					<-start
-					return op.run(f, id)
-				}}, id)
-			}
-			close(start)
-			for _, done := range results {
-				r := <-done
-				require.NoError(t, r.err)
-				require.False(t, r.shard.shut.Load())
-				require.Same(t, f.lazy.currentShard(), r.shard, "concurrent callers loaded more than once")
-			}
-			require.EqualValues(t, 1, f.unloader.registry.Loaded())
-		})
-	}
+	notReady := []string{storagestate.StatusReady.String(), storagestate.StatusLazyLoading.String()}
+	require.NotContains(t, notReady, f.lazy.GetStatus().String())
+	perNode, _, err := f.index.getShardsStorageStatus(testCtx(), "")
+	require.NoError(t, err)
+	require.Equal(t, storagestate.StatusUnavailable.String(), perNode[f.name][f.index.Config.NodeName])
+	_, err = f.index.IncomingGetShardStatus(testCtx(), f.name)
+	require.Error(t, err)
+	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	require.NotContains(t, notReady, node.VectorIndexingStatus)
+	require.Equal(t, [3]any{false, int64(0), int64(0)}, [3]any{node.Compressed, node.ObjectCount, total})
 }
 
 func TestLazyLoadShard_StatusFastPathNeverReadsATeardownsShutdown(t *testing.T) {

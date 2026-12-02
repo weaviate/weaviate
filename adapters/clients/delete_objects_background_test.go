@@ -15,6 +15,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,41 +26,54 @@ import (
 	"github.com/weaviate/weaviate/entities/backgroundaccess"
 )
 
-func TestDeleteObjectsCarriesTheBackgroundMark(t *testing.T) {
+func TestBackgroundWorkClientsCarryTheBackgroundMark(t *testing.T) {
 	headers := make(chan string, 1)
-	remoteTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers <- r.Header.Get(backgroundaccess.Header)
-		clusterapi.IndicesPayloads.BatchDeleteResults.SetContentTypeHeader(w)
-		_, err := w.Write([]byte("[]"))
-		require.NoError(t, err)
-	}))
-	defer remoteTS.Close()
-	replicaTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers <- r.Header.Get(backgroundaccess.Header)
-		_, err := w.Write([]byte("{}"))
-		require.NoError(t, err)
-	}))
-	defer replicaTS.Close()
-	remote, replication := newRemoteIndex(remoteTS.Client()), newReplicationClient(t, replicaTS.Client())
-	uuids, deletionTime := []strfmt.UUID{"a"}, time.UnixMilli(1)
-
-	tests := []struct {
-		name string
-		ctx  context.Context
-		want string
-	}{
-		{name: "user request", ctx: context.Background()},
-		{name: "background work", ctx: backgroundaccess.With(context.Background()), want: "true"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			res := remote.DeleteObjectBatch(tt.ctx, remoteTS.URL[len("http://"):], "C1", "S1", uuids, deletionTime, false, 1)
-			require.Empty(t, res)
-			require.Equal(t, tt.want, <-headers, "remote index")
-
-			_, err := replication.DeleteObjects(tt.ctx, replicaTS.URL[len("http://"):], "C1", "S1", "r1", uuids, deletionTime, false, 1)
+		body := []byte("{}")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_find"):
+			clusterapi.IndicesPayloads.FindUUIDsResults.SetContentTypeHeader(w)
+			b, err := clusterapi.IndicesPayloads.FindUUIDsResults.Marshal([]strfmt.UUID{"a"})
 			require.NoError(t, err)
-			require.Equal(t, tt.want, <-headers, "replication client")
+			body = b
+		case !strings.HasPrefix(r.URL.Path, "/replicas"):
+			clusterapi.IndicesPayloads.BatchDeleteResults.SetContentTypeHeader(w)
+			body = []byte("[]")
+		}
+		_, err := w.Write(body)
+		require.NoError(t, err)
+	}))
+	defer ts.Close()
+	host := ts.URL[len("http://"):]
+	remote, replication := newRemoteIndex(ts.Client()), newReplicationClient(t, ts.Client())
+	uuids, deletionTime := []strfmt.UUID{"a"}, time.UnixMilli(1)
+	calls := map[string]func(ctx context.Context) error{
+		"remote delete": func(ctx context.Context) error {
+			require.Empty(t, remote.DeleteObjectBatch(ctx, host, "C1", "S1", uuids, deletionTime, false, 1))
+			return nil
+		},
+		"replication delete": func(ctx context.Context) error {
+			_, err := replication.DeleteObjects(ctx, host, "C1", "S1", "r1", uuids, deletionTime, false, 1)
+			return err
+		},
+		"remote find": func(ctx context.Context) error {
+			found, err := remote.FindUUIDs(ctx, host, "C1", "S1", nil, 10, 0)
+			require.Equal(t, uuids, found)
+			return err
+		},
+		"replication find": func(ctx context.Context) error {
+			found, err := replication.FindUUIDs(ctx, host, "C1", "S1", nil, 10)
+			require.Equal(t, uuids, found)
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, call(context.Background()))
+			require.Empty(t, <-headers)
+			require.NoError(t, call(backgroundaccess.With(context.Background())))
+			require.Equal(t, "true", <-headers)
 		})
 	}
 }

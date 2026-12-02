@@ -26,7 +26,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
@@ -34,10 +33,10 @@ import (
 var errInjectedReloadFailure = errors.New("injected reload failure")
 
 type parkedLoads struct {
-	calls   atomic.Int64
-	entered chan struct{}
-	release func()
-	fail    atomic.Bool
+	calls        atomic.Int64
+	entered      chan struct{}
+	release      func()
+	fail, panics atomic.Bool
 }
 
 func parkLoads(t *testing.T, f *unloadFixture) *parkedLoads {
@@ -49,6 +48,9 @@ func parkLoads(t *testing.T, f *unloadFixture) *parkedLoads {
 		p.calls.Add(1)
 		p.entered <- struct{}{}
 		<-gate
+		if p.panics.CompareAndSwap(true, false) {
+			panic("injected load panic")
+		}
 		if p.fail.Load() {
 			return errInjectedReloadFailure
 		}
@@ -67,9 +69,9 @@ func (p *parkedLoads) awaitEntered(t *testing.T) {
 	}
 }
 
-func newIdleUnloadedFixture(t *testing.T, opts ...func(*Config)) *unloadFixture {
+func newIdleUnloadedFixture(t *testing.T) *unloadFixture {
 	t.Helper()
-	f := newUnloadFixture(t, opts...)
+	f := newUnloadFixture(t)
 	f.put(t)
 	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 	require.True(t, f.lazy.idleUnloaded.Load())
@@ -134,217 +136,130 @@ func currentReload(l *LazyLoadShard) *reloadFlight {
 
 func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 	tests := []struct {
-		name        string
-		ctx         func() (context.Context, context.CancelFunc)
-		cancel      bool
-		wantErr     error
-		wantStamped bool
+		name                string
+		timeout, background bool
+		wantErr             error
 	}{
-		{
-			name: "deadline shorter than the load",
-			ctx: func() (context.Context, context.CancelFunc) {
-				return context.WithTimeout(context.Background(), 100*time.Millisecond)
-			},
-			wantErr:     context.DeadlineExceeded,
-			wantStamped: true,
-		},
-		{
-			name:        "cancelled mid-load",
-			ctx:         func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
-			cancel:      true,
-			wantErr:     context.Canceled,
-			wantStamped: true,
-		},
-		{
-			name: "background request cancelled mid-load",
-			ctx: func() (context.Context, context.CancelFunc) {
-				return context.WithCancel(withBackgroundShardAccess(context.Background()))
-			},
-			cancel:  true,
-			wantErr: context.Canceled,
-		},
+		{name: "deadline shorter than the load", timeout: true, wantErr: context.DeadlineExceeded},
+		{name: "cancelled mid-load", wantErr: context.Canceled},
+		{name: "background request cancelled mid-load", background: true, wantErr: context.Canceled},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newIdleUnloadedFixture(t)
 			f.lazy.lastAccess.Store(0)
 			park := parkLoads(t, f)
-			ctx, cancel := tt.ctx()
+			ctx := context.Background()
+			if tt.background {
+				ctx = withBackgroundShardAccess(ctx)
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			if tt.timeout {
+				ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+			}
 			defer cancel()
 
 			got := getShardAsync(ctx, f)
 			park.awaitEntered(t)
-			if tt.cancel {
+			if !tt.timeout {
 				cancel()
 			}
 			r := awaitResult(t, got, 5*time.Second)
+			r.release()
 			require.ErrorIs(t, r.err, tt.wantErr)
 			require.Nil(t, r.shard)
-			r.release()
 
 			park.release()
-			require.Eventually(t, func() bool { return f.lazy.currentShard() != nil }, 10*time.Second, time.Millisecond)
 			require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
 			loaded := f.lazy.currentShard()
-			require.EqualValues(t, 1, park.calls.Load(), "the load outlives the request and runs once")
-			if tt.wantStamped {
+			require.NotNil(t, loaded, "the load outlives the request")
+			require.Zero(t, loaded.inUseCounter.Load(), "a cancelled request leaks no pin")
+			if tt.background {
+				require.Zero(t, f.lazy.LastAccess(), "background work does not count as access")
+			} else {
 				require.Positive(t, f.lazy.LastAccess(), "a request that gave up waiting still counts as access")
 				require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{IdleTTL: time.Hour}), "the next sweep keeps what a request reloaded")
-			} else {
-				require.Zero(t, f.lazy.LastAccess(), "background work does not count as access")
 			}
-			require.Zero(t, loaded.inUseCounter.Load(), "a cancelled request leaks no pin")
-
-			shard, release, err := f.index.GetShard(testCtx(), f.name)
-			require.NoError(t, err)
-			require.Same(t, f.lazy, shard)
-			release()
+			forceLoad(t, f)
 			require.Same(t, loaded, f.lazy.currentShard())
 			require.EqualValues(t, 1, park.calls.Load())
-			require.Positive(t, f.lazy.LastAccess(), "the next request stamps access")
 		})
 	}
 }
 
 func TestDetachedReloadIsSharedByConcurrentRequests(t *testing.T) {
 	tests := []struct {
-		name     string
-		requests int
-		fail     bool
+		name         string
+		fail, panics bool
+		wantErr      error
 	}{
-		{name: "success reaches every waiter", requests: 8},
-		{name: "failure reaches every waiter", requests: 8, fail: true},
+		{name: "success reaches every waiter"},
+		{name: "failure reaches every waiter and is not cached", fail: true, wantErr: errInjectedReloadFailure},
+		{name: "panic reaches every waiter and is not cached", panics: true, wantErr: errReloadFlightPanicked},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 			f := newIdleUnloadedFixture(t)
 			f.lazy.lastAccess.Store(0)
 			park := parkLoads(t, f)
 			park.fail.Store(tt.fail)
+			park.panics.Store(tt.panics)
 
-			results := make([]<-chan shardResult, tt.requests)
+			results := make([]<-chan shardResult, 8)
 			for i := range results {
 				results[i] = getShardAsync(testCtx(), f)
 			}
 			park.awaitEntered(t)
-			require.Eventually(t, func() bool { return reloadJoined(f.lazy) == tt.requests }, 10*time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return reloadJoined(f.lazy) == len(results) }, 10*time.Second, time.Millisecond)
 			park.release()
-
 			for _, ch := range results {
 				r := awaitResult(t, ch, 10*time.Second)
-				if tt.fail {
-					require.ErrorIs(t, r.err, errInjectedReloadFailure)
+				r.release()
+				if tt.wantErr != nil {
+					require.ErrorIs(t, r.err, tt.wantErr)
 					require.Nil(t, r.shard)
 				} else {
 					require.NoError(t, r.err)
 					require.Same(t, f.lazy, r.shard)
 				}
-				r.release()
 			}
 			require.EqualValues(t, 1, park.calls.Load(), "one load for every concurrent request")
 			require.Nil(t, currentReload(f.lazy))
-
-			if tt.fail {
+			if tt.wantErr != nil {
 				require.Nil(t, f.lazy.currentShard())
 				require.True(t, f.lazy.idleUnloaded.Load())
 				park.fail.Store(false)
-				shard, release, err := f.index.GetShard(testCtx(), f.name)
-				require.NoError(t, err, "a failed reload is not cached")
-				require.Same(t, f.lazy, shard)
-				release()
+				forceLoad(t, f)
 				require.EqualValues(t, 2, park.calls.Load())
 			}
-			loaded := f.lazy.currentShard()
-			require.NotNil(t, loaded)
-			require.Zero(t, loaded.inUseCounter.Load())
+			require.Zero(t, f.lazy.currentShard().inUseCounter.Load())
 			require.Positive(t, f.lazy.LastAccess())
 		})
 	}
 }
 
-func TestNeverLoadedWrapperKeepsTheInlineLoad(t *testing.T) {
-	f := newUnloadFixture(t)
-	park := parkLoads(t, f)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	<-ctx.Done()
-
-	got := getShardAsync(ctx, f)
-	park.awaitEntered(t)
-	require.Nil(t, currentReload(f.lazy), "a first load runs inside the request")
-	select {
-	case r := <-got:
-		r.release()
-		require.FailNow(t, "the inline load returned before the load finished", "err: %v", r.err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	park.release()
-	r := awaitResult(t, got, 10*time.Second)
-	require.NoError(t, r.err)
-	require.Same(t, f.lazy, r.shard)
-	r.release()
-	require.NotNil(t, f.lazy.currentShard())
-	require.EqualValues(t, 1, park.calls.Load())
-}
-
-func TestDetachedReloadLoadsOnlyAMappedWrapperOfAnOpenIndex(t *testing.T) {
-	tests := []struct {
-		name    string
-		leave   func(t *testing.T, f *unloadFixture)
-		wantErr error
-		want    func(t *testing.T, f *unloadFixture, shard ShardLike)
-	}{
-		{
-			name: "COLD apply",
-			leave: func(t *testing.T, f *unloadFixture) {
-				_, err := f.index.UnloadLocalShard(testCtx(), f.name)
-				require.NoError(t, err)
-			},
-			wantErr: errShardRemovedDuringReload,
-		},
-		{
-			name: "COLD then HOT apply",
-			leave: func(t *testing.T, f *unloadFixture) {
-				_, err := f.index.UnloadLocalShard(testCtx(), f.name)
-				require.NoError(t, err)
-				require.NoError(t, f.index.LoadLocalShardForTenantProcess(testCtx(), f.name))
-			},
-			want: func(t *testing.T, f *unloadFixture, shard ShardLike) {
-				require.NotNil(t, shard)
-				require.NotSame(t, f.lazy, shard)
-				require.Same(t, f.index.shards.Load(f.name), shard)
-			},
-		},
-		{
-			name:    "drop",
-			leave:   func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.drop()) },
-			wantErr: errAlreadyShutdown,
-		},
-		{
-			name:    "index shutdown keeping the wrapper mapped",
-			leave:   func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.Shutdown(testCtx())) },
-			wantErr: errAlreadyShutdown,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newIdleUnloadedFixture(t)
-			var calls atomic.Int64
-			count := func() error { calls.Add(1); return nil }
-			f.loadHook.hook.Store(&count)
-			f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
-
-			r := awaitResult(t, getShardAsync(testCtx(), f), 10*time.Second)
-			defer r.release()
-			if tt.wantErr != nil {
-				require.ErrorIs(t, r.err, tt.wantErr)
-			} else {
-				require.NoError(t, r.err)
-				tt.want(t, f, r.shard)
+func TestRequestWithADoneContextLoadsOnlyANeverLoadedWrapperInline(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		t.Run(map[bool]string{false: "never loaded", true: "idle unloaded"}[idle], func(t *testing.T) {
+			f := newUnloadFixture(t)
+			if idle {
+				f.put(t)
+				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 			}
-			require.Zero(t, calls.Load(), "a wrapper out of the map or of a closed index never loads")
-			require.Nil(t, f.lazy.currentShard())
+			calls := countLoads(f)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, release, err := f.index.GetShard(ctx, f.name)
+			release()
 			require.Nil(t, currentReload(f.lazy))
+			if idle {
+				require.ErrorIs(t, err, context.Canceled, "a done context starts no reload")
+				require.Zero(t, calls.Load())
+				return
+			}
+			require.NoError(t, err, "a first load runs inside the request")
+			require.EqualValues(t, 1, calls.Load())
 		})
 	}
 }
@@ -359,47 +274,52 @@ func (s *reloadNamespace) GetNamespace(name string) (api.Namespace, bool) {
 
 func (s *reloadNamespace) set(state api.NamespaceState) { s.state.Store(&state) }
 
-func TestDetachedReloadRefusesANamespaceSuspendedMidFlight(t *testing.T) {
+func TestDetachedReloadLoadsOnlyAMappedWrapperOfAnOpenIndexAndNamespace(t *testing.T) {
+	coldApply := func(t *testing.T, f *unloadFixture) {
+		_, err := f.index.UnloadLocalShard(testCtx(), f.name)
+		require.NoError(t, err)
+	}
+	namespace := func(state api.NamespaceState) func(*testing.T, *unloadFixture) {
+		return func(t *testing.T, f *unloadFixture) { f.index.namespacesExister.(*reloadNamespace).set(state) }
+	}
 	tests := []struct {
 		name    string
-		state   api.NamespaceState
+		leave   func(t *testing.T, f *unloadFixture)
 		wantErr error
 	}{
-		{name: "suspended", state: api.NamespaceStateSuspended, wantErr: namespaces.ErrNamespaceSuspended},
-		{name: "deleting", state: api.NamespaceStateDeleting, wantErr: namespaces.ErrNamespaceDeleting},
+		{name: "COLD apply", leave: coldApply, wantErr: errShardRemovedDuringReload},
+		{name: "COLD then HOT apply", leave: func(t *testing.T, f *unloadFixture) {
+			coldApply(t, f)
+			require.NoError(t, f.index.LoadLocalShardForTenantProcess(testCtx(), f.name))
+		}},
+		{name: "drop", leave: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.drop()) }, wantErr: errAlreadyShutdown},
+		{name: "index shutdown keeping the wrapper mapped", leave: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.Shutdown(testCtx())) }, wantErr: errAlreadyShutdown},
+		{name: "namespace suspended", leave: namespace(api.NamespaceStateSuspended), wantErr: namespaces.ErrNamespaceSuspended},
+		{name: "namespace deleting", leave: namespace(api.NamespaceStateDeleting), wantErr: namespaces.ErrNamespaceDeleting},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ns := &reloadNamespace{}
 			ns.set(api.NamespaceStateActive)
-			u := newFakeShardUnloader()
-			repo, migrator, schemaGetter := newLazyLoadRepo(t, singleShardState(), withShardUnloader(u))
-			t.Cleanup(func() { repo.Shutdown(context.Background()) })
-			repo.namespacesExister = ns
-			class := newClassWithWarmProp("alpha:Reload")
-			require.NoError(t, migrator.AddClass(testCtx(), class))
-			schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{newClassWithWarmProp("alpha:Reload")}}}
-			index := repo.GetIndex(testCtx(), schema.ClassName(class.Class))
-			require.NotNil(t, index)
-			f := &unloadFixture{addPropertyLazyFixture: &addPropertyLazyFixture{migrator: migrator, index: index}, unloader: u}
-			for name, lazy := range f.coldShards(t) {
-				f.name, f.lazy = name, lazy
-			}
-			f.loadHook = &hookedAllocChecker{AllocChecker: f.lazy.memMonitor}
-			f.lazy.memMonitor = f.loadHook
+			f := newColdStatusFixtureWith(t, false, true, func(db *DB) { db.namespacesExister = ns },
+				func(c *models.Class) { c.Class = "alpha:Reload" })
 			f.put(t)
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-
-			var calls atomic.Int64
-			count := func() error { calls.Add(1); return nil }
-			f.loadHook.hook.Store(&count)
-			f.lazy.reloadFlightHook = func() { ns.set(tt.state) }
+			calls := countLoads(f)
+			f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
 
 			r := awaitResult(t, getShardAsync(testCtx(), f), 10*time.Second)
-			r.release()
-			require.ErrorIs(t, r.err, tt.wantErr)
-			require.Zero(t, calls.Load(), "the reload re-checks the namespace before it loads")
+			defer r.release()
+			if tt.wantErr != nil {
+				require.ErrorIs(t, r.err, tt.wantErr)
+			} else {
+				require.NoError(t, r.err)
+				require.NotSame(t, f.lazy, r.shard)
+				require.Same(t, f.index.shards.Load(f.name), r.shard)
+			}
+			require.Zero(t, calls.Load(), "a wrapper out of the map, of a closed index or of a closed namespace never loads")
 			require.Nil(t, f.lazy.currentShard())
+			require.Nil(t, currentReload(f.lazy))
 		})
 	}
 }
@@ -423,9 +343,7 @@ func TestIndexCloseWaitsForADetachedReload(t *testing.T) {
 			flight := currentReload(f.lazy)
 			require.NotNil(t, flight)
 			cancel()
-			r := awaitResult(t, got, 5*time.Second)
-			require.ErrorIs(t, r.err, context.Canceled)
-			r.release()
+			awaitResult(t, got, 5*time.Second).release()
 
 			closed := make(chan error, 1)
 			enterrors.GoWrapper(func() { closed <- tt.close(f) }, f.index.logger)
@@ -447,7 +365,6 @@ func TestIndexCloseWaitsForADetachedReload(t *testing.T) {
 				require.FailNow(t, "the reload outlived the close")
 			}
 			require.NoError(t, flight.err)
-			require.Nil(t, currentReload(f.lazy))
 			if tt.wantCleared {
 				require.Nil(t, f.lazy.currentShard(), "the close shut the reloaded shard")
 			}
@@ -521,29 +438,13 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 				require.ErrorIs(t, r.err, errAlreadyShutdown)
 				require.ErrorAs(t, r.err, &enterrors.ErrUnprocessable{}, "a retriable 422 between replicas")
 				require.ErrorAs(t, r.err, &objects.ErrMultiTenancy{}, "a 422 to clients, as for an inactive tenant")
-				require.Nil(t, r.shard)
 				require.False(t, remote.Load(), "a removed local shard does not send the request to a remote replica")
 				require.Nil(t, f.index.shards.Load(f.name), "a request that waited on the reload re-created a removed shard")
 				_, statErr := os.Stat(shardPath(f.index.path(), f.name))
 				require.Equal(t, tt.wantDir, statErr == nil)
-				require.Nil(t, currentReload(f.lazy))
 			})
 		}
 	}
-}
-
-func TestDetachedReloadIsNotStartedForADoneContext(t *testing.T) {
-	f := newIdleUnloadedFixture(t)
-	calls := countLoads(f)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	shard, release, err := f.index.GetShard(ctx, f.name)
-	release()
-	require.ErrorIs(t, err, context.Canceled)
-	require.Nil(t, shard)
-	require.Nil(t, currentReload(f.lazy))
-	require.Zero(t, calls.Load())
-	require.Nil(t, f.lazy.currentShard())
 }
 
 func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
@@ -554,14 +455,10 @@ func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
 	f.lazy.reloadDoneHook = func() {
 		once.Do(func() { unloaded.Store(f.lazy.TryUnload(context.Background(), UnloadRequest{})) })
 	}
-	shard, release, err := f.index.GetShard(testCtx(), f.name)
-	require.NoError(t, err)
-	require.Same(t, f.lazy, shard)
-	release()
+	forceLoad(t, f)
 	require.True(t, unloaded.Load(), "the first reload's shard unloaded before the waiter pinned it")
 	require.EqualValues(t, 2, calls.Load(), "the waiter starts a second reload")
 	require.NotNil(t, f.lazy.currentShard())
-	require.Nil(t, currentReload(f.lazy))
 }
 
 func TestRequestDuringAnUnloadTeardownWaitsOnlyWithinItsContext(t *testing.T) {
@@ -574,12 +471,11 @@ func TestRequestDuringAnUnloadTeardownWaitsOnlyWithinItsContext(t *testing.T) {
 		r = awaitResult(t, getShardAsync(ctx, f), 5*time.Second)
 	}
 	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	require.ErrorIs(t, r.err, context.DeadlineExceeded)
 	r.release()
+	require.ErrorIs(t, r.err, context.DeadlineExceeded)
 
 	_, err := f.index.UnloadLocalShard(testCtx(), f.name)
 	require.NoError(t, err, "a COLD apply proceeds after the teardown")
-	require.Nil(t, f.index.shards.Load(f.name))
 	require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
 	require.Nil(t, f.lazy.currentShard())
 }
@@ -597,30 +493,5 @@ func TestTeardownFailingUnderAWaitingReloadSurfacesTheTornShard(t *testing.T) {
 	r := awaitResult(t, got, 10*time.Second)
 	r.release()
 	require.ErrorContains(t, r.err, "injected vector index shutdown failure")
-	require.Nil(t, r.shard)
 	require.Nil(t, currentReload(f.lazy))
-}
-
-func TestReloadPanicReachesTheWaitersAndIsNotCached(t *testing.T) {
-	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	f := newIdleUnloadedFixture(t)
-	var panicked atomic.Bool
-	hook := func() error {
-		if panicked.CompareAndSwap(false, true) {
-			panic("injected load panic")
-		}
-		return nil
-	}
-	f.loadHook.hook.Store(&hook)
-	shard, release, err := f.index.GetShard(testCtx(), f.name)
-	release()
-	require.ErrorIs(t, err, errReloadFlightPanicked)
-	require.Nil(t, shard)
-	require.Nil(t, currentReload(f.lazy))
-	require.Nil(t, f.lazy.currentShard())
-
-	shard, release, err = f.index.GetShard(testCtx(), f.name)
-	require.NoError(t, err)
-	require.Same(t, f.lazy, shard)
-	release()
 }

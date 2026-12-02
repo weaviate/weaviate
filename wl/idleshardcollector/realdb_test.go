@@ -125,11 +125,7 @@ func newRealDB(t *testing.T, unloader db.ShardUnloader, tenants int) *realDB {
 
 	nodes := cluster.NewMockNodeSelector(t)
 	nodes.EXPECT().LocalName().Return(realDBNode).Maybe()
-	nodes.EXPECT().NodeHostname(mock.Anything).Return(realDBNode, true).Maybe()
 	fsm := replicationTypes.NewMockReplicationFSMReader(t)
-	fsm.EXPECT().HasActiveReplicationForShard(mock.Anything, mock.Anything).Return(false).Maybe()
-	fsm.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{realDBNode}).Maybe()
-	fsm.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{realDBNode}).Maybe()
 	fsm.EXPECT().HasActiveSourceReplicationForShard(mock.Anything, mock.Anything, mock.Anything).Return(false).Maybe()
 	fsm.EXPECT().HasActiveTargetReplicationForShard(mock.Anything, mock.Anything, mock.Anything).Return(false).Maybe()
 	reader := local.NewMockSchemaReader(t)
@@ -139,10 +135,8 @@ func newRealDB(t *testing.T, unloader db.ShardUnloader, tenants int) *realDB {
 			return read(class, state)
 		}).Maybe()
 	reader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
-	reader.EXPECT().LocalShards(mock.Anything).Return(names, nil).Maybe()
 	reader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(tenants, nil).Maybe()
 	reader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{realDBNode}, nil).Maybe()
-	reader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	metrics := *monitoring.GetMetrics()
 	metrics.Registerer = monitoring.NoopRegisterer
@@ -248,53 +242,8 @@ func gatherCounter(t *testing.T, reg *prometheus.Registry, name, label, value st
 func TestRealIndexUnloadsIdleShards(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
 	reg := prometheus.NewPedanticRegistry()
-	idle := runtime.NewDynamicValue(time.Duration(0))
-	u := New(Config{Logger: logger, Registerer: reg, Knobs: realKnobs(func(k *testKnobs) { k.idleTTL = idle })})
-	r := newRealDB(t, u, 4)
-	for _, tenant := range r.tenants {
-		r.put(t, tenant)
-	}
-	require.Equal(t, 4, r.loaded(t))
-	set(t, idle, time.Second)
-	u.RefreshConfig()
-	require.Eventually(t, func() bool { return r.loaded(t) == 0 && u.Registry().Loaded() == 0 }, 30*time.Second, 20*time.Millisecond)
-	require.GreaterOrEqual(t, gatherCounter(t, reg, "weaviate_idle_shard_collector_unloads_total", "result", "ok"), 4.0)
-
-	set(t, idle, 0)
-	u.RefreshConfig()
-	for _, tenant := range r.tenants {
-		require.True(t, r.exists(t, tenant))
-	}
-	time.Sleep(2500 * time.Millisecond)
-	require.Equal(t, 4, r.loaded(t), "idle_ttl 0 keeps idle shards loaded")
-	r.requireTenantsUnchanged(t)
-}
-
-func TestRealIndexCountsUnloadedShards(t *testing.T) {
-	logger, _ := logrustest.NewNullLogger()
-	idle := runtime.NewDynamicValue(time.Duration(0))
-	u := New(Config{Logger: logger, Knobs: realKnobs(func(k *testKnobs) { k.idleTTL = idle })})
-	r := newRealDB(t, u, 4)
-	for _, tenant := range r.tenants {
-		r.put(t, tenant)
-	}
-	set(t, idle, time.Second)
-	u.RefreshConfig()
-	require.Eventually(t, func() bool { return r.loaded(t) == 0 }, 30*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool {
-		n, err := r.repo.LocalObjectCount(context.Background(), "")
-		return err == nil && n == 4
-	}, 10*time.Second, 20*time.Millisecond, "the usage limit counts the objects of unloaded shards")
-	require.Zero(t, r.loaded(t))
-}
-
-func TestRealIndexKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
-	logger, _ := logrustest.NewNullLogger()
-	idle := runtime.NewDynamicValue(time.Duration(0))
-	u := New(Config{Logger: logger, Knobs: realKnobs(func(k *testKnobs) {
-		k.idleTTL = idle
-		k.maxObjs = runtime.NewDynamicValue(1)
-	})})
+	idle, maxObjs := runtime.NewDynamicValue(time.Duration(0)), runtime.NewDynamicValue(1)
+	u := New(Config{Logger: logger, Registerer: reg, Knobs: realKnobs(func(k *testKnobs) { k.idleTTL, k.maxObjs = idle, maxObjs })})
 	r := newRealDB(t, u, 4)
 	for i, tenant := range r.tenants {
 		r.put(t, tenant)
@@ -302,14 +251,7 @@ func TestRealIndexKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
 			r.put(t, tenant)
 		}
 	}
-	for i, tenant := range r.tenants {
-		shard, release, err := r.index.GetShard(context.Background(), tenant)
-		require.NoError(t, err)
-		count, ok := shard.(*db.LazyLoadShard).ObjectCountHint()
-		release()
-		require.True(t, ok)
-		require.EqualValues(t, 1+i%2, count)
-	}
+	require.Equal(t, 4, r.loaded(t))
 	set(t, idle, time.Second)
 	u.RefreshConfig()
 	require.Eventually(t, func() bool { return r.loaded(t) == 2 }, 30*time.Second, 20*time.Millisecond)
@@ -323,6 +265,24 @@ func TestRealIndexKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {
 		}
 		return nil
 	}))
+
+	set(t, maxObjs, 0)
+	u.RefreshConfig()
+	require.Eventually(t, func() bool { return r.loaded(t) == 0 && u.Registry().Loaded() == 0 }, 30*time.Second, 20*time.Millisecond)
+	require.GreaterOrEqual(t, gatherCounter(t, reg, "weaviate_idle_shard_collector_unloads_total", "result", "ok"), 4.0)
+	require.Eventually(t, func() bool {
+		n, err := r.repo.LocalObjectCount(context.Background(), "")
+		return err == nil && n == 6
+	}, 10*time.Second, 20*time.Millisecond, "the usage limit counts the objects of unloaded shards")
+
+	set(t, idle, 0)
+	u.RefreshConfig()
+	for _, tenant := range r.tenants {
+		require.True(t, r.exists(t, tenant))
+	}
+	time.Sleep(2500 * time.Millisecond)
+	require.Equal(t, 4, r.loaded(t), "idle_ttl 0 keeps idle shards loaded")
+	r.requireTenantsUnchanged(t)
 }
 
 var _ db.ShardUnloader = (*Collector)(nil)

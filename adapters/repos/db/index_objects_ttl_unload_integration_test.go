@@ -75,45 +75,6 @@ func runTTLSweep(t *testing.T, index *Index) int32 {
 	return deleted.Load()
 }
 
-func TestTTLSweepCountsAsShardAccessOnlyWhenItDeletes(t *testing.T) {
-	tests := []struct {
-		name          string
-		multiTenant   bool
-		expiredCount  int
-		unload        bool
-		collectorIdle bool
-		wantDeleted   int32
-		wantLoaded    bool
-	}{
-		{name: "single tenant, nothing expired", wantLoaded: true},
-		{name: "single tenant, expired objects", expiredCount: 3, wantDeleted: 3, wantLoaded: true},
-		{name: "single tenant, unloaded", expiredCount: 3, unload: true},
-		{name: "single tenant, unloaded, collector idle", expiredCount: 3, unload: true, collectorIdle: true, wantDeleted: 3, wantLoaded: true},
-		{name: "multi tenant, nothing expired", multiTenant: true, wantLoaded: true},
-		{name: "multi tenant, expired objects", multiTenant: true, expiredCount: 3, wantDeleted: 3, wantLoaded: true},
-		{name: "multi tenant, unloaded, collector idle", multiTenant: true, expiredCount: 3, unload: true, collectorIdle: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			state, class, tenant := singleShardState(), batchDeleteTTLClass(), ""
-			if tt.multiTenant {
-				state, class, tenant = batchDeleteTenantShardState(batchDeleteTenant), ttlMultiTenantClass(), batchDeleteTenant
-			}
-			index, lazy := setupTTLUnloaderRepo(t, state, class, tenant, tt.expiredCount)
-			if tt.unload {
-				require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
-			}
-			index.Config.ShardUnloader.(*fakeShardUnloader).idle.Store(tt.collectorIdle)
-			lazy.lastAccess.Store(0)
-
-			require.Equal(t, tt.wantDeleted, runTTLSweep(t, index))
-
-			require.Equal(t, tt.wantLoaded, lazy.isLoaded())
-			require.Equal(t, tt.wantDeleted > 0, lazy.LastAccess() != 0)
-		})
-	}
-}
-
 func ttlExpiredFilter() *filters.LocalFilter {
 	return &filters.LocalFilter{Root: &filters.Clause{
 		Operator: filters.OperatorLessThanEqual,
@@ -141,55 +102,63 @@ func setupUnlicensedColdTTLRepo(t *testing.T, expiredCount int) (*Index, *LazyLo
 	return index, lazy
 }
 
-func TestIncomingFindUUIDsFromBackgroundWork(t *testing.T) {
+func TestTTLSweepAndFindUUIDsCountAsShardAccessOnlyWhenTheyShould(t *testing.T) {
 	tests := []struct {
-		name          string
-		background    bool
-		unload        bool
-		collectorIdle bool
-		wantLoaded    bool
-		wantFound     int
-		wantAccess    bool
+		name                              string
+		find, background, multiTenant     bool
+		unload, collectorIdle, noUnloader bool
+		expired, want                     int
+		wantLoaded, wantAccess            bool
 	}{
-		{name: "request, unloaded", unload: true, wantLoaded: true, wantFound: 3, wantAccess: true},
-		{name: "background, loaded", background: true, wantLoaded: true, wantFound: 3},
-		{name: "background, unloaded", background: true, unload: true},
-		{name: "background, unloaded, collector idle", background: true, unload: true, collectorIdle: true, wantLoaded: true, wantFound: 3},
+		{name: "sweep, single tenant, nothing expired", wantLoaded: true},
+		{name: "sweep, single tenant, expired objects", expired: 3, want: 3, wantLoaded: true, wantAccess: true},
+		{name: "sweep, single tenant, unloaded", expired: 3, unload: true},
+		{name: "sweep, single tenant, unloaded, collector idle", expired: 3, unload: true, collectorIdle: true, want: 3, wantLoaded: true, wantAccess: true},
+		{name: "sweep, multi tenant, nothing expired", multiTenant: true, wantLoaded: true},
+		{name: "sweep, multi tenant, expired objects", multiTenant: true, expired: 3, want: 3, wantLoaded: true, wantAccess: true},
+		{name: "sweep, multi tenant, unloaded, collector idle", multiTenant: true, expired: 3, unload: true, collectorIdle: true},
+		{name: "sweep, cold without an unloader", noUnloader: true, expired: 3, want: 3, wantLoaded: true},
+		{name: "request find, unloaded", find: true, expired: 3, unload: true, want: 3, wantLoaded: true, wantAccess: true},
+		{name: "background find, loaded", find: true, background: true, expired: 3, want: 3, wantLoaded: true},
+		{name: "background find, unloaded", find: true, background: true, expired: 3, unload: true},
+		{name: "background find, unloaded, collector idle", find: true, background: true, expired: 3, unload: true, collectorIdle: true, want: 3, wantLoaded: true},
+		{name: "background find, cold without an unloader", find: true, background: true, noUnloader: true, expired: 3, want: 3, wantLoaded: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			index, lazy := setupTTLUnloaderRepo(t, singleShardState(), batchDeleteTTLClass(), "", 3)
-			if tt.unload {
-				require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
-			}
-			index.Config.ShardUnloader.(*fakeShardUnloader).idle.Store(tt.collectorIdle)
-			lazy.lastAccess.Store(0)
-			ctx := context.Background()
-			if tt.background {
-				ctx = backgroundaccess.With(ctx)
+			var index *Index
+			var lazy *LazyLoadShard
+			if tt.noUnloader {
+				index, lazy = setupUnlicensedColdTTLRepo(t, tt.expired)
+			} else {
+				state, class, tenant := singleShardState(), batchDeleteTTLClass(), ""
+				if tt.multiTenant {
+					state, class, tenant = batchDeleteTenantShardState(batchDeleteTenant), ttlMultiTenantClass(), batchDeleteTenant
+				}
+				index, lazy = setupTTLUnloaderRepo(t, state, class, tenant, tt.expired)
+				if tt.unload {
+					require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+				}
+				index.Config.ShardUnloader.(*fakeShardUnloader).idle.Store(tt.collectorIdle)
+				lazy.lastAccess.Store(0)
 			}
 
-			uuids, err := index.IncomingFindUUIDs(ctx, lazy.Name(), ttlExpiredFilter(), 100)
-			require.NoError(t, err)
+			got := 0
+			if tt.find {
+				ctx := context.Background()
+				if tt.background {
+					ctx = backgroundaccess.With(ctx)
+				}
+				uuids, err := index.IncomingFindUUIDs(ctx, lazy.Name(), ttlExpiredFilter(), 100)
+				require.NoError(t, err)
+				got = len(uuids)
+			} else {
+				got = int(runTTLSweep(t, index))
+			}
 
-			require.Len(t, uuids, tt.wantFound)
+			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.wantLoaded, lazy.isLoaded())
 			require.Equal(t, tt.wantAccess, lazy.LastAccess() != 0)
 		})
 	}
-}
-
-func TestBackgroundWorkLoadsColdShardsWithoutAnUnloader(t *testing.T) {
-	t.Run("ttl sweep", func(t *testing.T) {
-		index, lazy := setupUnlicensedColdTTLRepo(t, 3)
-		require.Equal(t, int32(3), runTTLSweep(t, index))
-		require.True(t, lazy.isLoaded())
-	})
-	t.Run("incoming find uuids", func(t *testing.T) {
-		index, lazy := setupUnlicensedColdTTLRepo(t, 3)
-		uuids, err := index.IncomingFindUUIDs(backgroundaccess.With(context.Background()), lazy.Name(), ttlExpiredFilter(), 100)
-		require.NoError(t, err)
-		require.Len(t, uuids, 3)
-		require.True(t, lazy.isLoaded())
-	})
 }
