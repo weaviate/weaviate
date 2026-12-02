@@ -228,6 +228,15 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		dims = l.dimensionsBeforeTeardown(captureCtx, shard)
 		compression = compressionBeforeTeardown(shard)
 	}
+	settled := false
+	defer func() {
+		// A panic after the shut mark leaves the shard published shut, which must read as shut, not as idle-unloaded.
+		if !settled && shard.shut.Load() {
+			l.idleUnloaded.Store(false)
+			l.coldCount.Store(-1)
+			l.markUnloaded()
+		}
+	}()
 	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, capture, func() {
 		// Saved, and idleUnloaded published, before Tearing, from which readers take
 		// the shard as unloaded and status reads go to coldStatus.
@@ -243,6 +252,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 			l.unloadMarkedHook()
 		}
 	})
+	settled = true
 	switch {
 	case unloaded:
 		if count := l.coldCount.Load(); count >= 0 {
