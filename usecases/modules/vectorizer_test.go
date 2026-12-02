@@ -14,6 +14,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -257,6 +258,75 @@ func TestProvider_UpdateRefVector(t *testing.T) {
 			assert.Equal(t, tt.expectedCentroid, obj.Vectors["centroid"])
 			assert.Equal(t, models.C11yVector{7, 7, 7}, obj.Vector)
 		})
+	}
+}
+
+func TestProvider_RefVectorClasslessBeaconStaysInPropertyTargets(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	id := strfmt.UUID(uuid.NewString())
+	// Secret is not a target of hasRef, and an id lookup across all
+	// collections returns its object.
+	stored := map[string][]float32{"Beta": {2, 4, 6}, "Secret": {9, 9, 9}, "": {9, 9, 9}}
+
+	class := &models.Class{
+		Class:      "Article",
+		Vectorizer: config.VectorizerModuleNone,
+		Properties: []*models.Property{{Name: "hasRef", DataType: []string{"Alpha", "Beta"}}},
+		VectorConfig: map[string]models.VectorConfig{
+			"centroid": {
+				Vectorizer: map[string]interface{}{modcentroid.Name: map[string]interface{}{
+					"referenceProperties": []interface{}{"hasRef"},
+					"method":              "mean",
+				}},
+				VectorIndexType:   "hnsw",
+				VectorIndexConfig: hnsw.UserConfig{},
+			},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		held     []string
+		expected models.Vector
+	}{
+		{name: "held by a property target", held: []string{"Beta", "Secret", ""}, expected: []float32{2, 4, 6}},
+		{name: "held only outside the property targets", held: []string{"Secret", ""}, expected: nil},
+	}
+	for _, tt := range tests {
+		for _, batch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/batch=%t", tt.name, batch), func(t *testing.T) {
+				var looked []string
+				findObject := func(_ context.Context, className string, _ strfmt.UUID,
+					_ search.SelectProperties, _ additional.Properties, _ string,
+				) (*search.Result, error) {
+					looked = append(looked, className)
+					if slices.Contains(tt.held, className) {
+						return &search.Result{Vector: stored[className]}, nil
+					}
+					return nil, nil
+				}
+				p := NewProvider(logger, config.Config{})
+				p.Register(modcentroid.New())
+				p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}})
+				obj := &models.Object{
+					Class: class.Class,
+					Properties: map[string]interface{}{"hasRef": models.MultipleRef{
+						{Beacon: strfmt.URI(crossref.NewLocalhost("", id).String())},
+					}},
+				}
+
+				if batch {
+					errs, err := p.BatchUpdateVector(context.Background(), class, []*models.Object{obj}, findObject, logger)
+					require.NoError(t, err)
+					require.Empty(t, errs)
+				} else {
+					require.NoError(t, p.UpdateVector(context.Background(), obj, class, findObject, logger))
+				}
+				assert.Equal(t, tt.expected, obj.Vectors["centroid"])
+				assert.NotContains(t, looked, "")
+				assert.NotContains(t, looked, "Secret")
+			})
+		}
 	}
 }
 

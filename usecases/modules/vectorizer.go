@@ -16,7 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 
+	"github.com/go-openapi/strfmt"
+
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modelsext"
@@ -25,6 +29,8 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/vectorindex/dynamic"
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	hfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
@@ -306,7 +312,7 @@ func (p *Provider) batchUpdateVector(ctx context.Context, objects []*models.Obje
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
 		errs := make(map[int]error, 0)
 		for i, obj := range objects {
-			vector, err := refVectorizer.VectorizeObject(ctx, obj, cfg, findObjectFn)
+			vector, err := refVectorizer.VectorizeObject(ctx, obj, cfg, refTargetLookup(obj, class, findObjectFn))
 			if err != nil {
 				errs[i] = fmt.Errorf("update reference vector: %w", err)
 			}
@@ -451,7 +457,7 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 		}
 	} else {
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
-		vector, err := refVectorizer.VectorizeObject(ctx, object, cfg, findObjectFn)
+		vector, err := refVectorizer.VectorizeObject(ctx, object, cfg, refTargetLookup(object, class, findObjectFn))
 		if err != nil {
 			return fmt.Errorf("update reference vector: %w", err)
 		}
@@ -460,6 +466,53 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 		})
 	}
 	return nil
+}
+
+// refTargetLookup looks a beacon without a class up only in the target
+// collections of the reference properties that hold it on obj. Writing such a
+// beacon authorizes only those collections, so a lookup across all of them could
+// copy the vector of an object with the same id from one the writer cannot read.
+func refTargetLookup(obj *models.Object, class *models.Class,
+	findObjectFn modulecapabilities.FindObjectFn,
+) modulecapabilities.FindObjectFn {
+	targets := classlessRefTargets(obj, class)
+	return func(ctx context.Context, className string, id strfmt.UUID,
+		props search.SelectProperties, addl additional.Properties, tenant string,
+	) (*search.Result, error) {
+		if className != "" {
+			return findObjectFn(ctx, className, id, props, addl, tenant)
+		}
+		for _, target := range targets[id] {
+			res, err := findObjectFn(ctx, target, id, props, addl, tenant)
+			if err != nil || res != nil {
+				return res, err
+			}
+		}
+		return nil, nil
+	}
+}
+
+func classlessRefTargets(obj *models.Object, class *models.Class) map[strfmt.UUID][]string {
+	props, _ := obj.Properties.(map[string]any)
+	targets := map[strfmt.UUID][]string{}
+	for _, prop := range class.Properties {
+		refs, ok := props[prop.Name].(models.MultipleRef)
+		if !ok {
+			continue
+		}
+		for _, ref := range refs {
+			parsed, err := crossref.Parse(ref.Beacon.String())
+			if err != nil || parsed.Class != "" {
+				continue
+			}
+			for _, target := range prop.DataType {
+				if !slices.Contains(targets[parsed.TargetID], target) {
+					targets[parsed.TargetID] = append(targets[parsed.TargetID], target)
+				}
+			}
+		}
+	}
+	return targets
 }
 
 func (p *Provider) shouldVectorizeObject(object *models.Object, cfg moduletools.ClassConfig) bool {
