@@ -107,6 +107,9 @@ func TestShardWriteArmedWhileWaitingForLock(t *testing.T) {
 		parkedIn     string
 		write        func(ctx context.Context, s *Shard, id strfmt.UUID) error
 		docIDChanges bool
+		// addOnly marks writers that mirror only the add leg: the batch-reference
+		// path re-mirrors the merged object and has no delete leg.
+		addOnly bool
 	}{
 		{
 			name:     "put of a new object",
@@ -172,6 +175,15 @@ func TestShardWriteArmedWhileWaitingForLock(t *testing.T) {
 				})
 			},
 		},
+		{
+			name:     "batch reference",
+			seeded:   true,
+			parkedIn: "mutableMergeObjectLSMThen",
+			write: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				return docIDRaceAddRef(ctx, s, id)
+			},
+			addOnly: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -227,7 +239,7 @@ func TestShardWriteArmedWhileWaitingForLock(t *testing.T) {
 			adds, dels := rec.snapshot()
 			assert.Contains(t, adds, snapshotRaceCall{newDocID, "text"},
 				"write that was waiting when the migration armed must be mirrored (adds=%v)", adds)
-			if tt.docIDChanges {
+			if tt.seeded && !tt.addOnly {
 				assert.Contains(t, dels, snapshotRaceCall{oldDocID, "text"},
 					"old docID must be mirrored out (dels=%v)", dels)
 			}
