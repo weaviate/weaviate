@@ -1,0 +1,143 @@
+#!/bin/bash
+# The diagnosis of part 4 at 10M before its backlog (bench-report.md of
+# feat/posting-edge-index, "el tramo sin atraso", pre-registered on
+# 2026-12-02 by the user's order): the same invocation as part4-10m of
+# heal/time10m.sh, with the same binary (heal/time-est.test, local/diag-insert
+# at b017726609), cut to the first 3 200 000 vectors arriving and measured at
+# every 50 s of clock up to 550 s, then at 575 and 600 s, where it ends; the
+# second reading adds its own instants. Beside it, every 15 s, the paging of
+# the machine and the memory of the process (vm.tsv). Over an APFS clone of
+# /Volumes/v40bench/grow10m/index, never the index itself.
+#
+# Usage: diag10m.sh <step> [...]
+#   smoke  the exact invocation in small, not timed: the first 20 000 vectors
+#          arriving, instants 1,2,3 s; results in heal/diag10m/smoke/.
+#   run    timed: the marker, the wait for 15 minutes of an idle machine, the
+#          run with its sampler, the reader, the clone removed, the marker
+#          down. Results in heal/diag10m/run/. Not run again if touched: the
+#          reader says so. Run under caffeinate -i -s.
+# Never edited while it is queued or running.
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+W=$S/heal
+B=$W/time-est.test
+P=$S/diag/src/adapters/repos/db/vector/postingedge
+D10=$HOME/Documents/datasets/wikidpr-10m-e5-inplace.bin
+WORDS=zero:votes16:w8:recent
+ANCHOR=241
+ZERORATE=5244
+ARRIVALS=3200000
+INSTANTS=50,100,150,200,250,300,350,400,450,500,550,575,600
+QUERIES=1000
+CLONE=/Volumes/v40bench/grow10m/clones/diag10m
+READ10M="--size 10M --warm 0.42,0.072 --cold 3.09,0.182 --range 19.5,62.9 --hfresh95 18.45,92.62 --hfresh99 87.91,595.74"
+
+[ -f $S/timed-check.sh ] || { echo "no $S/timed-check.sh: no gate to look at"; exit 9; }
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+busy() { [ -e $S/timed-session.lock ] || [ -n "$(bash $S/timed-check.sh)" ]; }
+gate() {
+  if busy; then
+    [ -n "${TIME_WAIT:-}" ] || { echo "a timed measure is on: $(bash $S/timed-check.sh)"; exit 9; }
+    date "+== %Y-%m-%d %H:%M:%S waiting for the timed measure that is on to end: $(bash $S/timed-check.sh)"
+    while busy; do sleep 60; done
+  fi
+}
+idle_wait() {
+  date "+== %H:%M:%S waiting for 900 s of idle (now $(hid_idle) s)"
+  while [ "$(hid_idle)" -lt 900 ]; do sleep 30; done
+  date "+== %Y-%m-%d %H:%M:%S idle for $(hid_idle) s"
+}
+unmark() {
+  rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+}
+clone() {
+  mkdir -p $CLONE
+  find /Volumes/v40bench/grow10m/clones/diag10m -type d -name index -prune -exec rm -rf {} +
+  cp -c -R /Volumes/v40bench/grow10m/index $CLONE/index
+}
+unclone() {
+  find /Volumes/v40bench/grow10m/clones/diag10m -type d -name index -prune -exec rm -rf {} +
+}
+# sampler pid out: every 15 s while pid lives, the counters of vm_stat (pages
+# of 16 KiB), the swap used and the resident memory of the test binary.
+sampler() {
+  local pid=$1 out=$2 vm swap rss tp
+  printf 'unix\tfree\tpageins\tpageouts\tswapins\tswapouts\tcompressions\tdecompressions\tfaults\tcompressorPages\tswapUsed\trssKB\n' > $out
+  while kill -0 $pid 2>/dev/null; do
+    vm=$(vm_stat | awk -F: '
+      function n(s) { gsub(/[ .]/, "", s); return s }
+      /^Pages free/ {f = n($2)} /^Pageins/ {pi = n($2)} /^Pageouts/ {po = n($2)} /^Swapins/ {si = n($2)}
+      /^Swapouts/ {so = n($2)} /^Compressions/ {c = n($2)} /^Decompressions/ {d = n($2)}
+      /^Translation faults/ {tf = n($2)} /^Pages occupied by compressor/ {oc = n($2)}
+      END {printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", f, pi, po, si, so, c, d, tf, oc}')
+    swap=$(sysctl -n vm.swapusage | awk '{print $6}')
+    tp=$(pgrep -f 'scratch/heal/time-est[.]test' | head -1)
+    rss=$([ -n "$tp" ] && ps -o rss= -p "$tp" | tr -d ' ')
+    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$vm" "$swap" "${rss:-0}" >> $out
+    sleep 15
+  done
+}
+# simtime out-json [env...]: the invocation of part4-10m of heal/time10m.sh,
+# with the sampler beside it.
+simtime() {
+  local out=$1 pid
+  shift
+  date "+== %Y-%m-%d %H:%M:%S time-est.test ${out##*/}: $WORDS, diagnosis (idle $(hid_idle) s)"
+  : > $out
+  (cd $P && env -u PE_DENSE -u PE_EXACT -u PE_QUERIES -u PE_TIME_MAX_ARRIVALS -u PE_TIME_INSTANTS -u PE_TIME_DRAIN \
+    -u PE_HEAL_OVER_95 -u PE_HEAL_OVER_99 PE_OUT=$out PE_TIME="$WORDS" PE_TIME_ANCHOR=$ANCHOR \
+    PE_TIME_ZERO_RATE=$ZERORATE PE_DEADLINE=0 PE_DATASET=$D10 PE_DIR=$CLONE/index PE_QUERIES=$QUERIES "$@" \
+    $B -test.run '^TestSimTime$' -test.v -test.timeout 0 > ${out%.json}.log 2>&1) &
+  pid=$!
+  sampler $pid ${out%.json}-vm.tsv &
+  wait $pid
+  echo "${out##*/} exit $?"
+  wait
+  grep -h -E '^(--- |FAIL|ok|PASS|panic)|: cut|not started' ${out%.json}.log
+}
+read10m() { # json md
+  # shellcheck disable=SC2086
+  python3 -I -B $W/time.py $1 $READ10M --dump ${1%.json}-points.json > $2 2>&1
+  echo "reader exit $? ($(wc -l < $2) lines in $2)"
+  python3 -I -B $W/diag10m/intervals.py $1 ${1%.json}-vm.tsv > ${1%.json}-intervals.md 2>&1
+  echo "intervals exit $? ($(wc -l < ${1%.json}-intervals.md) lines)"
+}
+
+[ -x $B ] || { echo "no $B"; exit 4; }
+for step in "$@"; do
+  case $step in
+  smoke)
+    gate
+    out=$W/diag10m/smoke
+    mkdir -p $out
+    clone || exit 3
+    simtime $out/diag.json PE_TIME_MAX_ARRIVALS=20000 PE_TIME_INSTANTS=1,2,3
+    read10m $out/diag.json $out/diag.md
+    echo "touched: $(python3 -I -B $W/time.py $out/diag.json --touched)"
+    unclone
+    date "+== %Y-%m-%d %H:%M:%S smoke of the diagnosis at 10M done"
+    ;;
+  run)
+    gate
+    printf '%s (heal/diag10m.sh), timed, since %s; taken down by the script when it ends\n' \
+      "the diagnosis of part 4 at 10M before its backlog" "$(date '+%Y-%m-%d %H:%M')" > $S/timed-session.lock
+    idle_wait
+    out=$W/diag10m/run
+    mkdir -p $out
+    if clone; then
+      find $CLONE/index -type f -exec cat {} + > /dev/null
+      simtime $out/diag.json PE_TIME_MAX_ARRIVALS=$ARRIVALS PE_TIME_INSTANTS=$INSTANTS
+      read10m $out/diag.json $out/diag.md
+      echo "touched: $(python3 -I -B $W/time.py $out/diag.json --touched)"
+    else
+      echo "== the clone could not be made"
+    fi
+    unclone
+    date "+== %Y-%m-%d %H:%M:%S the diagnosis at 10M done (idle $(hid_idle) s)" | tee $W/diag10m/end-run.txt
+    unmark
+    ;;
+  *)
+    echo "no step $step"
+    ;;
+  esac
+done

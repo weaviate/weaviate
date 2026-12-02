@@ -8421,6 +8421,63 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **En las corridas con freno o variante no hay una medida aparte al acabar las llegadas:** la del décimo 100 % es ese instante.
 - **La igualdad con la regla de hoy** se prueba en el modo por piezas, que es determinista: `pieces:votes16:oldest100000` y `pieces:batch16:oldest100000` tienen que dar las mismas listas y búsquedas que sin variante.
 
+#### Sanado por bloques, parte 4 a 10M: el tramo sin atraso, medido otra vez con contadores, y tres alternativas (pre-registro, 2 de diciembre a las 06:40, por orden del usuario; antes de su prueba en pequeño)
+
+**La orden del usuario:** «Para el diagnóstico de part4-10m, mira sobre todo el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Ahí el atraso no puede ser la causa. Da el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y di si sube poco a poco con el tamaño o salta en algún punto. Descarta también tres alternativas: el orden del dataset (wiki-dpr va por artículos), la paginación de memoria (40 GB y 10 GB de swap) y el código de 768 bits. Después, el tramo con atraso, para confirmar cuánto lo dispara el número de pendientes.»
+
+**Por qué hay que medir otra vez.**
+- La corrida cortada no llegó a ninguna medida: la primera era el reloj 1 607 s.
+- Sus líneas por minuto solo dan llegados, recientes, pasos y la CPU acumulada.
+- Los bloques por vector, los extremos puntuados y el tiempo por paso salen de los contadores de las medidas.
+
+**Qué se corre.**
+- **La misma invocación de part4-10m:** el mismo binario (`time-est.test`, `b017726609`), un clon APFS del mismo índice, el mismo ritmo, la forma, W = 8 y la política.
+- **Con solo los primeros 3 200 000 vectores** (`PE_TIME_MAX_ARRIVALS`). Las llegadas acabarían en el reloj 610 s; hasta ahí todo es igual.
+- **Medida en el reloj 50, 100, …, 550 s, y en 575 y 600 s.** La segunda lectura añade las suyas, en esos valores entre 1.4. Acaba en el 600 s, con 26 medidas.
+- **Al lado, cada 15 s:** los contadores de `vm_stat`, el swap usado y la memoria residente del proceso.
+- **Cronometrada:** de una en una, con la marca, 15 minutos sin uso y `caffeinate`, y su prueba en pequeño antes (`heal/diag10m.sh`).
+- **Unas 2.5 h** (*mía* la estimación): 35 minutos buscando de antemano los postings de 3.2 M, unos 58 hasta el reloj 550 s, unos 30 hasta el 600 s si vuelca como antes, y las medidas.
+
+**Qué se da, por tramo entre dos medidas** (`heal/diag10m/intervals.py`):
+- el coste por vector asentado y sus partes: cruce, completar, leer depósitos, votos y grafo de centroides;
+- por vector asentado: bloques, postings cargados, distancias por código y exactas, entradas, y extremos que cuentan los votos;
+- los pasos con trabajo, y por paso: su CPU, sus bloques y su reloj;
+- la parte de sistema de la CPU de cruce, la paginación y la memoria residente.
+- **«Extremos puntuados»** (*mío* cómo lo leo): en el sanado hay dos cosas que se puntúan, los candidatos de un cruce (por código y exactos) y los extremos de aristas que los votos cuentan para elegir parejas. Doy las dos.
+
+**Reglas** (*mías*).
+- **¿Sube poco a poco o salta?**
+  - Sobre los tramos que acaban con no más de 100 recientes, una recta del coste por vector asentado frente a los vectores llegados.
+  - **Salta** si un tramo queda más de un 25 % por encima de la recta y el siguiente también. Si no, sube poco a poco.
+  - Digo además qué parte del coste lleva la subida.
+- **El orden del dataset: descartado por construcción.**
+  - A 10M la simulación no hace llegar los vectores en el orden del fichero. Usa como orden de llegada una permutación de las filas con PCG(1, 1) (`simOrder`, `bench_sim_test.go`), y dos llegadas seguidas no son del mismo artículo.
+  - A 1M sí van en el orden del fichero (`PE_DENSE`), pero es dbpedia.
+  - Esta corrida no mira nada más de esto.
+- **La paginación queda descartada si** en los tramos sin atraso se cumplen las dos:
+  - los swapins más las descompresiones quedan por debajo de 100 páginas por segundo (1.6 MB/s);
+  - la parte de sistema de la CPU de cruce queda por debajo del 5 %, sin crecer con el coste.
+  - **De la corrida cortada solo hay una muestra,** y es del tramo con atraso: 10 s a las 04:55, con 0 swapins, de 12 a 16 descompresiones por segundo y unas 1 000 páginas leídas por segundo de ficheros mapeados. No vale para el tramo que se pregunta.
+- **El código de 768 bits.**
+  - Esta corrida no puede cambiarlo: es el del índice.
+  - **No es lo que hace subir el coste si,** a lo largo del tramo sin atraso, las distancias exactas, las entradas y los extremos de los votos por vector asentado quedan dentro de ±15 %, mientras las distancias por código por vector crecen con los vectores presentes, que es el tamaño.
+  - **Si las exactas o las entradas por vector crecen,** la precisión del código es candidata, y esta corrida no la separa del tamaño. Lo diría así.
+  - **Como orden de magnitud con un código de 1 536 bits,** sin que sea comparable (otro dataset, otras dimensiones, otra partición): a 1M sin atraso, hasta 880 000 llegados, 0.472 ms por vector asentado, con 4.2 bloques, 7 023 distancias por código y 12.4 exactas por vector.
+- **El tramo con atraso, del 550 al 600 s, si vuelve a volcar.** Como el reloj es CPU medida, puede volcar en otro punto.
+  - Se da el coste por vector asentado, y las distancias por código y las entradas por bloque, frente a los recientes por posting abierto.
+  - Al lado van la curva de la corrida cortada y los contadores de 1M que ya están arriba.
+  - Si no vuelca antes del 600 s, lo digo, y el tramo con atraso se queda con lo ya medido.
+
+**Qué espero** (*mío*):
+- sube poco a poco, sin salto, y la subida la lleva el cruce: los bloques por vector se mantienen y las distancias por código por vector crecen con los presentes;
+- la paginación queda descartada;
+- el código, probablemente no, pero puede quedar sin separar;
+- vuelca otra vez entre los 2.5 y los 3.2 M llegados.
+
+**Va antes que el freno y la variante,** porque puede cambiar el tope. Su código se compila después: nada se compila mientras corre.
+
+**Para empezar falta quitar la marca** de la corrida cortada: mientras esté puesta, el gate de los scripts no deja arrancar ni la prueba en pequeño.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
