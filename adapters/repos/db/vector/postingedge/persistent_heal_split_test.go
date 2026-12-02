@@ -40,9 +40,9 @@ func (s healSeedFirst) before(p uint32, a *healPosting, q uint32, b *healPosting
 	return healSeedMostRecent{}.before(p, a, q, b)
 }
 
-// arriveIn adds vectors next to the old members of posting q, one at a time
+// arriveInPosting adds vectors next to the old members of posting q, one at a time
 // and from doc id next on, until one goes to q, and returns its doc id.
-func arriveIn(t *testing.T, f *persistentFixture, q uint32, next uint64) uint64 {
+func arriveInPosting(t *testing.T, f *persistentFixture, q uint32, next uint64) uint64 {
 	t.Helper()
 	g := f.index.g
 	var old []uint64
@@ -139,7 +139,7 @@ func TestPersistentHealHalvesKeepWhatTheirParentCrossed(t *testing.T) {
 			came := noArrival
 			var after []uint32
 			if test.arrive {
-				came = arriveIn(t, f, s, total)
+				came = arriveInPosting(t, f, s, total)
 				require.Empty(t, h.postings[s].crossed, "the seed changed: what it crossed before is not true of what came")
 				if test.again {
 					after = step("its block after the arrival")
