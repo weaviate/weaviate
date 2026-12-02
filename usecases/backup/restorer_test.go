@@ -724,7 +724,7 @@ func awaitReleaserIdle(t *testing.T, s *stagingReleaser, dataPath string) {
 	t.Helper()
 	sentinel := filepath.Join(dataPath, TempDirectory, "Sentinel")
 	stageDir(t, sentinel, "sentinel")
-	s.enqueue(releaseJob{backupID: "sentinel", attemptID: "sentinel", dirs: []string{sentinel}})
+	require.NoError(t, s.enqueue(releaseJob{backupID: "sentinel", attemptID: "sentinel", dirs: []string{sentinel}}))
 	require.Eventually(t, func() bool { _, err := os.Lstat(sentinel); return os.IsNotExist(err) }, testHangGuard, time.Millisecond)
 }
 
@@ -756,8 +756,8 @@ func TestStagingReleaserWaitsForInFlightAttempt(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, r.releaser.shutdown(boundedCtx(t))) })
 			require.Empty(t, r.lastOp.renew("b1", "a1", "path", "", ""))
 
-			r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{dir}})
-			r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{done}})
+			require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{dir}}))
+			require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{done}}))
 
 			select {
 			case <-waiting:
@@ -789,16 +789,74 @@ func TestStagingReleaserShutdownDropsQueuedJobs(t *testing.T) {
 	stageDir(t, late, "a1")
 	r := newRestorer(nodeName, logrus.New(), nil, nil, false)
 	require.Empty(t, r.lastOp.renew("b1", "a1", "path", "", ""))
-	r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}})
-	r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}})
+	require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}}))
+	require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}}))
 
 	require.NoError(t, r.releaser.shutdown(boundedCtx(t)))
 	r.lastOp.reset()
-	r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{late}})
+	require.ErrorIs(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{late}}), errReleaserStopped)
 
 	assert.DirExists(t, queued)
 	assert.DirExists(t, late)
 	assert.Empty(t, r.releaser.jobs)
+}
+
+func TestHandlerReportsUnqueuedStagingRelease(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, m *Handler, dataPath string)
+		wantErr error
+	}{
+		{name: "queue full", prepare: fillReleaseQueue, wantErr: errReleaseQueueFull},
+		{name: "releaser stopped", prepare: func(t *testing.T, m *Handler, _ string) {
+			require.NoError(t, m.restorer.releaser.shutdown(boundedCtx(t)))
+		}, wantErr: errReleaserStopped},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			backend := newFakeBackend()
+			backend.On("SourceDataPath").Return(dataPath)
+			stageDir(t, filepath.Join(dataPath, TempDirectory, "Movies"), "a1")
+			m := createManager(nil, nil, backend, nil)
+			t.Cleanup(func() {
+				m.restorer.lastOp.reset()
+				require.NoError(t, m.Shutdown(boundedCtx(t)))
+			})
+			tc.prepare(t, m, dataPath)
+
+			err := m.OnAbort(context.Background(), &AbortRequest{
+				Method: OpReleaseStaging, ID: "b1", Backend: "s3", AttemptID: "a1", ReleaseClasses: []string{"Movies"},
+			})
+
+			require.ErrorIs(t, err, tc.wantErr)
+			require.False(t, isUnknownOpErr(err))
+			require.False(t, isUnknownOpErr(errors.New("unexpected status code 500 (abort: "+err.Error()+")")))
+			require.DirExists(t, filepath.Join(dataPath, TempDirectory, "Movies"))
+		})
+	}
+}
+
+func fillReleaseQueue(t *testing.T, m *Handler, _ string) {
+	t.Helper()
+	require.Empty(t, m.restorer.lastOp.renew("b1", "a1", "path", "", ""))
+	waiting := make(chan struct{}, 1)
+	m.restorer.releaser.onInFlightWait = func(string) {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
+	release := &AbortRequest{Method: OpReleaseStaging, ID: "b1", Backend: "s3", AttemptID: "a1", ReleaseClasses: []string{"Movies"}}
+	require.NoError(t, m.OnAbort(context.Background(), release))
+	select {
+	case <-waiting:
+	case <-time.After(testHangGuard):
+		require.FailNow(t, "the release worker never picked up the first job")
+	}
+	for i := 0; i < releaseQueueSize; i++ {
+		require.NoError(t, m.OnAbort(context.Background(), release))
+	}
 }
 
 func TestValidReleaseClass(t *testing.T) {

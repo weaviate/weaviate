@@ -364,8 +364,7 @@ func (m *Handler) OnAbort(ctx context.Context, req *AbortRequest) error {
 	case OpRestore:
 		return m.restorer.OnAbort(ctx, req)
 	case OpReleaseStaging:
-		m.restorer.releaseStaging(req)
-		return nil
+		return m.restorer.releaseStaging(req)
 	default:
 		return fmt.Errorf("%w: %s", errUnknownOp, req.Method)
 

@@ -13,6 +13,8 @@ package backup
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,11 @@ type releaseJob struct {
 	attemptID string
 	dirs      []string
 }
+
+var (
+	errReleaseQueueFull = errors.New("restore staging release queue full")
+	errReleaserStopped  = errors.New("restore staging releaser stopped")
+)
 
 // stagingReleaser removes staging dirs a coordinator released, one job at a time, only while they still carry the released attempt's marker.
 type stagingReleaser struct {
@@ -65,16 +72,19 @@ func newStagingReleaser(logger logrus.FieldLogger, stagingMu *sync.Mutex, inFlig
 	}
 }
 
-func (s *stagingReleaser) enqueue(job releaseJob) {
+// enqueue queues job for removal; an error means it was not queued, so the coordinator reports this node as keeping the staging.
+func (s *stagingReleaser) enqueue(job releaseJob) error {
 	if s.ctx.Err() != nil {
 		s.logKept(job, "shutting down")
-		return
+		return errReleaserStopped
 	}
 	s.start.Do(func() { enterrors.GoWrapper(s.run, s.logger) })
 	select {
 	case s.jobs <- job:
+		return nil
 	default:
 		s.logKept(job, "release queue full")
+		return errReleaseQueueFull
 	}
 }
 
@@ -167,19 +177,19 @@ func validReleaseClass(name string) bool {
 }
 
 // releaseStaging queues removal of the classes a coordinator released; older coordinators never send any.
-func (r *restorer) releaseStaging(req *AbortRequest) {
+func (r *restorer) releaseStaging(req *AbortRequest) error {
 	if len(req.ReleaseClasses) == 0 {
-		return
+		return nil
 	}
 	logger := r.logger.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": req.ID})
 	if req.AttemptID == "" {
 		logger.Warnf("ignore staging release of %v without an attempt id", req.ReleaseClasses)
-		return
+		return nil
 	}
 	backend, err := r.backends.BackupBackend(req.Backend, modulecapabilities.BackendUseCaseBackup)
 	if err != nil {
 		logger.Warnf("keep released restore staging %v: backend %q: %v", req.ReleaseClasses, req.Backend, err)
-		return
+		return fmt.Errorf("release restore staging: backend %q: %w", req.Backend, err)
 	}
 	tempDir := filepath.Join(backend.SourceDataPath(), TempDirectory)
 	dirs := make([]string, 0, len(req.ReleaseClasses))
@@ -191,7 +201,10 @@ func (r *restorer) releaseStaging(req *AbortRequest) {
 		dirs = append(dirs, filepath.Join(tempDir, cls))
 	}
 	if len(dirs) == 0 {
-		return
+		return nil
 	}
-	r.releaser.enqueue(releaseJob{backupID: req.ID, attemptID: req.AttemptID, dirs: dirs})
+	if err := r.releaser.enqueue(releaseJob{backupID: req.ID, attemptID: req.AttemptID, dirs: dirs}); err != nil {
+		return fmt.Errorf("release restore staging %v: %w", req.ReleaseClasses, err)
+	}
+	return nil
 }
