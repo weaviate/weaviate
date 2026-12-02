@@ -514,6 +514,36 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "schema/collections/Class/shards/#"),
 			wantForbidden:     true,
 		},
+		{
+			name:       "filter read after class read",
+			methodName: "DeleteObjects",
+			additionalArgs: []interface{}{
+				&models.BatchDeleteMatch{Class: "class", Where: &models.WhereFilter{
+					Path: []string{"name"}, Operator: "Equal", ValueText: ptString("x"),
+				}},
+				(*int64)(nil),
+				(*bool)(nil),
+				(*string)(nil),
+				&additional.ReplicationProperties{},
+				"tenant",
+			},
+			precedingCalls: []mocks.AuthZReq{
+				{
+					Principal: principal, Verb: authorization.DELETE,
+					Resources: authorization.ShardsData("class", "tenant"), Method: mocks.MethodAuthorize,
+				},
+				{
+					Principal: principal, Verb: authorization.READ,
+					Resources: authorization.CollectionsMetadata("Class"),
+					Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+				},
+			},
+			expectedVerb:      authorization.READ,
+			expectedResources: authorization.Collections("Class"),
+			expectedMethod:    mocks.MethodAuthorize,
+			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "data/collections/Class/shards/*/objects/*"),
+			wantForbidden:     true,
+		},
 	}
 
 	t.Run("verify that a test for every public method exists", func(t *testing.T) {
