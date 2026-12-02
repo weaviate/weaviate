@@ -31,6 +31,8 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 )
 
 // stubSchemaManager satisfies namespacing.SchemaManager. ResolveAlias returns
@@ -503,6 +505,54 @@ func modelOperatorEnum(t *testing.T) []string {
 	ops := strings.Fields(msg[i+1 : j])
 	require.NotEmpty(t, ops)
 	return ops
+}
+
+func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
+	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
+	cases := []struct {
+		name    string
+		filters map[string]any
+		deny    []string
+	}{
+		{name: "single hop, Author denied", filters: authorName, deny: authorization.CollectionsData("Author")},
+		{name: "single hop, nothing denied", filters: authorName},
+		{
+			name:    "two hops, Author denied",
+			filters: map[string]any{"path": []any{"author", "Author", "employer", "Company", "name"}, "operator": "Equal", "valueText": "x"},
+			deny:    authorization.CollectionsData("Author"),
+		},
+		{
+			name: "nested operand, Author denied",
+			filters: map[string]any{"operator": "Or", "operands": []any{
+				map[string]any{"path": []any{"title"}, "operator": "Equal", "valueText": "x"},
+				map[string]any{"operator": "And", "operands": []any{authorName}},
+			}},
+			deny: authorization.CollectionsData("Author"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := mocks.NewMockAuthorizer()
+			authorizer.Deny(tc.deny...)
+			composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
+			trav := &recordingTraverser{}
+			logger, _ := test.NewNullLogger()
+			s := NewWeaviateSearcher(auth.NewAuth(false, composer, authorizer, nil), trav,
+				stubSchemaReader{}, stubSchemaManager{}, false, logger)
+
+			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
+				CollectionName: "Movies", Query: "x", Filters: tc.filters,
+			})
+			if len(tc.deny) > 0 {
+				var forbidden authzerrors.Forbidden
+				require.ErrorAs(t, err, &forbidden)
+				require.Empty(t, trav.gotParams.ClassName)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, trav.gotParams.Filters)
+		})
+	}
 }
 
 // TestHybrid_StructuredFilterFlowsThrough verifies a REST-shaped filter is
