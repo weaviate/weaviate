@@ -91,9 +91,9 @@ func sameBaseURL(a, b string) bool {
 		ua.EscapedFragment() == ub.EscapedFragment()
 }
 
-// disallowedIPv4Prefixes holds the special-purpose ranges internalRange
-// refuses that no net.IP predicate covers.
-var disallowedIPv4Prefixes = []struct {
+// disallowedPrefixes holds the special-purpose ranges internalRange refuses
+// that no net.IP predicate covers.
+var disallowedPrefixes = []struct {
 	prefix netip.Prefix
 	name   string
 }{
@@ -102,15 +102,14 @@ var disallowedIPv4Prefixes = []struct {
 	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignment block"},
 	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking block"},
 	{netip.MustParsePrefix("240.0.0.0/4"), "reserved block"},
+	// The gateway's prefix length decides where the IPv4 address sits, and the
+	// address does not carry it, so the target cannot be checked.
+	{netip.MustParsePrefix("64:ff9b:1::/48"), "local-use NAT64 block"},
 }
 
-// nat64Prefixes hold IPv6 addresses a NAT64 gateway translates to the IPv4
-// address in their last 4 bytes, which is exact for a /96 prefix. Under a
-// shorter one in 64:ff9b:1::/48 those bytes are a suffix the URL sets freely.
-var nat64Prefixes = []netip.Prefix{
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-}
+// nat64Prefix is the well-known NAT64 prefix. RFC 6052 fixes its length at /96,
+// so a gateway translates its addresses to the IPv4 address in the last 4 bytes.
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
 
 // internalRange names the refused range ip is in, such as "a private address",
 // or returns "" when ip is allowed. The name carries no address, so it can
@@ -135,16 +134,14 @@ func internalRange(ip net.IP) string {
 	}
 	// net.ParseIP returns IPv4 as 16 bytes, which no IPv4 prefix contains.
 	addr = addr.Unmap()
-	for _, prefix := range nat64Prefixes {
-		if prefix.Contains(addr) {
-			b := addr.As16()
-			if r := internalRange(net.IP(b[12:])); r != "" {
-				return "a NAT64 address of " + r
-			}
-			return ""
+	if nat64Prefix.Contains(addr) {
+		b := addr.As16()
+		if r := internalRange(net.IP(b[12:])); r != "" {
+			return "a NAT64 address of " + r
 		}
+		return ""
 	}
-	for _, r := range disallowedIPv4Prefixes {
+	for _, r := range disallowedPrefixes {
 		if r.prefix.Contains(addr) {
 			return fmt.Sprintf("an address in %s, the %s", r.prefix, r.name)
 		}
