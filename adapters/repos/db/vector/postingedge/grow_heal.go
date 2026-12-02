@@ -689,6 +689,11 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	g.live[docID] = true
 	g.size[p]++
 	g.meta.Live++
+	// As an insert does (growIndex.applyWrites): its distance to the centroid
+	// of its posting goes to the histogram, and a far vector to the list.
+	if err := g.farArrived(docID, p, vector, scanCode); err != nil {
+		return err
+	}
 	if err := g.setBuilt(docID, g.held()); err != nil {
 		return err
 	}
