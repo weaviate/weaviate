@@ -17,13 +17,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/entities/loadlimiter"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -172,6 +175,39 @@ func TestAReindexUnitOnAShardTearingDownIsRetriedNotFailed(t *testing.T) {
 			require.Empty(t, rec.failed, "a teardown is not a unit failure")
 			require.Empty(t, rec.progress, "the unit does not start")
 			require.Empty(t, rec.completed)
+		})
+	}
+}
+
+func TestACancelledReindexUnitWaitingForALoadPermitReturnsPromptly(t *testing.T) {
+	tests := []struct {
+		name      string
+		collector bool
+	}{
+		{name: "with the collector", collector: true},
+		{name: "without the collector"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReindexPinFixture(t, tt.collector)
+			permit := loadlimiter.NewLoadLimiter(prometheus.NewRegistry(), "reindex_cancel_load", 1)
+			require.NoError(t, permit.Acquire(testCtx()))
+			f.lazy.shardLoadLimiter = permit
+			ctx, cancel := context.WithCancel(testCtx())
+			cancel()
+
+			rec := newFakeRecorder()
+			returned, wait := returnsWithin(2*time.Second, func() {
+				f.p.processOneUnit(ctx, &distributedtask.Task{
+					Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "T_cancel", Version: 1},
+					Status: distributedtask.TaskStatusStarted,
+				}, f.payload, f.idx, "u1", rec)
+			})
+			permit.Release()
+			wait()
+
+			require.True(t, returned, "a cancelled unit waited for a load permit")
+			require.Empty(t, rec.progress, "the unit does not start")
 		})
 	}
 }
