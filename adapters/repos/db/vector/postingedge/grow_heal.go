@@ -284,6 +284,14 @@ type growHealStats struct {
 	PrefetchUnplanned int64         `json:"prefetchUnplanned"`
 	PrefetchWasted    growIO        `json:"prefetchWasted"`
 	PrefetchTime      time.Duration `json:"prefetchNs"`
+	// The members of the postings the blocks and the votes took from memory
+	// (grow_heal_kept.go), those of them of the seeds of the votes, those read
+	// from their rows and kept, and those taken from memory checked against
+	// their rows (healConfig.verifyKept).
+	KeptHits     int64 `json:"keptHits"`
+	KeptSeedHits int64 `json:"keptSeedHits"`
+	KeptMisses   int64 `json:"keptMisses"`
+	KeptVerified int64 `json:"keptVerified"`
 
 	// Workers is what the workers and the callers that cross blocks counted
 	// of themselves (grow_heal_timing.go): not of the blocks, and filled by
@@ -326,6 +334,11 @@ type growHealStats struct {
 	// ReservedPostings is, in the batch form of the completion, the postings
 	// held now for completions that wait for them.
 	ReservedPostings int `json:"reservedPostings"`
+	// The heap of the members kept in memory now, the most it was since the
+	// index opened, and the postings kept.
+	KeptBytes     int64 `json:"keptBytes"`
+	KeptPeakBytes int64 `json:"keptPeakBytes"`
+	KeptPostings  int   `json:"keptPostings"`
 }
 
 // add adds what a block counted to the counts.
@@ -432,6 +445,10 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.PrefetchUnplanned += o.PrefetchUnplanned
 	s.PrefetchWasted.add(int(o.PrefetchWasted.N), int(o.PrefetchWasted.Bytes))
 	s.PrefetchTime += o.PrefetchTime
+	s.KeptHits += o.KeptHits
+	s.KeptSeedHits += o.KeptSeedHits
+	s.KeptMisses += o.KeptMisses
+	s.KeptVerified += o.KeptVerified
 }
 
 // healRecord is what a query handed over: the postings its search loaded
@@ -525,7 +542,21 @@ type growHeal struct {
 	wake       func()
 
 	arrivals sync.Pool // *healArrival
-	blocks   sync.Pool // *healBlock
+	// blockFree has the blocks done, with their buffers, for the next ones
+	// (takeBlock, putBlock): a sync.Pool would lose them to the collector.
+	blockMu   sync.Mutex
+	blockFree []*healBlock
+
+	// kept has, by posting, the members the healing keeps in memory
+	// (grow_heal_kept.go), and keptMu guards it: the workers fill it next to
+	// each other, within their read holds, and whoever writes the row of
+	// members of a posting, or retires it, forgets them. keptBytes is its
+	// heap, keptPeak the most it was, and keptPostings the postings kept.
+	keptMu       sync.RWMutex
+	kept         []*healKept
+	keptBytes    int64
+	keptPeak     int64
+	keptPostings int
 
 	// statsMu is for stats. What the searches count is apart, since they run
 	// next to each other.
@@ -904,7 +935,7 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, plan.dists[i])
 	}
 	member := growMemberValue(docID, scanCode)
-	g.rowWritten(p)
+	g.membersWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}
@@ -1103,7 +1134,8 @@ func (h *growHeal) forget(docID uint32) error {
 	}
 	for _, r := range h.recents {
 		if r.dep != nil {
-			r.dep.drop(docID)
+			// A copy: a block in flight may share the one kept.
+			r.dep = r.dep.without(docID)
 		}
 	}
 	h.forgetCompleting(docID)
@@ -1266,6 +1298,7 @@ func (h *growHeal) dropPosting(p uint32) {
 		h.centroidVecs[p] = nil
 	}
 	h.centroidMu.Unlock()
+	h.forgetMembers(p)
 	delete(h.postings, p)
 	delete(h.noticedIn, p)
 	delete(h.holedIn, p)
@@ -1363,6 +1396,7 @@ func (h *growHeal) snapshot() growHealStats {
 		stats.HoledLists += n
 	}
 	stats.RecordsWaiting = len(h.records)
+	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
 	h.pickMu.Lock()
 	stats.CompletionsWaiting, stats.ReservedPostings = len(h.completions), len(h.reserved)
 	h.pickMu.Unlock()

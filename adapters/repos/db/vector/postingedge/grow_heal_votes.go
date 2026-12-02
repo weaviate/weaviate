@@ -237,27 +237,48 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	seed := b.posts[0]
 	if !b.voteStarted {
 		b.voteStarted = true
+		// Its members, kept in memory if the healing keeps them as the row is
+		// (grow_heal_kept.go), read with no lock held, or read here.
 		dp := &b.dp
-		if pre := b.prefetched(seed, healPreMembers); pre != nil {
-			dp = &pre.dp
+		var docIDs []uint64
+		if k := h.keptOf(seed); k != nil {
+			b.stats.KeptHits++
+			b.stats.KeptSeedHits++
+			docIDs = k.docIDs
+			if h.cfg.verifyKept {
+				if err := b.verifyKept(seed, k); err != nil {
+					return false, err
+				}
+			}
 		} else {
-			b.clock.lap(healComputeHeld)
-			err = g.fetchMembers(seed, dp)
-			b.clock.lap(healStoreRows)
-			if err != nil {
+			var pre *healPre
+			if b.plannedFor(seed) || !h.cfg.prefetches() {
+				pre = b.prefetched(seed, healPreMembers)
+			} else {
+				// Nothing planned: its members were kept when the hold before
+				// planned, and their row was written since. A miss of what was
+				// planned, read again under the lock.
+				b.stats.PrefetchMisses++
+			}
+			if pre != nil {
+				dp = &pre.dp
+			}
+			if _, _, err := b.membersOf(seed, dp, pre); err != nil {
 				return false, err
 			}
+			docIDs = dp.docIDs
+			b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
+			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 		}
-		b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
-		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 		b.voters = b.voters[:0]
-		for _, docID := range dp.docIDs {
+		for _, docID := range docIDs {
 			if g.holds(docID) && h.state[docID]&healRecentBit != 0 {
 				b.voters = append(b.voters, uint32(docID))
 			}
 		}
-		clear(b.voteWanted)
+		b.voteResetWanted()
 		clear(b.voteSeen)
+		b.voteSeenAt.reset(len(g.retired))
 		b.voteRows, b.voteRead = b.voteRows[:0], 0
 		postingOf := g.st.side.postingOf
 		for _, v := range b.voters {
@@ -268,9 +289,9 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 				}
 				// An old vector of the first hop: its list is in the row of its
 				// posting.
-				b.voteWanted[u] = nil
+				b.voteWant(u)
 				if q := postingOf[u]; !b.voteSeenHas(q) {
-					b.voteSeen[q] = struct{}{}
+					b.voteSeeAdd(q)
 					b.voteRows = append(b.voteRows, q)
 				}
 			}
@@ -297,6 +318,21 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			b.clock.lap(healComputeHeld)
 			continue
 		}
+		if !h.cfg.noFastPath {
+			// Decoded into the block, as a row read with no lock held is.
+			block, err := g.getRow(q)
+			if err == nil {
+				b.dp.block = block
+				err = b.dp.decodeRow(q)
+			}
+			b.clock.lap(healStoreVoteRows)
+			if err != nil {
+				return false, errors.Wrapf(err, "read the row of edges of posting %d", q)
+			}
+			b.stats.VoteRows.add(1, len(block))
+			b.voteTake(q, &b.dp.row)
+			continue
+		}
 		row, ids, lists, err := g.readEdges(q)
 		b.clock.lap(healStoreVoteRows)
 		if err != nil {
@@ -318,26 +354,23 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		if list, recent := h.voteList(v); recent {
 			return list
 		}
-		return b.voteWanted[v]
+		return b.voteListOf(v)
 	}
-	clear(b.voteCounts)
 	var first, second int
-	b.voteTouched, first, second = healCountVotes(seed, b.voters,
-		listOf,
-		func(u uint32) uint32 { return g.st.side.postingOf[u] },
-		func(u uint32) bool { return g.holds(uint64(u)) },
-		b.voteCounts, b.voteTouched[:0])
+	if h.cfg.noFastPath {
+		clear(b.voteCounts)
+		b.voteTouched, first, second = healCountVotes(seed, b.voters,
+			listOf,
+			func(u uint32) uint32 { return g.st.side.postingOf[u] },
+			func(u uint32) bool { return g.holds(uint64(u)) },
+			b.voteCounts, b.voteTouched[:0])
+	} else {
+		first, second = b.countVotes(seed, listOf)
+	}
 	b.stats.VoteRecounts++
 	b.stats.VoteFirstHop += int64(first)
 	b.stats.VoteSecondHop += int64(second)
 	return true, nil
-}
-
-// voteSeenHas tells whether the votes of the block read the row of posting q
-// already.
-func (b *healBlock) voteSeenHas(q uint32) bool {
-	_, seen := b.voteSeen[q]
-	return seen
 }
 
 // compose makes the block of a seed of its votes, once they are counted: the
@@ -357,7 +390,15 @@ func (b *healBlock) voteSeenHas(q uint32) bool {
 func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 	clock := time.Now()
 	defer func() { b.stats.PickTime += time.Since(clock) }()
-	dists := map[uint32]float32{}
+	// The distances of the centroids to the seed's, by posting: a map
+	// without the fast path, as it was.
+	var dists healDists
+	if h.cfg.noFastPath {
+		dists.byMap = map[uint32]float32{}
+	} else {
+		b.distAt.reset(len(h.g.retired))
+		dists.byPosting = &b.distAt
+	}
 	for try := 0; ; try++ {
 		var ask healNearQuery
 		asking := &ask
@@ -394,7 +435,7 @@ const healComposeTries = 2 * healNearAsks
 // it is given, and keeps their squared distance to the seed's in dists: how
 // the votes for postings that are not among the seed's nearest are ordered.
 // The caller holds what a search holds, and not pickMu.
-func (h *growHeal) voteDistances(seed uint32, want []uint32, dists map[uint32]float32, stats *growHealStats) error {
+func (h *growHeal) voteDistances(seed uint32, want []uint32, dists healDists, stats *growHealStats) error {
 	centroid, err := h.centroidOf(seed)
 	if err != nil {
 		return errors.Wrapf(err, "the centroid of posting %d", seed)
@@ -404,7 +445,7 @@ func (h *growHeal) voteDistances(seed uint32, want []uint32, dists map[uint32]fl
 		if err != nil {
 			return errors.Wrapf(err, "the centroid of posting %d", q)
 		}
-		dists[q] = healSquaredL2(centroid, other)
+		dists.set(q, healSquaredL2(centroid, other))
 		stats.VoteCentroidDistances++
 	}
 	return nil
@@ -417,7 +458,7 @@ func (h *growHeal) voteDistances(seed uint32, want []uint32, dists map[uint32]fl
 // nothing taken, and the try is made again. dists are the squared distances
 // of the centroids of postings to the seed's.
 func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNearQuery,
-	dists map[uint32]float32,
+	dists healDists,
 ) (want []uint32, err error) {
 	g := h.g
 	b.clock.lap(healComputeHeld)
@@ -437,21 +478,40 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	if _, _, err := h.nextOfAsking(ctx, seed, hp, k, nil, &b.stats, ask); err != nil {
 		return nil, err
 	}
-	rankOf := make(map[uint32]int32, len(hp.near))
-	for i, q := range hp.near {
-		if _, twice := rankOf[q]; !twice {
-			rankOf[q] = int32(i)
+	// The place of a posting among the nearest of the seed: a map without the
+	// fast path, as it was.
+	var rankOf map[uint32]int32
+	if h.cfg.noFastPath {
+		rankOf = make(map[uint32]int32, len(hp.near))
+		for i, q := range hp.near {
+			if _, twice := rankOf[q]; !twice {
+				rankOf[q] = int32(i)
+			}
 		}
+	} else {
+		b.rankAt.reset(len(g.retired))
+		for i, q := range hp.near {
+			if _, twice := b.rankAt.get(q); !twice {
+				b.rankAt.set(q, int32(i))
+			}
+		}
+	}
+	rankIn := func(q uint32) (int32, bool) {
+		if rankOf != nil {
+			rank, near := rankOf[q]
+			return rank, near
+		}
+		return b.rankAt.get(q)
 	}
 	votes := make([]healVote, 0, len(b.voteTouched))
 	for _, q := range b.voteTouched {
 		if int(q) >= len(g.retired) || g.retired[q] {
 			continue
 		}
-		v := healVote{p: q, votes: b.voteCounts[q], rank: -1}
-		if rank, near := rankOf[q]; near {
+		v := healVote{p: q, votes: b.voteCountOf(q), rank: -1}
+		if rank, near := rankIn(q); near {
 			v.rank = rank
-		} else if dist, known := dists[q]; known {
+		} else if dist, known := dists.get(q); known {
 			v.dist = dist
 		} else {
 			want = append(want, q)
@@ -562,6 +622,30 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	}
 	b.voting = false
 	return nil, nil
+}
+
+// healDists has the squared distances of centroids of postings to that of a
+// seed, by posting: in a map without the fast path, as it was, or in an array
+// of the block (healBlock.distAt).
+type healDists struct {
+	byMap     map[uint32]float32
+	byPosting *healStamped[float32]
+}
+
+func (d healDists) get(q uint32) (float32, bool) {
+	if d.byMap != nil {
+		dist, known := d.byMap[q]
+		return dist, known
+	}
+	return d.byPosting.get(q)
+}
+
+func (d healDists) set(q uint32, dist float32) {
+	if d.byMap != nil {
+		d.byMap[q] = dist
+		return
+	}
+	d.byPosting.set(q, dist)
 }
 
 // healSquaredL2 is the squared distance of two vectors of the same length.

@@ -441,6 +441,31 @@ func (g *growIndex) rowWritten(p uint32) {
 	g.rowSeq[p]++
 }
 
+// membersWritten counts a write to the row of members of posting p, as a
+// write to its rows (rowWritten) and as one to its members alone
+// (growIndex.memberSeq), and has the healing forget the members it keeps of
+// it. Every write to that row calls it, in the step that writes, instead of
+// rowWritten. The caller writes alone.
+func (g *growIndex) membersWritten(p uint32) {
+	g.rowWritten(p)
+	if int(p) >= len(g.memberSeq) {
+		g.memberSeq = append(g.memberSeq, make([]uint64, int(p)+1-len(g.memberSeq))...)
+	}
+	g.memberSeq[p]++
+	if g.heal != nil {
+		g.heal.forgetMembers(p)
+	}
+}
+
+// memberVersion returns the count of the writes to the row of members of
+// posting p. The caller holds what a search holds.
+func (g *growIndex) memberVersion(p uint32) uint64 {
+	if int(p) >= len(g.memberSeq) {
+		return 0
+	}
+	return g.memberSeq[p]
+}
+
 // rowVersion returns the count of the writes to the rows of posting p. The
 // caller holds what a search holds.
 func (g *growIndex) rowVersion(p uint32) uint64 {

@@ -485,6 +485,12 @@ type growIndex struct {
 	// read (grow_heal_prefetch.go). Whoever writes a row writes alone, and
 	// whoever reads the count holds what a search holds.
 	rowSeq []uint64
+	// memberSeq counts, by posting, the writes to its row of members alone
+	// (membersWritten), each of which counts in rowSeq too: the members the
+	// healing keeps in memory are those of the count they were read at
+	// (grow_heal_kept.go). Whoever writes a row writes alone, and whoever
+	// reads the count holds what a search holds.
+	memberSeq []uint64
 	// freeMu keeps the buckets of the index open for the reads that run with
 	// no lock of the index held (healBlock.prefetch): they hold it for
 	// reading, and look at freeGone first; release takes it for writing and
@@ -1066,7 +1072,7 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 				return errors.Wrapf(err, "write the vector of doc %d", docID)
 			}
 		}
-		g.rowWritten(uint32(p))
+		g.membersWritten(uint32(p))
 		if err := g.postings.SetAdd(diskKey(uint32(p), diskBlockMembers), members); err != nil {
 			return errors.Wrapf(err, "write the members of posting %d", p)
 		}
@@ -2514,7 +2520,7 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, dist)
 	}
 	member := growMemberValue(docID, scanCode)
-	g.rowWritten(p)
+	g.membersWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}
@@ -3123,7 +3129,7 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	}
 	for c := range uint32(2) {
 		values := rows[c]
-		g.rowWritten(first + c)
+		g.membersWritten(first + c)
 		if err := g.postings.SetAdd(diskKey(first+c, diskBlockMembers), values); err != nil {
 			return errors.Wrapf(err, "write row %d of posting %d", diskBlockMembers, first+c)
 		}

@@ -99,7 +99,7 @@ func (h *growHeal) blockOf(kind healKind, posts []uint32, own uint32, hasOwn boo
 		wanted = wanted || h.holedIn[p] > 0
 	}
 	if !wanted {
-		h.blocks.Put(b)
+		h.putBlock(b)
 		return nil
 	}
 	b.own, b.hasOwn = own, hasOwn

@@ -283,6 +283,13 @@ type healConfig struct {
 	// its first try, as it did before it asked with it released: for the
 	// tests that the two make the same blocks. Off by default.
 	askNearHeld bool
+	// noFastPath has the healing as it was before the CPU of fix 3 of the
+	// diagnosis (grow_heal_kept.go): no member kept in memory, the buffers
+	// and the maps of a block as they were. For the tests that the two heal
+	// the same. verifyKept has every member taken from memory checked
+	// against its row, which is read for it: for the tests too.
+	noFastPath bool
+	verifyKept bool
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.
@@ -620,6 +627,37 @@ func (d *healDeposit) offer(self, id uint32, dist float32, limit int) bool {
 	}
 	d.ids[worst], d.dists[worst] = id, dist
 	return true
+}
+
+// takes tells whether offer would take vector id, with the deposit left as
+// it is.
+func (d *healDeposit) takes(self, id uint32, dist float32, limit int) bool {
+	if dist != dist || id == self || limit <= 0 || slices.Contains(d.ids, id) {
+		return false
+	}
+	if len(d.ids) < limit {
+		return true
+	}
+	worst := 0
+	for i := range d.dists {
+		if d.dists[i] > d.dists[worst] {
+			worst = i
+		}
+	}
+	return dist < d.dists[worst]
+}
+
+// without returns the deposit without vector id, a copy if it was there: a
+// deposit the healing keeps is shared with the blocks that cross its vector,
+// which copy it before they change it (healBlock.ownDeposit), and is never
+// changed in place.
+func (d *healDeposit) without(id uint32) *healDeposit {
+	if !slices.Contains(d.ids, id) {
+		return d
+	}
+	c := d.clone(0)
+	c.drop(id)
+	return c
 }
 
 // clone returns a copy of the deposit with room for limit entries.

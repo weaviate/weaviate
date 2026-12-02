@@ -30,7 +30,9 @@ import (
 // some, every read either went or was used, planned or not: a posting loaded,
 // a seed whose votes started, a row of the votes; none of them was read
 // under the lock for want of a plan, and none failed with nothing written in
-// between. With them off there are none.
+// between. A posting loaded whose members the healing kept in memory looks
+// for its row of edges alone, and a seed whose members it kept looks for
+// nothing (grow_heal_kept.go). With them off there are none.
 func healPrefetchCounted(t *testing.T, s growHealStats, on bool) {
 	t.Helper()
 	looked := s.PrefetchHits + s.PrefetchMisses + s.PrefetchUnread + s.PrefetchUnplanned
@@ -44,7 +46,7 @@ func healPrefetchCounted(t *testing.T, s growHealStats, on bool) {
 	assert.Positive(t, s.PrefetchTime)
 	assert.Zero(t, s.PrefetchUnplanned, "rows read under the lock with nothing planned")
 	assert.Zero(t, s.PrefetchUnread, "reads with no lock held that failed with nothing written")
-	assert.Equal(t, s.MemberRowReads.N+s.VoteRows.N, looked,
+	assert.Equal(t, s.MemberRowReads.N+s.VoteRows.N+s.KeptHits-s.KeptSeedHits, looked,
 		"every posting loaded, every seed whose votes started and every row of the votes looked for its read")
 	assert.LessOrEqual(t, s.PrefetchWasted.N, s.PrefetchMisses+s.PrefetchUnused)
 }
@@ -114,7 +116,10 @@ func prefetchCheck(g *growIndex, b *healBlock, loaded, voteRead int, started boo
 			return err
 		}
 		for i, docID := range ids {
-			if list, wanted := b.voteWanted[uint32(docID)]; wanted && !slices.Equal(list, lists[i]) {
+			if !b.voteIsWanted(uint32(docID)) {
+				continue
+			}
+			if list := b.voteListOf(uint32(docID)); !slices.Equal(list, lists[i]) {
 				return errors.Errorf("the votes took %v for doc %d of posting %d, the index holds %v", list, docID, q, lists[i])
 			}
 		}
@@ -172,25 +177,46 @@ const (
 )
 
 // planned returns the postings of the given kind the block read with no lock
-// held, nil if what it read is of another kind.
+// held, nil if what it read is of another kind. A posting it loads whose
+// members the healing keeps has its row of edges alone read, as a row of the
+// votes: the block is not voting then.
 func planned(b *healBlock, kind int) []*healPre {
 	var out []*healPre
 	for i := range b.preN {
 		pre := &b.pre[i]
 		var of int
-		switch pre.what {
-		case healPreMembers | healPreRow:
+		switch {
+		case pre.what == healPreMembers|healPreRow:
 			of = plannedLoads
-		case healPreMembers:
+		case pre.what == healPreMembers:
 			of = plannedSeed
-		default:
+		case b.voting:
 			of = plannedVotes
+		default:
+			of = plannedLoads
 		}
 		if of == kind && pre.read {
 			out = append(out, pre)
 		}
 	}
 	return out
+}
+
+// plannedMembers returns the members of a posting the block planned to read:
+// those it read with no lock held, or, of a posting it loads whose members the
+// healing keeps, those of its row; none for a row of the votes. The caller
+// holds what a search holds.
+func plannedMembers(t *testing.T, g *growIndex, b *healBlock, pre *healPre) []uint64 {
+	t.Helper()
+	switch {
+	case pre.what&healPreMembers != 0:
+		return pre.dp.docIDs
+	case b.voting:
+		return nil
+	}
+	var dp diskPosting
+	require.NoError(t, g.fetchMembers(pre.p, &dp))
+	return dp.docIDs
 }
 
 // writeWaitingRow writes, as a write of the index would, the row of edges of
@@ -213,7 +239,7 @@ func writeWaitingRow(t *testing.T, f *persistentFixture, b *healBlock, kind int)
 	// the row read.
 	differs := func(pre *healPre, pend *growPending, docID uint64) bool {
 		if kind == plannedVotes {
-			if _, wanted := b.voteWanted[uint32(docID)]; !wanted {
+			if !b.voteIsWanted(uint32(docID)) {
 				return false
 			}
 		}
@@ -274,7 +300,7 @@ func arriveIn(t *testing.T, f *persistentFixture, b *healBlock, kind int, next *
 		if int(g.size[pre.p])+2 >= g.meta.Threshold {
 			continue
 		}
-		for _, docID := range pre.dp.docIDs {
+		for _, docID := range plannedMembers(t, g, b, pre) {
 			if docID < uint64(len(f.vectors)) {
 				members = append(members, docID)
 			}
@@ -320,7 +346,7 @@ func splitOne(t *testing.T, f *persistentFixture, b *healBlock, kind int, next *
 		if kind == plannedVotes && pre.p == b.posts[0] {
 			continue
 		}
-		for _, docID := range pre.dp.docIDs {
+		for _, docID := range plannedMembers(t, g, b, pre) {
 			if docID < uint64(len(f.vectors)) {
 				members = append(members, docID)
 			}
@@ -372,7 +398,7 @@ func cleanOne(t *testing.T, f *persistentFixture, b *healBlock) bool {
 	q := pre.p
 	p.mu.RLock()
 	var victims []uint64
-	for _, docID := range pre.dp.docIDs {
+	for _, docID := range plannedMembers(t, p.g, b, pre) {
 		if p.g.holds(docID) {
 			victims = append(victims, docID)
 		}

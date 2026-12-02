@@ -225,6 +225,29 @@ type healBlock struct {
 	raw   []byte
 	top   topK
 
+	// What the fast path keeps from block to block (grow_heal_kept.go), off
+	// with healConfig.noFastPath: memberTable and extraTable are memberAt and
+	// extraAt; voteWantAt, voteSpans and voteArena are voteWanted, voteSeenAt
+	// voteSeen and voteCount voteCounts, by posting; olds are the copies of
+	// the old lists (work), the first oldN of them in use; distBuf has the
+	// distances of a list read last; depOwn tells, by member, that its
+	// deposit is the block's own copy, not the one the healing keeps; takes
+	// is decide's, by member; rankAt and distAt are compose's, by posting.
+	memberTable healIDTable
+	extraTable  healIDTable
+	voteWantAt  healIDTable
+	voteSpans   []healSpan
+	voteArena   []uint32
+	voteSeenAt  healStamped[struct{}]
+	voteCount   []uint32
+	olds        []*healOld
+	oldN        int
+	distBuf     []float32
+	depOwn      []bool
+	takes       []bool
+	rankAt      healStamped[int32]
+	distAt      healStamped[float32]
+
 	// The rows it reads next with no lock of the index held
 	// (grow_heal_prefetch.go): the first preN of pre, which keeps its
 	// buffers from block to block. withMembers is growMeta.RowsWithMembers,
@@ -306,6 +329,20 @@ func (b *healBlock) reset() {
 	b.dep, b.keptDist, b.est, b.estVec, b.flushed = b.dep[:0], b.keptDist[:0], b.est[:0], b.estVec[:0], b.flushed[:0]
 	b.settling = false
 	b.extraIDs, b.extrasRead = b.extraIDs[:0], 0
+	b.memberTable.reset()
+	b.extraTable.reset()
+	b.voteResetWanted()
+	b.voteSeenAt.reset(0)
+	for _, q := range b.voteTouched {
+		if int(q) < len(b.voteCount) {
+			b.voteCount[q] = 0
+		}
+	}
+	for i := range b.oldN {
+		b.olds[i].list, b.olds[i].dists = b.olds[i].list[:0], b.olds[i].dists[:0]
+	}
+	b.oldN = 0
+	b.depOwn, b.takes = b.depOwn[:0], b.takes[:0]
 	if b.extraAt == nil {
 		b.extraAt, b.memberAt = make(map[uint32]int32), make(map[uint32]int32)
 		b.voteWanted, b.voteSeen = make(map[uint32][]uint32), make(map[uint32]struct{})
@@ -329,12 +366,10 @@ func (b *healBlock) reset() {
 // reads of the index as it is now. The caller holds what a search holds.
 func (h *growHeal) newBlock(kind healKind) *healBlock {
 	g := h.g
-	b, _ := h.blocks.Get().(*healBlock)
-	if b == nil {
-		b = &healBlock{}
-	}
+	b := h.takeBlock()
+	b.h = h
 	b.reset()
-	b.h, b.kind = h, kind
+	b.kind = kind
 	b.seq, b.removed = g.seq, g.removedSeq
 	b.scan, b.provider, b.kernel = scanCodec(g.st), g.provider, h.cfg.kernel
 	b.words, b.dims, b.limit = g.meta.ScanCodeWords, g.meta.Dims, g.meta.Neighbors
@@ -604,7 +639,7 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 		b := h.newBlock(healByCentroid)
 		b.posts = append(append(b.posts, seed), next...)
 		if err := h.pairsOf(ctx, b, &stats); err != nil {
-			h.blocks.Put(b)
+			h.putBlock(b)
 			return nil, err
 		}
 		for _, p := range b.posts {
@@ -724,7 +759,7 @@ func (b *healBlock) marked() bool {
 // again, can be among those kept in memory.
 func (b *healBlock) fromDisk(p uint32, docID uint64, list []uint32) (*healList, error) {
 	g := b.h.g
-	dists, read, err := g.distsOf(p, docID)
+	dists, read, err := b.distsOf(p, docID)
 	if err != nil {
 		return nil, err
 	}
@@ -756,18 +791,26 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 		j, p := b.loaded, b.posts[b.loaded]
 		b.clock.lap(healComputeHeld)
 		dp := &b.dp
-		if pre := b.prefetched(p, healPreMembers|healPreRow); pre != nil {
+		// Its members, kept in memory if the healing keeps them as the row is
+		// (grow_heal_kept.go), read with no lock held, or read here.
+		pre := b.prefetched(p, healPreMembers|healPreRow)
+		if pre != nil {
+			dp = &pre.dp
+		} else {
+			dp.bytes = [3]int{}
+		}
+		codes, membersRead, err := b.membersOf(p, dp, pre)
+		if err != nil {
+			return false, err
+		}
+		if pre != nil {
 			// Read with no lock held: what waits in memory goes over its row
 			// of edges, as the rest of the hold.
-			dp = &pre.dp
 			if err := g.mergeRow(p, dp); err != nil {
 				return false, err
 			}
 		} else {
-			dp.bytes = [3]int{}
-			if err := g.fetchMembers(p, dp); err != nil {
-				return false, err
-			}
+			b.clock.lap(healComputeHeld)
 			if err := g.fetchLists(p, dp); err != nil {
 				return false, err
 			}
@@ -777,8 +820,12 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 			b.clock.lap(healStoreRows)
 		}
 		b.stats.PostingsLoaded++
-		b.stats.RowsRead.add(2, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
-		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+		rows := 1
+		if membersRead {
+			rows = 2
+			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+		}
+		b.stats.RowsRead.add(rows, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
 		b.stats.EdgeRowReads.add(1, dp.bytes[diskBlockEdges])
 		switch b.kind {
 		case healByCentroid:
@@ -788,7 +835,8 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 			b.stats.CompleteMembersLoaded += int64(len(dp.docIDs))
 		case healByQuery, healByOwn:
 		}
-		b.codes = append(b.codes, dp.codes...)
+		b.codes = append(b.codes, codes...)
+		fast := !h.cfg.noFastPath
 		for i, docID := range dp.docIDs {
 			state := h.state[docID]
 			flag := uint8(0)
@@ -797,6 +845,9 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 				dep  *healDeposit
 				est  codeEstimator
 				kept []float32
+				// own tells that dep is the block's, not the one the healing
+				// keeps (ownDeposit).
+				own = true
 			)
 			if !g.holds(docID) {
 				flag = healIsGone
@@ -819,6 +870,9 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 						// provisional list goes.
 						flag |= healIsFirst
 						dep = &healDeposit{ids: make([]uint32, 0, h.cfg.deposit), dists: make([]float32, 0, h.cfg.deposit)}
+					} else if fast {
+						// Copied when the crossing changes it, if it does.
+						dep, own = r.dep, false
 					} else {
 						dep = r.dep.clone(h.cfg.deposit)
 					}
@@ -841,7 +895,8 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 				}
 			}
 			place := int32(len(b.doc))
-			b.memberAt[uint32(docID)] = place
+			b.setMemberAt(uint32(docID), place)
+			b.depOwn = append(b.depOwn, own)
 			b.doc, b.post = append(b.doc, uint32(docID)), append(b.post, uint16(j))
 			b.flag, b.state = append(b.flag, flag), append(b.state, state)
 			b.edges = append(b.edges, dp.edgesOfMember(i)...)
@@ -945,7 +1000,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 	for ; reads > 0 && b.listsRead < len(b.wantLists); reads-- {
 		place := b.wantLists[b.listsRead]
 		list := b.list(place)
-		dists, read, err := g.distsOf(b.posts[b.post[place]], uint64(b.doc[place]))
+		dists, read, err := b.distsOf(b.posts[b.post[place]], uint64(b.doc[place]))
 		if err != nil {
 			return false, err
 		}
@@ -967,12 +1022,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 			// (simHeal.enter gives it the capacity of 16).
 			holes = max(b.limit-len(list), 0)
 		}
-		work := &healOld{
-			list: make([]uint32, len(list), room), dists: make([]float32, len(list), room), holes: holes,
-		}
-		copy(work.list, list)
-		copy(work.dists, dists)
-		b.work[place] = work
+		b.work[place] = b.newOld(list, dists, room, holes)
 		b.listsRead++
 	}
 	b.clock.lap(healStoreDists)
@@ -983,7 +1033,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		if b.raw, _, err = g.exact(uint64(docID), b.raw, b.vectors[at:at+b.dims:at+b.dims]); err != nil {
 			return false, err
 		}
-		b.extraAt[docID] = int32(at)
+		b.setExtra(docID, int32(at))
 		b.extrasRead++
 		b.stats.VectorsRead.add(1, 4*b.dims)
 		b.stats.VectorReadsFlush.add(1, 4*b.dims)
@@ -994,27 +1044,27 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 // wantExact asks for the exact vector of a vector the index holds, once: a
 // member's as wantVector does, and that of one outside the block apart.
 func (b *healBlock) wantExact(docID uint32) {
-	if place, member := b.memberAt[docID]; member {
+	if place, member := b.memberPlace(docID); member {
 		b.wantVector(place)
 		return
 	}
-	if _, asked := b.extraAt[docID]; asked {
+	if _, asked := b.extraOf(docID); asked {
 		return
 	}
-	b.extraAt[docID] = -1
+	b.setExtra(docID, -1)
 	b.extraIDs = append(b.extraIDs, docID)
 }
 
 // exactOf returns the exact vector of a vector the block read, nil if it read
 // none.
 func (b *healBlock) exactOf(docID uint32) []float32 {
-	if place, member := b.memberAt[docID]; member {
+	if place, member := b.memberPlace(docID); member {
 		if b.vecAt[place] < 0 {
 			return nil
 		}
 		return b.vector(place)
 	}
-	at, asked := b.extraAt[docID]
+	at, asked := b.extraOf(docID)
 	if !asked || at < 0 {
 		return nil
 	}
@@ -1158,16 +1208,39 @@ func (b *healBlock) rank() error {
 func (b *healBlock) decide() {
 	clock := time.Now()
 	defer func() { b.stats.OfferTime += time.Since(clock) }()
-	takes := make(map[int32]bool)
+	// takes is by member: a map without the fast path, as it was.
+	var (
+		byPlace []bool
+		byMap   map[int32]bool
+	)
+	if b.h.cfg.noFastPath {
+		byMap = make(map[int32]bool)
+	} else {
+		b.takes = resized(b.takes, len(b.doc))
+		clear(b.takes)
+		byPlace = b.takes
+	}
+	taking := func(lb int32) bool {
+		if byMap != nil {
+			return byMap[lb]
+		}
+		return byPlace[lb]
+	}
+	taken := false
 	for r, la := range b.rankers {
 		j := b.post[la]
 		for i, lb := range b.kept[b.keptStart[r]:b.keptStart[r+1]] {
 			if b.flag[lb]&healIsRecent != 0 || b.post[lb] == j {
 				continue
 			}
-			if work := b.work[lb]; work != nil && !takes[lb] &&
+			if work := b.work[lb]; work != nil && !taking(lb) &&
 				work.accepts(b.doc[la], b.keptDist[int(b.keptStart[r])+i], b.limit) {
-				takes[lb] = true
+				if byMap != nil {
+					byMap[lb] = true
+				} else {
+					byPlace[lb] = true
+				}
+				taken = true
 				if b.flag[lb]&healWantsVector == 0 {
 					b.stats.InverseReads++
 				}
@@ -1175,12 +1248,12 @@ func (b *healBlock) decide() {
 			}
 		}
 	}
-	if len(takes) == 0 {
+	if !taken {
 		return
 	}
 	for r, la := range b.rankers {
 		for _, lb := range b.kept[b.keptStart[r]:b.keptStart[r+1]] {
-			if takes[lb] {
+			if taking(lb) {
 				b.wantVector(la)
 				break
 			}
@@ -1212,7 +1285,7 @@ func (b *healBlock) offerByCode() error {
 		for i, lb := range b.kept[b.keptStart[r]:b.keptStart[r+1]] {
 			dc := b.keptDist[int(b.keptStart[r])+i]
 			same := b.post[lb] == j
-			if b.dep[la].offer(b.doc[la], b.doc[lb], dc, k) {
+			if b.offerDeposit(la, b.doc[lb], dc, k) {
 				if !same {
 					b.stats.EnteredRecent++
 				}
@@ -1220,7 +1293,7 @@ func (b *healBlock) offerByCode() error {
 			}
 			switch {
 			case b.flag[lb]&healIsRecent != 0:
-				if b.dep[lb].offer(b.doc[lb], b.doc[la], dc, k) {
+				if b.offerDeposit(lb, b.doc[la], dc, k) {
 					if !same {
 						b.stats.EnteredRecent++
 					}
@@ -1785,7 +1858,7 @@ func (h *growHeal) done(b *healBlock) {
 	clock.lap(healWaitStats)
 	h.stats.add(&b.stats)
 	h.statsMu.Unlock()
-	h.blocks.Put(b)
+	h.putBlock(b)
 }
 
 // healHold runs what a block does with the index, with the index held as

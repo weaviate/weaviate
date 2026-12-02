@@ -13,7 +13,6 @@ package postingedge
 
 import (
 	"context"
-	"slices"
 	"time"
 )
 
@@ -88,9 +87,13 @@ func (b *healBlock) planNext() {
 		// check of what prefetch reads.
 		return
 	}
+	// The members the healing keeps as their rows are are not read
+	// (grow_heal_kept.go).
 	switch {
 	case b.voting && !b.voteStarted:
-		b.plan(b.posts[0], healPreMembers)
+		if h.keptOf(b.posts[0]) == nil {
+			b.plan(b.posts[0], healPreMembers)
+		}
 	case b.voting:
 		for i := b.voteRead; i < len(b.voteRows) && i < b.voteRead+healLoadStep; i++ {
 			if q := b.voteRows[i]; int(q) < len(g.retired) && !g.retired[q] {
@@ -99,7 +102,11 @@ func (b *healBlock) planNext() {
 		}
 	default:
 		for j := b.loaded; j < len(b.posts) && j < b.loaded+healLoadStep; j++ {
-			b.plan(b.posts[j], healPreMembers|healPreRow)
+			what := healPreMembers | healPreRow
+			if h.keptOf(b.posts[j]) != nil {
+				what = healPreRow
+			}
+			b.plan(b.posts[j], what)
 		}
 	}
 }
@@ -153,7 +160,7 @@ func (b *healBlock) prefetch(ctx context.Context) {
 		}
 	}
 	g.freeMu.RUnlock()
-	if b.pre[0].what == healPreRow {
+	if b.voting && b.voteStarted {
 		b.clock.lap(healStoreVoteRowsFree)
 	} else {
 		b.clock.lap(healStoreRowsFree)
@@ -191,11 +198,13 @@ func (b *healBlock) readPre(pre *healPre) error {
 	return nil
 }
 
-// prefetched returns what the block read of the given rows of posting p with
-// no lock held, if the index holds them as they were read: nothing written
-// to them, and as many members, since they were planned. nil otherwise, and
-// the caller reads them under the lock, as it did before; it counts which.
-// The caller holds what a search holds.
+// prefetched returns what the block read of the rows of posting p with no
+// lock held, of those it planned of the given ones, if the index holds them
+// as they were read: nothing written to them, and as many members, since
+// they were planned. nil otherwise, and the caller reads them under the lock,
+// as it did before; it counts which. A posting it loads whose members the
+// healing kept when it was planned has its row of edges alone planned
+// (planNext). The caller holds what a search holds.
 func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	if !b.h.cfg.prefetches() {
 		return nil
@@ -203,12 +212,12 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	g := b.h.g
 	for i := range b.preN {
 		pre := &b.pre[i]
-		if pre.p != p || pre.what != what || pre.used {
+		if pre.p != p || pre.what&what == 0 || pre.used {
 			continue
 		}
 		pre.used = true
 		switch {
-		case g.rowVersion(p) != pre.seq || (what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
+		case g.rowVersion(p) != pre.seq || (pre.what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
 			// Written in between: what was read, if it was, may be anything
 			// from before the write to after it.
 			b.stats.PrefetchMisses++
@@ -229,6 +238,17 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	return nil
 }
 
+// plannedFor tells whether the block planned a read of the rows of posting p
+// that it has not used yet. The caller holds what a search holds.
+func (b *healBlock) plannedFor(p uint32) bool {
+	for i := range b.preN {
+		if pre := &b.pre[i]; pre.p == p && !pre.used {
+			return true
+		}
+	}
+	return false
+}
+
 // voteTake takes, of the row of edges of posting q the block read with no
 // lock held, with what waits in memory over it, the lists of the old vectors
 // its votes want: those readEdges gives of them. The caller holds what a
@@ -236,7 +256,7 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 func (b *healBlock) voteTake(q uint32, row *growBlock) {
 	pend := b.h.g.pending[q]
 	for i, id := range row.ids {
-		if _, wanted := b.voteWanted[id]; !wanted {
+		if !b.voteIsWanted(id) {
 			continue
 		}
 		list := row.edges[row.start[i]:row.start[i+1]]
@@ -245,7 +265,7 @@ func (b *healBlock) voteTake(q uint32, row *growBlock) {
 				list = waiting
 			}
 		}
-		b.voteWanted[id] = slices.Clone(list)
+		b.voteSet(id, list)
 	}
 	if pend == nil {
 		return
@@ -253,8 +273,8 @@ func (b *healBlock) voteTake(q uint32, row *growBlock) {
 	// The members that came since the row was written, and those whose list
 	// waits: what waits is their list.
 	for _, docID := range pend.order {
-		if _, wanted := b.voteWanted[uint32(docID)]; wanted {
-			b.voteWanted[uint32(docID)] = slices.Clone(pend.lists[docID])
+		if b.voteIsWanted(uint32(docID)) {
+			b.voteSet(uint32(docID), pend.lists[docID])
 		}
 	}
 }
