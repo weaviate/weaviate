@@ -517,9 +517,9 @@ func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 		{name: "single hop, Author denied", filters: authorName, deny: authorization.CollectionsData("Author")},
 		{name: "single hop, nothing denied", filters: authorName},
 		{
-			name:    "two hops, Author denied",
+			name:    "two hops, Company denied",
 			filters: map[string]any{"path": []any{"author", "Author", "employer", "Company", "name"}, "operator": "Equal", "valueText": "x"},
-			deny:    authorization.CollectionsData("Author"),
+			deny:    authorization.CollectionsData("Company"),
 		},
 		{
 			name: "nested operand, Author denied",
