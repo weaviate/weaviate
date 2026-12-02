@@ -450,6 +450,9 @@ type growHeal struct {
 	// changes it, and whoever holds what a search holds with pickMu.
 	completions []*healCompletion
 	completing  map[*healCompletion]struct{}
+	// completionMarks has, with healConfig.markCompletions, the vectors the
+	// completion found badly covered and those it completed; nil without it.
+	completionMarks *healCompletionMarks
 
 	// pickMu is for what the workers share while they hold what a search
 	// holds: the postings that are in a block in flight, the nearest postings
@@ -513,6 +516,9 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 	h.recordPool.New = func() any { return &healRecord{} }
 	if h.cfg.demandQueries {
 		h.records = make(chan *healRecord, h.cfg.records)
+	}
+	if h.cfg.markCompletions {
+		h.completionMarks = newHealCompletionMarks()
 	}
 
 	path := filepath.Join(g.dir, growHealFile)

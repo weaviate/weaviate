@@ -210,6 +210,12 @@ type healConfig struct {
 	// (grow_heal_timing.go), for a diagnosis: off by default, when nothing
 	// is measured.
 	timing bool
+	// markCompletions has the completion mark, in memory, the vectors it
+	// finds badly covered and those it completes
+	// (grow_heal_complete_marks.go), for
+	// the edge coverage of a diagnosis: off by default, when nothing is
+	// marked.
+	markCompletions bool
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.

@@ -233,6 +233,7 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 			continue
 		}
 		b.stats.CompleteBad++
+		h.markBad(docID)
 		c.bad = append(c.bad, int32(at))
 		c.missing = append(c.missing, missing)
 		if !slices.Contains(c.posts, own) {

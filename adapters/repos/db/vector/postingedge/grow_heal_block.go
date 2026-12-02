@@ -1767,6 +1767,7 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 		if task != nil {
 			clock.lap(healComputeFree)
 			if completed {
+				h.markCompleted(b)
 				h.completed(task)
 			} else {
 				// Not done, whatever stopped it: found again from the start.
