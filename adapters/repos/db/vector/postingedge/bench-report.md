@@ -8895,6 +8895,12 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **«La calidad de hoy»** es la de la base de la misma sesión, crecida por inserts: cargas a 0.95 a no más de un 5 % sobre las suyas, y a 0.99 a no más de un 10 %. Es como se leyó el criterio del 1 de diciembre.
   - **Como referencia, HFresh vaciaba sus colas en 198 s a 1M** (28 de noviembre), lo que daría 297 s. Cuenta el de esta sesión.
 - **Deseable, sin que decida:** inserts por segundo al ritmo de HFresh, y en el instante de su último insert, menos cargas a 0.95 que HFresh con el mismo recall.
+- **Enmienda 1, por orden del usuario** (2 de diciembre a las 09:48, antes de que el prototipo compile): «En el criterio del prototipo, que la calidad se lea también contra la variación de la base: si a 1M cabe, crece la base dos veces en la misma sesión y da, junto al veredicto pre-registrado, a qué distancia queda el prototipo de la más alta y de la más baja. Si no cabe, usa como referencia los seis crecimientos del 29 de noviembre, como hiciste ayer.»
+  - **Cómo lo leo** (*mío*):
+    - la cadena de 1M crece la base dos veces, una detrás de otra y con el mismo binario, en el mismo hueco que los demás;
+    - el veredicto se lee contra la primera, como está pre-registrado;
+    - al lado, sin cambiarlo, van las cargas del prototipo asentado a 0.95 y a 0.99 frente a la más alta y a la más baja de las dos.
+  - **«Si no cabe»:** si el hueco no da para el segundo crecimiento de la base, la referencia son los seis crecimientos del 29 de noviembre, de 17.32 a 18.92 a 0.95 y de 68.25 a 79.49 a 0.99. Son de `next`, en la medida de las palancas, como ayer, y lo digo al lado.
 
 **Qué espero** (*mío*):
 - **A 1M,** la simulación con el freno y W = 4 se asentó a los 167 s, y la de W = 8 sin freno, a los 148 s en la primera lectura.
