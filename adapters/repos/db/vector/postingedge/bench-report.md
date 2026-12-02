@@ -9462,6 +9462,18 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **B solo cambia recompilando:** el gancho del arnés no lo expone, y los binarios de esta noche no lo leen. Las corridas con B×4 y B×8 quedan para mañana.
     - El interruptor ya está escrito en el arnés, sin compilar: `PE_HEAL_BRAKE_EVERY`, que vale 8 para B×4 y 4 para B×8.
     - La regla de corte, *mía*: se corta si el atraso pasa de 3 veces B en dos muestras por minuto seguidas, y sigue subiendo.
+- **Cambio a la enmienda 7, por orden del usuario** (20:45): «las corridas de B no esperan a mañana. Cuando acaben los pasos medidos de la noche, y antes de lanzar la cuenta de 10M: 1. construye el binario con el interruptor PE_HEAL_BRAKE_EVERY; 2. corre a 300 000 primero B×4 y después B×8, con tu regla de corte; 3. después lanza la cuenta de 10M como estaba previsto. Hazlo con un guion aparte que espere a que termine la cadena. No edites el guion que está corriendo. Todo lo que entre en la presentación, resumido a las 8:45 como antes.»
+  - **El guion** es `heal1m/diag/after-night.sh`, lanzado a las 20:53, desacoplado de la sesión. Hace, por orden:
+    1. espera a que acabe `night-1202.sh`;
+    2. construye `postingedge-nightb.test` del árbol de la noche con el arnés y `PE_HEAL_BRAKE_EVERY`;
+    3. prueba la invocación exacta a 30 000 con `PE_HEAL_BRAKE_EVERY=8`;
+    4. corre b4 (`PE_HEAL_BRAKE_EVERY=8`) y después b8 (`=4`), cada uno con su marca y la regla de corte, y ninguno empieza después de las 06:30;
+    5. escribe la comparación con fc4 (`after-night.txt`);
+    6. lanza la cuenta de 10M (`night-10m.sh`, que sigue donde se quedó).
+  - **La regla de corte** (*mía*):
+    - se corta si el atraso de las líneas por minuto pasa de 3 × B dos líneas seguidas y sigue subiendo;
+    - B se estima como el tope por ceil(llegados / (240 × 32)), los postings vivos de un índice de unos 240 miembros por posting, como en las corridas a 300 000.
+  - **Un binario con otro arnés:** b4 y b8 llevan el interruptor de B y fc4 no. Sin la variable hace lo mismo, así que fc4 sigue siendo su «antes».
 - **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
 
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
