@@ -639,7 +639,11 @@ func (o *healOld) offer(id uint32, dist float32, limit int) bool {
 // its distance by code against the exact ones of the list, and, when it goes
 // in, kept with its exact distance, at the place that one gives it
 // (simHeal.offerAt). The worst of a list is its last, as for the insert of
-// today (growIndex.enterNeighbors).
+// today (growIndex.enterNeighbors). An offer that would take the place of the
+// worst goes in only if its exact distance beats the worst too (*mine*: the
+// simulation keeps it whatever its exact distance): the list never trades an
+// edge for a farther one, which would also make it easier to enter by the
+// next offers by code. A hole takes it whatever its distances.
 func (o *healOld) offerAt(id uint32, decide, store float32, limit int) bool {
 	n := len(o.list)
 	if decide != decide || store != store || slices.Contains(o.list, id) {
@@ -652,7 +656,7 @@ func (o *healOld) offerAt(id uint32, decide, store float32, limit int) bool {
 		at = n
 		o.holes--
 		o.filled++
-	case n == 0 || decide >= o.dists[n-1]:
+	case n == 0 || decide >= o.dists[n-1] || store >= o.dists[n-1]:
 		return false
 	}
 	for at > 0 && o.dists[at-1] > store {
@@ -666,7 +670,8 @@ func (o *healOld) offerAt(id uint32, decide, store float32, limit int) bool {
 
 // accepts tells whether the list would take vector id offered at the given
 // distance, without taking it: whether it is worth reading its exact vector
-// (simHeal.accepts).
+// (simHeal.accepts). Decided by code, one it accepts may still be refused by
+// its exact distance (offerAt).
 func (o *healOld) accepts(id uint32, dist float32, limit int) bool {
 	n := len(o.list)
 	switch {
