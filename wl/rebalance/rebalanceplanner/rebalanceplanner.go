@@ -35,6 +35,18 @@ const headroomMargin = 1.0
 // lowers the current value by more than minRelativeGain × the current value.
 const minRelativeGain = 1e-9
 
+// sentinelError lets the sentinels be constants. Go initialises a
+// package-level var at startup on every node, licensed or not.
+type sentinelError string
+
+func (e sentinelError) Error() string { return string(e) }
+
+// ErrStopped is the error Search returns when shouldStop returns true.
+const ErrStopped sentinelError = "rebalanceplanner: search stopped"
+
+// ShouldStop returns true when a search should stop.
+type ShouldStop func() bool
+
 // Role is a listed node's role in a plan.
 type Role int
 
@@ -152,10 +164,14 @@ func (s sums) diskVariance() float64 {
 // when the balance value after it is below current − current × minRelativeGain.
 // Each step runs in this order:
 //  1. If ctx is done, Search returns ctx.Err() and Result{}.
-//  2. If Balanced accepts the current state with the input's sources, Search
+//  2. If shouldStop is non-nil and returns true, Search returns ErrStopped and
+//     Result{}.
+//  3. If Balanced accepts the current state with the input's sources, Search
 //     stops.
-//  3. Among allowed moves that gain, Search takes the one with the lowest
+//  4. Among allowed moves that gain, Search takes the one with the lowest
 //     balance value after it. It stops when no allowed move gains.
+//
+// shouldStop runs on the caller's goroutine, once per step, never concurrently.
 //
 // A move is allowed when:
 //   - it leaves its source's used bytes at 0 or above;
@@ -166,7 +182,7 @@ func (s sums) diskVariance() float64 {
 // Search returns MovesFound with every move taken, or NoAcceptablePlan when it
 // takes none. The order of nodes and replicas in the input does not change
 // the result.
-func Search(ctx context.Context, in Input) (Result, error) {
+func Search(ctx context.Context, in Input, shouldStop ShouldStop) (Result, error) {
 	if err := validate(in); err != nil {
 		return Result{}, err
 	}
@@ -182,6 +198,9 @@ func Search(ctx context.Context, in Input) (Result, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
+		}
+		if shouldStop != nil && shouldStop() {
+			return Result{}, ErrStopped
 		}
 		if Balanced(s.rows(), sources) {
 			break

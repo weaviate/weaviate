@@ -33,7 +33,7 @@ type replicaKey struct{ collection, shard, node string }
 
 func mustSearch(t *testing.T, in rp.Input) rp.Result {
 	t.Helper()
-	res, err := rp.Search(context.Background(), in)
+	res, err := rp.Search(context.Background(), in, nil)
 	require.NoError(t, err)
 	return res
 }
@@ -714,7 +714,7 @@ func TestSearchMirrorOnlyLayoutHasNoPlan(t *testing.T) {
 func TestSearchCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res, err := rp.Search(ctx, skewed(2_000, 500))
+	res, err := rp.Search(ctx, skewed(2_000, 500), nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, rp.Result{}, res)
 }
@@ -753,7 +753,7 @@ func TestSearchRejectsInvalidInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			in := valid()
 			tt.mutate(&in)
-			res, err := rp.Search(context.Background(), in)
+			res, err := rp.Search(context.Background(), in, nil)
 			if err != nil {
 				require.Equal(t, rp.Result{}, res)
 				return

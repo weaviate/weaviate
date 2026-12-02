@@ -295,7 +295,7 @@ func TestSearch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := rp.Search(context.Background(), tt.in)
+			got, err := rp.Search(context.Background(), tt.in, nil)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
@@ -323,11 +323,54 @@ func TestSearch(t *testing.T) {
 	for _, tt := range cancelTests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := &cancelAfter{Context: context.Background(), live: tt.live}
-			got, err := rp.Search(ctx, tt.in)
+			got, err := rp.Search(ctx, tt.in, nil)
 			require.ErrorIs(t, err, context.Canceled)
 			require.Equal(t, rp.Result{}, got)
 		})
 	}
+
+	stopTests := []struct {
+		name string
+		in   rp.Input
+		keep int // shouldStop returns false this many times, then true
+	}{
+		{
+			name: "shouldStop says stop before the first step",
+			in:   noMove,
+			keep: 0,
+		},
+		{
+			// The first five calls return false and allow the ten-replica
+			// layout's 5 moves. The sixth returns true, before Balanced would
+			// end the search.
+			name: "shouldStop says stop after the last move",
+			in:   rp.Input{Nodes: tenNodes, Replicas: tenReplicas},
+			keep: 5,
+		},
+	}
+	for _, tt := range stopTests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			got, err := rp.Search(context.Background(), tt.in, func() bool {
+				calls++
+				return calls > tt.keep
+			})
+			require.ErrorIs(t, err, rp.ErrStopped)
+			require.Equal(t, rp.Result{}, got)
+		})
+	}
+
+	t.Run("context cancelled and shouldStop says stop", func(t *testing.T) {
+		ctx := &cancelAfter{Context: context.Background(), live: 0}
+		calls := 0
+		got, err := rp.Search(ctx, noMove, func() bool {
+			calls++
+			return true
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, rp.Result{}, got)
+		require.Zero(t, calls)
+	})
 }
 
 // cancelAfter counts each Err or Done call as one check. The first checks, as

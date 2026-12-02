@@ -183,7 +183,7 @@ func NewRebalancePlanner(p RebalancePlannerParams) (*RebalancePlanner, error) {
 			Namespace: "weaviate",
 			Name:      "replication_rebalance_planning_duration_seconds",
 			Help:      "Duration of rebalance planning runs, from collection start to the proposal's return",
-			Buckets:   []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60},
+			Buckets:   []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800},
 		}),
 	}, nil
 }
@@ -345,7 +345,9 @@ func unfinishedNodes(task replication.DraftTask) []string {
 // unbalanced and stays unbalanced once in-flight ops complete. Only a PROPOSED
 // outcome sets moves, move count, goal, hash and approval deadline. If
 // collection halts, assess sets no outcome and returns collect's runs_total
-// result.
+// result. Before each search step, it checks the plan and readiness, as
+// collection does between rounds. If the search halts, assess sets no outcome
+// and returns STOPPED or STALE.
 func (rp *RebalancePlanner) assess(ctx context.Context, plan replication.Plan, task replication.DraftTask, req *replication.CompletePlanningRequest,
 	logger *logrus.Entry,
 ) string {
@@ -400,7 +402,16 @@ func (rp *RebalancePlanner) assess(ctx context.Context, plan replication.Plan, t
 		req.Outcome, req.Reason = replication.PlanStateNotNeeded, inFlightBalancedReason
 		return ""
 	}
-	res, err := rebalanceplanner.Search(ctx, in)
+	var halt string
+	shouldStop := func() bool {
+		halt = rp.planningEnded(plan.ID, logger)
+		return halt != ""
+	}
+	res, err := rebalanceplanner.Search(ctx, in, shouldStop)
+	if errors.Is(err, rebalanceplanner.ErrStopped) {
+		// Like a halted collection, a halted search sets no outcome.
+		return halt
+	}
 	if err != nil {
 		// If ctx ended, RunOnce sees ctx.Err() after assess and proposes nothing.
 		req.Outcome, req.Reason = replication.PlanStatePlanningFailed, "could not search for moves: "+err.Error()
@@ -493,15 +504,25 @@ func (rp *RebalancePlanner) collect(ctx context.Context, planID string, task rep
 			return planningResultCancelled
 		}
 		backoff = min(2*backoff, collectionBackoffMax)
-		if current, ok := rp.p.FSM.GetPlan(); !ok || current.ID != planID || current.State != replication.PlanStatePlanning {
-			logger.Info("rebalance planning ended without an outcome, the plan was stopped or replaced")
-			return planningResultStopped
-		}
-		if !rp.p.ReadyToPlan() {
-			logger.Info("rebalance planning ended without an outcome, this node is no longer ready to plan")
-			return planningResultStale
+		if halt := rp.planningEnded(planID, logger); halt != "" {
+			return halt
 		}
 	}
+}
+
+// planningEnded returns STOPPED when the current plan is missing, is not
+// planID, or is not in PLANNING. It returns STALE when this node is no longer
+// ready to plan, and "" otherwise.
+func (rp *RebalancePlanner) planningEnded(planID string, logger *logrus.Entry) string {
+	if current, ok := rp.p.FSM.GetPlan(); !ok || current.ID != planID || current.State != replication.PlanStatePlanning {
+		logger.Info("rebalance planning ended without an outcome, the plan was stopped or replaced")
+		return planningResultStopped
+	}
+	if !rp.p.ReadyToPlan() {
+		logger.Info("rebalance planning ended without an outcome, this node is no longer ready to plan")
+		return planningResultStale
+	}
+	return ""
 }
 
 // sleep waits d on the planner's clock. It returns false if ctx ends first.

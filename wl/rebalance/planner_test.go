@@ -863,7 +863,7 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 						Collection: s.Collection, Shard: s.Shard, Node: "node-1", Bytes: s.Bytes, Eligible: true,
 					})
 				}
-				res, err := rebalanceplanner.Search(context.Background(), in)
+				res, err := rebalanceplanner.Search(context.Background(), in, nil)
 				require.NoError(t, err)
 				require.Equal(t, rebalanceplanner.MovesFound, res.Verdict)
 				want := make([]replication.PlanMove, len(res.Moves))
@@ -1674,6 +1674,123 @@ func TestRebalancePlanner_Cancelled(t *testing.T) {
 		require.Equal(t, replication.PlanStatePlanning, got.State)
 		require.Empty(t, got.RunID)
 		requireCounted(t, h, "CANCELLED")
+	})
+}
+
+// onSecondReady runs do after the second ReadyToPlan call. The first call is
+// RunOnce's gate. When the first collection round reads every node, collection
+// makes no call, so the second call is the search's check before step 1.
+func onSecondReady(h *plannerHarness, do func()) {
+	evaluations := 0
+	h.afterReady = func() {
+		evaluations++
+		if evaluations == 2 {
+			do()
+		}
+	}
+}
+
+func TestRebalancePlanner_SearchEnds(t *testing.T) {
+	stopPlan := func(t *testing.T, h *plannerHarness) {
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+	}
+	for _, tc := range []struct {
+		name string
+		// change runs inside the search's check before step 1, after that
+		// check has read the plan. Only the check before step 2 sees it.
+		change     func(t *testing.T, h *plannerHarness)
+		wantResult string
+		wantPlan   string
+		wantState  replication.PlanState
+	}{
+		{
+			name:       "plan stopped mid-search",
+			change:     stopPlan,
+			wantResult: "STOPPED",
+			wantPlan:   plannerPlanID,
+			wantState:  replication.PlanStateStopped,
+		},
+		{
+			name: "plan replaced mid-search",
+			change: func(t *testing.T, h *plannerHarness) {
+				stopPlan(t, h)
+				require.NoError(t, h.fsm.DeletePlan(&replication.DeletePlanRequest{PlanID: plannerPlanID}))
+				require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+					PlanID:          "plan-2",
+					SourceNodes:     []string{"node-1"},
+					TargetNodes:     []string{"node-2"},
+					CreatedAtUnixMs: plannerStart.UnixMilli(),
+				}))
+			},
+			wantResult: "STOPPED",
+			wantPlan:   "plan-2",
+			wantState:  replication.PlanStatePlanning,
+		},
+		{
+			// The ReadyToPlan call that clears leader has already read it, so
+			// the check before step 1 passes. The check before step 2 fails.
+			name:       "leadership lost mid-search",
+			change:     func(t *testing.T, h *plannerHarness) { h.leader.Store(false) },
+			wantResult: "STALE",
+			wantPlan:   plannerPlanID,
+			wantState:  replication.PlanStatePlanning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// This layout ends PROPOSED with more than one move. If the search
+			// misses the change, it proposes, and the proposer mock fails the
+			// test because it expects no call.
+			h := newPlannerHarness(t, fixedMeasure(spreadRows()), layout(spreadGroup).mock(t))
+			onSecondReady(h, func() { tc.change(t, h) })
+
+			h.planner.RunOnce(context.Background())
+
+			reqs, _ := h.recorded()
+			require.Empty(t, reqs)
+			requireCounted(t, h, tc.wantResult)
+			got, ok := h.fsm.GetPlan()
+			require.True(t, ok)
+			require.Equal(t, tc.wantPlan, got.ID)
+			require.Equal(t, tc.wantState, got.State)
+			require.Zero(t, got.MoveCount)
+		})
+	}
+}
+
+// histogramBucket returns the cumulative count of the bucket with upper bound
+// le in histogram name. It fails the test when there is no such bucket.
+func histogramBucket(t *testing.T, g prometheus.Gatherer, name string, le float64) uint64 {
+	t.Helper()
+	families, err := g.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == name {
+			require.Len(t, family.GetMetric(), 1)
+			for _, b := range family.GetMetric()[0].GetHistogram().GetBucket() {
+				if b.GetUpperBound() == le {
+					return b.GetCumulativeCount()
+				}
+			}
+		}
+	}
+	require.Failf(t, "no histogram bucket", "%s has no bucket with upper bound %v", name, le)
+	return 0
+}
+
+func TestRebalancePlanner_DurationHistogram(t *testing.T) {
+	t.Run("a run of minutes lands in a finite bucket", func(t *testing.T) {
+		h := newPlannerHarness(t, fixedMeasure(spreadRows()), layout(spreadGroup).mock(t))
+		h.expectProposals()
+		// 139s is the measured search time for 48,000 replicas.
+		onSecondReady(h, func() { h.clock.Advance(139 * time.Second) })
+
+		h.planner.RunOnce(context.Background())
+
+		require.Equal(t, uint64(0), histogramBucket(t, h.registry, planningDurationMetric, 60))
+		require.Equal(t, uint64(0), histogramBucket(t, h.registry, planningDurationMetric, 120))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 300))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 600))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 1800))
 	})
 }
 
