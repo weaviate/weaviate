@@ -8421,7 +8421,7 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **En las corridas con freno o variante no hay una medida aparte al acabar las llegadas:** la del décimo 100 % es ese instante.
 - **La igualdad con la regla de hoy** se prueba en el modo por piezas, que es determinista: `pieces:votes16:oldest100000` y `pieces:batch16:oldest100000` tienen que dar las mismas listas y búsquedas que sin variante.
 
-#### Sanado por bloques, parte 4 a 10M: el tramo sin atraso, medido otra vez con contadores, y tres alternativas (pre-registro, 2 de diciembre a las 06:40, por orden del usuario; antes de su prueba en pequeño)
+#### Sanado por bloques, parte 4 a 10M: el tramo sin atraso, medido otra vez con contadores, y tres alternativas (pre-registro, 2 de diciembre a las 06:37, por orden del usuario; antes de su prueba en pequeño)
 
 **La orden del usuario:** «Para el diagnóstico de part4-10m, mira sobre todo el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Ahí el atraso no puede ser la causa. Da el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y di si sube poco a poco con el tamaño o salta en algún punto. Descarta también tres alternativas: el orden del dataset (wiki-dpr va por artículos), la paginación de memoria (40 GB y 10 GB de swap) y el código de 768 bits. Después, el tramo con atraso, para confirmar cuánto lo dispara el número de pendientes.»
 
