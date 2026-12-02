@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -90,15 +91,56 @@ func sameBaseURL(a, b string) bool {
 		ua.EscapedFragment() == ub.EscapedFragment()
 }
 
-// isDisallowedIP reports whether an IP points at the local host or an internal
-// network. Used both by ValidateBaseURL and by the dial guard, where it sees
-// the actually-resolved IP and so also defeats DNS rebinding (TOCTOU).
+// disallowedIPv4Prefixes holds the special-purpose ranges isDisallowedIP
+// rejects that no net.IP predicate covers.
+var disallowedIPv4Prefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT: tailnets, EKS pod CIDRs, Alibaba Cloud metadata
+	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved, including broadcast
+}
+
+// nat64Prefixes hold IPv6 addresses a NAT64 gateway translates to the IPv4
+// address in their last 4 bytes, which is exact for a /96 prefix. Under a
+// shorter one in 64:ff9b:1::/48 those bytes are a suffix the URL sets freely.
+var nat64Prefixes = []netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+// isDisallowedIP reports whether ip is the local host, an internal network or a
+// special-purpose range. The dial guard also calls it on the resolved IP, which
+// defeats DNS rebinding.
 func isDisallowedIP(ip net.IP) bool {
-	return ip.IsLoopback() ||
+	if ip.IsLoopback() ||
 		ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified()
+		ip.IsMulticast() ||
+		ip.IsUnspecified() {
+		return true
+	}
+	// AddrFromSlice converts ip to a netip.Addr for the prefix checks. It fails
+	// only for a malformed IP of neither 4 nor 16 bytes, which is refused.
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	// net.ParseIP returns IPv4 as 16 bytes, which no IPv4 prefix contains.
+	addr = addr.Unmap()
+	for _, prefix := range nat64Prefixes {
+		if prefix.Contains(addr) {
+			b := addr.As16()
+			return isDisallowedIP(net.IP(b[12:]))
+		}
+	}
+	for _, prefix := range disallowedIPv4Prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateBaseURL validates a URL a module sends requests to (class config, or
