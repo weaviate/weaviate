@@ -63,6 +63,9 @@ func (db *DB) shardObjectCount(ctx context.Context, idx *Index, name string, sha
 		if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
 			return count
 		}
+		if count, live := db.decidingShardObjectCount(ctx, shard); live {
+			return count
+		}
 		if shardIsLoaded(shard) {
 			return db.loadedShardObjectCount(ctx, idx, name, shard)
 		}
@@ -77,6 +80,28 @@ func (db *DB) shardObjectCount(ctx context.Context, idx *Index, name string, sha
 		}
 	}
 	return db.loadedShardObjectCount(ctx, idx, name, shard)
+}
+
+// decidingShardObjectCount is the live count of a shard an idle unload is deciding on, read without
+// waiting on the unload's capture: the shard serves until marked shut, and a count read past that is dropped.
+func (db *DB) decidingShardObjectCount(ctx context.Context, shard ShardLike) (count int64, live bool) {
+	lazy, ok := shard.(*LazyLoadShard)
+	if !ok || lazy.unloadPhase.Load() != unloadPhaseDeciding {
+		return 0, false
+	}
+	s := lazy.currentShard()
+	if s == nil || s.shut.Load() {
+		return 0, false
+	}
+	count, err := s.ObjectCountAsync(ctx)
+	if s.shut.Load() {
+		return 0, false
+	}
+	if err != nil {
+		db.logger.WithField("shard", s.Name()).Warnf("usagelimits: error counting objects for shard: %v", err)
+		return 0, true
+	}
+	return count, true
 }
 
 // loadedShardObjectCount is the async object count of a shard LocalObjectCount read as loaded, 0 for one it skips.
