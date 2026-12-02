@@ -218,6 +218,10 @@ type growHealStats struct {
 	AbortedAtApply     int64 `json:"abortedAtApply"`
 	CompleteNoneBad    int64 `json:"completeNoneBadlyCovered"`
 	CompleteRequeued   int64 `json:"completeRequeued"`
+	// CompleteFoundAgain counts the completions whose detection ended and
+	// that were emptied before their block took its postings: a vector of
+	// them left the index (forgetCompleting), and they were found again.
+	CompleteFoundAgain int64 `json:"completeFoundAgain"`
 	// The postings a block of a seed loaded and their members, and the
 	// members the completions loaded (their postings are CompleteLoads).
 	SeedPostingsLoaded    int64 `json:"seedPostingsLoaded"`
@@ -395,6 +399,7 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.AbortedAtApply += o.AbortedAtApply
 	s.CompleteNoneBad += o.CompleteNoneBad
 	s.CompleteRequeued += o.CompleteRequeued
+	s.CompleteFoundAgain += o.CompleteFoundAgain
 	s.SeedPostingsLoaded += o.SeedPostingsLoaded
 	s.SeedMembersLoaded += o.SeedMembersLoaded
 	s.CompleteMembersLoaded += o.CompleteMembersLoaded

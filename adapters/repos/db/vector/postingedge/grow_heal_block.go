@@ -683,8 +683,9 @@ func (h *growHeal) pairsOf(ctx context.Context, b *healBlock, stats *growHealSta
 
 // stale tells whether the index changed since the block was picked in a way
 // that takes the ground from under it: a vector left the index, one of its
-// postings was retired, or a list of one of them was written. The caller
-// holds what a search holds.
+// postings was retired, or a list of one of them was written; or, of a block
+// of a completion, the completion was emptied to be found again
+// (forgetCompleting). The caller holds what a search holds.
 func (b *healBlock) stale() bool {
 	g := b.h.g
 	if b.voting {
@@ -693,7 +694,7 @@ func (b *healBlock) stale() bool {
 		seed := b.posts[0]
 		return int(seed) >= len(g.retired) || g.retired[seed]
 	}
-	if g.removedSeq != b.removed {
+	if g.removedSeq != b.removed || (b.task != nil && !b.task.detected) {
 		return true
 	}
 	for _, p := range b.posts {
@@ -1932,47 +1933,61 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 	}
 	if task != nil && !task.detected {
 		// Who of a completion is badly covered, and its block once its
-		// postings are free.
-		for done := false; !done; {
-			if err := ctx.Err(); err != nil {
-				return false, err
+		// postings are free. What was found is read in the hold that takes
+		// them: a vector of it that left the index between two holds
+		// (forgetCompleting, with the index held for writing) emptied it, to
+		// be found again from the start.
+		for found := false; !found; {
+			for done := false; !done; {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				if err := read(func() (err error) {
+					done, err = b.detectSome(ctx, healDetectStep)
+					return err
+				}); err != nil {
+					return false, err
+				}
 			}
-			if err := read(func() (err error) {
-				done, err = b.detectSome(ctx, healDetectStep)
-				return err
+			none, claimed := false, false
+			if err := read(func() error {
+				clock.lap(healComputeHeld)
+				h.pickMu.Lock()
+				clock.lap(healWaitPick)
+				defer h.pickMu.Unlock()
+				if found = task.detected; !found {
+					return nil
+				}
+				if none = len(task.bad) == 0; none {
+					return nil
+				}
+				if claimed = !h.anyBusy(task.posts); claimed {
+					h.claimCompletion(b)
+					// The first postings it loads.
+					b.planNext()
+				}
+				return nil
 			}); err != nil {
 				return false, err
 			}
-		}
-		if len(task.bad) == 0 {
-			// Nobody of it is badly covered.
-			b.stats.CompleteNoneBad++
-			completed = true
-			return true, nil
-		}
-		claimed := false
-		if err := read(func() error {
-			clock.lap(healComputeHeld)
-			h.pickMu.Lock()
-			clock.lap(healWaitPick)
-			defer h.pickMu.Unlock()
-			if claimed = !h.anyBusy(task.posts); claimed {
-				h.claimCompletion(b)
-				// The first postings it loads.
-				b.planNext()
+			switch {
+			case !found:
+				// Emptied since its detection ended: found again.
+				b.stats.CompleteFoundAgain++
+			case none:
+				// Nobody of it is badly covered.
+				b.stats.CompleteNoneBad++
+				completed = true
+				return true, nil
+			case !claimed:
+				// It waits in line, with what was found, for its postings.
+				b.stats.CompleteRequeued++
+				clock.lap(healComputeFree)
+				h.requeueCompletion(task, true)
+				clock.lap(healWaitPick)
+				task = nil
+				return true, nil
 			}
-			return nil
-		}); err != nil {
-			return false, err
-		}
-		if !claimed {
-			// It waits in line, with what was found, for its postings.
-			b.stats.CompleteRequeued++
-			clock.lap(healComputeFree)
-			h.requeueCompletion(task, true)
-			clock.lap(healWaitPick)
-			task = nil
-			return true, nil
 		}
 	}
 
@@ -1980,16 +1995,18 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 	if err == nil && !stale {
 		if b.kind == healByCompletion {
 			// What it reads of the completion changes only with the index
-			// held for writing (forgetCompleting).
-			err = read(func() error {
+			// held for writing (forgetCompleting): one emptied since its
+			// block took its postings is stale (healBlock.stale), and found
+			// again, not let go with nobody to rank.
+			stale, err = reading(func() (bool, error) {
 				b.prepareCompletion()
-				return nil
+				return true, nil
 			})
 			b.stats.CompleteLoads += int64(len(b.posts))
 		} else {
 			b.prepare()
 		}
-		if err == nil && b.kind != healByCentroid && len(b.rankers) == 0 {
+		if err == nil && !stale && b.kind != healByCentroid && len(b.rankers) == 0 {
 			// Nobody of what the search loaded is left to heal.
 			if b.kind == healByQuery {
 				b.stats.RecordsEmpty++
@@ -1997,7 +2014,7 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 			completed = true
 			return true, nil
 		}
-		if err == nil {
+		if err == nil && !stale {
 			b.readFor = healReadToRank
 			stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) })
 		}
