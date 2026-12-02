@@ -8767,6 +8767,56 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **La variante con L mayor que cualquier bloque:** `pieces:votes16:oldest100000` y `pieces:batch16:oldest100000` son la regla de hoy.
 - **La salida** está en `1m-brake/pieces-checks.out.txt`.
 
+#### Sanado por bloques: el llenado de los postings y la calidad del freno, con lo ya medido (2 de diciembre, escrito a las 09:26, por orden del usuario; sin cronometrar)
+
+**La orden del usuario:** «Primero entender, sin cronometrar y con lo ya medido: 1. Confirma si en la parte 4 los postings son los del índice final desde el principio y se van llenando. Si es así, estima cuánto cambiaría a 1M el tiempo hasta asentarse si el coste por vector fuera desde el principio el de postings llenos, como en un índice real que crece con splits. Di qué parte del crecimiento del coste con el tamaño, a 1M y a 10M, es llenado y qué parte no. 2. Calidad del freno: compara la calidad de las listas por décimo de llegada (recall de arista frente a los vecinos exactos) en el freno con W = 4 y en las dos tiradas con W = 8. Mi hipótesis: con el freno, los primeros vectores se asientan contra postings casi vacíos y nadie vuelve a revisarlos, así que los primeros décimos tendrán peores listas. Después, en el siguiente hueco sin uso: el freno a 1M con W = 8.»
+
+**1. Sí: los postings son los del índice final desde el principio, y se van llenando.**
+- **En el código,** `simHeal.start(arm, first)` repone la copia del índice de hoy y quita los vectores desde el puesto `first`. En la parte 4, `first` es 0: se quitan todos.
+- **Los 4 107 postings de 1M y los 40 284 de 10M** se quedan con su centroide y sin miembros, y cada llegada se añade al suyo. No hay splits.
+- **El coste por vector asentado sin atraso, frente a los miembros por posting** (*mío* el ajuste):
+
+| | recta | miembros por posting medidos | se aparta como mucho | con los postings llenos |
+| --- | --- | --- | --- | --- |
+| 1M, W = 8, sin atraso (las dos tiradas) | 0.255 + 0.00204 ms por miembro | de 16 a 207 | 7.9 % | 241 miembros: 0.746 ms |
+| 1M, freno con W = 4 | 0.379 + 0.00246 | de 12 a 229 | 9.0 % | 0.972 ms |
+| 10M, sin atraso (la corrida de diagnóstico) | 0.695 + 0.00601 | de 2 a 68 | 3.1 % | 248 miembros: 2.19 ms, extrapolado 3.6 veces más allá de lo medido |
+
+- **Qué es llenado:** dentro de una corrida, todo lo que sube el coste. A 1M, de 0.31 a 0.69 ms; a 10M, de 0.73 a 1.13 ms. Cada reciente se cruza por código con los miembros de su bloque, y en un índice que crece con splits los postings tendrían su tamaño de régimen desde el principio.
+- **Qué no es llenado:** con los mismos miembros por posting, 10M cuesta de 2.75 a 2.81 veces lo de 1M (1.00 frente a 0.36 ms con 50 miembros). Sale de:
+  - el doble de bloques por vector: de 8.5 a 10.3 a 10M, frente a 3.95 a 1M. A 10M llegan 0.13 vectores por segundo a cada posting, y a 1M, 2.2; a 1M, un bloque asienta varios recientes a la vez;
+  - los votos: 0.30 ms frente a 0.06–0.10 ms, por más recuentos y por fallos de caché;
+  - el cruce por distancia: 61 frente a 46 ns.
+  - **No es la misma prueba:** dbpedia de 1 536 dimensiones frente a wiki-dpr de 768, con otra partición. No lo separo más.
+- **A 1M, con el coste de los postings llenos desde el principio** (*mío*: el coste de cada corrida en su último décimo, puesto desde el primero):
+  - **el freno con W = 4** se asentaría hacia los 241 s, frente a los 167.2 medidos: un 44 % más, y ya después de los 198 s de HFresh;
+  - **W = 8 sin freno:** 0.746 ms dan un 84 % de ocupación desde el principio. Las dos tiradas volcaron con un 78 %, así que lo más probable es que volcara pronto. Con estos datos no sé cuánto tardaría en asentarse;
+  - **W = 8 con freno:** con el sobrecoste del freno a W = 4 (×1.30), unos 120 s, frente a los 148.5 s de W = 8 sin freno y a los 136 y 198 s de HFresh. Con el llenado, como lo hará la simulación, el modelo da que va al día casi hasta el final: se asentaría hacia los 110 s, con las llegadas.
+- **Lo que deja** (*mío*): la simulación desde cero da tiempos optimistas. A 1M, el llenado quita un 31 % del tiempo de asentarse con el freno y W = 4 (167 frente a 241 s), y en torno a un 8 % con W = 8 y el freno (110 frente a 120 s), respecto a un índice con postings de su tamaño de régimen. A 10M, si la recta sigue siendo una recta hasta 248 miembros (no está medido), el coste a tamaño de régimen sería 2.2 ms por vector, y W = 8 no daría las 5 244 llegadas por segundo ni sin atraso.
+
+**2. La calidad del freno: el recall de arista por décimo de llegada no está medido en ninguna corrida.**
+- Las medidas guardan la calidad de las búsquedas (globales y de vecinos de recientes) y totales de las listas, no la calidad de las listas por décimo de llegada.
+- **Lo que sí está medido, por vector, en toda la corrida:**
+
+| | bloques | parejas de la semilla | parejas cercanas | entradas | distancias por código | exactas | vectores sin ninguna arista al asentarse | mal cubiertos al completar |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| W = 8, tirada 1 | 3.95 | 59.2 | 0.42 | 40.7 | 14 794 | 13.0 | 23 181 | 539 919 |
+| W = 8, tirada 2 | 3.95 | 59.3 | 0.41 | 40.6 | 14 603 | 13.0 | 23 164 | 540 457 |
+| freno, W = 4 | 4.18 | 62.6 | 1.77 | 44.3 | 8 620 | 12.6 | 28 116 | 551 468 |
+
+- **Lo que dicen** (*mío*):
+  - **con el freno, cada vector se compara por código con un 41 % menos de candidatos** (8 620 frente a unos 14 700), aunque hace algo más de bloques, de parejas y de entradas;
+  - **al asentarse quedan un 21 % más de vectores sin ninguna arista** (28 116 frente a unos 23 170), y algo más de mal cubiertos (+2 %).
+  - **De dónde salen los candidatos de más de W = 8:** del final. Las tiradas con W = 8 fueron sin atraso hasta los 0.88 M, como el freno, y acabaron con 72 000 recientes cruzándose contra postings ya llenos, a entre 2.5 y 8.6 ms por vector asentado.
+- **Sobre la hipótesis:**
+  - **Que los primeros vectores se asientan contra postings casi vacíos vale para las dos:** las tiradas con W = 8 tampoco tuvieron atraso en sus primeros 0.88 M.
+  - **Que nadie vuelve a revisarlos no es así en el código:** un vector viejo recibe ofertas cada vez que un reciente cruza un bloque en el que está su posting (cruces en los dos sentidos, con inversas). Cuánto lo revisan es lo que no está medido.
+  - **Con lo medido, la diferencia apunta más al final que al principio:** W = 8 cruzó mucho más en su atraso final, contra postings llenos. Pero sin el recall por décimo no puedo confirmar ni descartar la hipótesis.
+- **Para medirlo** (*mío*, pre-registrado aquí, antes de escribir su código):
+  - **la medida:** en la medida de asentado, el recall de arista de una muestra de 1 000 vectores por décimo de llegada. Se compara su lista con sus 16 vecinos exactos entre los 990 000, por fuerza bruta sobre los vectores exactos, y lo mismo con las listas del índice de hoy como referencia. Va fuera del reloj;
+  - **las corridas,** en huecos sin uso, cronometradas y una a una: el freno con W = 8 (la orden del usuario), una tercera tirada de W = 8 sin freno y otra del freno con W = 4, las tres con esta medida.
+  - **Lo que diría que la hipótesis se cumple:** que el freno con W = 4 quede por debajo de W = 8 sin freno en los tres primeros décimos, por más que la diferencia entre las dos tiradas de W = 8 en esos décimos, y que en los tres últimos la diferencia sea menor.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
