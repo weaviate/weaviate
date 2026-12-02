@@ -183,6 +183,10 @@ func ValidateBaseURL(baseURL string) error {
 	if host == "" {
 		return fmt.Errorf("baseURL must have a non-empty host")
 	}
+	// Refuses a zoned literal here, before LookupHost echoes it back as an answer.
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("baseURL host %q must not carry an IPv6 zone", host)
+	}
 
 	if ip := net.ParseIP(host); ip != nil {
 		if err := checkIPAllowed(ip); err != nil {
@@ -212,11 +216,13 @@ func ValidateBaseURL(baseURL string) error {
 		return fmt.Errorf("baseURL host could not be resolved: %w", err)
 	}
 	for _, addr := range addrs {
-		if ip := net.ParseIP(addr); ip != nil {
-			// The answer stays out: a query caller must not learn internal addresses.
-			if r := internalRange(ip); r != "" {
-				return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to %s", host, r)
-			}
+		// The answer stays out: a query caller must not learn internal addresses.
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to a non-IP answer", host)
+		}
+		if ipRange := internalRange(ip); ipRange != "" {
+			return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to %s", host, ipRange)
 		}
 	}
 

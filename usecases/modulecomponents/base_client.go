@@ -58,10 +58,12 @@ func ssrfDialGuard(network, address string, c syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("invalid dial address %q: %w", address, err)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if err := checkIPAllowed(ip); err != nil {
-			return fmt.Errorf("refusing to dial internal address %q: %w", address, err)
-		}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("refusing to dial %q: not a plain IP address", address)
+	}
+	if err := checkIPAllowed(ip); err != nil {
+		return fmt.Errorf("refusing to dial internal address %q: %w", address, err)
 	}
 	return nil
 }

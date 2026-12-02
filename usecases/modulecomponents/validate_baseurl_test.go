@@ -46,6 +46,9 @@ func TestValidateBaseURL(t *testing.T) {
 		{name: ".local suffix rejected", baseURL: "https://myhost.local", wantErr: true},
 		{name: ".internal suffix rejected", baseURL: "https://svc.internal", wantErr: true},
 		{name: ".localdomain suffix rejected", baseURL: "https://box.localdomain", wantErr: true},
+		{name: "zoned mapped loopback rejected", baseURL: "https://[::ffff:127.0.0.1%25x]:443", wantErr: true, reason: "IPv6 zone"},
+		{name: "zoned mapped CGNAT rejected", baseURL: "https://[::ffff:100.64.0.1%25x]", wantErr: true, reason: "IPv6 zone"},
+		{name: "zoned IPv6 loopback rejected", baseURL: "https://[::1%25lo0]", wantErr: true, reason: "IPv6 zone"},
 		// Misses blockedHostnames and resolves from /etc/hosts, so no live DNS.
 		{
 			name: "DNS answer refused without revealing it", baseURL: "https://localhost.", wantErr: true,
@@ -284,6 +287,9 @@ func TestSSRFDialGuard(t *testing.T) {
 		{name: "IPv6 loopback blocked", address: "[::1]:80", wantErr: true},
 		{name: "public address allowed", address: "8.8.8.8:443", wantErr: false},
 		{name: "invalid address rejected", address: "not-an-address", wantErr: true},
+		{name: "zoned mapped loopback blocked", address: "[::ffff:127.0.0.1%x]:443", wantErr: true},
+		{name: "zoned IPv4 loopback blocked", address: "127.0.0.1%x:443", wantErr: true},
+		{name: "zoned IPv6 loopback blocked", address: "[::1%lo0]:80", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
