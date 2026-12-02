@@ -1604,11 +1604,15 @@ func (h *growHeal) write(b *healBlock) error {
 	return g.edgeStore.settle()
 }
 
-// cross notes that the posting crossed with posting q.
+// cross notes that the posting crossed with posting q, at the change it has.
 func (hp *healPosting) cross(q uint32) {
 	if at, found := slices.BinarySearch(hp.crossed, q); !found {
 		hp.crossed = slices.Insert(hp.crossed, at, q)
 	}
+	if hp.crossedAt == nil {
+		hp.crossedAt = make(map[uint32]uint64)
+	}
+	hp.crossedAt[q] = hp.change
 }
 
 // unchanged returns what the healing keeps of the posting at place j of a
@@ -1639,7 +1643,7 @@ func (h *growHeal) noteCrossings(b *healBlock) {
 		}
 		b.stats.SelfCrossings++
 		if hp := h.unchanged(b, j); hp != nil {
-			hp.self = true
+			hp.self, hp.selfAt = true, hp.change
 		}
 	}
 	b.stats.Pairs += int64(len(b.pairs))

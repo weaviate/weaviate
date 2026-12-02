@@ -95,6 +95,29 @@ func (g *growIndex) checkHeal() error {
 			return errors.Errorf("posting %d holds %d recent vectors, and is not open", p, n)
 		}
 	}
+	// What an open posting has crossed with is true of all its recent
+	// vectors: it crossed with each posting, and with itself, at a change not
+	// before the one the last of them came at.
+	lastCame := map[uint32]uint64{}
+	for v, r := range h.recents {
+		if r.since == 0 || r.since > h.changes {
+			return errors.Errorf("doc %d came at change %d, of %d", v, r.since, h.changes)
+		}
+		p := postingOf[v]
+		lastCame[p] = max(lastCame[p], r.since)
+	}
+	for p, hp := range h.postings {
+		for _, q := range hp.crossed {
+			if at := hp.crossedAt[q]; at < lastCame[p] {
+				return errors.Errorf("posting %d has crossed with posting %d at change %d, before its recent vector that came "+
+					"last, at %d", p, q, at, lastCame[p])
+			}
+		}
+		if hp.self && hp.selfAt < lastCame[p] {
+			return errors.Errorf("posting %d has crossed with itself at change %d, before its recent vector that came last, "+
+				"at %d", p, hp.selfAt, lastCame[p])
+		}
+	}
 	if err := sameCounts("old lists with holes that wait", holed, h.holedIn); err != nil {
 		return err
 	}

@@ -480,6 +480,12 @@ type healRecent struct {
 	// crossing to its settling (healConfig.keepEstimators): nil until then.
 	est codeEstimator
 	vec []float32
+	// since is the change its posting had once it came into it
+	// (healPosting.change): what its posting crossed at that change or after
+	// is true of it, what it crossed before is not. One a merge moved came at
+	// the change the merge made, and one that was recent when the index
+	// opened at the change its posting opened with.
+	since uint64
 }
 
 // entered tells whether a recent vector entered a crossing: its provisional
@@ -551,6 +557,13 @@ type healPosting struct {
 	// order, and self tells that it crossed with itself since.
 	crossed []uint32
 	self    bool
+	// crossedAt has, for every posting it crossed with since it opened, the
+	// last change it crossed with it at, and selfAt the last change it crossed
+	// with itself at, 0 if never: what of it is true of each of its recent
+	// vectors (healRecent.since), which a half of it takes when it is split
+	// (growHeal.inherit).
+	crossedAt map[uint32]uint64
+	selfAt    uint64
 	// near has its nearest postings as the centroid graph last gave them,
 	// nearest first, asked the limit it was asked with, and whole tells that
 	// the graph had no more to give.

@@ -586,10 +586,10 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		}
 		p := side.postingOf[docID]
 		if b&healRecentBit != 0 {
-			h.recents[uint32(docID)] = &healRecent{at: now}
 			hp := h.open(p)
 			hp.recent++
 			hp.oldest = now
+			h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change}
 			h.line = append(h.line, uint32(docID))
 			h.demand.Add(1)
 		} else if healWaits(b) {
@@ -643,7 +643,8 @@ func (h *growHeal) open(p uint32) *healPosting {
 }
 
 // changed notes that an open posting changed: what it crossed with it has to
-// cross again.
+// cross again. When it crossed with each stays (crossedAt, selfAt): it is
+// still true of the recent vectors that were in it then.
 func (h *growHeal) changed(hp *healPosting) {
 	h.changes++
 	hp.change = h.changes
@@ -998,13 +999,7 @@ func (h *growHeal) came(p, docID uint32, edges []uint32, admitted bool) error {
 	if err := h.set(docID, healRecentBit); err != nil {
 		return err
 	}
-	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges)}
-	hp := h.open(p)
-	hp.recent++
-	if hp.oldest == 0 {
-		hp.oldest = now
-	}
-	h.changed(hp)
+	h.cameIn(p, docID, now, edges)
 	h.notice(docID, edges)
 	h.pickMu.Lock()
 	h.line = append(h.line, docID)
@@ -1013,6 +1008,20 @@ func (h *growHeal) came(p, docID uint32, edges []uint32, admitted bool) error {
 		h.brake.arrived(admitted, len(h.recents))
 	}
 	return nil
+}
+
+// cameIn notes in memory that a vector came into posting p, recent, with the
+// given provisional list, at the clock's now: what is kept of it, with the
+// change of its posting it came at (healRecent.since), and its posting open
+// and changed.
+func (h *growHeal) cameIn(p, docID uint32, now int64, edges []uint32) {
+	hp := h.open(p)
+	hp.recent++
+	if hp.oldest == 0 {
+		hp.oldest = now
+	}
+	h.changed(hp)
+	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges), since: hp.change}
 }
 
 // heal makes a recent vector old, with the given holes in its list: its bit
@@ -1117,9 +1126,14 @@ func (h *growHeal) count(members []uint64) (recent int, oldest int64, noticed, h
 
 // split notes that posting p was split into the two postings from first on,
 // whose members are the given ones: each half is open with the recent
-// vectors it got and nothing crossed, and remembers its parent.
+// vectors it got, has crossed with what its parent crossed that is true of
+// all of them (inherit), and remembers its parent. The lineage is forgotten,
+// if nobody can ask for it, only after the halves took what they name by it.
 func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
-	h.dropPosting(p)
+	parent := h.postings[p]
+	delete(h.postings, p)
+	delete(h.noticedIn, p)
+	delete(h.holedIn, p)
 	// One posting less and two more: B follows.
 	h.postingsLive(h.live + 1)
 	for c := range uint32(2) {
@@ -1128,6 +1142,7 @@ func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
 		if recent > 0 {
 			hp := h.open(child)
 			hp.recent, hp.oldest = recent, oldest
+			h.inherit(hp, parent, halves[c])
 		}
 		if noticed > 0 {
 			h.noticedIn[child] = noticed
@@ -1137,11 +1152,63 @@ func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
 		}
 		h.parent[child] = p
 	}
+	h.forgetLineage()
+}
+
+// inherit gives a half of a split posting, open with the given members, what
+// its parent crossed that is true of every recent vector of the half (B3 of
+// the code check of the diagnosis, *mine*: the simulation never splits). What
+// a posting crossed is true of every vector that was in it when it crossed,
+// and a recent vector came into it at a change (healRecent.since): the half
+// has crossed with every posting its parent crossed with at the change the
+// last of its recent vectors came at or after, and with itself if the parent
+// did, and goes to postings not crossed yet. Of what its parent crossed, it
+// keeps what is true of the first of them, with the change of each, for its
+// own halves. A half with a recent vector of which nothing is kept takes
+// nothing.
+func (h *growHeal) inherit(hp, parent *healPosting, members []uint64) {
+	if parent == nil || (len(parent.crossedAt) == 0 && parent.selfAt == 0) {
+		return
+	}
+	var earliest, latest uint64
+	for _, docID := range members {
+		if h.state[docID]&healRecentBit == 0 {
+			continue
+		}
+		r := h.recents[uint32(docID)]
+		if r == nil || r.since == 0 {
+			return
+		}
+		if earliest == 0 || r.since < earliest {
+			earliest = r.since
+		}
+		latest = max(latest, r.since)
+	}
+	if latest == 0 {
+		return
+	}
+	for q, at := range parent.crossedAt {
+		if at < earliest {
+			continue
+		}
+		if hp.crossedAt == nil {
+			hp.crossedAt = make(map[uint32]uint64)
+		}
+		hp.crossedAt[q] = at
+		if at >= latest {
+			hp.crossed = append(hp.crossed, q)
+		}
+	}
+	slices.Sort(hp.crossed)
+	if parent.selfAt >= earliest {
+		hp.selfAt = parent.selfAt
+		hp.self = parent.selfAt >= latest
+	}
 }
 
 // merged notes that the given members of posting p, which was retired, are
 // in posting target now: it is open if they brought recent vectors, and has
-// changed.
+// changed; those came into it with the change.
 func (h *growHeal) merged(target uint32, moved []uint64) {
 	recent, oldest, noticed, holed := h.count(moved)
 	if recent > 0 {
@@ -1151,6 +1218,11 @@ func (h *growHeal) merged(target uint32, moved []uint64) {
 			hp.oldest = oldest
 		}
 		h.changed(hp)
+		for _, docID := range moved {
+			if r := h.recents[uint32(docID)]; r != nil && h.state[docID]&healRecentBit != 0 {
+				r.since = hp.change
+			}
+		}
 	}
 	if noticed > 0 {
 		h.noticedIn[target] += noticed
