@@ -4,6 +4,81 @@
 **Dataset:** dbpedia-openai-1000k-angular (990 000 × 1536d, cosine, GT exacto top-100), el de las sims de `findings.md`
 **Máquina:** Apple M1 Max (8P+2E), 64 GB, Go 1.27, GOMAXPROCS=10, escritorio en uso ligero en el v1 y el v1.1, en reposo y de noche en el v1.2
 
+## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
+
+*Escrito el 3 de diciembre a las 00:40, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
+
+**Qué se probó.**
+- **El insert sin búsqueda, y un sanado de fondo por bloques de postings,** en el índice real, apagado por defecto: dbpedia, 990 000 vectores de 1 536d, 8 llamadores en lotes de 100.
+- **La forma** es la que funcionó en la simulación:
+  - un vector llega a su posting sin buscar, con avisos a sus vecinos;
+  - 8 trabajadores cruzan bloques de 16 postings elegidos por votos;
+  - el cruce se decide por código y la comparación exacta se hace solo al asentarse;
+  - los mal cubiertos se completan;
+  - un freno hace esperar a los inserts cuando el atraso pasa de ⌈postings vivos / 32⌉.
+- **El criterio, pre-registrado:** asentarse en la calidad de hoy (cargas a no más de +5 % a 0.95 y +10 % a 0.99) en no más de 1.5 veces lo que tarda HFresh en vaciar sus colas en la misma sesión.
+
+**Resultado: no cumple, por el tiempo.**
+
+| noche del 2 de diciembre, 1M | asentado | inserts/s | CPU por vector | cargas a 0.95 | cargas a 0.99 |
+| --- | --- | --- | --- | --- | --- |
+| HFresh (límite 1.5 × 215.1 = 322.7 s) | 215.1 s | 7 170 | 1.63 ms | | |
+| la base de hoy | 1 513.8 s | 647 | 9.93 ms | 18.59 | 76.54 |
+| el prototipo | 2 054.0 s: **no** | 477 | 8.23 ms | 20.31 (+9.3 %): **no** | 90.47 (+18.2 %): **no** |
+| el prototipo, completando con 256 postings | 8 657.1 s: **no** | 113 | 22.06 ms | 19.84 (+6.7 %): **no** | 79.95 (+4.5 %): sí |
+
+**Lo que se ganó en el día** (el mismo prototipo, de la tarde a la noche):
+- **Cuatro arreglos medidos uno a uno:**
+  - lecturas fuera del cerrojo;
+  - componer el bloque fuera de `pickMu`, con una caché de centroides;
+  - los miembros en memoria, los búferes y las tablas densas;
+  - los arreglos de corrección.
+- **Inserts:** de 255 a 477 por segundo (+87 %).
+- **CPU por vector:** de 14.19 a 8.23 ms (−42 %), por debajo de la base.
+- **Asentado:** de 3 837 a 2 054 s (−46 %). Siempre se asienta en menos de un segundo tras el último insert.
+- **Calidad:** igual dentro del ruido.
+
+**Por qué no llega al tiempo.**
+- **Lo que limita es lo que los trabajadores sanan por segundo.** Los llamadores esperan al freno casi el 90 % del tiempo.
+- **Subir el tope del freno no ayuda,** medido a 300 000 con B×4 y B×8:
+  - el atraso sube hasta el tope nuevo y se queda ahí;
+  - las cargas de posting por vector bajan un 13 %;
+  - pero la CPU por vector no baja, y los inserts bajan un 5 %.
+- **A 1M, los trabajadores esperan el cerrojo del índice (`p.mu`) el 42 % de su tiempo,** frente al 24 % a 300 000: es lo siguiente que crece con el tamaño.
+- **HFresh** inserta 15 veces más rápido y se asienta 9.5 veces antes.
+
+**La calidad, sin adornos.**
+- **La base varía mucho entre crecimientos del mismo binario:** de 65.53 a 76.54 cargas a 0.99 en tres crecimientos.
+- **Por eso el recall a ef fijo dice más.** A ef 160, el prototipo pierde 0.0016 de recall frente a la base, y es el mismo 0.0016 a 300 000, a 600 000 y a 1M.
+  - El hueco en cargas a 0.99 crece con el índice (−6.6 %, +9.6 % y +18.2 %) porque la curva se aplana: el mismo déficit cuesta más ef.
+  - Completar con 256 postings lo deja en −0.0006, a 4 veces menos inserts.
+- **Dónde se pierden las aristas:**
+  - **en los vectores más nuevos:** el recall de arista del último décimo (cuántos de sus 16 vecinos exactos tiene en su lista) es 0.73, frente a 0.84 en la base, igual en los tres tamaños;
+  - los antiguos quedan mejor que en la base (0.68 frente a 0.62 en el primer décimo);
+  - los vectores cuyo posting se partió, también mejor que en la base.
+- **Durante la ingesta,** con ef 21, el prototipo busca con p99 de 9.3 ms frente a 20.5 de la base, y con algo menos de recall: 0.9474 frente a 0.9531.
+- **HFresh, después de asentarse,** da 0.95 con p50 de 24 ms. El índice de aristas, en unos 2 ms.
+
+**Defectos encontrados en el camino, cada uno con su test rojo y su arreglo** (ramas locales, sin subir):
+- **del prototipo:**
+  - B1–B3: el linaje de los splits con una compleción en vuelo, ofertas a listas viejas decididas por código, y las mitades de un split que recruzaban;
+  - la compleción perdida cuando un vector sale del índice;
+  - el merge de la limpieza: los miembros movidos vuelven a ser recientes;
+  - un doc id reutilizado en los avisos;
+- **de la base, también en el índice de hoy** (`local/cleanup-nearest-first`, encima de la base congelada):
+  - la limpieza de borrados dejaba listas fuera de orden;
+  - con `rescoreLimit` 0, los inserts también. Su arreglo no añade lecturas.
+
+**Lo que no es comparable con HFresh:**
+- HFresh escribe sus vectores exactos antes del reloj, e inserta de uno en uno y sin `Flush`;
+- sus cargas no se cuentan;
+- la base de 10 000 vectores de los nuestros queda fuera del reloj.
+
+**Abierto:**
+- la decisión del usuario sobre el test del merge;
+- las rondas de borrados v6.x con y sin el arreglo de la limpieza;
+- llevar el arreglo de la compleción a `feat/posting-edge-heal`.
+
 ## Resumen del lunes 30 de noviembre: la escritura, base frente a `next` frente a HFresh
 
 *Escrito el 29 a las 16:04 y puesto al día el 30 a las 00:20 con la base crecida otra vez a 10M. Cada cifra sale de las secciones del 27 al 30 de abajo. El resultado de la simulación de la mejora incremental por bloques entró a las 06:40; su último grupo de 10M, el barrido de G, se completó a las 09:11 del 30; no decide su puerta. Las partes 1 y 2 de la investigación del sanado por bloques entraron el 30 a las 11:26 y a las 13:39, el veredicto de la parte 2 a las 20:05, la variante por demanda y la mirada barata el 1 de diciembre a las 00:11, los cuatro brazos de cruzar por código a las 05:00, y la parte 4 a 1M a las 10:50.*
