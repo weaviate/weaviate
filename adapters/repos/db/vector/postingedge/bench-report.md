@@ -9369,6 +9369,11 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **La espera sin uso** espera como mucho 15 minutos, y si no los ve, anota los segundos sin uso que hubo.
   - **Un paso medido que siga corriendo a las 07:30 se corta,** para resumir antes de las 8:45.
   - **La cuenta de 10M no se corta a las 9:30.**
+- **Ajuste a la enmienda 6, por orden del usuario** (18:05): «la cadena sale a las 21:30 con base y HFresh. El paso del prototipo y el del brazo de 256 toman, al empezar cada uno, el binario más reciente que haya pasado su corrida corta en ese momento, no el de las 21:30. Así el arreglo 3 gana unos 45 minutos. Si a las 23:30 el arreglo 3 sigue sin pasar, el prototipo corre con lo que haya y se anota. El arreglo 3 es la prueba decisiva: en su corrida corta, da también las cargas de posting por vector y los recientes cruzados por bloque, además de las cuatro medidas.»
+  - **Cómo lo hago** (*mío*):
+    - **El binario, al empezar cada paso:** el del prototipo y el del brazo se leen de dos ficheros (`night-proto.env`, `night-arm.env`) al empezar cada paso. Los mantengo al día con cada corrida corta que pase.
+    - **La corrida corta pendiente** (el arreglo 3, si no ha corrido antes de las 21:30) va dentro de la cadena, entre HFresh y el prototipo, para no cruzarse con un paso medido. Se corta a las 23:30.
+    - **La decisión de esa corrida** la toma un guion con la regla escrita: CPU por vector del último décimo, o inserts por segundo, mejor en más de un 10 % frente a su «antes», y las cargas a 0.99 sin subir más de un 7.7 % (la diferencia entre las dos bases a 1M).
 - **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
 
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
