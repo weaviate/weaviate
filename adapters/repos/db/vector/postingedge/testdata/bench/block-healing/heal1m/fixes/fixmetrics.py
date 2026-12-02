@@ -80,6 +80,16 @@ def run(path):
         out["wait_pmu_share"] = (secs.get("waitReadLock", 0) + secs.get("waitWriteLock", 0)) / wall
         out["wait_writemu_share"] = (secs.get("waitWriteMu", 0) + secs.get("waitFlushWriteMu", 0)) / wall
         out["wait_pickmu_share"] = secs.get("waitPickMu", 0) / wall
+    # The work of the healing a recent vector settled: postings loaded a
+    # vector (by seeds and completions), and recent vectors crossed a seed
+    # block (the recent vectors that ranked in the seed blocks applied,
+    # over those blocks).
+    settled = h.get("settledVectors") or 0
+    if settled:
+        out["posting_loads_vector"] = (h.get("postingsLoaded") or 0) / settled
+    seed_blocks = h.get("centroidBlocks") or 0
+    if seed_blocks:
+        out["recents_seed_block"] = (h.get("seedRankedApplied") or h.get("seedRanked") or 0) / seed_blocks
     callers = d.get("callers") or 8
     settled = d.get("settledSeconds") or d.get("insertSeconds")
     if settled and h.get("brakeWaitNs") is not None:
@@ -96,7 +106,8 @@ def run(path):
 
 rows = [run(p) for p in sys.argv[1:]]
 keys = ["cpu_ms_last_tenth", "cores_last_tenth", "cores_run", "cpu_ms_run", "inserts_s", "wait_pmu_share",
-        "wait_writemu_share", "wait_pickmu_share", "brake_at_cap_share", "loads_0.95", "loads_0.99"]
+        "wait_writemu_share", "wait_pickmu_share", "brake_at_cap_share", "posting_loads_vector", "recents_seed_block",
+        "loads_0.95", "loads_0.99"]
 print("| measure | " + " | ".join(r["run"] for r in rows) + " |")
 print("|---|" + "---|" * len(rows))
 for k in keys:

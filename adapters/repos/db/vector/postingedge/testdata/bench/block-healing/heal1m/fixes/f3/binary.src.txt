@@ -1,0 +1,10 @@
+built 2026-12-02 17:35:47 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healfix3
+31b6ecb981 postingedge: the healing applies its blocks in batches, fix 1b of the diagnosis: a block ready to be applied waits in a queue of growHeal, and the first crosser that finds no applier at work waits up to a window (healConfig.applyWindow, 2 ms) for more, until the queue holds applyBatch (16) or every block in flight is in it, then takes the write hold once (writeMu, then mu) and applies every queued block in order, those that came while it waited for the locks too, each through apply with its own checks, handing every waiter its own result
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  6ca3d909e8278e2e2d81e06f015f524d bench_heal1m_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  1427e4ba88bfbe03e6733be0ecea5664 bench_heal1m_covscore_test.go
+  50a8c54d54c8f43baf843580efebedce bench_heal1m_heal_test.go

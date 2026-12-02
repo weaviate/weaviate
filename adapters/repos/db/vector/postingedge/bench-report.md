@@ -9346,6 +9346,27 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **Aparece otro límite:** esperar trabajo sube al 28.3 % de la pared, con los llamadores esperando al freno el 91.6 % del tiempo.
     - Con el atraso en B, hay pocos recientes a la vez: unos 39 a 300 000.
     - Los bloques de una semilla van uno detrás de otro, y los de semillas con postings en común no pueden ir a la vez.
+- **Tandas** (arreglo 1b; f3 con ventana de 2 ms y f3w0 sin ventana, de 17:57 a 18:53, `local/heal-fix3` `31b6ecb981` sobre el 2; un subagente, `heal1m/diag/agent-report-tandas.md`):
+
+  | medida | arreglo 2 (f2) | tandas, ventana 2 ms (f3) | tandas, sin ventana (f3w0) |
+  | --- | --- | --- | --- |
+  | CPU por vector, último décimo (ms) | 12.62 | 13.21 (+4.7 %) | 12.75 (+1.0 %) |
+  | núcleos, último décimo | 5.27 | 5.18 | 5.41 |
+  | inserts por segundo | 297.9 | 248.1 (−16.7 %) | 303.9 (+2.0 %) |
+  | espera de `p.mu` | 23.2 % | **7.4 %** | 22.3 % |
+  | espera de la tanda (ventana + resultado) | — | 18.5 % | 1.6 % |
+  | esperar trabajo | 28.3 % | 30.3 % | 28.5 % |
+  | llamadores esperando al freno | 91.6 % | 92.5 % | 91.9 % |
+  | cargas de posting por vector / recientes por bloque de semilla | 54.91 / 1.43 | 55.00 / 1.43 | 54.91 / 1.44 |
+  | cargas a 0.95 / 0.99 | 13.36 / 42.39 | 13.47 / 42.80 | 13.26 / 40.80 |
+
+  - **No pasan: las tandas se quedan fuera de la noche.**
+    - Con ventana, la espera de `p.mu` baja por fin de la mitad de la de h1, pero se vuelve espera en la tanda: los bloques retienen sus postings más tiempo, otras semillas recuentan sus votos, y los inserts bajan un 17 %.
+    - Sin ventana casi no se juntan bloques (1.003 por tanda en la prueba en pequeño) y nada cambia.
+  - **Lo que limita ahora no es el cerrojo** (*mío*, por leer):
+    - los trabajadores esperan trabajo el 28–30 % de su pared, con los llamadores parados en el freno el 92 % del tiempo;
+    - con el atraso en B hay unos 39 recientes a la vez a 300 000. Cada semilla cruza sus bloques uno detrás de otro, y las semillas con postings en común no van a la vez;
+    - el freno no se toca, por orden del usuario.
 - **El orden en marcha** (*mío*):
   - El arreglo 2 (`pickMu` y caché de centroides) ya estaba escrito y probado. Se mide ahora, encima del 1, con el 1 como «antes».
   - Mientras, un subagente escribe las tandas encima de los dos. Se medirán con el 2 como «antes».
