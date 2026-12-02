@@ -351,6 +351,7 @@ func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLik
 	defer release()
 
 	if !loaded {
+		afterColdRead(shard)
 		// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
 		var compressed bool
 		if lazy, ok := shard.(*LazyLoadShard); ok {

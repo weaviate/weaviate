@@ -287,6 +287,10 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, cold.Local, local)
 		}},
+		{name: "a node status that read the shard unloaded reports it once reloaded", run: func(t *testing.T, f *unloadFixture, cold statusSurfaces) {
+			f.lazy.coldReadHook = reloadOnColdRead(t, f)
+			require.Equal(t, cold, readStatusSurfaces(t, f))
+		}},
 		{name: "a later load forgets the saved status", run: func(t *testing.T, f *unloadFixture, _ statusSurfaces) {
 			forceLoad(t, f)
 			setManualStatus(storagestate.StatusReady)(t, f)
