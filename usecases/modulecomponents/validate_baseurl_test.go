@@ -28,6 +28,8 @@ func TestValidateBaseURL(t *testing.T) {
 		name    string
 		baseURL string
 		wantErr bool
+		reason  string
+		omits   []string // must not appear in the error
 	}{
 		{name: "empty baseURL is allowed", baseURL: "", wantErr: false},
 		{name: "http scheme rejected", baseURL: "http://example.com", wantErr: true},
@@ -44,6 +46,11 @@ func TestValidateBaseURL(t *testing.T) {
 		{name: ".local suffix rejected", baseURL: "https://myhost.local", wantErr: true},
 		{name: ".internal suffix rejected", baseURL: "https://svc.internal", wantErr: true},
 		{name: ".localdomain suffix rejected", baseURL: "https://box.localdomain", wantErr: true},
+		// Misses blockedHostnames and resolves from /etc/hosts, so no live DNS.
+		{
+			name: "DNS answer refused without revealing it", baseURL: "https://localhost.", wantErr: true,
+			reason: "localhost. resolves to a loopback address", omits: []string{"127.0.0.1", "::1"},
+		},
 		// A routable public IP literal is allowed (no DNS needed).
 		{name: "public IP literal allowed", baseURL: "https://8.8.8.8", wantErr: false},
 	}
@@ -61,7 +68,10 @@ func TestValidateBaseURL(t *testing.T) {
 		for _, tt := range tests {
 			err := ValidateBaseURL(tt.baseURL)
 			if tt.wantErr {
-				assert.Error(t, err, tt.name)
+				require.ErrorContains(t, err, tt.reason, tt.name)
+				for _, s := range tt.omits {
+					assert.NotContains(t, err.Error(), s, tt.name)
+				}
 			} else {
 				assert.NoError(t, err, tt.name)
 			}
@@ -295,41 +305,41 @@ func TestSpecialPurposeAddresses(t *testing.T) {
 	}{
 		{ip: "0.0.0.0", reason: "0.0.0.0 is the unspecified address"},
 		{ip: "::", reason: ":: is the unspecified address"},
-		{ip: "0.1.2.3", reason: "0.1.2.3 is in 0.0.0.0/8, the this-network block"},
-		{ip: "0.255.255.255", reason: "0.255.255.255 is in 0.0.0.0/8, the this-network block"},
+		{ip: "0.1.2.3", reason: "0.1.2.3 is an address in 0.0.0.0/8, the this-network block"},
+		{ip: "0.255.255.255", reason: "0.255.255.255 is an address in 0.0.0.0/8, the this-network block"},
 		{ip: "1.0.0.0"},
 		{ip: "100.63.255.255"},
-		{ip: "100.64.0.0", reason: "100.64.0.0 is in 100.64.0.0/10, the CGNAT shared address space"},
-		{ip: "100.64.0.1", reason: "100.64.0.1 is in 100.64.0.0/10, the CGNAT shared address space"},
-		{ip: "100.100.100.200", reason: "100.100.100.200 is in 100.64.0.0/10, the CGNAT shared address space"},
-		{ip: "100.127.255.255", reason: "100.127.255.255 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.64.0.0", reason: "100.64.0.0 is an address in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.64.0.1", reason: "100.64.0.1 is an address in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.100.100.200", reason: "100.100.100.200 is an address in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.127.255.255", reason: "100.127.255.255 is an address in 100.64.0.0/10, the CGNAT shared address space"},
 		{ip: "100.128.0.0"},
-		{ip: "::ffff:100.64.0.1", reason: "100.64.0.1 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "::ffff:100.64.0.1", reason: "100.64.0.1 is an address in 100.64.0.0/10, the CGNAT shared address space"},
 		{ip: "191.255.255.255"},
-		{ip: "192.0.0.0", reason: "192.0.0.0 is in 192.0.0.0/24, the IETF protocol assignment block"},
-		{ip: "192.0.0.170", reason: "192.0.0.170 is in 192.0.0.0/24, the IETF protocol assignment block"},
-		{ip: "192.0.0.255", reason: "192.0.0.255 is in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.0.0", reason: "192.0.0.0 is an address in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.0.170", reason: "192.0.0.170 is an address in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.0.255", reason: "192.0.0.255 is an address in 192.0.0.0/24, the IETF protocol assignment block"},
 		{ip: "192.0.1.0"},
 		{ip: "198.17.255.255"},
-		{ip: "198.18.0.0", reason: "198.18.0.0 is in 198.18.0.0/15, the benchmarking block"},
-		{ip: "198.19.1.2", reason: "198.19.1.2 is in 198.18.0.0/15, the benchmarking block"},
-		{ip: "198.19.255.255", reason: "198.19.255.255 is in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.18.0.0", reason: "198.18.0.0 is an address in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.19.1.2", reason: "198.19.1.2 is an address in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.19.255.255", reason: "198.19.255.255 is an address in 198.18.0.0/15, the benchmarking block"},
 		{ip: "198.20.0.0"},
 		{ip: "223.255.255.255"},
 		{ip: "224.0.1.1", reason: "224.0.1.1 is a multicast address"},
 		{ip: "239.255.255.255", reason: "239.255.255.255 is a multicast address"},
 		{ip: "ff0e::1", reason: "ff0e::1 is a multicast address"},
-		{ip: "240.0.0.0", reason: "240.0.0.0 is in 240.0.0.0/4, the reserved block"},
-		{ip: "250.1.2.3", reason: "250.1.2.3 is in 240.0.0.0/4, the reserved block"},
-		{ip: "255.255.255.255", reason: "255.255.255.255 is in 240.0.0.0/4, the reserved block"},
-		{ip: "64:ff9b::10.0.0.1", reason: "NAT64 address 64:ff9b::a00:1: 10.0.0.1 is a private address"},
-		{ip: "64:ff9b::100.64.0.1", reason: "NAT64 address 64:ff9b::6440:1: 100.64.0.1 is in 100.64.0.0/10"},
+		{ip: "240.0.0.0", reason: "240.0.0.0 is an address in 240.0.0.0/4, the reserved block"},
+		{ip: "250.1.2.3", reason: "250.1.2.3 is an address in 240.0.0.0/4, the reserved block"},
+		{ip: "255.255.255.255", reason: "255.255.255.255 is an address in 240.0.0.0/4, the reserved block"},
+		{ip: "64:ff9b::10.0.0.1", reason: "64:ff9b::a00:1 is a NAT64 address of a private address"},
+		{ip: "64:ff9b::100.64.0.1", reason: "64:ff9b::6440:1 is a NAT64 address of an address in 100.64.0.0/10"},
 		{ip: "64:ff9b::8.8.8.8"},
 		{ip: "64:ff9b::1:a00:1"},
-		{ip: "64:ff9b:1::10.0.0.1", reason: "NAT64 address 64:ff9b:1::a00:1: 10.0.0.1 is a private address"},
-		{ip: "64:ff9b:1::100.64.0.1", reason: "NAT64 address 64:ff9b:1::6440:1: 100.64.0.1 is in 100.64.0.0/10"},
-		{ip: "64:ff9b:1:ffff::10.0.0.1", reason: "NAT64 address 64:ff9b:1:ffff::a00:1: 10.0.0.1 is a private address"},
-		{ip: "64:ff9b:1:a00:0:100::", reason: "NAT64 address 64:ff9b:1:a00:0:100::: 0.0.0.0 is the unspecified address"},
+		{ip: "64:ff9b:1::10.0.0.1", reason: "64:ff9b:1::a00:1 is a NAT64 address of a private address"},
+		{ip: "64:ff9b:1::100.64.0.1", reason: "64:ff9b:1::6440:1 is a NAT64 address of an address in 100.64.0.0/10"},
+		{ip: "64:ff9b:1:ffff::10.0.0.1", reason: "64:ff9b:1:ffff::a00:1 is a NAT64 address of a private address"},
+		{ip: "64:ff9b:1:a00:0:100::", reason: "64:ff9b:1:a00:0:100:: is a NAT64 address of the unspecified address"},
 		{ip: "64:ff9b:1::8.8.8.8"},
 		{ip: "8.8.8.8"},
 		{ip: "2606:4700:4700::1111"},
