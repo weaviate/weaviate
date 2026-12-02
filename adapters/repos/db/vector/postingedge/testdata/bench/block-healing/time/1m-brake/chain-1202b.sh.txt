@@ -1,0 +1,38 @@
+#!/bin/bash
+# chain-1202a.sh again from its smoke (it stopped at 08:54 because heal/smoke-brake did not exist), by the user's order of 08:30
+# (bench-report.md of feat/posting-edge-index, "el freno a 1M con W = 4,
+# el caso que se hunde"):
+#   1. waits for the diagnosis run at 10M (heal/diag10m.sh run) to end: its
+#      end file written and the marker down;
+#   2. builds heal/time-brake.test and runs the tests that need no index;
+#   3. the smoke of part 4 at 1M with the brake and W = 4 (not timed); it also
+#      writes the cache of the postings nearest to the arrivals at 1M;
+#   4. part 4 at 1M with the brake and W = 4, timed, not run again if touched,
+#      only if it begins before 09:10 (it has to end before 09:30, when the
+#      user is back at the Mac); otherwise left for the next idle slot.
+# Nothing is compiled or run while the diagnosis is on. Run under caffeinate
+# -i -s. Never edited while it is queued or running.
+set -u
+P=/Users/abdel/Documents/Projects/hnsw+pq/pe-work
+S=$P/scratch
+W=$S/heal
+LAST=1796199000 # 2026-12-02 09:10:00
+
+mkdir -p $W/smoke-brake
+
+
+if ! bash $W/time-brake.sh smoke1m-brake4 > $W/smoke-brake/smoke1m-brake4.out 2>&1; then
+  tail -5 $W/smoke-brake/smoke1m-brake4.out
+  echo "== the smoke failed: stop"
+  exit 4
+fi
+tail -6 $W/smoke-brake/smoke1m-brake4.out
+grep -q '^--- PASS: TestSimTime' $W/smoke-brake/smoke1m-brake4.log || { echo "== the smoke did not pass: stop"; exit 4; }
+date "+== %Y-%m-%d %H:%M:%S smoke1m-brake4 passed"
+
+if [ "$(date +%s)" -ge $LAST ]; then
+  date "+== %Y-%m-%d %H:%M:%S past 09:10: part4-1m-brake4 is left for the next idle slot"
+  exit 0
+fi
+TIME_NO_AGAIN=1 bash $W/time-brake.sh part4-1m-brake4
+date "+== %Y-%m-%d %H:%M:%S chain done" | tee $P/chain-1202b.done

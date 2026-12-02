@@ -1,0 +1,2226 @@
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_brake_test.go b/adapters/repos/db/vector/postingedge/bench_sim_brake_test.go
+new file mode 100644
+index 0000000000..6a08f86fa0
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_brake_test.go
+@@ -0,0 +1,463 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"bufio"
++	"bytes"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"hash/fnv"
++	"io"
++	"math/rand/v2"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The brake on arrivals by backlog, the variant that caps the recent vectors
++// a block crosses, and the cache of the postings found ahead
++// (bench-report.md of feat/posting-edge-index, "Sanado por bloques: el freno
++// de las llegadas por atraso y la variante que limita los recientes que
++// cruza un bloque", pre-registered on 2026-12-02 at 05:41). The brake and the
++// variant are words of a run of TestSimTime (simTimeSpec); what does not need
++// an index of them is here, with its tests.
++
++// simTimeBrakeOf is B for brakeD: ceil(live postings / D).
++func simTimeBrakeOf(live, d int) int {
++	return (live + d - 1) / d
++}
++
++// simTimeAheadWidth is the width of the postings found ahead that the cache
++// keeps (PE_TIME_AHEAD_CACHE): the 16 nearest of complete=16/1.
++const simTimeAheadWidth = 16
++
++// simTimeAheadMagic opens a file of the cache.
++const simTimeAheadMagic = "PEAHEAD1"
++
++// simTimeAheadKey is what the postings found ahead for the arriving vectors
++// depend on: the index (the postings, the live ones, the generation of its
++// exact vectors and the dimensions), the dataset, the arrivals (how many, and
++// their order by a hash of their doc ids) and the width.
++type simTimeAheadKey struct {
++	Postings  uint64
++	Live      uint64
++	VectorGen uint64
++	Dims      uint64
++	Arrivals  uint64
++	Width     uint64
++	Order     uint64
++	Dataset   string
++}
++
++// simTimeAheadKeyOf is the key of the postings found ahead for ids, in their
++// order, of the index of meta and the dataset.
++func simTimeAheadKeyOf(meta growMeta, dataset string, ids []uint32, width int) simTimeAheadKey {
++	order := fnv.New64a()
++	var buf [4]byte
++	for _, v := range ids {
++		binary.LittleEndian.PutUint32(buf[:], v)
++		order.Write(buf[:])
++	}
++	return simTimeAheadKey{
++		Postings: uint64(meta.Postings), Live: uint64(meta.Live), VectorGen: uint64(meta.VectorGen),
++		Dims: uint64(meta.Dims), Arrivals: uint64(len(ids)), Width: uint64(width), Order: order.Sum64(),
++		Dataset: dataset,
++	}
++}
++
++// header is how a file of the cache begins: the magic, the key, the path of
++// the dataset. The rows follow, Arrivals of them of Width postings each, as
++// little-endian uint32, in the order of the arrivals.
++func (k simTimeAheadKey) header() []byte {
++	b := append(make([]byte, 0, len(simTimeAheadMagic)+8*8+len(k.Dataset)), simTimeAheadMagic...)
++	for _, x := range []uint64{k.Postings, k.Live, k.VectorGen, k.Dims, k.Arrivals, k.Width, k.Order, uint64(len(k.Dataset))} {
++		b = binary.LittleEndian.AppendUint64(b, x)
++	}
++	return append(b, k.Dataset...)
++}
++
++// nearFor is the postings found ahead for a width, made empty the first time.
++func (h *simHeal) nearFor(width int) *simHealNear {
++	if h.near == nil {
++		h.near = map[int]*simHealNear{}
++	}
++	near := h.near[width]
++	if near == nil {
++		near = &simHealNear{width: width, rows: make([]uint32, h.s.keys*width), known: make([]bool, h.s.keys)}
++		h.near[width] = near
++	}
++	return near
++}
++
++// saveNearest writes the postings found ahead for ids to the cache at path,
++// under key: to a file next to it first, renamed into place once whole.
++func (h *simHeal) saveNearest(path string, key simTimeAheadKey, ids []uint32) error {
++	width := int(key.Width)
++	near := h.near[width]
++	if near == nil {
++		return fmt.Errorf("no postings found ahead for a width of %d", width)
++	}
++	tmp := path + ".tmp"
++	f, err := os.Create(tmp)
++	if err != nil {
++		return err
++	}
++	w := bufio.NewWriterSize(f, 1<<20)
++	_, err = w.Write(key.header())
++	row := make([]byte, 4*width)
++	for _, v := range ids {
++		if err != nil {
++			break
++		}
++		if !near.known[v] {
++			err = fmt.Errorf("doc id %d has no postings found ahead", v)
++			break
++		}
++		for j, q := range near.rows[int(v)*width : (int(v)+1)*width] {
++			binary.LittleEndian.PutUint32(row[4*j:], q)
++		}
++		_, err = w.Write(row)
++	}
++	if err == nil {
++		err = w.Flush()
++	}
++	if closeErr := f.Close(); err == nil {
++		err = closeErr
++	}
++	if err != nil {
++		return errors.Join(err, os.Remove(tmp))
++	}
++	return os.Rename(tmp, path)
++}
++
++// loadNearest reads the postings found ahead for ids from the cache at path,
++// if it is there and of key: the same index, dataset, arrivals in the same
++// order and width. It tells whether it read them; a file of another key, or
++// of another length, is not read, and the postings are to be found again.
++func (h *simHeal) loadNearest(path string, key simTimeAheadKey, ids []uint32) (bool, error) {
++	f, err := os.Open(path)
++	if errors.Is(err, os.ErrNotExist) {
++		return false, nil
++	}
++	if err != nil {
++		return false, err
++	}
++	defer f.Close()
++	want, width := key.header(), int(key.Width)
++	info, err := f.Stat()
++	if err != nil {
++		return false, err
++	}
++	if info.Size() != int64(len(want))+int64(len(ids))*int64(width)*4 {
++		return false, nil
++	}
++	r := bufio.NewReaderSize(f, 1<<20)
++	got := make([]byte, len(want))
++	if _, err := io.ReadFull(r, got); err != nil {
++		return false, err
++	}
++	if !bytes.Equal(got, want) {
++		return false, nil
++	}
++	near := h.nearFor(width)
++	row := make([]byte, 4*width)
++	for _, v := range ids {
++		if _, err := io.ReadFull(r, row); err != nil {
++			return false, err
++		}
++		dst := near.rows[int(v)*width : (int(v)+1)*width]
++		for j := range dst {
++			dst[j] = binary.LittleEndian.Uint32(row[4*j:])
++		}
++	}
++	// Known only once every row is read: a file cut short leaves nothing
++	// known, and knowNearest finds them all.
++	for _, v := range ids {
++		near.known[v] = true
++	}
++	return true, nil
++}
++
++// TestSimTimeEnterable checks the entering of the brake, with no index: with
++// B over any backlog it lets in everything due, as without a brake; with a
++// smaller B the backlog never passes it, the queue enters oldest first, and
++// everything enters once the backlog lets it.
++func TestSimTimeEnterable(t *testing.T) {
++	tests := []struct {
++		name                      string
++		next, due, pending, brake int
++		want                      int
++	}{
++		{name: "nothing due", next: 5, due: 5, pending: 0, brake: 3, want: 5},
++		{name: "no brake: everything due", next: 5, due: 50, pending: 1000, want: 50},
++		{name: "room for some", next: 5, due: 50, pending: 1, brake: 3, want: 7},
++		{name: "room for all", next: 5, due: 6, pending: 1, brake: 3, want: 6},
++		{name: "full", next: 5, due: 50, pending: 3, brake: 3, want: 5},
++		{name: "over, as a settle never brings it", next: 5, due: 50, pending: 4, brake: 3, want: 5},
++		{name: "B over any backlog", next: 5, due: 50, pending: 40, brake: 1 << 30, want: 50},
++	}
++	for _, test := range tests {
++		require.Equal(t, test.want, simTimeEnterable(test.next, test.due, test.pending, test.brake), test.name)
++	}
++	require.Equal(t, 1259, simTimeBrakeOf(40284, 32), "B at 10M")
++	require.Equal(t, 129, simTimeBrakeOf(4107, 32), "B at 1M")
++
++	// Steps that settle at random and bring vectors due at random: with B
++	// over any backlog the entered follow the due exactly; with B = 7 the
++	// backlog stays at 7 or under, and the queue empties once the arrivals
++	// stop and the backlog is settled.
++	for _, brake := range []int{1 << 30, 7} {
++		rng := rand.New(rand.NewPCG(5, uint64(brake)))
++		next, due, pending, most, queued := 0, 0, 0, 0, false
++		const n = 10000
++		for step := 0; step < 20000 && (next < n || pending > 0); step++ {
++			pending -= rng.IntN(pending + 1)
++			due = min(n, due+rng.IntN(6))
++			end := simTimeEnterable(next, due, pending, brake)
++			require.GreaterOrEqual(t, end, next, "brake %d, step %d: the queue enters in order", brake, step)
++			pending += end - next
++			next = end
++			most = max(most, pending)
++			queued = queued || due > next
++			if brake > n {
++				require.Equal(t, due, next, "step %d: with B over any backlog everything due enters", step)
++			}
++		}
++		require.Equal(t, n, next, "brake %d: everything entered", brake)
++		require.LessOrEqual(t, most, brake, "brake %d: the backlog never passes B", brake)
++		if brake < n {
++			require.True(t, queued, "the brake of 7 held vectors in the queue")
++		}
++	}
++}
++
++// TestSimTimeSecondUntil checks the second reading of part 4 with the brake,
++// with no index: slowed until the last vector enters, whenever that comes,
++// and its instants reached as the run goes (simTimeReached).
++func TestSimTimeSecondUntil(t *testing.T) {
++	require.InDelta(t, 140, simTimeSecondUntil(100, -1, 1.4), 1e-9, "before the last entry: slowed")
++	require.InDelta(t, 1.4*120+30, simTimeSecondUntil(150, 120, 1.4), 1e-9, "after it: as fast")
++	require.InDelta(t, 1.4*120, simTimeSecondUntil(120, 120, 1.4), 1e-9)
++
++	// Steps of a run whose last vector enters at the clock 120, instants 136
++	// and 198, a factor of 1.5 (exact in binary): the second reading reaches
++	// 136 at the clock 91 (1.5 × 91 = 136.5) and 198 at 138 (180 + 18); the
++	// first reading reaches 136 at 138, the first step at or past it, in the
++	// same step as the second reading reaches 198, and 198 at 199. The step
++	// at 140 reaches nothing.
++	todo1, todo2 := []float64{136, 198}, []float64{136, 198}
++	type step struct {
++		clock float64
++		at    []simTimeInstant
++	}
++	var got []step
++	end := -1.0
++	for _, clock := range []float64{50, 90, 91, 120, 130, 138, 140, 199} {
++		if clock >= 120 {
++			end = 120
++		}
++		var at []simTimeInstant
++		at, todo1, todo2 = simTimeReached(todo1, todo2, clock, simTimeSecondUntil(clock, end, 1.5))
++		if len(at) > 0 {
++			got = append(got, step{clock: clock, at: at})
++		}
++	}
++	require.Equal(t, []step{
++		{clock: 91, at: []simTimeInstant{{clock: 91, instant: 136, readings: []int{2}}}},
++		{clock: 138, at: []simTimeInstant{
++			{clock: 138, instant: 136, readings: []int{1}}, {clock: 138, instant: 198, readings: []int{2}},
++		}},
++		{clock: 199, at: []simTimeInstant{{clock: 199, instant: 198, readings: []int{1}}}},
++	}, got)
++	require.Empty(t, todo1)
++	require.Empty(t, todo2)
++
++	// Both readings reaching an instant in the same step: one checkpoint of
++	// both; two instants in one step, in their order.
++	at, left1, left2 := simTimeReached([]float64{10, 20}, []float64{10}, 25, 30)
++	require.Equal(t, []simTimeInstant{
++		{clock: 25, instant: 10, readings: []int{1, 2}}, {clock: 25, instant: 20, readings: []int{1}},
++	}, at)
++	require.Empty(t, left1)
++	require.Empty(t, left2)
++}
++
++// TestSimTimeQueuedNotInTruth checks, with no index, that a vector in the
++// queue of the brake, which is not in the copy, is in no truth: the truth of
++// a query is the first 10 of its nearest that the copy holds.
++func TestSimTimeQueuedNotInTruth(t *testing.T) {
++	const keys = 40
++	present := make([]bool, keys)
++	for v := range 30 {
++		present[v] = true
++	}
++	// 30 to 39 are in the queue: due, not entered.
++	e := &simTime{h: &simHeal{present: present}}
++	top := [][]uint64{
++		{30, 0, 31, 1, 2, 32, 3, 4, 5, 6, 7, 8, 9, 10, 11},
++		{39, 38, 37, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 36},
++	}
++	truth, exact := e.truthAmong(make([][]float32, len(top)), top)
++	require.Zero(t, exact, "every query has 10 of its nearest in the copy")
++	require.Equal(t, []uint64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, truth[0])
++	require.Equal(t, []uint64{20, 21, 22, 23, 24, 25, 26, 27, 28, 29}, truth[1])
++	for q := range truth {
++		for _, id := range truth[q] {
++			require.True(t, present[id], "query %d: %d is in the queue", q, id)
++		}
++	}
++}
++
++// TestSimHealCrossAtMost checks the variant that caps the recent vectors a
++// block crosses, with no index: the choice of the L that have waited longest
++// among the recent vectors of the postings of a block, and the stop rule that
++// settles only those of the seed that the block crossed, leaving the posting
++// open with the others and to be reset as changed.
++func TestSimHealCrossAtMost(t *testing.T) {
++	// Posting 0 has 0, 1, 2 and 3, posting 1 has 4, 5 and 6; 2 is old. The
++	// order of arrival (place): 6, 1, 4, 3, 0, 5.
++	const keys = 7
++	place := []uint32{5, 1, 9, 3, 2, 8, 0}
++	build := func(atMost int) (*simHeal, *[]uint32) {
++		s := &simIndex{
++			keys: keys, members: [][]uint64{{0, 1, 2, 3}, {4, 5, 6}}, place: place, deg: make([]uint8, keys),
++			to: make([]uint32, keys*simNeighbors), dist: make([]float32, keys*simNeighbors),
++		}
++		var old []uint32
++		h := &simHeal{
++			s: s, arm: simHealArm{Holes: simHealHolesEdges}, held: make([]uint8, keys), capacity: make([]uint8, keys),
++			origin: make([]uint8, keys*simNeighbors), recent: []bool{true, true, false, true, true, true, true},
++			prov: make([]bool, keys), recents: []uint32{3, 3}, open: 2, far: []int32{4, 4}, made: []int32{1, 1},
++			crossed: make([]uint64, 2*simBlockRankWords), extra: make([][]uint32, 2), selfDone: []bool{true, true},
++			round: 5, crossAtMost: atMost, tasks: []simHealTask{{first: 0, n: 2}}, posts: []uint32{0, 1},
++		}
++		h.old = func(v uint32) { old = append(old, v) }
++		return h, &old
++	}
++
++	// L = 3: the three that came first, 6, 1 and 4, of both postings.
++	h, old := build(3)
++	h.chooseCrossers()
++	var chosen []uint32
++	for v := range uint32(keys) {
++		if h.crossMark[v] == h.round {
++			chosen = append(chosen, v)
++		}
++	}
++	require.Equal(t, []uint32{1, 4, 6}, chosen)
++	// The block of seed 0 put no entry: of posting 0 it crossed 1 alone, which
++	// settles; 0 and 3 stay recent, the posting open, and to be reset.
++	h.settleCrossed(0)
++	require.Equal(t, []uint32{1}, *old)
++	require.False(t, h.recent[1])
++	require.True(t, h.recent[0] && h.recent[3], "the recent vectors it did not cross")
++	require.Equal(t, uint32(2), h.recents[0])
++	require.Equal(t, 2, h.open, "the posting is still open")
++	require.Equal(t, []uint32{0}, h.reopenAfter)
++	require.Equal(t, []uint32{0}, h.partial)
++	require.Empty(t, h.reach, "a posting left open is not settled")
++	require.True(t, h.only == nil && !slices.Contains(h.onlyMarks, true), "the marks of the settle are cleared")
++	h.reopen(0)
++	require.False(t, h.selfDone[0], "reset as changed")
++
++	// L = 1: 6 alone, of posting 1: the block of seed 0 crossed none of its
++	// own, and nothing settles.
++	h, old = build(1)
++	h.chooseCrossers()
++	h.settleCrossed(0)
++	require.Empty(t, *old)
++	require.Equal(t, uint32(3), h.recents[0])
++	require.Empty(t, h.reopenAfter)
++
++	// L over every recent vector of the block: the rule of today, the whole
++	// posting settles and closes.
++	h, old = build(100)
++	h.chooseCrossers()
++	h.settleCrossed(0)
++	require.ElementsMatch(t, []uint32{0, 1, 3}, *old)
++	require.Zero(t, h.recents[0])
++	require.Equal(t, 1, h.open)
++	require.Equal(t, []int32{5}, h.reach, "settled as settle does it")
++	require.Empty(t, h.reopenAfter)
++}
++
++// TestSimTimeAheadCache checks the cache of the postings found ahead, with no
++// index: what is written is read back for the same key, and a file of
++// another index, dataset, arrivals or order is not read.
++func TestSimTimeAheadCache(t *testing.T) {
++	const keys, width = 10, 4
++	meta := growMeta{Postings: 50, Live: 48, VectorGen: 2, Dims: 768}
++	ids := []uint32{3, 1, 7}
++	h := &simHeal{s: &simIndex{keys: keys}}
++	near := h.nearFor(width)
++	for i, v := range ids {
++		for j := range width {
++			near.rows[int(v)*width+j] = uint32(100*i + j)
++		}
++		near.known[v] = true
++	}
++	path := filepath.Join(t.TempDir(), "ahead16.bin")
++	key := simTimeAheadKeyOf(meta, "/data/set", ids, width)
++	require.NoError(t, h.saveNearest(path, key, ids))
++	_, err := os.Stat(path + ".tmp")
++	require.True(t, errors.Is(err, os.ErrNotExist), "the file next to it is renamed into place")
++
++	back := &simHeal{s: &simIndex{keys: keys}}
++	ok, err := back.loadNearest(path, key, ids)
++	require.NoError(t, err)
++	require.True(t, ok)
++	for _, v := range ids {
++		require.True(t, back.near[width].known[v])
++		require.Equal(t, near.rows[int(v)*width:(int(v)+1)*width], back.near[width].rows[int(v)*width:(int(v)+1)*width])
++	}
++	require.False(t, back.near[width].known[0], "nothing else is known")
++
++	other := func(change func(m *growMeta) (string, []uint32)) simTimeAheadKey {
++		m := meta
++		dataset, order := change(&m)
++		return simTimeAheadKeyOf(m, dataset, order, width)
++	}
++	for _, test := range []struct {
++		name string
++		key  simTimeAheadKey
++	}{
++		{name: "another order", key: other(func(*growMeta) (string, []uint32) { return "/data/set", []uint32{1, 3, 7} })},
++		{name: "other arrivals", key: other(func(*growMeta) (string, []uint32) { return "/data/set", []uint32{3, 1} })},
++		{name: "another dataset", key: other(func(*growMeta) (string, []uint32) { return "/data/sex", ids })},
++		{name: "other dimensions", key: other(func(m *growMeta) (string, []uint32) { m.Dims = 1536; return "/data/set", ids })},
++		{name: "other live postings", key: other(func(m *growMeta) (string, []uint32) { m.Live = 47; return "/data/set", ids })},
++		{name: "another generation", key: other(func(m *growMeta) (string, []uint32) { m.VectorGen = 3; return "/data/set", ids })},
++	} {
++		fresh := &simHeal{s: &simIndex{keys: keys}}
++		ok, err := fresh.loadNearest(path, test.key, ids)
++		require.NoError(t, err, test.name)
++		require.False(t, ok, "%s: not read", test.name)
++	}
++	ok, err = (&simHeal{s: &simIndex{keys: keys}}).loadNearest(filepath.Join(t.TempDir(), "none.bin"), key, ids)
++	require.NoError(t, err)
++	require.False(t, ok, "no file")
++
++	// A file cut short is not read.
++	raw, err := os.ReadFile(path)
++	require.NoError(t, err)
++	require.NoError(t, os.WriteFile(path, raw[:len(raw)-4], 0o644))
++	ok, err = (&simHeal{s: &simIndex{keys: keys}}).loadNearest(path, key, ids)
++	require.NoError(t, err)
++	require.False(t, ok, "a file cut short")
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_code_test.go b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+index d305560882..2dfa884955 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_code_test.go
+@@ -44,6 +44,17 @@ func (h *simHeal) listOf(v uint32) []uint32 {
+ 	return h.s.to[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])]
+ }
+ 
++// distsOf is the distances listOf's entries are kept at, one each in the same
++// order: those of the deposit (by code) for a recent vector crossing by
++// code, else those of its list.
++func (h *simHeal) distsOf(v uint32) []float32 {
++	if h.poolK > 0 && h.recent[v] && !h.prov[v] {
++		base := int(v) * h.poolK
++		return h.poolDist[base : base+int(h.poolN[v])]
++	}
++	return h.s.dist[int(v)*simNeighbors : int(v)*simNeighbors+int(h.held[v])]
++}
++
+ // poolOffer offers u, at distance by code d, to the deposit of the recent
+ // vector v: it goes in when there is room, or in the place of the farthest
+ // when it is nearer; a vector already there, v itself or a NaN go nowhere. It
+@@ -150,13 +161,14 @@ func (h *simHeal) crossByCode(w *simHealScratch, blk *simHealBlock, la, j, n int
+ }
+ 
+ // flushPools reads exactly the deposits of the recent vectors of a posting
+-// that settles, each into its list (flushPool), and counts the reads and
+-// their CPU in the work of the round at hand.
++// that settles (of those the settle at hand is of, simHeal.settling), each
++// into its list (flushPool), and counts the reads and their CPU in the work
++// of the round at hand.
+ func (h *simHeal) flushPools(p uint32) {
+ 	before, errBefore := readDiagRusage()
+ 	var reads int64
+ 	for _, id := range h.s.members[p] {
+-		if v := uint32(id); h.recent[v] {
++		if v := uint32(id); h.recent[v] && h.settling(v) {
+ 			reads += h.flushPool(v)
+ 		}
+ 	}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+index aceb56f808..76a5d67d3c 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal2_test.go
+@@ -60,7 +60,7 @@ func parseSimHealOwn(t *testing.T, name string, parts []string) simHealArm {
+ 	require.True(t, len(parts) == 2 || (len(parts) == 3 && (parts[2] == simDemandOld || parts[2] == simDemandWide)),
+ 		"arm %s: own:ef[:old|:wide]", name)
+ 	arm := simHealArm{
+-		Name: name, Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true,
++		Name: name, Kernel: "hoy", Keep: simDemandKeep, Holes: simHealHolesEdges, Own: true, Hop2: -1,
+ 		OwnOld: len(parts) == 3 && parts[2] == simDemandOld, OwnWide: len(parts) == 3 && parts[2] == simDemandWide,
+ 	}
+ 	rule := simDemandRuleOf(arm.OwnWide)
+@@ -244,6 +244,9 @@ type simHeal2 struct {
+ 	voteSeen        [][]uint32
+ 	rstamp          [][]uint32
+ 	rgen            []uint32
++	// ahead is, by worker, the working memory of the votes that ask memory
++	// ahead (simHealArm.Prefetch, voteAhead).
++	ahead []simHealVoteAhead
+ 
+ 	checks []uint32
+ 	look   []uint32
+@@ -266,10 +269,14 @@ func (h *simHeal) isCrossed(p, q uint32, rank int) bool {
+ // recent vectors votes for the postings that hold the entries of its list,
+ // the provisional one at first, and for the postings that hold the entries of
+ // those entries; its own posting takes no vote. Crossing by code, the list of
+-// a recent vector is its deposit (listOf). The postings voted for are
+-// left the most voted first, and of two with as many the nearer by centroid.
+-// What each recount read is counted on the side (simHeal2), and decides
+-// nothing.
++// a recent vector is its deposit (listOf). The second hop is bounded by the
++// arm (simHealArm.Hop2, secondHop): the whole list of every first-hop entry
++// (-1, as before), none of it (0), or its H nearest. The postings voted for
++// are left the most voted first, and of two with as many the nearer by
++// centroid. What each recount read is counted on the side (simHeal2), the
++// second hop as the entries it read and, with the bound 0, no edges row of
++// the old entries of the first hop; it decides nothing. With the arm's
++// Prefetch the same counting asks memory ahead (voteAhead).
+ func (h *simHeal) vote() {
+ 	s, postingOf, p2 := h.s, h.b.postingOf, &h.p2
+ 	workers := runtime.GOMAXPROCS(0)
+@@ -287,48 +294,66 @@ func (h *simHeal) vote() {
+ 			p2.rstamp[w] = make([]uint32, len(s.members))
+ 		}
+ 	}
++	if h.arm.Prefetch && len(p2.ahead) != workers {
++		p2.ahead = make([]simHealVoteAhead, workers)
++	}
+ 	open := h.order
+ 	dot := distancer.NewCosineDistanceProvider()
+ 	s.parallelBy(len(open), 4, func(worker, from, to int) {
+ 		counts, touched := p2.counts[worker], p2.touched[worker]
+ 		rstamp, rgen := p2.rstamp[worker], p2.rgen[worker]
++		var nearest []uint32
+ 		for i := from; i < to; i++ {
+ 			p := open[i]
+ 			touched = touched[:0]
+ 			rgen++
+ 			rows := p2.voteRows[p][:0]
+ 			var firstRecent, firstOld, second int64
+-			for _, id := range s.members[p] {
+-				v := uint32(id)
+-				if !h.recent[v] {
+-					continue
+-				}
+-				for _, u := range h.listOf(v) {
+-					// The counters: a recent entry's list is in the memory of
+-					// the worker, an old one's is read from its edges row.
+-					if h.recent[u] {
+-						firstRecent++
+-					} else {
+-						firstOld++
+-						if q := postingOf[u]; q != p && rstamp[q] != rgen {
+-							rstamp[q] = rgen
+-							rows = append(rows, q)
+-						}
++			if h.arm.Prefetch {
++				// The same counting, asking memory ahead (voteAhead).
++				ahead := &p2.ahead[worker]
++				ahead.counts, ahead.touched, ahead.rstamp, ahead.rgen = counts, touched, rstamp, rgen
++				ahead.rows, ahead.nearest = rows, nearest
++				h.voteAhead(p, ahead)
++				touched, rows, nearest = ahead.touched, ahead.rows, ahead.nearest
++				firstRecent, firstOld, second = ahead.firstRecent, ahead.firstOld, ahead.second
++			} else {
++				for _, id := range s.members[p] {
++					v := uint32(id)
++					if !h.recent[v] {
++						continue
+ 					}
+-					second += int64(len(h.listOf(u)))
+-					if q := postingOf[u]; q != p {
+-						if counts[q] == 0 {
+-							touched = append(touched, q)
++					for _, u := range h.listOf(v) {
++						// The counters: a recent entry's list is in the memory of
++						// the worker, an old one's is read from its edges row;
++						// with the bound 0 of the second hop no list of an entry
++						// is read, and no row.
++						if h.recent[u] {
++							firstRecent++
++						} else {
++							firstOld++
++							if q := postingOf[u]; q != p && h.arm.Hop2 != 0 && rstamp[q] != rgen {
++								rstamp[q] = rgen
++								rows = append(rows, q)
++							}
+ 						}
+-						counts[q]++
+-					}
+-					for _, w := range h.listOf(u) {
+-						if q := postingOf[w]; q != p {
++						var hop []uint32
++						hop, nearest = h.secondHop(u, nearest)
++						second += int64(len(hop))
++						if q := postingOf[u]; q != p {
+ 							if counts[q] == 0 {
+ 								touched = append(touched, q)
+ 							}
+ 							counts[q]++
+ 						}
++						for _, w := range hop {
++							if q := postingOf[w]; q != p {
++								if counts[q] == 0 {
++									touched = append(touched, q)
++								}
++								counts[q]++
++							}
++						}
+ 					}
+ 				}
+ 			}
+@@ -364,6 +389,45 @@ func (h *simHeal) vote() {
+ 	})
+ }
+ 
++// secondHop is what of the list of the first-hop entry u the votes read in
++// their second hop, by the bound of the arm (simHealArm.Hop2): with -1 its
++// whole list (listOf), as before; with 0 nothing; with H its H nearest by the
++// distance the list keeps for each entry (s.dist for a list, poolDist for a
++// deposit), wherever they are in it, and of two as near the one it holds
++// first; a distance that is no number is the farthest. The H nearest are put
++// in buf, which it gives back to be used again.
++func (h *simHeal) secondHop(u uint32, buf []uint32) ([]uint32, []uint32) {
++	bound := h.arm.Hop2
++	if bound < 0 {
++		return h.listOf(u), buf
++	}
++	if bound == 0 {
++		return nil, buf
++	}
++	ids, dists := h.listOf(u), h.distsOf(u)
++	if len(ids) <= bound {
++		return ids, buf
++	}
++	// Selection of the bound nearest, in the order they are found: the
++	// lists hold at most simHealMaxCodeK entries.
++	buf = buf[:0]
++	var taken [simHealMaxCodeK]bool
++	for range bound {
++		best := -1
++		for i, d := range dists {
++			if taken[i] {
++				continue
++			}
++			if best < 0 || (d == d && (dists[best] != dists[best] || d < dists[best])) {
++				best = i
++			}
++		}
++		taken[best] = true
++		buf = append(buf, ids[best])
++	}
++	return buf, buf
++}
++
+ // voteUsed counts, on the side, the recount of the votes of a seed that has
+ // just planned its block: the lists it read, and the edges rows of the
+ // postings of its old entries, with no cache and with the cache of the pass
+@@ -978,15 +1042,16 @@ func simHealBatchPicks(id uint32, f int) bool {
+ }
+ 
+ // batchSelect lays out who of posting p is looked at for a completion with
+-// the rule of the batch: its recent vectors not on a provisional list, as
+-// they are listed, are checked (h.p2.checks); of them, the drawn by the hash
++// the rule of the batch: its recent vectors not on a provisional list (of
++// those the settle at hand is of, simHeal.settling), as they are listed, are
++// checked (h.p2.checks); of them, the drawn by the hash
+ // of their id (batch=F), or with a detection all, have their nearest
+ // postings found (h.p2.look).
+ func (h *simHeal) batchSelect(p uint32) {
+ 	p2, f := &h.p2, h.arm.BatchF
+ 	p2.checks, p2.look = p2.checks[:0], p2.look[:0]
+ 	for _, id := range h.s.members[p] {
+-		if v := uint32(id); h.recent[v] && !h.prov[v] {
++		if v := uint32(id); h.recent[v] && !h.prov[v] && h.settling(v) {
+ 			p2.checks = append(p2.checks, v)
+ 			if f == 0 || simHealBatchPicks(v, f) {
+ 				p2.look = append(p2.look, v)
+@@ -1265,9 +1330,34 @@ func TestSimHealPart2(t *testing.T) {
+ 			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
+ 			CompleteM: 1, CodeK: 16,
+ 		}},
++		// The bound of the second hop of the votes, in any place among the
++		// words.
++		{name: "0:hoy:16:votes:complete=16/1:code16:hop2=0", want: simHealArm{
++			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
++			CompleteM: 1, CodeK: 16, Hop2: 0,
++		}},
++		{name: "0:hoy:16:votes:hop2=4:complete=16/1:code16", want: simHealArm{
++			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
++			CompleteM: 1, CodeK: 16, Hop2: 4,
++		}},
++		{name: "0.25:hoy:16:votes:hop2=64", want: simHealArm{
++			Theta: 0.25, Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, Hop2: 64,
++		}},
++		// The votes asking memory ahead.
++		{name: "0:hoy:16:votes:complete=16/1:code16:prefetch", want: simHealArm{
++			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, CompleteN: 16,
++			CompleteM: 1, CodeK: 16, Prefetch: true,
++		}},
++		{name: "0:hoy:16:prefetch:votes", want: simHealArm{
++			Kernel: "hoy", G: 16, Keep: 32, Holes: simHealHolesEdges, Pairs: simHealPairsVotes, Prefetch: true,
++		}},
+ 	}
+ 	for _, test := range arms {
+ 		test.want.Name = test.name
++		// Without hop2= the second hop is whole, as before: -1.
++		if !strings.Contains(test.name, "hop2=") {
++			test.want.Hop2 = -1
++		}
+ 		require.Equal(t, test.want, parseSimHealArm(t, test.name), test.name)
+ 	}
+ 
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+index a1f3f1118d..b8e11d25b4 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_heal_test.go
+@@ -139,6 +139,14 @@ type simHealArm struct {
+ 	BatchN         int `json:"batchNearest,omitempty"`
+ 	BatchM         int `json:"batchMissing,omitempty"`
+ 	CodeK          int `json:"codeKeep,omitempty"`
++	// Hop2 bounds the second hop of the votes, with the word hop2=H: of the
++	// list of every first-hop entry the H nearest (simHeal.secondHop), none
++	// with 0; -1, without the word, the whole list, as before.
++	Hop2 int `json:"secondHopNearest"`
++	// Prefetch counts the votes asking memory ahead for what they look up
++	// (simHeal.voteAhead), with the word prefetch: the same votes, the same
++	// order and the same counters, only the CPU changes. Not with hop2=.
++	Prefetch bool `json:"votesPrefetch,omitempty"`
+ }
+ 
+ // batch tells an arm that completes with the rule of the batch.
+@@ -154,7 +162,8 @@ func parseSimHealArm(t *testing.T, name string) simHealArm {
+ 	}
+ 	// The words after the numbers, in any order.
+ 	holes, pairs, completeN, completeM := simHealHolesEdges, "", 0, 0
+-	batchF, batchN, batchM, codeK := 0, 0, 0, 0
++	batchF, batchN, batchM, codeK, hop2 := 0, 0, 0, 0, -1
++	prefetch := false
+ words:
+ 	for len(parts) > 2 {
+ 		last := parts[len(parts)-1]
+@@ -174,18 +183,29 @@ words:
+ 			require.NoError(t, err, "arm %s: codeK", name)
+ 			require.True(t, k >= 1 && k <= simHealMaxCodeK, "arm %s: a deposit of 1 to %d by code", name, simHealMaxCodeK)
+ 			codeK = k
++		case strings.HasPrefix(last, "hop2="):
++			rest := strings.TrimPrefix(last, "hop2=")
++			bound, err := strconv.Atoi(rest)
++			require.True(t, err == nil && strconv.Itoa(bound) == rest && bound >= 0 && bound <= simHealMaxCodeK,
++				"arm %s: hop2=H with H from 0 to %d, written plainly", name, simHealMaxCodeK)
++			hop2 = bound
++		case last == simHealVotePrefetch:
++			prefetch = true
+ 		default:
+ 			break words
+ 		}
+ 		parts = parts[:len(parts)-1]
+ 	}
++	require.True(t, hop2 < 0 || pairs == simHealPairsVotes, "arm %s: hop2= bounds the second hop of the votes", name)
++	require.True(t, !prefetch || (pairs == simHealPairsVotes && hop2 < 0),
++		"arm %s: prefetch is of the votes, and not with hop2=", name)
+ 	require.True(t, len(parts) >= 2 && len(parts) <= 4,
+-		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m|:batch=F|:batch=N/m][:codeK][:held16|:edgeholes], or "+
+-			"own:ef[:old|:wide]", name)
++		"arm %s: theta:kernel[:G[:kept]][:votes][:complete=N/m|:batch=F|:batch=N/m][:codeK][:hop2=H|:prefetch]"+
++			"[:held16|:edgeholes], or own:ef[:old|:wide]", name)
+ 	require.False(t, completeN > 0 && (batchF > 0 || batchN > 0), "arm %s: complete= or batch=, not both", name)
+ 	arm := simHealArm{
+ 		Name: name, Kernel: parts[1], G: 8, Keep: 32, Holes: holes, Pairs: pairs, CompleteN: completeN, CompleteM: completeM,
+-		BatchF: batchF, BatchN: batchN, BatchM: batchM, CodeK: codeK,
++		BatchF: batchF, BatchN: batchN, BatchM: batchM, CodeK: codeK, Hop2: hop2, Prefetch: prefetch,
+ 	}
+ 	require.False(t, codeK > 0 && arm.Kernel == "cc", "arm %s: crossing by code is with the kernel of today", name)
+ 	var err error
+@@ -432,6 +452,26 @@ type simHeal struct {
+ 	old      func(v uint32)
+ 	inOrder  bool
+ 	near     map[int]*simHealNear
++
++	// crossAtMost, when positive, is the variant that caps the recent vectors
++	// a block crosses (bench_sim_time_test.go, the word oldestL; the
++	// pre-registration of 2026-12-02 at 05:41): of the recent vectors of the
++	// postings of a block, only the crossAtMost that have waited longest cross
++	// as recent vectors, marked with the round in crossMark by doc id
++	// (chooseCrossers); the others are only offered to. When a block of a seed
++	// settles it by the stop rule, only the recent vectors of the seed that
++	// the block crossed settle (settleCrossed); a posting left with some is
++	// reset as changed once the round has completed what it settled
++	// (reopenAfter), and partial has the postings settled so in the round at
++	// hand. only, while a settle is of some of the recent vectors of a posting,
++	// marks them by doc id (settleOf). With crossAtMost 0 nothing of it runs.
++	crossAtMost int
++	crossMark   []uint32
++	crossOrder  []uint32
++	reopenAfter []uint32
++	partial     []uint32
++	only        []bool
++	onlyMarks   []bool
+ }
+ 
+ // simHealMostRecent is the order of the seeds of the pre-registration: the
+@@ -1030,7 +1070,10 @@ func (h *simHeal) crossBlock(w *simHealScratch, posts []uint32, pairs []simHealP
+ 		w.start, w.codes = append(w.start, len(w.doc)), append(w.codes, s.codes[q])
+ 		for _, id := range s.members[q] {
+ 			w.doc, w.post = append(w.doc, uint32(id)), append(w.post, uint8(j))
+-			w.ranks, w.fresh = append(w.ranks, h.crosses[id]), append(w.fresh, h.recent[id])
++			// With the variant of crossAtMost, a recent vector crosses only if
++			// it is one of those the round chose for its block.
++			ranks := h.crosses[id] && (h.crossAtMost == 0 || h.crossMark[id] == h.round)
++			w.ranks, w.fresh = append(w.ranks, ranks), append(w.fresh, h.recent[id])
+ 		}
+ 	}
+ 	w.start = append(w.start, len(w.doc))
+@@ -1222,18 +1265,37 @@ func (h *simHeal) settles(entries int64, recent uint32, pairs int32) bool {
+ // arm that completes with the rule of the batch, its recent vectors are
+ // completed first, still recent (completeBatch).
+ func (h *simHeal) settle(p uint32, exhausted bool) {
++	h.settleOf(p, exhausted, nil)
++}
++
++// settling tells whether the settle at hand is of v: every recent vector of
++// the posting, or with only those it marks (settleOf).
++func (h *simHeal) settling(v uint32) bool {
++	return h.only == nil || h.only[v]
++}
++
++// settleOf is settle of the recent vectors of p that only marks, or of all of
++// them with only nil: the deposits read, the completions of the rule of the
++// batch and the lists as settle leaves them, for those vectors alone. The
++// posting is settled, and closed, once it has no recent vector left; a
++// settle of some leaves it open with the others.
++func (h *simHeal) settleOf(p uint32, exhausted bool, only []bool) {
+ 	s := h.s
++	h.only = only
+ 	if h.poolK > 0 {
+ 		h.flushPools(p)
+ 	}
+ 	if h.arm.batch() {
+ 		h.completeBatch(p)
+ 	}
++	h.only = nil
+ 	h.forgetVoteRows(p)
++	settled := uint32(0)
+ 	for _, id := range s.members[p] {
+-		if !h.recent[id] {
++		if !h.recent[id] || (only != nil && !only[id]) {
+ 			continue
+ 		}
++		settled++
+ 		h.recent[id] = false
+ 		if h.est != nil {
+ 			h.est[id] = nil
+@@ -1248,6 +1310,10 @@ func (h *simHeal) settle(p uint32, exhausted bool) {
+ 			h.justSettled = append(h.justSettled, uint32(id))
+ 		}
+ 	}
++	if only != nil && settled < h.recents[p] {
++		h.recents[p] -= settled
++		return
++	}
+ 	h.recents[p] = 0
+ 	h.open--
+ 	h.reach, h.blocksOf = append(h.reach, h.far[p]+1), append(h.blocksOf, h.made[p])
+@@ -1256,6 +1322,69 @@ func (h *simHeal) settle(p uint32, exhausted bool) {
+ 	}
+ }
+ 
++// chooseCrossers chooses, for every block of the round at hand, the recent
++// vectors that cross in it with the variant of crossAtMost: of the recent
++// vectors of the postings of the block, the crossAtMost that have waited
++// longest, those that came first (the smallest place in the order of
++// arrival; no two share one), all of them when they are no more. They are
++// marked with the round in crossMark.
++func (h *simHeal) chooseCrossers() {
++	s := h.s
++	if len(h.crossMark) != s.keys {
++		h.crossMark = make([]uint32, s.keys)
++	}
++	for i := range h.tasks {
++		task := &h.tasks[i]
++		h.crossOrder = h.crossOrder[:0]
++		for _, p := range h.posts[task.first : task.first+task.n] {
++			for _, id := range s.members[p] {
++				if h.recent[id] {
++					h.crossOrder = append(h.crossOrder, uint32(id))
++				}
++			}
++		}
++		if len(h.crossOrder) > h.crossAtMost {
++			slices.SortFunc(h.crossOrder, func(x, y uint32) int { return cmp.Compare(s.place[x], s.place[y]) })
++			h.crossOrder = h.crossOrder[:h.crossAtMost]
++		}
++		for _, v := range h.crossOrder {
++			h.crossMark[v] = h.round
++		}
++	}
++}
++
++// settleCrossed is the stop rule of the variant of crossAtMost for the seed
++// p of a block that put no entry: the recent vectors of p that the block
++// crossed settle (settleOf), every one of them as settle does when they are
++// all its recent vectors; with some left, p is reset as changed once the
++// round has completed what it settled (reopenAfter), so that its next block
++// starts again at its nearest postings. With none crossed, nothing settles.
++func (h *simHeal) settleCrossed(p uint32) {
++	s := h.s
++	if len(h.onlyMarks) != s.keys {
++		h.onlyMarks = make([]bool, s.keys)
++	}
++	crossed := uint32(0)
++	for _, id := range s.members[p] {
++		if h.recent[id] && h.crossMark[id] == h.round {
++			h.onlyMarks[id] = true
++			crossed++
++		}
++	}
++	switch {
++	case crossed == 0:
++	case crossed == h.recents[p]:
++		h.settle(p, false)
++	default:
++		h.settleOf(p, false, h.onlyMarks)
++		h.reopenAfter = append(h.reopenAfter, p)
++		h.partial = append(h.partial, p)
++	}
++	for _, id := range s.members[p] {
++		h.onlyMarks[id] = false
++	}
++}
++
+ // simHealReach is how far the postings settled got as seeds before they
+ // settled: how many of its nearest postings each had gone through. Exhausted
+ // are those that ran out of the nearest the copy holds of them, and Blocks
+@@ -1365,8 +1494,11 @@ type simHealWork struct {
+ 	// they read, the distinct postings of their old entries of the first hop
+ 	// but their own, summed with no cache and with a cache of the pass of a
+ 	// seed until it settles or reopens, with those of the postings its block
+-	// loads anyway.
+-	VoteCPU              float64 `json:"voteCpuSeconds,omitempty"`
++	// loads anyway. With a bound on the second hop (simHealArm.Hop2) the
++	// entries of the second hop are those it read, and with the bound 0 there
++	// are no rows; the lists of the first hop stay one an entry of it, the
++	// share by which the clock takes the CPU of the recounts used.
++	VoteCPU             float64 `json:"voteCpuSeconds,omitempty"`
+ 	VoteRecounts         int64   `json:"voteRecounts,omitempty"`
+ 	VoteListsRecent      int64   `json:"voteFirstHopRecentLists,omitempty"`
+ 	VoteListsOld         int64   `json:"voteFirstHopOldLists,omitempty"`
+@@ -1415,6 +1547,7 @@ func (w *simHealWork) add(b *simHealBlock, seedPairs int32, seedEntered int64) {
+ func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+ 	t.Helper()
+ 	h.roundT, h.roundWork = t, work
++	h.partial = h.partial[:0]
+ 	planned := time.Now()
+ 	blocks := h.plan()
+ 	work.PlanSeconds += time.Since(planned).Seconds()
+@@ -1422,6 +1555,9 @@ func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+ 		h.complete(t, work)
+ 		return 0
+ 	}
++	if h.crossAtMost > 0 {
++		h.chooseCrossers()
++	}
+ 	before, err := readDiagRusage()
+ 	require.NoError(t, err)
+ 	crossing := time.Now()
+@@ -1443,12 +1579,23 @@ func (h *simHeal) roundOfBlocks(t *testing.T, work *simHealWork) int {
+ 		}
+ 		work.add(&task.block, task.seedPairs, entered)
+ 		if seed := h.posts[task.first]; h.settles(entered, h.recents[seed], task.seedPairs) {
+-			h.settle(seed, false)
++			if h.crossAtMost > 0 {
++				h.settleCrossed(seed)
++			} else {
++				h.settle(seed, false)
++			}
+ 		}
+ 	}
+ 	work.PlanSeconds += time.Since(closing).Seconds()
+ 	work.Rounds++
+ 	h.complete(t, work)
++	// A seed of the variant left with recent vectors after its stop rule is
++	// reset as changed, after the completions of what it settled have read
++	// what it was crossed with.
++	for _, p := range h.reopenAfter {
++		h.reopen(p)
++	}
++	h.reopenAfter = h.reopenAfter[:0]
+ 	return blocks
+ }
+ 
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_hop_test.go b/adapters/repos/db/vector/postingedge/bench_sim_hop_test.go
+new file mode 100644
+index 0000000000..547821b98e
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_hop_test.go
+@@ -0,0 +1,142 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"math"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++// TestSimHealVoteHop checks the bound of the second hop of the votes
++// (simHealArm.Hop2), with no index, over lists and deposits made by hand
++// whose distances are not in order: with -1 the votes are those of the rule
++// as it was, every entry of every first-hop list; with 0 only the postings of
++// the first hop get votes; with H each first-hop entry gives only its H
++// nearest by the distance its list or deposit keeps, wherever they are in it.
++// The counters of the second hop count what was read.
++func TestSimHealVoteHop(t *testing.T) {
++	h := simHealHopFixture()
++	list := func(v uint32, to []uint32, dist []float32) { simHealSetList(h, v, to, dist) }
++
++	votesOf := func(bound int) (map[uint32]uint32, []simHealVote) {
++		h.arm.Hop2 = bound
++		h.vote()
++		got := map[uint32]uint32{}
++		for _, vote := range h.p2.voted[0] {
++			got[vote.p] = vote.votes
++		}
++		return got, h.p2.voted[0]
++	}
++	// The edges rows the second hop reads for the lists of the old entries of
++	// the first hop, 2 and 6: those of postings 1 and 3.
++	rows := []uint32{1, 3}
++	tests := []struct {
++		bound  int
++		votes  map[uint32]uint32
++		second int64
++		rows   []uint32
++	}{
++		// As before: the first hop gives posting 1 one vote (2), posting 2 one
++		// (4) and posting 3 one (6); the second hop, every entry of the three
++		// lists but 0, which is of posting 0.
++		{bound: -1, votes: map[uint32]uint32{1: 2, 2: 2, 3: 3, 4: 3}, second: 8, rows: rows},
++		// The first hop only: no list of its entries read, and no row.
++		{bound: 0, votes: map[uint32]uint32{1: 1, 2: 1, 3: 1}},
++		// The nearest of each: 4 of 2's list, 6 of 4's deposit, 0 of 6's list.
++		{bound: 1, votes: map[uint32]uint32{1: 1, 2: 2, 3: 2}, second: 3, rows: rows},
++		// The two nearest: 4 and 6, 6 and 2, 0 and 8.
++		{bound: 2, votes: map[uint32]uint32{1: 2, 2: 2, 3: 3, 4: 1}, second: 6, rows: rows},
++		// A bound over every list is the whole of them.
++		{bound: 16, votes: map[uint32]uint32{1: 2, 2: 2, 3: 3, 4: 3}, second: 8, rows: rows},
++	}
++	for _, test := range tests {
++		got, _ := votesOf(test.bound)
++		require.Equal(t, test.votes, got, "bound %d: the votes", test.bound)
++		require.Equal(t, test.second, h.p2.voteSecond[0], "bound %d: the second-hop entries read", test.bound)
++		require.ElementsMatch(t, test.rows, h.p2.voteRows[0], "bound %d: the edges rows read", test.bound)
++		// One a first-hop entry whatever the bound: the share of the CPU of
++		// the recounts used (simTimeRun.account).
++		require.Equal(t, int64(1), h.p2.voteFirstRecent[0], "bound %d: first-hop entries that are recent", test.bound)
++		require.Equal(t, int64(2), h.p2.voteFirstOld[0], "bound %d: first-hop entries that are old", test.bound)
++	}
++	// With -1, the order of the rule as it was: the most voted first, and of
++	// two as voted the nearer posting by centroid (rank).
++	_, voted := votesOf(-1)
++	require.Equal(t, []simHealVote{
++		{p: 3, votes: 3, rank: 2}, {p: 4, votes: 3, rank: 3}, {p: 1, votes: 2, rank: 0}, {p: 2, votes: 2, rank: 1},
++	}, voted)
++
++	// The choice of the nearest: a distance that is no number is the
++	// farthest, and of two as near the one held first.
++	h.arm.Hop2 = 1
++	list(7, []uint32{9, 5}, []float32{float32(math.NaN()), 0.3})
++	got, _ := h.secondHop(7, nil)
++	require.Equal(t, []uint32{5}, got)
++	list(7, []uint32{9, 5, 3}, []float32{0.2, 0.4, 0.2})
++	got, _ = h.secondHop(7, nil)
++	require.Equal(t, []uint32{9}, got)
++	h.arm.Hop2 = 2
++	got, _ = h.secondHop(7, nil)
++	require.Equal(t, []uint32{9, 3}, got)
++	list(7, []uint32{9, 5}, []float32{float32(math.NaN()), float32(math.NaN())})
++	h.arm.Hop2 = 1
++	got, _ = h.secondHop(7, nil)
++	require.Equal(t, []uint32{9}, got, "every distance no number: the first held")
++}
++
++// simHealHopFixture is a copy made by hand for the votes of posting 0, with
++// no index. Posting 0 has 0 and 1, posting 1 has 2 and 3, posting 2 has 4 and
++// 5, posting 3 has 6 and 7, posting 4 has 8 and 9. Posting 0 is the one whose
++// votes are counted. 0, 1 and 4 are recent; 1 is still on its provisional
++// list; a recent vector off it lists its deposit. The distances are not in
++// order, in the lists or in the deposits. First hop: 0 lists its deposit, 2
++// (posting 1) and 4 (posting 2); 1 its provisional list, 6 (posting 3).
++// Second hop: 2 is old, its list 8, 4 and 6 (its nearest 4, then 6); 4 is
++// recent, its deposit 9, 6 and 2 (its nearest 6, then 2); 6 is old, its list
++// 8 and 0 (its nearest 0, of posting 0 itself).
++func simHealHopFixture() *simHeal {
++	const keys = 10
++	s := &simIndex{
++		keys: keys, members: [][]uint64{{0, 1}, {2, 3}, {4, 5}, {6, 7}, {8, 9}},
++		to: make([]uint32, keys*simNeighbors), dist: make([]float32, keys*simNeighbors),
++	}
++	b := &simBlockBase{postingOf: []uint32{0, 0, 1, 1, 2, 2, 3, 3, 4, 4}}
++	b.rankOf = [][]uint64{{1 << 16, 2<<16 | 1, 3<<16 | 2, 4<<16 | 3}, nil, nil, nil, nil}
++	h := &simHeal{s: s, b: b, held: make([]uint8, keys), poolK: 4, poolN: make([]uint8, keys), order: []uint32{0}}
++	h.recent = []bool{true, true, false, false, true, false, false, false, false, false}
++	h.prov = []bool{false, true, false, false, false, false, false, false, false, false}
++	h.pool, h.poolDist = make([]uint32, keys*4), make([]float32, keys*4)
++	h.arm.Hop2 = -1
++	deposit := func(v uint32, to []uint32, dist []float32) {
++		copy(h.pool[int(v)*4:], to)
++		copy(h.poolDist[int(v)*4:], dist)
++		h.poolN[v] = uint8(len(to))
++	}
++	deposit(0, []uint32{2, 4}, []float32{0.5, 0.1})
++	simHealSetList(h, 1, []uint32{6}, []float32{0.3})
++	simHealSetList(h, 2, []uint32{8, 4, 6}, []float32{0.9, 0.2, 0.5})
++	deposit(4, []uint32{9, 6, 2}, []float32{0.7, 0.05, 0.4})
++	simHealSetList(h, 6, []uint32{8, 0}, []float32{0.6, 0.1})
++	return h
++}
++
++// simHealSetList sets the list of v by hand: its entries, the distance of
++// each, and how many.
++func simHealSetList(h *simHeal, v uint32, to []uint32, dist []float32) {
++	copy(h.s.to[int(v)*simNeighbors:], to)
++	copy(h.s.dist[int(v)*simNeighbors:], dist)
++	h.held[v] = uint8(len(to))
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_prefetch_test.go b/adapters/repos/db/vector/postingedge/bench_sim_prefetch_test.go
+new file mode 100644
+index 0000000000..42160a7cee
+--- /dev/null
++++ b/adapters/repos/db/vector/postingedge/bench_sim_prefetch_test.go
+@@ -0,0 +1,398 @@
++//                           _       _
++// __      _____  __ ___   ___  __ _| |_ ___
++// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
++//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
++//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
++//
++//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
++//
++//  CONTACT: hello@weaviate.io
++//
++
++//go:build postingedgebench
++
++package postingedge
++
++import (
++	"math"
++	"math/rand/v2"
++	"slices"
++	"testing"
++	"unsafe"
++
++	"github.com/sirupsen/logrus"
++	"github.com/stretchr/testify/require"
++
++	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm"
++)
++
++// The votes asking memory ahead (bench-report.md, "Sanado por bloques: los
++// votos con el segundo salto acotado", amendment 1). At 10M a vote endpoint
++// costs 300 to 350 ns of CPU against 65 to 85 at 1M, with as many endpoints a
++// vector: the vectors the votes look up are scattered over tables far larger
++// than the caches (the lists, 640 MB; the posting of every vector, 40 MB), and,
++// as the report reads it before measuring, every lookup waits for memory
++// behind the one before it. voteAhead counts
++// the same votes in the same order, and asks for each lookup some steps
++// before it is made, as sidecar.score does for the codes it scores, so that
++// the misses overlap.
++
++// simHealVotePrefetch is the arm word, and the word of a run of TestSimTime,
++// of the votes that ask memory ahead (simHealArm.Prefetch).
++const simHealVotePrefetch = "prefetch"
++
++// simHealVoteMembersAhead is how many members of an open posting ahead of the
++// one being looked at voteAhead asks for whether it is recent. A member that
++// is not recent costs a hint and a test, a few ns when it hits; 32 of them
++// ahead are of the order of the 100 ns a miss waits for memory.
++const simHealVoteMembersAhead = 32
++
++// simHealVoteLead is how many first-hop entries apart the three stages of
++// voteAhead run ahead of the counting (mine). Counting a first-hop entry with
++// its whole list, and hinting the postings of the list of the entry a lead
++// ahead, is some 17 lookups and 16 hints, of the order of 100 ns when they
++// hit; 2 entries are about twice the wait of a miss, so each stage's lines
++// are in when the next stage reads them. The postings of the second-hop
++// entries are thus asked for 2 entries, up to 34 lookups, before they are
++// counted. A larger lead asks for more lines than a core keeps in flight at
++// the start of a posting (the first stage starts 3 leads ahead), and an open
++// posting has 16 entries a recent vector. A variable only so that
++// BenchmarkSimHealVotes can sweep it; no run changes it.
++var simHealVoteLead = 2
++
++// simHealVoteAhead is the working memory of a worker of the votes that ask
++// memory ahead: what vote() hands it for an open posting and takes back
++// (counts, touched, rstamp and rgen, rows, nearest), the counters of the
++// posting, and recents and firsts, its recent members and the entries of
++// their lists in the order the votes read them.
++type simHealVoteAhead struct {
++	counts, touched, rstamp []uint32
++	rgen                    uint32
++	rows, nearest           []uint32
++	recents, firsts         []uint32
++	firstRecent, firstOld   int64
++	second                  int64
++}
++
++// voteAhead counts the votes of the open posting p as vote() does, with the
++// same counts, the same postings touched in the same order and the same
++// counters, asking memory ahead for what it looks up. First the recent
++// members of p, asking for recent[] some members ahead and for what the list
++// of each needs as soon as it is found recent; then the entries of their
++// lists, in the order the votes read them; then, over those entries, three
++// stages a lead apart ahead of the counting: what an entry needs to find its
++// list (recent, prov, held, poolN) and its posting, then the row of its list,
++// then the postings of the entries of its list.
++func (h *simHeal) voteAhead(p uint32, a *simHealVoteAhead) {
++	postingOf, members := h.b.postingOf, h.s.members[p]
++	a.recents = a.recents[:0]
++	for i := range min(simHealVoteMembersAhead, len(members)) {
++		simHealPrefetch(unsafe.Pointer(&h.recent[uint32(members[i])]), 1)
++	}
++	for i, id := range members {
++		if j := i + simHealVoteMembersAhead; j < len(members) {
++			simHealPrefetch(unsafe.Pointer(&h.recent[uint32(members[j])]), 1)
++		}
++		if v := uint32(id); h.recent[v] {
++			a.recents = append(a.recents, v)
++			h.prefetchListMeta(v)
++			h.prefetchRows(v)
++		}
++	}
++	a.firsts = a.firsts[:0]
++	for _, v := range a.recents {
++		a.firsts = append(a.firsts, h.listOf(v)...)
++	}
++
++	lead, firsts := simHealVoteLead, a.firsts
++	n := len(firsts)
++	counts, touched, rstamp, rgen := a.counts, a.touched, a.rstamp, a.rgen
++	rows, nearest := a.rows, a.nearest
++	var firstRecent, firstOld, second int64
++	for i := -3 * lead; i < n; i++ {
++		if j := i + 3*lead; j < n {
++			h.prefetchEntry(firsts[j])
++		}
++		if j := i + 2*lead; j >= 0 && j < n {
++			h.prefetchList(firsts[j])
++		}
++		if j := i + lead; j >= 0 && j < n {
++			for _, w := range h.listOf(firsts[j]) {
++				simHealPrefetch(unsafe.Pointer(&postingOf[w]), 4)
++			}
++		}
++		if i < 0 {
++			continue
++		}
++		// The counting of vote(), as it is there.
++		u := firsts[i]
++		if h.recent[u] {
++			firstRecent++
++		} else {
++			firstOld++
++			if q := postingOf[u]; q != p && h.arm.Hop2 != 0 && rstamp[q] != rgen {
++				rstamp[q] = rgen
++				rows = append(rows, q)
++			}
++		}
++		var hop []uint32
++		hop, nearest = h.secondHop(u, nearest)
++		second += int64(len(hop))
++		if q := postingOf[u]; q != p {
++			if counts[q] == 0 {
++				touched = append(touched, q)
++			}
++			counts[q]++
++		}
++		for _, w := range hop {
++			if q := postingOf[w]; q != p {
++				if counts[q] == 0 {
++					touched = append(touched, q)
++				}
++				counts[q]++
++			}
++		}
++	}
++	a.touched, a.rows, a.nearest = touched, rows, nearest
++	a.firstRecent, a.firstOld, a.second = firstRecent, firstOld, second
++}
++
++// simHealPrefetch asks memory for the n bytes from ptr, as sidecar.prefetch
++// does: asm.PrefetchN, sized by asm.PrefetchSpan so that a range that does
++// not start on a cache line reaches its last line. A hint only: it reads and
++// changes nothing.
++func simHealPrefetch(ptr unsafe.Pointer, n int) {
++	addr := uintptr(ptr)
++	asm.PrefetchN(addr, asm.PrefetchSpan(addr, n))
++}
++
++// prefetchListMeta asks for what listOf reads of v before its row: held, and
++// in an arm that crosses by code prov and poolN.
++func (h *simHeal) prefetchListMeta(v uint32) {
++	simHealPrefetch(unsafe.Pointer(&h.held[v]), 1)
++	if h.poolK > 0 {
++		simHealPrefetch(unsafe.Pointer(&h.prov[v]), 1)
++		simHealPrefetch(unsafe.Pointer(&h.poolN[v]), 1)
++	}
++}
++
++// prefetchEntry asks for what the votes look up of a first-hop entry before
++// its list: whether it is recent, its posting, and what listOf reads of it.
++func (h *simHeal) prefetchEntry(u uint32) {
++	simHealPrefetch(unsafe.Pointer(&h.recent[u]), 1)
++	simHealPrefetch(unsafe.Pointer(&h.b.postingOf[u]), 4)
++	h.prefetchListMeta(u)
++}
++
++// prefetchRows asks for both rows listOf may read of v, its list and, in an
++// arm that crosses by code, its deposit, without reading what decides which.
++func (h *simHeal) prefetchRows(v uint32) {
++	simHealPrefetch(unsafe.Pointer(&h.s.to[int(v)*simNeighbors]), simNeighbors*4)
++	if h.poolK > 0 {
++		simHealPrefetch(unsafe.Pointer(&h.pool[int(v)*h.poolK]), h.poolK*4)
++	}
++}
++
++// prefetchList asks for the row listOf reads of u, by the rule of listOf;
++// what decides it was asked for a lead before.
++func (h *simHeal) prefetchList(u uint32) {
++	if h.poolK > 0 && h.recent[u] && !h.prov[u] {
++		simHealPrefetch(unsafe.Pointer(&h.pool[int(u)*h.poolK]), h.poolK*4)
++		return
++	}
++	simHealPrefetch(unsafe.Pointer(&h.s.to[int(u)*simNeighbors]), simNeighbors*4)
++}
++
++// simHealVoteState is what a vote() leaves, copied: by posting, the postings
++// voted for in their order, the counters of the first hop and of the second,
++// and the edges rows; an empty slice as nil.
++type simHealVoteState struct {
++	voted                 [][]simHealVote
++	firstRecent, firstOld []int64
++	second                []int64
++	rows                  [][]uint32
++	firstHop, touched     int
++}
++
++// simHealVotesOf counts the votes of h with or without asking memory ahead,
++// and copies what they leave.
++func simHealVotesOf(h *simHeal, prefetch bool) simHealVoteState {
++	h.arm.Prefetch = prefetch
++	h.vote()
++	p2 := &h.p2
++	st := simHealVoteState{
++		firstRecent: slices.Clone(p2.voteFirstRecent), firstOld: slices.Clone(p2.voteFirstOld),
++		second: slices.Clone(p2.voteSecond),
++	}
++	for p := range p2.voted {
++		voted, rows := slices.Clone(p2.voted[p]), slices.Clone(p2.voteRows[p])
++		if len(voted) == 0 {
++			voted = nil
++		}
++		if len(rows) == 0 {
++			rows = nil
++		}
++		st.voted, st.rows = append(st.voted, voted), append(st.rows, rows)
++		st.touched += len(voted)
++	}
++	for _, p := range h.order {
++		st.firstHop += int(p2.voteFirstRecent[p] + p2.voteFirstOld[p])
++	}
++	return st
++}
++
++// TestSimHealVotePrefetch checks that the votes asking memory ahead count
++// exactly what vote() counts: the same postings voted for, with the same
++// votes, in the same order, and the same counters, over the copy of
++// TestSimHealVoteHop and over copies drawn at random, with and without
++// deposits, at leads from 1 to 8 (more than the entries of some postings).
++// Asking memory ahead is a hint, so this checks that the counting is the
++// same counting, not that the hints help (BenchmarkSimHealVotes).
++func TestSimHealVotePrefetch(t *testing.T) {
++	defer func(lead int) { simHealVoteLead = lead }(simHealVoteLead)
++
++	h := simHealHopFixture()
++	want := simHealVotesOf(h, false)
++	require.Equal(t, []simHealVote{
++		{p: 3, votes: 3, rank: 2}, {p: 4, votes: 3, rank: 3}, {p: 1, votes: 2, rank: 0}, {p: 2, votes: 2, rank: 1},
++	}, want.voted[0], "the votes of TestSimHealVoteHop")
++	for _, lead := range []int{1, 2, 3, 8} {
++		simHealVoteLead = lead
++		require.Equal(t, want, simHealVotesOf(h, true), "the copy of TestSimHealVoteHop, lead %d", lead)
++	}
++
++	for _, test := range []struct {
++		name                         string
++		keys, postings, poolK, every int
++	}{
++		{name: "lists", keys: 1 << 12, postings: 64, every: 8},
++		{name: "deposits of 16", keys: 1 << 12, postings: 64, poolK: 16, every: 8},
++		{name: "deposits of 32, sparse", keys: 1 << 13, postings: 512, poolK: 32, every: 64},
++		{name: "every vector recent", keys: 1 << 10, postings: 16, poolK: 16, every: 1},
++	} {
++		for seed := range uint64(3) {
++			h := newSimHealVoteFixture(test.keys, test.postings, test.poolK, test.every, seed)
++			require.NotEmpty(t, h.order, "%s, seed %d: no open posting", test.name, seed)
++			simHealVoteLead = 2
++			want := simHealVotesOf(h, false)
++			require.Positive(t, want.firstHop, "%s, seed %d: no first-hop entry", test.name, seed)
++			require.Positive(t, want.touched, "%s, seed %d: no vote", test.name, seed)
++			for _, lead := range []int{1, 2, 3, 8} {
++				simHealVoteLead = lead
++				require.Equal(t, want, simHealVotesOf(h, true), "%s, seed %d, lead %d", test.name, seed, lead)
++			}
++			// Today's counting again after the other: the working memory the
++			// two share leaves nothing behind.
++			require.Equal(t, want, simHealVotesOf(h, false), "%s, seed %d: today's again", test.name, seed)
++		}
++	}
++}
++
++// newSimHealVoteFixture is a copy for the votes alone, with no index: keys
++// vectors drawn at random into postings postings, so that the members of a
++// posting are scattered over the tables as the presents of 10M are; one in
++// every recent, a quarter of those on their provisional list; lists of 0 to
++// 16 entries and, with poolK, deposits of 0 to poolK, drawn at random; by
++// posting its 16 nearest drawn at random (rank) and a centroid of 4
++// dimensions for the others. The open postings are those with a recent
++// member, as planVotes takes them.
++func newSimHealVoteFixture(keys, postings, poolK, every int, seed uint64) *simHeal {
++	rng := rand.New(rand.NewPCG(seed, 41))
++	s := &simIndex{
++		keys: keys, members: make([][]uint64, postings), to: make([]uint32, keys*simNeighbors),
++		centroids: make([][]float32, postings), logger: logrus.New(),
++	}
++	b := &simBlockBase{postingOf: make([]uint32, keys), rankOf: make([][]uint64, postings)}
++	h := &simHeal{
++		s: s, b: b, held: make([]uint8, keys), recent: make([]bool, keys), prov: make([]bool, keys), poolK: poolK,
++	}
++	h.arm.Hop2 = -1
++	if poolK > 0 {
++		h.pool, h.poolN = make([]uint32, keys*poolK), make([]uint8, keys)
++	}
++	for v := range keys {
++		p := uint32(rng.IntN(postings))
++		b.postingOf[v] = p
++		s.members[p] = append(s.members[p], uint64(v))
++		h.recent[v] = rng.IntN(every) == 0
++		h.prov[v] = h.recent[v] && rng.IntN(4) == 0
++		n := rng.IntN(simNeighbors + 1)
++		h.held[v] = uint8(n)
++		for i := range n {
++			s.to[v*simNeighbors+i] = uint32(rng.IntN(keys))
++		}
++		if poolK > 0 && h.recent[v] {
++			m := rng.IntN(poolK + 1)
++			h.poolN[v] = uint8(m)
++			for i := range m {
++				h.pool[v*poolK+i] = uint32(rng.IntN(keys))
++			}
++		}
++	}
++	for p := range postings {
++		c, norm := make([]float32, 4), 0.0
++		for i := range c {
++			c[i] = float32(rng.NormFloat64())
++			norm += float64(c[i]) * float64(c[i])
++		}
++		for i := range c {
++			c[i] /= float32(math.Sqrt(norm))
++		}
++		s.centroids[p] = c
++		var near []uint64
++		for rank := 0; len(near) < min(16, postings-1); {
++			q := uint64(rng.IntN(postings))
++			if q == uint64(p) || slices.ContainsFunc(near, func(x uint64) bool { return x>>16 == q }) {
++				continue
++			}
++			near = append(near, q<<16|uint64(rank))
++			rank++
++		}
++		slices.Sort(near)
++		b.rankOf[p] = near
++		if slices.ContainsFunc(s.members[p], func(id uint64) bool { return h.recent[id] }) {
++			h.order = append(h.order, uint32(p))
++		}
++	}
++	return h
++}
++
++// BenchmarkSimHealVotes measures the votes over a copy whose vectors are
++// scattered over tables larger than the caches of the CPU, as the presents of
++// 10M are (newSimHealVoteFixture: 2^21 vectors in 8 192 postings, one in 64
++// recent, lists and deposits of up to 16; 128 MB of lists and as much of
++// deposits): today's counting, and the one that asks memory ahead at leads 1,
++// 2 and 4. ns/endpoint is the time of a vote() between the endpoints it read,
++// the entries of the first hop and those of the second, as the time engine
++// counts them; vote() runs on GOMAXPROCS workers, so with -test.cpu 1 it is
++// the CPU of one endpoint. Building the copy takes a few seconds and about
++// 300 MB.
++func BenchmarkSimHealVotes(b *testing.B) {
++	defer func(lead int) { simHealVoteLead = lead }(simHealVoteLead)
++	h := newSimHealVoteFixture(1<<21, 1<<13, 16, 64, 1)
++	st := simHealVotesOf(h, false)
++	var endpoints int64
++	for _, p := range h.order {
++		endpoints += st.firstRecent[p] + st.firstOld[p] + st.second[p]
++	}
++	for _, bench := range []struct {
++		name     string
++		prefetch bool
++		lead     int
++	}{
++		{name: "today"}, {name: "prefetch-lead1", prefetch: true, lead: 1},
++		{name: "prefetch-lead2", prefetch: true, lead: 2}, {name: "prefetch-lead4", prefetch: true, lead: 4},
++	} {
++		b.Run(bench.name, func(b *testing.B) {
++			h.arm.Prefetch = bench.prefetch
++			if bench.lead > 0 {
++				simHealVoteLead = bench.lead
++			}
++			b.ResetTimer()
++			for range b.N {
++				h.vote()
++			}
++			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(int64(b.N)*endpoints), "ns/endpoint")
++		})
++	}
++}
+diff --git a/adapters/repos/db/vector/postingedge/bench_sim_time_test.go b/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
+index c22f981419..32622262cd 100644
+--- a/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
++++ b/adapters/repos/db/vector/postingedge/bench_sim_time_test.go
+@@ -98,6 +98,29 @@ const simTimeMaxW = 64
+ // with most recent vectors first), oldest (the open posting whose oldest
+ // recent vector has waited longest first) or touched (the open posting the
+ // traffic loaded most first).
++//
++// After the policy of a form, in part 4 only, one more word (the
++// pre-registration of 2026-12-02 at 05:41, "el freno de las llegadas por
++// atraso y la variante que limita los recientes que cruza un bloque"):
++//
++//	brakeD    the brake on arrivals by backlog, B = ceil(live postings / D):
++//	          a vector due while the recent vectors are B or more waits in a
++//	          queue, in order of arrival, and enters the copy once they are
++//	          fewer (simTimeEnterable)
++//	oldestL   the variant that caps the recent vectors a block crosses: at
++//	          most L of them, those that have waited longest
++//	          (simHeal.crossAtMost)
++//	hopH      the votes with their second hop bounded: of the list of every
++//	          first-hop entry only its H nearest, none with hop0 (the arm word
++//	          hop2=H, simHealArm.Hop2); votesK only
++//	prefetch  the votes counted asking memory ahead for what they look up
++//	          (simHealArm.Prefetch, simHeal.voteAhead): the same votes, only
++//	          the CPU changes; votesK only. The arm is left as it is, so that
++//	          the pieces check pairs it with TestSimHeal's
++//
++// oldestL, hopH and prefetch are read after pieces:mech too, oldestL for the
++// check that with L above the recent vectors of any block the variant is the
++// rule of today, prefetch for the check that it counts the same.
+ type simTimeSpec struct {
+ 	Name      string  `json:"run"`
+ 	Part      string  `json:"part"`
+@@ -108,6 +131,52 @@ type simTimeSpec struct {
+ 	Rate      float64 `json:"rateTimesAnchorAndWorkers,omitempty"`
+ 	Policy    string  `json:"policy,omitempty"`
+ 	Boot      bool    `json:"boot,omitempty"`
++	BrakeD    int     `json:"brakeLivePostingsAVector,omitempty"`
++	CrossL    int     `json:"crossAtMost,omitempty"`
++	Hop2      *int    `json:"secondHopNearest,omitempty"`
++	Prefetch  bool    `json:"votesPrefetch,omitempty"`
++}
++
++// variant reads the word after the policy, brakeD, oldestL, hopH or
++// prefetch, and tells whether it is one of them. hopH and prefetch are of the
++// votes only; hopH goes into the arm as hop2=H, prefetch into the arm the run
++// starts with (simTime.run), not into its name.
++func (sp *simTimeSpec) variant(word string) (bool, error) {
++	switch {
++	case word == simHealVotePrefetch:
++		if sp.Mechanism != simTimeVotes {
++			return true, fmt.Errorf("prefetch asks memory ahead for the votes, and %s has none", sp.Mechanism)
++		}
++		sp.Prefetch = true
++		return true, nil
++	case strings.HasPrefix(word, "hop"):
++		rest := strings.TrimPrefix(word, "hop")
++		bound, err := strconv.Atoi(rest)
++		if err != nil || strconv.Itoa(bound) != rest || bound < 0 || bound > simHealMaxCodeK {
++			return true, fmt.Errorf("the bound of the second hop is hopH with H from 0 to %d, not %q", simHealMaxCodeK, word)
++		}
++		if sp.Mechanism != simTimeVotes {
++			return true, fmt.Errorf("hopH bounds the second hop of the votes, and %s has none", sp.Mechanism)
++		}
++		sp.Hop2 = &bound
++		sp.Arm += ":hop2=" + rest
++		return true, nil
++	case strings.HasPrefix(word, "brake"):
++		d, err := simTimeInt(word, "brake")
++		if err != nil {
++			return true, fmt.Errorf("the brake is brakeD with D a positive integer, not %q", word)
++		}
++		sp.BrakeD = d
++		return true, nil
++	case strings.HasPrefix(word, simTimeOldest) && word != simTimeOldest:
++		l, err := simTimeInt(word, simTimeOldest)
++		if err != nil {
++			return true, fmt.Errorf("the variant is oldestL with L a positive integer, not %q", word)
++		}
++		sp.CrossL = l
++		return true, nil
++	}
++	return false, nil
+ }
+ 
+ // parseSimTimeSpec reads a run (simTimeSpec), strictly: every field in its
+@@ -132,8 +201,18 @@ func parseSimTimeSpec(name string) (simTimeSpec, error) {
+ 		if sp.Mechanism == simTimeDemand {
+ 			return sp, fmt.Errorf("run %q: the pieces check is of a form of TestSimHeal, batchK or votesK", name)
+ 		}
+-		if len(rest) != 0 {
+-			return sp, fmt.Errorf("run %q: pieces:mech takes nothing after the mechanism", name)
++		if len(rest) > 1 {
++			return sp, fmt.Errorf("run %q: pieces:mech takes nothing after the mechanism but oldestL", name)
++		}
++		if len(rest) == 1 {
++			known, err := sp.variant(rest[0])
++			switch {
++			case err != nil:
++				return sp, fmt.Errorf("run %q: %w", name, err)
++			case !known || sp.BrakeD > 0:
++				return sp, fmt.Errorf("run %q: pieces:mech takes nothing after the mechanism but oldestL, or hopH or "+
++					"prefetch with the votes", name)
++			}
+ 		}
+ 		sp.W, sp.Policy = 1, simTimeRecent
+ 		return sp, nil
+@@ -163,8 +242,20 @@ func parseSimTimeSpec(name string) (simTimeSpec, error) {
+ 		sp.Boot = sp.Part == simTimePart4
+ 		return sp, nil
+ 	}
+-	if len(rest) != 1 {
+-		return sp, fmt.Errorf("run %q: the policy last, recent, oldest or touched, and nothing after it", name)
++	// The policy, and in part 4 brakeD or oldestL after it.
++	last := fmt.Errorf("run %q: the policy last, recent, oldest or touched, and nothing after it but, in part 4, "+
++		"brakeD, oldestL, hopH or prefetch", name)
++	switch {
++	case len(rest) == 2 && sp.Part == simTimePart4:
++		known, err := sp.variant(rest[1])
++		switch {
++		case err != nil:
++			return sp, fmt.Errorf("run %q: %w", name, err)
++		case !known:
++			return sp, last
++		}
++	case len(rest) != 1:
++		return sp, last
+ 	}
+ 	switch rest[0] {
+ 	case simTimeRecent, simTimeOldest, simTimeTouched:
+@@ -468,6 +559,12 @@ type simTimeCheckpoint struct {
+ 	Idle         float64              `json:"hidIdleSeconds"`
+ 	Unix         float64              `json:"unix"`
+ 	Seconds      float64              `json:"seconds"`
++	// Due is the vectors due by the clock, Queued those of them waiting in
++	// the queue of the brake, not in the copy, and BrakeSeconds the clock so
++	// far with the queue not empty.
++	Due          int     `json:"due"`
++	Queued       int     `json:"queued"`
++	BrakeSeconds float64 `json:"brakeSeconds"`
+ }
+ 
+ // simTimeResult is one run. Rate is the vectors that arrive a simulated
+@@ -497,6 +594,14 @@ type simTimeResult struct {
+ 	StartUnix      float64             `json:"startUnix"`
+ 	StartIdle      float64             `json:"startHidIdleSeconds"`
+ 	Seconds        float64             `json:"seconds"`
++	// Brake is B, the most recent vectors with which a vector due enters,
++	// with brakeD. LastEntry is the clock when the last vector entered the
++	// copy, LastEntry2 and SettledAt2 that and SettledAt in the second
++	// reading of part 4.
++	Brake      int      `json:"brakeRecentVectors,omitempty"`
++	LastEntry  *float64 `json:"lastEntryAtSeconds,omitempty"`
++	LastEntry2 *float64 `json:"lastEntryAtSecondReadingSeconds,omitempty"`
++	SettledAt2 *float64 `json:"settledAtSecondReadingSeconds,omitempty"`
+ }
+ 
+ // simTime is what the runs of an invocation share: the copy, its engines, the
+@@ -574,6 +679,13 @@ type simTimeRun struct {
+ 	waitsMark int
+ 	cursor    int
+ 	pending   int
++
++	// brake is B with brakeD, 0 without: the arrivals due but not entered,
++	// from next to due(), are the queue. brakeSeconds is the clock so far with
++	// the queue not empty, and settled the vectors settled so far.
++	brake        int
++	brakeSeconds float64
++	settled      int
+ }
+ 
+ // TestSimTime runs the runs of PE_TIME (simTimeSpec, separated by commas)
+@@ -605,7 +717,9 @@ type simTimeRun struct {
+ // TestSimHeal; PE_TIME_BIG_BLOCK (1 000), the postings over which a record
+ // of demand is big; PE_HEAL_OVER_95 and PE_HEAL_OVER_99 (5 and 10), the gate
+ // the logs tell; PE_TIME_MAX_ARRIVALS (0: all), for a smoke, the most
+-// vectors that arrive.
++// vectors that arrive; PE_TIME_AHEAD_CACHE (none), a file for the 16 postings
++// nearest to every arriving vector, read when it is of the same index,
++// dataset and arrivals and else written (simTimeAheadKey).
+ func TestSimTime(t *testing.T) {
+ 	datasetDir, dir, out, spec := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("PE_OUT"), os.Getenv("PE_TIME")
+ 	if datasetDir == "" || dir == "" || out == "" || spec == "" {
+@@ -720,6 +834,7 @@ func TestSimTime(t *testing.T) {
+ 			widths[parseSimHealArm(t, sp.Arm).CompleteN] = true
+ 		}
+ 	}
++	uncut := arriving
+ 	if cut {
+ 		end := 0
+ 		if part3 {
+@@ -731,15 +846,44 @@ func TestSimTime(t *testing.T) {
+ 		start := len(e.h.byPlace) - len(arriving)
+ 		arriving = arriving[:max(0, min(len(arriving), end-start))]
+ 	}
++	// With PE_TIME_AHEAD_CACHE, the 16 nearest postings of every vector that
++	// arrives in the runs whole, smoke or not, are read from that file when it
++	// is of this index, dataset and arrivals, and else found and written to
++	// it: a smoke writes it for the runs to come. Not in any clock.
++	aheadPath := os.Getenv("PE_TIME_AHEAD_CACHE")
+ 	for width := range widths {
+ 		began := time.Now()
+-		e.h.knowNearest(arriving, width)
+-		t.Logf("the %d postings nearest to each of the %d vectors that arrive, found ahead in %s", width, len(arriving),
+-			time.Since(began).Round(time.Millisecond))
+-		// What was found ahead by tiles is what one vector at a time finds:
+-		// every 997th vector, against nearestPostings.
++		checked := arriving
++		if aheadPath != "" && width == simTimeAheadWidth {
++			checked = uncut
++			key := simTimeAheadKeyOf(s.g.meta, datasetDir, uncut, width)
++			loaded, err := e.h.loadNearest(aheadPath, key, uncut)
++			switch {
++			case err != nil:
++				t.Logf("the postings found ahead could not be read from %s (%v): found again", aheadPath, err)
++			case loaded:
++				t.Logf("the %d postings nearest to each of the %d vectors that arrive, read from %s in %s", width,
++					len(uncut), aheadPath, time.Since(began).Round(time.Millisecond))
++			default:
++				t.Logf("no postings found ahead in %s for this index, dataset and arrivals: found and written", aheadPath)
++			}
++			if !loaded {
++				e.h.knowNearest(uncut, width)
++				t.Logf("the %d postings nearest to each of the %d vectors that arrive, found ahead in %s", width,
++					len(uncut), time.Since(began).Round(time.Millisecond))
++				if err := e.h.saveNearest(aheadPath, key, uncut); err != nil {
++					t.Logf("WARNING: the postings found ahead could not be written to %s: %v", aheadPath, err)
++				}
++			}
++		} else {
++			e.h.knowNearest(arriving, width)
++			t.Logf("the %d postings nearest to each of the %d vectors that arrive, found ahead in %s", width,
++				len(arriving), time.Since(began).Round(time.Millisecond))
++		}
++		// What was found ahead by tiles, or read from the cache, is what one
++		// vector at a time finds: every 997th vector, against nearestPostings.
+ 		began = time.Now()
+-		v, same := e.h.checkNearest(arriving, width, 997)
++		v, same := e.h.checkNearest(checked, width, 997)
+ 		require.True(t, same, "the %d postings nearest to vector %d found ahead are not those of nearestPostings", width, v)
+ 		t.Logf("the %d postings nearest to every 997th of them, as nearestPostings finds them, in %s", width,
+ 			time.Since(began).Round(time.Millisecond))
+@@ -766,7 +910,7 @@ func TestSimTime(t *testing.T) {
+ 		},
+ 		"demandRule": simDemandRuleOf(false), "bootPostingsABlock": simDemandBootG, "bootKeptByCodeAVector": simDemandBootKeep,
+ 		"today":     map[string]any{"search": e.today, "edges": todayEdges, "vectorsWithNoEdge": todayNone},
+-		"startUnix": simHealNow(), "startHidIdleSeconds": simHealIdle(),
++		"startUnix": simHealNow(), "startHidIdleSeconds": simHealIdle(), "aheadCache": os.Getenv("PE_TIME_AHEAD_CACHE"),
+ 	}
+ 	var results []simTimeResult
+ 	var notStarted []string
+@@ -831,6 +975,10 @@ func (e *simTime) run(t *testing.T, sp simTimeSpec, publish func(*simTimeResult)
+ 	if sp.Part == simTimePart4 {
+ 		res.Factor = r.factor
+ 	}
++	if sp.BrakeD > 0 {
++		r.brake = simTimeBrakeOf(len(s.live), sp.BrakeD)
++		res.Brake = r.brake
++	}
+ 
+ 	// The start, as each mechanism finds it.
+ 	if sp.Mechanism == simTimeDemand {
+@@ -846,7 +994,9 @@ func (e *simTime) run(t *testing.T, sp simTimeSpec, publish func(*simTimeResult)
+ 			r.booted, r.bootLeft = make([]bool, len(s.members)), len(s.live)
+ 		}
+ 	} else {
+-		h.start(parseSimHealArm(t, sp.Arm), first)
++		arm := parseSimHealArm(t, sp.Arm)
++		arm.Prefetch = sp.Prefetch
++		h.start(arm, first)
+ 	}
+ 	switch sp.Policy {
+ 	case simTimeOldest:
+@@ -858,7 +1008,10 @@ func (e *simTime) run(t *testing.T, sp simTimeSpec, publish func(*simTimeResult)
+ 	}
+ 	h.old = func(v uint32) { r.justOld = append(r.justOld, v) }
+ 	h.inOrder = true
+-	defer func() { h.seeds, h.old, h.maxTasks, h.inOrder = simHealMostRecent, nil, 0, false }()
++	h.crossAtMost = sp.CrossL
++	defer func() {
++		h.seeds, h.old, h.maxTasks, h.inOrder, h.crossAtMost = simHealMostRecent, nil, 0, false, 0
++	}()
+ 
+ 	if sp.Part == simTimePieces {
+ 		r.pieces(t)
+@@ -954,9 +1107,81 @@ func (r *simTimeRun) settleWaits() {
+ 		r.waits = append(r.waits, float32(r.clock-r.e.arrivedAt[v]))
+ 	}
+ 	r.pending -= len(r.justOld)
++	r.settled += len(r.justOld)
+ 	r.justOld = r.justOld[:0]
+ }
+ 
++// enterable is where the arrivals in the copy stand after an entering, as a
++// count from the first: those due, and with the brake only while the recent
++// vectors are fewer than B (simTimeEnterable).
++func (r *simTimeRun) enterable() int {
++	return simTimeEnterable(r.next, r.due(), r.pending, r.brake)
++}
++
++// simTimeEnterable is where the arrivals in the copy stand after an
++// entering, as a count from the first: next are in, due are due, pending are
++// the recent vectors. With no brake (0) every vector due enters. With a brake
++// of B they enter oldest first while the recent vectors are fewer than B, one
++// at a time: as many as B − pending. The others wait in the queue, out of the
++// copy, until an entering after a step finds room.
++func simTimeEnterable(next, due, pending, brake int) int {
++	switch {
++	case due <= next:
++		return next
++	case brake <= 0:
++		return due
++	case pending >= brake:
++		return next
++	}
++	return min(due, next+brake-pending)
++}
++
++// second is the second reading of the clock of part 4 at clock: slowed by
++// the factor while the arrivals last. With the brake they last until the last
++// vector enters the copy, at the clock endedAt (−1 before it), and not until
++// the instant it was due, so the instants of that reading are reached as the
++// run goes.
++func (r *simTimeRun) second(clock float64) float64 {
++	if r.brake > 0 {
++		return simTimeSecondUntil(clock, r.endedAt, r.factor)
++	}
++	return simTimeSecond(clock, r.res.ArrivalSeconds, r.factor)
++}
++
++// simTimeSecondUntil is simTimeSecond with the end of the arrivals known only
++// once it has come: end is negative until then, and the reading is slowed.
++func simTimeSecondUntil(clock, end, factor float64) float64 {
++	if end < 0 {
++		return factor * clock
++	}
++	return simTimeSecond(clock, end, factor)
++}
++
++// simTimeReached gives the instants of part 4 a step has reached, with the
++// second reading taken as the run goes (the brake): of todo1, those at or
++// before clock, of todo2 those at or before clock2, each a checkpoint at the
++// clock of the step; an instant both readings reach in the same step is one
++// checkpoint of both. They come in the order of the instants, and with them
++// what is left of each list.
++func simTimeReached(todo1, todo2 []float64, clock, clock2 float64) ([]simTimeInstant, []float64, []float64) {
++	var out []simTimeInstant
++	for len(todo1) > 0 && todo1[0] <= clock {
++		out = append(out, simTimeInstant{clock: clock, instant: todo1[0], readings: []int{1}})
++		todo1 = todo1[1:]
++	}
++	for len(todo2) > 0 && todo2[0] <= clock2 {
++		at := todo2[0]
++		todo2 = todo2[1:]
++		if i := slices.IndexFunc(out, func(x simTimeInstant) bool { return x.instant == at }); i >= 0 {
++			out[i].readings = append(out[i].readings, 2)
++			continue
++		}
++		out = append(out, simTimeInstant{clock: clock, instant: at, readings: []int{2}})
++	}
++	slices.SortStableFunc(out, func(x, y simTimeInstant) int { return cmp.Compare(x.instant, y.instant) })
++	return out, todo1, todo2
++}
++
+ // totals are the counters of the work of the blocks the clock reads.
+ type simTimeTotals struct {
+ 	cross, complete, settle, vote, voteLists, voteUsed, graph float64
+@@ -1112,6 +1337,17 @@ func (r *simTimeRun) stepByCentroid(t *testing.T, limit int) (float64, int) {
+ 	h.maxTasks = limit
+ 	blocks := h.roundOfBlocks(t, &r.work)
+ 	h.maxTasks = 0
++	// A posting the variant settled in part keeps some of its recent vectors:
++	// the oldest of them, for the policy oldest, is found again.
++	for _, p := range h.partial {
++		oldest := math.Inf(1)
++		for _, id := range r.e.s.members[p] {
++			if h.recent[id] {
++				oldest = min(oldest, r.e.arrivedAt[id])
++			}
++		}
++		r.oldest[p] = oldest
++	}
+ 	return r.account(before), blocks
+ }
+ 
+@@ -1251,24 +1487,36 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 	limit := r.sp.W * cfg.BlocksAWorker
+ 	n := len(r.arrivals)
+ 	// The checkpoints of the arrivals, as counts of them, and those of part 4.
++	// In part 4 the brake and the variant have those of the arrivals too, at
++	// every tenth of the vectors entered; with the brake the instants of the
++	// second reading are reached as the run goes (simTimeReached).
+ 	var marks []int
+ 	var instants []simTimeInstant
+-	switch r.sp.Part {
+-	case simTimePart3:
++	var todo1, todo2 []float64
++	tenths := r.sp.Part == simTimePart3 || (r.sp.Part == simTimePart4 && (r.brake > 0 || r.sp.CrossL > 0))
++	if tenths {
+ 		for j := 1; j <= cfg.Checks; j++ {
+ 			marks = append(marks, int(math.Round(float64(j)*float64(n)/float64(cfg.Checks))))
+ 		}
++	}
++	switch r.sp.Part {
++	case simTimePart3:
+ 		r.measure(t, "start", "start", nil)
+ 	case simTimePart4:
+-		instants = simTimeInstants(cfg.Instants, res.ArrivalSeconds, r.factor)
++		if r.brake > 0 {
++			todo1, todo2 = slices.Clone(cfg.Instants), slices.Clone(cfg.Instants)
++		} else {
++			instants = simTimeInstants(cfg.Instants, res.ArrivalSeconds, r.factor)
++		}
+ 	}
+ 	drainMark := 0
+ 	backlog0 := 0
+-	// arriveDue brings what is due, split at the marks of the arrivals with a
+-	// checkpoint at each.
++	// arriveDue brings what is due, or with the brake what of it has room
++	// (enterable), split at the marks of the arrivals with a checkpoint at
++	// each.
+ 	arriveDue := func() {
+-		due := r.due()
+-		for len(marks) > 0 && marks[0] <= due {
++		end := r.enterable()
++		for len(marks) > 0 && marks[0] <= end {
+ 			if marks[0] > r.next {
+ 				r.arrive(t, marks[0])
+ 			}
+@@ -1276,22 +1524,48 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 			marks = marks[1:]
+ 			r.measure(t, "a"+strconv.Itoa(pct), "arrivals", nil)
+ 		}
+-		r.arrive(t, due)
++		r.arrive(t, end)
+ 		if r.next == n && r.endedAt < 0 {
+ 			r.endedAt, backlog0 = r.clock, r.pending
+-			ended := r.clock
+-			res.EndedAt, res.Backlog0 = &ended, backlog0
++			ended, ended2 := r.clock, r.second(r.clock)
++			res.EndedAt, res.Backlog0, res.LastEntry = &ended, backlog0, &ended
+ 			if r.sp.Part == simTimePart4 {
+-				r.measure(t, "arrived", "arrived", nil)
++				res.LastEntry2 = &ended2
++				if !tenths {
++					r.measure(t, "arrived", "arrived", nil)
++				}
++			}
++		}
++	}
++	// reached takes the checkpoints of the instants of part 4 the clock has
++	// reached.
++	reached := func() {
++		if r.brake > 0 {
++			var at []simTimeInstant
++			at, todo1, todo2 = simTimeReached(todo1, todo2, r.clock, r.second(r.clock))
++			instants = append(instants, at...)
++		}
++		for len(instants) > 0 && r.clock >= instants[0].clock {
++			// Labelled by the instant and the readings that have it there:
++			// t136:r1, t136:r2, or t136:r12 when both do.
++			at := instants[0]
++			instants = instants[1:]
++			label := "t" + strconv.FormatFloat(at.instant, 'g', -1, 64) + ":r"
++			for _, reading := range at.readings {
++				label += strconv.Itoa(reading)
+ 			}
++			r.measure(t, label, "instant", &at)
+ 		}
+ 	}
+ 	arriveDue()
+ 	told := time.Now()
+ 	for {
+ 		if r.next == n && h.open == 0 {
+-			settled := r.clock
++			settled, settled2 := r.clock, r.second(r.clock)
+ 			res.SettledAt, res.Ended = &settled, "settled"
++			if r.sp.Part == simTimePart4 {
++				res.SettledAt2 = &settled2
++			}
+ 			r.measure(t, "settled", "settled", nil)
+ 			return
+ 		}
+@@ -1306,11 +1580,15 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 			r.measure(t, "cut", "cut", nil)
+ 			return
+ 		}
+-		if r.sp.Part == simTimePart4 && len(instants) == 0 {
++		if r.sp.Part == simTimePart4 && len(instants) == 0 && len(todo1) == 0 && len(todo2) == 0 {
+ 			res.Ended = "instants"
+ 			return
+ 		}
+ 
++		// What the step starts from, for the guard at its end and for the
++		// clock with the queue of the brake not empty.
++		clockBefore, nextBefore, settledBefore := r.clock, r.next, r.settled
++		braked := r.due() > r.next
+ 		var cpu float64
+ 		var blocks int
+ 		exhausted := false
+@@ -1330,6 +1608,9 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 			r.clock = max(r.clock, float64(r.next)/r.rate)
+ 			r.cost.IdleSteps++
+ 		}
++		if braked {
++			r.brakeSeconds += r.clock - clockBefore
++		}
+ 		r.settleWaits()
+ 		if exhausted && r.next == n {
+ 			// Every recent vector has been the query of an own search, and
+@@ -1342,6 +1623,13 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 			r.settleWaits()
+ 		}
+ 		arriveDue()
++		// A step that made no block, settled nobody, let nothing enter and
++		// did not move the clock would be the next one too: the run fails
++		// instead of looping.
++		require.False(t, blocks == 0 && r.settled == settledBefore && r.next == nextBefore && r.clock == clockBefore,
++			"%s: a step at clock %.3f s made no block, settled nobody, let nothing enter and did not move the clock "+
++				"(%d of %d entered, %d due, %d recent in %d open postings)", r.sp.Name, r.clock, r.next, n, r.due(),
++			r.pending, h.open)
+ 
+ 		if r.endedAt >= 0 && r.sp.Part == simTimePart3 && backlog0 > 0 && h.open > 0 {
+ 			// The checkpoints of the drain: every tenth of the backlog left
+@@ -1355,22 +1643,16 @@ func (r *simTimeRun) timed(t *testing.T) {
+ 				r.measure(t, "d"+strconv.Itoa(100*crossed/cfg.Checks), "drain", nil)
+ 			}
+ 		}
+-		for len(instants) > 0 && r.clock >= instants[0].clock {
+-			// Labelled by the instant and the readings that have it there:
+-			// t136:r1, t136:r2, or t136:r12 when both do.
+-			at := instants[0]
+-			instants = instants[1:]
+-			label := "t" + strconv.FormatFloat(at.instant, 'g', -1, 64) + ":r"
+-			for _, reading := range at.readings {
+-				label += strconv.Itoa(reading)
+-			}
+-			r.measure(t, label, "instant", &at)
+-		}
++		reached()
+ 		if time.Since(told) >= time.Minute {
+ 			told = time.Now()
++			// The due and the queued go last, so that the line reads as
++			// before up to the wall (curve.py of the 10M run reads it).
++			due := r.due()
+ 			t.Logf("%s: %d steps, clock %.1f s, %d of %d arrived, %d recent in %d open postings, %.3f ms of healing CPU "+
+-				"a vector arrived (%s)", r.sp.Name, r.cost.Steps, r.clock, r.next, n, r.pending, h.open,
+-				1e3*r.cost.HealCPU/float64(max(r.next, 1)), time.Since(r.begin).Round(time.Second))
++				"a vector arrived (%s); %d due and %d queued", r.sp.Name, r.cost.Steps, r.clock, r.next, n, r.pending,
++				h.open, 1e3*r.cost.HealCPU/float64(max(r.next, 1)), time.Since(r.begin).Round(time.Second), due,
++				max(0, due-r.next))
+ 		}
+ 	}
+ }
+@@ -1517,11 +1799,15 @@ func (r *simTimeRun) measure(t *testing.T, label, phase string, at *simTimeInsta
+ 		cp.LastArrival = e.arrivedAt[r.arrivals[r.next-1]]
+ 	}
+ 	if r.sp.Part == simTimePart4 {
+-		cp.Clock2 = simTimeSecond(r.clock, r.res.ArrivalSeconds, r.factor)
++		cp.Clock2 = r.second(r.clock)
+ 		if at != nil {
+ 			cp.Readings, cp.Instant = at.readings, at.instant
+ 		}
+ 	}
++	if r.rate > 0 {
++		cp.Due, cp.BrakeSeconds = r.due(), r.brakeSeconds
++		cp.Queued = max(0, cp.Due-r.next)
++	}
+ 	cp.Lists = h.tally(t)
+ 	require.Equal(t, present, cp.Lists.Vectors, "%s, %s: the vectors of the copy", r.sp.Name, label)
+ 	require.Equal(t, r.pending, cp.Lists.Recent, "%s, %s: the recent vectors are the arrivals not settled", r.sp.Name, label)
+@@ -1650,6 +1936,8 @@ func (w *simHealWork) clone() *simHealWork {
+ // when they are not written as they have to be, and the clock of part 4.
+ func TestSimTimeSpec(t *testing.T) {
+ 	batch16, votes32 := "0.5:hoy:16:batch=100:code16", "0:hoy:16:votes:complete=16/1:code32"
++	votes16 := "0:hoy:16:votes:complete=16/1:code16"
++	hop := func(bound int) *int { return &bound }
+ 	runs := []struct {
+ 		name string
+ 		want simTimeSpec
+@@ -1699,6 +1987,71 @@ func TestSimTimeSpec(t *testing.T) {
+ 		{name: "pieces:batch16:w8", err: "takes nothing after"},
+ 		{name: "zero", err: "no mechanism"},
+ 		{name: "", err: "the mechanism is"},
++		// The brake and the variant: part 4 only, after the policy of a
++		// form; the variant also after pieces:mech.
++		{name: "zero:votes16:w8:recent:brake32", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16, W: 8, Policy: simTimeRecent, BrakeD: 32,
++		}},
++		{name: "zero:votes16:w8:recent:oldest16", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16, W: 8, Policy: simTimeRecent, CrossL: 16,
++		}},
++		{name: "zero:batch16:w4:oldest:oldest8", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeBatch, CodeK: 16, Arm: batch16, W: 4, Policy: simTimeOldest, CrossL: 8,
++		}},
++		{name: "pieces:votes16:oldest100000", want: simTimeSpec{
++			Part: simTimePieces, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16, W: 1, Policy: simTimeRecent, CrossL: 100000,
++		}},
++		{name: "votes16:w8:r1:recent:brake32", err: "the policy last"},
++		{name: "votes16:w8:r1:recent:oldest16", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:brake0", err: "the brake is brakeD"},
++		{name: "zero:votes16:w8:recent:brake032", err: "the brake is brakeD"},
++		{name: "zero:votes16:w8:recent:brake", err: "the brake is brakeD"},
++		{name: "zero:votes16:w8:recent:oldest0", err: "the variant is oldestL"},
++		{name: "zero:votes16:w8:recent:oldest", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:brake32:oldest16", err: "the policy last"},
++		{name: "zero:votes16:w8:brake32", err: "the policy is recent, oldest or touched"},
++		{name: "zero:demand:w8:brake32", err: "demand takes no policy"},
++		{name: "pieces:votes16:brake32", err: "takes nothing after the mechanism but oldestL"},
++		{name: "pieces:votes16:oldest16:recent", err: "takes nothing after"},
++		// The bound of the second hop of the votes.
++		{name: "zero:votes16:w8:recent:hop0", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16 + ":hop2=0", W: 8, Policy: simTimeRecent,
++			Hop2: hop(0),
++		}},
++		{name: "zero:votes16:w8:recent:hop4", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16 + ":hop2=4", W: 8, Policy: simTimeRecent,
++			Hop2: hop(4),
++		}},
++		{name: "pieces:votes32:hop16", want: simTimeSpec{
++			Part: simTimePieces, Mechanism: simTimeVotes, CodeK: 32, Arm: votes32 + ":hop2=16", W: 1, Policy: simTimeRecent,
++			Hop2: hop(16),
++		}},
++		{name: "zero:batch16:w8:recent:hop0", err: "hopH bounds the second hop of the votes"},
++		{name: "pieces:batch16:hop0", err: "hopH bounds the second hop of the votes"},
++		{name: "votes16:w8:r1:recent:hop0", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:hop", err: "the bound of the second hop is hopH"},
++		{name: "zero:votes16:w8:recent:hop04", err: "the bound of the second hop is hopH"},
++		{name: "zero:votes16:w8:recent:hop65", err: "the bound of the second hop is hopH"},
++		{name: "zero:votes16:w8:recent:brake32:hop0", err: "the policy last"},
++		{name: "zero:demand:w8:hop0", err: "demand takes no policy"},
++		// The votes asking memory ahead: the arm as it is, the word on the
++		// run.
++		{name: "zero:votes16:w8:recent:prefetch", want: simTimeSpec{
++			Part: simTimePart4, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16, W: 8, Policy: simTimeRecent, Prefetch: true,
++		}},
++		{name: "pieces:votes16:prefetch", want: simTimeSpec{
++			Part: simTimePieces, Mechanism: simTimeVotes, CodeK: 16, Arm: votes16, W: 1, Policy: simTimeRecent, Prefetch: true,
++		}},
++		{name: "zero:batch16:w8:recent:prefetch", err: "prefetch asks memory ahead for the votes"},
++		{name: "pieces:batch16:prefetch", err: "prefetch asks memory ahead for the votes"},
++		{name: "zero:demand:w8:prefetch", err: "demand takes no policy"},
++		{name: "votes16:w8:r1:recent:prefetch", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:prefetch:hop0", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:hop0:prefetch", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:brake32:prefetch", err: "the policy last"},
++		{name: "zero:votes16:w8:recent:prefetch2", err: "the policy last"},
++		{name: "pieces:votes16:prefetch:oldest16", err: "takes nothing after the mechanism"},
++		{name: "pieces:votes16:prefetchx", err: "takes nothing after the mechanism"},
+ 	}
+ 	for _, test := range runs {
+ 		got, err := parseSimTimeSpec(test.name)

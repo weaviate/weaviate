@@ -1,0 +1,18 @@
+    bench_sim_time_test.go:872: the 16 postings nearest to each of the 990000 vectors that arrive, found ahead in 3m13.381s
+--- PASS: TestSimTime (329.72s)
+PASS
+reader exit 0 (      57 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-brake/smoke1m-brake4.md)
+touched: 
+== 2026-12-02 09:00:22 smoke1m-brake4 done
+== 2026-12-02 09:00:23 smoke1m-brake4 passed
+== 09:00:23 waiting for 900 s of idle (now 77962 s)
+== 2026-12-02 09:00:23 idle for 77962 s
+== 2026-12-02 09:00:24 time-brake.test time-part4-brake-w4.json: zero:votes16:w4:recent:brake32 (idle 77963 s)
+time-part4-brake-w4.json exit 0
+    bench_sim_time_test.go:865: the 16 postings nearest to each of the 990000 vectors that arrive, read from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/1m/ahead16-1m.bin in 33ms
+--- PASS: TestSimTime (438.82s)
+PASS
+reader exit 0 (      58 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/1m/time-part4-brake-w4.md)
+== 2026-12-02 09:07:43 1M: not touched
+== 2026-12-02 09:07:43 1M, time-part4-brake-w4 done (idle 78402 s)
+== 2026-12-02 09:07:43 chain done

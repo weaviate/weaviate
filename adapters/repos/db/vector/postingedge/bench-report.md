@@ -8710,6 +8710,56 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - los votos y la paginación pesan, pero no crecen, y la paginación solo al principio;
 - con atraso, lo dispara el número de pendientes, en el cruce y en los recuentos.
 
+#### Sanado por bloques: el freno a 1M con W = 4, resultado: no se hunde, pero no pasa por la regla escrita (2 de diciembre, corrida de 09:00 a 09:07, escrito a las 09:08)
+
+**Condiciones.**
+- Compilado a las 08:54 (`local/diag-insert` en `6c6745987e` más el test corregido `caa54734b0`); pasan los 15 tests sin índice.
+- **La prueba en pequeño pasó** (08:54 a 09:00) y dejó escrita la caché de las llegadas a 1M.
+- **La corrida, cronometrada, de 09:00:24 a 09:07:43,** sin tocar el Mac (78 402 s sin uso al acabar): `zero:votes16:w4:recent:brake32`, B = 129.
+- La primera cadena (`chain-1202a.sh`) se paró antes de la prueba en pequeño por un fallo mío: la carpeta de salida no existía. La relancé desde ahí (`chain-1202b.sh`).
+
+**No se hunde.**
+- El atraso no pasa de 129 en ninguna medida (de 120 a 129).
+- **Todo buscable y asentado a los 167.2 s,** en las dos lecturas, que con W = 4 coinciden.
+- Sin el freno, la misma corrida con W = 4 tenía aún un 88.9 % pendiente a los 792 s.
+
+**Por la regla pre-registrada, no pasa,** por el coste y por la calidad.
+
+| décimo de lo entrado | reloj al acabarlo (s) | asentados por segundo de reloj | ms por vector asentado | sin atraso, con W = 8, al mismo tamaño | cociente | cola al acabar |
+| --- | --- | --- | --- | --- | --- | --- |
+| hasta 99 000 | 11.1 | 8 873 | 0.45 | 0.314 | 1.43 | 1 940 |
+| hasta 198 000 | 22.4 | 8 827 | 0.45 | 0.346 | 1.30 | 4 527 |
+| hasta 297 000 | 35.0 | 7 841 | 0.51 | 0.346 | 1.47 | 19 900 |
+| hasta 396 000 | 49.2 | 6 972 | 0.57 | 0.400 | 1.43 | 49 522 |
+| hasta 495 000 | 64.9 | 6 281 | 0.64 | 0.453 | 1.41 | 93 292 |
+| hasta 594 000 | 82.3 | 5 720 | 0.70 | 0.510 | 1.37 | 151 062 |
+| hasta 693 000 | 101.2 | 5 233 | 0.76 | 0.553 | 1.37 | 223 415 |
+| hasta 792 000 | 121.6 | 4 837 | 0.83 | 0.644 | 1.29 | 198 000 |
+| hasta 891 000 | 143.7 | 4 484 | 0.89 | 0.692 | 1.29 | 99 000 |
+| hasta 990 000 | 167.2 | 4 215 | 0.95 | 0.746 | 1.27 | 0 |
+
+- **El coste:** en los diez décimos queda entre 1.27 y 1.47 veces el de sin atraso al mismo tamaño, con 1.25 de límite. No se dispara: el exceso baja según se llena el índice.
+- **La calidad al asentarse:**
+  - a 0.95, 19.90 cargas frente a las 19.469 de las dos tiradas con W = 8, un +2.2 % con un 1 % de límite;
+  - a 0.99, 81.67 frente a 77.76, un +5.0 % con un 3 % de límite.
+  - Frente al índice de hoy de la misma invocación, +7.5 % y +17.3 %. Las tiradas con W = 8 quedaron en +5.16 % y entre +9.1 y +11.7 %.
+- **Lo que no es comparable, y no ajusto** (*mío*):
+  - la referencia del coste es W = 8 sin atraso. Aquí hay W = 4 con unos 125 recientes siempre, y un paso cruza hasta 32 bloques donde allí cruzaba uno o dos;
+  - la corrida no separa cuánto del exceso es el atraso y cuánto es W.
+
+**Al lado, sin que decida.**
+- **Todo buscable y asentado a los 167.2 s:**
+  - frente a HFresh, 31 s después de su último insert (136 s) y 31 s antes de que vacíe sus colas (198 s);
+  - frente a W = 8 sin freno, que se asentó a los 148.5 s en la primera lectura y a los 192.2 s en la segunda: en la segunda, W = 4 con freno se asienta 25 s antes, con la mitad de trabajadores;
+  - frente al insert de hoy, 990 000 vectores a 663 por segundo con 8 llamadores (1 493 s), 8.9 veces antes.
+- **El ritmo de sanado sostenido cae a la mitad mientras crece el índice:** de 8 873 a 4 215 vectores por segundo de reloj, con el coste de 0.45 a 0.95 ms. Es (a), también a 1M.
+- **El freno está puesto el 100 % del reloj** desde el segundo décimo. La cola llega a 223 415 vectores esperando a los 101 s, y se vacía a los 167 s.
+- **Con lo que se esperaba** (*mío*): «pasa», no; «todo buscable y asentado entre 140 y 220 s, con menos de 5 s entre los dos», sí (167.2 y 167.2 s); «la calidad, como con W = 8», no.
+
+**Lo que creo de la calidad** (*mío*, sin medir): con el freno, cada reciente se cruza con muy pocos recientes a la vez, porque hay 129 en todo el índice. Sin él, las tiradas con W = 8 acabaron con 72 000 recientes cruzándose entre sí al final. Esos cruces de más pueden ser los que dejan mejores listas.
+
+**El archivo:** `testdata/bench/block-healing/time/1m-brake/`.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»

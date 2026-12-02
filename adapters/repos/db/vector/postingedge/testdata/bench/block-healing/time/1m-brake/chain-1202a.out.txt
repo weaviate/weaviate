@@ -1,0 +1,24 @@
+== 2026-12-02 08:36:52 waiting for the diagnosis at 10M to end
+== 2026-12-02 08:54:14 the diagnosis ended: == 2026-12-02 08:54:10 the diagnosis at 10M done (idle 77589 s)
+== 08:54:14 build
+build exit 0 (       1 lines in /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/time-brake-build.log)
+the tests that need no index: exit 0
+--- PASS: TestSimTimeEnterable (0.01s)
+--- PASS: TestSimTimeSecondUntil (0.00s)
+--- PASS: TestSimTimeQueuedNotInTruth (0.00s)
+--- PASS: TestSimHealCrossAtMost (0.00s)
+--- PASS: TestSimTimeAheadCache (0.00s)
+--- PASS: TestSimHealPool (0.00s)
+--- PASS: TestSimDemandSpec (0.00s)
+--- PASS: TestSimHealPart2 (0.00s)
+--- PASS: TestSimHealBatchDraw (0.12s)
+--- PASS: TestSimHealOffer (0.00s)
+--- PASS: TestSimHealSettle (0.00s)
+--- PASS: TestSimHealVoteHop (0.00s)
+--- PASS: TestSimHealVotePrefetch (0.04s)
+--- PASS: TestSimTimeSpec (0.00s)
+--- PASS: TestSimHealWorkClone (0.00s)
+PASS
+/Users/abdel/Documents/Projects/hnsw+pq/pe-work/chain-1202a.sh: line 37: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-brake/smoke1m-brake4.out: No such file or directory
+tail: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal/smoke-brake/smoke1m-brake4.out: No such file or directory
+== the smoke failed: stop
