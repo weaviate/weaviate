@@ -9385,6 +9385,32 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - Bajan la CPU por vector un 12 % y suben los inserts un 17 %: B3 quita los cruces repetidos de las mitades de un split (de 54.9 a 50.7 cargas de posting por vector).
   - **El arreglo del merge no está:** su subagente no ha entregado. En estas corridas no hay borrados, así que no hay merges.
   - **El binario de la noche** se construyó con el arnés de las fotos. Su gancho de fotos queda apagado sin `PE_SNAPSHOT_AT`, así que esta corrida es comparable con f2.
+- **Arreglo 3, la CPU como un solo paquete** (fc4, de 19:55 a 20:06; un subagente, `local/heal-fix4` `f1e2b46efe`, puesto sobre la rama de la noche como `local/heal-night4` `2786717896`; informe `heal1m/diag/agent-report-fix4.md`), frente a los arreglos de corrección:
+
+  | medida | corrección (fc) | arreglo 3 (fc4) |
+  | --- | --- | --- |
+  | CPU por vector, último décimo (ms) | 11.12 | **8.26 (−25.7 %)** |
+  | núcleos, último décimo | 5.20 | 4.68 |
+  | inserts por segundo | 347.6 | **389.5 (+12.1 %)** |
+  | espera de `p.mu` | 23.6 % | 24.3 % |
+  | llamadores esperando al freno | 91.1 % | 90.6 % |
+  | cargas de posting por vector / recientes por bloque de semilla | 50.67 / 1.43 | 50.77 / 1.42 |
+  | cargas a 0.95 / 0.99 | 12.63 / 43.64 | 13.32 / 41.76 (−4.3 %) |
+
+  - **Qué hace:**
+    - los miembros de cada posting (ids y códigos de escaneo, 225 B por vector) se guardan en memoria mientras su fila no cambia;
+    - los búferes de los bloques se reutilizan;
+    - los mapas calientes pasan a tablas abiertas o arrays con generación.
+  - **Se probó:** siete formas del sanado con y sin el paquete dan las mismas listas y los mismos 42 contadores; una fila de miembros reescrita sin cambiar de tamaño invalida lo guardado.
+  - **Pasa, y entra en la noche.**
+    - La CPU por vector del último décimo baja un 25.7 % y los inserts suben un 12.1 %.
+    - Lo que se cruza no cambia: 50.8 cargas de posting por vector y 1.42 recientes por bloque.
+  - **Desde h1:** la CPU por vector ha bajado de 14.09 a 8.26 ms (−41 %), y los inserts han subido de 228 a 390 por segundo (+71 %).
+  - **Lo que falta para la simulación:** sigue a 17 veces (0.49 ms).
+    - Esperar trabajo sigue en el 27 % de la pared, y los llamadores esperan al freno el 91 % del tiempo.
+    - Lo que manda ya no es la CPU de un bloque: son los pocos recientes que deja el freno y el orden de los bloques de cada semilla.
+  - **La memoria a 10M:** unos 2.25 GB a 10M. Necesitaría un tope antes de una corrida de 10M.
+  - **La prueba en pequeño del brazo de 256** sobre este binario (30 000, 20:08) pasa: crecer, curva y cobertura salen con 0.
 - **El brazo de 256 postings** (un subagente, `local/heal-arm256` `84ea15dc99`; informe `heal1m/diag/agent-report-arm256.md`):
   - **Lo que hace:** quién está mal cubierto se decide como hoy (16/1). Cada uno pide al grafo de centroides sus 256 postings más cercanos, ordena por código sus miembros (menos los de su posting), se queda 64, los compara exactos y los ofrece a las dos listas como hoy.
   - **No es el brazo que midió la simulación.**
