@@ -8901,6 +8901,18 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Pero el índice real tiene splits:** sus postings tienen siempre su tamaño de régimen, y el coste por vector será el de postings llenos desde el principio, de 0.75 a 0.97 ms frente a los 0.31 del arranque de la simulación (arriba).
 - **Lo que calculo:** con W = 8 y el freno, la simulación con postings llenos da unos 120 s. Con lo que el índice real añade (diario, cerrojos, disco), entre 0.8 y 1.5 veces lo de HFresh a 1M. No me atrevo con 10M.
 
+**Estado a las 09:43.**
+- **m2 fusionada en `feat/posting-edge-heal`** (`550070db2e`, en local, sin subir).
+  - Los conflictos eran de quedarse con los dos lados: la configuración del sanado y la opción de la lista de lejanos al abrir, y `healOn` y `farOn` en `Settle`.
+  - El test de la query lejana es el de m2, donde el test rojo de la rama se volvió el test del tope. `scanCodec`, que estaba en las dos, queda una vez.
+  - El paquete entero pasa con `-race` (192 s).
+- **Un defecto que trajo la fusión, arreglado con su test rojo delante:**
+  - Un vector que llega sin búsqueda no pasaba por `farArrived`: ni al histograma ni a la lista de lejanos. El umbral no se llegaba a conocer, y un vector lejano que llegaba no se encontraba desde otro posting.
+  - Test rojo `f6b3e94e3d` (`TestPersistentHealFarVectorsListed`: recientes, sanados y tras reiniciar); arreglo `d87442ae06`, en verde.
+- **El prototipo lo escribe un subagente** en ese árbol, con este pre-registro como especificación y la simulación como referencia de cada regla.
+- **Otro subagente prepara el arnés** de los cuatro (base, next, prototipo y HFresh), con las queries durante la ingesta, el asentado, la CPU y los bytes por vector, sin correr nada cronometrado.
+- **La cuenta de 10M a ef 160** sigue desde las 09:36.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
