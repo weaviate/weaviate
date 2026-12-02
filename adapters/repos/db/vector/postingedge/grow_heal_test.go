@@ -41,6 +41,28 @@ func (g *growIndex) checkHeal() error {
 	if len(h.busy) != 0 {
 		return errors.Errorf("%d postings are still in a block in flight", len(h.busy))
 	}
+	// What the completions that wait hold (reserve) is what they hold, in
+	// the batch form alone.
+	held := map[uint32]int{}
+	for _, c := range h.completions {
+		if !c.reserving {
+			continue
+		}
+		if !c.detected || !h.cfg.completesByBatch() {
+			return errors.Errorf("a completion of posting %d holds its postings, detected %t, batch %t", c.p, c.detected,
+				h.cfg.completesByBatch())
+		}
+		for _, p := range c.posts {
+			held[p]++
+		}
+	}
+	reserved := make(map[uint32]int, len(h.reserved))
+	for p, n := range h.reserved {
+		reserved[p] = int(n)
+	}
+	if err := sameCounts("postings held for completions", held, reserved); err != nil {
+		return err
+	}
 	postingOf := g.st.side.postingOf
 	recent, holed := map[uint32]int{}, map[uint32]int{}
 	recents, waiting := 0, 0

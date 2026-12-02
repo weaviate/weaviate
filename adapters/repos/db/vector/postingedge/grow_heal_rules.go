@@ -62,6 +62,16 @@ const (
 	// with those.
 	DefaultHealCompleteNearest = 16
 	DefaultHealCompleteMissing = 1
+	// DefaultHealCompleteReach and DefaultHealCompleteKeep are the completion
+	// in the form of the rule of the batch (healCompleteBatch, completeBatch of
+	// the simulation, simHealBatchReach at 1M): a badly covered vector ranks
+	// by code the members of its 256 nearest postings and compares the 64 best
+	// exactly. maxHealCompleteReach and maxHealCompleteKeep are the most either
+	// may be asked for (the rule of the batch at 10M is 320 and 256).
+	DefaultHealCompleteReach = 256
+	DefaultHealCompleteKeep  = 64
+	maxHealCompleteReach     = 1024
+	maxHealCompleteKeep      = 256
 	// DefaultHealDeposit is how many entries the deposit of a recent vector
 	// keeps when the blocks cross by code (code16 of the simulation), and
 	// maxHealDeposit the most it may be asked for.
@@ -110,6 +120,34 @@ const (
 	healFormCentroids
 )
 
+// healCompleteForm is how the completion completes a vector it finds badly
+// covered (grow_heal_complete.go). Who is badly covered is found the same way
+// in both: completeNearest and completeMissing.
+type healCompleteForm uint8
+
+const (
+	// healCompleteMissing is the completion of the form that worked
+	// (complete=16/1 of the simulation, simHeal.complete): the vector ranks
+	// the members of the postings missing for it, those among its
+	// completeNearest nearest its posting has not crossed with, and keeps
+	// what the kernel keeps. It is the zero value.
+	healCompleteMissing healCompleteForm = iota
+	// healCompleteBatch is the completion with the rule of the batch
+	// (simHeal.completeBatch, the badly covered of batch=16/1): the vector
+	// ranks the members of its completeReach nearest postings by the centroid
+	// graph, its own left out, whether they were crossed or not, and keeps
+	// completeKeep of them by code.
+	healCompleteBatch
+)
+
+// healCompleteForms names the forms of the completion for the experiments
+// (setCompleteForm): 16/1 for today's, batch256 for the rule of the batch
+// with its defaults.
+var healCompleteForms = map[string]healCompleteForm{
+	"16/1":     healCompleteMissing,
+	"batch256": healCompleteBatch,
+}
+
 // healConfig is how an index heals by blocks. The zero value of every field
 // is its default in the form the config is of (form): for the ints, a
 // negative value turns off what a positive one sizes.
@@ -141,6 +179,15 @@ type healConfig struct {
 	// one; a negative completeNearest turns it off. It needs the deposits.
 	completeNearest int
 	completeMissing int
+	// completeForm is how a badly covered vector is completed:
+	// healCompleteMissing, the zero value, or healCompleteBatch, with
+	// completeReach postings ranked (DefaultHealCompleteReach when zero) and
+	// completeKeep candidates kept by code and compared exactly
+	// (DefaultHealCompleteKeep when zero). Those two are of the batch form
+	// alone: today's form refuses them.
+	completeForm  healCompleteForm
+	completeReach int
+	completeKeep  int
 	// deposit is how many entries the deposit of a recent vector keeps, when
 	// the blocks cross by code (healBlock.decide, offerByCode, flush):
 	// DefaultHealDeposit in the form that worked, off in the first one, where
@@ -198,6 +245,12 @@ type healConfig struct {
 	// it. now is the clock, for the tests.
 	onSettle func(posting uint32, pairs, blocks, recent int)
 	now      func() time.Time
+	// onComplete, when set, is called for every vector a block of a
+	// completion ranks, once it compared its candidates exactly and offered
+	// them, whether the block is applied or not: the postings it ranked the
+	// members of, and the candidates it kept by code with their exact
+	// distances. For the tests; the slices are the block's, to be copied.
+	onComplete func(docID uint32, scanned []uint32, kept []uint32, dists []float32)
 	// beforeApply, when set, is called by a block of a worker right before it
 	// takes the index to be applied, with the context of the worker: for the
 	// tests, which hold the workers there. brakeStall, when positive, is how
@@ -245,6 +298,24 @@ func (c *healConfig) prefetches() bool { return !c.noPrefetch }
 // completes tells whether the vectors of a posting that settles are
 // completed.
 func (c *healConfig) completes() bool { return c.completeNearest > 0 }
+
+// completesByBatch tells whether the badly covered are completed with the
+// rule of the batch.
+func (c *healConfig) completesByBatch() bool {
+	return c.completes() && c.completeForm == healCompleteBatch
+}
+
+// setCompleteForm sets the form of the completion by its name in
+// healCompleteForms, with the defaults of that form: for the experiments,
+// whose harness asks for it by name (PE_HEAL_COMPLETE).
+func (c *healConfig) setCompleteForm(name string) error {
+	form, known := healCompleteForms[name]
+	if !known {
+		return errors.Errorf("no form %q of the completion: 16/1 or batch256", name)
+	}
+	c.completeForm, c.completeReach, c.completeKeep = form, 0, 0
+	return nil
+}
 
 // keeps tells whether a recent vector keeps its estimator and its vector.
 func (c *healConfig) keeps() bool { return c.keepEstimators > 0 }
@@ -295,6 +366,30 @@ func (c *healConfig) validate() error {
 	byForm(&c.completeNearest, DefaultHealCompleteNearest, -1)
 	if c.completeMissing == 0 {
 		c.completeMissing = DefaultHealCompleteMissing
+	}
+	switch c.completeForm {
+	case healCompleteMissing:
+		if c.completeReach != 0 || c.completeKeep != 0 {
+			return errors.Errorf("a reach of %d postings and %d kept are of the completion with the rule of the batch",
+				c.completeReach, c.completeKeep)
+		}
+	case healCompleteBatch:
+		if !c.completes() {
+			return errors.New("the completion with the rule of the batch completes the badly covered: the completion is off")
+		}
+		if c.completeReach == 0 {
+			c.completeReach = DefaultHealCompleteReach
+		}
+		if c.completeKeep == 0 {
+			c.completeKeep = DefaultHealCompleteKeep
+		}
+		if c.completeReach < 1 || c.completeReach > maxHealCompleteReach || c.completeKeep < 1 ||
+			c.completeKeep > maxHealCompleteKeep {
+			return errors.Errorf("the completion with the rule of the batch over %d postings, %d kept: from 1 to %d "+
+				"postings and from 1 to %d kept", c.completeReach, c.completeKeep, maxHealCompleteReach, maxHealCompleteKeep)
+		}
+	default:
+		return errors.Errorf("no form %d of the completion", c.completeForm)
 	}
 	byForm(&c.deposit, DefaultHealDeposit, -1)
 	byForm(&c.keepEstimators, 1, -1)

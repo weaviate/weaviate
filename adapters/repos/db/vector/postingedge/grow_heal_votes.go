@@ -146,8 +146,9 @@ func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
 // pickVotes returns the next block of the votes with its seed taken, nil if
 // no open posting can be a seed now. The block is the seed alone until its
 // votes are counted (healBlock.voteSome) and the block is made of them
-// (compose). A seed whose last votes would choose a posting that is in a
-// block in flight waits, and the next one by the policy is looked at; with
+// (compose). A seed whose last votes would choose a posting that is taken (in
+// a block in flight, or held for a completion that waits for it) waits, and
+// the next one by the policy is looked at; with
 // loose, those are passed over instead. The caller holds what a search holds.
 func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock, error) {
 	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
@@ -178,7 +179,7 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 		}
 		if !h.cfg.loose && hp.voted != nil {
 			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
-			if h.anyBusy(predicted) {
+			if h.anyTaken(predicted) {
 				waiting = append(waiting, seed)
 				continue
 			}
@@ -195,7 +196,7 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 
 // votedSkip is what the choice of the postings of a seed by its votes leaves
 // out: the seed, a posting that is retired or that the seed has crossed with
-// since it last changed, and with busy one in a block in flight. The caller
+// since it last changed, and with busy one that is taken (taken). The caller
 // holds what a search holds, and pickMu.
 func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32) bool {
 	g := h.g
@@ -203,16 +204,12 @@ func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32
 		if q == p || int(q) >= len(g.retired) || g.retired[q] || h.crossedWith(hp, q) {
 			return true
 		}
-		if busy {
-			_, taken := h.busy[q]
-			return taken
-		}
-		return false
+		return busy && h.taken(q)
 	}
 }
 
-// anyBusy tells whether one of the postings is in a block in flight. The
-// caller holds pickMu.
+// anyBusy tells whether one of the postings is in a block in flight: what a
+// completion waits for before it takes them. The caller holds pickMu.
 func (h *growHeal) anyBusy(posts []uint32) bool {
 	for _, q := range posts {
 		if _, busy := h.busy[q]; busy {
@@ -347,9 +344,10 @@ func (b *healBlock) voteSeenHas(q uint32) bool {
 // seed and the G-1 postings it votes most for that it has not crossed with
 // since it last changed, filled with its nearest by the centroid graph; the
 // seed with itself in its first block since it last changed; and the near
-// pairs of two of the others. A seed one of whose postings is in a block in
-// flight waits, without its block (waited); one that is not open any more is
-// let go (gone). The caller holds what a search holds.
+// pairs of two of the others. A seed one of whose postings is taken (in a
+// block in flight, or held for a completion that waits for it) waits, without
+// its block (waited); one that is not open any more is let go (gone). The
+// caller holds what a search holds.
 //
 // pickMu is held only to decide (composeLocked): what takes long, the
 // questions to the centroid graph and the centroids decoded to order the
@@ -482,7 +480,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 			picks = append(picks, more...)
 		}
 	}
-	if !h.cfg.loose && h.anyBusy(picks) {
+	if !h.cfg.loose && h.anyTaken(picks) {
 		b.waited = true
 		return nil, nil
 	}

@@ -188,6 +188,11 @@ type growHealStats struct {
 	CompleteLoads   int64 `json:"completePostingsLoaded"`
 	CompleteEntered int64 `json:"completeEntered"`
 	CompleteGraph   int64 `json:"completeGraphQueries"`
+	// The completion with the rule of the batch (healCompleteBatch): the
+	// queries of the centroid graph for the reach of a badly covered vector,
+	// apart from those of the detection (CompleteGraph). Its completions that
+	// waited for their postings, holding them, are in CompleteRequeued.
+	CompleteReachGraph int64 `json:"completeReachGraphQueries"`
 
 	PickTime  time.Duration `json:"pickNs"`
 	LoadTime  time.Duration `json:"loadNs"`
@@ -314,6 +319,9 @@ type growHealStats struct {
 	Deposits           int `json:"deposits"`
 	KeptEstimators     int `json:"keptEstimators"`
 	CompletionsWaiting int `json:"completionsWaiting"`
+	// ReservedPostings is, in the batch form of the completion, the postings
+	// held now for completions that wait for them.
+	ReservedPostings int `json:"reservedPostings"`
 }
 
 // add adds what a block counted to the counts.
@@ -373,6 +381,7 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.CompleteLoads += o.CompleteLoads
 	s.CompleteEntered += o.CompleteEntered
 	s.CompleteGraph += o.CompleteGraph
+	s.CompleteReachGraph += o.CompleteReachGraph
 	s.PickTime += o.PickTime
 	s.LoadTime += o.LoadTime
 	s.RankTime += o.RankTime
@@ -486,9 +495,13 @@ type growHeal struct {
 	// search of the worker, and whose turn it is.
 	pickMu sync.Mutex
 	busy   map[uint32]struct{}
-	line   []uint32
-	lineAt int
-	turn   uint64
+	// reserved has, by posting, how many completions of the batch form wait
+	// for it (grow_heal_complete.go, reserve): no new block of a seed takes it
+	// meanwhile. Empty in today's form.
+	reserved map[uint32]int32
+	line     []uint32
+	lineAt   int
+	turn     uint64
 
 	// centroidVecs has the centroids decoded so far, by posting, and
 	// centroidMu guards it: the workers read it next to each other with
@@ -1346,7 +1359,7 @@ func (h *growHeal) snapshot() growHealStats {
 	}
 	stats.RecordsWaiting = len(h.records)
 	h.pickMu.Lock()
-	stats.CompletionsWaiting = len(h.completions)
+	stats.CompletionsWaiting, stats.ReservedPostings = len(h.completions), len(h.reserved)
 	h.pickMu.Unlock()
 	if oldest != 0 {
 		stats.OldestRecent = time.Duration(h.cfg.now().UnixNano() - oldest)

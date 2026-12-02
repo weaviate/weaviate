@@ -555,6 +555,21 @@ func TestHealConfig(t *testing.T) {
 	require.NoError(t, prefilter.validate())
 	assert.Equal(t, 64, prefilter.keep, "the prefilter keeps 64")
 
+	// The completion is today's unless the batch form is asked for, which
+	// finds the badly covered as today's does.
+	assert.Equal(t, healCompleteMissing, defaults.completeForm, "the completion of today, 16/1")
+	assert.Zero(t, defaults.completeReach)
+	assert.Zero(t, defaults.completeKeep)
+	assert.False(t, defaults.completesByBatch())
+	byBatch := healConfig{completeForm: healCompleteBatch}
+	require.NoError(t, byBatch.validate())
+	assert.True(t, byBatch.completesByBatch())
+	assert.Equal(t, 256, byBatch.completeReach, "the rule of the batch at 1M: 256 postings")
+	assert.Equal(t, 64, byBatch.completeKeep, "and 64 by code")
+	assert.Equal(t, 16, byBatch.completeNearest, "the badly covered found as today")
+	assert.Equal(t, 1, byBatch.completeMissing)
+	assert.Equal(t, 32, byBatch.keep, "the blocks of the seeds keep what the kernel keeps")
+
 	// With the blocks of the seeds off and no search of the worker's own,
 	// nothing heals by itself: no brake by default, and one asked for is
 	// refused.
@@ -586,6 +601,25 @@ func TestHealConfig(t *testing.T) {
 			cfg:  healConfig{noCentroidBlocks: true, demandQueries: true, deposit: -1, completeNearest: -1, brakeEvery: 32},
 		},
 		{name: "the first form with the brake", cfg: healConfig{form: healFormCentroids, brakeEvery: 32}, ok: true},
+		{name: "the batch form", cfg: healConfig{completeForm: healCompleteBatch}, ok: true},
+		{
+			name: "the batch form, at its smallest", cfg: healConfig{completeForm: healCompleteBatch, completeReach: 1, completeKeep: 1},
+			ok: true,
+		},
+		{
+			name: "the batch form, at its largest",
+			cfg:  healConfig{completeForm: healCompleteBatch, completeReach: maxHealCompleteReach, completeKeep: maxHealCompleteKeep},
+			ok:   true,
+		},
+		{name: "a reach past the largest", cfg: healConfig{completeForm: healCompleteBatch, completeReach: maxHealCompleteReach + 1}},
+		{name: "kept past the largest", cfg: healConfig{completeForm: healCompleteBatch, completeKeep: maxHealCompleteKeep + 1}},
+		{name: "a negative reach", cfg: healConfig{completeForm: healCompleteBatch, completeReach: -1}},
+		{name: "none kept", cfg: healConfig{completeForm: healCompleteBatch, completeKeep: -1}},
+		{name: "a reach in today's form", cfg: healConfig{completeReach: 256}},
+		{name: "kept in today's form", cfg: healConfig{completeKeep: 64}},
+		{name: "the batch form, the completion off", cfg: healConfig{completeForm: healCompleteBatch, completeNearest: -1}},
+		{name: "the batch form in the first form", cfg: healConfig{form: healFormCentroids, completeForm: healCompleteBatch}},
+		{name: "a form of the completion there is not", cfg: healConfig{completeForm: healCompleteBatch + 1}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -597,6 +631,30 @@ func TestHealConfig(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// The forms of the completion by their names, as the harness of the
+// experiments asks for them (PE_HEAL_COMPLETE): each with its defaults, and a
+// name there is not refused with the config as it was.
+func TestHealCompleteForms(t *testing.T) {
+	t.Parallel()
+	var batch healConfig
+	require.NoError(t, batch.setCompleteForm("batch256"))
+	require.NoError(t, batch.validate())
+	assert.True(t, batch.completesByBatch())
+	assert.Equal(t, DefaultHealCompleteReach, batch.completeReach)
+	assert.Equal(t, DefaultHealCompleteKeep, batch.completeKeep)
+
+	today := healConfig{completeForm: healCompleteBatch, completeReach: 8, completeKeep: 4}
+	require.NoError(t, today.setCompleteForm("16/1"))
+	require.NoError(t, today.validate())
+	assert.False(t, today.completesByBatch())
+	assert.Zero(t, today.completeReach)
+	assert.Zero(t, today.completeKeep)
+
+	unknown := healConfig{completeForm: healCompleteBatch, completeReach: 8}
+	require.Error(t, unknown.setCompleteForm("batch16"))
+	assert.Equal(t, healConfig{completeForm: healCompleteBatch, completeReach: 8}, unknown, "left as it was")
 }
 
 // The two policies of which open posting is the seed of a block first.

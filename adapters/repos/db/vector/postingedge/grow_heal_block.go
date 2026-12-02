@@ -340,8 +340,12 @@ func (h *growHeal) newBlock(kind healKind) *healBlock {
 	b.words, b.dims, b.limit = g.meta.ScanCodeWords, g.meta.Dims, g.meta.Neighbors
 	b.withMembers = g.meta.RowsWithMembers
 	b.keep = h.cfg.keep
-	if kind == healByQuery || kind == healByOwn {
+	switch {
+	case kind == healByQuery || kind == healByOwn:
 		b.keep = h.cfg.demandKeep
+	case kind == healByCompletion && h.cfg.completesByBatch():
+		// The rule of the batch keeps its own number by code (64).
+		b.keep = h.cfg.completeKeep
 	}
 	return b
 }
@@ -386,9 +390,9 @@ func (b *healBlock) wantList(place int32) {
 }
 
 // bestSeed returns the open posting that is the seed of the next block by
-// the policy, among those that are in no block in flight and not among the
-// given ones, and what is kept of it: nil if there is none. The caller holds
-// pickMu.
+// the policy, among those that are not taken (in no block in flight, nor
+// held for a completion that waits for it) and not among the given ones, and
+// what is kept of it: nil if there is none. The caller holds pickMu.
 func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 	var (
 		best   uint32
@@ -398,7 +402,7 @@ func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 		if hp.recent <= 0 || slices.Contains(waiting, p) {
 			continue
 		}
-		if _, busy := h.busy[p]; busy {
+		if h.taken(p) {
 			continue
 		}
 		if bestHP == nil || h.cfg.seed.before(p, hp, best, bestHP) {
@@ -434,7 +438,7 @@ func (h *growHeal) crossedIn(crossed []uint32, q uint32) bool {
 // nextOf returns the next postings open posting p crosses with: of its
 // nearest by the centroid graph, nearest first, the first k it has not
 // crossed with since its last change, and that are not among exclude. taken
-// tells that one of them is in a block in flight; with loose those are
+// tells that one of them is taken (growHeal.taken); with loose those are
 // passed over instead. The nearest of a posting are kept with it, and asked
 // of the graph again, twice as many, when they run out, or when one of them
 // was retired since. The caller holds what a search holds, and pickMu.
@@ -483,7 +487,7 @@ func (h *growHeal) nextOfAsking(ctx context.Context, p uint32, hp *healPosting, 
 			if h.crossedWith(hp, q) {
 				continue
 			}
-			if _, busy := h.busy[q]; busy {
+			if h.taken(q) {
 				if h.cfg.loose {
 					continue
 				}

@@ -44,6 +44,28 @@ import (
 // that wait or are in flight, and their vectors are old with the lists they
 // settled with. One whose block the index changes under is found again from
 // the start.
+//
+// The second form, with the rule of the batch (healCompleteBatch, off by
+// default; simHeal.completeBatch of the simulation, its badly covered as
+// batch=16/1 finds them): who is badly covered is found as above, and each
+// badly covered vector then ranks by code the members of its completeReach
+// (256) nearest postings by the centroid graph, crossed or not (*mine*: the
+// simulation finds them exactly, by the cosine of every centroid), its own
+// posting left out, keeps the completeKeep (64) best and compares them
+// exactly; every pair compared is offered as in the first form. Its own
+// posting is left out (*mine*; the simulation ranks it too, and offers what
+// it keeps of it to the list of the vector while it is still recent, which
+// drops it when it settles): here the vector is old, and an edge never leads
+// into its own posting. What goes into which list is as in the first form,
+// inverse edges with it.
+//
+// A block of that form takes some 256 postings, where one of the first form
+// takes a few: with the blocks of the seeds in flight next to it, they are
+// all free almost never. So one that waits for its postings holds them
+// (reserve, *mine*): no new block of a seed takes them, and it takes them
+// once the blocks in flight on them are applied. It is the order of the
+// first form, where a worker takes the completions before anything else,
+// kept for blocks that wide.
 
 // healDetectStep is how many vectors a completion checks in one hold of the
 // index.
@@ -62,14 +84,18 @@ type healCompletion struct {
 	vecs [][]float32
 	ests []codeEstimator
 	// Once detected (detected, checked of docs so far): bad has the badly
-	// covered vectors, by their place in docs, missing the postings missing
-	// for each, and posts the postings of its block, the postings of the
-	// badly covered first and then those missing.
+	// covered vectors, by their place in docs, missing the postings each
+	// ranks the members of (those missing for it, or with the rule of the
+	// batch its reach), and posts the postings of its block, the postings of
+	// the badly covered first and then those they rank.
 	detected bool
 	checked  int
 	bad      []int32
 	missing  [][]uint32
 	posts    []uint32
+	// reserving tells that it waits for its postings and holds them
+	// (growHeal.reserve).
+	reserving bool
 }
 
 // settledForCompletion queues the vectors of a posting that settled to be
@@ -99,7 +125,9 @@ func (h *growHeal) forgetCompleting(docID uint32) {
 		c.docs = slices.Delete(c.docs, at, at+1)
 		c.vecs = slices.Delete(c.vecs, at, at+1)
 		c.ests = slices.Delete(c.ests, at, at+1)
-		// What was found of the others is found again.
+		// What was found of the others is found again, and what it held for
+		// that is let go.
+		h.unreserve(c)
 		c.detected, c.checked, c.bad, c.missing, c.posts = false, 0, c.bad[:0], c.missing[:0], c.posts[:0]
 	}
 	for _, c := range h.completions {
@@ -138,10 +166,11 @@ func (h *growHeal) pickCompletion(clock *healClock) *healBlock {
 	return nil
 }
 
-// claimCompletion has the block of a detected completion take its postings.
-// The caller holds pickMu, and the postings are free.
+// claimCompletion has the block of a detected completion take its postings,
+// which it holds no more. The caller holds pickMu, and the postings are free.
 func (h *growHeal) claimCompletion(b *healBlock) {
 	g := h.g
+	h.unreserve(b.task)
 	b.posts = append(b.posts[:0], b.task.posts...)
 	b.change = resized(b.change, len(b.posts))
 	clear(b.change)
@@ -152,16 +181,22 @@ func (h *growHeal) claimCompletion(b *healBlock) {
 }
 
 // requeue puts the completion of a block back in line, at its head: it was
-// not done. found tells whether what was detected of it still holds.
+// not done. found tells whether what was detected of it still holds: then,
+// in the batch form, it waits for its postings holding them (reserve).
 func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)
+	if len(c.docs) == 0 || !found {
+		h.unreserve(c)
+	}
 	if len(c.docs) == 0 {
 		return
 	}
 	if !found {
 		c.detected, c.checked, c.bad, c.missing, c.posts = false, 0, c.bad[:0], c.missing[:0], c.posts[:0]
+	} else if c.detected {
+		h.reserve(c)
 	}
 	h.completions = slices.Insert(h.completions, 0, c)
 }
@@ -171,6 +206,63 @@ func (h *growHeal) completed(c *healCompletion) {
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)
+	h.unreserve(c)
+}
+
+// reserve has a detected completion of the batch form, which waits for its
+// postings, hold them: no new block of a seed takes one of them (taken) until
+// it takes them itself (claimCompletion), or lets them go because what was
+// found of it is found again (requeueCompletion, forgetCompleting). In
+// today's form it holds nothing. The caller holds pickMu.
+func (h *growHeal) reserve(c *healCompletion) {
+	if c.reserving || !h.cfg.completesByBatch() {
+		return
+	}
+	if h.reserved == nil {
+		h.reserved = make(map[uint32]int32)
+	}
+	c.reserving = true
+	for _, p := range c.posts {
+		h.reserved[p]++
+	}
+}
+
+// unreserve lets go of what a completion holds, if anything. The caller
+// holds pickMu.
+func (h *growHeal) unreserve(c *healCompletion) {
+	if !c.reserving {
+		return
+	}
+	c.reserving = false
+	for _, p := range c.posts {
+		if n := h.reserved[p] - 1; n > 0 {
+			h.reserved[p] = n
+		} else {
+			delete(h.reserved, p)
+		}
+	}
+}
+
+// taken tells whether a new block of a seed may not take posting q: it is in
+// a block in flight, or held for a completion that waits for it. The caller
+// holds pickMu.
+func (h *growHeal) taken(q uint32) bool {
+	if _, busy := h.busy[q]; busy {
+		return true
+	}
+	_, held := h.reserved[q]
+	return held
+}
+
+// anyTaken tells whether one of the postings is taken. The caller holds
+// pickMu.
+func (h *growHeal) anyTaken(posts []uint32) bool {
+	for _, q := range posts {
+		if h.taken(q) {
+			return true
+		}
+	}
+	return false
 }
 
 // healMissing returns, of the nearest postings of a vector, those missing:
@@ -188,10 +280,25 @@ func healMissing(nearest []uint64, own, settled uint32, live func(q uint32) bool
 	return into
 }
 
+// healReach returns, of the nearest postings of a vector, those whose members
+// a badly covered vector ranks with the rule of the batch: every one that is
+// live, crossed or not, but its own posting, each once.
+func healReach(nearest []uint64, own uint32, live func(q uint32) bool, into []uint32) []uint32 {
+	for _, e := range nearest {
+		q := uint32(e)
+		if q == own || !live(q) || slices.Contains(into, q) {
+			continue
+		}
+		into = append(into, q)
+	}
+	return into
+}
+
 // detectSome checks up to the given number of the vectors of a completion
 // that are not checked yet, and tells whether all are: its exact vector,
 // kept or read, the nearest postings the centroid graph gives it, and those
-// missing. The caller holds what a search holds.
+// missing; with the rule of the batch, for one that is badly covered, its
+// reach too. The caller holds what a search holds.
 func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err error) {
 	h := b.h
 	g := h.g
@@ -234,6 +341,16 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 		}
 		b.stats.CompleteBad++
 		h.markBad(docID)
+		if h.cfg.completesByBatch() {
+			// The rule of the batch: the members of its nearest postings,
+			// crossed or not, but its own.
+			reach, err := g.st.centroids.nearest(ctx, c.vecs[at], h.cfg.completeReach)
+			if err != nil {
+				return false, errors.Wrapf(err, "the %d nearest postings of doc %d", h.cfg.completeReach, docID)
+			}
+			b.stats.CompleteReachGraph++
+			missing = healReach(reach, own, live, missing[:0])
+		}
 		c.bad = append(c.bad, int32(at))
 		c.missing = append(c.missing, missing)
 		if !slices.Contains(c.posts, own) {
@@ -243,7 +360,7 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 	if c.checked < len(c.docs) {
 		return false, nil
 	}
-	// The postings of the badly covered first, then those missing.
+	// The postings of the badly covered first, then those they rank.
 	for _, missing := range c.missing {
 		for _, q := range missing {
 			if !slices.Contains(c.posts, q) {
@@ -314,12 +431,26 @@ func (b *healBlock) prepareCompletion() {
 func (b *healBlock) offerCompletion() error {
 	clock := time.Now()
 	defer func() { b.stats.OfferTime += time.Since(clock) }()
+	hook := b.h.cfg.onComplete
+	var (
+		scanned, keptIDs []uint32
+		keptDists        []float32
+	)
 	for r, la := range b.rankers {
 		vector := b.vector(la)
+		if hook != nil {
+			scanned, keptIDs, keptDists = scanned[:0], keptIDs[:0], keptDists[:0]
+			for _, t := range b.scanPosts[b.scanStart[r]:b.scanStart[r+1]] {
+				scanned = append(scanned, b.posts[t])
+			}
+		}
 		for _, lb := range b.kept[b.keptStart[r]:b.keptStart[r+1]] {
 			dist, err := b.provider.SingleDist(vector, b.vector(lb))
 			if err != nil {
 				return errors.Wrapf(err, "the distance from doc %d to doc %d", b.doc[la], b.doc[lb])
+			}
+			if hook != nil {
+				keptIDs, keptDists = append(keptIDs, b.doc[lb]), append(keptDists, dist)
 			}
 			b.stats.ExactDistances++
 			b.stats.CompleteExact++
@@ -341,6 +472,9 @@ func (b *healBlock) offerCompletion() error {
 					}
 				}
 			}
+		}
+		if hook != nil {
+			hook(b.doc[la], scanned, keptIDs, keptDists)
 		}
 	}
 	return nil
