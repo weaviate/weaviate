@@ -91,7 +91,7 @@ func sameBaseURL(a, b string) bool {
 		ua.EscapedFragment() == ub.EscapedFragment()
 }
 
-// disallowedIPv4Prefixes holds the special-purpose ranges checkIPAllowed
+// disallowedIPv4Prefixes holds the special-purpose ranges internalRange
 // refuses that no net.IP predicate covers.
 var disallowedIPv4Prefixes = []struct {
 	prefix netip.Prefix
@@ -112,43 +112,51 @@ var nat64Prefixes = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
-// checkIPAllowed returns an error saying why ip is refused when it is the local
-// host, an internal network or a special-purpose range. The dial guard also
-// calls it on the resolved IP, which defeats DNS rebinding.
-func checkIPAllowed(ip net.IP) error {
+// internalRange names the refused range ip is in, such as "a private address",
+// or returns "" when ip is allowed. The name carries no address, so it can
+// describe a DNS answer without revealing it.
+func internalRange(ip net.IP) string {
 	switch {
 	case ip.IsLoopback():
-		return fmt.Errorf("%s is a loopback address", ip)
+		return "a loopback address"
 	case ip.IsPrivate():
-		return fmt.Errorf("%s is a private address", ip)
+		return "a private address"
 	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
-		return fmt.Errorf("%s is a link-local address", ip)
+		return "a link-local address"
 	case ip.IsMulticast():
-		return fmt.Errorf("%s is a multicast address", ip)
+		return "a multicast address"
 	case ip.IsUnspecified():
-		return fmt.Errorf("%s is the unspecified address", ip)
+		return "the unspecified address"
 	}
-	// AddrFromSlice converts ip to a netip.Addr for the prefix checks. It fails
-	// only for a malformed IP of neither 4 nor 16 bytes, which is refused.
+	// Fails only for a malformed IP of neither 4 nor 16 bytes.
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
-		return fmt.Errorf("%s is not a valid IP address", ip)
+		return "a malformed IP address"
 	}
 	// net.ParseIP returns IPv4 as 16 bytes, which no IPv4 prefix contains.
 	addr = addr.Unmap()
 	for _, prefix := range nat64Prefixes {
 		if prefix.Contains(addr) {
 			b := addr.As16()
-			if err := checkIPAllowed(net.IP(b[12:])); err != nil {
-				return fmt.Errorf("NAT64 address %s: %w", addr, err)
+			if r := internalRange(net.IP(b[12:])); r != "" {
+				return "a NAT64 address of " + r
 			}
-			return nil
+			return ""
 		}
 	}
 	for _, r := range disallowedIPv4Prefixes {
 		if r.prefix.Contains(addr) {
-			return fmt.Errorf("%s is in %s, the %s", addr, r.prefix, r.name)
+			return fmt.Sprintf("an address in %s, the %s", r.prefix, r.name)
 		}
+	}
+	return ""
+}
+
+// checkIPAllowed is internalRange as an error naming ip. The dial guard also
+// calls it on the resolved IP, which defeats DNS rebinding.
+func checkIPAllowed(ip net.IP) error {
+	if r := internalRange(ip); r != "" {
+		return fmt.Errorf("%s is %s", ip, r)
 	}
 	return nil
 }
@@ -205,8 +213,9 @@ func ValidateBaseURL(baseURL string) error {
 	}
 	for _, addr := range addrs {
 		if ip := net.ParseIP(addr); ip != nil {
-			if err := checkIPAllowed(ip); err != nil {
-				return fmt.Errorf("baseURL cannot target internal addresses: %s: %w", host, err)
+			// The answer stays out: a query caller must not learn internal addresses.
+			if r := internalRange(ip); r != "" {
+				return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to %s", host, r)
 			}
 		}
 	}
