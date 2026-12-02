@@ -33,11 +33,17 @@ import (
 // aliasSchemaGetter lets tests exercise beacons that name a collection alias.
 type aliasSchemaGetter struct {
 	*fakeSchemaGetter
-	aliases map[string]string
+	aliases     map[string]string
+	schemaReads int
 }
 
 func (a *aliasSchemaGetter) ResolveAlias(alias string) string {
 	return a.aliases[alias]
+}
+
+func (a *aliasSchemaGetter) GetSchemaSkipAuth() schema.Schema {
+	a.schemaReads++
+	return a.fakeSchemaGetter.GetSchemaSkipAuth()
 }
 
 func newAliasSchemaGetter(classNames []string, aliases map[string]string) *aliasSchemaGetter {
@@ -70,6 +76,8 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 		// empty means the check must not call the authorizer at all
 		expectResources []string
 		expectParseErr  bool
+		// skipsSchemaRead means the check must not copy the schema
+		skipsSchemaRead bool
 	}{
 		{
 			name:      "nil nearObject",
@@ -86,14 +94,17 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			className:  "Books",
 		},
 		{
-			name:       "same-collection beacon is covered by the query authorization",
-			nearObject: &searchparams.NearObject{Beacon: "weaviate://localhost/Books/" + anchorID.String()},
-			className:  "Books",
+			name:            "same-collection beacon is covered by the query authorization",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Books/" + anchorID.String()},
+			className:       "Books",
+			skipsSchemaRead: true,
 		},
 		{
-			name:       "same-collection beacon in different casing resolves to the same index",
-			nearObject: &searchparams.NearObject{Beacon: "weaviate://localhost/bOoKs/" + anchorID.String()},
-			className:  "Books",
+			name:            "same-collection beacon in different casing resolves to the same index",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/bOoKs/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books"},
+			skipsSchemaRead: true,
 		},
 		{
 			name:            "cross-collection beacon requires read on the target object",
@@ -187,6 +198,9 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			if tc.skipsSchemaRead {
+				assert.Zero(t, schemaGetter.schemaReads)
+			}
 			if len(tc.expectResources) == 0 {
 				assert.Empty(t, authorizer.Calls())
 				return
