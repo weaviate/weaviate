@@ -247,8 +247,11 @@ func TestPersistentHealsTheBadlyConnected(t *testing.T) {
 // The holes of a list are those the cleanup of the deleted vectors leaves:
 // an edge it takes out without finding a substitute for it. So with a third
 // of the index deleted and taken out, every old vector has as many holes as
-// edges it lost for good; the queries that follow hand over what they load,
-// and the lists that lost a quarter fill their holes from it.
+// edges it lost for good, but for those a merge of the cleanup moved, which
+// are recent again and fill their lists by their crossings, as any recent
+// vector: their holes are counted apart (RequeuedHoles). Once those settled,
+// the queries that follow hand over what they load, and the lists that lost
+// a quarter fill their holes from it.
 func TestPersistentHealFillsTheHolesTheCleanupLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
@@ -276,11 +279,19 @@ func TestPersistentHealFillsTheHolesTheCleanupLeaves(t *testing.T) {
 		}
 		return lists, total
 	}
-	holed, left := holes()
-	require.Equal(t, g.cleaned.Without, left, "a hole for every edge the cleanup took out without a substitute")
-	require.Positive(t, left, "edges the cleanup found no substitute for")
+	_, left := holes()
 	stats, _ := f.index.healStats()
+	require.Equal(t, g.cleaned.Without, left+int(stats.RequeuedHoles), "a hole for every edge the cleanup took out "+
+		"without a substitute: of the old lists, and of those made recent again by a merge")
+	require.Positive(t, left, "edges the cleanup found no substitute for")
+	// Those made recent again settle, with no query: their posting crosses as
+	// any open one. What is left is holes of old lists.
+	f.healed(t, "the merged members settled")
+	holed, left := holes()
+	require.Positive(t, left)
+	stats, _ = f.index.healStats()
 	require.Equal(t, holed, stats.HoledLists)
+	filledBefore := stats.HolesFilled
 	before := f.healView(t)
 
 	for docID := uint64(1); docID < total; docID += 3 {
@@ -291,18 +302,19 @@ func TestPersistentHealFillsTheHolesTheCleanupLeaves(t *testing.T) {
 	require.NoError(t, err)
 	stats, _ = f.index.healStats()
 	_, after := holes()
+	filled := stats.HolesFilled - filledBefore
 	require.Positive(t, stats.DemandBad, "badly connected vectors that ranked")
-	require.Positive(t, stats.HolesFilled)
-	require.EqualValues(t, left-after, stats.HolesFilled, "a hole less for every one filled")
+	require.Positive(t, filled)
+	require.EqualValues(t, left-after, filled, "a hole less for every one filled")
 	view := f.healView(t)
 	grown := 0
 	for docID, edges := range view.edges {
 		require.LessOrEqual(t, len(edges), g.meta.Neighbors, "doc %d", docID)
 		grown += len(edges) - len(before.edges[docID])
 	}
-	require.EqualValues(t, stats.HolesFilled, grown, "an edge more for every hole filled")
+	require.EqualValues(t, filled, grown, "an edge more for every hole filled")
 	f.covered(t, "with holes filled")
 	f.healChecked(t, "with holes filled")
 	t.Logf("%d vectors taken out: %d edges without a substitute in %d lists; %d badly connected vectors ranked, %d holes filled, "+
-		"%d tried in vain, %d holes left", len(gone), left, holed, stats.DemandBad, stats.HolesFilled, stats.DemandTried, after)
+		"%d tried in vain, %d holes left", len(gone), left, holed, stats.DemandBad, filled, stats.DemandTried, after)
 }

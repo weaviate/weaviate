@@ -42,6 +42,18 @@ func cameInMemory(h *growHeal, p, docID uint32) {
 	h.cameIn(p, docID, 1, nil)
 }
 
+// mergedInMemory has the healing note in memory a merge that moved the given
+// members into posting target, of which those of requeue were old and held:
+// their bytes are recent with their lists kept, as growHeal.merged writes
+// them, and then what it keeps in memory (mergedIn). It returns how many were
+// made recent again.
+func mergedInMemory(h *growHeal, target uint32, moved []uint64, requeue ...uint64) int {
+	for _, docID := range requeue {
+		h.state[docID] = healRecentBit | healKeptBit
+	}
+	return h.mergedIn(target, moved, 1)
+}
+
 // What a half of a split takes of what its parent crossed, journey by journey
 // (B3 of the code check of the diagnosis; the journey through the index is
 // TestPersistentHealHalvesKeepWhatTheirParentCrossed). Posting 1 is split
@@ -199,11 +211,12 @@ func TestHealHalvesAfterAMergeThatBroughtRecentVectors(t *testing.T) {
 	h.live = 4
 	cameInMemory(h, 1, 5)
 	crossedInMemory(h, 1, 2)
-	// Vector 6 was recent in posting 4, which the cleanup merges into 1.
+	// Vector 6 was recent in posting 4, which the cleanup merges into 1; 7
+	// was old there, and is made recent again.
 	cameInMemory(h, 4, 6)
 	crossedInMemory(h, 4, 2, 3)
 	delete(h.postings, 4)
-	h.merged(1, []uint64{6, 7})
+	require.Equal(t, 1, mergedInMemory(h, 1, []uint64{6, 7}, 7))
 	require.Empty(t, h.postings[1].crossed, "the posting that received recent vectors has changed")
 	h.split(1, 10, &[2][]uint64{{5, 8}, {6, 7}})
 	assert.Equal(t, []uint32{2}, h.postings[10].crossed, "the half of its own recent vector")

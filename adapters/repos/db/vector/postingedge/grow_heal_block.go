@@ -224,6 +224,9 @@ type healBlock struct {
 	dp    diskPosting
 	raw   []byte
 	top   topK
+	// requeuedOnly tells a block of a seed, applied, whose recent vectors were
+	// all made recent again by a merge (countRequeued).
+	requeuedOnly bool
 
 	// What the fast path keeps from block to block (grow_heal_kept.go), off
 	// with healConfig.noFastPath: memberTable and extraTable are memberAt and
@@ -361,6 +364,7 @@ func (b *healBlock) reset() {
 	b.task = nil
 	b.scanStart, b.scanPosts = b.scanStart[:0], b.scanPosts[:0]
 	b.stats = growHealStats{}
+	b.requeuedOnly = false
 	b.clock, b.readFor = nil, healReadToRank
 	b.preN = 0
 }
@@ -852,21 +856,32 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 				switch {
 				case b.kind == healByCompletion:
 					// It ranks in no completion: whether it takes an offer is told
-					// by whether it entered a crossing (healIsFirst).
-					if r == nil || !r.entered() {
+					// by whether it entered a crossing (healIsFirst), or keeps the
+					// list it had as an old vector.
+					if r == nil || (!r.entered() && !r.keeps) {
 						flag |= healIsFirst
 					}
 				case b.byCode():
 					if r == nil || r.dep == nil {
-						// Its first crossing: it starts from nothing, and its
-						// provisional list goes.
-						flag |= healIsFirst
+						// Its first crossing: its deposit starts from nothing,
+						// and the provisional list of an arrival goes. The list a
+						// vector made recent again by a merge keeps stays, and is
+						// read with its deposit when its posting settles.
+						if r == nil || !r.keeps {
+							flag |= healIsFirst
+						}
 						dep = &healDeposit{ids: make([]uint32, 0, h.cfg.deposit), dists: make([]float32, 0, h.cfg.deposit)}
 					} else if fast {
 						// Copied when the crossing changes it, if it does.
 						dep, own = r.dep, false
 					} else {
 						dep = r.dep.clone(h.cfg.deposit)
+					}
+				case r != nil && r.keeps && r.cand == nil:
+					// The first crossing of a vector a merge made recent again:
+					// its nearest start from the list it kept.
+					if cand, err = b.fromDisk(p, docID, dp.edgesOfMember(i)); err != nil {
+						return false, err
 					}
 				case r == nil || r.cand == nil:
 					// Its first crossing: it starts from nothing, and its
@@ -1719,6 +1734,7 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			g.listSeq[p] = g.seq
 		}
 	}
+	h.countRequeued(b)
 	keeps := h.cfg.keeps()
 	for at, docID := range b.doc {
 		place := int32(at)
@@ -1763,6 +1779,40 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 		err = h.demanded(b)
 	}
 	return completion, err
+}
+
+// countRequeued counts, of a block applied, the vectors a merge made recent
+// again that ranked in it (growHeal.merged), and whether its seed held only
+// such recent vectors: a block only the merges brought. The caller writes
+// alone, before the block settles anything.
+func (h *growHeal) countRequeued(b *healBlock) {
+	ranked := 0
+	for _, place := range b.rankers {
+		if r := h.recents[b.doc[place]]; r != nil && r.keeps && b.flag[place]&healIsRecent != 0 {
+			ranked++
+		}
+	}
+	if ranked > 0 {
+		b.stats.RequeuedBlocks++
+		b.stats.RequeuedRanked += int64(ranked)
+	}
+	if b.kind != healByCentroid {
+		return
+	}
+	recent := 0
+	for place := b.start[0]; place < b.start[1]; place++ {
+		if b.flag[place]&(healIsRecent|healIsGone) != healIsRecent {
+			continue
+		}
+		if r := h.recents[b.doc[place]]; r == nil || !r.keeps {
+			return
+		}
+		recent++
+	}
+	if recent > 0 {
+		b.requeuedOnly = true
+		b.stats.RequeuedOnlyBlocks++
+	}
 }
 
 // cross notes that the posting crossed with posting q, at the change it has.
@@ -1938,6 +1988,10 @@ func (h *growHeal) done(b *healBlock) {
 	h.pickMu.Unlock()
 	// What it read with no lock held and did not come to use.
 	b.dropPlan()
+	if b.requeuedOnly {
+		s := &b.stats
+		s.RequeuedOnlyTime = s.PickTime + s.LoadTime + s.RankTime + s.OfferTime + s.ApplyTime
+	}
 	clock.lap(healComputeFree)
 	h.statsMu.Lock()
 	clock.lap(healWaitStats)

@@ -37,6 +37,12 @@ const (
 	healTriedBit   = 1 << 1
 	healHolesShift = 2
 	healMaxHoles   = 63
+	// healKeptBit, with healRecentBit, tells a recent vector whose list is the
+	// one it had as an old vector, which its crossings start from and do not
+	// drop: a member a merge moved into another posting and made recent again
+	// (growHeal.merged). It is the bit of healTriedBit, which only an old
+	// vector has.
+	healKeptBit = healTriedBit
 
 	// DefaultHealBlock is how many postings a block of the centroids has, its
 	// seed with them, in the form as first written (healFormCentroids), and
@@ -600,6 +606,12 @@ type healRecent struct {
 	// the change the merge made, and one that was recent when the index
 	// opened at the change its posting opened with.
 	since uint64
+	// keeps tells a vector a merge made recent again (growHeal.merged): its
+	// list is the one it had as an old vector, with exact distances, which it
+	// keeps as an arrival does not keep its provisional list. Its first
+	// crossing starts from it and leaves it on disk, and its posting reads it
+	// with its deposit when it settles. Its byte has healKeptBit.
+	keeps bool
 }
 
 // entered tells whether a recent vector entered a crossing: its provisional

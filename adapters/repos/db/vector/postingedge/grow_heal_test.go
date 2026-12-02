@@ -22,7 +22,8 @@ import (
 // checkHeal checks what an index that heals by blocks keeps of its healing,
 // with nothing running next to it and no block in flight: the bytes in
 // memory are those of the file; every recent vector is held, not marked
-// deleted and counted in its posting, which is open; the notices are of
+// deleted and counted in its posting, which is open, and keeps its list if
+// and only if its byte tells so (healKeptBit); the notices are of
 // recent vectors that have not entered a crossing, held by vectors of the
 // index, and counted by posting; and the lists with holes that wait are
 // counted by posting.
@@ -82,11 +83,15 @@ func (g *growIndex) checkHeal() error {
 		}
 		switch {
 		case b&healRecentBit != 0:
-			if b != healRecentBit {
+			if b&^healKeptBit != healRecentBit {
 				return errors.Errorf("doc %d is recent, and its byte %#x tells more", docID, b)
 			}
-			if h.recents[uint32(docID)] == nil {
+			r := h.recents[uint32(docID)]
+			if r == nil {
 				return errors.Errorf("doc %d is recent, and nothing is kept of it", docID)
+			}
+			if r.keeps != (b&healKeptBit != 0) {
+				return errors.Errorf("doc %d keeps its list %t, and its byte %#x", docID, r.keeps, b)
 			}
 			recent[postingOf[docID]]++
 			recents++

@@ -140,6 +140,17 @@ func (b *healBrake) arrived(admitted bool, recent int) {
 	}
 }
 
+// requeued notes the recent vectors now, once a merge made some recent again
+// (growHeal.merged): nobody let them in, and they are no arrivals. They are
+// what the backlog the brake reads holds, as many as the merges bring: the
+// postings merged away are small.
+func (b *healBrake) requeued(recent int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recent = recent
+	b.mostSeen = max(b.mostSeen, recent)
+}
+
 // healed notes the recent vectors now, once some became old.
 func (b *healBrake) healed(recent int) {
 	b.mu.Lock()

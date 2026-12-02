@@ -296,6 +296,23 @@ type growHealStats struct {
 	KeptMisses   int64 `json:"keptMisses"`
 	KeptVerified int64 `json:"keptVerified"`
 
+	// The merges of the cleanup (growHeal.merged): those the healing was told
+	// of, and the members that came from the posting merged away old and held,
+	// made recent again (requeued) as an arrival is, and the holes their
+	// lists had, which their crossings fill as those of any recent vector. The
+	// blocks applied in which one of them ranked, and how many ranked in
+	// those; the blocks of a seed whose recent vectors were all requeued ones,
+	// which only the merges brought, and how long they took, from their pick
+	// to their apply; and the requeued vectors that became old.
+	Merges             int64         `json:"merges"`
+	Requeued           int64         `json:"requeued"`
+	RequeuedHoles      int64         `json:"requeuedHoles"`
+	RequeuedBlocks     int64         `json:"requeuedBlocks"`
+	RequeuedRanked     int64         `json:"requeuedRanked"`
+	RequeuedOnlyBlocks int64         `json:"requeuedOnlyBlocks"`
+	RequeuedOnlyTime   time.Duration `json:"requeuedOnlyNs"`
+	RequeuedHealed     int64         `json:"requeuedHealed"`
+
 	// Workers is what the workers and the callers that cross blocks counted
 	// of themselves (grow_heal_timing.go): not of the blocks, and filled by
 	// Persistent.healStats.
@@ -452,6 +469,10 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.KeptSeedHits += o.KeptSeedHits
 	s.KeptMisses += o.KeptMisses
 	s.KeptVerified += o.KeptVerified
+	s.RequeuedBlocks += o.RequeuedBlocks
+	s.RequeuedRanked += o.RequeuedRanked
+	s.RequeuedOnlyBlocks += o.RequeuedOnlyBlocks
+	s.RequeuedOnlyTime += o.RequeuedOnlyTime
 }
 
 // healRecord is what a query handed over: the postings its search loaded
@@ -647,7 +668,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 			hp := h.open(p)
 			hp.recent++
 			hp.oldest = now
-			h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change}
+			h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change, keeps: b&healKeptBit != 0}
 			h.line = append(h.line, uint32(docID))
 			h.demand.Add(1)
 		} else if healWaits(b) {
@@ -674,6 +695,10 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 				continue
 			}
 			r.left = lists[i]
+			if r.keeps {
+				// The list a merge left it with, as the merge noticed it.
+				r.left = h.leftOf(p, lists[i])
+			}
 			h.notice(uint32(docID), r.left)
 		}
 	}
@@ -1088,7 +1113,13 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 	if h.state[docID]&healRecentBit == 0 {
 		return nil
 	}
-	h.dropNotices(docID, h.recents[docID])
+	r := h.recents[docID]
+	if r != nil && r.keeps {
+		h.statsMu.Lock()
+		h.stats.RequeuedHealed++
+		h.statsMu.Unlock()
+	}
+	h.dropNotices(docID, r)
 	delete(h.recents, docID)
 	if h.brake != nil {
 		h.brake.healed(len(h.recents))
@@ -1264,29 +1295,123 @@ func (h *growHeal) inherit(hp, parent *healPosting, members []uint64) {
 }
 
 // merged notes that the given members of posting p, which was retired, are
-// in posting target now: it is open if they brought recent vectors, and has
-// changed; those came into it with the change.
-func (h *growHeal) merged(target uint32, moved []uint64) {
-	recent, oldest, noticed, holed := h.count(moved)
-	if recent > 0 {
-		hp := h.open(target)
-		hp.recent += recent
-		if hp.oldest == 0 || oldest < hp.oldest {
-			hp.oldest = oldest
-		}
-		h.changed(hp)
-		for _, docID := range moved {
-			if r := h.recents[uint32(docID)]; r != nil && h.state[docID]&healRecentBit != 0 {
-				r.since = hp.change
-			}
-		}
-	}
+// in posting target now, with their lists of edges (lists[i], that of
+// moved[i]), and writes, with the step that runs, the bytes it changes.
+//
+// They came into target at one change of it. Whoever crossed with target
+// before, directly or by the lineage of the splits, and not with p, has not
+// met them: its recent vectors never ranked them, nor did they get those as
+// inverse edges, and it still counts target as crossed, as a completion that
+// waits does. So every member that came old and that the index holds is made
+// recent again, as an arrival is (the user's order on the block-healing
+// investigation, amendment 5): its byte, what is kept of it, a notice with
+// each vector of its list the index holds outside target, the line, and the
+// count of the brake. target is open with them and has changed, and its
+// blocks cross it, with them ranking, against the postings their votes take,
+// every pair offered to the lists of the two: whoever had crossed with target
+// meets them from target's side, as it meets any vector that arrives in it.
+//
+// Unlike the provisional list of an arrival, the list of such a member is the
+// one it had, with exact distances: it keeps it (healRecent.keeps,
+// healKeptBit). Its crossings start from it, leave it on disk until its
+// posting settles, and then read it with its deposit, keeping the nearest:
+// an edge goes only for a nearer one, or because it leads into target, where
+// it is no edge. The members that came recent stay so, and came with the
+// change too. Those marked deleted stay as they are: nobody is given an edge
+// to them.
+func (h *growHeal) merged(target uint32, moved []uint64, lists [][]uint32) error {
+	g := h.g
+	// What the members hold of the healing goes with them, before a byte
+	// changes: the notices they hold, and the holes that wait.
+	_, _, noticed, holed := h.count(moved)
 	if noticed > 0 {
 		h.noticedIn[target] += noticed
 	}
 	if holed > 0 {
 		h.holedIn[target] += holed
 	}
+	requeue := make([]int, 0, len(moved))
+	holes := 0
+	for i, docID := range moved {
+		if h.state[docID]&healRecentBit != 0 || !g.holds(docID) {
+			continue
+		}
+		holes += healHoles(h.state[docID])
+		if err := h.set(uint32(docID), healRecentBit|healKeptBit); err != nil {
+			return err
+		}
+		requeue = append(requeue, i)
+	}
+	h.mergedIn(target, moved, h.cfg.now().UnixNano())
+	for _, i := range requeue {
+		docID := uint32(moved[i])
+		r := h.recents[docID]
+		r.left = h.leftOf(target, lists[i])
+		h.notice(docID, r.left)
+	}
+	if len(requeue) > 0 {
+		h.pickMu.Lock()
+		for _, i := range requeue {
+			h.line = append(h.line, uint32(moved[i]))
+		}
+		h.pickMu.Unlock()
+		if h.brake != nil {
+			h.brake.requeued(len(h.recents))
+		}
+	}
+	h.statsMu.Lock()
+	h.stats.Merges++
+	h.stats.Requeued += int64(len(requeue))
+	h.stats.RequeuedHoles += int64(holes)
+	h.statsMu.Unlock()
+	return nil
+}
+
+// mergedIn is merged in memory, once the bytes are written: every member that
+// came recent, those that were and those made recent again (whose byte is
+// recent and of which nothing is kept yet), makes target open, and came with
+// its change; of those made recent again, at the clock's now, it keeps that
+// they keep their lists. It returns how many it made recent again.
+func (h *growHeal) mergedIn(target uint32, moved []uint64, now int64) int {
+	recent, oldest, _, _ := h.count(moved)
+	if recent == 0 {
+		return 0
+	}
+	hp := h.open(target)
+	hp.recent += recent
+	h.changed(hp)
+	requeued := 0
+	for _, docID := range moved {
+		if h.state[docID]&healRecentBit == 0 {
+			continue
+		}
+		if r := h.recents[uint32(docID)]; r != nil {
+			r.since = hp.change
+			continue
+		}
+		h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change, keeps: true}
+		requeued++
+	}
+	if requeued > 0 && (oldest == 0 || now < oldest) {
+		oldest = now
+	}
+	if oldest != 0 && (hp.oldest == 0 || oldest < hp.oldest) {
+		hp.oldest = oldest
+	}
+	return requeued
+}
+
+// leftOf returns the vectors of a list of a vector of posting p that the
+// index holds outside p: those a notice of it goes to.
+func (h *growHeal) leftOf(p uint32, list []uint32) []uint32 {
+	g := h.g
+	left := make([]uint32, 0, len(list))
+	for _, u := range list {
+		if g.holds(uint64(u)) && g.st.side.postingOf[u] != p {
+			left = append(left, u)
+		}
+	}
+	return left
 }
 
 // retired notes that a posting holds no member any more, the cleanup of the

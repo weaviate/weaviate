@@ -772,12 +772,14 @@ func (c *growClean) join(p, target uint32) error {
 	}
 	words := g.meta.ScanCodeWords
 	members := make([][]byte, len(c.dp.docIDs))
+	movedLists := make([][]uint32, len(c.dp.docIDs))
 	for i, docID := range c.dp.docIDs {
 		list, found := byDoc[docID]
 		if !found {
 			return errors.Errorf("doc %d, a member of posting %d, has no list of edges", docID, p)
 		}
 		members[i] = growMemberValue(docID, c.dp.codes[i*words:(i+1)*words])
+		movedLists[i] = list
 		intoIDs, intoLists = append(intoIDs, docID), append(intoLists, list)
 	}
 	// A write of the index: the members of p are in another posting after it.
@@ -840,7 +842,10 @@ func (c *growClean) join(p, target uint32) error {
 	// The vectors that came may be marked, as its own may.
 	g.remarkPosting(target, intoIDs)
 	if g.heal != nil {
-		g.heal.merged(target, c.dp.docIDs)
+		// Its members are recent again in target, with their lists.
+		if err := g.heal.merged(target, c.dp.docIDs, movedLists); err != nil {
+			return err
+		}
 	}
 	g.meta.Merges++
 	c.received[target] = true
