@@ -120,14 +120,19 @@ func (s *MCPServer) registerToolFilter() {
 func (s *MCPServer) registerOperationalModeCheck(operationalMode *runtime.DynamicValue[string]) {
 	server.WithToolHandlerMiddleware(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+			var err error
 			write := s.writeToolNames[req.Params.Name]
 			switch mode := operationalMode.Get(); {
 			case write && mode == config.READ_ONLY:
-				return mcplib.NewToolResultError(config.ErrReadOnlyModeEnabled.Error()), nil
+				err = config.ErrReadOnlyModeEnabled
 			case write && mode == config.SCALE_OUT:
-				return mcplib.NewToolResultError(config.ErrScaleOutModeEnabled.Error()), nil
+				err = config.ErrScaleOutModeEnabled
 			case !write && mode == config.WRITE_ONLY:
-				return mcplib.NewToolResultError(config.ErrWriteOnlyModeEnabled.Error()), nil
+				err = config.ErrWriteOnlyModeEnabled
+			}
+			if err != nil {
+				s.metrics.ObserveRejected(req.Params.Name)
+				return mcplib.NewToolResultError(err.Error()), nil
 			}
 			return next(ctx, req)
 		}
