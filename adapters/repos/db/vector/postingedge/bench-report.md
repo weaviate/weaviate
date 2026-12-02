@@ -8486,6 +8486,59 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **La corrida, lanzada a las 06:43:22,** con el Mac 69 743 s sin uso.
 
+#### Sanado por bloques: los votos con el segundo salto acotado (pre-registro, 2 de diciembre a las 07:37, por orden del usuario; antes de compilar su código)
+
+**La orden del usuario:** «Cuando acabe la corrida de diagnóstico, explica por qué los extremos que cuentan los votos crecen tanto con el tamaño. Mira si el segundo salto cuenta las aristas de todo el posting del vecino y no solo las del propio vecino, o si pesan las inversas de vectores muy citados. Propón cómo acotarlo sin perder calidad (por ejemplo, limitar el segundo salto o contar solo las aristas propias de cada vecino), y mídelo a 1M antes de las corridas del freno a 10M si es un cambio pequeño.»
+
+**Lo que dice el código** (`vote()`, `bench_sim_heal2_test.go`), antes de la corrida de diagnóstico:
+- **Cada reciente de un posting abierto vota por dos cosas:**
+  - los postings de las entradas de su lista (primer salto);
+  - los de las entradas de la lista de cada una de ellas (segundo salto).
+- **El segundo salto lee la lista de la propia entrada, no la de su posting.** Y una lista tiene 16 como mucho: el depósito de un reciente al cruzar por código, o la fila de aristas de un viejo.
+- **Las inversas no la alargan:** un vector muy citado concentra votos en su posting, pero no suma extremos.
+- **Por eso un recuento son como mucho 16 + 16 × 16 = 272 extremos por reciente,** y el segundo salto se lleva entre el 90 y el 94 %.
+- **Ninguna de las dos sospechas de la orden es la causa.**
+
+**Lo ya medido de los votos, en las pruebas en pequeño de 10M** (las de ayer y hoy; los niveles no son de fiar, las proporciones sí):
+- **En los primeros 100 000 llegados, los extremos por vector asentado pasan de 810 a 2 520,** por dos cosas:
+  - las listas se llenan: de 119 a 252 extremos por recuento, cerca del techo de 272;
+  - los recuentos por vector pasan de 6.8 a entre 8.6 y 10, porque cada vector se recuenta en cada bloque de su posting hasta asentarse.
+- **Lo que separa 10M de 1M es el coste de cada extremo,** no cuántos hay:
+  - a 10M, de 300 a 350 ns de CPU por extremo usado; a 1M, de 64 a 85;
+  - los votos se llevan de 0.65 a 0.71 ms de los 1.1 a 1.2 que cuesta un vector a 10M, y 0.10 ms a 1M.
+- **Lo que creo** (*mío*, sin comprobar): es la localidad.
+  - A 1M los presentes son las primeras filas de las tablas (`PE_DENSE`).
+  - A 10M están esparcidos por las tablas enteras: 640 MB de listas y 40 MB del posting de cada vector. Casi cada extremo es un fallo de caché.
+- **Qué parte sube a lo largo del tramo hasta el reloj 550 s, y por qué,** lo dirá la corrida de diagnóstico.
+
+**El acotado** (`96c4558484` en `local/diag-insert`, sin compilar todavía).
+- **Hop2 = H:** de la lista de cada entrada del primer salto cuentan solo sus H más cercanas, por la distancia que la lista guarda. H = 0 es solo el primer salto, y −1 lo de hoy.
+- **Las palabras de corrida** son `zero:votes16:w8:recent:hop0` y `…:hop4`.
+- **Lo que ahorra:** un recuento pasa de 272 extremos a 16 con H = 0, y a 80 con H = 4.
+- **Dos elecciones del código** (*mías*, de quien lo escribió):
+  - los contadores del primer salto siguen contando con H = 0, para que la parte de la CPU de los votos que va al reloj (la proporción de recuentos usados) siga definida;
+  - con H = 0 no se leen las filas de aristas de las entradas viejas del primer salto.
+
+**Qué se corre,** después de la corrida de diagnóstico y antes del freno. Todo cronometrado de uno en uno salvo las pruebas en pequeño, y cada invocación probada antes en pequeño:
+1. **Que H = −1 sea lo de hoy:** el modo por piezas con este binario frente a `TestSimHeal` del binario de anoche (`b017726609`), listas y búsquedas iguales. No cronometrado.
+2. **A 1M, part 4 con W = 8, con H = 0 y con H = 4.** Se compara con las dos tiradas de hoy con W = 8.
+3. **A 10M, los primeros 1 M llegados con H = 0,** medidos en el reloj 50, 100, 150 y 190 s, con el muestreador de memoria. Se compara con la corrida de diagnóstico a los mismos tamaños.
+   - *Mío*: a 1M los votos son un 5 % de la CPU, así que el ahorro solo se ve a 10M.
+
+**Reglas** (*mías*).
+- **No pierde calidad a 1M** si se asienta con las cargas a 0.95 a no más de un 1 % sobre las de las dos tiradas (19.469), y las de 0.99 a no más de un 3 % sobre la más alta de las dos (77.76). Ese 3 % es la variación entre esas dos tiradas, un 2.4 %, redondeado.
+- **Al lado, sin que decida:**
+  - el instante en que se asienta, en las dos lecturas, frente a 191.4 y 192.2 s, y el criterio del usuario (198 s);
+  - la CPU de votos y la total por vector asentado.
+- **A 10M,** el coste por vector asentado y la parte de los votos, por tramo, frente a la corrida de diagnóstico a igual número de llegados.
+- **Las corridas del freno siguen como están pre-registradas,** con los votos de hoy. Si un acotado no pierde calidad a 1M y quita un 30 % o más del coste a 10M, le propongo al usuario correr también el freno con él. No lo decido yo.
+
+**Qué espero** (*mío*):
+- con H = 4 no pierde calidad;
+- con H = 0 no lo sé: los votos eligen las parejas con menos información, y lo que falte se rellena con los más cercanos por centroide;
+- a 1M, el instante de asentarse casi no cambia;
+- a 10M, H = 0 quita entre un 40 y un 60 % del coste por vector al principio del tramo.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
