@@ -346,6 +346,56 @@ func TestPersistentHealKeptForgetsAWrittenRow(t *testing.T) {
 	assert.Positive(t, stats.KeptHits)
 	keptConsistent(t, f)
 	f.exactLists(t, "healed", f.healView(t), base)
+
+	// A posting whose members are kept is split: they are forgotten with it.
+	p.mu.RLock()
+	var (
+		split   uint32
+		members []uint64
+	)
+	g.heal.keptMu.RLock()
+	for q, k := range g.heal.kept {
+		if k == nil || g.retired[q] {
+			continue
+		}
+		for _, docID := range k.docIDs {
+			if docID < uint64(len(f.vectors)) {
+				members = append(members, docID)
+			}
+		}
+		if len(members) > 0 {
+			split = uint32(q)
+			break
+		}
+	}
+	g.heal.keptMu.RUnlock()
+	p.mu.RUnlock()
+	require.NotEmpty(t, members, "a posting whose members are kept")
+	next := uint64(total)
+	for round := 0; ; round++ {
+		p.mu.RLock()
+		retired := g.retired[split]
+		p.mu.RUnlock()
+		if retired {
+			break
+		}
+		require.Less(t, round, 60, "posting %d does not split", split)
+		more := make([][]float32, 10)
+		for i := range more {
+			more[i] = near(f.vectors[members[(10*round+i)%len(members)]], 1, next+uint64(i))[0]
+		}
+		require.NoError(t, p.AddBatch(persistentCtx(), sequentialIDs(len(more), next), more))
+		next += uint64(len(more))
+	}
+	g.heal.keptMu.RLock()
+	assert.Nil(t, g.heal.kept[split], "the members of posting %d, split, are forgotten", split)
+	g.heal.keptMu.RUnlock()
+	keptConsistent(t, f)
+	for block := 0; prefetchRun(t, f, &last); block++ {
+		require.Less(t, block, 2000, "the index does not heal")
+	}
+	f.healed(t, "healed after the split")
+	keptConsistent(t, f)
 }
 
 // keptConsistent checks the members the healing keeps in memory, with
