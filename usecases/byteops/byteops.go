@@ -15,6 +15,7 @@ package byteops
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -311,22 +312,44 @@ func Fp64SliceToBytes(floats []float64) []byte {
 	return vector
 }
 
+// Fp32SliceFromBytesChecked is Fp32SliceFromBytes for untrusted input: it rejects
+// a length that is not a whole number of float32 values instead of dropping the tail.
+func Fp32SliceFromBytesChecked(vector []byte) ([]float32, error) {
+	if len(vector)%Uint32Len != 0 {
+		return nil, fmt.Errorf("float32 vector of %d bytes is not a multiple of %d", len(vector), Uint32Len)
+	}
+	return Fp32SliceFromBytes(vector), nil
+}
+
+// Fp64SliceFromBytesChecked is Fp64SliceFromBytes for untrusted input: it rejects
+// a length that is not a whole number of float64 values instead of dropping the tail.
+func Fp64SliceFromBytesChecked(vector []byte) ([]float64, error) {
+	if len(vector)%Uint64Len != 0 {
+		return nil, fmt.Errorf("float64 array of %d bytes is not a multiple of %d", len(vector), Uint64Len)
+	}
+	return Fp64SliceFromBytes(vector), nil
+}
+
 func Fp32SliceFromBytes(vector []byte) []float32 {
 	floats := make([]float32, len(vector)/Uint32Len)
 	CopyBytesToSlice(floats, vector)
 	return floats
 }
 
-// Fp32SliceOfSlicesToBytes converts a slice of slices of float64 to a byte slice
+// Fp32SliceOfSlicesFromBytes decodes a header-prefixed byte slice into float32 vectors.
 //
-// Within the byte slice, it determines the dimensions of the inner slices using the first two bytes inferred as uint16 type
-// The rest of the bytes are the float32 values.
+// The first two bytes are the little-endian uint16 dimension of every inner vector;
+// the rest are the float32 values.
 //
-// If the byte slice is empty, it returns an empty slice of slices.
-// If the dimension is found to be 0 then an error is returned as this is invalid.
+// An empty input returns an empty slice of slices. It returns an error if the
+// dimension is 0, the input is shorter than the header, or the values are not a
+// whole number of vectors.
 func Fp32SliceOfSlicesFromBytes(bytes []byte) ([][]float32, error) {
 	if len(bytes) == 0 {
 		return [][]float32{}, nil
+	}
+	if len(bytes) < Uint16Len {
+		return nil, fmt.Errorf("multi-vector input of %d bytes is shorter than the %d-byte dimension header", len(bytes), Uint16Len)
 	}
 	// read the first 2 bytes to get the dimension of the internal slices
 	dimension := int(binary.LittleEndian.Uint16(bytes[:Uint16Len]))
@@ -335,6 +358,9 @@ func Fp32SliceOfSlicesFromBytes(bytes []byte) ([][]float32, error) {
 	}
 	// discard the first 2 bytes
 	bytes = bytes[Uint16Len:]
+	if len(bytes)%(dimension*Uint32Len) != 0 {
+		return nil, fmt.Errorf("multi-vector values of %d bytes are not a whole number of %d-dimensional float32 vectors", len(bytes), dimension)
+	}
 	// calculate how many slices there are
 	howMany := len(bytes) / (dimension * Uint32Len)
 	vectors := make([][]float32, howMany)

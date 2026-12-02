@@ -799,3 +799,160 @@ func TestFanInReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestSendObjectsBatcherPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	collection := "TestCollection"
+
+	t.Run("single call fails every object", func(t *testing.T) {
+		objs := newObjs(collection, 5)
+		mockBatcher := mocks.NewMockBatcher(t)
+		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).RunAndReturn(
+			func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+				panic("batcher exploded")
+			}).Once()
+
+		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: false})
+
+		require.ElementsMatch(t, uuidsOf(objs, 0, 1, 2, 3, 4), errorUuids(rep))
+		require.Empty(t, successUuids(rep), "a panicked sub-batch must not be acknowledged as written")
+		for _, e := range rep.Errors {
+			require.Contains(t, e.GetError(), "panic occurred")
+		}
+	})
+
+	t.Run("fanout only fails the panicking sub-batch", func(t *testing.T) {
+		objs := newObjs(collection, 20)
+		// fanout is 10 for a vectorising collection, so sub-batches are objs[2i:2i+2]
+		panicFirstUuid := objs[4].GetUuid()
+		mockBatcher := mocks.NewMockBatcher(t)
+		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+				if req.Objects[0].GetUuid() == panicFirstUuid {
+					panic("batcher exploded")
+				}
+				return &pb.BatchObjectsReply{Took: 1}, nil
+			}).Times(10)
+
+		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: true})
+
+		require.ElementsMatch(t, uuidsOf(objs, 4, 5), errorUuids(rep))
+		require.ElementsMatch(t, uuidsOf(objs, 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19), successUuids(rep))
+	})
+}
+
+func TestSendReferencesBatcherPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	refs := []*pb.BatchReference{
+		{FromCollection: "Class", FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+		{FromCollection: "Class", FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+	}
+	mockBatcher := mocks.NewMockBatcher(t)
+	mockBatcher.EXPECT().BatchReferences(mock.Anything, mock.Anything).RunAndReturn(
+		func(context.Context, *pb.BatchReferencesRequest) (*pb.BatchReferencesReply, error) {
+			panic("batcher exploded")
+		}).Once()
+
+	rep := processOneRequest(t, mockBatcher, nil, refs, nil)
+
+	require.ElementsMatch(t, []string{toBeacon(refs[0]), toBeacon(refs[1])}, errorBeacons(rep))
+	require.Empty(t, successBeacons(rep))
+}
+
+func TestWorkerSurvivesPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	collection := "TestCollection"
+	okObjs := newObjs(collection, 1)
+
+	tests := []struct {
+		name string
+		// first returns the request whose processing panics
+		first func(done func()) *processRequest
+		setup func(b *mocks.MockBatcher)
+	}{
+		{
+			name: "panic outside the batcher call",
+			first: func(done func()) *processRequest {
+				// a nil stream context panics inside process
+				return &processRequest{streamId: StreamId, onComplete: done, onStart: func() {}}
+			},
+			setup: func(b *mocks.MockBatcher) {},
+		},
+		{
+			name: "panic in the batcher call",
+			first: func(done func()) *processRequest {
+				return &processRequest{
+					objects:    newObjs(collection, 1),
+					streamId:   StreamId,
+					streamCtx:  context.Background(),
+					onComplete: done,
+					onStart:    func() {},
+				}
+			},
+			setup: func(b *mocks.MockBatcher) {
+				b.EXPECT().BatchObjects(mock.Anything, mock.MatchedBy(func(r *pb.BatchObjectsRequest) bool {
+					return r.Objects[0].GetUuid() != okObjs[0].GetUuid()
+				})).RunAndReturn(func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+					panic("batcher exploded")
+				}).Once()
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockBatcher := mocks.NewMockBatcher(t)
+			tt.setup(mockBatcher)
+			mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).Return(&pb.BatchObjectsReply{Took: 1}, nil).Once()
+
+			reportingQueues := NewReportingQueues()
+			reportingQueues.Make(StreamId)
+			processingQueue := NewProcessingQueue()
+			var wg sync.WaitGroup
+			StartBatchWorkers(&wg, 1, processingQueue, reportingQueues, mockBatcher, logrus.New())
+
+			firstDone := make(chan struct{})
+			secondDone := make(chan struct{})
+			go func() {
+				processingQueue <- tt.first(func() { close(firstDone) })
+				processingQueue <- &processRequest{
+					objects:                       okObjs,
+					streamId:                      StreamId,
+					streamCtx:                     context.Background(),
+					usesVectorisationByCollection: map[string]bool{collection: false},
+					onComplete:                    func() { close(secondDone) },
+					onStart:                       func() {},
+				}
+			}()
+
+			rq, ok := reportingQueues.Get(StreamId)
+			require.True(t, ok)
+			// the first request may or may not produce a report; the second one must
+			var rep *report
+			timeout := time.After(10 * time.Second)
+			for rep == nil || len(rep.Successes) == 0 {
+				select {
+				case rep = <-rq:
+				case <-timeout:
+					t.Fatal("the worker did not process the request after the panic")
+				}
+			}
+			require.ElementsMatch(t, uuidsOf(okObjs, 0), successUuids(rep))
+			select {
+			case <-firstDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("onComplete of the panicked request did not run")
+			}
+			<-secondDone
+
+			close(processingQueue)
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("worker did not shut down")
+			}
+		})
+	}
+}

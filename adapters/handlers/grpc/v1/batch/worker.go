@@ -144,9 +144,13 @@ func (w *worker) fanoutObjects(
 		wg.Add(1)
 		enterrors.GoWrapper(func() {
 			defer wg.Done()
-			reply, err := w.batcher.BatchObjects(ctx, &pb.BatchObjectsRequest{
-				Objects:          subBatch,
-				ConsistencyLevel: cl,
+			var reply *pb.BatchObjectsReply
+			err := enterrors.RunRecovered(w.logger, func() (err error) {
+				reply, err = w.batcher.BatchObjects(ctx, &pb.BatchObjectsRequest{
+					Objects:          subBatch,
+					ConsistencyLevel: cl,
+				})
+				return err
 			})
 			ch <- fanoutReply{reply: reply, err: err, subBatch: subBatch, offset: start}
 		}, w.logger)
@@ -299,9 +303,13 @@ func (w *worker) sendReferences(ctx context.Context, streamId string, refs []*pb
 		}
 		return nil, errors
 	}
-	reply, err := w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
-		References:       refs,
-		ConsistencyLevel: cl,
+	var reply *pb.BatchReferencesReply
+	err := enterrors.RunRecovered(w.logger, func() (err error) {
+		reply, err = w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
+			References:       refs,
+			ConsistencyLevel: cl,
+		})
+		return err
 	})
 	if err != nil {
 		w.logger.WithField("streamId", streamId).Errorf("failed to batch references: %s", err)
@@ -381,7 +389,12 @@ func (w *worker) Loop() error {
 			w.logger.WithField("action", "batch_worker_loop").Error("received nil process request")
 			continue
 		}
-		w.process(req)
+		if err := enterrors.RunRecovered(w.logger, func() error {
+			w.process(req)
+			return nil
+		}); err != nil {
+			w.logger.WithField("action", "batch_worker_loop").WithField("streamId", req.streamId).Errorf("worker recovered from a failed request: %v", err)
+		}
 	}
 	w.logger.Debug("processing queue closed, shutting down worker")
 	return nil // channel closed, exit loop
