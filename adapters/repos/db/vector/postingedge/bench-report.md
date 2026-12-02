@@ -9286,6 +9286,32 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - los llamadores esperando al freno el 91.9 % del tiempo;
   - 227.7 inserts por segundo.
 
+**Los defectos B1–B3: test rojo y arreglo** (2 de diciembre, escrito a las 16:38; un subagente, en `feat/posting-edge-heal`, en local; informe `heal1m/diag/agent-report-bugs.md`)
+
+| defecto | test rojo | arreglo | qué arregla |
+| --- | --- | --- | --- |
+| B2 | `a589515dbc` | `242a32b7e0` | una oferta decidida por código solo sustituye a la peor arista de una lista vieja si su distancia exacta también la gana. Los huecos se llenan como antes |
+| B1 | `a3749754b9` | `976ac74589` | el linaje de los splits se olvida solo sin postings abiertos y sin compleciones en espera ni en vuelo |
+| B3 | `b03f137070` | `7bae88d105` | una mitad de un split hereda lo que su padre cruzó que vale para todos sus recientes (ver abajo) |
+
+- **B3 no era como lo leía la revisión.**
+  - Copiar a las mitades lo cruzado del padre no hacía nada: cada split llega justo después de la llegada que vació esa lista, en el mismo paso.
+  - El arreglo apunta, por posting, en qué cambio cruzó con cada otro, y por reciente, en qué cambio llegó.
+  - Una mitad toma lo que su padre cruzó desde la llegada de su último reciente. La que recibe el vector que llega no toma nada, y la otra toma lo que sigue valiendo.
+- **Al lado de B1 había una carrera de datos:** `dropPosting` leía las compleciones sin `pickMu`. Un test la fija (rojo 3 de 3 con `-race`), y el mismo arreglo la quita.
+- **La simulación congelada** conserva la regla vieja de B2: sus cifras son las de esa regla.
+- **Tests:**
+  - los del sanado, con `-race`, en verde tras cada arreglo;
+  - el paquete entero (205 s), en verde salvo el test escalado de abajo, y sin carreras;
+  - lint y linter de gorrutinas, limpios.
+- **Ninguno de los tres se ha medido todavía,** ni en cargas ni en CPU. Entran en la serie de arreglos como un paso propio.
+- **Escalado, sin arreglo: un merge dentro de un posting que otros cuentan como cruzado** (test rojo `2707a45d3e`, `TestHealMergeIntoACrossedPostingIsNotCrossed`, rojo comprobado a las 16:36).
+  - **El caso:** la limpieza de borrados funde p en T. Los postings, y las compleciones en espera, que cruzaron T pero no p siguen contando T como cruzado.
+  - **El efecto:** sus recientes nunca se cruzan con los miembros que llegaron de p, y esos miembros no reciben sus aristas inversas.
+  - **Cuándo pasa:** solo con borrados, y no está medido.
+  - **El arreglo posible:** que esos postings vuelvan a cruzar T. Cuesta CPU, y la decisión es del usuario.
+  - **Hasta entonces** el paquete queda en rojo en esa rama, y no se sube.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;
