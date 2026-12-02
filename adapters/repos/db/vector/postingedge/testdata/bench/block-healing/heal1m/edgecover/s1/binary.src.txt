@@ -1,0 +1,2 @@
+built 2026-12-02 15:36:44 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/diag/src at 00cbf7329ad1a8968c85b1b47fc13a1b34b654e2 (local/diag-insert), go test -c -trimpath -tags postingedgebench
+scoring (md5): 1427e4ba88bfbe03e6733be0ecea5664 bench_heal1m_covscore_test.go

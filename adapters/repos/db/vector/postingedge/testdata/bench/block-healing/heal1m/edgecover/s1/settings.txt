@@ -1,0 +1,5 @@
+label s1
+arrivals 300000
+words zero:votes16:w8:recent:brake32
+checks 30
+truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov300000-truth.bin

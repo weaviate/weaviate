@@ -9245,6 +9245,47 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **«La parte de tiempo con el freno al tope»:** la fracción de las muestras por segundo del arnés con el atraso en B o a uno de B.
   - El arreglo de `pickMu` ya escrito, sin compilar (rama `local/heal-fix2-wip`), lleva la composición fuera del cerrojo. Le falta la caché de centroides descodificados.
 
+**La cobertura de aristas por grupo a 300 000, resultado** (enmienda 2; corridas de 15:47 a 16:21, escrito a las 16:25)
+- **Las corridas:**
+  - la base (b1) y el prototipo sin arreglos (h1), crecidos a 300 000 y conservados, con su curva de después y su cobertura;
+  - la simulación (s1), con la forma del prototipo y W = 8, asentada en el mismo prefijo.
+- **La muestra:** 10 000 vectores fijos (semilla 20261202), con sus 16 más cercanos exactos entre los 300 000 presentes (70 s de fuerza bruta).
+- **La métrica es la de la simulación** (`simTimeEdge`): |lista ∩ 16 exactos| / min(16, capacidad de hoy). Un vecino del propio posting cuenta como fallo, porque una lista asentada no lo guarda. El «alcance» (*mío*) lo cuenta como encontrado.
+- **Archivado** en `testdata/bench/block-healing/heal1m/edgecover/`.
+
+| grupo (medidos) | base | prototipo | simulación |
+| --- | --- | --- | --- |
+| todos (9 387) | 0.698 | 0.714 | 0.868 |
+| último 10 % (951) | **0.827** | **0.746** | 0.867 |
+| partido tras llegar (6 473 / 6 533) | 0.655 | **0.695** | sin splits |
+| en su posting de llegada (2 914 / 2 854) | **0.792** | **0.758** | 0.868 |
+| completados (4 386 en el prototipo; 5 686 en la simulación) | 0.689 (los mismos vectores) | 0.691 | 0.842 |
+| lejanos (22) | 0.149 | 0.099 | 0.086 |
+| alcance, último 10 % | **0.973** | **0.872** | 0.837 |
+| alcance, en su posting de llegada | 0.934 | 0.886 | 0.853 |
+
+- **La calidad de después, a 300 000** (la verdad sobre los presentes):
+  - base: 12.40 cargas a 0.95 y 38.48 a 0.99;
+  - prototipo: 13.49 (+8.8 %) y 40.72 (+5.8 %);
+  - la simulación, con su propia curva sobre otra partición, no es comparable.
+- **La pérdida no está en los splits.**
+  - Los vectores cuyo posting se partió tras llegar tienen mejores listas en el prototipo que en la base: 0.695 frente a 0.655, y medidos sobre los mismos vectores, 0.703 frente a 0.655.
+  - Por la regla de la enmienda 4, no se vuelve a encolar a las mitades tras un split. Los defectos B1–B3 van igual a test rojo.
+- **La pérdida está en los que llegaron y no se movieron, sobre todo los últimos:**
+  - el último 10 % tiene 0.746 de recall frente a 0.827 de la base, y 0.872 de alcance frente a 0.973;
+  - la base pone cada vector con una búsqueda y le da su lista exacta;
+  - el prototipo lo pone sin búsqueda y le hace la lista en los bloques.
+  - Por leer: la diferencia de alcance dice que, a igual partición, a los últimos les faltan vecinos tanto en su posting como fuera.
+- **A 300 000, la diferencia a 0.99 es pequeña (+5.8 %). A 1M fue de +33.5 %.** Lo que la agranda pasa entre 300 000 y 1M, y no se ha medido.
+- **La simulación** tiene listas más largas (11.9 entradas frente a 8.3) y postings más pequeños. Su recall más alto no es comparable.
+- **Las medidas del «antes» de los arreglos** (h1, con `fixmetrics.py`):
+  - 14.09 ms de CPU por vector en el último décimo;
+  - 3.81 núcleos;
+  - espera de `p.mu` del 32.5 % de la pared de los trabajadores (lectura 28.7, escritura 3.8);
+  - `writeMu` 3.6 %, `pickMu` 7.4 %;
+  - los llamadores esperando al freno el 91.9 % del tiempo;
+  - 227.7 inserts por segundo.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;

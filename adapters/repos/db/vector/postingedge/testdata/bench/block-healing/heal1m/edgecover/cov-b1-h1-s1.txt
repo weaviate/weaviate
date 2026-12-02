@@ -1,0 +1,89 @@
+The edge coverage at 300000: 10000 sampled vectors (seed 20261202) and 23 far candidates, the exact 16 among the 300000 present, truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov300000-truth.bin
+
+1. Edge recall (simTimeEdge's metric: |list ∩ exact 16| / min(16, today's capacity)), mean (measured):
+| group                            | base              | prototype         | simulation        |
+|----------------------------------|-------------------|-------------------|-------------------|
+| all                              | 0.6979 (9387)     | 0.7141 (9387)     | 0.8682 (9387)     |
+| last 10 %                        | 0.8266 (951)      | 0.7456 (951)      | 0.8670 (951)      |
+| split after arrival              | 0.6553 (6473)     | 0.6948 (6533)     | n/a (0)           |
+| completed                        | n/a (0)           | 0.6906 (4386)     | 0.8423 (5686)     |
+| far                              | 0.1489 (22)       | 0.0985 (22)       | 0.0855 (22)       |
+
+Group sizes (vectors in the group / measured / with no edge / capacity 0 left out / absent):
+  all                            base 10000/9387/586/613/0; prototype 10000/9387/577/613/0; simulation 10000/9387/88/613/0
+  last 10 %                      base 1001/951/44/50/0; prototype 1001/951/41/50/0; simulation 1001/951/17/50/0
+  split after arrival            base 6925/6473/455/452/0; prototype 6985/6533/450/452/0; simulation 0/0/0/0/0
+  completed                      base 0/0/0/0/0; prototype 4787/4386/417/401/0; simulation 5882/5686/52/196/0
+  far                            base 22/22/0/0/0; prototype 22/22/0/0/0; simulation 22/22/0/0/0
+
+   The other groups of the scoring:
+| group                            | base              | prototype         | simulation        |
+|----------------------------------|-------------------|-------------------|-------------------|
+| past the base                    | 0.6991 (9086)     | 0.7140 (9086)     | 0.8685 (9086)     |
+| moved or merged after arrival    | n/a (0)           | n/a (0)           | n/a (0)           |
+| in its arrival posting           | 0.7924 (2914)     | 0.7584 (2854)     | 0.8682 (9387)     |
+| found badly covered              | n/a (0)           | 0.6906 (4386)     | 0.8423 (5686)     |
+
+2a. Recall against the 16 nearest of other postings (those a list can hold), mean (measured):
+| group                            | base              | prototype         | simulation        |
+|----------------------------------|-------------------|-------------------|-------------------|
+| all                              | 0.7985 (9387)     | 0.8123 (9387)     | 0.9379 (9387)     |
+| last 10 %                        | 0.8492 (951)      | 0.8188 (951)      | 0.9156 (951)      |
+| past the base                    | 0.7997 (9086)     | 0.8117 (9086)     | 0.9380 (9086)     |
+| split after arrival              | 0.7735 (6473)     | 0.8002 (6533)     | n/a (0)           |
+| moved or merged after arrival    | n/a (0)           | n/a (0)           | n/a (0)           |
+| in its arrival posting           | 0.8541 (2914)     | 0.8399 (2854)     | 0.9379 (9387)     |
+| found badly covered              | n/a (0)           | 0.7907 (4386)     | 0.9171 (5686)     |
+| completed                        | n/a (0)           | 0.7907 (4386)     | 0.9171 (5686)     |
+| far                              | 0.1612 (22)       | 0.0985 (22)       | 0.0855 (22)       |
+
+2b. Reach (mine): the exact 16 in the list or in the own posting, over 16, mean (measured):
+| group                            | base              | prototype         | simulation        |
+|----------------------------------|-------------------|-------------------|-------------------|
+| all                              | 0.8250 (9387)     | 0.8281 (9387)     | 0.8528 (9387)     |
+| last 10 %                        | 0.9727 (951)      | 0.8719 (951)      | 0.8368 (951)      |
+| past the base                    | 0.8298 (9086)     | 0.8314 (9086)     | 0.8532 (9086)     |
+| split after arrival              | 0.7758 (6473)     | 0.8027 (6533)     | n/a (0)           |
+| moved or merged after arrival    | n/a (0)           | n/a (0)           | n/a (0)           |
+| in its arrival posting           | 0.9344 (2914)     | 0.8861 (2854)     | 0.8528 (9387)     |
+| found badly covered              | n/a (0)           | 0.8385 (4386)     | 0.8324 (5686)     |
+| completed                        | n/a (0)           | 0.8385 (4386)     | 0.8324 (5686)     |
+| far                              | 0.1761 (22)       | 0.1534 (22)       | 0.1392 (22)       |
+
+2c. Mean entries of a list (vectors in the index):
+| group                            | base              | prototype         | simulation        |
+|----------------------------------|-------------------|-------------------|-------------------|
+| all                              | 8.2094 (10000)    | 8.3398 (10000)    | 11.8904 (10000)   |
+| last 10 %                        | 8.7323 (1001)     | 8.9670 (1001)     | 10.8032 (1001)    |
+| past the base                    | 8.2415 (9677)     | 8.3763 (9677)     | 11.7970 (9677)    |
+| split after arrival              | 7.8695 (6925)     | 8.0209 (6985)     | n/a (0)           |
+| moved or merged after arrival    | n/a (0)           | n/a (0)           | n/a (0)           |
+| in its arrival posting           | 8.9750 (3075)     | 9.0786 (3015)     | 11.8904 (10000)   |
+| found badly covered              | n/a (0)           | 7.9344 (4787)     | 12.2737 (5882)    |
+| completed                        | n/a (0)           | 7.9344 (4787)     | 12.2737 (5882)    |
+| far                              | 15.7273 (22)      | 15.2273 (22)      | 15.0455 (22)      |
+
+3. The same vectors in the three: the group of one index, scored by row in each (edge recall, measured):
+| group (taken from)                                   | base              | prototype         | simulation        |
+|------------------------------------------------------|-------------------|-------------------|-------------------|
+| split after arrival in the prototype [6985]          | 0.6626 (6533)     | 0.6948 (6533)     | 0.8672 (6533)     |
+| in its arrival posting in the prototype [3015]       | 0.7786 (2854)     | 0.7584 (2854)     | 0.8706 (2854)     |
+| completed in the prototype [4787]                    | 0.6889 (4386)     | 0.6906 (4386)     | 0.8579 (4386)     |
+| found badly covered, not completed, in the prototype [0] | n/a (0)           | n/a (0)           | n/a (0)           |
+| split after arrival in the base [6925]               | 0.6553 (6473)     | 0.7026 (6473)     | 0.8676 (6473)     |
+| completed in the simulation [5882]                   | 0.6926 (5686)     | 0.7191 (5686)     | 0.8423 (5686)     |
+| far in the base [22]                                 | 0.1489 (22)       | 0.0985 (22)       | 0.0855 (22)       |
+| far in the prototype [22]                            | 0.1489 (22)       | 0.0985 (22)       | 0.0855 (22)       |
+| far in the simulation [22]                           | 0.1489 (22)       | 0.0985 (22)       | 0.0855 (22)       |
+
+4. The quality after settled (smallest ef at the target, its recall, loads a query):
+  base        0.95: ef 13, recall 0.9501, 12.40 loads | 0.99: ef 86, recall 0.9901, 38.48 loads | present 300000, basis: the truth over the vectors in
+  prototype   0.95: ef 15, recall 0.9507, 13.49 loads | 0.99: ef 94, recall 0.9900, 40.72 loads | present 300000, basis: the truth over the vectors in
+  simulation  0.95: ef 23, recall 0.9507, 23.48 loads | 0.99: ef 180, recall 0.9900, 97.82 loads | present 300000, the simulation's own curve (its grid, interpolated) over today's 1M layout of 4 107 postings: its ef and loads are not those of the two real indexes
+
+5. What each index tells of itself:
+  base        arrivalPostings "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/q300k/b1/arrival-postings.bin", farFrom "file", farListed 22, farListedNotScored 0, farRebuilding false, healing false, livePostings 1237, merges 0, postingsGivenOut 2431, present 300000, recentLeft 0, scoredArrivals {"farScored": 22, "split": 6943}, splits 1194, splitsFailed 0, threshold 360
+  prototype   arrivalPostings "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/q300k/h1/arrival-postings.bin", badlyCovered 144467, completed 144467, farFrom "file", farListed 22, farListedNotScored 0, farRebuilding false, healMarks "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/q300k/h1/heal-marks.json", healing true, livePostings 1247, merges 0, postingsGivenOut 2451, present 300000, recentLeft 0, scoredArrivals {"farScored": 22, "split": 7002}, splits 1204, splitsFailed 0, threshold 360
+  simulation  badlyCoveredAndCompleted 176051, checkpoint "settled", farByRule 22, farListedNotScored 0, farMedian 0.10741371, livePostings 4107, merges 0, present 300000, run "zero:votes16:w8:recent:brake32", splits 0, truthMedian 0.10741371
+
+Not comparable: the simulation has today's 1M layout from arrival 0 (4 107 postings, no split, no move), so its 'split after arrival' and 'moved' are empty; it heals the first 10 000, which the harness builds as its base outside the clock ('past the base' leaves them out); its far group is the rule of far.go over its layout at the prefix, the real ones are each index's own list; the base has no completion.
