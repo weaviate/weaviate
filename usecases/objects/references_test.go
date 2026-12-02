@@ -976,3 +976,44 @@ func TestValidateRefTargetExistenceProbesEveryTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestFindObjectForLooksUpClasslessBeaconsInPropertyTargets(t *testing.T) {
+	id := strfmt.UUID("a0b1c2d3-1e0d-42ae-bd52-ee09cb5f31cc")
+	source := &models.Class{Class: "Article", Properties: []*models.Property{
+		{Name: "hasRef", DataType: []string{"Alpha", "Beta"}},
+		{Name: "hasSecret", DataType: []string{"Secret"}},
+	}}
+
+	tests := []struct {
+		name     string
+		property string
+		held     []string // collections holding id, in the order an id lookup returns them
+		expected string
+	}{
+		{name: "held by a property target", property: "hasRef", held: []string{"Secret", "Beta"}, expected: "Beta"},
+		{name: "held only outside the property targets", property: "hasRef", held: []string{"Secret"}},
+		{name: "held by the other property's target", property: "hasSecret", held: []string{"Beta", "Secret"}, expected: "Secret"},
+		{name: "unknown property", property: "missing", held: []string{"Beta"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeObjectFinder{}
+			var results search.Results
+			for _, class := range tt.held {
+				results = append(results, search.Result{ClassName: class, ID: id})
+			}
+			repo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", "").Return(results, nil).Once()
+
+			res, err := findObjectFor(repo, source)(context.Background(), "", tt.property, id,
+				search.SelectProperties{}, additional.Properties{}, "")
+			require.NoError(t, err)
+			if tt.expected == "" {
+				require.Nil(t, res)
+			} else {
+				require.NotNil(t, res)
+				require.Equal(t, tt.expected, res.ClassName)
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
