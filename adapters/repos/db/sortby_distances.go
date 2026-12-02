@@ -27,11 +27,7 @@ func (sbd *sortByDistances) Len() int {
 }
 
 func (sbd *sortByDistances) Less(i, j int) bool {
-	if sbd.scores[i] != sbd.scores[j] {
-		return sbd.scores[i] < sbd.scores[j]
-	}
-	// Tie-breaker: use document ID for deterministic ordering
-	return sbd.objects[i].ID() < sbd.objects[j].ID()
+	return sbd.scores[i] < sbd.scores[j]
 }
 
 func (sbd *sortByDistances) Swap(i, j int) {
@@ -45,8 +41,15 @@ func newDistancesSorter() *sortObjectsByDistance {
 	return &sortObjectsByDistance{}
 }
 
+// sort orders the hits of several shards by distance and keeps the input
+// order among equal distances. The caller lists the shards in a fixed order,
+// each in the order its index returned, so the merged list is a stable merge:
+// the cut for offset+limit extends the cut for offset, and a paged search
+// never repeats or skips a tied object. Re-sorting ties by any key the shard
+// did not use, such as the uuid, breaks that for the tie partner the shard
+// cut off at the smaller depth.
 func (s *sortObjectsByDistance) sort(objects []*storobj.Object, distances []float32) ([]*storobj.Object, []float32) {
 	sbd := &sortByDistances{objects, distances}
-	sort.Sort(sbd)
+	sort.Stable(sbd)
 	return sbd.objects, sbd.scores
 }
