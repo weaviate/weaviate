@@ -18,6 +18,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 )
 
 // The stop by entries changed is taken by pair, so that a threshold means
@@ -268,7 +270,12 @@ func TestHealDepositOffer(t *testing.T) {
 // An old list takes an offer of the crossing by code by its distance by code
 // against the exact distances of its list, and keeps it at its exact
 // distance, at the place that one gives it (simHeal.offerAt, simHeal.accepts,
-// and TestSimHealPool's list of 6).
+// and TestSimHealPool's list of 6). An offer that would take the place of the
+// worst goes in only if its exact distance beats the worst too: the list
+// never trades an edge for a farther one (B2 of the code check of the
+// diagnosis; the simulation, frozen, keeps the rule it was measured with). A
+// hole takes it whatever its distances. Whether the exact vector is worth
+// reading is still told by the distance by code (accepts).
 func TestHealOldOfferAt(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -284,14 +291,34 @@ func TestHealOldOfferAt(t *testing.T) {
 		holesLeft     int
 	}{
 		{
-			name: "by code under the worst, kept at its exact distance in order", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
-			id: 3, decide: 0.6, store: 0.9, accepts: true, in: true,
-			after: []uint32{1, 3}, afterDists: []float32{0.5, 0.9},
+			name: "by code under the worst, farther than the worst exactly: the worst stays", list: []uint32{1, 2},
+			dists: []float32{0.5, 0.7}, id: 3, decide: 0.6, store: 0.9, accepts: true,
+			after: []uint32{1, 2}, afterDists: []float32{0.5, 0.7},
+		},
+		{
+			name: "a full list whose worst is at 0.30, offered at 0.29 by code and 0.33 exactly", list: []uint32{1, 2},
+			dists: []float32{0.1, 0.30}, id: 3, decide: 0.29, store: 0.33, accepts: true,
+			after: []uint32{1, 2}, afterDists: []float32{0.1, 0.30},
+		},
+		{
+			name: "by code under the worst, exactly at the worst: the worst stays", list: []uint32{1, 2},
+			dists: []float32{0.1, 0.30}, id: 3, decide: 0.29, store: 0.30, accepts: true,
+			after: []uint32{1, 2}, afterDists: []float32{0.1, 0.30},
+		},
+		{
+			name: "by code under the worst, nearer than the worst exactly, kept at its exact distance in order",
+			list: []uint32{1, 2}, dists: []float32{0.5, 0.7}, id: 3, decide: 0.6, store: 0.65, accepts: true, in: true,
+			after: []uint32{1, 3}, afterDists: []float32{0.5, 0.65},
 		},
 		{
 			name: "by code under the worst, nearer exactly than the best", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
 			id: 3, decide: 0.6, store: 0.1, accepts: true, in: true,
 			after: []uint32{3, 1}, afterDists: []float32{0.1, 0.5},
+		},
+		{
+			name: "a hole takes it farther exactly than the worst", list: []uint32{1}, dists: []float32{0.5}, holes: 1,
+			id: 3, decide: 0.1, store: 0.9, accepts: true, in: true,
+			after: []uint32{1, 3}, afterDists: []float32{0.5, 0.9},
 		},
 		{
 			name: "by code no nearer than the worst, however near exactly", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
@@ -323,6 +350,122 @@ func TestHealOldOfferAt(t *testing.T) {
 				assert.Empty(t, old.list)
 			}
 			assert.Equal(t, test.holesLeft, old.holes)
+		})
+	}
+}
+
+// Offers by code one after another to one old list: one refused for its
+// exact distance leaves the worst where it was, so the next offer is decided
+// against that worst, not against the farther one it would have left (the
+// list does not get easier to enter). Every list ends with edges no farther
+// than those it started with, nearest first.
+func TestHealOldOffersByCodeNeverWorsenTheList(t *testing.T) {
+	t.Parallel()
+	type offer struct {
+		id            uint32
+		decide, store float32
+		in            bool
+	}
+	tests := []struct {
+		name       string
+		dists      []float32
+		holes      int
+		offers     []offer
+		after      []uint32
+		afterDists []float32
+	}{
+		{
+			name: "refused, then decided against the worst it kept", dists: []float32{0.1, 0.30},
+			offers: []offer{{id: 3, decide: 0.29, store: 0.33}, {id: 4, decide: 0.31, store: 0.2}},
+			after:  []uint32{1, 2}, afterDists: []float32{0.1, 0.30},
+		},
+		{
+			name: "refused, then one nearer both ways", dists: []float32{0.1, 0.30},
+			offers: []offer{{id: 3, decide: 0.29, store: 0.33}, {id: 4, decide: 0.2, store: 0.25, in: true}},
+			after:  []uint32{1, 4}, afterDists: []float32{0.1, 0.25},
+		},
+		{
+			name: "a hole first, whatever its distance, then the worst by both", dists: []float32{0.1, 0.30}, holes: 1,
+			offers: []offer{
+				{id: 3, decide: 0.2, store: 0.5, in: true},
+				{id: 4, decide: 0.4, store: 0.6},
+				{id: 5, decide: 0.4, store: 0.45, in: true},
+			},
+			after: []uint32{1, 2, 5}, afterDists: []float32{0.1, 0.30, 0.45},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			old := healOld{list: []uint32{1, 2}, dists: slices.Clone(test.dists), holes: test.holes}
+			start := slices.Clone(old.dists)
+			for i, o := range test.offers {
+				assert.Equal(t, o.in, old.offerAt(o.id, o.decide, o.store, 3), "offer %d, of doc %d", i, o.id)
+			}
+			assert.Equal(t, test.after, old.list)
+			assert.Equal(t, test.afterDists, old.dists)
+			require.True(t, slices.IsSorted(old.dists), "nearest first: %v", old.dists)
+			for i := range min(len(start), len(old.dists)) {
+				assert.LessOrEqual(t, old.dists[i], start[i], "the edge at place %d is no farther than it was", i)
+			}
+		})
+	}
+}
+
+// The same through a block that crosses by code (healBlock.offerByCode): a
+// recent vector of the seed ranks an old vector of another posting, whose
+// full list's worst edge is at 0.30, at 0.29 by code. The exact distance is
+// read, and only an entry nearer than the worst exactly takes its place; one
+// that is not is no entry, for the counts and for the stop rule (entered), and
+// the deposit of the recent vector takes the old one either way.
+func TestHealBlockOfferByCodeKeepsTheNearerEdge(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		exact float32 // the coordinate whose square is the exact distance
+		in    bool
+		list  []uint32
+		dists []float32
+	}{
+		{name: "farther exactly than the worst", exact: 0.6, list: []uint32{300, 301}, dists: []float32{0.1, 0.30}},
+		{name: "nearer exactly than the worst", exact: 0.5, in: true, list: []uint32{300, 100}, dists: []float32{0.1, 0.25}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			work := &healOld{list: []uint32{300, 301}, dists: []float32{0.1, 0.30}}
+			b := &healBlock{
+				h:        &growHeal{cfg: healConfig{deposit: DefaultHealDeposit}},
+				provider: distancer.NewL2SquaredProvider(),
+				dims:     2, limit: 2,
+				posts: []uint32{7, 9},
+				// Place 0, doc 100, is a recent vector of the seed that ranks;
+				// place 1, doc 200, an old vector of the other posting.
+				doc: []uint32{100, 200}, post: []uint16{0, 1},
+				flag:      []uint8{healIsRecent | healRanks, 0},
+				dep:       []*healDeposit{{}, nil},
+				work:      []*healOld{nil, work},
+				took:      make([]uint16, 2),
+				entered:   make([]int32, 4),
+				vecAt:     []int32{0, 2},
+				vectors:   []float32{0, 0, test.exact, 0},
+				rankers:   []int32{0},
+				kept:      []int32{1},
+				keptStart: []int32{0, 1},
+				keptDist:  []float32{0.29},
+			}
+			require.NoError(t, b.offerByCode())
+			require.EqualValues(t, 1, b.stats.OfferExact, "the exact distance was read")
+			assert.Equal(t, []uint32{200}, b.dep[0].ids, "the deposit of the recent vector took the old one")
+			assert.Equal(t, test.list, work.list)
+			assert.InDeltaSlice(t, test.dists, work.dists, 1e-6)
+			assert.Equal(t, test.in, work.changed)
+			entered := 0
+			if test.in {
+				entered = 1
+			}
+			assert.EqualValues(t, entered, b.stats.EnteredOld, "entries into the old list")
+			assert.EqualValues(t, entered, b.took[1])
+			assert.EqualValues(t, entered, b.entered[1*2+0], "entries of the seed into the other posting, for the stop rule")
+			assert.EqualValues(t, 1, b.entered[0*2+1], "the entry into the deposit")
 		})
 	}
 }
