@@ -28,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	entSchema "github.com/weaviate/weaviate/entities/schema"
@@ -363,7 +364,7 @@ func (s *SchemaManager) dropOrphanedClasses() {
 			continue
 		}
 		// DropOrphanedClass, not DeleteClass: no index is loaded to delete.
-		if err := s.db.DropOrphanedClass(context.Background(), class, hasFrozen); err != nil {
+		if err := s.db.DropOrphanedClass(types.WithinApply(context.Background()), class, hasFrozen); err != nil {
 			s.log.WithFields(logrus.Fields{
 				"action": "drop_orphaned_class",
 				"class":  class,
@@ -576,7 +577,7 @@ func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 	}
 	s.db.TriggerSchemaUpdateCallbacks()
 	s.log.Info("reload local db: update schema ...")
-	s.db.ReloadLocalDB(ctx, cs)
+	s.db.ReloadLocalDB(types.WithinApply(ctx), cs)
 
 	// ReloadLocalDB only opens classes the schema still names.
 	s.dropOrphanedClasses()

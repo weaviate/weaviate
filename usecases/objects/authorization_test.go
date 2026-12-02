@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -23,11 +24,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -486,4 +490,153 @@ methodLoop:
 	}
 
 	return methods
+}
+
+func Test_Kinds_CaseVariantCollection(t *testing.T) {
+	ctx := context.Background()
+	ref := &models.SingleRef{Beacon: strfmt.URI(crossref.NewLocalhost(caseVariantTarget, caseVariantRefID).String())}
+	wantCode := func(code int) func(*testing.T, error) {
+		return func(t *testing.T, err error) {
+			var objErr *Error
+			require.ErrorAs(t, err, &objErr)
+			assert.Equal(t, code, objErr.Code, objErr.Error())
+		}
+	}
+
+	tests := []struct {
+		method string
+		call   func(m *Manager) error
+		// wantMissing asserts what the method returns for a collection that does not exist.
+		wantMissing func(t *testing.T, err error)
+	}{
+		{
+			method: "GetObject",
+			call: func(m *Manager) error {
+				_, err := m.GetObject(ctx, nil, caseVariant, caseVariantID, additional.Properties{}, nil, "")
+				return err
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrNotFound{}) },
+		},
+		{
+			method: "HeadObject",
+			call: func(m *Manager) error {
+				ok, err := m.HeadObject(ctx, nil, caseVariant, caseVariantID, nil, "")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errObjectAbsent
+				}
+				return nil
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorIs(t, err, errObjectAbsent) },
+		},
+		{
+			method: "Query",
+			call: func(m *Manager) error {
+				_, err := m.Query(ctx, nil, &QueryParams{Class: caseVariant})
+				return errOf(err)
+			},
+			wantMissing: wantCode(StatusNotFound),
+		},
+		{
+			method: "DeleteObject",
+			call: func(m *Manager) error {
+				return m.DeleteObject(ctx, nil, caseVariant, caseVariantID, nil, "")
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrInternal{}) },
+		},
+		{
+			method: "UpdateObjectReferences",
+			call: func(m *Manager) error {
+				input := &PutReferenceInput{Class: caseVariant, ID: caseVariantID, Property: "friend", Refs: models.MultipleRef{ref}}
+				return errOf(m.UpdateObjectReferences(ctx, nil, input, nil, ""))
+			},
+			wantMissing: wantCode(StatusNotFound),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			m, _ := newCaseVariantManager(t)
+			tt.wantMissing(t, tt.call(m))
+		})
+	}
+}
+
+// A write naming a case variant must not reveal whether its id is stored under another spelling.
+func Test_Kinds_CaseVariantWriteProbe(t *testing.T) {
+	ctx := context.Background()
+	newObject := func() *models.Object {
+		return &models.Object{Class: caseVariant, ID: caseVariantID, Properties: map[string]interface{}{}}
+	}
+	tests := []struct {
+		method string
+		call   func(m *Manager) error
+		// wantMissing asserts what the method returns for a collection that does not exist.
+		wantMissing func(t *testing.T, err error)
+	}{
+		{"AddObject", func(m *Manager) error {
+			_, err := m.AddObject(ctx, nil, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrInvalidUserInput{}) }},
+		{"UpdateObject", func(m *Manager) error {
+			_, err := m.UpdateObject(ctx, nil, caseVariant, caseVariantID, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrNotFound{}) }},
+		{"MergeObject", func(m *Manager) error {
+			return errOf(m.MergeObject(ctx, nil, newObject(), nil))
+		}, func(t *testing.T, err error) {
+			var objErr *Error
+			require.ErrorAs(t, err, &objErr)
+			assert.Equal(t, StatusNotFound, objErr.Code, objErr.Error())
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			respond := func(stored bool) error {
+				m, repo := newCaseVariantManager(t)
+				// Storage folds the case of the collection name.
+				folded := mock.MatchedBy(func(class string) bool { return strings.EqualFold(class, storedClass) })
+				var obj *search.Result
+				if stored {
+					obj = &search.Result{ClassName: storedClass, ID: caseVariantID}
+				}
+				repo.On("Exists", folded, caseVariantID).Return(stored, nil).Maybe()
+				repo.On("Object", folded, caseVariantID, mock.Anything, mock.Anything, "").Return(obj, nil).Maybe()
+				return tt.call(m)
+			}
+			got := respond(true)
+			tt.wantMissing(t, got)
+			assert.Equal(t, fmt.Sprint(respond(false)), fmt.Sprint(got))
+		})
+	}
+}
+
+const (
+	storedClass = "Secret"
+	caseVariant = "SECRET"
+	// caseVariantTarget is the collection the "friend" reference points to.
+	caseVariantTarget = "Target"
+	caseVariantID     = strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	caseVariantRefID  = strfmt.UUID("8b1fc0c1-1a1c-4bd4-9a0b-9f4b7b1f0c2d")
+)
+
+var errObjectAbsent = errors.New("object absent")
+
+// newCaseVariantManager builds a Manager that stores storedClass, allows every request,
+// and whose storage fails the test on any call left unmocked.
+func newCaseVariantManager(t *testing.T) (*Manager, *fakeObjectFinder) {
+	schemaManager := &fakeSchemaManager{GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{
+		{Class: storedClass, Properties: []*models.Property{{Name: "friend", DataType: []string{caseVariantTarget}}}},
+		{Class: caseVariantTarget},
+	}}}}
+	repo := &fakeObjectFinder{}
+	repo.Test(t)
+	cfg := &config.WeaviateConfig{}
+	cfg.Config.QueryDefaults.Limit = 20
+	cfg.Config.QueryMaximumResults = 200
+	logger, _ := test.NewNullLogger()
+	m := NewManager(schemaManager, cfg, logger, mocks.NewMockAuthorizer(), repo, getFakeModulesProvider(), &fakeMetrics{}, nil,
+		NewAutoSchemaManager(schemaManager, repo, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+	return m, repo
 }

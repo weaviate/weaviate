@@ -90,19 +90,19 @@ func (f *fakeReplicator) OverwriteObjects(ctx context.Context, index, shard stri
 	return []types.RepairResponse{}, nil
 }
 
-func (f *fakeReplicator) FetchObject(ctx context.Context, indexName, shardName string, id strfmt.UUID) (replica.Replica, error) {
+func (f *fakeReplicator) FetchObject(ctx context.Context, indexName, shardName string, id strfmt.UUID, _ uint64) (replica.Replica, error) {
 	return replica.Replica{}, nil
 }
 
-func (f *fakeReplicator) FetchObjects(ctx context.Context, class, shardName string, ids []strfmt.UUID) ([]replica.Replica, error) {
+func (f *fakeReplicator) FetchObjects(ctx context.Context, class, shardName string, ids []strfmt.UUID, _ uint64) ([]replica.Replica, error) {
 	return []replica.Replica{}, nil
 }
 
-func (f *fakeReplicator) DigestObjects(ctx context.Context, class, shardName string, ids []strfmt.UUID) (result []types.RepairResponse, err error) {
+func (f *fakeReplicator) DigestObjects(ctx context.Context, class, shardName string, ids []strfmt.UUID, _ uint64) (result []types.RepairResponse, err error) {
 	return []types.RepairResponse{}, nil
 }
 
-func (f *fakeReplicator) DigestObjectsInRange(ctx context.Context, class, shardName string, initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error) {
+func (f *fakeReplicator) DigestObjectsInRange(ctx context.Context, class, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, _ uint64) (result []types.RepairDigest, err error) {
 	return []types.RepairDigest{}, nil
 }
 

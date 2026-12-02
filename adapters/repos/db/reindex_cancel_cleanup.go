@@ -62,7 +62,7 @@ func (db *DB) cleanStalePartialReindexState(
 	tenants []string,
 	dirs *dirNamesCache,
 ) error {
-	idx := db.GetIndex(schema.ClassName(collection))
+	idx := db.GetIndex(ctx, schema.ClassName(collection))
 	if idx == nil {
 		// Reported as dropped rather than clean; see the doc comment above.
 		return fmt.Errorf("%w: no local index for collection %q",

@@ -907,6 +907,8 @@ const (
 	waitOutcomeCaughtUp  = "caught_up"
 	waitOutcomeDeadline  = "deadline"
 	waitOutcomeCanceled  = "canceled"
+	// waitOutcomeWithinApply counts waits refused because they ran inside the apply loop.
+	waitOutcomeWithinApply = "within_apply"
 )
 
 // WaitForAppliedIndex waits until the update with the given version is propagated to this follower node
@@ -921,6 +923,15 @@ func (st *Store) WaitForAppliedIndex(ctx context.Context, period time.Duration, 
 	if idx >= version {
 		outcome = waitOutcomeImmediate
 		return nil
+	}
+	if types.IsWithinApply(ctx) {
+		outcome = waitOutcomeWithinApply
+		st.log.WithFields(logrus.Fields{
+			"action": "wait_for_applied_index",
+			"got":    idx,
+			"want":   version,
+		}).Errorf("refused a wait for version %d inside the raft apply loop: it would block the loop until the wait times out", version)
+		return fmt.Errorf("%w: version got=%d want=%d", types.ErrWaitWithinApply, idx, version)
 	}
 	ctx, cancel := context.WithTimeout(ctx, st.cfg.ConsistencyWaitTimeout)
 	defer cancel()

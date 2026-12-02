@@ -96,6 +96,9 @@ func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
 		return &Error{"repo.object", StatusInternalServerError, err}
 	}
 
+	if err := m.checkExactClass(cls); err != nil {
+		return &Error{"not found", StatusNotFound, err}
+	}
 	obj, err := m.vectorRepo.Object(ctx, cls, id, nil, additional.Properties{}, repl, updates.Tenant)
 	if err != nil {
 		switch {

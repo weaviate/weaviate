@@ -43,7 +43,7 @@ import (
 // Before each shard it refuses a collection whose namespace is not active, so
 // a namespace suspended while it runs stops it at the next shard.
 func (db *DB) EditOpBucketsForShards(ctx context.Context, collection string, shardNames []string) (map[string]editOpBucket, error) {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return nil, fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -92,7 +92,7 @@ func (db *DB) loadEditOpBucket(ctx context.Context, idx *Index, collection, name
 // lazy/inactive shards would otherwise mass-load them); an unloaded shard's op is
 // disarmed by the sweep on its next load instead.
 func (db *DB) EditOpBucketsForLoadedShards(collection string, shardNames []string) (map[string]editOpBucket, error) {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(context.Background(), entschema.ClassName(collection))
 	if idx == nil {
 		return nil, fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -120,7 +120,7 @@ func loadedEditOpBucket(idx *Index, name string) *lsmkv.Bucket {
 // EnsureDroppedVectorFilesRemoved removes the on-disk artifacts (LSM buckets +
 // HNSW dirs) of the dropped named vectors for a shard. Idempotent (os.RemoveAll).
 func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targets []string) error {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(context.Background(), entschema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -129,6 +129,9 @@ func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targ
 	// from the map has already closed index.db, so the offline path is safe.
 	idx.shardCreateLocks.RLock(shardName)
 	defer idx.shardCreateLocks.RUnlock(shardName)
+
+	class := idx.getClass()
+	targets = db.locallyDroppedTargets(class, collection, shardName, targets)
 
 	// A shard in the map finishes its own drops: loaded, it retries them, which
 	// never opens index.db against its own lock; a lazy one does so under its
@@ -142,7 +145,6 @@ func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targ
 		return s.sweepDroppedVectorIndexes(targets)
 	}
 	helper := newVectorDropIndexHelper()
-	class := idx.getClass()
 	for _, target := range targets {
 		// Siblings are read per target: the collection's other vector names are
 		// what stops a drop deleting a live vector whose own bucket happens to
@@ -163,16 +165,34 @@ func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targ
 // a completed unit stays credited even when its round fails, so the next round
 // would skip the shard and the rows could outlive the drop.
 func (db *DB) RemoveDroppedVectorDimensions(ctx context.Context, collection, shardName string, targets []string) error {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("index for collection %q not found", collection)
 	}
-	for _, target := range targets {
+	for _, target := range db.locallyDroppedTargets(idx.getClass(), collection, shardName, targets) {
 		if err := removeDimensionsForDroppedVector(ctx, idx, shardName, target); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// locallyDroppedTargets keeps the targets this node's own schema marks dropped.
+// The drop task gates its destructive steps on a class read from the leader,
+// and a leader that has not yet applied a delete and re-create of the
+// collection still reports a vector as dropped that is live again here.
+func (db *DB) locallyDroppedTargets(class *models.Class, collection, shardName string, targets []string) []string {
+	dropped := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if !isDroppedVectorIndex(class, target) {
+			db.logger.WithField("collection", collection).
+				WithField("shard", shardName).WithField("target_vector", target).
+				Warn("drop-vector: target is not marked dropped in the local schema, leaving its data in place")
+			continue
+		}
+		dropped = append(dropped, target)
+	}
+	return dropped
 }
 
 // errDimensionsShardNotLoaded reports a unit whose shard left memory between

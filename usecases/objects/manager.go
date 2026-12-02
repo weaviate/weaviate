@@ -206,6 +206,16 @@ func (m *Manager) resolveNS(principal *models.Principal, name string) (class, qu
 	return namespacing.Resolve(principal, m.schemaManager, m.qualifier, name)
 }
 
+// checkExactClass returns ErrNotFound unless a collection is stored under exactly class.
+// Callers authorize only that spelling, while vectorRepo matches names case-insensitively.
+// An empty class (the deprecated classless route) passes.
+func (m *Manager) checkExactClass(class string) error {
+	if class == "" || m.schemaManager.ReadOnlyClass(class) != nil {
+		return nil
+	}
+	return NewErrNotFound("collection %q not found", class)
+}
+
 func generateUUID() (strfmt.UUID, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
