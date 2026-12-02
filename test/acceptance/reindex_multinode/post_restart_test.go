@@ -187,8 +187,11 @@ func TestMultiNode_PostRestartMigration_NoStallPlateau(t *testing.T) {
 // `ok=false` while the poller cannot tell the task's state.
 func tryFetchTaskStatusAndProgress(poller *reindexhelpers.RunPoller) (status, progress string, ok bool) {
 	task, ok := poller.Poll()
-	if !ok || task.UnitSummary == nil {
+	if !ok {
 		return "", "", false
+	}
+	if task.UnitSummary == nil {
+		return task.Status, "", true
 	}
 	// fmt sorts map keys, so equal totals on two polls mean no forward motion.
 	return task.Status, fmt.Sprint(task.UnitSummary.Counts), true
