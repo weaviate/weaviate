@@ -8982,6 +8982,43 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Otro subagente prepara el arnés** de los cuatro (base, next, prototipo y HFresh), con las queries durante la ingesta, el asentado, la CPU y los bytes por vector, sin correr nada cronometrado.
 - **La cuenta de 10M a ef 160** sigue desde las 09:36.
 
+#### El prototipo: por qué cuesta tanta CPU por vector y por qué deja núcleos parados (pre-registro, 2 de diciembre, escrito a las 13:52, por orden del usuario; con la cadena de 1M en el prototipo y antes de compilar nada del diagnóstico)
+
+**La orden del usuario:** «Deja terminar HFresh y da el veredicto pre-registrado tal como lo definiste, contra base-a y con el rango de las dos bases. La referencia es el HFresh de esta sesión, no los 198 s de antes. Después, no reanudes todavía la cuenta de 10M a ef 160. La Mac queda para diagnosticar el prototipo; la cuenta va esta noche o cuando la Mac esté libre. Contexto: 3,6 núcleos × ~3 800 s / 990 000 vectores ≈ 14 ms de CPU por vector. Es más que la base (9,7 ms) y unas 10 veces la simulación (≤1 ms). Y con el freno al tope solo se usan 3,6 núcleos. Hay que explicar las dos cosas. 1. Contadores de trabajo por vector, en el prototipo y en la simulación, sobre el mismo prefijo (los primeros 300 000): bloques por reciente, postings por bloque, recientes cruzados por bloque, comparaciones por código, distancias exactas, lecturas al store (número y bytes), bytes escritos y aristas aplicadas. Los que falten en el prototipo, añádelos desactivados por defecto. 2. Una corrida corta del prototipo hasta 300 000, que no cuenta para el veredicto. Con ella: pprof de CPU, block y mutex; el disco del sistema; y reparte el tiempo de pared de los helpers entre calcular, esperar cerrojo (di cuál), leer del store, escribir y esperar trabajo, con las líneas que lo producen. 3. Confirma o descarta con números cada una de estas hipótesis: a) cruza con distancias exactas, o decodifica vectores del store, donde la simulación usaba códigos en RAM; b) no reutiliza el estimador preparado; c) asignaciones y GC; d) los helpers se serializan en el cerrojo de escritura del índice al aplicar; e) lecturas o escrituras al store por bloque; f) el freno o la cola despiertan tarde y dejan helpers parados. 4. Si una causa está clara y el arreglo es pequeño, aplícalo en la rama del prototipo y mídelo con la misma corrida corta, antes y después. Un arreglo cada vez; si no mueve el número, revierte y sigue con el siguiente. 5. Repite la de 1M completa contra el HFresh de esta sesión solo cuando la CPU por vector en la corrida corta se acerque a la simulación.»
+
+**Lo que fijo** (*mío*, todo):
+- **La corrida corta.** Es `TestHeal1MGrow` del arnés de la cadena, con el prototipo, 8 llamadores, las queries a 50 por segundo y el mismo orden, pero con `PE_N=300000`. No tiene curva de después. Va bajo `caffeinate -i -s`, sin la espera de 15 minutos sin uso, porque no cuenta para el veredicto. Las corridas van de una en una, con el reposo del Mac anotado al empezar y al acabar.
+- **Las medidas** salen de un binario aparte (`heal1m/diag/postingedge-diagheal.test`) con el reparto de tiempo encendido:
+  - los perfiles de CPU, block y mutex;
+  - `iostat` del disco cada 10 s;
+  - los bytes escritos por `ioreg` y por el rusage;
+  - el `%CPU` del proceso cada 10 s.
+- **Cuánto distorsionan.** La CPU por vector que decide el punto 5 es la de una corrida sin perfiles de block y mutex, porque esos perfiles cuestan algo. Cada corrida con perfiles lleva al lado una sin ellos, con el mismo binario. Si las dos difieren en menos de un 5 %, basta la de perfiles, y se dice.
+- **El reparto de tiempo de pared** de los 8 trabajadores, y de los llamadores cuando cruzan bloques ellos mismos, va en estas casillas:
+  - esperar trabajo;
+  - esperar cada cerrojo, nombrado: `p.mu` para leer, `writeMu` y `p.mu` para escribir, `writeMu` en `Flush` y `pickMu`;
+  - leer del store;
+  - calcular;
+  - escribir, y `sync` en `Flush`.
+  Se da como parte de 8 × la pared, con las líneas de los perfiles que lo producen.
+- **La tabla por vector,** con el mismo prefijo en la simulación:
+  - **Simulación:** la parte 4 con la forma del prototipo (votos G = 16, umbral 0, completar 16/1, código 16, estimador guardado, freno a 1/32, W = 8), leída en los 300 000 llegados.
+  - **Orden:** antes se comprueba que el orden de llegada es el mismo en las dos. Si no lo es, se dice qué difiere y la simulación se corre con el del arnés.
+  - **Lo que no es comparable** (el store, el diario, los cerrojos, `Flush`, los splits) va dicho al lado.
+- **Cómo se lee cada hipótesis:**
+  - **a)** Se confirma si las distancias exactas por vector, o los vectores leídos y decodificados del store, son más de 2 veces las de la simulación y pesan más de un 10 % de la CPU.
+  - **b)** Se confirma si los estimadores preparados por vector son más de 1.5 veces los recientes sanados, o si su preparación pesa más de un 5 % de la CPU.
+  - **c)** Se confirma si `mallocgc` más el GC pasan del 15 % de la CPU.
+  - **d)** Se confirma si la espera de los trabajadores por `writeMu` o por `p.mu` para escribir pasa del 15 % de su pared.
+  - **e)** Se confirma si leer y escribir en el store (CPU y espera), por bloque, pasan del 25 % de la CPU o de la pared de los trabajadores.
+  - **f)** Se confirma si esperar trabajo pasa del 30 % de la pared de los trabajadores con el freno al tope.
+  - Los umbrales son míos y se fijan antes de ningún dato. Una hipótesis que no llega a su umbral queda descartada como causa principal, no como inexistente.
+- **Los arreglos.**
+  - Van de uno en uno, sobre la rama del prototipo, con la corrida corta antes y después y el mismo binario salvo el arreglo.
+  - Un arreglo se queda si baja la CPU por vector, o sube los inserts por segundo, en más de un 10 %. Si no, se revierte.
+- **La de 1M entera** se repite contra el HFresh de esta sesión solo cuando la CPU por vector de la corrida corta quede a no más de 2 veces la de la simulación en el mismo prefijo.
+- **La cuenta de 10M a ef 160** queda parada hasta la noche o hasta que el Mac esté libre.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
