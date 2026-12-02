@@ -442,6 +442,7 @@ func TestHealBlockOfferByCodeKeepsTheNearerEdge(t *testing.T) {
 				doc: []uint32{100, 200}, post: []uint16{0, 1},
 				flag:      []uint8{healIsRecent | healRanks, 0},
 				dep:       []*healDeposit{{}, nil},
+				depOwn:    make([]bool, 2),
 				work:      []*healOld{nil, work},
 				took:      make([]uint16, 2),
 				entered:   make([]int32, 4),
