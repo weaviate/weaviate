@@ -88,17 +88,34 @@ func (b *insertBatches) init() {
 // addInBatches inserts the vectors of a caller once the index has its base:
 // window by window, their searches into the batch that gathers, and returns
 // once every one of them is applied, with the first error of its own.
+//
+// Where the index heals by blocks with a brake (grow_heal_brake.go), every
+// window is let in by it first, as many of its vectors as the backlog has
+// room for, waiting for room if there is none (Persistent.admitHeal); those
+// let in that do not arrive are given back once the caller's batches are
+// applied.
 func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][]float32) error {
 	entries := make([]*batchEntry, 0, len(ids))
 	var err error
-	for from := 0; from < len(ids) && err == nil; from += insertWindow {
+	for from := 0; from < len(ids) && err == nil; {
 		if err = ctx.Err(); err != nil {
 			break
 		}
 		to := min(from+insertWindow, len(ids))
+		admitted, counted, admitErr := p.admitHeal(ctx, to-from)
+		if admitErr != nil {
+			err = admitErr
+			break
+		}
+		to = from + admitted
 		var window []*batchEntry
-		window, err = p.searchWindow(ctx, ids[from:to], vectors[from:to])
+		window, err = p.searchWindow(ctx, ids[from:to], vectors[from:to], counted)
+		if counted {
+			// Those that were not planned are given back now.
+			p.releaseHeal(admitted - len(window))
+		}
 		entries = append(entries, window...)
+		from = to
 	}
 	// What this caller left in a batch is applied whatever happens to the
 	// rest of its vectors: it waits for it, and gives its plans back after.
@@ -110,19 +127,28 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		}
 	}
 	b.mu.Unlock()
+	unused := 0
 	for _, e := range entries {
+		if e.plan.admitted {
+			// Let in, and left out or failed: it did not arrive.
+			e.plan.admitted = false
+			unused++
+		}
 		p.plans.Put(e.plan)
 		if err == nil && e.err != nil {
 			err = errors.Wrapf(e.err, "add vector of id %d", e.id)
 		}
 	}
+	p.releaseHeal(unused)
 	return err
 }
 
 // searchWindow searches for a window of a caller's vectors over the index as
 // the last batch applied left it, leaves their plans in the batch that
-// gathers, and applies the batch if it is due.
-func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][]float32) ([]*batchEntry, error) {
+// gathers, and applies the batch if it is due. admitted tells that the brake
+// of the healing let the vectors in, which their plans carry.
+func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][]float32, admitted bool,
+) ([]*batchEntry, error) {
 	b := &p.batches
 	b.mu.Lock()
 	for b.applying {
@@ -152,6 +178,7 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 				err = errors.Wrapf(err, "add vector of id %d", id)
 				break
 			}
+			plan.admitted = admitted
 			entries = append(entries, &batchEntry{id: id, plan: plan})
 		}
 	}

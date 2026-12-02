@@ -240,7 +240,7 @@ func TestPersistentArrivesWithoutASearch(t *testing.T) {
 	ctx := persistentCtx()
 	const arrivals = 120
 	const total = persistentBase + arrivals
-	f := newHealFixture(t, total, healConfig{}, nil)
+	f := newHealFixture(t, total, healConfig{brakeEvery: -1}, nil)
 	f.add(t, 0, persistentBase)
 	base := f.healView(t)
 	f.add(t, persistentBase, total)

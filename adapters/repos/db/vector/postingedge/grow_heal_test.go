@@ -121,13 +121,70 @@ func (g *growIndex) checkHeal() error {
 		return err
 	}
 	for v, r := range h.recents {
-		if r.cand != nil && r.left != nil {
+		if r.entered() && r.left != nil {
 			return errors.Errorf("doc %d entered a crossing, and still has notices out", v)
+		}
+		if r.cand != nil && r.dep != nil {
+			return errors.Errorf("doc %d has its nearest and a deposit", v)
 		}
 		for _, u := range r.left {
 			if g.live[u] && !slices.Contains(h.notices[u], v) {
 				return errors.Errorf("doc %d left a notice with doc %d, which does not hold it", v, u)
 			}
+		}
+		if err := checkDeposit(g, v, r.dep); err != nil {
+			return err
+		}
+		if (r.est == nil) != (r.vec == nil) || (r.vec != nil && len(r.vec) != g.meta.Dims) {
+			return errors.Errorf("doc %d keeps an estimator %t and a vector of %d dimensions", v, r.est != nil, len(r.vec))
+		}
+		if r.est != nil && !r.entered() {
+			return errors.Errorf("doc %d keeps an estimator and entered no crossing", v)
+		}
+	}
+	for _, c := range h.completions {
+		for _, docID := range c.docs {
+			if !g.live[docID] {
+				return errors.Errorf("a completion of posting %d waits for doc %d, which the index does not hold", c.p, docID)
+			}
+		}
+	}
+	live := 0
+	for _, retired := range g.retired {
+		if !retired {
+			live++
+		}
+	}
+	if h.live != live {
+		return errors.Errorf("the healing counts %d live postings, there are %d", h.live, live)
+	}
+	if b := h.brake; b != nil {
+		s := b.snapshot()
+		if s.recent != len(h.recents) || s.cap != healBrakeCap(live, h.cfg.brakeEvery) {
+			return errors.Errorf("the brake reads %d recent vectors and B %d; there are %d, and B is %d", s.recent, s.cap,
+				len(h.recents), healBrakeCap(live, h.cfg.brakeEvery))
+		}
+	}
+	return nil
+}
+
+// checkDeposit checks the deposit of a recent vector: no more than a deposit
+// keeps, each once, not itself, and every one a vector the index holds, if
+// marked deleted: one that left was taken out of it (growHeal.forget).
+func checkDeposit(g *growIndex, v uint32, dep *healDeposit) error {
+	if dep == nil {
+		return nil
+	}
+	if len(dep.ids) != len(dep.dists) || len(dep.ids) > g.heal.cfg.deposit {
+		return errors.Errorf("doc %d has a deposit of %d entries and %d distances, %d at most", v, len(dep.ids),
+			len(dep.dists), g.heal.cfg.deposit)
+	}
+	for i, u := range dep.ids {
+		if u == v || slices.Index(dep.ids, u) != i {
+			return errors.Errorf("doc %d has doc %d in its deposit twice, or itself", v, u)
+		}
+		if int(u) >= len(g.live) || !g.live[u] {
+			return errors.Errorf("doc %d has doc %d in its deposit, which the index does not hold", v, u)
 		}
 	}
 	return nil

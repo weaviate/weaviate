@@ -38,9 +38,16 @@ import (
 //   - A worker heals the lists afterwards, by blocks of postings
 //     (grow_heal_block.go): the recent vectors of a block rank its members,
 //     compare the best exactly, and every pair compared is offered to the
-//     lists of both. The blocks are chosen by the centroids, around the
-//     posting with the most recent vectors, and, where that is switched on,
-//     by what a search loaded (grow_heal_demand.go).
+//     lists of both. The blocks are chosen around the posting with the most
+//     recent vectors, by the votes of its recent vectors (grow_heal_votes.go)
+//     or by the centroids, and, where that is switched on, by what a search
+//     loaded (grow_heal_demand.go).
+//   - In the form that worked, the default (healFormVotes), the blocks cross
+//     by code: what is offered to a recent vector waits in its deposit until
+//     its posting settles, and is read exactly then; the vectors of a posting
+//     that settles are completed with the postings near them it did not cross
+//     with (grow_heal_complete.go); and the arrivals wait while the recent
+//     vectors are too many (grow_heal_brake.go).
 //
 // This file has what the mode keeps, the arrival, the notices, and what the
 // rest of the index tells it of: a vector marked deleted or taken out, a list
@@ -153,11 +160,57 @@ type growHealStats struct {
 	DemandTried    int64         `json:"demandTriedInVain"`
 	DemandEntered  int64         `json:"demandEntered"`
 
+	// The votes (grow_heal_votes.go): the recounts, one a seed that planned,
+	// the rows of edges they read for the lists of the old vectors of their
+	// first hop, the entries they went through in the first hop and in the
+	// second, the seeds that waited because a posting their votes chose was in
+	// a block in flight, and the seeds settled before a block for having
+	// nobody left to cross with.
+	VoteRecounts  int64  `json:"voteRecounts"`
+	VoteRows      growIO `json:"voteRowReads"`
+	VoteFirstHop  int64  `json:"voteFirstHopEntries"`
+	VoteSecondHop int64  `json:"voteSecondHopEntries"`
+	VoteWaits     int64  `json:"voteSeedsThatWaited"`
+	// The crossing by code (healBlock.decide, offerByCode, flush): the exact
+	// vectors read for entries an old list took, and those read when the
+	// deposits of a posting that settles were read into the lists of its
+	// recent vectors.
+	InverseReads int64 `json:"inverseExactReads"`
+	SettleReads  int64 `json:"settleExactReads"`
+	// The completions (grow_heal_complete.go): the vectors of the postings
+	// settled that were checked, the badly covered among them, the
+	// completions applied, the postings they loaded, the entries they put
+	// into lists, and the queries of the centroid graph for the nearest
+	// postings of the vectors checked.
+	CompleteChecked int64 `json:"completeChecked"`
+	CompleteBad     int64 `json:"completeBadlyCovered"`
+	Completions     int64 `json:"completions"`
+	CompleteLoads   int64 `json:"completePostingsLoaded"`
+	CompleteEntered int64 `json:"completeEntered"`
+	CompleteGraph   int64 `json:"completeGraphQueries"`
+
 	PickTime  time.Duration `json:"pickNs"`
 	LoadTime  time.Duration `json:"loadNs"`
 	RankTime  time.Duration `json:"rankNs"`
 	OfferTime time.Duration `json:"offerNs"`
 	ApplyTime time.Duration `json:"applyNs"`
+
+	// The brake (grow_heal_brake.go): the callers that waited for it and how
+	// long in all, the blocks crossed by callers that waited with no worker
+	// to wait for, the vectors let in past B because nothing could heal, and
+	// the arrivals that left more recent vectors than B. Then what it reads
+	// now: B, and the backlog, the recent vectors and those let in that have
+	// not arrived, those let in apart, and the most recent vectors at once
+	// since the index opened.
+	BrakeWaits      int64         `json:"brakeWaits"`
+	BrakeWaitTime   time.Duration `json:"brakeWaitNs"`
+	BrakeHelped     int64         `json:"brakeBlocksCrossedByCallers"`
+	BrakeGaveWay    int64         `json:"brakeLetInPastB"`
+	BrakeOver       int64         `json:"brakeArrivalsPastB"`
+	BrakeCap        int           `json:"brakeB"`
+	BrakeBacklog    int           `json:"brakeBacklog"`
+	BrakeAdmitted   int           `json:"brakeLetInNotArrived"`
+	BrakeMostRecent int           `json:"brakeMostRecent"`
 
 	// What waits now: the recent vectors, the open postings, the notices held
 	// in memory, the recent vectors that keep their nearest in memory, the
@@ -170,6 +223,11 @@ type growHealStats struct {
 	HoledLists     int           `json:"holedLists"`
 	RecordsWaiting int           `json:"recordsWaiting"`
 	OldestRecent   time.Duration `json:"oldestRecentNs"`
+	// And of the form that worked: the recent vectors that hold a deposit, or
+	// keep their estimator, and the completions that wait for a worker.
+	Deposits           int `json:"deposits"`
+	KeptEstimators     int `json:"keptEstimators"`
+	CompletionsWaiting int `json:"completionsWaiting"`
 }
 
 // add adds what a block counted to the counts.
@@ -216,6 +274,19 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.DemandHealed += o.DemandHealed
 	s.DemandTried += o.DemandTried
 	s.DemandEntered += o.DemandEntered
+	s.VoteRecounts += o.VoteRecounts
+	s.VoteRows.add(int(o.VoteRows.N), int(o.VoteRows.Bytes))
+	s.VoteFirstHop += o.VoteFirstHop
+	s.VoteSecondHop += o.VoteSecondHop
+	s.VoteWaits += o.VoteWaits
+	s.InverseReads += o.InverseReads
+	s.SettleReads += o.SettleReads
+	s.CompleteChecked += o.CompleteChecked
+	s.CompleteBad += o.CompleteBad
+	s.Completions += o.Completions
+	s.CompleteLoads += o.CompleteLoads
+	s.CompleteEntered += o.CompleteEntered
+	s.CompleteGraph += o.CompleteGraph
 	s.PickTime += o.PickTime
 	s.LoadTime += o.LoadTime
 	s.RankTime += o.RankTime
@@ -265,6 +336,18 @@ type growHeal struct {
 	// demand counts the recent vectors and the old ones healWaits tells of: a
 	// query hands over what it loaded only while it is not zero.
 	demand atomic.Int64
+	// live counts the postings that are not retired, and brake is the brake
+	// on the arrivals, nil without one (grow_heal_brake.go). progress counts
+	// the blocks applied, for whoever waits for the brake to see that the
+	// workers are healing.
+	live     int
+	brake    *healBrake
+	progress atomic.Int64
+	// completions has the vectors of the postings settled that wait to be
+	// completed (grow_heal_complete.go), the oldest first. Whoever writes
+	// changes it, and whoever holds what a search holds with pickMu.
+	completions []*healCompletion
+	completing  map[*healCompletion]struct{}
 
 	// pickMu is for what the workers share while they hold what a search
 	// holds: the postings that are in a block in flight, the nearest postings
@@ -319,6 +402,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		recents: make(map[uint32]*healRecent), postings: make(map[uint32]*healPosting),
 		notices: make(map[uint32][]uint32), noticedIn: make(map[uint32]int), holedIn: make(map[uint32]int),
 		parent: make(map[uint32]uint32), busy: make(map[uint32]struct{}),
+		completing: make(map[*healCompletion]struct{}),
 	}
 	if err := h.cfg.validate(); err != nil {
 		return errors.Wrap(err, "healing by blocks")
@@ -390,6 +474,14 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 			r.left = lists[i]
 			h.notice(uint32(docID), r.left)
 		}
+	}
+	for _, retired := range g.retired {
+		if !retired {
+			h.live++
+		}
+	}
+	if h.cfg.brakeEvery > 0 {
+		h.brake = newHealBrake(h.cfg.brakeEvery, h.live, len(h.recents))
 	}
 	g.heal = h
 	return nil
@@ -699,9 +791,10 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	}
 	g.stats.Inserted++
 	g.lastPosting, g.lastEdges = p, edges
-	if err := h.came(p, uint32(docID), edges); err != nil {
+	if err := h.came(p, uint32(docID), edges, plan.admitted); err != nil {
 		return err
 	}
+	plan.admitted = false
 	g.stats.WriteTime += time.Since(clock)
 	h.statsMu.Lock()
 	h.stats.Arrivals++
@@ -751,8 +844,9 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 // came notes that a vector arrived in posting p with the given provisional
 // list: it is recent, its posting is open and has changed, every vector of
 // its list holds a notice of it, and it is last in the line of those that
-// wait for a search of the worker.
-func (h *growHeal) came(p, docID uint32, edges []uint32) error {
+// wait for a search of the worker. admitted tells that the brake let it in
+// before its plan, and counts it as arrived.
+func (h *growHeal) came(p, docID uint32, edges []uint32, admitted bool) error {
 	now := h.cfg.now().UnixNano()
 	// The byte of a doc id is cleared when its vector leaves (forget): the
 	// doc id comes with nothing kept of whoever had it before.
@@ -770,19 +864,25 @@ func (h *growHeal) came(p, docID uint32, edges []uint32) error {
 	h.pickMu.Lock()
 	h.line = append(h.line, docID)
 	h.pickMu.Unlock()
+	if h.brake != nil {
+		h.brake.arrived(admitted, len(h.recents))
+	}
 	return nil
 }
 
 // heal makes a recent vector old, with the given holes in its list: its bit
-// goes, with the step that runs, and so do its notices and its nearest in
-// memory. Its posting has one recent vector less, and is no longer open if
-// it has none.
+// goes, with the step that runs, and so do its notices and what it keeps in
+// memory, its nearest, its deposit and its estimator. Its posting has one
+// recent vector less, and is no longer open if it has none.
 func (h *growHeal) heal(docID uint32, holes int) error {
 	if h.state[docID]&healRecentBit == 0 {
 		return nil
 	}
 	h.dropNotices(docID, h.recents[docID])
 	delete(h.recents, docID)
+	if h.brake != nil {
+		h.brake.healed(len(h.recents))
+	}
 	if err := h.set(docID, uint8(min(max(holes, 0), healMaxHoles))<<healHolesShift); err != nil {
 		return err
 	}
@@ -810,7 +910,10 @@ func (h *growHeal) marked(docID uint32) error {
 // it is still in its posting: the notices it held go, and its byte is
 // cleared, since its doc id is free to be given again. The nearest that the
 // recent vectors keep in memory may name it: they are built again from the
-// lists on disk, which the cleanup left without it (healList.seq).
+// lists on disk, which the cleanup left without it (healList.seq). The
+// deposits, which are only in memory, and the completions that wait, lose it
+// here (*mine*: a walk over every deposit, as many as the recent vectors,
+// which the brake bounds): whatever has its doc id next is another vector.
 func (h *growHeal) forget(docID uint32) error {
 	if h.state[docID]&healRecentBit != 0 {
 		// It was marked first, which made it old: this is for a byte nobody
@@ -826,6 +929,12 @@ func (h *growHeal) forget(docID uint32) error {
 		}
 		delete(h.notices, docID)
 	}
+	for _, r := range h.recents {
+		if r.dep != nil {
+			r.dep.drop(docID)
+		}
+	}
+	h.forgetCompleting(docID)
 	return h.set(docID, 0)
 }
 
@@ -865,7 +974,9 @@ func (h *growHeal) count(members []uint64) (recent int, oldest int64, noticed, h
 // whose members are the given ones: each half is open with the recent
 // vectors it got and nothing crossed, and remembers its parent.
 func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
-	h.retired(p)
+	h.dropPosting(p)
+	// One posting less and two more: B follows.
+	h.postingsLive(h.live + 1)
 	for c := range uint32(2) {
 		child := first + c
 		recent, oldest, noticed, holed := h.count(halves[c])
@@ -904,15 +1015,32 @@ func (h *growHeal) merged(target uint32, moved []uint64) {
 	}
 }
 
-// retired notes that a posting holds no member any more.
+// retired notes that a posting holds no member any more, the cleanup of the
+// deleted vectors emptied it or merged it into another: one live posting
+// less.
 func (h *growHeal) retired(p uint32) {
+	h.dropPosting(p)
+	h.postingsLive(h.live - 1)
+}
+
+// dropPosting forgets what the healing keeps of a posting that is retired.
+func (h *growHeal) dropPosting(p uint32) {
 	delete(h.postings, p)
 	delete(h.noticedIn, p)
 	delete(h.holedIn, p)
-	if len(h.postings) == 0 {
-		// Nobody has crossed with anybody: whose child a posting is does not
-		// matter any more.
+	if len(h.postings) == 0 && len(h.completions) == 0 {
+		// Nobody has crossed with anybody, nor waits to be completed by what
+		// its posting crossed with: whose child a posting is does not matter
+		// any more.
 		clear(h.parent)
+	}
+}
+
+// postingsLive notes how many postings are live: B of the brake follows them.
+func (h *growHeal) postingsLive(live int) {
+	h.live = live
+	if h.brake != nil {
+		h.brake.postings(live)
 	}
 }
 
@@ -938,6 +1066,12 @@ func (h *growHeal) snapshot() growHealStats {
 		if r.cand != nil {
 			stats.CandidateLists++
 		}
+		if r.dep != nil {
+			stats.Deposits++
+		}
+		if r.est != nil {
+			stats.KeptEstimators++
+		}
 		if oldest == 0 || r.at < oldest {
 			oldest = r.at
 		}
@@ -949,8 +1083,18 @@ func (h *growHeal) snapshot() growHealStats {
 		stats.HoledLists += n
 	}
 	stats.RecordsWaiting = len(h.records)
+	h.pickMu.Lock()
+	stats.CompletionsWaiting = len(h.completions)
+	h.pickMu.Unlock()
 	if oldest != 0 {
 		stats.OldestRecent = time.Duration(h.cfg.now().UnixNano() - oldest)
+	}
+	if h.brake != nil {
+		b := h.brake.snapshot()
+		stats.BrakeWaits, stats.BrakeWaitTime, stats.BrakeHelped = b.waits, b.waited, b.helped
+		stats.BrakeGaveWay, stats.BrakeOver = b.gaveWay, b.over
+		stats.BrakeCap, stats.BrakeBacklog, stats.BrakeAdmitted = b.cap, b.recent+b.admitted, b.admitted
+		stats.BrakeMostRecent = b.mostSeen
 	}
 	return stats
 }

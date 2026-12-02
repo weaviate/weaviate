@@ -35,12 +35,12 @@ func TestPersistentHealsByDemand(t *testing.T) {
 		name string
 		heal healConfig
 	}{
-		{name: "the queries", heal: healConfig{noCentroidBlocks: true, demandQueries: true}},
-		{name: "the searches of the worker", heal: healConfig{noCentroidBlocks: true, demandSearches: true}},
+		{name: "the queries", heal: healConfig{form: healFormCentroids, noCentroidBlocks: true, demandQueries: true}},
+		{name: "the searches of the worker", heal: healConfig{form: healFormCentroids, noCentroidBlocks: true, demandSearches: true}},
 		{name: "the queries, and the searches of the worker for the rest", heal: healConfig{
-			noCentroidBlocks: true, demandQueries: true, demandSearches: true,
+			form: healFormCentroids, noCentroidBlocks: true, demandQueries: true, demandSearches: true,
 		}},
-		{name: "both, with the blocks of the centroids", heal: healConfig{demandQueries: true, demandSearches: true}},
+		{name: "both, with the blocks of the centroids", heal: healConfig{form: healFormCentroids, demandQueries: true, demandSearches: true}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestPersistentHealDropsTheRecordsItHasNoRoomFor(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = persistentBase + 20
-	f := newHealFixture(t, total, healConfig{noCentroidBlocks: true, demandQueries: true, records: 2}, nil)
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, noCentroidBlocks: true, demandQueries: true, records: 2}, nil)
 	f.add(t, 0, total)
 	for q := range 5 {
 		ids, _, err := f.index.SearchByVector(ctx, f.queries[q], 10, nil)
@@ -165,7 +165,7 @@ func TestPersistentHealsTheBadlyConnected(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const holes = 6
-	f := newHealFixture(t, persistentBase, healConfig{demandQueries: true}, nil)
+	f := newHealFixture(t, persistentBase, healConfig{form: healFormCentroids, demandQueries: true}, nil)
 	f.add(t, 0, persistentBase)
 	g, h := f.index.g, f.index.g.heal
 	before := f.healView(t)
@@ -253,7 +253,7 @@ func TestPersistentHealFillsTheHolesTheCleanupLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = 2 * persistentBase
-	f := newHealFixture(t, total, healConfig{demandQueries: true}, nil)
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, demandQueries: true}, nil)
 	f.add(t, 0, total)
 	f.healed(t, "healed")
 	var gone []uint64

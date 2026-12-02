@@ -1,0 +1,479 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package postingedge
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"time"
+
+	"github.com/pkg/errors"
+)
+
+// The blocks of the votes, the form (i) of the simulation (bench-report.md of
+// feat/posting-edge-index, "Sanado por bloques, parte 2", b, and
+// bench_sim_heal2_test.go: simHeal.vote, pickVotes, planVotes). The block of
+// a seed is the seed and the G-1 postings its recent vectors vote most for,
+// that it has not crossed with since it last changed, filled with its nearest
+// by the centroid graph when fewer have votes. Every recent vector of the
+// seed votes for the postings of the entries of its list (the first hop) and
+// for those of the entries of their lists (the second); the seed takes no
+// vote. The list of a recent vector is its deposit once it entered a
+// crossing, its nearest where the blocks compare exactly, and its
+// provisional list before; that of an old vector is its list of edges.
+//
+// The votes are counted again every time a seed plans a block, and only then
+// (*mine*, as the simulation charges them to its clock, healVoteUsed): the
+// seed is taken first, the lists of the old vectors of its first hop are read
+// from the rows of their postings a few at a time, with the index held as a
+// search holds it, and the block is made once they are counted (compose).
+// The near pairs of two of its other postings are by their own votes, those
+// they had the last time they were a seed since they last changed, or, with
+// none, by their nearest by the centroid graph (*mine*: the simulation counts
+// the votes of every open posting every round).
+
+// healVote is a posting the recent vectors of a seed vote for: how many
+// votes, its place among the nearest of the seed by the centroid graph, -1
+// when it is not among those the seed holds, and, then, the squared distance
+// of the two centroids.
+type healVote struct {
+	p     uint32
+	votes uint32
+	rank  int32
+	dist  float32
+}
+
+// healCountVotes counts the votes of the given recent vectors of posting
+// seed: each votes for the posting of every entry of its list that the index
+// holds, and for that of every entry of the list of such an entry; the seed
+// takes no vote. listOf gives the list of a vector as the votes read it, nil
+// when it is not known, postingOf its posting and holds whether the index
+// holds it. counts gathers the votes by posting, and the postings voted for
+// are appended to touched in the order of their first vote. It tells the
+// entries of the first hop and of the second it went through.
+func healCountVotes(seed uint32, voters []uint32, listOf func(v uint32) []uint32, postingOf func(u uint32) uint32,
+	holds func(u uint32) bool, counts map[uint32]uint32, touched []uint32,
+) (out []uint32, first, second int) {
+	vote := func(u uint32) {
+		if q := postingOf(u); q != seed {
+			if counts[q] == 0 {
+				touched = append(touched, q)
+			}
+			counts[q]++
+		}
+	}
+	for _, v := range voters {
+		for _, u := range listOf(v) {
+			if !holds(u) {
+				continue
+			}
+			first++
+			vote(u)
+			for _, w := range listOf(u) {
+				if !holds(w) {
+					continue
+				}
+				second++
+				vote(w)
+			}
+		}
+	}
+	return touched, first, second
+}
+
+// healOrderVotes orders the postings voted for: the most voted first; of two
+// with as many, the nearer by the centroid graph of the seed, one among its
+// nearest before one that is not, and of two that are not, the nearer by the
+// distance of the centroids and then the lower number.
+func healOrderVotes(votes []healVote) {
+	slices.SortFunc(votes, func(x, y healVote) int {
+		switch {
+		case x.votes != y.votes:
+			return cmp.Compare(y.votes, x.votes)
+		case x.rank >= 0 && y.rank >= 0:
+			return cmp.Compare(x.rank, y.rank)
+		case x.rank >= 0:
+			return -1
+		case y.rank >= 0:
+			return 1
+		case x.dist != y.dist:
+			return cmp.Compare(x.dist, y.dist)
+		}
+		return cmp.Compare(x.p, y.p)
+	})
+}
+
+// healPickVoted appends to into, of the postings voted for in their order,
+// the first want that skip does not leave out, and returns it.
+func healPickVoted(voted []healVote, want int, skip func(q uint32) bool, into []uint32) []uint32 {
+	for _, v := range voted {
+		if len(into) >= want {
+			break
+		}
+		if !skip(v.p) && !slices.Contains(into, v.p) {
+			into = append(into, v.p)
+		}
+	}
+	return into
+}
+
+// voteList is the list of a vector as the votes read it, if the healing
+// keeps it in memory: that of a recent vector, nil for an old one. The
+// caller holds what a search holds.
+func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
+	r := h.recents[v]
+	switch {
+	case r == nil:
+		return nil, false
+	case r.dep != nil:
+		return r.dep.ids, true
+	case r.cand != nil:
+		return r.cand.ids, true
+	}
+	return r.left, true
+}
+
+// pickVotes returns the next block of the votes with its seed taken, nil if
+// no open posting can be a seed now. The block is the seed alone until its
+// votes are counted (healBlock.voteSome) and the block is made of them
+// (compose). A seed whose last votes would choose a posting that is in a
+// block in flight waits, and the next one by the policy is looked at; with
+// loose, those are passed over instead. The caller holds what a search holds.
+func (h *growHeal) pickVotes(ctx context.Context) (*healBlock, error) {
+	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
+		return nil, nil
+	}
+	clock := time.Now()
+	var stats growHealStats
+	h.pickMu.Lock()
+	defer func() {
+		h.pickMu.Unlock()
+		stats.PickTime = time.Since(clock)
+		h.statsMu.Lock()
+		h.stats.add(&stats)
+		h.statsMu.Unlock()
+	}()
+	var (
+		waiting   []uint32
+		predicted []uint32
+	)
+	for range healPickTries {
+		seed, hp := h.bestSeed(waiting)
+		if hp == nil {
+			return nil, nil
+		}
+		if !h.cfg.loose && hp.voted != nil {
+			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
+			if h.anyBusy(predicted) {
+				waiting = append(waiting, seed)
+				continue
+			}
+		}
+		b := h.newBlock(healByCentroid)
+		b.posts = append(b.posts, seed)
+		b.voting = true
+		h.busy[seed] = struct{}{}
+		return b, nil
+	}
+	return nil, nil
+}
+
+// votedSkip is what the choice of the postings of a seed by its votes leaves
+// out: the seed, a posting that is retired or that the seed has crossed with
+// since it last changed, and with busy one in a block in flight. The caller
+// holds what a search holds, and pickMu.
+func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32) bool {
+	g := h.g
+	return func(q uint32) bool {
+		if q == p || int(q) >= len(g.retired) || g.retired[q] || h.crossedWith(hp, q) {
+			return true
+		}
+		if busy {
+			_, taken := h.busy[q]
+			return taken
+		}
+		return false
+	}
+}
+
+// anyBusy tells whether one of the postings is in a block in flight. The
+// caller holds pickMu.
+func (h *growHeal) anyBusy(posts []uint32) bool {
+	for _, q := range posts {
+		if _, busy := h.busy[q]; busy {
+			return true
+		}
+	}
+	return false
+}
+
+// voteSome takes the votes of the seed of a block a step further, reading up
+// to the given number of rows of edges, and tells whether they are counted:
+// first the members of the seed, of which the recent vectors vote, and the
+// postings of the old vectors of their first hop; then the rows of those, a
+// few at a time; and with the last, the count. The caller holds what a search
+// holds.
+func (b *healBlock) voteSome(rows int) (done bool, err error) {
+	h := b.h
+	g := h.g
+	clock := time.Now()
+	defer func() { b.stats.LoadTime += time.Since(clock) }()
+	seed := b.posts[0]
+	if !b.voteStarted {
+		b.voteStarted = true
+		if err := g.fetchMembers(seed, &b.dp); err != nil {
+			return false, err
+		}
+		b.stats.RowsRead.add(1, b.dp.bytes[diskBlockMembers])
+		b.voters = b.voters[:0]
+		for _, docID := range b.dp.docIDs {
+			if g.holds(docID) && h.state[docID]&healRecentBit != 0 {
+				b.voters = append(b.voters, uint32(docID))
+			}
+		}
+		clear(b.voteWanted)
+		clear(b.voteSeen)
+		b.voteRows, b.voteRead = b.voteRows[:0], 0
+		postingOf := g.st.side.postingOf
+		for _, v := range b.voters {
+			list, _ := h.voteList(v)
+			for _, u := range list {
+				if !g.holds(uint64(u)) || h.state[u]&healRecentBit != 0 {
+					continue
+				}
+				// An old vector of the first hop: its list is in the row of its
+				// posting.
+				b.voteWanted[u] = nil
+				if q := postingOf[u]; !b.voteSeenHas(q) {
+					b.voteSeen[q] = struct{}{}
+					b.voteRows = append(b.voteRows, q)
+				}
+			}
+		}
+	}
+	for ; rows > 0 && b.voteRead < len(b.voteRows); rows-- {
+		q := b.voteRows[b.voteRead]
+		b.voteRead++
+		if int(q) >= len(g.retired) || g.retired[q] {
+			continue
+		}
+		row, ids, lists, err := g.readEdges(q)
+		if err != nil {
+			return false, err
+		}
+		b.stats.VoteRows.add(1, len(row))
+		for i, docID := range ids {
+			if _, wanted := b.voteWanted[uint32(docID)]; wanted {
+				b.voteWanted[uint32(docID)] = lists[i]
+			}
+		}
+	}
+	if b.voteRead < len(b.voteRows) {
+		return false, nil
+	}
+	// The count, over what the healing keeps of the recent vectors now and
+	// the lists read of the old ones.
+	listOf := func(v uint32) []uint32 {
+		if list, recent := h.voteList(v); recent {
+			return list
+		}
+		return b.voteWanted[v]
+	}
+	clear(b.voteCounts)
+	var first, second int
+	b.voteTouched, first, second = healCountVotes(seed, b.voters,
+		listOf,
+		func(u uint32) uint32 { return g.st.side.postingOf[u] },
+		func(u uint32) bool { return g.holds(uint64(u)) },
+		b.voteCounts, b.voteTouched[:0])
+	b.stats.VoteRecounts++
+	b.stats.VoteFirstHop += int64(first)
+	b.stats.VoteSecondHop += int64(second)
+	return true, nil
+}
+
+// voteSeenHas tells whether the votes of the block read the row of posting q
+// already.
+func (b *healBlock) voteSeenHas(q uint32) bool {
+	_, seen := b.voteSeen[q]
+	return seen
+}
+
+// compose makes the block of a seed of its votes, once they are counted: the
+// seed and the G-1 postings it votes most for that it has not crossed with
+// since it last changed, filled with its nearest by the centroid graph; the
+// seed with itself in its first block since it last changed; and the near
+// pairs of two of the others. A seed one of whose postings is in a block in
+// flight waits, without its block (waited); one that is not open any more is
+// let go (gone). The caller holds what a search holds.
+func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
+	g := h.g
+	clock := time.Now()
+	h.pickMu.Lock()
+	defer func() {
+		h.pickMu.Unlock()
+		b.stats.PickTime += time.Since(clock)
+	}()
+	seed := b.posts[0]
+	hp := h.postings[seed]
+	if hp == nil || hp.recent <= 0 || int(seed) >= len(g.retired) || g.retired[seed] {
+		b.gone = true
+		return nil
+	}
+	k := h.cfg.blockPostings - 1
+	// Its nearest by the centroid graph, for the order of the votes and to
+	// fill its block.
+	if _, _, err := h.nextOf(ctx, seed, hp, k, nil, &b.stats); err != nil {
+		return err
+	}
+	rankOf := make(map[uint32]int32, len(hp.near))
+	for i, q := range hp.near {
+		if _, twice := rankOf[q]; !twice {
+			rankOf[q] = int32(i)
+		}
+	}
+	var centroid []float32
+	votes := make([]healVote, 0, len(b.voteTouched))
+	for _, q := range b.voteTouched {
+		if int(q) >= len(g.retired) || g.retired[q] {
+			continue
+		}
+		v := healVote{p: q, votes: b.voteCounts[q], rank: -1}
+		if rank, near := rankOf[q]; near {
+			v.rank = rank
+		} else {
+			if centroid == nil {
+				var err error
+				if centroid, err = g.st.centroids.vector(seed); err != nil {
+					return errors.Wrapf(err, "the centroid of posting %d", seed)
+				}
+			}
+			other, err := g.st.centroids.vector(q)
+			if err != nil {
+				return errors.Wrapf(err, "the centroid of posting %d", q)
+			}
+			v.dist = healSquaredL2(centroid, other)
+		}
+		votes = append(votes, v)
+	}
+	healOrderVotes(votes)
+	hp.voted, hp.votedAt = votes, hp.change
+
+	var picks []uint32
+	if len(hp.crossed) < h.cfg.maxPairs {
+		picks = healPickVoted(votes, k, h.votedSkip(seed, hp, h.cfg.loose), nil)
+		if len(picks) < k {
+			more, taken, err := h.nextOf(ctx, seed, hp, k-len(picks), picks, &b.stats)
+			if err != nil {
+				return err
+			}
+			if taken {
+				b.waited = true
+				return nil
+			}
+			picks = append(picks, more...)
+		}
+	}
+	if !h.cfg.loose && h.anyBusy(picks) {
+		b.waited = true
+		return nil
+	}
+
+	b.posts = append(b.posts[:1], picks...)
+	b.seq, b.removed = g.seq, g.removedSeq
+	n := len(b.posts)
+	b.cross = resized(b.cross, n)
+	clear(b.cross)
+	b.change = resized(b.change, n)
+	b.self, b.pairs = 0, b.pairs[:0]
+	var open [maxHealBlock]*healPosting
+	for j, p := range b.posts {
+		b.change[j] = 0
+		if q := h.postings[p]; q != nil && q.recent > 0 {
+			open[j], b.change[j] = q, q.change
+		}
+	}
+	// The seed crosses with itself in its first block since it changed: the
+	// others do not (simHeal.planVotes).
+	if !hp.self {
+		b.self = 1
+	}
+	for j := 1; j < n; j++ {
+		b.pairs = append(b.pairs, healPair{a: 0, b: uint16(j)})
+		b.cross[0] |= 1 << uint(j)
+		b.cross[j] |= 1
+	}
+	b.seedPairs = n - 1
+	// The near pairs: two of the others are crossed when one of them is open
+	// and has the other among the next it would take by its own votes, the
+	// seed left out, as if crossed already.
+	var nexts [maxHealBlock][]uint32
+	var asked [maxHealBlock]bool
+	among := func(j int, q uint32) (bool, error) {
+		x := open[j]
+		if x == nil {
+			return false, nil
+		}
+		if !asked[j] {
+			asked[j] = true
+			p := b.posts[j]
+			skip := h.votedSkip(p, x, false)
+			skipSeed := func(r uint32) bool { return r == seed || skip(r) }
+			var next []uint32
+			if x.votedAt == x.change && len(x.crossed) < h.cfg.maxPairs {
+				next = healPickVoted(x.voted, k, skipSeed, nil)
+			}
+			if len(next) < k {
+				more, _, err := h.nextOf(ctx, p, x, k-len(next), append(next, seed), &b.stats)
+				if err != nil {
+					return false, err
+				}
+				next = append(next, more...)
+			}
+			nexts[j] = next
+		}
+		return slices.Contains(nexts[j], q), nil
+	}
+	for a := 1; a < n; a++ {
+		for c := a + 1; c < n; c++ {
+			near, err := among(a, b.posts[c])
+			if err == nil && !near {
+				near, err = among(c, b.posts[a])
+			}
+			if err != nil {
+				return err
+			}
+			if !near {
+				continue
+			}
+			b.pairs = append(b.pairs, healPair{a: uint16(a), b: uint16(c)})
+			b.cross[a] |= 1 << uint(c)
+			b.cross[c] |= 1 << uint(a)
+		}
+	}
+	for _, p := range b.posts[1:] {
+		h.busy[p] = struct{}{}
+	}
+	b.voting = false
+	return nil
+}
+
+// healSquaredL2 is the squared distance of two vectors of the same length.
+func healSquaredL2(a, b []float32) float32 {
+	var sum float32
+	for i, x := range a {
+		d := x - b[i]
+		sum += d * d
+	}
+	return sum
+}

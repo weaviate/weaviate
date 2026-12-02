@@ -132,13 +132,21 @@ func (p *Persistent) healOn() bool {
 	return !p.closed && p.failed == nil && p.g != nil && p.g.heal != nil && p.g.heal.due()
 }
 
-// due tells whether there is anything for a worker to cross: an open posting,
-// where the blocks of the centroids are on; a recent vector, where the worker
-// searches from them; or what a query handed over. The caller holds what a
-// search holds, or is the writer.
+// due tells whether there is anything for a worker to cross, or being
+// crossed: an open posting, where the blocks of the centroids or of the votes
+// are on; a recent vector, where the worker searches from them; what a query
+// handed over; a completion that waits; or a block in flight. The caller
+// holds what a search holds, or is the writer.
 func (h *growHeal) due() bool {
-	return (!h.cfg.noCentroidBlocks && len(h.postings) > 0) || (h.cfg.demandSearches && len(h.recents) > 0) ||
-		len(h.records) > 0
+	if (!h.cfg.noCentroidBlocks && len(h.postings) > 0) || (h.cfg.demandSearches && len(h.recents) > 0) ||
+		len(h.records) > 0 {
+		return true
+	}
+	// What waits to be completed, and a block in flight: whoever settles the
+	// index waits for its end too.
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	return len(h.completions) > 0 || len(h.completing) > 0 || len(h.busy) > 0
 }
 
 // wakeHeal tells the workers there may be blocks to cross. It never waits.
@@ -158,8 +166,10 @@ func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
 	var running sync.WaitGroup
 	for range workers {
 		running.Add(1)
+		p.healWorkers.Add(1)
 		enterrors.GoWrapper(func() {
 			defer running.Done()
+			defer p.healWorkers.Add(-1)
 			tick := time.NewTicker(healCheckEvery)
 			defer tick.Stop()
 			for {
@@ -179,6 +189,228 @@ func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
 		}, p.logger)
 	}
 	return running.Wait
+}
+
+// The brake on the arrivals (grow_heal_brake.go), as the callers of the index
+// meet it. A caller lets its vectors in before it plans them, as many as the
+// backlog has room for (admitHeal); with none, it waits:
+//
+//   - with workers in the background, for them: until the backlog has room,
+//     its context ends, or the index closes or fails, which it looks at every
+//     healBrakePoll. If no block was applied in a whole healBrakeStall, the
+//     caller crosses one itself, and a failure of that is its own: it does
+//     not wait for ever on workers that cannot heal.
+//   - with none (noBackground), it crosses blocks itself, as an insert pays in
+//     line for the passes that are on, until there is room; another caller
+//     may be crossing next to it. When there is nothing to heal at all, or it
+//     finds nothing to cross and nothing in flight for healBrakeIdle polls in
+//     a row, nothing can heal the backlog, and the vector is let in past B,
+//     and counted (*mine*: it does not happen with a config the brake is
+//     allowed with, healConfig.validate).
+//   - with noMaintenance, nothing heals by itself nor in line: there is no
+//     brake (*mine*).
+//
+// A caller that holds writeMu cannot wait: the workers apply with it. Those
+// that would (the vectors kept aside, taken in line with an insert) take the
+// room there is, and leave the rest for later.
+
+const (
+	// healBrakePoll is how often whoever waits for the brake looks at the
+	// index, and healBrakeStall how long it waits for a block to be applied
+	// before it crosses one itself.
+	healBrakePoll  = 100 * time.Millisecond
+	healBrakeStall = 5 * time.Second
+	// healBrakeIdle is how many times in a row a caller with nobody in the
+	// background finds nothing to cross and nothing in flight, a poll apart,
+	// before it is let in past B.
+	healBrakeIdle = 50
+)
+
+// errHealBrakeClosed is a caller that waited for the brake while the index
+// closed.
+var errHealBrakeClosed = errors.New("posting-edge index is shut down: an insert that waited for the healing was not let in")
+
+// braked returns the brake of the index, nil without one. The caller holds mu.
+func (p *Persistent) braked() *healBrake {
+	if p.cfg.noMaintenance || p.g == nil || p.g.heal == nil {
+		return nil
+	}
+	return p.g.heal.brake
+}
+
+// admitHeal lets in up to n vectors, waiting for room if there is none, and
+// tells how many, one at least, and whether they count with the brake: they
+// do not where there is no brake, and are then all of them. The caller holds
+// none of the locks of the index, and gives back those let in that do not
+// arrive (healBrake.release).
+func (p *Persistent) admitHeal(ctx context.Context, n int) (admitted int, counted bool, err error) {
+	if p.cfg.blockHeal == nil || p.cfg.blockHeal.brakeEvery <= 0 || p.cfg.noMaintenance {
+		return n, false, nil
+	}
+	var (
+		began    time.Time
+		waited   bool
+		progress int64
+		stallAt  time.Time
+		helped   int
+		// idle counts the times in a row the caller, with nobody in the
+		// background, found nothing to cross and nothing in flight.
+		idle int
+	)
+	defer func() {
+		if waited {
+			if b := p.brakeOf(); b != nil {
+				b.waitedFor(time.Since(began))
+				b.helpedWith(helped)
+			}
+		}
+	}()
+	// crossed counts a block the caller crossed itself, and hands what the
+	// callers crossed to the system every so many, as healAll does.
+	crossed := func() error {
+		helped++
+		if p.healedInLine.Add(1)%healFlushEvery == 0 {
+			return p.Flush()
+		}
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		p.mu.RLock()
+		err := p.usable()
+		b := p.braked()
+		var h *growHeal
+		if b != nil {
+			h = p.g.heal
+		}
+		p.mu.RUnlock()
+		if err != nil {
+			return 0, false, err
+		}
+		if b == nil {
+			return n, false, nil
+		}
+		taken, changed, stopped := b.take(n)
+		switch {
+		case stopped:
+			return 0, false, errHealBrakeClosed
+		case taken > 0:
+			return taken, true, nil
+		}
+		stall := healBrakeStall
+		if h.cfg.brakeStall > 0 {
+			stall = h.cfg.brakeStall
+		}
+		if !waited {
+			waited, began = true, time.Now()
+			progress, stallAt = h.progress.Load(), began.Add(stall)
+		}
+		if p.healWorkers.Load() == 0 {
+			// Nobody heals in the background: the caller does, in line.
+			worked, err := p.healStep(ctx)
+			if err != nil {
+				return 0, false, err
+			}
+			if worked {
+				if err := crossed(); err != nil {
+					return 0, false, err
+				}
+				idle = 0
+				continue
+			}
+			if taken, _, _ := b.take(n); taken > 0 {
+				// What another caller crossed meanwhile made room.
+				return taken, true, nil
+			}
+			if !h.inFlight() && b.letIn() == 0 {
+				// Nothing it could cross, no block in flight, and no vector let
+				// in that has yet to arrive and be healed: only with nothing to
+				// heal at all, or so for healBrakeIdle polls in a row, the
+				// backlog cannot fall, and the caller does not wait for ever.
+				if idle++; !p.healOn() || idle >= healBrakeIdle {
+					b.force(n)
+					return n, true, nil
+				}
+			}
+		}
+		timer := time.NewTimer(healBrakePoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, false, ctx.Err()
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
+			if now := time.Now(); now.After(stallAt) {
+				if h.progress.Load() == progress {
+					// No block applied in a whole stall: the caller crosses one,
+					// and a failure is told to it.
+					worked, err := p.healStep(ctx)
+					if err != nil {
+						return 0, false, err
+					}
+					if worked {
+						if err := crossed(); err != nil {
+							return 0, false, err
+						}
+					}
+				}
+				progress, stallAt = h.progress.Load(), now.Add(stall)
+			}
+		}
+	}
+}
+
+// tryAdmitHeal lets in up to n vectors if the backlog has room for them now,
+// without waiting, and tells how many and whether they count with the brake.
+// The caller may hold writeMu.
+func (p *Persistent) tryAdmitHeal(n int) (admitted int, counted bool) {
+	if p.cfg.blockHeal == nil || p.cfg.blockHeal.brakeEvery <= 0 || p.cfg.noMaintenance {
+		return n, false
+	}
+	b := p.brakeOf()
+	if b == nil {
+		return n, false
+	}
+	taken, _, _ := b.take(n)
+	return taken, true
+}
+
+// releaseHeal gives back to the brake n vectors that were let in and did not
+// arrive.
+func (p *Persistent) releaseHeal(n int) {
+	if n <= 0 {
+		return
+	}
+	if b := p.brakeOf(); b != nil {
+		b.release(n)
+	}
+}
+
+// brakeOf returns the brake of the index, nil without one, taking mu for
+// reading itself: the brake of an index that has one stays the same until it
+// closes.
+func (p *Persistent) brakeOf() *healBrake {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.braked()
+}
+
+// inFlight tells whether a block is in flight: its postings are taken.
+func (h *growHeal) inFlight() bool {
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	return len(h.busy) > 0 || len(h.completing) > 0
+}
+
+// stopBrake wakes whoever waits for the brake and lets nobody in any more:
+// the index is closing. The caller holds mu, for reading at least.
+func (p *Persistent) stopBrake() {
+	if p.g != nil && p.g.heal != nil && p.g.heal.brake != nil {
+		p.g.heal.brake.stop()
+	}
 }
 
 // healStats returns the counts of the healing by blocks, and whether the

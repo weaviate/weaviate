@@ -645,6 +645,11 @@ type growPlan struct {
 	arrival               uint32
 	arrivalRows           int
 	companions, endpoints int
+	// admitted tells that the brake of the healing let the vector in before
+	// its plan (grow_heal_brake.go): it counts there until it arrives, which
+	// clears it, or until whoever let it in gives it back. growIndex.plan
+	// leaves it as it is.
+	admitted bool
 }
 
 func newGrowPlan() *growPlan {

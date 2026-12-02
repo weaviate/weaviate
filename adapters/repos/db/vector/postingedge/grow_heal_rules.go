@@ -12,6 +12,7 @@
 package postingedge
 
 import (
+	"context"
 	"slices"
 	"time"
 
@@ -38,15 +39,40 @@ const (
 	healMaxHoles   = 63
 
 	// DefaultHealBlock is how many postings a block of the centroids has, its
-	// seed with them, and the least and the most it can be asked for.
-	DefaultHealBlock = 8
-	minHealBlock     = 2
-	maxHealBlock     = 32
+	// seed with them, in the form as first written (healFormCentroids), and
+	// DefaultHealVotesBlock how many in the form that worked (healFormVotes):
+	// the G = 16 of the simulation. A block has from minHealBlock to
+	// maxHealBlock.
+	DefaultHealBlock      = 8
+	DefaultHealVotesBlock = 16
+	minHealBlock          = 2
+	maxHealBlock          = 32
 	// DefaultHealThreshold is the entries a block must put into the lists, by
 	// recent vector of its seed, for the seed to go on: quoted for a block of
-	// healThresholdPairs neighbors, and taken by pair (healSettled).
+	// healThresholdPairs neighbors, and taken by pair (healSettled). It is that
+	// of the form as first written; the form that worked has the threshold 0,
+	// which settles a seed only after a block of its own whose pairs put no
+	// entry at all.
 	DefaultHealThreshold = 0.5
 	healThresholdPairs   = 7
+	// DefaultHealCompleteNearest and DefaultHealCompleteMissing are the
+	// completion of the form that worked (complete=16/1 of the simulation):
+	// when a posting settles, each of its recent vectors whose 16 nearest
+	// postings hold one or more its posting has not crossed with is crossed
+	// with those.
+	DefaultHealCompleteNearest = 16
+	DefaultHealCompleteMissing = 1
+	// DefaultHealDeposit is how many entries the deposit of a recent vector
+	// keeps when the blocks cross by code (code16 of the simulation), and
+	// maxHealDeposit the most it may be asked for.
+	DefaultHealDeposit = 16
+	maxHealDeposit     = 64
+	// DefaultHealBrakeEvery is the D of the brake on the arrivals: they wait
+	// while the recent vectors are ceil(live postings / D) or more.
+	DefaultHealBrakeEvery = 32
+	// DefaultHealWorkers is how many workers cross blocks in the form that
+	// worked.
+	DefaultHealWorkers = 8
 	// DefaultHealCompanions is how many members of its posting give a vector
 	// that arrives its provisional list.
 	DefaultHealCompanions = 16
@@ -63,11 +89,36 @@ const (
 	DefaultHealRecords      = 256
 )
 
+// healForm is which set of defaults the fields of a healConfig left at zero
+// take.
+type healForm uint8
+
+const (
+	// healFormVotes is the form that worked in the simulation, the arm
+	// 0:hoy:16:votes:complete=16/1:code16 of TestSimTime with the estimator of
+	// a recent vector kept, 8 workers and the brake at 1/32 (bench-report.md
+	// of feat/posting-edge-index, "El sanado por bloques en el índice real: el
+	// prototipo y su medida"): the postings of a block chosen by the votes of
+	// the recent vectors of its seed, the threshold 0, the completion of the
+	// badly covered, the crossing by code with deposits of 16. It is the zero
+	// value.
+	healFormVotes healForm = iota
+	// healFormCentroids is the form as first written (block-healing-design.md,
+	// "The blocks of the centroids"): the next postings of a seed by the
+	// centroid graph, the threshold 0.5, exact comparisons, no completion, no
+	// deposit, no kept estimator, no brake and one worker.
+	healFormCentroids
+)
+
 // healConfig is how an index heals by blocks. The zero value of every field
-// is its default.
+// is its default in the form the config is of (form): for the ints, a
+// negative value turns off what a positive one sizes.
 type healConfig struct {
-	// blockPostings is how many postings a block of the centroids has, its
-	// seed with them: DefaultHealBlock, 2 to 32.
+	// form is the set of defaults of every field left at zero.
+	form healForm
+	// blockPostings is how many postings a block of the centroids, or of the
+	// votes, has, its seed with them: 2 to 32, DefaultHealVotesBlock in the
+	// form that worked and DefaultHealBlock in the first one.
 	blockPostings int
 	// companions is how many members of its posting give a vector that
 	// arrives its provisional list.
@@ -77,9 +128,33 @@ type healConfig struct {
 	keep int
 	// threshold is the entries a block of a seed must put into the lists, by
 	// recent vector of the seed and block of 7 neighbors, for the seed not to
-	// be settled: DefaultHealThreshold. Negative, a seed is settled only when
-	// it has nobody left to cross with.
+	// be settled: DefaultHealThreshold in the first form. Negative, a seed is
+	// settled only when it has nobody left to cross with. In the form that
+	// worked it is 0 when left at zero, which settles a seed only after a
+	// block of its own whose pairs put no entry at all (healSettled).
 	threshold float64
+	// completeNearest and completeMissing are the completion of the vectors
+	// of a posting that settles (grow_heal_complete.go): of the
+	// completeNearest postings nearest to a vector, by the centroid graph, if
+	// completeMissing or more were not crossed with its posting, it is
+	// crossed with those. 16 and 1 in the form that worked, off in the first
+	// one; a negative completeNearest turns it off. It needs the deposits.
+	completeNearest int
+	completeMissing int
+	// deposit is how many entries the deposit of a recent vector keeps, when
+	// the blocks cross by code (healBlock.decide, offerByCode, flush):
+	// DefaultHealDeposit in the form that worked, off in the first one, where
+	// the blocks compare every pair exactly; negative turns it off.
+	deposit int
+	// keepEstimators has a recent vector keep its estimator, and its exact
+	// vector, from its first crossing to its settling: on in the form that
+	// worked, off in the first one; negative turns it off, positive on.
+	keepEstimators int
+	// brakeEvery is the D of the brake on the arrivals (grow_heal_brake.go):
+	// they wait while the recent vectors are ceil(live postings / D) or more.
+	// DefaultHealBrakeEvery in the form that worked, where the workers heal by
+	// themselves; off in the first one, and negative turns it off.
+	brakeEvery int
 	// maxPairs is how many postings a seed crosses with at most.
 	maxPairs int
 	// kernel ranks the members of a block for a vector before the exact
@@ -114,7 +189,8 @@ type healConfig struct {
 	demandEF     int
 	records      int
 	// workers is how many goroutines of the index a shard opens cross blocks
-	// at once (persistent_heal.go): one when zero.
+	// at once (persistent_heal.go): DefaultHealWorkers in the form that
+	// worked, one in the first one.
 	workers int
 	// onSettle, when set, is called with every posting that is settled: the
 	// postings it crossed with since it last changed, the blocks it was the
@@ -122,14 +198,56 @@ type healConfig struct {
 	// it. now is the clock, for the tests.
 	onSettle func(posting uint32, pairs, blocks, recent int)
 	now      func() time.Time
+	// beforeApply, when set, is called by a block of a worker right before it
+	// takes the index to be applied, with the context of the worker: for the
+	// tests, which hold the workers there. brakeStall, when positive, is how
+	// long a caller waits for the brake with no block applied before it
+	// crosses one itself, healBrakeStall otherwise: for the tests too.
+	beforeApply func(ctx context.Context)
+	brakeStall  time.Duration
 }
+
+// votes tells whether the postings of a block of a seed are chosen by votes.
+func (c *healConfig) votes() bool { return c.form == healFormVotes }
+
+// byCode tells whether the blocks cross by code, with deposits.
+func (c *healConfig) byCode() bool { return c.deposit > 0 }
+
+// completes tells whether the vectors of a posting that settles are
+// completed.
+func (c *healConfig) completes() bool { return c.completeNearest > 0 }
+
+// keeps tells whether a recent vector keeps its estimator and its vector.
+func (c *healConfig) keeps() bool { return c.keepEstimators > 0 }
+
+// healsByItself tells whether the workers find recent vectors to heal
+// without being handed anything by the queries: by the blocks of the
+// centroids or of the votes, or by searches of their own.
+func (c *healConfig) healsByItself() bool { return !c.noCentroidBlocks || c.demandSearches }
 
 // validate gives every field left at zero its default, and refuses what is
 // out of range.
 func (c *healConfig) validate() error {
-	if c.blockPostings == 0 {
-		c.blockPostings = DefaultHealBlock
+	votes := false
+	switch c.form {
+	case healFormVotes:
+		votes = true
+	case healFormCentroids:
+	default:
+		return errors.Errorf("no form %d of the healing", c.form)
 	}
+	// byForm is the default of a field in each form.
+	byForm := func(field *int, inVotes, inCentroids int) {
+		if *field != 0 {
+			return
+		}
+		if votes {
+			*field = inVotes
+		} else {
+			*field = inCentroids
+		}
+	}
+	byForm(&c.blockPostings, DefaultHealVotesBlock, DefaultHealBlock)
 	if c.blockPostings < minHealBlock || c.blockPostings > maxHealBlock {
 		return errors.Errorf("a block of %d postings: a block has from %d to %d", c.blockPostings, minHealBlock, maxHealBlock)
 	}
@@ -142,8 +260,34 @@ func (c *healConfig) validate() error {
 	if c.keep == 0 {
 		c.keep = c.kernel.keep()
 	}
-	if c.threshold == 0 {
+	if c.threshold == 0 && !votes {
 		c.threshold = DefaultHealThreshold
+	}
+	byForm(&c.completeNearest, DefaultHealCompleteNearest, -1)
+	if c.completeMissing == 0 {
+		c.completeMissing = DefaultHealCompleteMissing
+	}
+	byForm(&c.deposit, DefaultHealDeposit, -1)
+	byForm(&c.keepEstimators, 1, -1)
+	brake := -1
+	if c.healsByItself() {
+		brake = DefaultHealBrakeEvery
+	}
+	byForm(&c.brakeEvery, brake, -1)
+	byForm(&c.workers, DefaultHealWorkers, 1)
+	switch {
+	case c.deposit > maxHealDeposit:
+		return errors.Errorf("a deposit of %d: %d at most", c.deposit, maxHealDeposit)
+	case c.completes() && (c.completeMissing < 1 || c.completeMissing > c.completeNearest):
+		return errors.Errorf("completion %d/%d: from 1 to %d postings missing", c.completeNearest, c.completeMissing,
+			c.completeNearest)
+	case c.completes() && !c.byCode():
+		return errors.New("the completion is written for the blocks that cross by code: it needs the deposits")
+	case c.byCode() && (c.demandQueries || c.demandSearches):
+		return errors.New("the variant by demand crosses exactly: it is not written for the deposits of the crossing by code")
+	case c.brakeEvery > 0 && !c.healsByItself():
+		return errors.New("the brake waits for workers that heal by themselves: with the blocks of the centroids off, " +
+			"only the searches of the worker's own do")
 	}
 	if c.maxPairs == 0 {
 		c.maxPairs = DefaultHealMaxPairs
@@ -163,9 +307,6 @@ func (c *healConfig) validate() error {
 	if c.records == 0 {
 		c.records = DefaultHealRecords
 	}
-	if c.workers == 0 {
-		c.workers = 1
-	}
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -184,7 +325,17 @@ func (c *healConfig) validate() error {
 // whose crossings of its pairs put fewer entries into the lists, by recent
 // vector of the seed and by pair, than the threshold over the 7 pairs it is
 // quoted for. One with no pair crossed, or with no recent vector, is settled.
+//
+// The threshold 0 is that of the simulation (simHeal.settles): a seed is
+// settled only after a block whose pairs of the seed, one at least, put no
+// entry at all, in either direction, whatever its recent vectors. A block
+// with no pair of the seed, of the seed with itself alone, settles nothing:
+// the seed with nobody left to cross with is settled by its next block,
+// which has neither (healBlock.exhausted).
 func healSettled(entered, recent, pairs int, threshold float64) bool {
+	if threshold == 0 {
+		return pairs > 0 && entered == 0
+	}
 	if pairs <= 0 || recent <= 0 {
 		return true
 	}
@@ -291,8 +442,73 @@ type healRecent struct {
 	// list. Nil once it entered a crossing.
 	left []uint32
 	// cand is its nearest of everything offered to it, nil until it enters
-	// its first crossing.
+	// its first crossing, where the blocks compare exactly.
 	cand *healList
+	// dep is its deposit, where the blocks cross by code: nil until it enters
+	// its first crossing.
+	dep *healDeposit
+	// est and vec are its estimator and its exact vector, kept from its first
+	// crossing to its settling (healConfig.keepEstimators): nil until then.
+	est codeEstimator
+	vec []float32
+}
+
+// entered tells whether a recent vector entered a crossing: its provisional
+// list and its notices are gone.
+func (r *healRecent) entered() bool { return r.cand != nil || r.dep != nil }
+
+// healDeposit is what the crossings by code offered a recent vector: the
+// nearest by the distance of the codes, at most as many as the deposit
+// keeps, in no order, each once. It is read exactly into the list of the
+// vector when its posting settles (bench_sim_code_test.go, simHeal.poolOffer
+// and simHeal.flushPool).
+type healDeposit struct {
+	ids   []uint32
+	dists []float32
+}
+
+// offer offers vector id to the deposit of vector self at a distance by
+// code: it goes in when there is room, or in the place of the farthest when
+// it is nearer. self, one already there and a distance that is no number go
+// nowhere. It tells whether it went in.
+func (d *healDeposit) offer(self, id uint32, dist float32, limit int) bool {
+	if dist != dist || id == self || limit <= 0 || slices.Contains(d.ids, id) {
+		return false
+	}
+	if len(d.ids) < limit {
+		d.ids, d.dists = append(d.ids, id), append(d.dists, dist)
+		return true
+	}
+	worst := 0
+	for i := range d.dists {
+		if d.dists[i] > d.dists[worst] {
+			worst = i
+		}
+	}
+	if dist >= d.dists[worst] {
+		return false
+	}
+	d.ids[worst], d.dists[worst] = id, dist
+	return true
+}
+
+// clone returns a copy of the deposit with room for limit entries.
+func (d *healDeposit) clone(limit int) *healDeposit {
+	room := max(limit, len(d.ids))
+	c := &healDeposit{ids: make([]uint32, len(d.ids), room), dists: make([]float32, len(d.dists), room)}
+	copy(c.ids, d.ids)
+	copy(c.dists, d.dists)
+	return c
+}
+
+// drop takes a vector out of the deposit, and tells whether it was there.
+func (d *healDeposit) drop(id uint32) bool {
+	at := slices.Index(d.ids, id)
+	if at < 0 {
+		return false
+	}
+	d.ids, d.dists = slices.Delete(d.ids, at, at+1), slices.Delete(d.dists, at, at+1)
+	return true
 }
 
 // healPosting is what the healing keeps in memory of an open posting: one
@@ -316,6 +532,11 @@ type healPosting struct {
 	// oldest is when its oldest recent vector came.
 	blocks int
 	oldest int64
+	// voted has the postings its recent vectors voted for the last time it
+	// planned a block as a seed, the most voted first (grow_heal_votes.go),
+	// and votedAt the change it had then.
+	voted   []healVote
+	votedAt uint64
 }
 
 // healList is the nearest of everything offered to a recent vector, nearest
@@ -377,8 +598,18 @@ type healOld struct {
 // has one hole less; an empty list without holes takes nobody. limit is the
 // most edges a list holds. It tells whether it went in.
 func (o *healOld) offer(id uint32, dist float32, limit int) bool {
+	return o.offerAt(id, dist, dist, limit)
+}
+
+// offerAt is offer with the decision taken at one distance and the entry
+// kept at another: crossing by code, an offer to an old list is decided by
+// its distance by code against the exact ones of the list, and, when it goes
+// in, kept with its exact distance, at the place that one gives it
+// (simHeal.offerAt). The worst of a list is its last, as for the insert of
+// today (growIndex.enterNeighbors).
+func (o *healOld) offerAt(id uint32, decide, store float32, limit int) bool {
 	n := len(o.list)
-	if dist != dist || slices.Contains(o.list, id) {
+	if decide != decide || store != store || slices.Contains(o.list, id) {
 		return false
 	}
 	at := n - 1
@@ -388,16 +619,32 @@ func (o *healOld) offer(id uint32, dist float32, limit int) bool {
 		at = n
 		o.holes--
 		o.filled++
-	case n == 0 || dist >= o.dists[n-1]:
+	case n == 0 || decide >= o.dists[n-1]:
 		return false
 	}
-	for at > 0 && o.dists[at-1] > dist {
+	for at > 0 && o.dists[at-1] > store {
 		o.list[at], o.dists[at] = o.list[at-1], o.dists[at-1]
 		at--
 	}
-	o.list[at], o.dists[at] = id, dist
+	o.list[at], o.dists[at] = id, store
 	o.changed = true
 	return true
+}
+
+// accepts tells whether the list would take vector id offered at the given
+// distance, without taking it: whether it is worth reading its exact vector
+// (simHeal.accepts).
+func (o *healOld) accepts(id uint32, dist float32, limit int) bool {
+	n := len(o.list)
+	switch {
+	case dist != dist || slices.Contains(o.list, id):
+		return false
+	case o.holes > 0 && n < limit:
+		return true
+	case n == 0:
+		return false
+	}
+	return dist < o.dists[n-1]
 }
 
 // healHoles is the holes of the list of the vector of a byte.

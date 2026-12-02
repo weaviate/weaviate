@@ -31,7 +31,7 @@ func TestPersistentHealFarVectorsListed(t *testing.T) {
 		late  = 1200
 		count = 4
 	)
-	f := newHealFixture(t, n, healConfig{}, nil)
+	f := newHealFixture(t, n, healConfig{brakeEvery: -1}, nil)
 	farIDs := plantFar(f, persistentDims, 37, count, early, late)
 	f.add(t, 0, n)
 

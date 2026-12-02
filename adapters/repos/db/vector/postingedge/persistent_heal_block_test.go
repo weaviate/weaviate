@@ -35,11 +35,11 @@ func TestPersistentHealSettlesByTheRules(t *testing.T) {
 		name string
 		heal healConfig
 	}{
-		{name: "the estimator, blocks of 8", heal: healConfig{keep: 4096, threshold: -1}},
-		{name: "the estimator, blocks of 2", heal: healConfig{keep: 4096, threshold: -1, blockPostings: 2}},
-		{name: "the prefilter, blocks of 8", heal: healConfig{keep: 4096, threshold: -1, kernel: healPrefilter{}}},
+		{name: "the estimator, blocks of 8", heal: healConfig{form: healFormCentroids, keep: 4096, threshold: -1}},
+		{name: "the estimator, blocks of 2", heal: healConfig{form: healFormCentroids, keep: 4096, threshold: -1, blockPostings: 2}},
+		{name: "the prefilter, blocks of 8", heal: healConfig{form: healFormCentroids, keep: 4096, threshold: -1, kernel: healPrefilter{}}},
 		{name: "the prefilter, blocks of 3, the oldest first", heal: healConfig{
-			keep: 4096, threshold: -1, kernel: healPrefilter{}, blockPostings: 3, seed: healSeedOldest{},
+			form: healFormCentroids, keep: 4096, threshold: -1, kernel: healPrefilter{}, blockPostings: 3, seed: healSeedOldest{},
 		}},
 	}
 	for _, test := range tests {
@@ -156,16 +156,16 @@ func TestPersistentHealStopsByEntriesChanged(t *testing.T) {
 		// that they are settled for having crossed with as many as a seed may.
 		first, all, capped bool
 	}{
-		{name: "a threshold nothing reaches, blocks of 2", heal: healConfig{blockPostings: 2, threshold: 1e9}, first: true},
-		{name: "a threshold nothing reaches, blocks of 8", heal: healConfig{threshold: 1e9}, first: true},
-		{name: "never by entries, blocks of 2", heal: healConfig{blockPostings: 2, threshold: -1}, all: true},
-		{name: "never by entries, blocks of 4", heal: healConfig{blockPostings: 4, threshold: -1}, all: true},
-		{name: "the default, blocks of 2", heal: healConfig{blockPostings: 2}},
+		{name: "a threshold nothing reaches, blocks of 2", heal: healConfig{form: healFormCentroids, blockPostings: 2, threshold: 1e9}, first: true},
+		{name: "a threshold nothing reaches, blocks of 8", heal: healConfig{form: healFormCentroids, threshold: 1e9}, first: true},
+		{name: "never by entries, blocks of 2", heal: healConfig{form: healFormCentroids, blockPostings: 2, threshold: -1}, all: true},
+		{name: "never by entries, blocks of 4", heal: healConfig{form: healFormCentroids, blockPostings: 4, threshold: -1}, all: true},
+		{name: "the default, blocks of 2", heal: healConfig{form: healFormCentroids, blockPostings: 2}},
 		{
 			name: "never by entries, and one posting a seed at most", first: true, capped: true,
-			heal: healConfig{blockPostings: 2, threshold: -1, maxPairs: 1},
+			heal: healConfig{form: healFormCentroids, blockPostings: 2, threshold: -1, maxPairs: 1},
 		},
-		{name: "the default", heal: healConfig{}},
+		{name: "the default", heal: healConfig{form: healFormCentroids}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

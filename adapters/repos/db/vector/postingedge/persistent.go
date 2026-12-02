@@ -164,6 +164,10 @@ type Persistent struct {
 	// healWake tells the workers of the healing by blocks that there may be
 	// blocks to cross (persistent_heal.go): it has room for one call a worker.
 	healWake chan struct{}
+	// healWorkers counts the workers of the healing that run, and
+	// healedInLine the blocks crossed by callers that waited for its brake.
+	healWorkers  atomic.Int32
+	healedInLine atomic.Int64
 }
 
 const (
@@ -345,8 +349,9 @@ type PersistentConfig struct {
 	// edges, with a provisional list read from its posting alone, and workers
 	// in the background build the edges afterwards, by blocks of postings. It
 	// is off, nil, by default, and only the tests and the experiments set it:
-	// its zero value is the mechanism with its defaults. It is refused with
-	// rq.cacheMode none, with listEdges and with refreshEdges.
+	// its zero value is the form that worked in the simulation with its
+	// defaults (healFormVotes), the brake on the arrivals with it. It is
+	// refused with rq.cacheMode none, with listEdges and with refreshEdges.
 	blockHeal *healConfig
 }
 
@@ -771,7 +776,15 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := p.add(ctx, ids[i], distancer.Normalize(vec)); err != nil {
+			normalized := distancer.Normalize(vec)
+			admitted, left, err := p.admitInLine(ctx, ids[i], normalized)
+			if err != nil {
+				return err
+			}
+			if left {
+				continue
+			}
+			if err := p.add(ctx, ids[i], normalized, admitted); err != nil {
 				return errors.Wrapf(err, "add vector of id %d", ids[i])
 			}
 			if err := p.payInLine(ctx, ids[i]); err != nil {
@@ -909,12 +922,64 @@ func (p *Persistent) placed(id uint64) bool {
 	return p.g != nil && id < uint64(len(p.g.live)) && p.g.live[id]
 }
 
-// add takes one vector, normalized. The caller holds writeMu.
-func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error {
+// admitInLine lets one vector of a caller that holds writeMu in through the
+// brake of the healing, once the index has its base: at once if the backlog
+// has room, and otherwise with writeMu let go while it waits, which another
+// caller may give the doc id in. Such a doc id is left out, as a replay
+// (left). admitted tells that the vector counts with the brake.
+func (p *Persistent) admitInLine(ctx context.Context, id uint64, normalized []float32) (admitted, left bool, err error) {
+	if p.g == nil || p.g.heal == nil {
+		return false, false, nil
+	}
+	taken, counted := p.tryAdmitHeal(1)
+	if taken > 0 {
+		return counted, false, nil
+	}
+	p.writeMu.Unlock()
+	_, counted, err = p.admitHeal(ctx, 1)
+	p.writeMu.Lock()
+	if err != nil {
+		return false, false, err
+	}
+	release := func() {
+		if counted {
+			p.releaseHeal(1)
+		}
+	}
+	if err := p.usable(); err != nil {
+		release()
+		return false, false, err
+	}
+	if p.placed(id) {
+		release()
+		p.leaveOutPlaced(id, normalized)
+		return false, true, nil
+	}
+	return counted, false, nil
+}
+
+// add takes one vector, normalized. admitted tells that the brake of the
+// healing let it in, and it is given back if the vector does not arrive. The
+// caller holds writeMu.
+func (p *Persistent) add(ctx context.Context, id uint64, vector []float32, admitted bool) error {
 	g := p.g
 	if g == nil {
+		if admitted {
+			p.releaseHeal(1)
+		}
 		return p.stage(ctx, id, vector)
 	}
+	plan := g.own
+	plan.admitted = admitted
+	defer func() {
+		if plan.admitted {
+			// It did not arrive.
+			plan.admitted = false
+			if g.heal != nil && g.heal.brake != nil {
+				g.heal.brake.release(1)
+			}
+		}
+	}()
 	if id >= uint64(g.meta.Keys) {
 		p.mu.Lock()
 		err := g.extend(keysFor(id))
@@ -930,7 +995,6 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	// The search for its edges, which reads and writes nothing: it runs next
 	// to the queries. This is the step that goes to the shared workers of
 	// the node, several at once.
-	plan := g.own
 	plan.work = nil
 	p.mu.RLock()
 	err := g.plan(ctx, plan, id, vector)
@@ -1527,6 +1591,11 @@ func (p *Persistent) SnapshotMutableFiles(ctx context.Context, basePath string, 
 // buckets leave the store: the index that opens them next gives them to it
 // again.
 func (p *Persistent) Shutdown(ctx context.Context) error {
+	// Whoever waits for the brake of the healing is let go first: the workers
+	// it waits for are about to end.
+	p.mu.RLock()
+	p.stopBrake()
+	p.mu.RUnlock()
 	// What runs in the background ends first: it takes the locks below.
 	p.stopMaintenance()
 	p.writeMu.Lock()
@@ -1538,6 +1607,9 @@ func (p *Persistent) Shutdown(ctx context.Context) error {
 
 // Drop releases the index and removes its directory and its buckets.
 func (p *Persistent) Drop(ctx context.Context) error {
+	p.mu.RLock()
+	p.stopBrake()
+	p.mu.RUnlock()
 	p.stopMaintenance()
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -1562,6 +1634,7 @@ func (p *Persistent) teardown(ctx context.Context) error {
 	if p.closed {
 		return nil
 	}
+	p.stopBrake()
 	p.closed = true
 	var first error
 	keep := func(err error) {

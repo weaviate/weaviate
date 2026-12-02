@@ -38,7 +38,7 @@ func TestPersistentHealOpensWhatACrashLeft(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = persistentBase + 80
-	f := newHealFixture(t, total, healConfig{blockPostings: 2}, nil)
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, blockPostings: 2}, nil)
 	f.add(t, 0, total)
 	require.NoError(t, f.index.Flush())
 	before := f.healView(t)
@@ -253,7 +253,7 @@ func TestPersistentHealNextToDeletesAndSplits(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			f := newHealFixture(t, total, healConfig{}, nil)
+			f := newHealFixture(t, total, healConfig{form: healFormCentroids}, nil)
 			f.add(t, 0, total)
 			p, h := f.index, f.index.g.heal
 			seed, hp := h.bestSeed(nil)
@@ -308,7 +308,7 @@ func TestPersistentHealRestartsInTheMiddle(t *testing.T) {
 	ctx := persistentCtx()
 	const base, arrivals, blocks = 900, 120, 2
 	const total = base + arrivals
-	f := newHealFixture(t, total, healConfig{blockPostings: 2, threshold: -1}, func(cfg *PersistentConfig) {
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, blockPostings: 2, threshold: -1}, func(cfg *PersistentConfig) {
 		cfg.BaseSize = base
 	})
 	f.add(t, 0, total)
@@ -367,7 +367,7 @@ func TestPersistentHealForgetsTheVectorsThatLeave(t *testing.T) {
 	ctx := persistentCtx()
 	const base, arrivals = 600, 90
 	const total = base + arrivals
-	f := newHealFixture(t, total, healConfig{blockPostings: 2, threshold: -1}, func(cfg *PersistentConfig) {
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, blockPostings: 2, threshold: -1}, func(cfg *PersistentConfig) {
 		cfg.BaseSize = base
 	})
 	f.add(t, 0, total)
@@ -452,7 +452,9 @@ func TestPersistentHealsNextToEverything(t *testing.T) {
 	ctx := concurrentCtx()
 	const total = persistentBase + 500
 	f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
-		cfg.blockHeal = &healConfig{workers: 2, blockPostings: 4, demandQueries: true, demandSearches: true}
+		cfg.blockHeal = &healConfig{
+			form: healFormCentroids, workers: 2, blockPostings: 4, demandQueries: true, demandSearches: true,
+		}
 	})
 	f.add(t, 0, persistentBase)
 

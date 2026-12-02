@@ -44,6 +44,14 @@ func TestHealSettled(t *testing.T) {
 		{name: "no recent vector", entered: 0, recent: 0, pairs: 7, threshold: 0.5, settled: true},
 		{name: "a negative threshold never settles by entries", entered: 0, recent: 10, pairs: 7, threshold: -1},
 		{name: "and still settles with nobody left", entered: 0, recent: 10, pairs: 0, threshold: -1, settled: true},
+		// The threshold 0 of the form that worked (simHeal.settles): only a
+		// block whose pairs of the seed put no entry at all settles it.
+		{name: "0: no entry at all", entered: 0, recent: 10, pairs: 15, threshold: 0, settled: true},
+		{name: "0: one entry, of sixteen pairs and ten recent vectors", entered: 1, recent: 10, pairs: 15, threshold: 0},
+		{name: "0: no entry, one pair", entered: 0, recent: 1, pairs: 1, threshold: 0, settled: true},
+		{name: "0: no pair of the seed, the seed with itself alone", entered: 0, recent: 10, pairs: 0, threshold: 0},
+		{name: "0: no recent vector left, and an entry", entered: 3, recent: 0, pairs: 15, threshold: 0},
+		{name: "0: no recent vector left, no entry", entered: 0, recent: 0, pairs: 15, threshold: 0, settled: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -195,6 +203,130 @@ func TestHealOldOffer(t *testing.T) {
 	}
 }
 
+// The deposit of a recent vector keeps the nearest by code of what is offered
+// to it, as many as it keeps, each once, never itself (simHeal.poolOffer).
+func TestHealDepositOffer(t *testing.T) {
+	t.Parallel()
+	nan := float32(math.NaN())
+	type offer struct {
+		id   uint32
+		dist float32
+		in   bool
+	}
+	tests := []struct {
+		name   string
+		limit  int
+		offers []offer
+		ids    []uint32
+		dists  []float32
+	}{
+		{
+			// TestSimHealPool's: the deposit of 0 keeps 3.
+			name: "the three nearest of six, in the places they took", limit: 3,
+			offers: []offer{
+				{1, 0.5, true},
+				{2, 0.3, true},
+				{2, 0.1, false},
+				{0, 0, false},
+				{3, nan, false},
+				{3, 0.4, true},
+				{4, 0.6, false},
+				{5, 0.2, true},
+			},
+			// 5 took the place of the farthest, 1, where 1 was.
+			ids: []uint32{5, 2, 3}, dists: []float32{0.2, 0.3, 0.4},
+		},
+		{
+			name: "no nearer than the farthest of a full deposit stays out", limit: 2,
+			offers: []offer{{1, 0.5, true}, {2, 0.4, true}, {3, 0.5, false}},
+			ids:    []uint32{1, 2}, dists: []float32{0.5, 0.4},
+		},
+		{name: "no room", limit: 0, offers: []offer{{1, 0.1, false}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var dep healDeposit
+			for i, o := range test.offers {
+				assert.Equal(t, o.in, dep.offer(0, o.id, o.dist, test.limit), "offer %d, of doc %d", i, o.id)
+			}
+			assert.Equal(t, test.ids, dep.ids)
+			assert.Equal(t, test.dists, dep.dists)
+			copied := dep.clone(test.limit)
+			assert.True(t, slices.Equal(dep.ids, copied.ids), "its copy")
+			if len(dep.ids) > 0 {
+				copied.ids[0]++
+				assert.NotEqual(t, copied.ids[0], dep.ids[0], "a copy shares nothing with the deposit")
+				assert.True(t, dep.drop(dep.ids[0]))
+				assert.Len(t, dep.ids, len(test.ids)-1)
+				assert.Len(t, dep.dists, len(test.ids)-1)
+				assert.False(t, dep.drop(1000), "a vector that is not in it")
+			}
+		})
+	}
+}
+
+// An old list takes an offer of the crossing by code by its distance by code
+// against the exact distances of its list, and keeps it at its exact
+// distance, at the place that one gives it (simHeal.offerAt, simHeal.accepts,
+// and TestSimHealPool's list of 6).
+func TestHealOldOfferAt(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		list          []uint32
+		dists         []float32
+		holes         int
+		id            uint32
+		decide, store float32
+		accepts, in   bool
+		after         []uint32
+		afterDists    []float32
+		holesLeft     int
+	}{
+		{
+			name: "by code under the worst, kept at its exact distance in order", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
+			id: 3, decide: 0.6, store: 0.9, accepts: true, in: true,
+			after: []uint32{1, 3}, afterDists: []float32{0.5, 0.9},
+		},
+		{
+			name: "by code under the worst, nearer exactly than the best", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
+			id: 3, decide: 0.6, store: 0.1, accepts: true, in: true,
+			after: []uint32{3, 1}, afterDists: []float32{0.1, 0.5},
+		},
+		{
+			name: "by code no nearer than the worst, however near exactly", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
+			id: 3, decide: 0.7, store: 0.1,
+			after: []uint32{1, 2}, afterDists: []float32{0.5, 0.7},
+		},
+		{
+			name: "already in the list", list: []uint32{1, 2}, dists: []float32{0.5, 0.7},
+			id: 2, decide: 0.1, store: 0.1,
+			after: []uint32{1, 2}, afterDists: []float32{0.5, 0.7},
+		},
+		{
+			name: "a hole takes it whatever its distance by code", list: []uint32{1}, dists: []float32{0.5}, holes: 1,
+			id: 3, decide: 0.95, store: 0.6, accepts: true, in: true,
+			after: []uint32{1, 3}, afterDists: []float32{0.5, 0.6},
+		},
+		{name: "an empty list without holes takes nobody", id: 3, decide: 0.1, store: 0.1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			old := healOld{list: slices.Clone(test.list), dists: slices.Clone(test.dists), holes: test.holes}
+			assert.Equal(t, test.accepts, old.accepts(test.id, test.decide, 16))
+			assert.Equal(t, test.in, old.offerAt(test.id, test.decide, test.store, 16))
+			assert.Equal(t, test.in, old.changed)
+			if len(test.after) > 0 {
+				assert.Equal(t, test.after, old.list)
+				assert.Equal(t, test.afterDists, old.dists)
+			} else {
+				assert.Empty(t, old.list)
+			}
+			assert.Equal(t, test.holesLeft, old.holes)
+		})
+	}
+}
+
 // The byte of a doc: who waits to be healed by what a search loads, and who
 // is badly connected.
 func TestHealByte(t *testing.T) {
@@ -238,29 +370,54 @@ func TestHealByte(t *testing.T) {
 	}
 }
 
-// The config of the healing: the zero value is the mechanism with its
-// defaults, and the size of a block has its bounds.
+// The config of the healing: the zero value is the form that worked with its
+// defaults, the first form is one field away with its own, and the size of a
+// block has its bounds.
 func TestHealConfig(t *testing.T) {
 	t.Parallel()
 	var defaults healConfig
 	require.NoError(t, defaults.validate())
-	assert.Equal(t, DefaultHealBlock, defaults.blockPostings)
+	assert.Equal(t, healFormVotes, defaults.form)
+	assert.True(t, defaults.votes(), "the postings of a block by votes")
+	assert.Equal(t, DefaultHealVotesBlock, defaults.blockPostings, "G = 16")
+	assert.Equal(t, 16, defaults.blockPostings)
+	assert.Zero(t, defaults.threshold, "the threshold 0")
+	assert.Equal(t, 16, defaults.completeNearest, "complete=16/1")
+	assert.Equal(t, 1, defaults.completeMissing)
+	assert.Equal(t, 16, defaults.deposit, "deposits of 16")
+	assert.True(t, defaults.byCode() && defaults.completes() && defaults.keeps(), "by code, completing, the estimator kept")
+	assert.Equal(t, 32, defaults.brakeEvery, "the brake at 1/32")
+	assert.Equal(t, 8, defaults.workers)
 	assert.Equal(t, DefaultHealCompanions, defaults.companions)
 	assert.Equal(t, 32, defaults.keep, "the estimator keeps 32")
-	assert.InDelta(t, DefaultHealThreshold, defaults.threshold, 0)
 	assert.Equal(t, DefaultHealMaxPairs, defaults.maxPairs)
 	assert.Equal(t, DefaultHealDemandKeep, defaults.demandKeep)
 	assert.Equal(t, DefaultHealDemandHealed, defaults.demandHealed)
 	assert.Equal(t, DefaultHealRecords, defaults.records)
-	assert.Equal(t, 1, defaults.workers)
 	assert.Equal(t, "estimator", defaults.kernel.name())
 	assert.Equal(t, healSeedMostRecent{}.name(), defaults.seed.name())
 	assert.False(t, defaults.demandQueries || defaults.demandSearches || defaults.noCentroidBlocks || defaults.loose,
 		"the variant by demand is off unless it is asked for")
 
+	first := healConfig{form: healFormCentroids}
+	require.NoError(t, first.validate())
+	assert.False(t, first.votes())
+	assert.Equal(t, DefaultHealBlock, first.blockPostings)
+	assert.InDelta(t, DefaultHealThreshold, first.threshold, 0)
+	assert.False(t, first.byCode() || first.completes() || first.keeps(), "exact, no completion, no estimator kept")
+	assert.Negative(t, first.brakeEvery, "no brake")
+	assert.Equal(t, 1, first.workers)
+
 	prefilter := healConfig{kernel: healPrefilter{}}
 	require.NoError(t, prefilter.validate())
 	assert.Equal(t, 64, prefilter.keep, "the prefilter keeps 64")
+
+	// With the blocks of the seeds off and no search of the worker's own,
+	// nothing heals by itself: no brake by default, and one asked for is
+	// refused.
+	demand := healConfig{noCentroidBlocks: true, demandQueries: true, deposit: -1, completeNearest: -1}
+	require.NoError(t, demand.validate())
+	assert.Negative(t, demand.brakeEvery)
 
 	tests := []struct {
 		name string
@@ -274,6 +431,18 @@ func TestHealConfig(t *testing.T) {
 		{name: "no candidate kept", cfg: healConfig{keep: -1}},
 		{name: "no worker", cfg: healConfig{workers: -1}},
 		{name: "a negative threshold", cfg: healConfig{threshold: -1}, ok: true},
+		{name: "a form there is not", cfg: healConfig{form: healFormCentroids + 1}},
+		{name: "a deposit past the largest", cfg: healConfig{deposit: maxHealDeposit + 1}},
+		{name: "more postings missing than looked at", cfg: healConfig{completeNearest: 4, completeMissing: 5}},
+		{name: "the completion without deposits", cfg: healConfig{deposit: -1}},
+		{name: "exact, with no completion", cfg: healConfig{deposit: -1, completeNearest: -1}, ok: true},
+		{name: "the demand with deposits", cfg: healConfig{demandSearches: true}},
+		{name: "the demand, exact", cfg: healConfig{demandSearches: true, deposit: -1, completeNearest: -1}, ok: true},
+		{
+			name: "a brake with nothing that heals by itself",
+			cfg:  healConfig{noCentroidBlocks: true, demandQueries: true, deposit: -1, completeNearest: -1, brakeEvery: 32},
+		},
+		{name: "the first form with the brake", cfg: healConfig{form: healFormCentroids, brakeEvery: 32}, ok: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
