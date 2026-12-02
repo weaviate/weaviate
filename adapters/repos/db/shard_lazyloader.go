@@ -99,6 +99,9 @@ type LazyLoadShard struct {
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
 	savedManualReadOnly atomic.Bool
+	// savedActivityRead and savedActivityWrite are the last TryUnload's activity counters, reported while unloaded and seeded into the reload.
+	savedActivityRead  atomic.Int32
+	savedActivityWrite atomic.Int32
 	// savedCompression is, per target vector, whether the last TryUnload left data a load restores compressed; see idleUnloadedCompressed.
 	savedCompression atomic.Pointer[map[string]bool]
 	// loadedOnce is set once a load published the shard; every later load is a reload and skips the prefill wait.
@@ -322,6 +325,12 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		msg := fmt.Sprintf("Unable to load shard %s: %v", l.shardOpts.name, err)
 		l.shardOpts.index.logger.WithField("error", "shard_load").WithError(err).Error(msg)
 		return nil, false, errors.New(msg)
+	}
+
+	if l.idleUnloaded.Load() {
+		// Tenant activity compares counters between cycles, so a reload continues them instead of restarting at 1.
+		shard.activityTrackerRead.Store(l.savedActivityRead.Load())
+		shard.activityTrackerWrite.Store(l.savedActivityWrite.Load())
 	}
 
 	if l.idleUnloaded.Load() && l.savedManualReadOnly.Load() {
@@ -1461,6 +1470,9 @@ func (l *LazyLoadShard) isLoadedAfterTeardown() bool {
 func (l *LazyLoadShard) Activity() (int32, int32) {
 	shard := l.currentShard()
 	if shard == nil {
+		if l.idleUnloaded.Load() {
+			return l.savedActivityRead.Load(), l.savedActivityWrite.Load()
+		}
 		// don't force-load the shard, just report the same number every time, so
 		// the caller can figure out there was no activity
 		return 0, 0
