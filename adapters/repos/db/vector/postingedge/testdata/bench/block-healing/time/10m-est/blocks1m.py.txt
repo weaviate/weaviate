@@ -1,0 +1,35 @@
+"""Per block, between the checkpoints of the runs of part 4 at 1M: the blocks,
+the CPU of crossing, the code distances and the entries a block, the vectors
+settled, and the backlog."""
+import gzip
+import json
+import sys
+
+for path in sys.argv[1:]:
+    d = json.load(gzip.open(path))
+    runs = d["runs"] if "runs" in d else d
+    for run in runs if isinstance(runs, list) else [runs]:
+        cps = run["checkpoints"]
+        print(path.split("/")[-1], run["run"], "arrival s", round(run["arrivalSeconds"], 1),
+              "settled at", run.get("settledAtSeconds"))
+        prev = None
+        for cp in cps:
+            w, c, b = cp.get("work") or {}, cp["cost"], cp["backlog"]
+            row = {"blocks": w.get("blocks", 0), "cross": c["crossCpuSeconds"], "heal": c["healCpuSeconds"],
+                   "code": w.get("codeDistances", 0), "entered": w.get("entriesEntered", 0),
+                   "settled": cp["arrived"] - b.get("recentVectors", 0), "steps": c["steps"], "idle": c["idleSteps"]}
+            if prev:
+                db = row["blocks"] - prev["blocks"]
+                ds = row["settled"] - prev["settled"]
+                print("  {:>10} clock {:7.1f} arrived {:>7} recent {:>7} open {:>5} | blocks {:>7} ms/block {:6.2f} "
+                      "code/block {:>9.0f} entered/block {:>7.1f} settled {:>7} ms/settled {}".format(
+                          cp["label"], cp["clockSeconds"], cp["arrived"], b.get("recentVectors", 0), b.get("openPostings", 0), db,
+                          1e3 * (row["cross"] - prev["cross"]) / db if db else 0,
+                          (row["code"] - prev["code"]) / db if db else 0,
+                          (row["entered"] - prev["entered"]) / db if db else 0, ds,
+                          f"{1e3 * (row['heal'] - prev['heal']) / ds:.2f}" if ds > 0 else "-"))
+            else:
+                print("  {:>10} clock {:7.1f} arrived {:>7} recent {:>7} blocks {:>7} ms/block {:6.2f} code/block {:9.0f}".format(
+                    cp["label"], cp["clockSeconds"], cp["arrived"], b.get("recentVectors", 0), row["blocks"],
+                    1e3 * row["cross"] / row["blocks"] if row["blocks"] else 0, row["code"] / row["blocks"] if row["blocks"] else 0))
+            prev = row

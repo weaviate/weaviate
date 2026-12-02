@@ -1,0 +1,34 @@
+"""The curve of part 4 at 10M (cut at 05:32 of 2026-12-02) from its log: one
+row a minute, with what changed since the row before: the vectors arrived and
+settled, the CPU of healing, and the cost a settled vector."""
+import json
+import re
+import sys
+
+pat = re.compile(r"zero:votes16:w8:recent: (\d+) steps, clock ([\d.]+) s, (\d+) of \d+ arrived, (\d+) recent in (\d+) open postings, ([\d.]+) ms of healing CPU a vector arrived \(([^)]+)\)")
+rows = []
+for line in open(sys.argv[1]):
+    m = pat.search(line)
+    if not m:
+        continue
+    steps, clock, arrived, recent, open_, ms, wall = m.groups()
+    arrived, recent = int(arrived), int(recent)
+    rows.append({"steps": int(steps), "clock": float(clock), "arrived": arrived, "recent": recent,
+                 "open": int(open_), "healCpu": float(ms) * arrived / 1e3, "settled": arrived - recent, "wall": wall})
+for i, r in enumerate(rows):
+    p = rows[i - 1] if i else {"steps": 0, "clock": 0, "arrived": 0, "recent": 0, "healCpu": 0, "settled": 0}
+    r["dClock"] = r["clock"] - p["clock"]
+    r["dArrived"] = r["arrived"] - p["arrived"]
+    r["dSettled"] = r["settled"] - p["settled"]
+    r["dHealCpu"] = r["healCpu"] - p["healCpu"]
+    r["dSteps"] = r["steps"] - p["steps"]
+    r["msASettled"] = 1e3 * r["dHealCpu"] / r["dSettled"] if r["dSettled"] > 0 else None
+    r["busy"] = r["dHealCpu"] / (8 * r["dClock"]) if r["dClock"] > 0 else None
+json.dump(rows, open(sys.argv[2], "w"), indent=1)
+print("rows", len(rows))
+fmt = "{:>5} {:>8} {:>9} {:>9} {:>6} {:>8} {:>8} {:>9} {:>6}"
+print(fmt.format("row", "clock", "arrived", "recent", "open", "dSettled", "dSteps", "msASettl", "busy"))
+for i, r in enumerate(rows):
+    if i < 3 or i % 10 == 0 or 55 <= i <= 75 or i == len(rows) - 1:
+        print(fmt.format(i, f"{r['clock']:.1f}", r["arrived"], r["recent"], r["open"], r["dSettled"], r["dSteps"],
+                         "-" if r["msASettled"] is None else f"{r['msASettled']:.2f}", f"{r['busy']:.2f}"))

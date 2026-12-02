@@ -1,0 +1,137 @@
+{
+  "bootKeptByCodeAVector": 32,
+  "bootPostingsABlock": 16,
+  "burstVectors": 500000,
+  "config": {
+    "anchorVectorsASecondAWorker": 241,
+    "zeroVectorsASecond": 5244,
+    "blocksAStepAWorker": 8,
+    "trafficEf": 20,
+    "trafficQueriesAStep": 16,
+    "demandOwnSearchEf": 80,
+    "drainCutTimesTheArrivals": 4,
+    "arrivalCheckpoints": 10,
+    "zeroInstantsSeconds": [
+      2250,
+      3294,
+      4500,
+      6588,
+      9000,
+      13176
+    ],
+    "sharedCores": 10,
+    "callerCores": 6,
+    "bursts": 10,
+    "burstShare": 0.05,
+    "bigBlockPostings": 1000,
+    "percentOverTodayAt95": 5,
+    "percentOverTodayAt99": 10
+  },
+  "dataset": "/Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin",
+  "datasetQueries": 1000,
+  "demandRule": {
+    "nearestPostings": 16,
+    "uncoveredAtMost": 4,
+    "exhaustedAfterBlocks": 8
+  },
+  "dense": false,
+  "dir": "/Volumes/v40bench/grow10m/clones/time10m/index",
+  "exact": false,
+  "gomaxprocs": 10,
+  "k": 10,
+  "livePostings": 40284,
+  "meta": {
+    "version": 1,
+    "distance": "cosine-dot",
+    "dims": 768,
+    "keys": 12499156,
+    "scanCodeWords": 13,
+    "routingBits": 512,
+    "routingCodeWords": 9,
+    "neighbors": 16,
+    "threshold": 360,
+    "seed": 0,
+    "postings": 80525,
+    "splits": 40241,
+    "splitsFailed": 0,
+    "live": 10000000,
+    "consolidate": 64,
+    "rowsWithMembers": true,
+    "vectorGen": 5,
+    "vectorsLaidOut": 2561320,
+    "refreshedAt": 10000
+  },
+  "notStarted": null,
+  "queries": {
+    "global": [
+      0,
+      500
+    ],
+    "recentNeighbourPool": [
+      0,
+      500
+    ],
+    "traffic": [
+      500,
+      1000
+    ]
+  },
+  "runs": null,
+  "startHidIdleSeconds": 37784.683964625,
+  "startUnix": 1796158245.163,
+  "startVectors": 5000000,
+  "today": {
+    "edges": 114809099,
+    "search": {
+      "grid": [
+        {
+          "ef": 10,
+          "recall": 0.8836,
+          "loads": 11.44
+        },
+        {
+          "ef": 20,
+          "recall": 0.9392,
+          "loads": 17.32
+        },
+        {
+          "ef": 40,
+          "recall": 0.9708,
+          "loads": 28.544
+        },
+        {
+          "ef": 80,
+          "recall": 0.9856,
+          "loads": 49.336
+        },
+        {
+          "ef": 160,
+          "recall": 0.9924,
+          "loads": 87.408
+        },
+        {
+          "ef": 320,
+          "recall": 0.995,
+          "loads": 152.624
+        }
+      ],
+      "points": [
+        {
+          "target": 0.95,
+          "ef": 24,
+          "recall": 0.9514,
+          "loads": 19.768
+        },
+        {
+          "target": 0.99,
+          "ef": 109,
+          "recall": 0.99,
+          "loads": 64.176
+        }
+      ]
+    },
+    "vectorsWithNoEdge": 134133
+  },
+  "truthFrom": 100,
+  "vectors": 10000000
+}

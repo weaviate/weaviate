@@ -1,0 +1,17 @@
+== 2026-12-01 16:36:02 waiting for the two runs at 1M (time-est.sh part4-1m-w8b part4-1m-w4) to end
+== 2026-12-01 17:05:28 they ended: == 2026-12-01 17:05:25 1M, time-part4-est-w4 done (idle 20664 s)
+== 2026-12-01 17:09:50 smoke of part 3 with the kept estimator passed
+PASS
+reader exit 0 (      45 lines)
+== 2026-12-01 17:09:50 smoke-part3 passed
+== 2026-12-01 17:09:50 the count at 10M again, until 19:50
+== 2026-12-01 17:09:50 g10m-all-24
+g10m-all-24 exit 0
+    bench_runaway_test.go:348: vectors ef 24: 10000000 of 10000000 searched: mean 25.34 loads, p99.9 181, max 633, 3 over 500, 5387 over 8×mean; recall 0.0000 (2h50m44s)
+ef 24: 10000000 searches, 3 run away, normal p99.9 181 max 493; two thirds of the limit 512: 0 normal searches above it
+== 2026-12-01 17:09:59 g10m-all-160
+/Users/abdel/Documents/Projects/hnsw+pq/pe-work/chain-1201d.sh: line 39: 50395 Terminated: 15          bash $R/night-10m.sh
+== 2026-12-01 19:50:30 the count cut (night.test left: 0, night-10m.sh left: 0)
+== 20:00:00 waiting for 900 s of idle (now 31140 s)
+== 2026-12-01 20:00:01 idle for 31140 s
+== 2026-12-01 20:00:06 time.test time-part4.json: zero:votes16:w8:recent (idle 31146 s)

@@ -8243,6 +8243,173 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - simulación, una tirada;
   - con W = 4 las dos lecturas del reloj coinciden: 4 trabajadores y unos 6 núcleos de llamadores llenan los 10.
 
+#### Sanado por bloques, parte 4 a 10M con el estimador guardado: cortada a las 05:32 por orden del usuario; el criterio no se cumple (2 de diciembre, escrito a las 05:40)
+
+**La orden del usuario** (2 de diciembre, poco antes de las 05:32): «part4-10m ya no puede cumplir el criterio: córtala por la regla de parada temprana y anota el veredicto como no cumplido y cortado, con la curva hasta aquí.»
+
+**Veredicto a 10M: no cumplido, cortada.** Con la fila de 1M, que tampoco cumple (por calidad), el criterio del usuario del 1 de diciembre a las 16:35 no se cumple.
+
+- **Qué corrió:** la lanzó la cadena `chain-1201d.sh` a las 20:00:06, bajo `caffeinate`, con el Mac 31 146 s sin uso, y nadie lo tocó.
+  - Los 16 postings más cercanos de cada llegada, calculados de antemano, tardaron 1 h 47 min 54 s; había estimado de 1 a 1.5 h.
+  - La simulación empezó a las 21:51 y la corté a las 05:32, a las 7 h 41 min de pared. Corté antes la cadena, para que no siguiera con la parte 3 ni con la cuenta.
+- **Dónde quedó:**
+  - reloj 1 441.9 s, que son 2 018.7 s en la segunda lectura;
+  - 7 561 366 de los 10 M llegados;
+  - 4 503 025 recientes, el 59.6 % de lo llegado, en los 40 284 postings, todos abiertos;
+  - 1.285 ms de CPU de sanar por vector llegado.
+- **No hay medida de calidad.** La primera era el instante de 2 250 s de la segunda lectura (reloj 1 607 s), y no se llegó. La curva es la línea por minuto del log.
+- **Por qué ya no podía cumplir** (*mío* el cálculo):
+  - El instante del criterio, 3 294 s en la segunda lectura, es el reloj 2 531 s.
+  - Las llegadas acaban en el reloj 1 907 s. Si el sanado neto sigue en cero, como desde el reloj 900 s, quedan entonces unos 6.9 M recientes.
+  - Asentarlos en los 624 s que quedan pide 11 100 por segundo de reloj. W = 8 da 10 950 al mejor coste medido (0.73 ms por vector, con menos de 0.6 M dentro), y en la última hora asentó 4 348 en 551 s.
+- **Las paradas tempranas escritas no la cortaban al pie de la letra** (pre-registro de las partes 3 y 4, 30 de noviembre):
+  - por coste, 1.29 ms por vector llegado frente a los 17.3 de un insert de hoy a 10M;
+  - por estancamiento, hacen falta dos medidas, y no hubo ninguna;
+  - por la hora, no tenía.
+  - **La corto por la orden del usuario,** y lo digo así. Por vector asentado, el coste de la última hora sí pasaba de esos 17.3 ms: 1 018 ms.
+
+**La curva, hasta el corte** (el coste, en una ventana de cinco minutos alrededor de cada fila; «—» es que en la ventana no se asentó nadie):
+
+| reloj (s) | 2.ª lectura (s) | llegados | recientes | postings abiertos | ms de CPU por vector asentado | ocupación de W = 8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64.9 | 90.9 | 340 353 | 1 | 1 | 0.73 | 0.48 |
+| 116.5 | 163.1 | 610 841 | 1 | 1 | 0.76 | 0.50 |
+| 241.8 | 338.5 | 1 268 061 | 1 | 1 | 0.85 | 0.56 |
+| 359.2 | 502.9 | 1 883 819 | 5 | 5 | 0.95 | 0.62 |
+| 480.7 | 673.0 | 2 520 593 | 1 | 1 | 1.05 | 0.69 |
+| 549.7 | 769.6 | 2 882 484 | 1 136 | 1 132 | 1.31 | 0.81 |
+| 555.0 | 777.0 | 2 910 599 | 5 096 | 5 082 | 1.46 | 0.85 |
+| 570.4 | 798.6 | 2 991 182 | 47 640 | 29 509 | 4.29 | 1.00 |
+| 600.1 | 840.1 | 3 147 030 | 164 112 | 38 910 | 8.25 | 0.97 |
+| 699.8 | 979.7 | 3 670 000 | 635 063 | 40 218 | 31.84 | 0.97 |
+| 799.9 | 1 119.9 | 4 194 629 | 1 145 037 | 40 276 | 138.05 | 0.98 |
+| 999.6 | 1 399.4 | 5 242 098 | 2 186 337 | 40 283 | — | 0.97 |
+| 1 200.7 | 1 681.0 | 6 296 485 | 3 238 920 | 40 283 | 642.59 | 1.03 |
+| 1 441.9 | 2 018.7 | 7 561 366 | 4 503 025 | 40 284 | — | 1.00 |
+
+- **La ocupación** es la CPU de sanar del tramo entre 8 por su reloj. Puede pasar un poco de 1, porque el reloj de un paso es su CPU medida entre W.
+- **Archivo** (`testdata/bench/block-healing/time/10m-est/`):
+  - el log;
+  - el JSON del comienzo (la configuración y el índice de hoy; la corrida no llegó a escribir más);
+  - `curve-10m.json`, con las 451 filas, y `curve.py.txt`, que las saca del log;
+  - la salida de la cadena.
+- **La parte 3 queda aplazada** por la orden del usuario, hasta tener lo de las dos secciones de abajo.
+
+#### Sanado por bloques: por qué a 10M deja de ir al día desde unos 2.9 M llegados (diagnóstico con lo ya medido, por orden del usuario; 2 de diciembre, escrito a las 05:40)
+
+**La orden del usuario** (la misma de arriba): «1. Diagnóstico, con lo ya medido: por qué a partir de unos 2,9M llegadas (reloj 550 s) el sanado deja de ir al día. Separa dos causas: (a) el coste por vector sanado sube con el tamaño del índice aunque el atraso sea pequeño; (b) una vez hay atraso, el coste por vector se dispara porque cada bloque cruza muchos recientes entre sí. Da el coste por vector sanado y el atraso a lo largo del reloj.»
+
+**Cómo se separan** (*mía* la regla). La escribo después de mirar la curva de arriba y los contadores de 1M, así que no es a ciegas. Lo que fija es la regla, y la aplico tal cual.
+- **Los datos:**
+  - las 451 filas por minuto de la corrida de 10M;
+  - las medidas de las tres corridas de 1M con el estimador (las dos de W = 8 y la de W = 4), que sí tienen contadores por bloque.
+  - A 10M no hay contadores por bloque: la corrida no llegó a ninguna medida.
+- **El coste por vector asentado** de un tramo es su CPU de sanar entre los vectores que dejaron de ser recientes en él. **La ocupación,** esa CPU entre 8 por el reloj del tramo.
+- **(a) está** si, en las filas de antes del vuelco (atraso de no más de 5), el coste del último quinto supera al del primero en un 20 % o más.
+- **(b) está** si se cumplen las dos:
+  - al mismo tamaño (de 2.88 a 3.0 M llegados), el coste con más de 10 000 recientes es el doble o más que sin atraso;
+  - a 1M, las distancias por código de un bloque crecen con los recientes.
+- **Qué lo volcó:** si la ocupación antes del vuelco queda por debajo de 0.9, (a) sola no agotaba ahí a W = 8, y el vuelco viene de la realimentación de (b).
+
+**(a) está: +44 %.**
+- Por quintos de las 58 filas antes del vuelco (atraso de 1 a 5), el coste por vector asentado es 0.731, 0.806, 0.889, 0.961 y 1.053 ms, con la ocupación de 0.48 a 0.69.
+- Crece con lo lleno que está el índice: cada bloque cruza postings con más miembros.
+
+**(b) está, y es la que lo vuelca.** A 10M, desde el vuelco:
+
+| filas | reloj (s) | recientes | ms de CPU por vector asentado | ocupación |
+| --- | --- | --- | --- | --- |
+| antes del vuelco, último quinto | 432–541 | 1 a 5 | 1.05 | 0.69 |
+| 58–62 | 550–562 | de 1 136 a 20 663 | 1.7 | 0.92 |
+| 63–79 | 564–583 | de 25 339 a 95 404 | 4.5 | 1.01 |
+| 80–129 | 585–638 | de 0.10 a 0.34 M | 9.2 | 1.00 |
+| 130–199 | 640–723 | de 0.34 a 0.75 M | 23.7 | 1.00 |
+| 200–299 | 725–889 | de 0.76 a 1.61 M | 98 | 1.00 |
+| 300–450 | 891–1 442 | de 1.62 a 4.50 M | 1 018 | 1.00 |
+
+- **A 1M, por bloque,** entre las medidas de las corridas con el estimador:
+
+| corrida, tramo | recientes al final del tramo | ms de CPU por bloque | distancias por código por bloque | entradas por bloque | ms por vector asentado |
+| --- | --- | --- | --- | --- | --- |
+| W = 8, hasta el reloj 97 s (sin atraso) | 1 | 0.08 | 1 667 | — | — |
+| W = 8, del 97 al 109 s | 72 880 | 0.55 | 13 303 | 33.8 | 2.48 |
+| W = 8, del 109 al 136 s | 48 154 | 9.04 | 195 985 | 93.4 | 8.61 |
+| W = 8, del 136 al 148 s (se asienta) | 0 | 4.54 | 100 334 | 6.2 | 2.07 |
+| W = 4, del 110 al 138 s | 986 609 | 271.5 | 6 737 484 | 33 920 | nadie asentado |
+| W = 4, del 545 al 792 s | 880 602 | 123.8 | 2 694 982 | 846 | 22.0 |
+
+- **El vuelco:**
+  - La ocupación del último quinto era 0.69, de 0.70 a 0.74 en las cinco filas de antes.
+  - En la fila del reloj 549.7 s el atraso pasa de 3 a 1 136 y la ocupación sube a 0.81. Desde el reloj 555 s, 1.0.
+  - Con un 70 % de ocupación una cola es estable si el coste no depende de ella. Aquí depende, y una fluctuación se realimenta.
+- **(a) sola también lo habría agotado, más tarde** (extrapolación, fuera de lo medido):
+  - la recta de la ocupación sobre las filas sin atraso (0.443 más 0.0964 por millón llegado) llega a 1 a los 5.78 M;
+  - la del coste (0.676 más 0.147 ms por millón) pasa ahí de los 1.53 ms que W = 8 puede gastar por vector a 5 244 por segundo.
+  - Con W = 8 a este ritmo, y sin (b), el sanado dejaría de ir al día hacia los 5.8 M.
+- **El mecanismo, leído del código** (*mío*):
+  - Un bloque cruza los recientes de sus postings contra todos sus miembros. Un reciente lo sigue siendo hasta que su posting se asienta, así que se vuelve a cruzar en cada bloque.
+  - Con umbral 0, un posting se asienta solo tras un bloque suyo que no meta ninguna entrada. Una llegada lo marca como cambiado, y su bloque siguiente vuelve a cruzarlo con sus vecinos más cercanos.
+  - Con atraso, en el último tramo se hicieron como mucho 235 bloques por segundo de reloj para 40 284 postings abiertos. Cada posting tiene un bloque suyo como mucho cada 171 s, y le llega un vector cada 7.7 s: unos 22 entre dos bloques suyos.
+  - Ningún bloque deja de meter entradas, y nada se asienta: 4 348 vectores en 551 s.
+  - **Es la (b) que describe la orden, con un matiz:** cada bloque no solo cruza muchos recientes, sino que además deja de asentar.
+- **Veredicto del diagnóstico: apunta a (b), con (a) detrás.** Por la orden, corre la variante 3.
+
+#### Sanado por bloques: el freno de las llegadas por atraso y la variante que limita los recientes que cruza un bloque (pre-registro, 2 de diciembre, escrito a las 05:41, antes de escribir su código)
+
+**La orden del usuario** (la misma): «2. Control de flujo: el mismo part4-10m, pero las llegadas a los postings se frenan cuando el atraso pasa de un tope (fíjalo con el diagnóstico). Los vectores frenados esperan en una cola, como la cola asíncrona del shard, y no se pueden buscar hasta entrar. Mide el ritmo de sanado sostenido según crece el índice, el tiempo hasta tener todo buscable y hasta asentarse, frente a los dos tiempos de HFresh y al insert de hoy. Primero a 1M como comprobación: con W = 8 debería dar lo mismo que sin freno. 3. Si el diagnóstico apunta a (b), una variante que limite cuántos recientes cruza cada bloque, empezando por los más antiguos, y que se compare con el freno. La parte 3 queda aplazada hasta tener esto.»
+
+**El freno** (*mío* lo que la orden no fija).
+- **Lo mismo que part4-10m** (`zero:votes16:w8:recent`, con el mismo índice, ritmo, reloj, instantes y medidas), con una cola delante de los postings.
+- **El tope B:**
+  - Cuando los recientes llegan a B, lo que llega espera en una cola, en orden de llegada, como la cola asíncrona del shard.
+  - Tras cada paso entran de la cola, los más antiguos primero, hasta volver a B.
+  - Un vector en la cola no está en la copia: no se puede buscar, no cuenta en la verdad de las medidas y no es reciente.
+- **B, del diagnóstico** (*mía* la regla): la mayor densidad de recientes por posting vivo con la que el coste por vector asentado a 10M quedó a no más de un 25 % del de sin atraso.
+  - El tramo de 1 136 recientes (0.028 por posting) quedó a +21 %, y el de 5 096 (0.13), a +67 %.
+  - Tomo 1/32 por posting vivo: **B = 1 259 a 10M (40 284 postings) y 129 a 1M (4 107).**
+- **La espera en la cola cuenta:** la espera de un vector va, como hoy, desde que debía llegar hasta que se asienta.
+- **La segunda lectura** va 1.4 veces más lenta hasta que entra el último vector (*mío*, por el lado conservador): la entrada la hacen núcleos de la misma máquina.
+- **Lo que se mide, además de lo de la parte 4:**
+  - **una medida en cada décimo de los vectores entrados,** como en la parte 3, con el atraso, la cola y los contadores por bloque, que es lo que faltó a 10M para el diagnóstico;
+  - **el ritmo de sanado sostenido según crece el índice:** en cada décimo, vectores asentados por segundo de reloj, el coste por vector asentado, la ocupación y la fracción del tiempo con el freno puesto;
+  - **el tiempo hasta tener todo buscable** (entra el último) **y hasta asentarse,** en las dos lecturas, frente a:
+    - los dos tiempos de HFresh, 136 y 198 s a 1M, y 2 250 y 3 294 s a 10M;
+    - el insert de hoy: a 1M, 990 000 vectores a 663 por segundo con 8 llamadores, 1 493 s; a 10M, el crecimiento de la base, 8 h 49 min 45 s (31 785 s);
+  - la calidad en los instantes, sobre los buscables, con la fracción de lo llegado que espera en la cola.
+- **La comprobación a 1M** (*mío* qué es «lo mismo»):
+  - Sin freno, las dos tiradas con W = 8 tenían 72 880 y 71 548 recientes al acabar las llegadas. Con B = 129 el freno entra también a 1M, al final, así que no puede dar lo mismo de principio a fin.
+  - **La comprobación:** igual que sin freno hasta que el atraso toca B por primera vez (mismos llegados, recientes y coste por vector en las líneas por minuto, dentro del ruido de tirada). Y desde ahí, no peor: asentado no más tarde de los 148.5 s de la primera lectura.
+- **Qué espero** (*mío*):
+  - **A 1M,** el freno entra pasados los 0.85 M. Todo buscable y asentado entre los 115 y los 150 s de la primera lectura, con menos de 10 s entre las dos cosas.
+  - **A 10M,** va al día hasta unos 5.8 M, con el atraso por debajo de B. Desde ahí entra al ritmo al que sana, unos 8 / (0.68 + 0.147 × millones) vectores por ms.
+  - Todo buscable entre los 1 900 y los 2 600 s de la primera lectura (de 2 650 a 3 650 en la segunda), y asentado justo después.
+  - Eso es, en la segunda lectura, alrededor de los dos tiempos de HFresh, y de 9 a 12 veces menos que el insert de hoy.
+
+**La variante, porque el diagnóstico apunta a (b)** (*mía* la forma).
+- **Cada bloque cruza como recientes como mucho L = 16 vectores,** uno por posting del bloque de media: los que más llevan esperando entre los recientes de sus postings.
+  - Los demás recientes de esos postings entran en ese bloque como miembros: se les ofrece, pero no se cruzan contra todos.
+- **La regla de parada es la de hoy, por bloque del posting semilla.**
+  - Cuando un bloque suyo no mete ninguna entrada, se asientan los recientes de la semilla que ese bloque cruzó. El posting se asienta cuando no le queda ninguno.
+  - Si un bloque cruza todos los recientes de la semilla, es la regla de hoy.
+- **Sin freno.** Se compara con el freno en las mismas medidas, a 1M y a 10M, con W = 8.
+- **Qué espero** (*mío*, con poca confianza):
+  - a 1M se asienta como sin ella;
+  - a 10M, no sé si va al día. Los bloques salen más baratos y cada posting tiene bloque más a menudo, pero las llegadas siguen cambiando los postings entre un bloque y el siguiente.
+
+**Lo que no cambia ningún resultado:** los 16 postings más cercanos de cada llegada se guardan en disco la primera vez y se reutilizan si el índice y las llegadas son los mismos, con la comprobación de cada 997.º de ahora. Ahorra 1 h 48 min por corrida de 10M, y no están en el reloj.
+
+**El orden.** Todo cronometrado, de uno en uno, con la marca, 15 minutos sin uso y `caffeinate`, y cada invocación exacta probada antes en pequeño:
+1. el freno a 1M;
+2. la variante a 1M;
+3. el freno a 10M;
+4. la variante a 10M.
+- **Hasta cuándo:** cada corrida de 10M se corta a las 10 h de pared (*mío*). Las de 1M acaban solas.
+- **El código va en la rama local de diagnóstico** (`local/diag-insert`, desde `b017726609`), con tests:
+  - con B mayor que cualquier atraso, el freno no cambia nada;
+  - el atraso nunca pasa de B;
+  - nada de la cola se puede buscar;
+  - con L mayor que los recientes de cualquier bloque, la variante es la regla de hoy.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
