@@ -1,0 +1,10 @@
+built 2026-12-02 17:04:19 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healfix2
+25f3657d69 postingedge: tests of fix 2 (pickMu): compose with the graph asked and the votes' centroids decoded with pickMu released heals to the same lists, blocks and questions as with them asked held (healConfig.askNearHeld, for tests); an answer that comes after a newer nearest was set is dropped; a decoded centroid is kept and forgotten with its posting
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  6ca3d909e8278e2e2d81e06f015f524d bench_heal1m_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  1427e4ba88bfbe03e6733be0ecea5664 bench_heal1m_covscore_test.go
+  676514ab178c05b23b26cd6a068116a8 bench_heal1m_heal_test.go

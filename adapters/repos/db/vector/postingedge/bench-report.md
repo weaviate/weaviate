@@ -9314,16 +9314,16 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **La serie de arreglos, a 300 000** (enmienda 4; cada uno frente a su «antes», con `quality300k.sh`, el mismo arnés y la marca subida; lector `fixmetrics.py`)
 
-| medida | h1 (sin arreglos) | arreglo 1: E/S fuera del cerrojo (fio, `4004365d84`) |
-| --- | --- | --- |
-| CPU por vector, último décimo (ms) | 14.09 | **12.12 (−14.0 %)** |
-| núcleos, último décimo | 3.81 | 3.68 |
-| inserts por segundo | 227.7 | 244.0 (+7.2 %) |
-| espera de `p.mu` (lectura + escritura, parte de la pared) | 32.5 % | 31.0 % |
-| espera de `writeMu` | 3.6 % | 4.0 % |
-| espera de `pickMu` | 7.4 % | 9.2 % |
-| llamadores esperando al freno | 91.9 % | 91.9 % |
-| cargas a 0.95 / 0.99 | 13.49 / 40.72 | 13.28 / 42.34 |
+| medida | h1 (sin arreglos) | arreglo 1: E/S fuera del cerrojo (fio, `4004365d84`) | arreglo 2: `pickMu` y caché de centroides, sobre el 1 (f2, `25f3657d69`) |
+| --- | --- | --- | --- |
+| CPU por vector, último décimo (ms) | 14.09 | **12.12 (−14.0 %)** | 12.62 (+4.1 %) |
+| núcleos, último décimo | 3.81 | 3.68 | **5.27** |
+| inserts por segundo | 227.7 | 244.0 (+7.2 %) | **297.9 (+22.1 %)** |
+| espera de `p.mu` (lectura + escritura, parte de la pared) | 32.5 % | 31.0 % | 23.2 % |
+| espera de `writeMu` | 3.6 % | 4.0 % | 4.5 % |
+| espera de `pickMu` | 7.4 % | 9.2 % | 2.1 % |
+| llamadores esperando al freno | 91.9 % | 91.9 % | 91.6 % |
+| cargas a 0.95 / 0.99 | 13.49 / 40.72 | 13.28 / 42.34 | 13.36 / 42.39 |
 
 - **Arreglo 1** (fio, de 16:38 a 17:02; un subagente, informe `heal1m/diag/agent-report-fixio.md`):
   - **Qué hace:** un posting lleva la cuenta de las escrituras de sus filas (`rowSeq`). Bajo el cerrojo de lectura se planifican los postings que vienen, con esa cuenta y su tamaño. Las filas se leen y decodifican sin cerrojo entre dos tomas, y la toma siguiente las usa solo si la cuenta y el tamaño no cambiaron; si cambiaron, las lee con el cerrojo, como antes.
@@ -9335,6 +9335,17 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - Dentro de ellas queda trabajo: `compose`, que espera a `pickMu` con el cerrojo de lectura cogido (9.2 %), y el cálculo bajo el cerrojo, que sube del 10.1 % al 12.6 %.
   - **Por la regla de la enmienda 4, toca aplicar por tandas.**
   - **La calidad,** que el arreglo no debe cambiar (mismas listas en los tests): 42.34 frente a 40.72 a 0.99, +4.0 %, dentro del ruido entre las dos bases a 1M (7.7 %).
+- **Arreglo 2** (f2, de 17:03 a 17:21, `local/heal-fix2-wip` sobre el 1):
+  - **Qué hace:** `compose` decide con `pickMu` cogido. Las preguntas al grafo de centroides y las distancias entre centroides que ordenan los votos se hacen con él suelto, y el bloque se rehace con las respuestas. Los centroides descodificados se guardan por posting y se olvidan al retirarlo.
+  - **Se probó:** las mismas listas, bloques y preguntas que con el grafo preguntado con el cerrojo cogido; una respuesta que llega tras un `near` más nuevo se descarta; la caché se vacía al retirar un posting.
+  - **Se queda:** los inserts por segundo suben un 22 %.
+    - La espera de `pickMu` pasa del 9.2 % al 2.1 %, la de `p.mu` del 31.0 % al 23.2 %, y los núcleos de 3.68 a 5.27.
+    - La CPU por vector sube un 4 % (12.62 ms). Con más núcleos ocupados a la vez, los mismos bloques cuestan algo más cada uno.
+  - **La calidad no se mueve** (42.39 frente a 42.34).
+  - **La espera de `p.mu`, 23.2 %, sigue por encima de la mitad de la de h1** (16.3 %): las tandas siguen.
+  - **Aparece otro límite:** esperar trabajo sube al 28.3 % de la pared, con los llamadores esperando al freno el 91.6 % del tiempo.
+    - Con el atraso en B, hay pocos recientes a la vez: unos 39 a 300 000.
+    - Los bloques de una semilla van uno detrás de otro, y los de semillas con postings en común no pueden ir a la vez.
 - **El orden en marcha** (*mío*):
   - El arreglo 2 (`pickMu` y caché de centroides) ya estaba escrito y probado. Se mide ahora, encima del 1, con el 1 como «antes».
   - Mientras, un subagente escribe las tandas encima de los dos. Se medirán con el 2 como «antes».
