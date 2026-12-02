@@ -591,6 +591,6 @@ func (noReindexTasks) LocalEndedTasks(namespace, collection string) []*distribut
 	return nil
 }
 
-func (noReindexTasks) LocalTaskPrints(namespace, collection string) []distributedtask.TaskPrint {
-	return nil
+func (noReindexTasks) LocalTaskRunning(namespace, collection string) bool {
+	return false
 }

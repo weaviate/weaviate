@@ -63,7 +63,6 @@ func TestShard_HaltForTransfer_RefusesWhileReindexRunsHere(t *testing.T) {
 		name       string
 		task       func(collection, shard string) *distributedtask.Task
 		offloading bool
-		disabled   bool
 		wantRefuse bool
 	}{
 		{name: "a started task with a unit here", wantRefuse: true, task: func(c, s string) *distributedtask.Task {
@@ -84,14 +83,10 @@ func TestShard_HaltForTransfer_RefusesWhileReindexRunsHere(t *testing.T) {
 		{name: "an offload", offloading: true, task: func(c, s string) *distributedtask.Task {
 			return reindexTaskOn(t, c, s, distributedtask.TaskStatusStarted)
 		}},
-		{name: "runtime reindex disabled", disabled: true, task: func(c, s string) *distributedtask.Task {
-			return reindexTaskOn(t, c, s, distributedtask.TaskStatusStarted)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testCtx()
 			shd, idx := testShard(t, ctx, "ShardHaltClass")
-			idx.db.config.RuntimeReindexDisabled = tc.disabled
 			idx.db.SetReindexTaskStateSource(managerHolding(t, ReindexNamespace, tc.task("ShardHaltClass", shd.Name())))
 
 			err := shd.HaltForTransfer(ctx, tc.offloading, 100*time.Millisecond)

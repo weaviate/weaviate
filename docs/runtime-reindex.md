@@ -627,7 +627,7 @@ the node:
 - rejects schema mutations overlapping the task's properties, and rejects
   new reindex submits that overlap them (`CheckPropertyUpdate`,
   `CheckClassMutation`, `CheckTenantMutation`, `CheckConflict`);
-- refuses backups of the task's class (`Index.reindexStateFingerprint`) and
+- refuses backups of the task's class (`Index.refuseIfReindexRunning`) and
   backup or replica-move halts of the shards it has a unit on
   (`Shard.refuseIfReindexRunsHere`);
 - reports the property's index as `indexing` on `GET .../indexes` rather
@@ -1369,10 +1369,9 @@ v1.38 Preview merge does not fix it. The fixes live on
 weaviate/0-weaviate-issues#215.
 
 Backups are covered: a backup refuses a class while one of its reindex
-tasks has not ended, at the precheck, at capture start and at capture end
+tasks has not ended, at the precheck
 ([`backup.go`](../adapters/repos/db/backup.go)). Each node reads the tasks
-it applied, the only ones its shards act on, so a task applied during the
-capture fails it at the end.
+it applied, the only ones its shards act on.
 [`test/acceptance/reindex_backup/`](../test/acceptance/reindex_backup/)
 covers it.
 
@@ -1576,7 +1575,7 @@ WAND on the older binary until a re-migration.
 - [`cluster/distributedtask/doc.go`](../cluster/distributedtask/doc.go) — package-level architecture + the four "journey" shapes.
 - [`cluster/distributedtask/types.go`](../cluster/distributedtask/types.go) — `Task`, `Unit`, `UnitSpec`, `TaskStatusPreparing`, `TaskStatusSwapping`, `NeedsPreparationBarrier`, the `TaskStatus.IsTerminal()` / `IsActive()` / `IsCompleted()` / `IsRecognized()` classification helpers, and `IsCancellable()` (§4.2).
 - [`cluster/distributedtask/group_states.go`](../cluster/distributedtask/group_states.go) — `TaskRules`, `EndRuling`, `TakeOver`, `TurnIndexOff`.
-- [`cluster/distributedtask/compact.go`](../cluster/distributedtask/compact.go) — `LocalEndedTasks`, `LocalTaskPrints`, `UnitSummary`, `GroupTotal`.
+- [`cluster/distributedtask/compact.go`](../cluster/distributedtask/compact.go) — `LocalEndedTasks`, `LocalTaskRunning`, `UnitSummary`, `GroupTotal`.
 - [`cluster/distributedtask/collection_tasks.go`](../cluster/distributedtask/collection_tasks.go) — `RestoreCollectionTasks`.
 - [`cluster/distributedtask/manager.go`](../cluster/distributedtask/manager.go) — FSM. `MarkTaskFinalized`, `MarkTaskFailed` godocs are essential reading.
 - [`cluster/distributedtask/scheduler.go`](../cluster/distributedtask/scheduler.go) — per-node loop, callback dispatch.

@@ -169,19 +169,16 @@ func TestManager_LocalEndedTasks(t *testing.T) {
 	})
 }
 
-func TestManager_LocalTaskPrints(t *testing.T) {
+func TestManager_LocalTaskRunning(t *testing.T) {
 	m := newCompactTestManager()
-	addCompactTestTask(t, m, "reindex", "running", `{"collection":"C","generation":2}`, false, spec("u", "", "n1"))
-	addCompactTestTask(t, m, "reindex", "failed", `{"collection":"c"}`, false, spec("u", "", "n1"))
+	addCompactTestTask(t, m, "reindex", "running", `{"collection":"C"}`, false, spec("u", "", "n1"))
+	addCompactTestTask(t, m, "reindex", "failed", `{"collection":"D"}`, false, spec("u", "", "n1"))
 	finishCompactTestUnit(t, m, "reindex", "failed", "n1", "u", "boom")
-	addCompactTestTask(t, m, "reindex", "other-collection", `{"collection":"D"}`, false, spec("u", "", "n1"))
-	addCompactTestTask(t, m, "other", "other-namespace", `{"collection":"C"}`, false, spec("u", "", "n1"))
-	m.tasks["reindex"]["running"].SwapDecidedGroups = map[string]time.Time{"g1": compactAt, "g2": compactAt}
+	addCompactTestTask(t, m, "other", "other-namespace", `{"collection":"E"}`, false, spec("u", "", "n1"))
 
-	require.Equal(t, []TaskPrint{
-		{TaskDescriptor: TaskDescriptor{ID: "failed", Version: 1}, Status: TaskStatusFailed},
-		{TaskDescriptor: TaskDescriptor{ID: "running", Version: 1}, Status: TaskStatusStarted, Switched: 2},
-	}, m.LocalTaskPrints("reindex", "C"))
+	for collection, want := range map[string]bool{"c": true, "D": false, "E": false} {
+		require.Equal(t, want, m.LocalTaskRunning("reindex", collection), collection)
+	}
 }
 
 func TestManager_LocalEndedTasksCostFollowsTheSwitchedSet(t *testing.T) {

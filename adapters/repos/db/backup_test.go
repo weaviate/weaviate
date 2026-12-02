@@ -17,10 +17,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1290,17 +1288,15 @@ func TestBackupRefusesWhileAReindexRunHasNotEnded(t *testing.T) {
 
 	for _, status := range []string{models.TenantActivityStatusCOLD, models.TenantActivityStatusHOT} {
 		for _, tc := range []struct {
-			name     string
-			tasks    fakeReindexTasks
-			disabled bool
-			refused  bool
+			name    string
+			tasks   fakeReindexTasks
+			refused bool
 		}{
 			{name: "no reindex run", tasks: fakeReindexTasks{}},
 			{name: "an ended run", tasks: runOnB(distributedtask.TaskStatusFinished)},
 			{name: "a started run", tasks: runOnB(distributedtask.TaskStatusStarted), refused: true},
 			{name: "a swapping run", tasks: runOnB(distributedtask.TaskStatusSwapping), refused: true},
 			{name: "a status this build cannot classify", tasks: runOnB(unknownFutureStatus), refused: true},
-			{name: "runtime reindex disabled", tasks: runOnB(distributedtask.TaskStatusStarted), disabled: true},
 		} {
 			t.Run(status+"/"+tc.name, func(t *testing.T) {
 				// One replica per node puts every tenant on this node.
@@ -1316,30 +1312,24 @@ func TestBackupRefusesWhileAReindexRunHasNotEnded(t *testing.T) {
 				}
 
 				db.SetReindexTaskReader(tc.tasks)
-				db.config.RuntimeReindexDisabled = tc.disabled
 
 				err := db.Backupable(context.Background(), classes)
 				if tc.refused {
 					require.ErrorIs(t, err, backup.ErrBackupBlockedByInFlightReindex)
 					require.ErrorContains(t, err, `collection "ClassB"`)
-				} else {
-					require.NoError(t, err)
+					return
 				}
+				require.NoError(t, err)
 
 				var descs []backup.ClassDescriptor
 				for d := range db.BackupDescriptors(context.Background(), "backup-1", classes, nil) {
 					descs = append(descs, d)
 				}
-				if tc.refused {
-					require.NotEmpty(t, descs)
-					require.ErrorIs(t, descs[len(descs)-1].Error, backup.ErrBackupBlockedByInFlightReindex)
-				} else {
-					require.Len(t, descs, len(classes))
-					for _, d := range descs {
-						require.NoError(t, d.Error)
-						require.Len(t, d.Shards, len(tenants))
-						require.NoError(t, db.ReleaseBackup(context.Background(), "backup-1", d.Name))
-					}
+				require.Len(t, descs, len(classes))
+				for _, d := range descs {
+					require.NoError(t, d.Error)
+					require.Len(t, d.Shards, len(tenants))
+					require.NoError(t, db.ReleaseBackup(context.Background(), "backup-1", d.Name))
 				}
 			})
 		}
@@ -1403,94 +1393,6 @@ func TestDescriptorCarriesEndedReindexTasks(t *testing.T) {
 				return
 			}
 			require.JSONEq(t, tc.wantLive, string(got["reindexLive"]))
-		})
-	}
-}
-
-// changingReindexState answers its first read with the state before the shard snapshots, then the one after.
-type changingReindexState struct {
-	schemaUC.SchemaReader
-	printReads, liveReads atomic.Int32
-	tasksBefore, tasksNow []*distributedtask.Task
-	liveBefore, liveNow   map[string]map[string]uint64
-}
-
-// LocalEndedTasks is read only after the shard snapshots.
-func (c *changingReindexState) LocalEndedTasks(string, string) []*distributedtask.Task {
-	return slices.DeleteFunc(slices.Clone(c.tasksNow), func(t *distributedtask.Task) bool { return !t.Status.IsTerminal() })
-}
-
-func (c *changingReindexState) LocalTaskPrints(string, string) []distributedtask.TaskPrint {
-	if c.printReads.Add(1) == 1 {
-		return taskPrints(c.tasksBefore)
-	}
-	return taskPrints(c.tasksNow)
-}
-
-func (c *changingReindexState) ClassLive(string) map[string]map[string]uint64 {
-	if c.liveReads.Add(1) == 1 {
-		return c.liveBefore
-	}
-	return c.liveNow
-}
-
-// A run that ends, switches a group or flips Live while the shards are
-// snapshotted would pair its task state with files from before it, so the
-// backup fails instead.
-func TestDescriptorRefusesReindexStateChangedDuringBackup(t *testing.T) {
-	const className = "TestClass"
-	run := func(status distributedtask.TaskStatus, groups ...string) []*distributedtask.Task {
-		switched := map[string]time.Time{}
-		for _, g := range groups {
-			switched[g] = time.Time{}
-		}
-		return []*distributedtask.Task{{
-			Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "a", Version: 1},
-			Status: status, SwapDecidedGroups: switched,
-		}}
-	}
-	ended := run(distributedtask.TaskStatusCancelled, "t1")
-	live := map[string]map[string]uint64{"body": {"searchable": 2}}
-	const changed, running = "reindex state of class TestClass changed during the backup; retry", `collection "TestClass" has an active runtime-reindex task`
-	for _, tc := range []struct {
-		name    string
-		state   *changingReindexState
-		wantErr string
-	}{
-		{name: "unchanged state is captured", state: &changingReindexState{
-			tasksBefore: ended, tasksNow: ended, liveBefore: live, liveNow: live,
-		}},
-		{name: "a run that ended during the backup", wantErr: changed, state: &changingReindexState{tasksNow: ended}},
-		{name: "a run gone during the backup", wantErr: changed, state: &changingReindexState{tasksBefore: ended}},
-		{name: "a group switched during the backup", wantErr: changed, state: &changingReindexState{
-			tasksBefore: ended, tasksNow: run(distributedtask.TaskStatusCancelled, "t1", "t2"),
-		}},
-		{name: "Live flipped during the backup", wantErr: changed, state: &changingReindexState{liveNow: live}},
-		{name: "a started run switched a group during the backup", wantErr: running, state: &changingReindexState{
-			tasksBefore: run(distributedtask.TaskStatusStarted, "t1"), tasksNow: run(distributedtask.TaskStatusStarted, "t1", "t2"),
-		}},
-		{name: "a run applied after the capture started", wantErr: running, state: &changingReindexState{
-			tasksNow: run(distributedtask.TaskStatusStarted),
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rootDir := t.TempDir()
-			state := NewMultiTenantShardingStateBuilder().AddTenant("t1", models.TenantActivityStatusCOLD).WithReplicationFactor(1).Build()
-			createColdShardFiles(t, rootDir, className, "t1")
-			idx := newDescriptorTestIndex(t, rootDir, className, state)
-			idx.db = &DB{}
-			idx.db.SetReindexTaskReader(tc.state)
-			tc.state.SchemaReader = idx.schemaReader
-			idx.schemaReader = tc.state
-
-			var desc backup.ClassDescriptor
-			err := idx.descriptor(context.Background(), "b1", &desc, nil)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.JSONEq(t, string(mustJSON(t, ended)), string(desc.ReindexTasks))
 		})
 	}
 }

@@ -20,7 +20,7 @@ import (
 // refuseIfReindexRunsHere reads local tasks: a shard changes its folders only for those.
 func (s *Shard) refuseIfReindexRunsHere() error {
 	src := s.index.db.reindexTaskStateSource()
-	if src == nil || s.index.db.config.RuntimeReindexDisabled {
+	if src == nil {
 		return nil
 	}
 	collection := s.index.Config.ClassName.String()

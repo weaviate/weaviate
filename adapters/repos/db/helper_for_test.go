@@ -19,6 +19,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -256,16 +257,8 @@ func (f fakeReindexTasks) LocalEndedTasks(namespace, collection string) []*distr
 	return f[[2]string{namespace, collection}]
 }
 
-func (f fakeReindexTasks) LocalTaskPrints(namespace, collection string) []distributedtask.TaskPrint {
-	return taskPrints(f[[2]string{namespace, collection}])
-}
-
-func taskPrints(tasks []*distributedtask.Task) []distributedtask.TaskPrint {
-	var out []distributedtask.TaskPrint
-	for _, t := range tasks {
-		out = append(out, distributedtask.TaskPrint{TaskDescriptor: t.TaskDescriptor, Status: t.Status, Switched: len(t.SwapDecidedGroups)})
-	}
-	return out
+func (f fakeReindexTasks) LocalTaskRunning(namespace, collection string) bool {
+	return slices.ContainsFunc(f[[2]string{namespace, collection}], func(t *distributedtask.Task) bool { return !t.Status.IsTerminal() })
 }
 
 // stubDBWithNoLiveReindex returns a minimally initialized *DB that

@@ -104,9 +104,9 @@ func (s *Raft) ShardTaskStates(namespace, collection, shard, node string) []dist
 	return s.store.distributedTasksManager.ShardTaskStates(namespace, collection, shard, node)
 }
 
-// LocalTaskPrints reads this node's FSM.
-func (s *Raft) LocalTaskPrints(namespace, collection string) []distributedtask.TaskPrint {
-	return s.store.distributedTasksManager.LocalTaskPrints(namespace, collection)
+// LocalTaskRunning reads this node's FSM.
+func (s *Raft) LocalTaskRunning(namespace, collection string) bool {
+	return s.store.distributedTasksManager.LocalTaskRunning(namespace, collection)
 }
 
 func (s *Raft) LocalEndedTasks(namespace, collection string) []*distributedtask.Task {

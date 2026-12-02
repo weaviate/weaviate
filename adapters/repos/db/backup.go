@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -90,7 +89,7 @@ func (db *DB) Backupable(ctx context.Context, classes []string) error {
 			errs = append(errs, fmt.Errorf("class %v doesn't exist", c))
 			continue
 		}
-		if _, err := idx.reindexStateFingerprint(); err != nil {
+		if err := idx.refuseIfReindexRunning(); err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", nodeName, c, err))
 		}
 	}
@@ -295,10 +294,6 @@ func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, de
 	if err != nil {
 		return fmt.Errorf("list local shards: %w", err)
 	}
-	reindexBefore, err := i.reindexStateFingerprint()
-	if err != nil {
-		return err
-	}
 
 	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(i.logger, ctx)
 	eg.SetLimit(_NUMCPU)
@@ -337,7 +332,7 @@ func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, de
 		}
 	}
 
-	return i.marshalBackupMetadata(desc, stateBytes, reindexBefore)
+	return i.marshalBackupMetadata(desc, stateBytes)
 }
 
 // backupShardWithHardlinks backs up a single shard using hardlinks. Under backupLock.Lock,
@@ -489,10 +484,6 @@ func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string,
 	if err != nil {
 		return fmt.Errorf("list local shards: %w", err)
 	}
-	reindexBefore, err := i.reindexStateFingerprint()
-	if err != nil {
-		return err
-	}
 
 	shards := map[string]*backup.ShardDescriptor{}
 	for _, name := range shardNames {
@@ -516,7 +507,7 @@ func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string,
 		}
 	}
 
-	return i.marshalBackupMetadata(desc, stateBytes, reindexBefore)
+	return i.marshalBackupMetadata(desc, stateBytes)
 }
 
 // backupShardWithoutHardlinks backs up a single shard without hardlinks. Compaction
@@ -635,7 +626,7 @@ func (i *Index) collectShardBaseDescrs(shardName string, classBaseDescrs []*back
 }
 
 // marshalBackupMetadata marshals sharding state, schema, aliases and reindex state into the class descriptor.
-func (i *Index) marshalBackupMetadata(desc *backup.ClassDescriptor, shardingState []byte, reindexBefore string) error {
+func (i *Index) marshalBackupMetadata(desc *backup.ClassDescriptor, shardingState []byte) error {
 	var err error
 	desc.ShardingState = shardingState
 	if desc.Schema, err = i.marshalSchema(); err != nil {
@@ -649,13 +640,13 @@ func (i *Index) marshalBackupMetadata(desc *backup.ClassDescriptor, shardingStat
 	// newer backups. To avoid failing to backup old backups that doesn't
 	// understand `aliases` key in the ClassDescriptor.
 	desc.AliasesIncluded = true
-	return i.marshalReindexState(desc, reindexBefore)
+	return i.marshalReindexState(desc)
 }
 
 // ReindexTaskReader reads local tasks, the only ones this node's shards act on.
 type ReindexTaskReader interface {
 	LocalEndedTasks(namespace, collection string) []*distributedtask.Task
-	LocalTaskPrints(namespace, collection string) []distributedtask.TaskPrint
+	LocalTaskRunning(namespace, collection string) bool
 }
 
 func (db *DB) SetReindexTaskReader(reader ReindexTaskReader) {
@@ -682,37 +673,22 @@ func (i *Index) reindexState() ([]*distributedtask.Task, map[string]map[string]u
 	return tasks, i.schemaReader.ClassLive(className), nil
 }
 
-// reindexStateFingerprint refuses while a run has not ended, and otherwise changes with any run or Live.
-func (i *Index) reindexStateFingerprint() (string, error) {
+func (i *Index) refuseIfReindexRunning() error {
 	reader, err := i.reindexTaskReader()
 	if err != nil {
-		return "", err
+		return err
 	}
 	className := i.Config.ClassName.String()
-	prints := reader.LocalTaskPrints(ReindexNamespace, className)
-	running := slices.ContainsFunc(prints, func(p distributedtask.TaskPrint) bool { return !p.Status.IsTerminal() })
-	if running && !i.db.config.RuntimeReindexDisabled {
-		return "", reindexInFlightError(fmt.Sprintf("collection %q", className))
+	if reader.LocalTaskRunning(ReindexNamespace, className) {
+		return reindexInFlightError(fmt.Sprintf("collection %q", className))
 	}
-	raw, _ := json.Marshal(struct {
-		Tasks []distributedtask.TaskPrint
-		Live  map[string]map[string]uint64
-	}{prints, i.schemaReader.ClassLive(className)})
-	return string(raw), nil
+	return nil
 }
 
-// marshalReindexState reads the fingerprint last, so an unchanged one vouches for the state read before it.
-func (i *Index) marshalReindexState(desc *backup.ClassDescriptor, before string) error {
+func (i *Index) marshalReindexState(desc *backup.ClassDescriptor) error {
 	tasks, live, err := i.reindexState()
 	if err != nil {
 		return err
-	}
-	after, err := i.reindexStateFingerprint()
-	if err != nil {
-		return err
-	}
-	if after != before {
-		return fmt.Errorf("reindex state of class %s changed during the backup; retry", i.Config.ClassName)
 	}
 	if desc.ReindexTasks, err = json.Marshal(tasks); err != nil {
 		return fmt.Errorf("marshal ended reindex tasks: %w", err)
