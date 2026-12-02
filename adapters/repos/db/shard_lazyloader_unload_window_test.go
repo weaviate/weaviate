@@ -106,3 +106,32 @@ func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 		})
 	}
 }
+
+func TestAUsageLimitCountNeverWaitsOnAnUnloadCapture(t *testing.T) {
+	tests := []struct {
+		name        string
+		multiTenant bool
+	}{
+		{name: "single tenant"},
+		{name: "multi tenant", multiTenant: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, tt.multiTenant, true)
+			putN(t, f, 3)
+			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
+			var returned bool
+			var local int64
+			var err error
+			wait := func() {}
+			f.lazy.unloadCountHook = func() {
+				returned, wait = returnsWithin(300*time.Millisecond, func() { local, err = f.index.db.LocalObjectCount(testCtx(), "") })
+			}
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			wait()
+			require.True(t, returned, "a usage-limit count waited on the capture of an unloading shard")
+			require.NoError(t, err)
+			require.EqualValues(t, 3, local)
+		})
+	}
+}
