@@ -3349,7 +3349,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 
 	// every shard's hits go to a slot in sorted shard-name order, not in the
 	// order the searches finish, so the merge below orders equal distances the
-	// same way on every request and a paged search stays consistent
+	// same way on every request and a paged search stays consistent. The
+	// executor runs one search per shard, so each slot is written once.
 	shardNames := slices.Sorted(slices.Values(readPlan.Shards()))
 	shardSlot := make(map[string]int, len(shardNames))
 	for slot, name := range shardNames {
@@ -3372,8 +3373,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 		m.Lock()
 		remoteResponses.Add(1)
 		slot := shardSlot[shardName]
-		shardOut[slot] = append(shardOut[slot], remoteShardObject...)
-		shardDists[slot] = append(shardDists[slot], remoteShardScores...)
+		shardOut[slot] = remoteShardObject
+		shardDists[slot] = remoteShardScores
 		m.Unlock()
 		return nil
 	}
@@ -3397,8 +3398,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 			m.Lock()
 			localResponses.Add(1)
 			slot := shardSlot[shardName]
-			shardOut[slot] = append(shardOut[slot], localShardResult...)
-			shardDists[slot] = append(shardDists[slot], localShardScores...)
+			shardOut[slot] = localShardResult
+			shardDists[slot] = localShardScores
 			m.Unlock()
 		} else {
 			return remoteSearch(shardName)
