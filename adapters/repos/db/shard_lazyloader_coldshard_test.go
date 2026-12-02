@@ -900,3 +900,25 @@ func TestUpdateIndex_TenantReconcileDoesNotForceLoadHotShards(t *testing.T) {
 			"reconciling tenant %q must not open its shard inside the apply", name)
 	}
 }
+
+func TestStartupSpecifiedIndexReindexNeverLoadsAnotherClassShard(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []func(*Config)
+	}{
+		{name: "collector off"},
+		{name: "collector on", opts: []func(*Config){withShardUnloader(newFakeShardUnloader())}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAddPropertyLazyFixture(t, "Unrelated", multiShardState(), tt.opts...)
+			cold := f.coldShards(t)
+			require.NoError(t, f.migrator.doInvertedReindex(testCtx(), map[string]any{
+				"ShardInvertedReindexTask_SpecifiedIndex": map[string][]string{"Target": {"warm"}},
+			}))
+			for name, shard := range cold {
+				require.False(t, shard.isLoaded(), "shard %q", name)
+			}
+		})
+	}
+}
