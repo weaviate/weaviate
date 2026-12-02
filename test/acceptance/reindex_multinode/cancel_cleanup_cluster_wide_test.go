@@ -182,17 +182,11 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 	// Backup must succeed. canCommit refuses while any in-flight tracker
 	// is present, so a green backup here proves the inflight registration
 	// was cleared on every node.
-	// A halt is refused while the cancelled run's scan winds down, and a node
-	// that has not applied the cancel yet refuses for about a second, so the
-	// backup retries those two refusals only.
+	// A node that has not applied the cancel yet refuses for about a second, so the backup retries that refusal only.
 	var backupErr error
-	scanDeadline, lagDeadline := time.Now().Add(2*time.Minute), time.Now().Add(10*time.Second)
-	for attempt := 0; ; attempt++ {
+	for attempt, deadline := 0, time.Now().Add(10*time.Second); time.Now().Before(deadline); attempt++ {
 		backupErr = createS3Backup(t, uri, className, fmt.Sprintf("cancel-clears-backup-%d", attempt), backupBucket)
-		scanning := backupErr != nil && strings.Contains(backupErr.Error(), "a reindex build is scanning")
-		lagging := backupErr != nil && strings.Contains(backupErr.Error(), "has not applied the end yet")
-		retry := scanning && time.Now().Before(scanDeadline) || lagging && time.Now().Before(lagDeadline)
-		if !retry {
+		if backupErr == nil || !strings.Contains(backupErr.Error(), "has not applied the end yet") {
 			break
 		}
 		time.Sleep(time.Second)
