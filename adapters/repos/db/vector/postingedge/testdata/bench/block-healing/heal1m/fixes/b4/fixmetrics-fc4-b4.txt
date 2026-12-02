@@ -1,0 +1,15 @@
+| measure | fc4 | b4 |
+|---|---|---|
+| cpu_ms_last_tenth | 8.26 | 8.11 |
+| cores_last_tenth | 4.68 | 4.28 |
+| cores_run | 4.18 | 4.50 |
+| cpu_ms_run | 10.75 | 12.17 |
+| inserts_s | 389.53 | 369.86 |
+| wait_pmu_share | 24.3 % | 27.2 % |
+| wait_writemu_share | 7.2 % | 7.0 % |
+| wait_pickmu_share | 1.9 % | 3.7 % |
+| brake_at_cap_share | 90.6 % | 90.3 % |
+| posting_loads_vector | 50.77 | 47.95 |
+| recents_seed_block | 1.42 | 2.76 |
+| loads_0.95 | 13.32 | 12.96 |
+| loads_0.99 | 41.76 | 41.97 |
