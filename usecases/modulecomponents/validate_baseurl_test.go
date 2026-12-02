@@ -13,6 +13,7 @@ package modulecomponents
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -281,6 +282,70 @@ func TestSSRFDialGuard(t *testing.T) {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+// Each special-purpose range rejects its bounds and allows its neighbours.
+func TestSpecialPurposeAddresses(t *testing.T) {
+	tests := []struct {
+		ip         string
+		disallowed bool
+	}{
+		{ip: "0.0.0.0", disallowed: true},
+		{ip: "::", disallowed: true},
+		{ip: "0.1.2.3", disallowed: true},
+		{ip: "0.255.255.255", disallowed: true},
+		{ip: "1.0.0.0", disallowed: false},
+		{ip: "100.63.255.255", disallowed: false},
+		{ip: "100.64.0.0", disallowed: true},
+		{ip: "100.64.0.1", disallowed: true},
+		{ip: "100.100.100.200", disallowed: true},
+		{ip: "100.127.255.255", disallowed: true},
+		{ip: "100.128.0.0", disallowed: false},
+		{ip: "::ffff:100.64.0.1", disallowed: true},
+		{ip: "191.255.255.255", disallowed: false},
+		{ip: "192.0.0.0", disallowed: true},
+		{ip: "192.0.0.170", disallowed: true},
+		{ip: "192.0.0.255", disallowed: true},
+		{ip: "192.0.1.0", disallowed: false},
+		{ip: "198.17.255.255", disallowed: false},
+		{ip: "198.18.0.0", disallowed: true},
+		{ip: "198.19.1.2", disallowed: true},
+		{ip: "198.19.255.255", disallowed: true},
+		{ip: "198.20.0.0", disallowed: false},
+		{ip: "223.255.255.255", disallowed: false},
+		{ip: "224.0.1.1", disallowed: true},
+		{ip: "239.255.255.255", disallowed: true},
+		{ip: "ff0e::1", disallowed: true},
+		{ip: "240.0.0.0", disallowed: true},
+		{ip: "250.1.2.3", disallowed: true},
+		{ip: "255.255.255.255", disallowed: true},
+		{ip: "64:ff9b::10.0.0.1", disallowed: true},
+		{ip: "64:ff9b::100.64.0.1", disallowed: true},
+		{ip: "64:ff9b::8.8.8.8", disallowed: false},
+		{ip: "64:ff9b::1:a00:1", disallowed: false},
+		{ip: "64:ff9b:1::10.0.0.1", disallowed: true},
+		{ip: "64:ff9b:1::100.64.0.1", disallowed: true},
+		{ip: "64:ff9b:1:ffff::10.0.0.1", disallowed: true},
+		{ip: "64:ff9b:1:a00:0:100::", disallowed: true},
+		{ip: "64:ff9b:1::8.8.8.8", disallowed: false},
+		{ip: "8.8.8.8", disallowed: false},
+		{ip: "2606:4700:4700::1111", disallowed: false},
+	}
+	t.Setenv("MODULES_VALIDATE_BASE_URL", "true")
+	for _, tt := range tests {
+		t.Run(tt.ip, func(t *testing.T) {
+			hostPort := net.JoinHostPort(tt.ip, "443")
+			validateErr := ValidateBaseURL("https://" + hostPort)
+			dialErr := ssrfDialGuard("tcp", hostPort, nil)
+			if tt.disallowed {
+				assert.Error(t, validateErr)
+				assert.Error(t, dialErr)
+			} else {
+				assert.NoError(t, validateErr)
+				assert.NoError(t, dialErr)
 			}
 		})
 	}
