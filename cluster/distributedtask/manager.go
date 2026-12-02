@@ -1377,8 +1377,12 @@ func (t *Task) UnitSummary() *UnitSummary {
 }
 
 // summarize reads the running counts, not the units, so it costs one step per node.
+// A compacted task has no units left to count, so it answers with the summary its compaction kept.
 func (t *Task) summarize() UnitSummary {
-	s := UnitSummary{Groups: t.groupCount, Counts: map[UnitStatus]int{
+	if t.Summary != nil {
+		return *t.Summary
+	}
+	s := UnitSummary{Groups: t.GroupTotal(), Counts: map[UnitStatus]int{
 		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
 	}}
 	for _, c := range t.unitCounts {

@@ -72,14 +72,3 @@ func (t *Task) GroupTotal() int {
 	}
 	return n
 }
-
-func (t *Task) summarizeUnits() *UnitSummary {
-	if t.Summary != nil {
-		return t.Summary
-	}
-	s := &UnitSummary{Groups: t.GroupTotal(), Counts: map[UnitStatus]int{}}
-	for _, u := range t.Units {
-		s.Counts[u.Status]++
-	}
-	return s
-}

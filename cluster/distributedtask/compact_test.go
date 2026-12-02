@@ -159,6 +159,15 @@ func TestManager_LocalEndedTasks(t *testing.T) {
 		}, byID["failed"].Summary)
 	})
 
+	t.Run("GET /v1/tasks lists the summary in place of the units", func(t *testing.T) {
+		raw, err := m.ListTaskHeadersPayload()
+		require.NoError(t, err)
+		headers, err := m.DecodeTaskHeaders(raw)
+		require.NoError(t, err)
+		i := slices.IndexFunc(headers["reindex"], func(h *Task) bool { return h.ID == "failed" })
+		require.Equal(t, byID["failed"].Summary, headers["reindex"][i].UnitSummary())
+	})
+
 	t.Run("the copy keeps only the compact fields", func(t *testing.T) {
 		var keys map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(mustMarshalJSON(t, byID["failed"]), &keys))

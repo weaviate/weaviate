@@ -22,7 +22,8 @@ import (
 // compactInPlace keeps an ended task's switched groups and replaces its units
 // with a summary, so a kept task costs memory per switched tenant, not per unit.
 func (t *Task) compactInPlace() {
-	t.Summary = t.summarizeUnits()
+	s := t.summarize()
+	t.Summary = &s
 	t.Units = nil
 	t.groups, t.groupCount, t.decidedWithUnits = nil, 0, 0
 	t.unitCounts = nil
