@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -144,28 +145,42 @@ func TestGetShard_UnloaderAddsNoAllocations(t *testing.T) {
 }
 
 func TestLazyLoadShard_DeferredShutdownLeavesTheRegistry(t *testing.T) {
-	f := newUnloadFixture(t)
-	f.put(t)
-	_, release, err := f.index.GetShard(testCtx(), f.name)
-	require.NoError(t, err)
+	for _, evictBeforeHook := range []bool{false, true} {
+		t.Run(fmt.Sprintf("evict before the deferred hook=%v", evictBeforeHook), func(t *testing.T) {
+			f := newUnloadFixture(t)
+			f.put(t)
+			_, release, err := f.index.GetShard(testCtx(), f.name)
+			require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(testCtx(), 300*time.Millisecond)
-	defer cancel()
-	outcome, err := f.index.UnloadLocalShard(ctx, f.name)
-	require.Error(t, err)
-	require.Equal(t, ShardUnloadOutcomeRefusedInUse, outcome)
-	require.EqualValues(t, 1, f.unloader.registry.Loaded())
+			ctx, cancel := context.WithTimeout(testCtx(), 300*time.Millisecond)
+			defer cancel()
+			outcome, err := f.index.UnloadLocalShard(ctx, f.name)
+			require.Error(t, err)
+			require.Equal(t, ShardUnloadOutcomeRefusedInUse, outcome)
+			require.EqualValues(t, 1, f.unloader.registry.Loaded())
 
-	release()
-	require.Eventually(t, func() bool { return shardKnownShut(f.lazy) }, 5*time.Second, 10*time.Millisecond)
-	require.Zero(t, f.unloader.registry.Loaded(), "a shard the last release shut no longer counts as loaded")
-
-	shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
-	require.NoError(t, err)
-	require.NoError(t, shard.PutObject(testCtx(), testObject(f.index.Config.ClassName.String())))
-	release()
-	require.NotSame(t, f.lazy, f.index.shards.Load(f.name), "the cleanly shut wrapper was evicted and replaced")
-	require.EqualValues(t, 1, f.unloader.registry.Loaded(), "the evicted wrapper must leave the registry")
+			reinit := func() {
+				shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
+				require.NoError(t, err)
+				require.NoError(t, shard.PutObject(testCtx(), testObject(f.index.Config.ClassName.String())))
+				release()
+				require.NotSame(t, f.lazy, f.index.shards.Load(f.name), "the cleanly shut wrapper was evicted and replaced")
+				require.EqualValues(t, 1, f.unloader.registry.Loaded(), "the evicted wrapper must leave the registry")
+			}
+			if evictBeforeHook {
+				old := f.lazy.currentShard()
+				hook := old.deferredShutdownDone
+				old.deferredShutdownDone = func() { reinit(); hook() }
+				release()
+				require.EqualValues(t, 1, f.unloader.registry.Loaded())
+				return
+			}
+			release()
+			require.Eventually(t, func() bool { return shardKnownShut(f.lazy) }, 5*time.Second, 10*time.Millisecond)
+			require.Zero(t, f.unloader.registry.Loaded(), "a shard the last release shut no longer counts as loaded")
+			reinit()
+		})
+	}
 }
 
 func TestDBShutdownClosesTheShardUnloaderOnce(t *testing.T) {
@@ -278,4 +293,17 @@ func TestNodesStatusReleasesItsPinOnPanic(t *testing.T) {
 		f.index.getShardsNodeStatus(testCtx(), &status, "")
 	}()
 	require.Zero(t, s.inUseCounter.Load(), "a panicking status read must not leak the shard's pin")
+}
+
+func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing.T) {
+	f := newUnloadFixture(t)
+	id := f.put(t)
+	s := f.lazy.currentShard()
+	restore := replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingCompressedIndex{v} })
+	func() {
+		defer func() { require.NotNil(t, recover()) }()
+		f.lazy.TryUnload(testCtx(), UnloadRequest{})
+	}()
+	restore()
+	require.True(t, f.exists(t, id), "the collector logs a panicked unload as a shard that stays loaded")
 }

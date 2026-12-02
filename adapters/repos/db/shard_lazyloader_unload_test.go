@@ -252,6 +252,10 @@ func TestLazyLoadShard_TryUnloadClauses(t *testing.T) {
 			f.index.closeLock.Lock()
 			return f.index.closeLock.Unlock
 		}},
+		{name: "shutdown lock held for reading", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			s.shutdownLock.RLock()
+			return s.shutdownLock.RUnlock
+		}},
 		{name: "create lock held", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
 			f.index.shardCreateLocks.RLock(f.name)
 			return func() { f.index.shardCreateLocks.RUnlock(f.name) }
