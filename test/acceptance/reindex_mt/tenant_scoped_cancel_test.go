@@ -84,7 +84,7 @@ func testTenantScopedRebuildCancel(t *testing.T, restURI string) {
 		reindexhelpers.WithTenants(targeted))
 	t.Logf("tenant-scoped rebuild task: %s", taskID)
 
-	// Read before cancelling: the unit groups count the enrolled tenants.
+	// Read before cancelling: on one node with one replica, each enrolled tenant has one unit.
 	var rebuildTask models.DistributedTask
 	require.Eventually(t, func() bool {
 		tasks, ok := reindexhelpers.TryFetchTasks(restURI)
@@ -117,7 +117,11 @@ func testTenantScopedRebuildCancel(t *testing.T, restURI string) {
 		"rebuild payload must record only the targeted tenants")
 
 	require.NotNil(t, rebuildTask.UnitSummary)
-	require.Equal(t, int64(len(targeted)), rebuildTask.UnitSummary.Groups,
+	var units int64
+	for _, n := range rebuildTask.UnitSummary.Counts {
+		units += n
+	}
+	require.Equal(t, int64(len(targeted)), units,
 		"only the targeted tenants must be enrolled, never %s", untouched)
 
 	require.Eventually(t, func() bool {
