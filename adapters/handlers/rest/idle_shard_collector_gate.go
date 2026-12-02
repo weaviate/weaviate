@@ -61,13 +61,15 @@ func (r *idleShardCollectorRef) set(u db.ShardUnloader) {
 // knobs at once; none outside FeatureLicensed, so an unlicensed node logs nothing.
 // Before set, the hook does nothing: the collector reads the knobs when it is built.
 func idleShardCollectorHooks(mode license.Mode, ref *idleShardCollectorRef) map[string]func() error {
-	if mode != license.FeatureLicensed {
-		return nil
+	switch mode {
+	case license.FeatureLicensed:
+		return map[string]func() error{idleShardCollectorHookKey: func() error {
+			if refresher := ref.refresher.Load(); refresher != nil {
+				(*refresher).RefreshConfig()
+			}
+			return nil
+		}}
+	case license.FeatureOff, license.FeatureUnlicensed:
 	}
-	return map[string]func() error{idleShardCollectorHookKey: func() error {
-		if refresher := ref.refresher.Load(); refresher != nil {
-			(*refresher).RefreshConfig()
-		}
-		return nil
-	}}
+	return nil
 }
