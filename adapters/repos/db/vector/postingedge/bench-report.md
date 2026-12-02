@@ -9082,6 +9082,16 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - `apply` toma el cerrojo exclusivo del índice.
   - **Corresponden a las hipótesis e) y d).**
   - **El orden de los arreglos,** si se confirman, es este, y cada uno se mide aparte. B = ceil(postings vivos / 32) no se toca.
+- **Enmienda 2, la calidad, por orden del usuario** (2 de diciembre a las 14:55, con la primera corrida corta en marcha desde las 14:38 y antes de ver ningún dato del diagnóstico): «En simulación el sanado quedaba dentro del rango de la base a 0,99; aquí da +36 % de cargas. El prototipo no reproduce la simulación tampoco en calidad. 1. Sobre una muestra fija de vectores (2 000 a 10 000, la que permita la verdad exacta disponible), mide la cobertura de aristas en base-a, en el prototipo y en la simulación con el mismo prefijo. Usa la misma métrica de cobertura que la simulación. Repártela por grupos: el último 10 % insertado; los vectores cuyo posting se partió después de llegar; los que pasaron por la comprobación completa; los lejanos. 2. Comprueba en el código que el prototipo hace los cinco pasos igual que la simulación, sobre todo la comprobación completa (regla batch, 256 postings) para los poco cubiertos. Mira qué pasa con los votos, los avisos y los recientes pendientes cuando un posting se parte. La simulación nunca partía postings. 3. Bytes escritos: 47 458 por vector frente a 27 592. Di cuántas veces se reescribe cada vector y qué se reescribe: ¿el registro entero con el vector, o solo las aristas? Entrega la tabla de cobertura por grupo junto a la de trabajo por vector. Los arreglos, como en la enmienda 1: uno cada vez, medido en la corrida corta, y ahora también con la calidad a 0,99 si el arnés lo permite.»
+  - **Cómo lo leo** (*mío*):
+    - **La cobertura** se mide sobre los índices de 300 000. La de 1M de la cadena se borró al acabar cada paso.
+    - **Corridas nuevas,** que conservan el índice: la base y el prototipo a 300 000, con el binario del diagnóstico. A cada una se le añade la curva de después, con la verdad de las queries sobre los presentes, si el arnés la da a ese prefijo.
+    - **La simulación** se mide con su propia métrica en el mismo prefijo y sobre la misma muestra.
+    - **La muestra:** 10 000 vectores fijos, con semilla, del prefijo. Si la fuerza bruta exacta no cabe en minutos, se baja hacia 2 000, y se dice.
+    - **«El posting se partió después de llegar»** se lee con el posting de cada vector justo tras su llegada, que el arnés anota, frente al del final. Un vector que se movió por un merge o una reasignación va aparte.
+    - **«Pasaron por la comprobación completa»** son los que el prototipo o la simulación marcaron como mal cubiertos y completaron. El prototipo anota quiénes, con un interruptor apagado por defecto.
+    - **Los lejanos** son los de la lista de lejanos de cada índice. En la simulación, los que esa misma regla marcaría.
+    - **Calidad a 0.99 de un arreglo:** se lee contra la base a 300 000 de la misma sesión, con la misma regla de +10 %.
 
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
