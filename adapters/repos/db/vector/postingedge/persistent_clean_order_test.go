@@ -141,22 +141,26 @@ func TestPersistentCleanupKeepsListsNearestFirst(t *testing.T) {
 	f.covered(t, "at the end")
 }
 
-// RED ON PURPOSE (found while fixing the order of the cleanup, escalated): an
-// index whose class asks for no rescore (rq.rescoreLimit 0, which the config
-// allows and can be changed to at any time) leaves the lists of its inserts
-// out of nearest-first order. The search of an insert then returns its
-// neighbors ranked by the estimate of their 1-bit codes, with the estimated
-// distances. growIndex.applyWrites stores the edges of the vector in that
-// order with their exact distances, and growIndex.enterNeighbors compares the
+// An index whose class asks for no rescore (rq.rescoreLimit 0, which the
+// config allows and can be changed to at any time) keeps the lists of its
+// inserts nearest first. The search of an insert then returns its neighbors
+// ranked by the estimate of their 1-bit codes, with the estimated distances.
+// Before the fix growIndex.applyWrites stored the edges of the vector in that
+// order with their exact distances, and growIndex.enterNeighbors compared the
 // estimate of the new vector against the exact distance of the last entry of
-// a neighbor's list, and places it among exact distances by its estimate. A
+// a neighbor's list, and placed it among exact distances by its estimate: a
 // list whose stored distances are not nearest first loses the wrong edge at
-// the next offer, as after the cleanup this file pins. With the searches
-// rescored, as by default, the distances are the exact ones and the lists
-// stay nearest first: that case is the guard. An entry counts as out of order
-// when it is nearer than the one before it by more than the noise of a
-// distance to a vector normalized twice (the rescore normalizes what it
-// reads).
+// the next offer, as after the cleanup above. Now the own list is laid out
+// by its exact distances and every offer is decided by the exact distance,
+// the one of the own edge to the neighbor. With the searches rescored, as by
+// default, the distances are the exact ones and nothing of that runs: no own
+// list is sorted, no offer is decided by anything but the search, no vector
+// is read for it (TestGrowInsertsDecideInverseEdgesByExactDistances checks
+// those inserts edge by edge against the twin in memory). An entry counts as
+// out of order when it is nearer than the one before it by more than the
+// noise of a distance to a vector normalized twice (the rescore normalizes
+// what it reads). The test logs, by insert, what the inserts read and how
+// many offers the exact distances decided.
 func TestPersistentInsertsKeepListsNearestFirst(t *testing.T) {
 	t.Parallel()
 	const base, arrivals = 900, 150
@@ -200,6 +204,28 @@ func TestPersistentInsertsKeepListsNearestFirst(t *testing.T) {
 				t.Logf("doc %d: %v", docID, view.dists[docID])
 			}
 			assert.Empty(t, outOfOrder, "%d lists of %d are not nearest first", len(outOfOrder), len(view.dists))
+
+			// What the inserts did for it, by insert.
+			f.index.writeMu.Lock()
+			f.index.mu.RLock()
+			stats := f.index.g.stats
+			f.index.mu.RUnlock()
+			f.index.writeMu.Unlock()
+			require.Positive(t, stats.Inserted, "the vectors after the base went in as inserts")
+			per := func(n int64) float64 { return float64(n) / float64(stats.Inserted) }
+			t.Logf("rescoreLimit %d, %d inserts: own lists sorted %d (%.3f an insert), offers checked %.2f an insert, "+
+				"decided by the exact distance %.2f an insert, vectors read for those %.3f an insert (%d), vectors of "+
+				"neighbors read by the writes of the inserts %.2f an insert", test.rescore, stats.Inserted, stats.OwnSorted,
+				per(int64(stats.OwnSorted)), per(int64(stats.InverseChecks)), per(int64(stats.InverseExact)),
+				per(stats.InverseExactReads.N), stats.InverseExactReads.N, per(stats.InverseVectors.N))
+			if test.rescore > 0 {
+				require.Zero(t, stats.OwnSorted, "a search that rescored ranks the own list by the exact distances")
+				require.Zero(t, stats.InverseExact, "a search that rescored decides its offers by its own distances")
+				require.Zero(t, stats.InverseExactReads.N, "nor reads a vector for them")
+			} else {
+				require.Positive(t, stats.OwnSorted, "the estimates ranked own lists out of order: what the sort is for")
+				require.Positive(t, stats.InverseExact, "the offers were decided by the exact distance")
+			}
 		})
 	}
 }
