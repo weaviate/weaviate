@@ -1,0 +1,9 @@
+kind heal
+label b8
+vectors 300000
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-nightb.test
+heal workers default
+index /Volumes/v40bench/heal1m/q300k-b8
+clone /Volumes/v40bench/heal1m/q300k-b8-cov
+truth of the queries /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/truth-dbpedia-1000q.bin
+truth of the coverage /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov300000-truth.bin

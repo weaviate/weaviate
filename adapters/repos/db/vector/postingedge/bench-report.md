@@ -9702,50 +9702,54 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **pasan por encima del freno:** el umbral del merge es 177 miembros con el split a 360, así que un merge puede volver recientes 176 de golpe.
 - **Un defecto más, encontrado al lado, con test rojo y arreglo:** `a0ed510210` y `484b96cebe`. La limpieza, al sacar un vector para siempre (`growHeal.forget`), dejaba su doc id en la lista de vectores avisados de los recientes (`healRecent.left`). Con el doc id reutilizado, los votos contaban el posting de otro vector.
 - **Verificado:** en `5abeb9f681`, los tests del sanado y el paquete con `-race`, `golangci-lint` y el linter de gorrutinas, limpios. En `484b96cebe`, solo los tests del sanado.
-- **Pendiente en `484b96cebe`:** el paquete con `-race` y los dos linters. Van en cola (`pe-work/scratch/merge-verify/run.sh`), detrás de la verificación de la limpieza y fuera de las corridas cronometradas.
+- **Verificado en `484b96cebe`** (3 de diciembre, de 00:11 a 00:15, `pe-work/scratch/merge-verify/`): el paquete con `-race` pasa (216 s), `golangci-lint` da 0 issues y `linter_go_routines.sh` sale con 0. La rama sigue en local, sin subir.
 
 **Archivado** en `testdata/bench/block-healing/heal1m/night-1202/`: los cuatro `result.json` y registros, las fotos (resultados, curvas y cobertura), las tres comparaciones de cobertura, `fixmetrics.txt`, `table.txt`, la cadena, los ficheros de entorno y los lectores.
 
-#### El tope del freno a B×4: el atraso sube a 4 veces B, los bloques cruzan el doble de recientes y nada más mejora (3 de diciembre, corrida de 23:48 a 00:02, escrito a las 00:06)
+#### El tope del freno a B×4 y B×8: el atraso sube hasta cada tope nuevo y se queda ahí; las cargas de posting por vector bajan hasta un 13 %, pero ni la CPU por vector ni los inserts mejoran (3 de diciembre, corridas de 23:48 a 00:02 y de 00:15 a 00:29, escrito a las 00:31)
 
 **Lo que corrió** (`heal1m/diag/after-night.sh`, cambio a la enmienda 7):
 - **El binario:** `postingedge-nightb.test`, el árbol de la noche (`local/heal-night4` `2786717896`) con el arnés y el interruptor `PE_HEAL_BRAKE_EVERY`. Su prueba en pequeño a 30 000 dio `brakeEvery` 8.
-- **b4** (`PE_HEAL_BRAKE_EVERY=8`, B×4) corrió a 300 000 con la marca, y la regla de corte no saltó.
-- **b8 no corrió:** `quality300k.sh` lo rechazó a las 00:02 con 15 GiB libres en `/Volumes/v40bench`, por debajo de sus 16. Los tres índices de la noche se conservan (19.4 GB).
+- **b4** (`PE_HEAL_BRAKE_EVERY=8`, B×4) corrió a 300 000 con la marca, de 23:48 a 00:02. La regla de corte no saltó.
+- **b8 no corrió entonces:** `quality300k.sh` lo rechazó a las 00:02 con 15 GiB libres en `/Volumes/v40bench`, por debajo de sus 16. Los tres índices de la noche se conservan (19.4 GB).
   - El guion siguió como estaba escrito y lanzó la cuenta de 10M a las 00:02:47.
-- **b8 va después** (*mío*), con un guion aparte (`heal1m/diag/b8-later.sh`, lanzado a las 00:05). Por orden:
-  1. espera a que acaben las verificaciones de la limpieza y del merge;
-  2. para la cuenta de 10M, que sigue desde su último punto guardado;
-  3. borra la caché de compilación de Go (permiso del usuario del 28 de noviembre, entre corridas cronometradas);
-  4. espera los 15 minutos sin uso;
-  5. corre b8 con la misma regla de corte;
-  6. escribe la comparación;
-  7. relanza la cuenta.
-  - Ninguna corrida empieza después de las 06:30.
+- **b8 corrió después** (*mío*), con un guion aparte (`heal1m/diag/b8-later.sh`, lanzado a las 00:05). Por orden:
+  1. esperó a que acabaran las verificaciones de la limpieza y del merge (00:15:48);
+  2. paró la cuenta de 10M, que no había llegado a guardar un punto nuevo: sigue desde 5 242 880 de 10 M a ef 160;
+  3. borró la caché de compilación de Go (permiso del usuario del 28 de noviembre, entre corridas cronometradas), y quedaron 24 GiB libres;
+  4. el Mac llevaba 49 953 s sin uso, y no esperó;
+  5. corrió b8 (`PE_HEAL_BRAKE_EVERY=4`, B×8) de 00:15 a 00:29, con la misma regla de corte, que no saltó;
+  6. escribió la comparación;
+  7. relanzó la cuenta a las 00:29.
 
-**b4 frente al arreglo 3** (fc4, el mismo árbol sin el interruptor):
+**b4 y b8 frente al arreglo 3** (fc4, el mismo árbol sin el interruptor):
 
-| medida | fc4 (B) | b4 (B×4) |
-| --- | --- | --- |
-| CPU por vector, último décimo (ms) | 8.26 | 8.11 (−1.8 %) |
-| CPU por vector, toda la corrida (ms) | 10.75 | 12.17 (+13.2 %) |
-| núcleos, último décimo / toda la corrida | 4.68 / 4.18 | 4.28 / 4.50 |
-| inserts por segundo | 389.5 | 369.9 (−5.0 %) |
-| espera de `p.mu` / `writeMu` / `pickMu` | 24.3 / 7.2 / 1.9 % | 27.2 / 7.0 / 3.7 % |
-| llamadores esperando al freno | 90.6 % | 90.3 % |
-| cargas de posting por vector | 50.77 | 47.95 (−5.6 %) |
-| recientes por bloque de semilla | 1.42 | 2.76 (×1.94) |
-| cargas a 0.95 / 0.99 | 13.32 / 41.76 | 12.96 / 41.97 |
-| atraso al final (recientes por sanar) | 39 a 294 000 | 142 a 274 800 |
+| medida | fc4 (B) | b4 (B×4) | b8 (B×8) |
+| --- | --- | --- | --- |
+| CPU por vector, último décimo (ms) | 8.26 | 8.11 (−1.8 %) | 8.77 (+6.2 %) |
+| CPU por vector, toda la corrida (ms) | 10.75 | 12.17 (+13.2 %) | 12.00 (+11.6 %) |
+| núcleos, último décimo / toda la corrida | 4.68 / 4.18 | 4.28 / 4.50 | 4.06 / 4.40 |
+| inserts por segundo | 389.5 | 369.9 (−5.0 %) | 367.8 (−5.6 %) |
+| espera de `p.mu` / `writeMu` / `pickMu` | 24.3 / 7.2 / 1.9 % | 27.2 / 7.0 / 3.7 % | 29.3 / 5.8 / 5.3 % |
+| llamadores esperando al freno | 90.6 % | 90.3 % | 89.5 % |
+| cargas de posting por vector | 50.77 | 47.95 (−5.6 %) | 44.18 (−13.0 %) |
+| recientes por bloque de semilla | 1.42 | 2.76 (×1.94) | 4.69 (×3.30) |
+| cargas a 0.95 / 0.99 | 13.32 / 41.76 | 12.96 / 41.97 | 13.12 / 41.59 |
+| atraso al final (recientes por sanar) | 39 a 294 000 | 142 a 274 800 | 284 a 276 400 |
+| asentado tras el último insert | 0.2 s | 0.2 s | 0.4 s |
 
-**La hipótesis** (bloques con más recientes reparten la carga y bajan las cargas por vector) **se cumple a medias, y no compra nada:**
-- los bloques cruzan casi el doble de recientes, y las cargas de posting por vector bajan un 5.6 %;
-- pero los inserts bajan un 5 %, y la CPU de toda la corrida sube un 13 %;
-- los llamadores siguen esperando al freno el 90 % del tiempo: el atraso sube hasta el tope nuevo, 4 veces el de antes, y se queda ahí;
+**La hipótesis** (con los miembros en memoria, bloques con más recientes reparten la carga y bajan las cargas por vector) **se cumple en las cargas, y no compra nada más:**
+- los bloques cruzan 1.9 y 3.3 veces más recientes, y las cargas de posting por vector bajan un 5.6 y un 13.0 %;
+- pero la CPU por vector no baja: la del último décimo queda en −1.8 y +6.2 %, y la de toda la corrida sube un 13.2 y un 11.6 %;
+- los inserts bajan un 5.0 y un 5.6 %;
+- los llamadores siguen esperando al freno el 90 % del tiempo: el atraso sube hasta cada tope nuevo y se queda ahí;
+- la espera de `pickMu` crece con el tope (1.9, 3.7 y 5.3 %), y la de `p.mu` también (24.3, 27.2 y 29.3 %);
 - la calidad no cambia.
-- **Lo que dice** (*mío*): el freno no es lo que limita, sino lo que los trabajadores sanan por segundo. Un tope mayor solo deja más atraso esperando.
-- **Al acabar,** se asienta 0.2 s después del último insert, como con B.
-- **Archivado** en `testdata/bench/block-healing/heal1m/fixes/b4/`.
+- **Lo que dice** (*mío*):
+  - el freno no es lo que limita, sino lo que los trabajadores sanan por segundo;
+  - un tope mayor deja más atraso esperando, y lo que ahorra en cargas lo devuelve en CPU por bloque y en esperas;
+  - no lo propongo como cambio.
+- **Archivado** en `testdata/bench/block-healing/heal1m/fixes/b4/` y `fixes/b8/`.
 
 **El lector `fixmetrics.py` fallaba con una corrida que cruza la medianoche:** ponía las líneas de después de las 00:00 en el día anterior. Arreglado: la tabla de fc4 sale idéntica a antes (mismo md5).
 
