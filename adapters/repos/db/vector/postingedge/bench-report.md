@@ -9018,6 +9018,12 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - Un arreglo se queda si baja la CPU por vector, o sube los inserts por segundo, en más de un 10 %. Si no, se revierte.
 - **La de 1M entera** se repite contra el HFresh de esta sesión solo cuando la CPU por vector de la corrida corta quede a no más de 2 veces la de la simulación en el mismo prefijo.
 - **La cuenta de 10M a ef 160** queda parada hasta la noche o hasta que el Mac esté libre.
+- **Enmienda 1, por orden del usuario** (2 de diciembre a las 14:05, con HFresh corriendo y antes de ningún dato del diagnóstico): «Si el diagnóstico confirma los dos sospechosos, prioriza: (1) cruzar contra los códigos en RAM como la forma (i) de la simulación, sin cargar vectores completos del store salvo al asentar, y reporta bytes leídos y recientes cruzados por bloque; (2) quitar el cerrojo exclusivo del índice en apply (por posting, o por tandas como en next). No subas el tope del freno para llenar bloques: en la simulación más backlog era lo que colapsaba.»
+  - **Los dos sospechosos** son los que dije al usuario antes de esta orden:
+    - cada bloque carga del store 16 postings para cruzar muy pocos recientes;
+    - `apply` toma el cerrojo exclusivo del índice.
+  - **Corresponden a las hipótesis e) y d).**
+  - **El orden de los arreglos,** si se confirman, es este, y cada uno se mide aparte. B = ceil(postings vivos / 32) no se toca.
 
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
