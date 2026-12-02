@@ -166,7 +166,7 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		return nil, objectInsertStatus{}, err
 	}
 
-	// Loaded before analysis, for the reason given in updateInvertedIndexLSM.
+	// see the snapshot comment in shard_write_put.go::putObjectLSM
 	st := s.loadPropValueIndexState()
 	guess, err := s.mergedObjectForWrite(s.readObjectForWrite(bucket, idBytes), merge, class)
 	if err != nil {

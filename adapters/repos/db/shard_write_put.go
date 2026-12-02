@@ -333,7 +333,8 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		return objectInsertStatus{}, err
 	}
 
-	// Loaded before analysis, for the reason given in updateInvertedIndexLSM.
+	// Analyze under this snapshot; updateInvertedIndexLSM redoes it if a
+	// reindex moves the snapshot while we wait for the lock.
 	st := s.loadPropValueIndexState()
 	next, err := s.analyzeObjectForWrite(obj)
 	if err != nil {
@@ -652,13 +653,27 @@ func (s *Shard) upsertObjectDataLSM(bucket *lsmkv.Bucket, id []byte, data []byte
 	)
 }
 
-// updateInvertedIndexLSM must run under the object's docIdLock. st must be
-// loaded before next and prev are analyzed: the swap publishes the overlay
-// before it disarms, so a disarmed snapshot means the analysis already sees
-// the overlay.
+// updateInvertedIndexLSM must run under the object's docIdLock, after the
+// object row is written. next and prev must have been analyzed after st was
+// loaded: the swap publishes the overlay before it disarms, so a disarmed
+// snapshot means the analysis already sees the overlay.
 func (s *Shard) updateInvertedIndexLSM(st *propValueIndexState, object *storobj.Object, next objectAnalysis,
 	status objectInsertStatus, prevObject *storobj.Object, prev objectAnalysis,
 ) error {
+	// A reindex armed after this load backfills from rows that already hold
+	// this write, so the snapshot must be read after the row write. The
+	// analyses were made under st and are redone if it has moved since.
+	if cur := s.loadPropValueIndexState(); cur != st {
+		st = cur
+		var err error
+		if next, err = s.analyzeObjectForWrite(object); err != nil {
+			return errors.Wrap(err, "analyze next object")
+		}
+		if prev, err = s.analyzeObjectForWrite(prevObject); err != nil {
+			return fmt.Errorf("analyze previous object: %w", err)
+		}
+	}
+
 	props, nilprops, nestedProps := next.props, next.nilProps, next.nested
 	prevProps, prevNilprops, prevNestedProps := prev.props, prev.nilProps, prev.nested
 
