@@ -140,3 +140,66 @@ func TestPersistentCleanupKeepsListsNearestFirst(t *testing.T) {
 	cleaned("the second pass", 4, total)
 	f.covered(t, "at the end")
 }
+
+// RED ON PURPOSE (found while fixing the order of the cleanup, escalated): an
+// index whose class asks for no rescore (rq.rescoreLimit 0, which the config
+// allows and can be changed to at any time) leaves the lists of its inserts
+// out of nearest-first order. The search of an insert then returns its
+// neighbors ranked by the estimate of their 1-bit codes, with the estimated
+// distances. growIndex.applyWrites stores the edges of the vector in that
+// order with their exact distances, and growIndex.enterNeighbors compares the
+// estimate of the new vector against the exact distance of the last entry of
+// a neighbor's list, and places it among exact distances by its estimate. A
+// list whose stored distances are not nearest first loses the wrong edge at
+// the next offer, as after the cleanup this file pins. With the searches
+// rescored, as by default, the distances are the exact ones and the lists
+// stay nearest first: that case is the guard. An entry counts as out of order
+// when it is nearer than the one before it by more than the noise of a
+// distance to a vector normalized twice (the rescore normalizes what it
+// reads).
+func TestPersistentInsertsKeepListsNearestFirst(t *testing.T) {
+	t.Parallel()
+	const base, arrivals = 900, 150
+	const total = base + arrivals
+	const noise = 1e-5
+	tests := []struct {
+		name    string
+		rescore int
+	}{
+		{name: "the searches rescored", rescore: 20},
+		{name: "no rescore", rescore: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
+				cfg.noBackground = true
+				cfg.BaseSize = base
+			})
+			// The base is built by exact distances whatever the rescore: what
+			// the class asks for counts from the inserts on.
+			f.add(t, 0, base)
+			uc := f.uc
+			uc.RQ.RescoreLimit = test.rescore
+			require.NoError(t, f.index.UpdateUserConfig(uc, func() {}))
+			f.uc = uc
+			f.add(t, base, total)
+			view := f.edgeView(t)
+			var outOfOrder []uint64
+			for docID, dists := range view.dists {
+				require.Len(t, dists, len(view.edges[docID]), "doc %d", docID)
+				for e := 1; e < len(dists); e++ {
+					if dists[e] < dists[e-1]-noise {
+						outOfOrder = append(outOfOrder, docID)
+						break
+					}
+				}
+			}
+			slices.Sort(outOfOrder)
+			for _, docID := range outOfOrder[:min(3, len(outOfOrder))] {
+				t.Logf("doc %d: %v", docID, view.dists[docID])
+			}
+			assert.Empty(t, outOfOrder, "%d lists of %d are not nearest first", len(outOfOrder), len(view.dists))
+		})
+	}
+}
