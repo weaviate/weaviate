@@ -246,7 +246,7 @@ func TestProvider_UpdateRefVector(t *testing.T) {
 			}
 			p := NewProvider(logger, config.Config{})
 			p.Register(modcentroid.New())
-			p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}})
+			p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class, {Class: "Paragraph"}}}}})
 
 			obj := &models.Object{
 				Class:      class.Class,
@@ -261,70 +261,110 @@ func TestProvider_UpdateRefVector(t *testing.T) {
 	}
 }
 
-func TestProvider_RefVectorClasslessBeaconStaysInPropertyTargets(t *testing.T) {
+func TestProvider_RefVectorLookupScope(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	id := strfmt.UUID(uuid.NewString())
-	// Secret is not a target of hasRef, and an id lookup across all
-	// collections returns its object.
-	stored := map[string][]float32{"Beta": {2, 4, 6}, "Secret": {9, 9, 9}, "": {9, 9, 9}}
-
-	class := &models.Class{
-		Class:      "Article",
-		Vectorizer: config.VectorizerModuleNone,
-		Properties: []*models.Property{{Name: "hasRef", DataType: []string{"Alpha", "Beta"}}},
-		VectorConfig: map[string]models.VectorConfig{
-			"centroid": {
-				Vectorizer: map[string]interface{}{modcentroid.Name: map[string]interface{}{
-					"referenceProperties": []interface{}{"hasRef"},
-					"method":              "mean",
-				}},
-				VectorIndexType:   "hnsw",
-				VectorIndexConfig: hnsw.UserConfig{},
-			},
-		},
-	}
+	classless := strfmt.URI(crossref.NewLocalhost("", id).String())
+	vectors := map[string][]float32{"Alpha": {1, 1, 1}, "Beta": {2, 4, 6}, "Secret": {9, 9, 9}}
+	mt := &models.MultiTenancyConfig{Enabled: true}
 
 	tests := []struct {
-		name     string
-		held     []string
-		expected models.Vector
+		name         string
+		sourceTenant string
+		hasRef       strfmt.URI
+		hasSecret    strfmt.URI
+		held         []string
+		expected     models.Vector
 	}{
-		{name: "held by a property target", held: []string{"Beta", "Secret", ""}, expected: []float32{2, 4, 6}},
-		{name: "held only outside the property targets", held: []string{"Secret", ""}, expected: nil},
+		{
+			name:   "classless, held by a property target and another collection",
+			hasRef: classless, held: []string{"Beta", "Secret"}, expected: vectors["Beta"],
+		},
+		{
+			name:   "classless, held only outside the property targets",
+			hasRef: classless, held: []string{"Secret"},
+		},
+		{
+			name:   "classless, also on a property targeting another collection",
+			hasRef: classless, hasSecret: classless, held: []string{"Secret", "Beta"}, expected: vectors["Beta"],
+		},
+		{
+			name:   "classless without a tenant skips a multi-tenant target",
+			hasRef: classless, held: []string{"Alpha", "Beta"}, expected: vectors["Beta"],
+		},
+		{
+			name:         "classless with a tenant, held by a multi-tenant target",
+			sourceTenant: "t1", hasRef: classless, held: []string{"Alpha"}, expected: vectors["Alpha"],
+		},
+		{
+			name:         "classed with a tenant, held by a target without multi-tenancy",
+			sourceTenant: "t1", hasRef: strfmt.URI(crossref.NewLocalhost("Beta", id).String()),
+			held: []string{"Beta"}, expected: vectors["Beta"],
+		},
 	}
 	for _, tt := range tests {
 		for _, batch := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/batch=%t", tt.name, batch), func(t *testing.T) {
-				var looked []string
+				source := &models.Class{
+					Class:      "Article",
+					Vectorizer: config.VectorizerModuleNone,
+					Properties: []*models.Property{
+						{Name: "hasSecret", DataType: []string{"Secret"}},
+						{Name: "hasRef", DataType: []string{"Alpha", "Beta"}},
+					},
+					VectorConfig: map[string]models.VectorConfig{
+						"centroid": {
+							Vectorizer: map[string]interface{}{modcentroid.Name: map[string]interface{}{
+								"referenceProperties": []interface{}{"hasRef"},
+								"method":              "mean",
+							}},
+							VectorIndexType:   "hnsw",
+							VectorIndexConfig: hnsw.UserConfig{},
+						},
+					},
+				}
+				if tt.sourceTenant != "" {
+					source.MultiTenancyConfig = mt
+				}
+				classes := []*models.Class{
+					source, {Class: "Alpha", MultiTenancyConfig: mt}, {Class: "Beta"}, {Class: "Secret"},
+				}
+				// The repository refuses a tenant a collection does not accept, and
+				// an id lookup across all collections finds Secret's object.
 				findObject := func(_ context.Context, className string, _ strfmt.UUID,
-					_ search.SelectProperties, _ additional.Properties, _ string,
+					_ search.SelectProperties, _ additional.Properties, tenant string,
 				) (*search.Result, error) {
-					looked = append(looked, className)
-					if slices.Contains(tt.held, className) {
-						return &search.Result{Vector: stored[className]}, nil
+					switch {
+					case className == "":
+						return &search.Result{Vector: vectors["Secret"]}, nil
+					case (className == "Alpha") != (tenant != ""):
+						return nil, fmt.Errorf("class %s does not accept tenant %q", className, tenant)
+					case slices.Contains(tt.held, className):
+						return &search.Result{Vector: vectors[className]}, nil
 					}
 					return nil, nil
 				}
 				p := NewProvider(logger, config.Config{})
 				p.Register(modcentroid.New())
-				p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}})
-				obj := &models.Object{
-					Class: class.Class,
-					Properties: map[string]interface{}{"hasRef": models.MultipleRef{
-						{Beacon: strfmt.URI(crossref.NewLocalhost("", id).String())},
-					}},
+				p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: classes}}})
+				props := func() map[string]interface{} {
+					props := map[string]interface{}{"hasRef": models.MultipleRef{{Beacon: tt.hasRef}}}
+					if tt.hasSecret != "" {
+						props["hasSecret"] = models.MultipleRef{{Beacon: tt.hasSecret}}
+					}
+					return props
 				}
+				obj := &models.Object{Class: source.Class, Tenant: tt.sourceTenant, Properties: props()}
 
 				if batch {
-					errs, err := p.BatchUpdateVector(context.Background(), class, []*models.Object{obj}, findObject, logger)
+					errs, err := p.BatchUpdateVector(context.Background(), source, []*models.Object{obj}, findObject, logger)
 					require.NoError(t, err)
 					require.Empty(t, errs)
 				} else {
-					require.NoError(t, p.UpdateVector(context.Background(), obj, class, findObject, logger))
+					require.NoError(t, p.UpdateVector(context.Background(), obj, source, findObject, logger))
 				}
 				assert.Equal(t, tt.expected, obj.Vectors["centroid"])
-				assert.NotContains(t, looked, "")
-				assert.NotContains(t, looked, "Secret")
+				assert.Equal(t, props(), obj.Properties, "the stored beacons stay as written")
 			})
 		}
 	}

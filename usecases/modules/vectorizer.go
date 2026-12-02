@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/vectorindex/dynamic"
@@ -312,7 +314,12 @@ func (p *Provider) batchUpdateVector(ctx context.Context, objects []*models.Obje
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
 		errs := make(map[int]error, 0)
 		for i, obj := range objects {
-			vector, err := refVectorizer.VectorizeObject(ctx, obj, cfg, refTargetLookup(obj, class, findObjectFn))
+			refObj, lookup, err := p.refVectorizerInput(ctx, obj, class, findObjectFn)
+			if err != nil {
+				errs[i] = fmt.Errorf("update reference vector: %w", err)
+				continue
+			}
+			vector, err := refVectorizer.VectorizeObject(ctx, refObj, cfg, lookup)
 			if err != nil {
 				errs[i] = fmt.Errorf("update reference vector: %w", err)
 			}
@@ -457,7 +464,11 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 		}
 	} else {
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
-		vector, err := refVectorizer.VectorizeObject(ctx, object, cfg, refTargetLookup(object, class, findObjectFn))
+		refObj, lookup, err := p.refVectorizerInput(ctx, object, class, findObjectFn)
+		if err != nil {
+			return fmt.Errorf("update reference vector: %w", err)
+		}
+		vector, err := refVectorizer.VectorizeObject(ctx, refObj, cfg, lookup)
 		if err != nil {
 			return fmt.Errorf("update reference vector: %w", err)
 		}
@@ -468,51 +479,94 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 	return nil
 }
 
-// refTargetLookup looks a beacon without a class up only in the target
-// collections of the reference properties that hold it on obj. Writing such a
-// beacon authorizes only those collections, so a lookup across all of them could
-// copy the vector of an object with the same id from one the writer cannot read.
-func refTargetLookup(obj *models.Object, class *models.Class,
+// refVectorizerInput returns the object and lookup a reference vectorizer
+// reads. A beacon without a class can name an object in any collection its
+// property targets, and writing it authorizes only those collections, so the
+// returned object names the first of them that holds the object. Each lookup
+// uses the tenant its collection accepts.
+func (p *Provider) refVectorizerInput(ctx context.Context, obj *models.Object, class *models.Class,
 	findObjectFn modulecapabilities.FindObjectFn,
-) modulecapabilities.FindObjectFn {
-	targets := classlessRefTargets(obj, class)
-	return func(ctx context.Context, className string, id strfmt.UUID,
-		props search.SelectProperties, addl additional.Properties, tenant string,
+) (*models.Object, modulecapabilities.FindObjectFn, error) {
+	found := map[string]*search.Result{}
+	lookup := func(ctx context.Context, className string, id strfmt.UUID,
+		props search.SelectProperties, addl additional.Properties, _ string,
 	) (*search.Result, error) {
-		if className != "" {
-			return findObjectFn(ctx, className, id, props, addl, tenant)
+		if res, ok := found[className+"/"+id.String()]; ok {
+			return res, nil
 		}
-		for _, target := range targets[id] {
-			res, err := findObjectFn(ctx, target, id, props, addl, tenant)
-			if err != nil || res != nil {
-				return res, err
-			}
+		tenant, ok := p.refTargetTenant(className, obj.Tenant)
+		if !ok {
+			return nil, nil
 		}
-		return nil, nil
+		return findObjectFn(ctx, className, id, props, addl, tenant)
 	}
-}
 
-func classlessRefTargets(obj *models.Object, class *models.Class) map[strfmt.UUID][]string {
 	props, _ := obj.Properties.(map[string]any)
-	targets := map[strfmt.UUID][]string{}
+	var scopedProps map[string]any
 	for _, prop := range class.Properties {
 		refs, ok := props[prop.Name].(models.MultipleRef)
-		if !ok {
+		if !ok || !slices.ContainsFunc(refs, func(ref *models.SingleRef) bool {
+			_, classless := classlessTarget(ref)
+			return classless
+		}) {
 			continue
 		}
+		scoped := make(models.MultipleRef, 0, len(refs))
 		for _, ref := range refs {
-			parsed, err := crossref.Parse(ref.Beacon.String())
-			if err != nil || parsed.Class != "" {
+			id, classless := classlessTarget(ref)
+			if !classless {
+				scoped = append(scoped, ref)
 				continue
 			}
 			for _, target := range prop.DataType {
-				if !slices.Contains(targets[parsed.TargetID], target) {
-					targets[parsed.TargetID] = append(targets[parsed.TargetID], target)
+				res, err := lookup(ctx, target, id, search.SelectProperties{}, additional.Properties{}, "")
+				if err != nil {
+					return nil, nil, err
 				}
+				if res == nil {
+					continue
+				}
+				found[target+"/"+id.String()] = res
+				named := *ref
+				named.Class = strfmt.URI(target)
+				named.Beacon = strfmt.URI(crossref.NewLocalhost(target, id).String())
+				scoped = append(scoped, &named)
+				break
 			}
 		}
+		if scopedProps == nil {
+			scopedProps = maps.Clone(props)
+		}
+		scopedProps[prop.Name] = scoped
 	}
-	return targets
+	if scopedProps == nil {
+		return obj, lookup, nil
+	}
+	scopedObj := *obj
+	scopedObj.Properties = scopedProps
+	return &scopedObj, lookup, nil
+}
+
+func classlessTarget(ref *models.SingleRef) (strfmt.UUID, bool) {
+	parsed, err := crossref.Parse(ref.Beacon.String())
+	if err != nil || parsed.Class != "" {
+		return "", false
+	}
+	return parsed.TargetID, true
+}
+
+// refTargetTenant returns the tenant a lookup in className accepts for a
+// reference from an object of tenant, and false when className can hold no
+// object that reference reaches.
+func (p *Provider) refTargetTenant(className, tenant string) (string, bool) {
+	class, err := p.getClass(className)
+	if err != nil {
+		return "", false
+	}
+	if !schema.MultiTenancyEnabled(class) {
+		return "", true
+	}
+	return tenant, tenant != ""
 }
 
 func (p *Provider) shouldVectorizeObject(object *models.Object, cfg moduletools.ClassConfig) bool {
