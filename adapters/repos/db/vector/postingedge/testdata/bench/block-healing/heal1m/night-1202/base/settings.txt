@@ -1,0 +1,13 @@
+kind base
+label base
+vectors 990000 (PE_N=0)
+snapshots at 300000,600000
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-nightbase.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src/adapters/repos/db/vector/postingedge
+heal workers default
+timing 0
+index /Volumes/v40bench/heal1m/night-base (kept)
+truth of the queries /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/truth-dbpedia-1000q.bin
+truth of the coverage at 300000 /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov300000-truth.bin
+truth of the coverage at 600000 /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov600000-truth.bin
+truth of the coverage at 990000 /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/cov990000-truth.bin

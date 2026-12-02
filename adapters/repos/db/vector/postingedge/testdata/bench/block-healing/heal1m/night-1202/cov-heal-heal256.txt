@@ -1,0 +1,142 @@
+0. The runs:
+  heal: 990000 vectors (base 10000), 477 inserts a second (2053.8 s of inserts), settled 0.2 s after the last insert (no recent vector left (healStats)), 8.23 ms of CPU a vector (8.23 to the last insert), 38310 B written a vector by the process, 102673 queries during, done True
+    heal: {"blockHeal": "on, the defaults of the prototype", "marks": true, "timing": true}
+    the pauses of the snapshots, 0.4 s in all, out of every clock (inserts 2054.2 s and settled 2054.4 s with them in):
+      at 300000: paused 0.2 s (to settle 0.1 s: 21 recent at the barrier, 52 blocks; flushes and clone 0.1 s, 1 flushes, cp 0.03 s), CPU 0.21 s (0.18 s to settle), 3.4 MB written by the process, 38.9 GB free after | waiting at the clone: {"candidateLists": 0, "completionsWaiting": 0, "deposits": 0, "holedLists": 0, "noticesHeld": 0, "openPostings": 0, "recentVectors": 0, "recordsWaiting": 0}
+      at 600000: paused 0.2 s (to settle 0.1 s: 65 recent at the barrier, 153 blocks; flushes and clone 0.1 s, 1 flushes, cp 0.03 s), CPU 0.52 s (0.45 s to settle), 7.2 MB written by the process, 36.4 GB free after | waiting at the clone: {"candidateLists": 0, "completionsWaiting": 0, "deposits": 0, "holedLists": 0, "noticesHeld": 0, "openPostings": 0, "recentVectors": 0, "recordsWaiting": 0}
+  heal256: 990000 vectors (base 10000), 113 inserts a second (8656.0 s of inserts), settled 1.1 s after the last insert (no recent vector left (healStats)), 22.06 ms of CPU a vector (22.06 to the last insert), 61316 B written a vector by the process, 432838 queries during, done True
+    heal: {"blockHeal": "on, the defaults of the prototype", "complete": "batch256", "marks": true, "timing": true}
+    the pauses of the snapshots, 1.2 s in all, out of every clock (inserts 8657.2 s and settled 8658.4 s with them in):
+      at 300000: paused 0.4 s (to settle 0.3 s: 36 recent at the barrier, 106 blocks; flushes and clone 0.1 s, 1 flushes, cp 0.03 s), CPU 0.41 s (0.37 s to settle), 3.5 MB written by the process, 32.1 GB free after | waiting at the clone: {"candidateLists": 0, "completionsWaiting": 0, "deposits": 0, "holedLists": 0, "noticesHeld": 0, "openPostings": 0, "recentVectors": 0, "recordsWaiting": 0}
+      at 600000: paused 0.8 s (to settle 0.7 s: 77 recent at the barrier, 211 blocks; flushes and clone 0.1 s, 1 flushes, cp 0.03 s), CPU 1.39 s (1.32 s to settle), 7.4 MB written by the process, 29.7 GB free after | waiting at the clone: {"candidateLists": 0, "completionsWaiting": 0, "deposits": 0, "holedLists": 0, "noticesHeld": 0, "openPostings": 0, "recentVectors": 0, "recordsWaiting": 0}
+
+1. The quality at each prefix (TestHeal1MPoints: the smallest ef at the target, its recall, loads a query):
+  heal 300k              present 300000 | 0.95: ef 16, recall 0.9511, 13.90 loads, p50 1.42 ms | 0.99: ef 89, recall 0.9901, 39.21 loads, p50 3.68 ms
+  heal256 300k           present 300000 | 0.95: ef 13, recall 0.9502, 12.43 loads, p50 1.28 ms | 0.99: ef 92, recall 0.9900, 40.02 loads, p50 3.34 ms
+  heal 600k              present 600000 | 0.95: ef 20, recall 0.9500, 17.11 loads, p50 1.95 ms | 0.99: ef 161, recall 0.9900, 65.63 loads, p50 5.41 ms
+  heal256 600k           present 600000 | 0.95: ef 17, recall 0.9500, 15.52 loads, p50 1.54 ms | 0.99: ef 142, recall 0.9900, 60.01 loads, p50 5.10 ms
+  heal 990k              present 990000 | 0.95: ef 24, recall 0.9511, 20.31 loads, p50 1.90 ms | 0.99: ef 227, recall 0.9900, 90.47 loads, p50 8.17 ms
+  heal256 990k           present 990000 | 0.95: ef 23, recall 0.9518, 19.84 loads, p50 1.82 ms | 0.99: ef 191, recall 0.9901, 79.95 loads, p50 7.51 ms
+
+2. Edge recall, mean (measured):
+| group                            | heal 300k        | heal256 300k     | heal 600k        | heal256 600k     | heal 990k        | heal256 990k     |
+|----------------------------------|------------------|------------------|------------------|------------------|------------------|------------------|
+| all                              | 0.7111 (9387)    | 0.7439 (9387)    | 0.7099 (9470)    | 0.7460 (9470)    | 0.7064 (9512)    | 0.7452 (9512)    |
+| last 10 %                        | 0.7283 (951)     | 0.7819 (951)     | 0.7284 (969)     | 0.7852 (969)     | 0.7293 (958)     | 0.7859 (958)     |
+| past the base                    | 0.7111 (9086)    | 0.7440 (9086)    | 0.7101 (9314)    | 0.7460 (9314)    | 0.7063 (9438)    | 0.7451 (9438)    |
+| split after arrival              | 0.6936 (6521)    | 0.7228 (6546)    | 0.6979 (6477)    | 0.7271 (6513)    | 0.6909 (6644)    | 0.7266 (6525)    |
+| moved or merged after arrival    | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          |
+| in its arrival posting           | 0.7511 (2866)    | 0.7925 (2841)    | 0.7360 (2993)    | 0.7874 (2957)    | 0.7423 (2868)    | 0.7859 (2987)    |
+| found badly covered              | 0.6903 (4867)    | 0.7393 (5010)    | 0.6934 (5305)    | 0.7447 (5560)    | 0.6889 (5594)    | 0.7410 (5798)    |
+| completed                        | 0.6903 (4867)    | 0.7393 (5010)    | 0.6934 (5305)    | 0.7447 (5560)    | 0.6889 (5594)    | 0.7410 (5798)    |
+| far                              | 0.1022 (22)      | 0.1434 (22)      | 0.1074 (41)      | 0.1640 (41)      | 0.1280 (63)      | 0.1751 (63)      |
+| tenth 1                          | 0.6809 (913)     | 0.7139 (913)     | 0.6712 (923)     | 0.7040 (923)     | 0.6799 (899)     | 0.7075 (899)     |
+| tenth 2                          | 0.6981 (875)     | 0.7201 (875)     | 0.6964 (942)     | 0.7114 (942)     | 0.6835 (959)     | 0.7112 (959)     |
+| tenth 3                          | 0.6912 (944)     | 0.7014 (944)     | 0.6947 (935)     | 0.7337 (935)     | 0.6844 (944)     | 0.7232 (944)     |
+| tenth 4                          | 0.6982 (942)     | 0.7424 (942)     | 0.6964 (963)     | 0.7311 (963)     | 0.6901 (910)     | 0.7220 (910)     |
+| tenth 5                          | 0.7052 (948)     | 0.7204 (948)     | 0.7290 (917)     | 0.7464 (917)     | 0.7067 (1012)    | 0.7426 (1012)    |
+| tenth 6                          | 0.7060 (985)     | 0.7529 (985)     | 0.7049 (955)     | 0.7401 (955)     | 0.7140 (982)     | 0.7540 (982)     |
+| tenth 7                          | 0.7281 (947)     | 0.7526 (947)     | 0.7230 (935)     | 0.7648 (935)     | 0.7104 (898)     | 0.7432 (898)     |
+| tenth 8                          | 0.7326 (950)     | 0.7593 (950)     | 0.7325 (931)     | 0.7653 (931)     | 0.7334 (995)     | 0.7763 (995)     |
+| tenth 9                          | 0.7410 (932)     | 0.7915 (932)     | 0.7219 (1000)    | 0.7745 (1000)    | 0.7286 (955)     | 0.7812 (955)     |
+| tenth 10                         | 0.7283 (951)     | 0.7819 (951)     | 0.7284 (969)     | 0.7852 (969)     | 0.7293 (958)     | 0.7859 (958)     |
+
+3. Reach: the exact 16 in the list or in the own posting, over 16, mean (measured):
+| group                            | heal 300k        | heal256 300k     | heal 600k        | heal256 600k     | heal 990k        | heal256 990k     |
+|----------------------------------|------------------|------------------|------------------|------------------|------------------|------------------|
+| all                              | 0.8287 (9387)    | 0.8623 (9387)    | 0.8218 (9470)    | 0.8571 (9470)    | 0.8117 (9512)    | 0.8544 (9512)    |
+| last 10 %                        | 0.8676 (951)     | 0.9312 (951)     | 0.8627 (969)     | 0.9256 (969)     | 0.8550 (958)     | 0.9216 (958)     |
+| past the base                    | 0.8318 (9086)    | 0.8666 (9086)    | 0.8243 (9314)    | 0.8598 (9314)    | 0.8129 (9438)    | 0.8558 (9438)    |
+| split after arrival              | 0.8036 (6521)    | 0.8312 (6546)    | 0.7966 (6477)    | 0.8234 (6513)    | 0.7874 (6644)    | 0.8217 (6525)    |
+| moved or merged after arrival    | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          |
+| in its arrival posting           | 0.8858 (2866)    | 0.9340 (2841)    | 0.8765 (2993)    | 0.9314 (2957)    | 0.8678 (2868)    | 0.9259 (2987)    |
+| found badly covered              | 0.8370 (4867)    | 0.8867 (5010)    | 0.8270 (5305)    | 0.8758 (5560)    | 0.8114 (5594)    | 0.8686 (5798)    |
+| completed                        | 0.8370 (4867)    | 0.8867 (5010)    | 0.8270 (5305)    | 0.8758 (5560)    | 0.8114 (5594)    | 0.8686 (5798)    |
+| far                              | 0.1080 (22)      | 0.1790 (22)      | 0.1296 (41)      | 0.2241 (41)      | 0.1954 (63)      | 0.2837 (63)      |
+| tenth 1                          | 0.7456 (913)     | 0.7589 (913)     | 0.7231 (923)     | 0.7409 (923)     | 0.7084 (899)     | 0.7377 (899)     |
+| tenth 2                          | 0.7772 (875)     | 0.7968 (875)     | 0.7714 (942)     | 0.7840 (942)     | 0.7656 (959)     | 0.7762 (959)     |
+| tenth 3                          | 0.8005 (944)     | 0.8238 (944)     | 0.7949 (935)     | 0.8206 (935)     | 0.7716 (944)     | 0.8060 (944)     |
+| tenth 4                          | 0.8120 (942)     | 0.8424 (942)     | 0.8119 (963)     | 0.8404 (963)     | 0.8055 (910)     | 0.8457 (910)     |
+| tenth 5                          | 0.8350 (948)     | 0.8605 (948)     | 0.8318 (917)     | 0.8644 (917)     | 0.8243 (1012)    | 0.8648 (1012)    |
+| tenth 6                          | 0.8459 (985)     | 0.8801 (985)     | 0.8430 (955)     | 0.8726 (955)     | 0.8280 (982)     | 0.8706 (982)     |
+| tenth 7                          | 0.8610 (947)     | 0.9003 (947)     | 0.8450 (935)     | 0.8908 (935)     | 0.8437 (898)     | 0.8897 (898)     |
+| tenth 8                          | 0.8663 (950)     | 0.9068 (950)     | 0.8628 (931)     | 0.9063 (931)     | 0.8540 (995)     | 0.9079 (995)     |
+| tenth 9                          | 0.8682 (932)     | 0.9128 (932)     | 0.8665 (1000)    | 0.9186 (1000)    | 0.8527 (955)     | 0.9152 (955)     |
+| tenth 10                         | 0.8676 (951)     | 0.9312 (951)     | 0.8627 (969)     | 0.9256 (969)     | 0.8550 (958)     | 0.9216 (958)     |
+
+4. Recall against the 16 nearest of other postings, mean (measured):
+| group                            | heal 300k        | heal256 300k     | heal 600k        | heal256 600k     | heal 990k        | heal256 990k     |
+|----------------------------------|------------------|------------------|------------------|------------------|------------------|------------------|
+| all                              | 0.8126 (9387)    | 0.8295 (9387)    | 0.8057 (9470)    | 0.8279 (9470)    | 0.7984 (9512)    | 0.8228 (9512)    |
+| last 10 %                        | 0.8069 (951)     | 0.8262 (951)     | 0.8014 (969)     | 0.8275 (969)     | 0.7917 (958)     | 0.8291 (958)     |
+| past the base                    | 0.8118 (9086)    | 0.8289 (9086)    | 0.8058 (9314)    | 0.8278 (9314)    | 0.7982 (9438)    | 0.8225 (9438)    |
+| split after arrival              | 0.8026 (6521)    | 0.8200 (6546)    | 0.8004 (6477)    | 0.8210 (6513)    | 0.7907 (6644)    | 0.8129 (6525)    |
+| moved or merged after arrival    | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          |
+| in its arrival posting           | 0.8355 (2866)    | 0.8513 (2841)    | 0.8171 (2993)    | 0.8431 (2957)    | 0.8161 (2868)    | 0.8443 (2987)    |
+| found badly covered              | 0.7903 (4867)    | 0.8164 (5010)    | 0.7883 (5305)    | 0.8210 (5560)    | 0.7837 (5594)    | 0.8151 (5798)    |
+| completed                        | 0.7903 (4867)    | 0.8164 (5010)    | 0.7883 (5305)    | 0.8210 (5560)    | 0.7837 (5594)    | 0.8151 (5798)    |
+| far                              | 0.1022 (22)      | 0.1586 (22)      | 0.1168 (41)      | 0.1675 (41)      | 0.1341 (63)      | 0.1827 (63)      |
+| tenth 1                          | 0.8198 (913)     | 0.8355 (913)     | 0.7918 (923)     | 0.8225 (923)     | 0.7920 (899)     | 0.8066 (899)     |
+| tenth 2                          | 0.8184 (875)     | 0.8349 (875)     | 0.8053 (942)     | 0.8280 (942)     | 0.7893 (959)     | 0.8077 (959)     |
+| tenth 3                          | 0.8086 (944)     | 0.8115 (944)     | 0.8141 (935)     | 0.8323 (935)     | 0.7831 (944)     | 0.8142 (944)     |
+| tenth 4                          | 0.8028 (942)     | 0.8316 (942)     | 0.7964 (963)     | 0.8231 (963)     | 0.8028 (910)     | 0.8165 (910)     |
+| tenth 5                          | 0.8100 (948)     | 0.8178 (948)     | 0.8182 (917)     | 0.8324 (917)     | 0.8078 (1012)    | 0.8271 (1012)    |
+| tenth 6                          | 0.8124 (985)     | 0.8396 (985)     | 0.8066 (955)     | 0.8275 (955)     | 0.8103 (982)     | 0.8373 (982)     |
+| tenth 7                          | 0.8159 (947)     | 0.8319 (947)     | 0.8104 (935)     | 0.8352 (935)     | 0.7912 (898)     | 0.8155 (898)     |
+| tenth 8                          | 0.8125 (950)     | 0.8239 (950)     | 0.8125 (931)     | 0.8255 (931)     | 0.8127 (995)     | 0.8372 (995)     |
+| tenth 9                          | 0.8197 (932)     | 0.8425 (932)     | 0.8012 (1000)    | 0.8254 (1000)    | 0.8008 (955)     | 0.8336 (955)     |
+| tenth 10                         | 0.8069 (951)     | 0.8262 (951)     | 0.8014 (969)     | 0.8275 (969)     | 0.7917 (958)     | 0.8291 (958)     |
+
+5. Mean entries of a list (vectors in the index):
+| group                            | heal 300k        | heal256 300k     | heal 600k        | heal256 600k     | heal 990k        | heal256 990k     |
+|----------------------------------|------------------|------------------|------------------|------------------|------------------|------------------|
+| all                              | 8.32 (10000)     | 8.27 (10000)     | 8.56 (10000)     | 8.56 (10000)     | 8.88 (10000)     | 8.83 (10000)     |
+| last 10 %                        | 8.87 (1001)      | 8.76 (1001)      | 9.18 (1005)      | 9.04 (1005)      | 9.54 (990)       | 9.45 (990)       |
+| past the base                    | 8.35 (9677)      | 8.30 (9677)      | 8.59 (9830)      | 8.58 (9830)      | 8.89 (9920)      | 8.84 (9920)      |
+| split after arrival              | 7.97 (6979)      | 7.95 (7006)      | 8.22 (6859)      | 8.30 (6898)      | 8.50 (7013)      | 8.46 (6896)      |
+| moved or merged after arrival    | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          | n/a (0)          |
+| in its arrival posting           | 9.11 (3021)      | 9.01 (2994)      | 9.31 (3141)      | 9.14 (3102)      | 9.77 (2987)      | 9.64 (3104)      |
+| found badly covered              | 8.06 (5264)      | 8.01 (5415)      | 8.42 (5651)      | 8.48 (5921)      | 8.82 (5907)      | 8.79 (6114)      |
+| completed                        | 8.06 (5264)      | 8.01 (5415)      | 8.42 (5651)      | 8.48 (5921)      | 8.82 (5907)      | 8.79 (6114)      |
+| far                              | 15.55 (22)       | 15.41 (22)       | 15.44 (41)       | 15.34 (41)       | 15.16 (63)       | 14.76 (63)       |
+| tenth 1                          | 7.39 (1000)      | 7.35 (1000)      | 7.40 (1000)      | 7.46 (1000)      | 7.87 (976)       | 7.71 (976)       |
+| tenth 2                          | 7.94 (950)       | 7.93 (950)       | 8.11 (1012)      | 7.99 (1012)      | 8.15 (1024)      | 8.04 (1024)      |
+| tenth 3                          | 7.87 (1023)      | 7.75 (1023)      | 8.31 (984)       | 8.48 (984)       | 8.49 (996)       | 8.55 (996)       |
+| tenth 4                          | 8.42 (1006)      | 8.47 (1006)      | 8.32 (1022)      | 8.42 (1022)      | 8.76 (964)       | 8.77 (964)       |
+| tenth 5                          | 8.28 (997)       | 8.07 (997)       | 8.74 (967)       | 8.73 (967)       | 8.84 (1058)      | 8.87 (1058)      |
+| tenth 6                          | 8.43 (1031)      | 8.58 (1031)      | 8.67 (1007)      | 8.74 (1007)      | 9.20 (1022)      | 9.17 (1022)      |
+| tenth 7                          | 8.55 (997)       | 8.51 (997)       | 9.05 (981)       | 8.93 (981)       | 9.16 (940)       | 9.06 (940)       |
+| tenth 8                          | 8.60 (1000)      | 8.46 (1000)      | 8.86 (975)       | 8.75 (975)       | 9.42 (1031)      | 9.29 (1031)      |
+| tenth 9                          | 8.81 (995)       | 8.79 (995)       | 8.99 (1047)      | 9.03 (1047)      | 9.36 (999)       | 9.35 (999)       |
+| tenth 10                         | 8.87 (1001)      | 8.76 (1001)      | 9.18 (1005)      | 9.04 (1005)      | 9.54 (990)       | 9.45 (990)       |
+
+6. Group sizes (vectors / measured / with no edge / capacity 0 / absent):
+  all                           heal 300k 10000/9387/602/613/0; heal256 300k 10000/9387/586/613/0; heal 600k 10000/9470/550/530/0; heal256 600k 10000/9470/539/530/0; heal 990k 10000/9512/494/488/0; heal256 990k 10000/9512/501/488/0
+  last 10 %                     heal 300k 1001/951/46/50/0; heal256 300k 1001/951/53/50/0; heal 600k 1005/969/36/36/0; heal256 600k 1005/969/42/36/0; heal 990k 990/958/38/32/0; heal256 990k 990/958/46/32/0
+  past the base                 heal 300k 9677/9086/584/591/0; heal256 300k 9677/9086/568/591/0; heal 600k 9830/9314/536/516/0; heal256 600k 9830/9314/525/516/0; heal 990k 9920/9438/490/482/0; heal256 990k 9920/9438/497/482/0
+  split after arrival           heal 300k 6979/6521/470/458/0; heal256 300k 7006/6546/457/460/0; heal 600k 6859/6477/413/382/0; heal256 600k 6898/6513/389/385/0; heal 990k 7013/6644/381/369/0; heal256 990k 6896/6525/370/371/0
+  moved or merged after arrival heal 300k 0/0/0/0/0; heal256 300k 0/0/0/0/0; heal 600k 0/0/0/0/0; heal256 600k 0/0/0/0/0; heal 990k 0/0/0/0/0; heal256 990k 0/0/0/0/0
+  in its arrival posting        heal 300k 3021/2866/132/155/0; heal256 300k 2994/2841/129/153/0; heal 600k 3141/2993/137/148/0; heal256 600k 3102/2957/150/145/0; heal 990k 2987/2868/113/119/0; heal256 990k 3104/2987/131/117/0
+  found badly covered           heal 300k 5264/4867/449/397/0; heal256 300k 5415/5010/433/405/0; heal 600k 5651/5305/398/346/0; heal256 600k 5921/5560/405/361/0; heal 990k 5907/5594/371/313/0; heal256 990k 6114/5798/375/316/0
+  completed                     heal 300k 5264/4867/449/397/0; heal256 300k 5415/5010/433/405/0; heal 600k 5651/5305/398/346/0; heal256 600k 5921/5560/405/361/0; heal 990k 5907/5594/371/313/0; heal256 990k 6114/5798/375/316/0
+  far                           heal 300k 22/22/0/0/0; heal256 300k 22/22/0/0/0; heal 600k 41/41/0/0/0; heal256 600k 41/41/0/0/0; heal 990k 63/63/0/0/0; heal256 990k 63/63/0/0/0
+  tenth 1                       heal 300k 1000/913/70/87/0; heal256 300k 1000/913/65/87/0; heal 600k 1000/923/77/77/0; heal256 600k 1000/923/75/77/0; heal 990k 976/899/62/77/0; heal256 990k 976/899/67/77/0
+  tenth 2                       heal 300k 950/875/71/75/0; heal256 300k 950/875/68/75/0; heal 600k 1012/942/72/70/0; heal256 600k 1012/942/60/70/0; heal 990k 1024/959/69/65/0; heal256 990k 1024/959/66/65/0
+  tenth 3                       heal 300k 1023/944/74/79/0; heal256 300k 1023/944/73/79/0; heal 600k 984/935/48/49/0; heal256 600k 984/935/52/49/0; heal 990k 996/944/59/52/0; heal256 990k 996/944/54/52/0
+  tenth 4                       heal 300k 1006/942/74/64/0; heal256 300k 1006/942/65/64/0; heal 600k 1022/963/68/59/0; heal256 600k 1022/963/69/59/0; heal 990k 964/910/48/54/0; heal256 990k 964/910/52/54/0
+  tenth 5                       heal 300k 997/948/58/49/0; heal256 300k 997/948/63/49/0; heal 600k 967/917/44/50/0; heal256 600k 967/917/47/50/0; heal 990k 1058/1012/56/46/0; heal256 990k 1058/1012/54/46/0
+  tenth 6                       heal 300k 1031/985/49/46/0; heal256 300k 1031/985/47/46/0; heal 600k 1007/955/61/52/0; heal256 600k 1007/955/53/52/0; heal 990k 1022/982/39/40/0; heal256 990k 1022/982/38/40/0
+  tenth 7                       heal 300k 997/947/56/50/0; heal256 300k 997/947/54/50/0; heal 600k 981/935/46/46/0; heal256 600k 981/935/36/46/0; heal 990k 940/898/47/42/0; heal256 990k 940/898/48/42/0
+  tenth 8                       heal 300k 1000/950/49/50/0; heal256 300k 1000/950/48/50/0; heal 600k 975/931/48/44/0; heal256 600k 975/931/49/44/0; heal 990k 1031/995/43/36/0; heal256 990k 1031/995/41/36/0
+  tenth 9                       heal 300k 995/932/55/63/0; heal256 300k 995/932/50/63/0; heal 600k 1047/1000/50/47/0; heal256 600k 1047/1000/56/47/0; heal 990k 999/955/33/44/0; heal256 990k 999/955/35/44/0
+  tenth 10                      heal 300k 1001/951/46/50/0; heal256 300k 1001/951/53/50/0; heal 600k 1005/969/36/36/0; heal256 600k 1005/969/42/36/0; heal 990k 990/958/38/32/0; heal256 990k 990/958/46/32/0
+
+7. What each index tells of itself:
+  heal 300k              present 300000, splits 1203, merges 0, livePostings 1246, postingsGivenOut 2449, farListed 22, farListedNotScored 0, recentLeft 0, badlyCovered 156907, completed 156907, scoredArrivals {"farScored": 22, "split": 6997}
+  heal256 300k           present 300000, splits 1200, merges 0, livePostings 1243, postingsGivenOut 2443, farListed 22, farListedNotScored 0, recentLeft 0, badlyCovered 162290, completed 162287, scoredArrivals {"farScored": 22, "split": 7024}
+  heal 600k              present 600000, splits 2436, merges 0, livePostings 2479, postingsGivenOut 4915, farListed 41, farListedNotScored 0, recentLeft 0, badlyCovered 340940, completed 340940, scoredArrivals {"farScored": 41, "split": 6880}
+  heal256 600k           present 600000, splits 2451, merges 0, livePostings 2494, postingsGivenOut 4945, farListed 41, farListedNotScored 0, recentLeft 0, badlyCovered 354741, completed 354736, scoredArrivals {"farScored": 41, "split": 6920}
+  heal 990k              present 990000, splits 4062, merges 0, livePostings 4105, postingsGivenOut 8167, farListed 63, farListedNotScored 0, recentLeft 0, badlyCovered 582830, completed 582830, scoredArrivals {"farScored": 63, "split": 7048}
+  heal256 990k           present 990000, splits 4044, merges 0, livePostings 4087, postingsGivenOut 8131, farListed 63, farListedNotScored 0, recentLeft 0, badlyCovered 609821, completed 609816, scoredArrivals {"farScored": 63, "split": 6937}
+
+Not comparable: the pauses of the snapshots (each index waited, with its callers at the barrier and its queries paused, until no recent vector was left, then flushed and cloned) are out of every clock and of the CPU a vector, not of the bytes a vector (what a pause writes is mostly writeback the clone forces early); the snapshots of a healing index are taken with no recent vector left but with whatever else it had waiting (open postings, completions: 'waiting at the clone'), which the final index had Settle finish before its points and coverage; the round that reaches a snapshot ends at it, with fewer callers.

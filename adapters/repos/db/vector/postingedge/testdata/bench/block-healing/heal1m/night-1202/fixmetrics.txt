@@ -1,0 +1,15 @@
+| measure | base | heal | heal256 |
+|---|---|---|---|
+| cpu_ms_last_tenth | 11.47 | 7.15 | 23.58 |
+| cores_last_tenth | 6.44 | 3.73 | 2.70 |
+| cores_run | 6.43 | 3.93 | 2.50 |
+| cpu_ms_run | 9.93 | 8.23 | 22.06 |
+| inserts_s | 647.38 | 477.17 | 113.22 |
+| wait_pmu_share | - | 41.9 % | 6.5 % |
+| wait_writemu_share | - | 9.0 % | 2.2 % |
+| wait_pickmu_share | - | 1.4 % | 4.9 % |
+| brake_at_cap_share | - | 87.7 % | 93.4 % |
+| posting_loads_vector | - | 53.89 | 205.52 |
+| recents_seed_block | - | 1.42 | 1.44 |
+| loads_0.95 | 18.59 | 20.31 | 19.84 |
+| loads_0.99 | 76.54 | 90.47 | 79.95 |

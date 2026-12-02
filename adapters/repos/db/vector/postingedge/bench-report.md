@@ -9531,6 +9531,139 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **B3:** la primera tanda de una mitad recruza lo ya cruzado, no mete nada y la asienta antes de tiempo.
   - Un cuarto (B4: la semilla se elige por número de posting) es de justicia entre postings, no de calidad. Se mira el más antiguo de los recientes.
 
+#### El prototipo con los arreglos y el brazo de 256 a 1M: ninguno cumple por el tiempo. El prototipo se asienta a los 2 054 s (9.5 veces HFresh) y a 0.99 carga un 18.2 % más que la base de la noche; el brazo de 256 queda a +4.5 %, pero a 113 inserts por segundo (2 de diciembre, cadena de 20:10 a 23:45, escrito a las 23:55)
+
+**La cadena** (`heal1m/diag/night-1202.sh`, bajo `caffeinate`, con la marca puesta):
+- base de 20:10 a 20:36, HFresh hasta las 20:45, el prototipo hasta las 21:20 y el brazo de 256 hasta las 23:45;
+- los cuatro pasos salieron con 0;
+- sin reposos del Mac (`pmset`), y sin uso: el HID llevaba 48 325 s quieto a las 23:48.
+- **El binario del prototipo y del brazo** es `postingedge-nightc4.test` (`local/heal-night4` `2786717896`). Lleva los arreglos que pasaron su corrida corta:
+  - el 1 (lecturas fuera del cerrojo, con validación);
+  - el 2 (`compose` fuera de `pickMu` y la caché de centroides);
+  - el 3 (los miembros en memoria, los búferes y las tablas densas);
+  - B1–B3 y el arreglo de la compleción (`3a9e435546`).
+- **Fuera:** las tandas (no pasaron) y el arreglo del merge, que no estaba a tiempo. En estas corridas no hay borrados, así que no hay merges: el grupo «movido o fundido» sale vacío en las tres.
+- **La base** es `771c5546e0`, el mismo binario que base-a y base-b de la tarde, crecida una vez esta noche.
+
+**Veredicto pre-registrado: ninguno cumple, por el tiempo.**
+- Se lee contra la base de la noche (*mío*): es la primera, y la única, base de esta sesión, como base-a lo era de la de la tarde.
+- La referencia es el HFresh de esta noche, que vacía sus colas a los 215.1 s.
+
+| criterio | prototipo | brazo de 256 | referencia | límite |
+| --- | --- | --- | --- | --- |
+| asentado | 2 054.0 s: **no** (6.4 veces el límite) | 8 657.1 s: **no** (26.8 veces el límite) | HFresh, 215.1 s | 1.5 × 215.1 = 322.7 s |
+| cargas a 0.95 al asentarse | 20.31 (ef 24): **no** (+9.3 %) | 19.84 (ef 23): **no** (+6.7 %) | base, 18.59 (ef 20) | +5 % |
+| cargas a 0.99 al asentarse | 90.47 (ef 227): **no** (+18.2 %) | 79.95 (ef 191): sí (+4.5 %) | base, 76.54 (ef 175) | +10 % |
+
+**Contra la variación de la base** (enmienda 1): tres crecimientos del mismo binario, dos en la sesión de la tarde y uno en esta. Dan de 18.59 a 18.95 cargas a 0.95 y de 65.53 a 76.54 a 0.99.
+- **El prototipo:**
+  - a 0.95 queda en el 107.2 % de la más alta y el 109.3 % de la más baja;
+  - a 0.99, en el 118.2 % de la más alta y el 138.1 % de la más baja.
+- **El brazo de 256:**
+  - a 0.95, en el 104.7 % de la más alta y el 106.7 % de la más baja;
+  - a 0.99, en el 104.5 % de la más alta y el 122.0 % de la más baja.
+  - **Contra base-a,** como se leyó la tarde, el brazo daría lo contrario: 0.95 cumple (+4.7 %) y 0.99 no (+13.3 %). Su calidad está en el borde del ruido de la base.
+- **La base de esta noche, a 0.99,** queda fuera del rango de las dos de la tarde (76.54 frente a 65.53–70.59). Está dentro de los seis crecimientos de `next` del 29 (68.25–79.49).
+
+**Deseable, sin que decida:**
+- **Inserts por segundo:** el prototipo hace 477 y el brazo 113, frente a 7 170 de HFresh (0.07 y 0.02 veces) y 647 de la base.
+- **En el último décimo de la ingesta,** con ef 21:
+  - el prototipo busca con recall 0.9474, 18.60 cargas y p50 / p99 de 1.51 / 9.27 ms;
+  - la base, con 0.9531, 18.95 cargas y 2.16 / 20.52 ms;
+  - el brazo, con 0.9496 y 1.39 / 7.84 ms;
+  - HFresh, con 0.9545 a searchProbe 145 y 25.21 / 51.39 ms.
+- No es «buscar mejor» en recall. En latencia, sí: la p99 de las queries durante la ingesta es menos de la mitad que la de la base.
+
+| run | inserts/s | asentado (s) | CPU por vector (ms) | núcleos | escrito por vector, proceso (B) | cargas a 0.95 | cargas a 0.99 | disco (GB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| base | 647 | 1 513.8 | 9.93 | 6.43 | 27 108 | 18.59 | 76.54 | 6.93 |
+| prototipo | 477 | 2 054.0 | 8.23 | 3.93 | 38 310 | 20.31 | 90.47 | 6.93 |
+| brazo de 256 | 113 | 8 657.1 | 22.06 | 2.50 | 61 316 | 19.84 | 79.95 | 6.88 |
+| HFresh | 7 170 | 215.1 | 1.63 | | 15 719 | (probe 129) | (probe 914) | 9.22 |
+
+**El prototipo, frente al de la tarde** (el mismo arnés, sin las fotos; las pausas de las fotos, 0.4 s, quedan fuera de todos los relojes):
+- inserts de 255 a 477 por segundo (+87 %);
+- asentado de 3 836.7 a 2 054.0 s (−46.5 %);
+- CPU por vector de 14.19 a 8.23 ms (−42.0 %), ya por debajo de la base (9.93);
+- escrito por vector de 47 458 a 38 310 B (−19.3 %);
+- **la calidad no cambia más allá del ruido:** 0.95 de 19.84 a 20.31 (+2.4 %), y 0.99 de 94.27 a 90.47 (−4.0 %).
+- **Lo que limita ahora** (`fixmetrics.txt`):
+  - 3.93 núcleos de media;
+  - los llamadores esperan al freno el 87.7 % del tiempo;
+  - los trabajadores esperan `p.mu` el 41.9 % de su pared, frente al 24.3 % de la corrida corta a 300 000: esa espera crece con el índice;
+  - 53.89 cargas de posting por vector, y 1.42 recientes por bloque de semilla.
+
+**El brazo de 256, frente al prototipo:**
+- quita a 0.99 un 11.6 % de las cargas (de 90.47 a 79.95), y a 0.95 un 2.3 %;
+- a cambio:
+  - inserts −76 % (113 frente a 477);
+  - CPU por vector 2.7 veces (22.06 ms);
+  - 3.8 veces las cargas de posting por vector (205.5);
+  - 60 % más bytes escritos.
+- Usa 2.50 núcleos: sus compleciones reservan unos 257 postings y los bloques de semilla esperan a que se suelten.
+
+**La calidad por prefijo** (la curva de cada foto, sin cronometrar; cargas a 0.95 / 0.99, y en paréntesis la diferencia con la base del mismo prefijo):
+
+| prefijo | base | prototipo | brazo de 256 |
+| --- | --- | --- | --- |
+| 300 000 | 12.95 / 42.00 | 13.90 / 39.21 (+7.3 % / −6.6 %) | 12.43 / 40.02 (−4.0 % / −4.7 %) |
+| 600 000 | 16.77 / 59.90 | 17.11 / 65.63 (+2.0 % / +9.6 %) | 15.52 / 60.01 (−7.5 % / +0.2 %) |
+| 990 000 | 18.59 / 76.54 | 20.31 / 90.47 (+9.3 % / +18.2 %) | 19.84 / 79.95 (+6.7 % / +4.5 %) |
+
+**El recall a ef fijo,** que no depende de dónde cae el objetivo en una curva plana:
+
+| ef | base, 300k / 600k / 990k | prototipo, 300k / 600k / 990k | brazo, 300k / 600k / 990k |
+| --- | --- | --- | --- |
+| 20 | 0.9620 / 0.9532 / 0.9503 | 0.9592 / 0.9500 / 0.9445 | 0.9626 / 0.9548 / 0.9466 |
+| 80 | 0.9875 / 0.9831 / 0.9829 | 0.9888 / 0.9828 / 0.9795 | 0.9882 / 0.9819 / 0.9807 |
+| 160 | 0.9944 / 0.9914 / 0.9893 | 0.9928 / 0.9898 / 0.9877 | 0.9930 / 0.9906 / 0.9887 |
+
+- **Las tres bases a 1M, a ef fijo:** a ef 160 dan 0.9901 (base-a), 0.9907 (base-b) y 0.9893 (la de la noche). A ef 80, de 0.9829 a 0.9839. A ef 20, de 0.9484 a 0.9503.
+- **El prototipo** queda por debajo de la más baja a todo ef: a ef 160, en 0.9877 esta noche y 0.9865 la tarde.
+- **El brazo** queda también por debajo, más cerca: a ef 160, 0.0006 por debajo de la más baja.
+
+**La hipótesis del alcance fijo** (enmienda 5: el sanado alcanza siempre lo mismo mientras la búsqueda de la base crece con el índice). **Lo medido no la confirma tal como está dicha** (*mío*):
+- **A ef 160, el déficit del prototipo es el mismo en los tres prefijos:** −0.0016 a 300 000, a 600 000 y a 990 000.
+- **Lo que crece con el índice es lo que cuesta ese déficit,** porque la curva se aplana cerca de 0.99:
+  - a 300 000, la base pasa de ef 80 a 160 ganando 0.0069 de recall;
+  - a 990 000, de ef 160 a 320 gana 0.0047;
+  - el mismo 0.0016 cuesta unos 19 de ef a 300 000 y unos 52 a 990 000 (ef 175 frente a 227).
+- **A ef 20 el déficit sí crece:** −0.0028, −0.0032 y −0.0058. Es la parte de 0.95.
+- **La cobertura dice lo mismo** (abajo): el hueco está en los vectores más nuevos y es igual en los tres prefijos.
+- **Es una tirada de cada.** La variación de la base a ef 160 es de 0.0014 entre tres crecimientos.
+
+**La cobertura de aristas** (la muestra fija de 10 000 vectores de cada prefijo, recall de arista |lista ∩ 16 exactos| / min(16, capacidad); `cov-*.txt`).
+- **Por grupo, a 990 000:**
+
+  | grupo | base | prototipo | brazo de 256 |
+  | --- | --- | --- | --- |
+  | todos | 0.7117 | 0.7064 | 0.7452 |
+  | último 10 % | 0.8399 | 0.7293 | 0.7859 |
+  | partido tras llegar | 0.6705 | 0.6909 | 0.7266 |
+  | en su posting de llegada | 0.8038 | 0.7423 | 0.7859 |
+  | lejanos (63) | 0.1467 | 0.1280 | 0.1751 |
+
+- **Por décimo de llegada, a 990 000,** del más antiguo al más nuevo:
+  - **la base sube** de 0.6248 a 0.8399: los nuevos llegan con las aristas de una búsqueda, y se gastan al envejecer;
+  - **el prototipo es plano,** de 0.6799 a 0.7293: mejor que la base en los cinco décimos más antiguos, y peor en los tres más nuevos;
+  - **el brazo es plano y más alto,** de 0.7075 a 0.7859: mejor que la base hasta el séptimo décimo, y peor en los dos más nuevos;
+  - se cruzan entre el sexto y el séptimo décimo.
+- **Por prefijo, el último décimo** del prototipo queda a −0.112, −0.109 y −0.111 de la base a 300 000, 600 000 y 990 000. No crece con el índice.
+- **Los splits no son el hueco:** el grupo «partido tras llegar» del prototipo queda por encima de la base en los tres prefijos (+0.038, +0.037 y +0.020).
+- **Lo que no explica la cobertura** (*mío*): el brazo tiene más recall de arista que la base en el conjunto (0.7452 frente a 0.7117) y aun así carga más a 0.99. Lo que decide 0.99 no está en la media de una muestra al azar. Mi lectura, sin medir: las queries difíciles dependen de los vectores más nuevos y de los lejanos, que son los grupos donde el sanado queda por debajo.
+
+**Lo que no es comparable** (lo mismo que la tarde):
+- **HFresh** escribe sus vectores exactos antes del reloj, inserta de uno en uno con 8 escritores y sin `Flush`, y sus cargas no se cuentan.
+- **Los nuestros** hacen la base de 10 000 fuera del reloj.
+- **Las fotos** paran la ingesta hasta que no queda ningún reciente, y en el sanado dejan en vuelo lo demás (postings abiertos, compleciones). El índice final lo vacía con `Settle` antes de su curva. Las pausas, 0.2 s en la base, 0.4 s en el prototipo y 1.2 s en el brazo, están fuera de los relojes.
+
+**Un choque, cortado antes de medir nada:** a las 23:45:50, en el hueco entre el final de la cadena y el guion de después, arrancó el test del paquete del subagente del merge, que esperaba al gate. Su espera no miraba `after-night.sh`.
+- Corrió junto a la compilación de `postingedge-nightb.test` y la prueba en pequeño de B a 30 000, que no mide nada.
+- Lo paré a las 23:47:46, antes de que empezara b4 (23:48:46).
+- La verificación del merge queda para cuando el Mac esté libre.
+
+**Archivado** en `testdata/bench/block-healing/heal1m/night-1202/`: los cuatro `result.json` y registros, las fotos (resultados, curvas y cobertura), las tres comparaciones de cobertura, `fixmetrics.txt`, `table.txt`, la cadena, los ficheros de entorno y los lectores.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»

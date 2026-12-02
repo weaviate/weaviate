@@ -1,0 +1,2 @@
+20:36:29 38.5 GiB free at the start
+20:45:15 29.8 GiB free at the end, before the removal

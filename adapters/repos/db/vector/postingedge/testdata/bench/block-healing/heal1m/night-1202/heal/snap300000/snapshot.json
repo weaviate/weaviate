@@ -1,0 +1,32 @@
+{
+  "at": 300000,
+  "dir": "/Volumes/v40bench/heal1m/night-heal-snap300000",
+  "arrivalPostings": "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/heal/arrival-postings-snap300000.bin",
+  "healMarks": "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/heal/heal-marks-snap300000.json",
+  "kind": "heal",
+  "startSeconds": 750.272822375,
+  "startUnix": 1796241467.57232,
+  "endUnix": 1796241467.737599,
+  "pauseSeconds": 0.165278584,
+  "drainSeconds": 0.075497709,
+  "flushCloneSeconds": 0.089780875,
+  "cloneSeconds": 0.027226625,
+  "recentAtBarrier": 21,
+  "blocksToSettle": 52,
+  "flushTries": 1,
+  "healAtClone": {
+    "candidateLists": 0,
+    "completionsWaiting": 0,
+    "deposits": 0,
+    "holedLists": 0,
+    "noticesHeld": 0,
+    "openPostings": 0,
+    "recentVectors": 0,
+    "recordsWaiting": 0
+  },
+  "cpuNs": 210422291,
+  "drainCpuNs": 175269333,
+  "processBytesWritten": 3416064,
+  "systemBytesWritten": 28200960,
+  "freeBytesAfter": 38930100224
+}

@@ -1,0 +1,21 @@
+{
+  "at": 600000,
+  "dir": "/Volumes/v40bench/heal1m/night-base-snap600000",
+  "arrivalPostings": "/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/base/arrival-postings-snap600000.bin",
+  "kind": "base",
+  "startSeconds": 843.565291209,
+  "startUnix": 1796239464.918617,
+  "endUnix": 1796239465.019768,
+  "pauseSeconds": 0.101151041,
+  "drainSeconds": 0.03943775,
+  "flushCloneSeconds": 0.061713291,
+  "cloneSeconds": 0.025844083,
+  "recentAtBarrier": 0,
+  "blocksToSettle": 0,
+  "flushTries": 1,
+  "cpuNs": 27062000,
+  "drainCpuNs": 19701917,
+  "processBytesWritten": 2400256,
+  "systemBytesWritten": 30060544,
+  "freeBytesAfter": 43834454016
+}

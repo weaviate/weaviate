@@ -1,0 +1,8 @@
+20:45:15 38.4 GiB free at the start
+21:19:40 27.4 GiB free after the grow (the index and its snapshots)
+21:19:50 27.4 GiB free after the points and the coverage at 300000
+21:19:51 27.6 GiB free after the snapshot at 300000 was removed
+21:20:06 27.6 GiB free after the points and the coverage at 600000
+21:20:06 31.5 GiB free after the snapshot at 600000 was removed
+21:20:26 31.5 GiB free after the points and the coverage at 990000
+21:20:26 31.5 GiB free at the end (the index of the run kept)
