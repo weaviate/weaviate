@@ -895,6 +895,7 @@ type fileWriter struct {
 	stagedRecorder func(string) // notified before a class staging dir is (re)created
 	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
 	stagingMu      *sync.Mutex  // serializes staging resets with the release worker's marker check and removal
+	beforeJoin     func()       // test hook before writeTempFiles waits for its extractors
 	logger         logrus.FieldLogger
 }
 
@@ -1046,44 +1047,60 @@ func validateStagedClassDir(classTempDir, indexDir, attemptID string) error {
 }
 
 // writeTempFiles downloads class files into the prepared dir d.tempDir/className; the restorer removes it on failure.
+// It returns only once every started extractor has returned, so cleanup never races a writer into the staging dir.
 func (fw *fileWriter) writeTempFiles(ctx context.Context, classTempDir, overrideBucket, overridePath string, desc *backup.ClassDescriptor, compressionType backup.CompressionType) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
+	eg, egCtx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
 	eg.SetLimit(fw.GoPoolSize)
-	for k := range desc.Chunks {
-		// Check for cancellation before processing each chunk
-		if err := ctx.Err(); err != nil {
-			return err
+	extract := func(chunk string, readFn func(w io.WriteCloser) error) bool {
+		if egCtx.Err() != nil {
+			return false
 		}
-		chunk := chunkKey(desc.Name, k)
 		eg.Go(func() error {
-			return fw.readAndUnzipChunk(classTempDir, compressionType, chunk,
-				func(w io.WriteCloser) error {
-					_, err := fw.backend.Read(ctx, chunk, overrideBucket, overridePath, w)
-					return err
-				})
+			return fw.readAndUnzipChunk(classTempDir, compressionType, chunk, readFn)
 		})
+		return true
+	}
+	launched := true
+	for k := range desc.Chunks {
+		chunk := chunkKey(desc.Name, k)
+		if launched = extract(chunk, func(w io.WriteCloser) error {
+			_, err := fw.backend.Read(egCtx, chunk, overrideBucket, overridePath, w)
+			return err
+		}); !launched {
+			break
+		}
 	}
 
 	// fetch files from base backup(s)
 	for _, shard := range desc.Shards {
+		if !launched {
+			break
+		}
 		for backupId, incrementalBackupInfos := range shard.IncrementalBackupInfo.FilesPerBackup { // can be multiple incremental backups
 			for _, incrementalBackupInfo := range incrementalBackupInfos { // files per base backup
 				for _, chunkId := range incrementalBackupInfo.ChunkKeys { // chunks for file
-					eg.Go(func() error {
-						return fw.readAndUnzipChunk(classTempDir, compressionType, chunkId,
-							func(w io.WriteCloser) error {
-								_, err := fw.backend.ReadFromOtherBackup(ctx, backupId, chunkId, overrideBucket, overridePath, w)
-								return err
-							})
-					})
+					if launched = launched && extract(chunkId, func(w io.WriteCloser) error {
+						_, err := fw.backend.ReadFromOtherBackup(egCtx, backupId, chunkId, overrideBucket, overridePath, w)
+						return err
+					}); !launched {
+						break
+					}
 				}
 			}
 		}
 	}
-	return eg.Wait()
+	if fw.beforeJoin != nil {
+		fw.beforeJoin()
+	}
+	werr := eg.Wait()
+	// The caller's cancellation wins so the restore ends CANCELED; a stopped loop always has one of the two errors.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return werr
 }
 
 // readAndUnzipChunk downloads a chunk via readFn and unzips it into classTempDir.

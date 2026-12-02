@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -1316,6 +1317,79 @@ func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
 			require.NoError(t, fw.Write(context.Background(), desc, tc.materialized, "", "", backup.CompressionNone))
 			_, err := os.Lstat(classTempDir)
 			require.True(t, os.IsNotExist(err), "stale staging dir %s must be removed, got %v", classTempDir, err)
+		})
+	}
+}
+
+func TestFileWriter_WriteTempFilesJoinsExtractorsBeforeReturning(t *testing.T) {
+	errChunk := errors.New("chunk unavailable")
+	tests := []struct {
+		name         string
+		cancelCaller bool
+		wantErr      error
+	}{
+		{name: "another chunk fails", wantErr: errChunk},
+		{name: "caller cancels", cancelCaller: true, wantErr: context.Canceled},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			classTempDir := filepath.Join(t.TempDir(), TempDirectory, "Movies")
+			require.NoError(t, os.MkdirAll(classTempDir, 0o755))
+			parked, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(t.TempDir()).Maybe()
+			mockBackend.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(ctx context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					defer w.Close()
+					switch calls.Add(1) {
+					case 1:
+						close(parked)
+						<-release
+						return 0, ctx.Err()
+					default:
+						if tc.cancelCaller {
+							<-ctx.Done()
+							return 0, ctx.Err()
+						}
+						return 0, errChunk
+					}
+				})
+			fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend, backupId: "b1", node: "n1"}}, logrus.New())
+			fw.GoPoolSize = 2
+			joining := make(chan struct{})
+			fw.beforeJoin = func() { close(joining) }
+			desc := &backup.ClassDescriptor{Name: "Movies", Chunks: map[int32][]string{0: nil, 1: nil, 2: nil, 3: nil}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			done := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				done <- fw.writeTempFiles(ctx, classTempDir, "", "", desc, backup.CompressionNone)
+			}, logrus.New())
+			select {
+			case <-parked:
+			case <-time.After(testHangGuard):
+				t.Fatal("no extractor started")
+			}
+			if tc.cancelCaller {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				close(release)
+				t.Fatalf("writeTempFiles returned while an extractor was still running: %v", err)
+			case <-joining:
+			case <-time.After(testHangGuard):
+				t.Fatal("writeTempFiles neither returned nor joined")
+			}
+			close(release)
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, tc.wantErr)
+			case <-time.After(testHangGuard):
+				t.Fatal("writeTempFiles never returned")
+			}
 		})
 	}
 }
