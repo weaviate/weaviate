@@ -226,6 +226,10 @@ type healConfig struct {
 	// and its use.
 	noPrefetch    bool
 	afterPrefetch func(ctx context.Context, b *healBlock)
+	// askNearHeld has compose ask the centroid graph with pickMu held from
+	// its first try, as it did before it asked with it released: for the
+	// tests that the two make the same blocks. Off by default.
+	askNearHeld bool
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.

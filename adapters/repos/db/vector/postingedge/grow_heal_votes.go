@@ -363,7 +363,7 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 	for try := 0; ; try++ {
 		var ask healNearQuery
 		asking := &ask
-		if try >= healComposeTries {
+		if try >= healComposeTries || h.cfg.askNearHeld {
 			asking = nil
 		}
 		want, err := h.composeLocked(ctx, b, asking, dists)
