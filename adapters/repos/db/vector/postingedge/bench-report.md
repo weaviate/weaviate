@@ -8480,6 +8480,12 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **La marca, quitada a las 06:39 por confirmación del usuario,** tras comprobar que no quedaba vivo ningún proceso de la corrida cortada: ni la cadena, ni `time10m.sh`, ni `time-est.test`, ni la cuenta. Solo seguía mi `caffeinate`, que no es de ella.
 
+**La prueba en pequeño** (de 06:40 a 06:43, sin cronometrar) **pasó:** 20 000 llegados, seis medidas, el lector y el muestreador de memoria escriben.
+- **Corrió junto a `go vet` y los tests del código del freno,** así que sus números no sirven para nada más.
+- **Los tests del freno y de la variante** pasan los seis. Uno esperaba mal: el primer paso en o después del instante 136 es el del reloj 138, no el del 140. El código estaba bien, y se corrigió el test (`caa54734b0`). El binario del freno no se ha construido todavía.
+
+**La corrida, lanzada a las 06:43:22,** con el Mac 69 743 s sin uso.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
