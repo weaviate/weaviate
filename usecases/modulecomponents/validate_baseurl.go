@@ -91,14 +91,17 @@ func sameBaseURL(a, b string) bool {
 		ua.EscapedFragment() == ub.EscapedFragment()
 }
 
-// disallowedIPv4Prefixes holds the special-purpose ranges isDisallowedIP
-// rejects that no net.IP predicate covers.
-var disallowedIPv4Prefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT: tailnets, EKS pod CIDRs, Alibaba Cloud metadata
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved, including broadcast
+// disallowedIPv4Prefixes holds the special-purpose ranges checkIPAllowed
+// refuses that no net.IP predicate covers.
+var disallowedIPv4Prefixes = []struct {
+	prefix netip.Prefix
+	name   string
+}{
+	{netip.MustParsePrefix("0.0.0.0/8"), "this-network block"},
+	{netip.MustParsePrefix("100.64.0.0/10"), "CGNAT shared address space"},
+	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignment block"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking block"},
+	{netip.MustParsePrefix("240.0.0.0/4"), "reserved block"},
 }
 
 // nat64Prefixes hold IPv6 addresses a NAT64 gateway translates to the IPv4
@@ -109,38 +112,45 @@ var nat64Prefixes = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
-// isDisallowedIP reports whether ip is the local host, an internal network or a
-// special-purpose range. The dial guard also calls it on the resolved IP, which
-// defeats DNS rebinding.
-func isDisallowedIP(ip net.IP) bool {
-	if ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified() {
-		return true
+// checkIPAllowed returns an error saying why ip is refused when it is the local
+// host, an internal network or a special-purpose range. The dial guard also
+// calls it on the resolved IP, which defeats DNS rebinding.
+func checkIPAllowed(ip net.IP) error {
+	switch {
+	case ip.IsLoopback():
+		return fmt.Errorf("%s is a loopback address", ip)
+	case ip.IsPrivate():
+		return fmt.Errorf("%s is a private address", ip)
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
+		return fmt.Errorf("%s is a link-local address", ip)
+	case ip.IsMulticast():
+		return fmt.Errorf("%s is a multicast address", ip)
+	case ip.IsUnspecified():
+		return fmt.Errorf("%s is the unspecified address", ip)
 	}
 	// AddrFromSlice converts ip to a netip.Addr for the prefix checks. It fails
 	// only for a malformed IP of neither 4 nor 16 bytes, which is refused.
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
-		return true
+		return fmt.Errorf("%s is not a valid IP address", ip)
 	}
 	// net.ParseIP returns IPv4 as 16 bytes, which no IPv4 prefix contains.
 	addr = addr.Unmap()
 	for _, prefix := range nat64Prefixes {
 		if prefix.Contains(addr) {
 			b := addr.As16()
-			return isDisallowedIP(net.IP(b[12:]))
+			if err := checkIPAllowed(net.IP(b[12:])); err != nil {
+				return fmt.Errorf("NAT64 address %s: %w", addr, err)
+			}
+			return nil
 		}
 	}
-	for _, prefix := range disallowedIPv4Prefixes {
-		if prefix.Contains(addr) {
-			return true
+	for _, r := range disallowedIPv4Prefixes {
+		if r.prefix.Contains(addr) {
+			return fmt.Errorf("%s is in %s, the %s", addr, r.prefix, r.name)
 		}
 	}
-	return false
+	return nil
 }
 
 // ValidateBaseURL validates a URL a module sends requests to (class config, or
@@ -167,8 +177,8 @@ func ValidateBaseURL(baseURL string) error {
 	}
 
 	if ip := net.ParseIP(host); ip != nil {
-		if isDisallowedIP(ip) {
-			return fmt.Errorf("baseURL cannot target internal addresses")
+		if err := checkIPAllowed(ip); err != nil {
+			return fmt.Errorf("baseURL cannot target internal addresses: %w", err)
 		}
 		return nil
 	}
@@ -194,8 +204,10 @@ func ValidateBaseURL(baseURL string) error {
 		return fmt.Errorf("baseURL host could not be resolved: %w", err)
 	}
 	for _, addr := range addrs {
-		if ip := net.ParseIP(addr); ip != nil && isDisallowedIP(ip) {
-			return fmt.Errorf("baseURL cannot target internal addresses")
+		if ip := net.ParseIP(addr); ip != nil {
+			if err := checkIPAllowed(ip); err != nil {
+				return fmt.Errorf("baseURL cannot target internal addresses: %s: %w", host, err)
+			}
 		}
 	}
 
