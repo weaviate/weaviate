@@ -14,6 +14,7 @@ package objects
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/go-openapi/strfmt"
 
@@ -21,6 +22,8 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 )
 
@@ -38,7 +41,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 		obj := parent.Object()
 
 		if err := m.modulesProvider.UpdateRefVector(
-			ctx, obj, class, m.findObject, m.logger); err != nil {
+			ctx, obj, class, findObjectFor(m.vectorRepo, class), m.logger); err != nil {
 			return fmt.Errorf("calculate ref vector for '%s/%s': %w",
 				className, id, err)
 		}
@@ -70,30 +73,25 @@ func (m *Manager) updateRefVector(ctx context.Context,
 	return nil
 }
 
-// TODO: remove this method and just pass m.vectorRepo.Object to
-// m.modulesProvider.UpdateVector when m.vectorRepo.ObjectByID
-// is finally removed
-func (m *Manager) findObject(ctx context.Context, class string,
-	id strfmt.UUID, props search.SelectProperties, addl additional.Properties,
-	tenant string,
-) (*search.Result, error) {
-	// to support backwards compat
-	if class == "" {
-		return m.vectorRepo.ObjectByID(ctx, id, props, addl, tenant)
+// findObjectFor returns the lookup that vectorizing an object of sourceClass
+// uses. A beacon without a class is looked up only in the collections its
+// property targets, the only ones writing it authorizes reading.
+func findObjectFor(repo VectorRepo, sourceClass *models.Class) modulecapabilities.FindObjectFn {
+	return func(ctx context.Context, class, property string, id strfmt.UUID,
+		props search.SelectProperties, addl additional.Properties, tenant string,
+	) (*search.Result, error) {
+		if class != "" {
+			return repo.Object(ctx, class, id, props, addl, nil, tenant)
+		}
+		var targets []string
+		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
+			targets = prop.DataType
+		}
+		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, "",
+			func(class string) (bool, error) { return slices.Contains(targets, class), nil })
+		if err != nil || len(results) == 0 {
+			return nil, err
+		}
+		return &results[0], nil
 	}
-	return m.vectorRepo.Object(ctx, class, id, props, addl, nil, tenant)
-}
-
-// TODO: remove this method and just pass b.vectorRepo.Object to
-// b.modulesProvider.UpdateVector when b.vectorRepo.ObjectByID
-// is finally removed
-func (b *BatchManager) findObject(ctx context.Context, class string,
-	id strfmt.UUID, props search.SelectProperties, addl additional.Properties,
-	tenant string,
-) (*search.Result, error) {
-	// to support backwards compat
-	if class == "" {
-		return b.vectorRepo.ObjectByID(ctx, id, props, addl, tenant)
-	}
-	return b.vectorRepo.Object(ctx, class, id, props, addl, nil, tenant)
 }
