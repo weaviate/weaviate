@@ -189,6 +189,51 @@ func (o *ObjectsClassDeleteNotFound) WriteResponse(rw http.ResponseWriter, produ
 	rw.WriteHeader(404)
 }
 
+// ObjectsClassDeleteGoneCode is the HTTP code returned for type ObjectsClassDeleteGone
+const ObjectsClassDeleteGoneCode int = 410
+
+/*
+ObjectsClassDeleteGone Endpoint not available in the current cluster configuration.
+
+swagger:response objectsClassDeleteGone
+*/
+type ObjectsClassDeleteGone struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewObjectsClassDeleteGone creates ObjectsClassDeleteGone with default headers values
+func NewObjectsClassDeleteGone() *ObjectsClassDeleteGone {
+
+	return &ObjectsClassDeleteGone{}
+}
+
+// WithPayload adds the payload to the objects class delete gone response
+func (o *ObjectsClassDeleteGone) WithPayload(payload *models.ErrorResponse) *ObjectsClassDeleteGone {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the objects class delete gone response
+func (o *ObjectsClassDeleteGone) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *ObjectsClassDeleteGone) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(410)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // ObjectsClassDeleteUnprocessableEntityCode is the HTTP code returned for type ObjectsClassDeleteUnprocessableEntity
 const ObjectsClassDeleteUnprocessableEntityCode int = 422
 
