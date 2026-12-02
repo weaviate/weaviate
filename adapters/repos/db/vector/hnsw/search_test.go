@@ -557,7 +557,7 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			if test.keepAll {
 				expectedReads = test.candidates
 			}
-			expectedIDs, _ := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
+			_, expectedDists := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
 				min(test.k, expectedReads), distFn)
 
 			var reads atomic.Int64
@@ -582,11 +582,24 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			assert.Equal(t, int64(expectedReads), reads.Load(), "uncompressed vector reads")
 
 			resultIDs := make([]uint64, res.Len())
+			resultDists := make([]float32, res.Len())
 			for res.Len() > 0 {
 				item := res.Pop()
 				resultIDs[res.Len()] = item.ID
+				resultDists[res.Len()] = item.Dist
 			}
-			assert.Equal(t, expectedIDs, resultIDs)
+			// Random vectors can share an exact float32 distance, and neither
+			// the brute force sort nor the result heap orders such a tie (or
+			// picks the same side of it at the k boundary), so compare the
+			// distance sequence and check each id against it rather than
+			// comparing the id sequence.
+			assert.Equal(t, expectedDists, resultDists)
+			seen := make(map[uint64]bool, len(resultIDs))
+			for i, id := range resultIDs {
+				assert.False(t, seen[id], "id %d returned twice", id)
+				seen[id] = true
+				assert.Equal(t, expectedDists[i], distFn(queries[0], vectors[id]), "distance of result %d (id %d)", i, id)
+			}
 		})
 	}
 }
