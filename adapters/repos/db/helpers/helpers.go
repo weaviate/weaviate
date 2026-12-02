@@ -371,10 +371,7 @@ func BucketRangeableFromPropNameLSM(propName string) string {
 	return BucketFromPropNameLSM(propName + schema.InternalRangeableSuffix)
 }
 
-// propertyBucketAtGen names a property index folder at a generation.
-// Generation 0 keeps the plain name. Above 0, ".gen<N>" follows the property
-// name. A property name never holds a ".", so no two triples of property,
-// generation and index type share a folder.
+// A property name never holds a ".", so generation folder names never collide.
 func propertyBucketAtGen(propName string, gen int64, indexSuffix string) string {
 	if gen <= 0 {
 		return BucketFromPropNameLSM(propName + indexSuffix)
@@ -382,17 +379,14 @@ func propertyBucketAtGen(propName string, gen int64, indexSuffix string) string 
 	return BucketFromPropNameLSM(fmt.Sprintf("%s.gen%d%s", propName, gen, indexSuffix))
 }
 
-// BucketFromPropNameLSMAtGen names the filterable folder of a generation.
 func BucketFromPropNameLSMAtGen(propName string, gen int64) string {
 	return propertyBucketAtGen(propName, gen, "")
 }
 
-// BucketSearchableFromPropNameLSMAtGen names the searchable folder of a generation.
 func BucketSearchableFromPropNameLSMAtGen(propName string, gen int64) string {
 	return propertyBucketAtGen(propName, gen, schema.InternalSearchableSuffix)
 }
 
-// BucketRangeableFromPropNameLSMAtGen names the rangeable folder of a generation.
 func BucketRangeableFromPropNameLSMAtGen(propName string, gen int64) string {
 	return propertyBucketAtGen(propName, gen, schema.InternalRangeableSuffix)
 }

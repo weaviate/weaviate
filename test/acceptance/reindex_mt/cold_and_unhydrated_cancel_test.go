@@ -33,22 +33,18 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// A shard deletes the index folders cluster state does not name when it
-// loads. A submit does no cleanup of its own, so it must not hydrate the
-// unloaded shards it names: that costs a full shard load per tenant inside
-// the request.
+// A shard sweeps stale index folders when it loads, so a submit must not
+// hydrate the unloaded shards it names: that is a shard load per tenant.
 //
 // This journey pins all three populations that answer differently, in one
 // run against one collection:
 //
 //   - HOT + unloaded + stale leftovers → loaded by the run and swept clean.
 //   - HOT + unloaded + nothing to sweep → left unloaded by the submit.
-//   - COLD → never loaded at all, so its leftovers survive untouched until
-//     it is reactivated and loads.
+//   - COLD → never loaded, so its leftovers survive until reactivated.
 //
 // The third case is the one that is easy to state backwards: a COLD tenant's
-// stale sidecar surviving is correct, not a leak. The final step proves it
-// is only deferred by reactivating those tenants.
+// stale sidecar surviving is correct, not a leak.
 const (
 	coldCancelClass = "MTColdCancelSweep"
 	coldCancelProp  = "score"
@@ -108,8 +104,7 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 
 	compose, err := reindexhelpers.SingleNodeCompose().
 		WithWeaviateEnv("LAZY_LOAD_SHARD_COUNT_THRESHOLD", "0").
-		// The shard-load metrics are how this test sees which tenants the
-		// submit left unloaded.
+		// Shard-load metrics show which tenants the submit left unloaded.
 		WithWeaviateEnv("PROMETHEUS_MONITORING_ENABLED", "true").
 		Start(ctx)
 	require.NoError(t, err)
@@ -173,8 +168,7 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 
 	// The cancelled run in step 1 touched every tenant and left residue on
 	// whichever subset it had reached, so a tenant this matrix calls clean is
-	// only clean by luck. Clear it here, while the shards are unloaded and
-	// nothing holds the files open, so "nothing to sweep" means what it says.
+	// only clean by luck. Clear it while no loaded shard holds the files open.
 	clearReindexResidue(ctx, t, container,
 		tenantNames(tenants, func(tn sweepTenant) bool { return !tn.cold && !tn.stale }))
 
@@ -182,8 +176,7 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 	// tenant is refused.
 	//
 	// A filterable rebuild, not enable-rangeable: the latter is semantic and
-	// cannot be tenant-scoped. The planted sidecar reads as a leftover of the
-	// filterable bucket.
+	// cannot be tenant-scoped; the planted sidecar is a filterable leftover.
 	hotNames := tenantNames(tenants, func(tn sweepTenant) bool { return !tn.cold })
 
 	probeStart := time.Now()
@@ -196,10 +189,7 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 	t.Logf("post-restart filterable rebuild task: %s", taskID)
 	reindexhelpers.AwaitReindexFinished(t, restURI, taskID)
 
-	// (b) The submit left unloaded tenants unloaded. This only proves
-	// something while tenants are still unloaded, so establish that first: a
-	// run whose background hydration finished before the submit cannot tell
-	// a cheap submit from one that loads every tenant, and must say so
+	// (b) A run whose hydration finished before the submit must say so
 	// rather than pass.
 	stillUnloaded := len(hotNames) - len(loadedBefore)
 	require.GreaterOrEqual(t, stillUnloaded, coldCancelCleanTenants/2,
@@ -212,11 +202,7 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 	t.Logf("%d of %d unloaded tenants still unloaded after the %s submit window (loaded: %v)",
 		stayedUnloaded, stillUnloaded, probeWindow.Round(time.Millisecond), hydrated)
 
-	// Shard-scoped prometheus series appear when LazyLoadShard.Load builds
-	// the shard, so a tenant without one at the end of the submit is a tenant
-	// nothing hydrated. Half is the floor, not all: the run's units start
-	// loading tenants right after the submit, and background hydration keeps
-	// loading one per second throughout.
+	// Half is the floor: run units and background hydration also load tenants.
 	assert.GreaterOrEqual(t, stayedUnloaded, coldCancelCleanTenants/2,
 		"only %d of the %d tenants that were unloaded when the submit landed were still unloaded when "+
 			"it returned; the submit is hydrating tenants inside the request. Loaded: %v",
@@ -247,8 +233,6 @@ func testColdAndUnhydratedTenantCancel(t *testing.T) {
 				"reported success on an empty bucket", name, len(hits))
 	}
 
-	// (d) The COLD tenants' state is deferred, not lost: reactivated, they
-	// load and drop the leftovers, and a rebuild still serves them.
 	helper.SetTenantsStatus(t, coldCancelClass, coldNames, models.TenantActivityStatusHOT)
 	drainTaskID := reindexhelpers.RebuildIndex(t, restURI, coldCancelClass, coldCancelProp,
 		"filterable", reindexhelpers.WithTenants(coldNames))

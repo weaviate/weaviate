@@ -40,7 +40,7 @@ type ReindexProvider struct {
 	localNode   string
 	concurrency func() int
 
-	flipper ReindexFlipper // guarded by mu
+	flipper ReindexFlipper
 
 	serverCtx context.Context
 
@@ -116,7 +116,6 @@ func (p *ReindexProvider) CleanupTask(desc distributedtask.TaskDescriptor) error
 	return nil
 }
 
-// headerOf refuses a run without a generation: boot refuses an unfinished one.
 func (p *ReindexProvider) headerOf(task *distributedtask.Task) (ReindexTaskHeader, error) {
 	h, ok := ReindexHeaderOf(task)
 	if !ok {
@@ -137,7 +136,6 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	return p.startGenerationRun(task, h)
 }
 
-// OnGroupCompleted does nothing: each unit reported done only once its build was durable.
 func (p *ReindexProvider) OnGroupCompleted(*distributedtask.Task, string, []string) error {
 	return nil
 }
@@ -204,8 +202,6 @@ func (p *ReindexProvider) recordOutcome(ctx context.Context, logger logrus.Field
 	}
 }
 
-// isPermanentRecorderRejection reports whether the recorder error
-// describes a stable FSM state that retrying cannot fix.
 func (p *ReindexProvider) isPermanentRecorderRejection(logger logrus.FieldLogger, err error) bool {
 	if err == nil {
 		return false
@@ -278,7 +274,6 @@ func IsSemanticMigration(mt ReindexMigrationType) bool {
 		mt == ReindexTypeChangeAlgorithm
 }
 
-// reindexTaskHandle implements distributedtask.TaskHandle.
 type reindexTaskHandle struct {
 	cancel context.CancelFunc
 	doneCh chan struct{}

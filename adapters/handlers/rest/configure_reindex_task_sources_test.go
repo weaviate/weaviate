@@ -30,7 +30,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
-// A quiet new leader refuses task lists until a query starts its catch-up, so each caller retries.
 func TestTaskListRetriesANewLeadersRefusal(t *testing.T) {
 	notCaughtUp := fmt.Errorf("%w: catching up", types.ErrFSMNotCaughtUp)
 	tasks := map[string][]*distributedtask.Task{db.DropVectorIndexNamespace: {{

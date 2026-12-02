@@ -1949,7 +1949,6 @@ func TestStoreWaitForAppliedIndexDeadlineBranch(t *testing.T) {
 	})
 }
 
-// A tenant add naming a class that does not exist leaves no entry in tenantAddLocks.
 func TestExecute_ChangeOnUnknownClassLeavesNoLock(t *testing.T) {
 	s, _ := reindexTenantsStore(t)
 	s.schemaManager.SetTenantLimit(func() int { return 100 }, nil)
@@ -2009,7 +2008,6 @@ func addMTClassCmd(t *testing.T, class string) *cmd.ApplyRequest {
 	return &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub}
 }
 
-// reindexTitleTaskCmd submits a repair-filterable run on title without units, as the REST submit does.
 func reindexTitleTaskCmd(t *testing.T, class string, tenants ...string) *cmd.ApplyRequest {
 	t.Helper()
 	payload, err := json.Marshal(db.ReindexTaskPayload{

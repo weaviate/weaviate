@@ -40,8 +40,8 @@ type barrierRecordingProvider struct {
 	*testTaskProvider
 
 	mu           sync.Mutex
-	groupCalls   []string // taskID per OnGroupCompleted fire (PHASE A in barrier mode)
-	taskCalls    []string // taskID per OnTaskCompleted fire
+	groupCalls   []string
+	taskCalls    []string
 	groupCallsBy map[string]int
 	taskCallsBy  map[string]int
 	groupCompErr error

@@ -110,15 +110,13 @@ func TestUnfinishedLegacyRun(t *testing.T) {
 	}
 }
 
-// The check runs on the process's first DB load only, against the tasks the
-// log holds at that point.
 func TestReloadDBFromSchemaRefusesUnfinishedLegacyRuns(t *testing.T) {
 	partial := upgradeRun{version: 5, status: distributedtask.TaskStatusCancelled, mt: db.ReindexTypeChangeTokenization, switched: []string{"t1"}}
 	resubmit := upgradeRun{version: 9, status: distributedtask.TaskStatusFinished, mt: db.ReindexTypeChangeTokenization}
 	for _, tc := range []struct {
 		name     string
 		runs     []upgradeRun
-		loaded   bool // a runtime snapshot install
+		loaded   bool
 		refusals int
 	}{
 		{name: "first load", runs: []upgradeRun{partial}, refusals: 1},

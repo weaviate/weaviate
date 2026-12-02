@@ -26,8 +26,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 )
 
-// The apply builds a submit's units from the sharding state its log index has reached, and its refusals reach the
-// caller as permanent sentinels, also after the gRPC hop a forwarded submit takes.
 func TestExecute_UnitsBuiltInTheApply(t *testing.T) {
 	deactivateT2, err := gproto.Marshal(&cmd.UpdateTenantsRequest{
 		Tenants: []*cmd.Tenant{{Name: "t2", Status: models.TenantActivityStatusCOLD}},

@@ -468,16 +468,14 @@ func TestCheckPropertyUpdate_NoInFlightTasksAllows(t *testing.T) {
 	}
 }
 
-// A cutover write lands only while the run it names is SWAPPING and built the generation it names,
-// even if another run on the property is SWAPPING.
 func TestCheckMigrationPropertyUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		status     distributedtask.TaskStatus
 		class      string
 		prop       string
 		run        api.MigrationRun
-		runGen     uint64 // the generation T1 built
-		gen        uint64 // the generation the write names
+		runGen     uint64
+		gen        uint64
 		wantRefuse bool
 	}{
 		{status: distributedtask.TaskStatusSwapping, class: "C", prop: "name", runGen: 2, gen: 2},

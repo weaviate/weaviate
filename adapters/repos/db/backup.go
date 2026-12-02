@@ -643,7 +643,6 @@ func (i *Index) marshalBackupMetadata(desc *backup.ClassDescriptor, shardingStat
 	return i.marshalReindexState(desc)
 }
 
-// ReindexTaskReader reads local tasks, the only ones this node's shards act on.
 type ReindexTaskReader interface {
 	LocalEndedTasks(namespace, collection string) []*distributedtask.Task
 	LocalTaskRunning(namespace, collection string) bool

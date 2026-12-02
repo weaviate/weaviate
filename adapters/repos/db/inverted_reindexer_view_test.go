@@ -31,8 +31,6 @@ const (
 	missingTextFilterableTask = "ShardInvertedReindexTaskMissingTextFilterable"
 )
 
-// serveAt makes the view serve title's index types at gens and waits for the
-// retire of the folders it replaced.
 func (f *viewFixture) serveAt(gens map[string]uint64) {
 	for it, gen := range gens {
 		require.NoError(f.t, os.MkdirAll(filepath.Join(f.shard.pathLSM(), reindexBucketName("title", it, gen)), 0o755))
@@ -42,8 +40,6 @@ func (f *viewFixture) serveAt(gens map[string]uint64) {
 	f.shard.view.retires.Wait()
 }
 
-// legacyFolder rewrites a folder of title with one segment of strategy, which
-// the folder keeps when it opens with its usual options.
 func (f *viewFixture) legacyFolder(indexType string, gen uint64, strategy string) {
 	ctx := context.Background()
 	name := reindexBucketName("title", indexType, gen)
@@ -108,8 +104,6 @@ func logsOf(logs *test.Hook, level logrus.Level, field, value string) []*logrus.
 	return out
 }
 
-// requirePlainFilterableRebuilt checks a rebuilt plain filterable folder through
-// the view, then that a switch past generation 0 retires it cleanly.
 func requirePlainFilterableRebuilt(t *testing.T, f *viewFixture, logs *test.Hook) {
 	require.Equal(t, lsmkv.StrategyRoaringSet, f.shard.store.Bucket(plainTitle).Strategy())
 	require.Equal(t, uint64(5), countHello(t, f.shard.loadView()))
@@ -133,8 +127,6 @@ func genFiles(t *testing.T, f *viewFixture) []string {
 	return out
 }
 
-// Startup reindex tasks work on the store's generation-0 folders and leave
-// every folder a reindex run serves past generation 0 alone.
 func TestInvertedReindexerView(t *testing.T) {
 	var gen2Files []string
 	tests := []struct {

@@ -35,9 +35,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
-// shardView is one published answer of the serving rule for one shard. A
-// caller acquires it once and takes every property index from it. A retire
-// deletes a folder only after this view and every older one are released.
+// A retire deletes a folder only after this view and every older one are released.
 type shardView struct {
 	shard  *Shard
 	store  *lsmkv.Store
@@ -81,7 +79,6 @@ func (v *shardView) Tokenization(propName, schemaTokenization string) string {
 	return schemaTokenization
 }
 
-// RangeableReady follows the view for a property it governs.
 func (v *shardView) RangeableReady(prop *models.Property) bool {
 	name := helpers.BucketRangeableFromPropNameLSM(prop.Name)
 	if b, ok := v.served[name]; ok {
@@ -94,7 +91,6 @@ func (v *shardView) FallbackToSearchable() bool {
 	return v.shard.isFallbackToSearchable()
 }
 
-// servesBlockmax reports a property whose served searchable index takes whole term sets, not deltas.
 func (v *shardView) servesBlockmax(propName string) bool {
 	b := v.Bucket(helpers.BucketSearchableFromPropNameLSM(propName))
 	return b != nil && b.Strategy() == lsmkv.StrategyInverted
@@ -141,7 +137,6 @@ func (v *shardView) release() {
 	v.tryDrain()
 }
 
-// tryDrain marks a replaced view drained once no one holds it or an older view.
 func (v *shardView) tryDrain() {
 	for v != nil {
 		if !v.superseded.Load() || v.refs.Load() > 0 {
@@ -159,7 +154,6 @@ func (v *shardView) tryDrain() {
 	}
 }
 
-// publishView replaces the current view in one atomic store; it never waits.
 func (s *Shard) publishView(next *shardView) {
 	cur := s.view.current.Load()
 	next.prev.Store(cur)
@@ -197,7 +191,6 @@ func (s *Shard) servedIndexName(propName, indexType string) string {
 	return reindexBucketName(propName, indexType, s.loadView().props[propName].gen[indexType])
 }
 
-// loadReindexView decides which folder each property index opens, before any opens.
 func (s *Shard) loadReindexView(loading *models.Class, keep map[string]bool) (*models.Class, error) {
 	class, props, err := s.readReindexView()
 	if err != nil {
@@ -241,7 +234,6 @@ func (s *Shard) sweepUnnamedIndexFolders(class *models.Class, props map[string]r
 	}
 }
 
-// A property the view does not govern serves the plain folder of each index the class turns on.
 func namedIndexFolders(class *models.Class, props map[string]reindexPropView) map[string]bool {
 	named := map[string]bool{}
 	for _, prop := range class.Properties {
@@ -263,7 +255,6 @@ func namedIndexFolders(class *models.Class, props map[string]reindexPropView) ma
 	return named
 }
 
-// The property name ends at the first ".", which no property name holds.
 func isIndexFolderOf(class *models.Class, name string) bool {
 	if prop, rest, ok := strings.Cut(strings.TrimPrefix(name, "property_"), "."); ok {
 		return strings.HasPrefix(name, "property_") && strings.HasPrefix(rest, "gen") &&
@@ -279,8 +270,7 @@ func isIndexFolderOf(class *models.Class, name string) bool {
 	return false
 }
 
-// finishViewLoad publishes what a refresh would. A build that cannot open fails the load once a unit
-// here started, since writes must reach its kept folder; else the refresh retries over an emptied one.
+// A build that cannot open fails the load once its unit started here, since writes must reach its kept folder.
 func (s *Shard) finishViewLoad(ctx context.Context, class *models.Class) error {
 	s.view.mu.Lock()
 	defer s.view.mu.Unlock()
@@ -324,7 +314,6 @@ func startedUnitTask(v *shardView) (string, bool) {
 	return "", false
 }
 
-// refuseMissingServedFolder refuses an empty index over objects when a named generation folder is gone.
 func (s *Shard) refuseMissingServedFolder(prop, indexType string, pv reindexPropView) error {
 	if !pv.on[indexType] || pv.gen[indexType] == 0 {
 		return nil
@@ -353,7 +342,6 @@ type stagingError struct {
 func (e *stagingError) Error() string { return e.err.Error() }
 func (e *stagingError) Unwrap() error { return e.err }
 
-// refreshView never waits on a reader; a folder still being retired leaves it not ready.
 func (s *Shard) refreshView(ctx context.Context) error {
 	s.view.mu.Lock()
 	defer s.view.mu.Unlock()
@@ -451,7 +439,6 @@ func (s *Shard) openBucketNeeds(ctx context.Context, needs []bucketNeed, opened 
 	return nil
 }
 
-// openBuildLengthAndNull opens at staging what the switch would otherwise open.
 func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Property, indexType string, opened *[]string) error {
 	on := true
 	q := *prop
@@ -469,7 +456,6 @@ func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Propert
 	return s.openBucketNeeds(ctx, needs, opened)
 }
 
-// resolveStaged leaves out a build folder a replaced build or a retire still holds.
 func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, next *shardView, opened *[]string,
 ) (ready bool, err error) {
 	ready = true
@@ -502,7 +488,6 @@ func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, nex
 	return ready, nil
 }
 
-// openStagedBuild empties the folder while its local unit has not started.
 func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next *shardView, st reindexStaged,
 	b *stagedBuild,
 ) error {
@@ -540,7 +525,6 @@ func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next
 	return nil
 }
 
-// stagedStrategy builds one index type of a staged task with target's settings.
 func stagedStrategy(className string, target *models.Property, st reindexStaged, b *stagedBuild,
 ) (MigrationStrategy, error) {
 	gen, props := int(b.gen), []string{b.prop}
@@ -573,7 +557,6 @@ func stagedStrategy(className string, target *models.Property, st reindexStaged,
 	}
 }
 
-// writeStaged analyzes each version the way the build's strategy indexes it.
 func (s *Shard) writeStaged(v *shardView, object, prev *storobj.Object, docID, prevDocID uint64) error {
 	for _, b := range v.staged {
 		if prev != nil {
@@ -621,13 +604,12 @@ func (s *Shard) analyzeForBuild(b *stagedBuild, obj *storobj.Object) ([]inverted
 	if err != nil {
 		return nil, fmt.Errorf("analyze for build %q: %w", b.name, err)
 	}
-	return slices.DeleteFunc(props, func(p inverted.Property) bool { return p.Name != b.prop }), nil // drops the internal _id
+	return slices.DeleteFunc(props, func(p inverted.Property) bool { return p.Name != b.prop }), nil
 }
 
 const reindexBuildSuffix = ".build"
 
-// ReindexBuild fills the task's builds of prop once staged. started runs in
-// between, so a unit records its start only over an emptied folder. The scan
+// started runs before the scan, so a unit records its start only over an emptied folder. The scan
 // waits until no write that loaded a view without the builds still runs.
 func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, prop string,
 	started func(context.Context) error,
@@ -639,7 +621,7 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 	if err := started(ctx); err != nil {
 		return err
 	}
-	v := s.acquireView() // holds off the retire of every build it stages
+	v := s.acquireView()
 	defer v.release()
 	for _, b := range builds {
 		if !slices.Contains(v.staged, b) {
@@ -666,7 +648,6 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return fmt.Errorf("build %q: %w: %w", b.name, ctxErr, err)
 				}
-				// The data on disk is complete, so the build still switches and serves range reads from disk.
 				s.index.logger.WithField("action", "reindex_build").WithField("property", prop).WithField("bucket", b.name).
 					Errorf("rangeable in-memory rebuild failed, serving from disk: %v", err)
 			}
@@ -676,7 +657,6 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 	return nil
 }
 
-// scanIntoBuild places a scan under the live writes, which win. Every exit deletes the scratch.
 func (s *Shard) scanIntoBuild(ctx context.Context, b *stagedBuild) error {
 	name := b.name + reindexBuildSuffix
 	dir := filepath.Join(s.pathLSM(), name)
@@ -754,7 +734,6 @@ func (s *Shard) scanObjects(ctx context.Context, b *stagedBuild, scratch *lsmkv.
 	return nil
 }
 
-// closeUnpublished keeps the folders, since a served one may hold data.
 func (s *Shard) closeUnpublished(names []string) {
 	for _, name := range names {
 		if err := s.store.ShutdownBucket(context.Background(), name); err != nil {
@@ -764,7 +743,6 @@ func (s *Shard) closeUnpublished(names []string) {
 	}
 }
 
-// replacedBuckets is every bucket cur serves and next does not, counting the store's plain folders.
 func replacedBuckets(cur, next *shardView) []*lsmkv.Bucket {
 	names := slices.Collect(maps.Keys(cur.served))
 	for plain := range next.served {
@@ -800,7 +778,6 @@ func (s *Shard) retirePending(name string) bool {
 	return ok
 }
 
-// retireBuckets deletes off the refresh loop, once no one holds the replaced view or an older one.
 func (s *Shard) retireBuckets(buckets []*lsmkv.Bucket, replaced *shardView) {
 	if len(buckets) == 0 {
 		return
@@ -832,7 +809,6 @@ func (s *Shard) retireBuckets(buckets []*lsmkv.Bucket, replaced *shardView) {
 	}, s.index.logger)
 }
 
-// retireBucket logs an undeletable folder once; no view names it, so no load opens it.
 func (s *Shard) retireBucket(b *lsmkv.Bucket) {
 	dir := b.GetDir()
 	log := s.index.logger.WithField("action", "reindex_retire").WithField("dir", dir)
@@ -859,11 +835,11 @@ func (s *Shard) notifyViewRefresh() {
 type shardViewState struct {
 	current atomic.Pointer[shardView]
 
-	mu     sync.Mutex // serializes refreshes and shutdown
+	mu     sync.Mutex
 	closed bool
 
 	retireMu sync.Mutex
-	retiring map[string]struct{} // folders a retire has not deleted yet
+	retiring map[string]struct{}
 	retires  sync.WaitGroup
 
 	wait stagingWait
@@ -878,7 +854,6 @@ type stagingWait struct {
 	waiting      map[string]int
 }
 
-// noteRefresh keeps the staging clock while refreshes keep failing on the same task's build.
 func (w *stagingWait) noteRefresh(err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -897,7 +872,6 @@ func (w *stagingWait) noteRefresh(err error) {
 	}
 }
 
-// check returns the channel the next refresh closes, and the error once staging failed for limit.
 func (w *stagingWait) check(taskID string, limit time.Duration) (<-chan struct{}, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -932,7 +906,6 @@ func (w *stagingWait) waitingTasks() []string {
 	return out
 }
 
-// awaitStagedBuilds fails only once opening the task's build folder kept failing for the configured limit.
 func (s *Shard) awaitStagedBuilds(ctx context.Context, taskID string, gen uint64, prop string,
 ) ([]*stagedBuild, error) {
 	limit := s.index.db.config.ReindexStagingFailureTimeout

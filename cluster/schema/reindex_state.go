@@ -21,7 +21,6 @@ import (
 	"github.com/weaviate/weaviate/entities/searchparams"
 )
 
-// ReindexFlip needs no shard work: every tenant already serves the generation it makes live.
 // A flip whose run is not SWAPPING changes nothing, so it cannot reach a class created again.
 func (s *SchemaManager) ReindexFlip(cmd *command.ApplyRequest, schemaOnly bool) error {
 	req := command.ReindexFlipRequest{}
@@ -39,7 +38,6 @@ func (s *SchemaManager) ReindexFlip(cmd *command.ApplyRequest, schemaOnly bool) 
 	})
 }
 
-// turnIndexOff raises Live over every run still serving the index, so a re-enable builds a new generation.
 func (s *SchemaManager) turnIndexOff(class string, v uint64, prop, indexType string) error {
 	if s.distributedTaskManager == nil {
 		return nil
@@ -51,7 +49,6 @@ func (s *SchemaManager) turnIndexOff(class string, v uint64, prop, indexType str
 	return s.schema.applyReindexFlip(class, v, &command.ReindexFlipRequest{Prop: prop, Gen: gen, IndexTypes: []string{indexType}})
 }
 
-// indexTurnedOff names the index type a DeleteClassPropertyIndex update turns off, else empty.
 func indexTurnedOff(req command.UpdatePropertyRequest) string {
 	p, fields := req.Property, req.FieldsToUpdate
 	switch {
@@ -86,8 +83,8 @@ func (s *schema) applyReindexFlip(class string, v uint64, req *command.ReindexFl
 	return nil
 }
 
-// applyReindexFlip replaces the property, since readers may hold the old one.
-// Every node proposes the flip, so one already applied changes nothing.
+// Replaces the property, since readers may hold the old one. Every node
+// proposes the flip, so one already applied changes nothing.
 func applyReindexFlip(class *models.Class, cur map[string]map[string]uint64, req *command.ReindexFlipRequest,
 ) (map[string]map[string]uint64, bool, error) {
 	i := slices.IndexFunc(class.Properties, func(p *models.Property) bool { return p.Name == req.Prop })

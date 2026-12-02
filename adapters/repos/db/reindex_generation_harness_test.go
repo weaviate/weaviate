@@ -52,27 +52,24 @@ import (
 	shardingConfig "github.com/weaviate/weaviate/usecases/sharding/config"
 )
 
-// genCluster runs, on every node, the real schema FSM, task FSM, scheduler,
-// reindex provider and DB. One in-process log stands in for RAFT: every entry
-// is applied on every node in order. Tests submit a run and then only wait.
+// genCluster stands one in-process log in for RAFT: every entry is applied on every node in order.
 type genCluster struct {
 	t                 testing.TB
 	ctx               context.Context
 	class             string
 	rangeableInMemory bool
 
-	mu     sync.Mutex // serializes the log
+	mu     sync.Mutex
 	log    []*api.ApplyRequest
 	nodes  []*genNode
 	runs   int
-	shards []string // of a single-tenant class
+	shards []string
 
 	gateMu  sync.Mutex
 	gates   []genGate
 	waiting []*genWaiting
 }
 
-// genGate holds entries matching it until released, like a slow leader.
 type genGate struct {
 	typ   api.ApplyRequest_Type
 	match func(raw []byte) bool
@@ -97,17 +94,15 @@ type genNode struct {
 	stop  func()
 	logs  *logrustest.Hook
 	// lose takes a unit's completion from the provider, which hears it failed; the test may propose it later.
-	lose func(req *api.RecordDistributedTaskUnitCompletionRequest) bool
-	// panicOnStart, when set, panics the provider's start claim of a unit.
-	panicOnStart func(unit string) bool
-	// panicOnFailure panics the provider's FAILED write.
+	lose           func(req *api.RecordDistributedTaskUnitCompletionRequest) bool
+	panicOnStart   func(unit string) bool
 	panicOnFailure bool
 	prov           *ReindexProvider
 
-	applied uint64 // the last entry in this node's log
-	down    bool   // crashed: gets no entries and proposes nothing new
-	gone    bool   // replaced by a restart: whatever it still proposes is dropped
-	lagging bool   // restarted, and its log not caught up yet
+	applied uint64
+	down    bool
+	gone    bool // replaced by a restart: whatever it still proposes is dropped
+	lagging bool
 }
 
 const (
@@ -119,8 +114,8 @@ const (
 type genClassOpts struct {
 	filterable, searchable, rangeable bool
 	tokenization                      string
-	mapSearchable                     bool // searchable index on the map strategy, not blockmax
-	singleTenantShards                int  // 0 for a multi-tenant class
+	mapSearchable                     bool
+	singleTenantShards                int
 	rangeableInMemory                 bool
 }
 
@@ -151,8 +146,6 @@ func genClassDef(name string, o genClassOpts) *models.Class {
 	}
 }
 
-// newGenCluster starts the nodes and adds the class through the log. Every
-// shard has a replica on every node.
 func newGenCluster(t testing.TB, o genClassOpts, nodes int) *genCluster {
 	c := &genCluster{
 		t: t, ctx: context.Background(), class: "Gen" + strings.ReplaceAll(uuid.NewString()[:8], "-", ""),
@@ -190,7 +183,6 @@ func (genParser) ParseClassUpdate(_, update *models.Class) (*models.Class, error
 	return update, nil
 }
 
-// genSchemaGetter is the DB's schema getter over its node's schema FSM.
 type genSchemaGetter struct {
 	fakeSchemaGetter
 	n *genNode
@@ -246,7 +238,6 @@ func (c *genCluster) startNode(name string) {
 	c.nodes = append(c.nodes, n)
 }
 
-// newNode opens a node's FSMs and DB over root; its scheduler starts with start.
 func (c *genCluster) newNode(name, root string) *genNode {
 	t := c.t
 	logger := logrus.New()
@@ -325,13 +316,10 @@ func genEncode(sub any) ([]byte, error) {
 	}
 }
 
-// apply appends one entry and applies it on every node that is up.
 func (c *genCluster) apply(typ api.ApplyRequest_Type, class string, sub any) error {
 	return c.propose(nil, typ, class, sub)
 }
 
-// propose is apply for an entry a node proposed; a node replaced by a restart
-// never gets its entry into the log. The first up node's error is the answer.
 func (c *genCluster) propose(from *genNode, typ api.ApplyRequest_Type, class string, sub any) error {
 	raw, err := genEncode(sub)
 	if err != nil {
@@ -398,7 +386,6 @@ func (c *genCluster) awaitHeld(typ api.ApplyRequest_Type, match func(raw []byte)
 	})
 }
 
-// aboutUnit matches a unit's start or completion, never its failure.
 func aboutUnit(unit string) func(raw []byte) bool {
 	return func(raw []byte) bool {
 		var r struct {
@@ -413,7 +400,6 @@ func (c *genCluster) holdUnit(typ api.ApplyRequest_Type, unit string) func() {
 	return c.hold(typ, aboutUnit(unit))
 }
 
-// hold makes matching entries wait before they are applied; the returned func releases them.
 func (c *genCluster) hold(typ api.ApplyRequest_Type, match func(raw []byte) bool) func() {
 	ch := make(chan struct{})
 	c.gateMu.Lock()
@@ -432,7 +418,6 @@ func (c *genCluster) hold(typ api.ApplyRequest_Type, match func(raw []byte) bool
 	return release
 }
 
-// holdUnitsOf holds every successful unit completion of the shards whose name starts with prefix.
 func (c *genCluster) holdUnitsOf(prefix string) func() {
 	return c.hold(api.ApplyRequest_TYPE_DISTRIBUTED_TASK_RECORD_UNIT_COMPLETED, func(raw []byte) bool {
 		var r api.RecordDistributedTaskUnitCompletionRequest
@@ -440,7 +425,6 @@ func (c *genCluster) holdUnitsOf(prefix string) func() {
 	})
 }
 
-// failUnitOf fails the run through one of the shard's units.
 func (c *genCluster) failUnitOf(id, shard string) error {
 	t := c.task(id)
 	return c.apply(api.ApplyRequest_TYPE_DISTRIBUTED_TASK_RECORD_UNIT_COMPLETED, "", &api.RecordDistributedTaskUnitCompletionRequest{
@@ -449,7 +433,6 @@ func (c *genCluster) failUnitOf(id, shard string) error {
 	})
 }
 
-// applyEntry with schemaOnly is the replay of a node's own log before its DB loads.
 func (n *genNode) applyEntry(cmd *api.ApplyRequest, index uint64, schemaOnly bool) error {
 	switch cmd.Type {
 	case api.ApplyRequest_TYPE_ADD_CLASS:
@@ -485,7 +468,6 @@ func (n *genNode) applyEntry(cmd *api.ApplyRequest, index uint64, schemaOnly boo
 	}
 }
 
-// genClient is what cluster.Raft gives one node's scheduler and provider.
 type genClient struct {
 	c *genCluster
 	n *genNode
@@ -579,7 +561,6 @@ func genPropFor(mt ReindexMigrationType) string {
 	return genProp
 }
 
-// submit adds a run the way the submit handler does: no units, the barrier on.
 func (c *genCluster) submit(mt ReindexMigrationType, tok string, tenants ...string) (string, error) {
 	c.t.Helper()
 	c.runs++
@@ -624,7 +605,6 @@ func (c *genCluster) isDown(n *genNode) bool {
 	return n.down
 }
 
-// crash stops a node getting entries; what it proposed before still reaches the log.
 func (c *genCluster) crash(i int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -632,13 +612,12 @@ func (c *genCluster) crash(i int) {
 }
 
 type genRestart struct {
-	edit   func(root string) // changes the crashed node's files before they open
-	loaded func(n *genNode)  // runs once the DB loaded, before the log catches up
-	lag    bool              // keeps the log behind until catchUp
+	edit   func(root string)
+	loaded func(n *genNode)
+	lag    bool
 }
 
-// restart starts a crashed node over a copy of its files, memtables never flushed. Its own log
-// replays before the DB loads, as a RAFT node's does, then the rest of the log catches up.
+// restart replays the node's own log before its DB loads, as a RAFT node does; memtables were never flushed.
 func (c *genCluster) restart(i int, o genRestart) *genNode {
 	c.t.Helper()
 	old := c.nodes[i]
@@ -682,7 +661,6 @@ func (c *genCluster) catchUp(i int) {
 	n.lagging = false
 }
 
-// copyTree copies files a running node may be changing; one gone meanwhile is skipped.
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
 		if errors.Is(err, os.ErrNotExist) {
@@ -709,14 +687,11 @@ func copyTree(src, dst string) error {
 	})
 }
 
-// awaitStaged waits until the node's view of shard stages a build. It asks for
-// no refresh, so before the scheduler starts only the load's own notice stages it.
 func (n *genNode) awaitStaged(shard string) {
 	n.c.t.Helper()
 	n.c.waitFor("a staged build on "+shard, func() bool { return len(n.shard(shard).loadView().staged) > 0 })
 }
 
-// commit releases held entries and waits until want entries of typ about unit are in the log.
 func (c *genCluster) commit(release func(), typ api.ApplyRequest_Type, unit string, want int) {
 	c.t.Helper()
 	release()
@@ -742,7 +717,6 @@ func (n *genNode) hasError(text string) bool {
 	})
 }
 
-// task is the leader's copy of a task, nil once it is gone.
 func (c *genCluster) task(id string) *distributedtask.Task {
 	tasks, _ := c.leader().dtm.ListDistributedTasks(c.ctx)
 	for _, t := range tasks[ReindexNamespace] {
@@ -769,7 +743,6 @@ func (c *genCluster) waitFor(what string, cond func() bool) {
 	}
 }
 
-// waitGone waits until a full run finished and its end rule deleted it.
 func (c *genCluster) waitGone(id string) {
 	c.t.Helper()
 	c.waitFor("run "+id+" to finish", func() bool {
@@ -813,7 +786,6 @@ func (n *genNode) shard(name string) *Shard {
 	return sh
 }
 
-// reload shuts a shard down and loads it again from disk.
 func (n *genNode) reload(name string) {
 	n.c.t.Helper()
 	idx := n.index()
@@ -841,7 +813,6 @@ func genObject(class, tenant, text string, num int64) *storobj.Object {
 	}
 }
 
-// put writes one object to every replica of the shard, as replication would.
 func (c *genCluster) put(shard string, obj *storobj.Object) {
 	c.t.Helper()
 	for _, n := range c.nodes {
@@ -894,7 +865,6 @@ func (n *genNode) bm25(shard, query string) int {
 	return len(objs)
 }
 
-// genReads is what every replica of a shard answers.
 type genReads struct{ filterHello, filterValue, bm25Hello, numBelow3 int }
 
 func (c *genCluster) reads(shard string, msg string) []genReads {
@@ -918,7 +888,6 @@ func (c *genCluster) requireReads(shard string, want genReads, msg string) {
 	}
 }
 
-// servedFolders lists, per node, the folder each index of prop serves on the shard.
 func (c *genCluster) servedFolders(shard, prop string, indexType string) []string {
 	var out []string
 	for _, n := range c.nodes {
@@ -928,8 +897,6 @@ func (c *genCluster) servedFolders(shard, prop string, indexType string) []strin
 	return out
 }
 
-// waitServed waits until every node's view of the shard serves gen of prop's
-// index types; the refresh loop publishes a decision or a flip shortly after it applies.
 func (c *genCluster) waitServed(shard, prop string, gen uint64, indexTypes ...string) {
 	c.t.Helper()
 	c.waitFor(fmt.Sprintf("%s to serve generation %d", shard, gen), func() bool {

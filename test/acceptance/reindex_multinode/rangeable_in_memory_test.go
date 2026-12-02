@@ -32,8 +32,7 @@ import (
 
 // This file is the weaviate/weaviate#12199 regression suite: with
 // INDEX_RANGEABLE_IN_MEMORY=true, an enable-rangeable reindex must not serve
-// empty range results once the run finishes (no restart required), and no
-// read may fall back to disk with the WARN below.
+// empty range results after the run, nor fall back to disk (WARN below).
 const fallbackWARNSubstr = "rangeable in-memory index is empty"
 
 // countInLogs returns the number of lines in a container's logs containing substr.
@@ -57,8 +56,7 @@ func countInLogs(ctx context.Context, t *testing.T, c interface {
 }
 
 // startSingleNodeRangeableInMemCluster starts a 1-node cluster with the
-// in-mem rangeable knob on and LOG_LEVEL=info so the fallback WARN is
-// visible in the logs the assertions grep.
+// in-mem rangeable knob on and LOG_LEVEL=info so the fallback WARN is logged.
 func startSingleNodeRangeableInMemCluster(ctx context.Context, t *testing.T) (*docker.DockerCompose, func()) {
 	t.Helper()
 	compose, err := docker.New().
@@ -107,7 +105,6 @@ func TestRangeableInMemory_SingleNode_AcceptanceAndRestartHandoff(t *testing.T) 
 	container := compose.GetWeaviate().Container()
 
 	const className = "RangeableInMemAcceptance"
-	// 3 shards => 3 rangeable buckets, each of which must serve correctly.
 	createCollection(t, compose, restURI, className, 3, 1, rangeableScoreProps())
 	// Read the URI lazily at cleanup time: the restart below re-maps the host
 	// port, so a URI captured now would be stale by the time this defer runs.

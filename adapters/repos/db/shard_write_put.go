@@ -543,7 +543,6 @@ func (s *Shard) upsertObjectDataLSM(bucket *lsmkv.Bucket, id []byte, data []byte
 func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 	status objectInsertStatus, prevObject *storobj.Object,
 ) error {
-	// One view gives the write its analysis and buckets and holds off their retire.
 	buckets := s.acquireView()
 	defer buckets.release()
 

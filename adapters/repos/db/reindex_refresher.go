@@ -29,9 +29,6 @@ const (
 	reindexWarnEvery = time.Minute
 )
 
-// reindexRefresh is the node's one loop that publishes each loaded shard's
-// view after a task change. Its queue is a work list that decides nothing,
-// because every shard load computes its own view.
 type reindexRefresh struct {
 	db   *DB
 	wake chan struct{}
@@ -52,7 +49,7 @@ type retryEntry struct {
 	at      time.Time
 	backoff time.Duration
 	err     error
-	index   int // in due; -1 while not scheduled
+	index   int
 }
 
 func newReindexRefresh(db *DB) *reindexRefresh {
@@ -69,7 +66,6 @@ func (db *DB) reindexRefresher() *reindexRefresh {
 	return db.reindexRefresh
 }
 
-// notify queues shards of a collection, nil meaning all, and never waits.
 func (r *reindexRefresh) notify(collection string, shards []string) {
 	if r == nil {
 		return
@@ -95,7 +91,6 @@ func (r *reindexRefresh) notify(collection string, shards []string) {
 	}
 }
 
-// start runs the loop until stop. Notices queued earlier are handled then.
 func (r *reindexRefresh) start() {
 	if r == nil || r.stop != nil {
 		return
@@ -203,8 +198,6 @@ func (r *reindexRefresh) refreshCollection(ctx context.Context, coll string, sha
 	}
 }
 
-// loadedShardNoWait returns the shard only when it is loaded, and busy when a
-// lazy shard's load lock is taken, so the loop never waits on a load.
 func loadedShardNoWait(sl ShardLike) (sh *Shard, busy bool) {
 	switch s := sl.(type) {
 	case *Shard:

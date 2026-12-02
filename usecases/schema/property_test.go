@@ -1522,8 +1522,6 @@ func TestDeleteClassPropertyIndex_SearchableClearsBlockmaxStamp(t *testing.T) {
 	sm.AssertExpectations(t)
 }
 
-// TestDeleteClassPropertyIndex_FlagAlreadyOff pins that deleting an
-// already-off index succeeds without reaching RAFT, unless a run still serves it.
 func TestDeleteClassPropertyIndex_FlagAlreadyOff(t *testing.T) {
 	t.Parallel()
 

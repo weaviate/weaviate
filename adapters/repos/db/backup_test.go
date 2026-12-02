@@ -1276,9 +1276,7 @@ func TestBackupDescriptorsClosesChannelOnPanic(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "the producer goroutine never recovered a panic")
 }
 
-// A backup refuses a class while one of its runs has not ended, as this node
-// applied them. COLD tenants take the inactive-shard path; HOT ones halt each
-// loaded shard.
+// COLD tenants take the inactive-shard path; HOT ones halt each loaded shard.
 func TestBackupRefusesWhileAReindexRunHasNotEnded(t *testing.T) {
 	classes := []string{"ClassA", "ClassB", "ClassC"}
 	tenants := []string{"tenant-1", "tenant-2", "tenant-3"}

@@ -91,8 +91,7 @@ func (f *viewFixture) setLive(gens map[string]uint64) {
 	f.schema.live = map[string]map[string]map[string]uint64{f.class.Class: {"title": gens}}
 }
 
-// editTitle installs a copy of the class with an edited title property, so a
-// running refresh never reads a property being written.
+// editTitle installs a copy so a running refresh never reads a property being written.
 func (f *viewFixture) editTitle(edit func(p *models.Property)) {
 	f.schema.mu.Lock()
 	defer f.schema.mu.Unlock()
@@ -113,7 +112,6 @@ func (f *viewFixture) putObjects(n int) {
 	}
 }
 
-// startLoop runs the refresh loop of the fixture's DB over the given indexes.
 func (f *viewFixture) startLoop(idxs ...*Index) *reindexRefresh {
 	db := f.idx.db
 	db.indexLock.Lock()
@@ -153,7 +151,6 @@ func refreshPending() float64 {
 	return testutil.ToFloat64(monitoring.GetMetrics().ReindexViewRefreshPending)
 }
 
-// refreshWithin fails when a refresh blocks longer than limit.
 func refreshWithin(t *testing.T, s *Shard, limit time.Duration) error {
 	done := make(chan error, 1)
 	go func() { done <- s.refreshView(context.Background()) }()
@@ -381,15 +378,13 @@ func TestReindexShardViewSelfNoticeAfterLoad(t *testing.T) {
 	}
 }
 
-// Turning an index off that the view serves leaves its folder to the refresh,
-// which deletes it once no reader holds it.
 func TestReindexShardViewIndexOff(t *testing.T) {
 	cancelled := distributedtask.TaskStatusCancelled
 	tests := []struct {
 		name   string
 		live   map[string]uint64
 		tasks  []distributedtask.ShardTaskState
-		folder string // the served filterable folder
+		folder string
 		// offLive is set with the index off, and a refresh runs before the shard's property update.
 		offLive map[string]uint64
 	}{
@@ -445,10 +440,8 @@ func TestReindexShardViewIndexOff(t *testing.T) {
 	}
 }
 
-// A load deletes every index folder of a class property its view does not
-// name, and nothing else.
 func TestReindexShardViewLoadSweep(t *testing.T) {
-	const otherPlain = "property_title__gen1" // plain folder of the property "title__gen1"
+	const otherPlain = "property_title__gen1"
 	tests := []struct {
 		name          string
 		prepare       func(f *viewFixture, lsm string)
@@ -540,8 +533,7 @@ func TestReindexShardViewLoadSweep(t *testing.T) {
 func TestReindexShardViewStagingLimit(t *testing.T) {
 	const limit = 2 * time.Second
 	tests := []struct {
-		name string
-		// run drives the shard's state while the unit of task "a" waits.
+		name         string
 		run          func(f *viewFixture)
 		failsAfter   time.Duration
 		returnsBuild bool

@@ -333,8 +333,7 @@ type ManagerParameters struct {
 	SchemaMutationDetectors map[string]SchemaMutationDetector
 	TaskRules               map[string]TaskRules
 	ClassLive               func(collection string) map[string]map[string]uint64
-	// ReadSharding runs read on the collection's sharding state as applied so far.
-	ReadSharding func(collection string, read func(*sharding.State)) error
+	ReadSharding            func(collection string, read func(*sharding.State)) error
 }
 
 func NewManager(params ManagerParameters) *Manager {
@@ -662,7 +661,6 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	return nil
 }
 
-// unitsFromSharding reads the sharding state at this log index, so every replica builds the same units.
 func (m *Manager) unitsFromSharding(rules TaskRules, header TaskHeader, switched map[string]time.Time) ([]UnitSpec, error) {
 	var specs []UnitSpec
 	var rulesErr error
@@ -798,7 +796,6 @@ func (m *Manager) RecordUnitCompletion(c *api.ApplyRequest) error {
 // any Success=false flips to FAILED, which skips the cluster-wide schema
 // flip in OnTaskCompleted. Idempotent: first ack per (task, node) wins;
 // late acks against terminal states are silently dropped.
-// A barrier task's ack changes nothing.
 func (m *Manager) RecordPostCompletionAck(c *api.ApplyRequest) error {
 	var r api.RecordDistributedTaskPostCompletionAckRequest
 	if err := json.Unmarshal(c.SubCommand, &r); err != nil {
@@ -1377,7 +1374,6 @@ func (t *Task) UnitSummary() *UnitSummary {
 }
 
 // summarize reads the running counts, not the units, so it costs one step per node.
-// A compacted task has no units left to count, so it answers with the summary its compaction kept.
 func (t *Task) summarize() UnitSummary {
 	if t.Summary != nil {
 		return *t.Summary
@@ -1470,7 +1466,6 @@ func (m *Manager) findTaskWithLock(namespace, taskID string) *Task {
 	return task
 }
 
-// namespaceTasksWithLock orders by Version so every replica's rules see one order.
 func (m *Manager) namespaceTasksWithLock(namespace string) []*Task {
 	tasks := slices.Collect(maps.Values(m.tasks[namespace]))
 	slices.SortFunc(tasks, byVersion)

@@ -19,8 +19,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
-// compactInPlace keeps an ended task's switched groups and replaces its units
-// with a summary, so a kept task costs memory per switched tenant, not per unit.
+// A kept task costs memory per switched tenant, not per unit.
 func (t *Task) compactInPlace() {
 	s := t.summarize()
 	t.Summary = &s
@@ -32,15 +31,12 @@ func (t *Task) compactInPlace() {
 	t.PostCompletionAcks = nil
 }
 
-// CollectionRenamer lets a restore rename the collection a HeaderDecoder's payload names.
 type CollectionRenamer interface {
 	RenameCollection(payload []byte, collection string) ([]byte, error)
 }
 
 const restoredRunningError = "restored from a backup taken while the task ran"
 
-// RestoreCollectionTasks installs class's captured tasks that have a generation, as ended tasks.
-// It drops switched tenants hasTenant rejects, and keeps a held task of a higher version.
 func (m *Manager) RestoreCollectionTasks(raw []byte, class string, hasTenant func(string) bool) error {
 	if len(raw) == 0 {
 		return nil

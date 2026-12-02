@@ -26,8 +26,6 @@ import (
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 )
 
-// The switched tenants of a cancelled run serve the target, and the others
-// the old tokenization, after a restore and after a restart.
 func TestCancelledRunSurvivesBackupRestore(t *testing.T) {
 	ctx := context.Background()
 	compose, err := reindexhelpers.SingleNodeCompose().WithBackendFilesystem().Start(ctx)

@@ -24,14 +24,10 @@ import (
 )
 
 // Pins weaviate/0-weaviate-issues#231 end-to-end against a real 3-node
-// cluster: a finished reindex task record must not survive its class being
-// dropped, must not contaminate a same-name recreate, and must not resurrect
-// after a rolling restart replays the RAFT log. The cascade lives in the FSM
-// apply path, so it deterministically re-fires on every node during replay —
-// the rolling-restart phase is the crash-safety axis.
+// cluster: a finished task record must not survive its class drop, leak into
+// a same-name recreate, or come back when a rolling restart replays the log.
 //
-// A finished full run removes itself, so the record under test is a
-// tenant-scoped rebuild, which stays listed to say which tenants it switched.
+// A finished full run removes itself, so the record under test is a tenant-scoped rebuild.
 func TestMultiNode_DeleteRecreateCleansReindexTasks(t *testing.T) {
 	ctx := context.Background()
 	compose, cleanup := start3NodeReindexCluster(ctx, t)

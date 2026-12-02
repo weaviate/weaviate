@@ -59,14 +59,12 @@ func (f *viewFixture) putTitle(obj *storobj.Object, title any) {
 	require.NoError(f.t, f.shard.PutObject(context.Background(), obj))
 }
 
-// stagedTitle is the title build the fixture's current view stages.
 func stagedTitle(f *viewFixture) *lsmkv.Bucket {
 	staged := f.shard.loadView().staged
 	require.Len(f.t, staged, 1)
 	return staged[0].bucket
 }
 
-// postings reports, per term, how many documents b lists and their propLen.
 func postings(t *testing.T, b *lsmkv.Bucket, terms ...string) string {
 	require.NotNil(t, b)
 	var out []string
@@ -86,8 +84,8 @@ func TestReindexViewWrites(t *testing.T) {
 	off, on := false, true
 	tests := []struct {
 		name  string
-		props []*models.Property          // the fixture's default title when empty
-		run   func(f *viewFixture) string // reports what the folders hold
+		props []*models.Property // the fixture's default title when empty
+		run   func(f *viewFixture) string
 		want  string
 	}{
 		{
@@ -266,7 +264,6 @@ func holdUndeletable(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 }
 
-// reloadOverBlockedBuild reloads the shard after block made folder fail to open.
 func (f *viewFixture) reloadOverBlockedBuild(folder string, block func(*testing.T, string)) string {
 	ctx := context.Background()
 	require.NoError(f.t, f.shard.Shutdown(ctx))
@@ -283,7 +280,6 @@ func (f *viewFixture) reloadOverBlockedBuild(folder string, block func(*testing.
 	return fmt.Sprintf("published, staged %v", stagedTasks(f.shard.loadView()))
 }
 
-// titleBuckets lists the open buckets of the fixture's title property.
 func titleBuckets(s *Shard) []string {
 	var out []string
 	for name := range s.store.GetBucketsByName() {
@@ -295,8 +291,6 @@ func titleBuckets(s *Shard) []string {
 	return out
 }
 
-// A run that turns on a property's first index leaves the shard with the
-// length and null buckets a load opens, so writes after the switch count.
 func TestReindexViewWritesEnableFirstIndex(t *testing.T) {
 	off, on := false, true
 	for _, tc := range []struct {
@@ -347,8 +341,6 @@ func TestReindexViewWritesEnableFirstIndex(t *testing.T) {
 	}
 }
 
-// viewShape lists a shard's open title buckets and what its view serves,
-// stages and writes as whole term sets.
 func viewShape(s *Shard) []string {
 	v := s.loadView()
 	out := titleBuckets(s)
@@ -367,7 +359,6 @@ func viewShape(s *Shard) []string {
 	return out
 }
 
-// A refresh leaves the shard with the view a load of the same state publishes.
 func TestReindexViewRefreshOpensWhatALoadOpens(t *testing.T) {
 	off, on := false, true
 	text := func(filterable, searchable bool) *models.Property {
@@ -454,8 +445,6 @@ type genModel struct {
 	written []string
 }
 
-// Writers insert, update and delete across staging, the build and the switch;
-// afterwards each live value is found once and no stale value is found.
 func TestReindexViewWrites_Stress(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	n := c.nodes[0]

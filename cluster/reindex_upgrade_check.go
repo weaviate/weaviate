@@ -23,8 +23,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 )
 
-// refuseUnfinishedLegacyRuns stops the process on its first DB load when a reindex run without
-// a generation is unfinished. This version serves only generations, so its tenants serve neither side.
+// This version serves only generations, so an unfinished run without one leaves its tenants serving neither side.
 func refuseUnfinishedLegacyRuns(log *logrus.Logger, tasks []*distributedtask.Task) {
 	for _, task := range tasks {
 		if msg := unfinishedLegacyRun(task, tasks); msg != "" {
@@ -51,7 +50,6 @@ func unfinishedLegacyRun(task *distributedtask.Task, tasks []*distributedtask.Ta
 		task.ID, strings.Join(h.Properties, ","), h.Collection(), task.Status, switched, way)
 }
 
-// A newer finished run covers a partial one when it built all its index types for its tenants.
 func legacyRunCovered(partial *distributedtask.Task, h db.ReindexTaskHeader, tasks []*distributedtask.Task) bool {
 	types, _ := db.ReindexIndexTypes(h.MigrationType)
 	return slices.ContainsFunc(tasks, func(t *distributedtask.Task) bool {

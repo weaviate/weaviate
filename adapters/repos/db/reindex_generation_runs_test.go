@@ -37,8 +37,6 @@ var (
 	genFieldReads = genReads{filterHello: 0, filterValue: 5, bm25Hello: 0, numBelow3: 3}
 )
 
-// Each type builds generation 1 on every replica, switches every tenant to it
-// and flips the class, and a reload serves the same.
 func TestReindexGenerationRuns_EveryType(t *testing.T) {
 	field := models.PropertyTokenizationField
 	withOpts := func(edit func(*genClassOpts)) genClassOpts {
@@ -128,7 +126,6 @@ func hasUnitOn(task *distributedtask.Task, shard string) bool {
 	return false
 }
 
-// A run ends with t1 switched and t2 still building.
 func TestReindexGenerationRuns_PartialRun(t *testing.T) {
 	field := models.PropertyTokenizationField
 	word3, field3 := genReads{3, 3, 3, 3}, genReads{0, 3, 0, 3}
@@ -206,8 +203,6 @@ func TestReindexGenerationRuns_PartialRun(t *testing.T) {
 	}
 }
 
-// Turning off the index a cancelled enable run left on t1 makes every tenant
-// drop it, and a re-enable builds a new generation.
 func TestReindexGenerationRuns_IndexOff(t *testing.T) {
 	c := newGenCluster(t, genClassOpts{searchable: true, tokenization: models.PropertyTokenizationWord}, 1)
 	n := c.nodes[0]
@@ -244,16 +239,14 @@ func TestReindexGenerationRuns_IndexOff(t *testing.T) {
 	require.Equal(t, 3, n.count("t2", hello))
 }
 
-// The reload after a snapshot install refreshes loaded shards, since the
-// install changes cluster state without the applies that send notices.
+// A snapshot install changes cluster state without the applies that send notices.
 func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	n := c.nodes[0]
 	c.addTenants("t1")
 	plain, gen1 := reindexBucketName(genProp, indexTypeFilterable, 0), reindexBucketName(genProp, indexTypeFilterable, 1)
 	serves := func(n *genNode) bool { return servedFolder(n.shard("t1").loadView(), plain) == gen1 }
-	// The test handles the queue itself: the loop could otherwise take t1's load
-	// notice after the flip and serve generation 1 without the reload.
+	// Otherwise the loop could take t1's load notice after the flip and serve generation 1 without the reload.
 	r := n.db.reindexRefresh
 	r.shutdown()
 	handleQueued := func() (classQueued bool) {
@@ -284,7 +277,6 @@ func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	require.False(t, c.folderExists(n, "t1", plain), "the reload added the property again")
 }
 
-// A resubmit that takes over a run whose tenants all switched has nothing to build, and still finishes.
 func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 	field := models.PropertyTokenizationField
 	singleTenant := genDefaultOpts()
@@ -294,7 +286,7 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 		opts            genClassOpts
 		mt              ReindexMigrationType
 		tok             string
-		first, resubmit []string // tenants of each run
+		first, resubmit []string
 		end             func(t *testing.T, c *genCluster, id string)
 		want            distributedtask.TaskStatus
 		then            func(t *testing.T, c *genCluster, next string)
@@ -356,7 +348,6 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 	}
 }
 
-// A tenant created during a full run starts switched; one created just before the submit gets units.
 func TestReindexGenerationRuns_NewTenant(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -395,7 +386,6 @@ func TestReindexGenerationRuns_NewTenant(t *testing.T) {
 	}
 }
 
-// A tenant-scoped rebuild never flips and is kept compact until a full run covers it.
 func TestReindexGenerationRuns_ScopedRebuild(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 3)
 	c.addTenants("t1", "t2")
@@ -424,7 +414,6 @@ func TestReindexGenerationRuns_ScopedRebuild(t *testing.T) {
 	}
 }
 
-// One node's build of a repair-filterable run holds every object, whatever writes race it.
 func TestReindexGenerationRuns_Build(t *testing.T) {
 	ctx := context.Background()
 	hello := func(n *genNode) int {
@@ -434,7 +423,7 @@ func TestReindexGenerationRuns_Build(t *testing.T) {
 		name     string
 		before   func(c *genCluster) []*storobj.Object
 		during   func(t *testing.T, c *genCluster, id string, objs []*storobj.Object)
-		holdView bool // a write holding a view from before staging
+		holdView bool
 		want     map[string]int
 	}{
 		{
@@ -504,7 +493,6 @@ func TestReindexGenerationRuns_Build(t *testing.T) {
 	}
 }
 
-// A cancel that lands while a unit builds into its scratch leaves none behind, and a resubmit builds the tenant again.
 func TestReindexGenerationRuns_CancelDuringScan(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	c.addTenants("t1", "t2")
@@ -537,8 +525,6 @@ func TestReindexGenerationRuns_CancelDuringScan(t *testing.T) {
 	c.requireReads("t2", genReads{0, 5000, 0, 3}, "t2 after the resubmit")
 }
 
-// A second scan layer, placed under live updates and deletes as a relaunch
-// places it, changes no answer of any index type.
 func TestReindexGenerationRuns_DuplicateScanLayer(t *testing.T) {
 	ctx := context.Background()
 	rangeable, mapSearchable := genDefaultOpts(), genDefaultOpts()
@@ -550,7 +536,7 @@ func TestReindexGenerationRuns_DuplicateScanLayer(t *testing.T) {
 		tok     string
 		opts    genClassOpts
 		want    genReads
-		queries []string // BM25 queries whose scores must match the single-scan build
+		queries []string
 	}{
 		{name: "filterable", mt: ReindexTypeRepairFilterable, opts: genDefaultOpts(), want: word},
 		{name: "rangeable", mt: ReindexTypeRepairRangeable, opts: rangeable, want: word},
@@ -567,7 +553,7 @@ func TestReindexGenerationRuns_DuplicateScanLayer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newGenCluster(t, tc.opts, 1)
 			n := c.nodes[0]
-			c.addTenants("t1", "t2") // t1 gets the second layer, t2 is the single-scan build
+			c.addTenants("t1", "t2")
 			objs := map[string][]*storobj.Object{}
 			for _, tenant := range []string{"t1", "t2"} {
 				for i := range 100 {
@@ -613,8 +599,7 @@ func TestReindexGenerationRuns_DuplicateScanLayer(t *testing.T) {
 	}
 }
 
-// A scan whose run was cancelled still frees its scratch folder, so a takeover
-// of the same generation, which reuses the folder name, can scan again.
+// A takeover of the same generation reuses the cancelled scan's folder name.
 func TestReindexGenerationRuns_ScanAfterCancelledScan(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	c.addTenants("t1")
@@ -635,8 +620,7 @@ func TestReindexGenerationRuns_ScanAfterCancelledScan(t *testing.T) {
 	c.waitGone(id)
 }
 
-// cancelAfterCheck is cancelled right after the first Err check made once armed,
-// which lands the cancel between the scan's last check and the scratch close.
+// cancelAfterCheck lands the cancel between the scan's last ctx check and the scratch close.
 type cancelAfterCheck struct {
 	context.Context
 	done  chan struct{}
@@ -658,8 +642,7 @@ func (c *cancelAfterCheck) Err() error {
 	return nil
 }
 
-// genScores is each BM25 hit's score over the top one: a term's weight counts stale entries
-// until compaction, which runs at its own time per tenant, so only relative scores compare.
+// genScores compares relative scores: stale entries weigh in until each tenant's own compaction.
 func genScores(t *testing.T, n *genNode, tenant, query string) map[float64]float32 {
 	objs, scores, err := n.shard(tenant).ObjectSearch(context.Background(), 1000, nil,
 		&searchparams.KeywordRanking{Type: "bm25", Query: query, Properties: []string{genProp}}, nil, nil,
@@ -673,7 +656,6 @@ func genScores(t *testing.T, n *genNode, tenant, query string) map[float64]float
 	return out
 }
 
-// A single-tenant run switches its one group "" on every shard before the flip.
 func TestReindexGenerationRuns_SingleTenantCollection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

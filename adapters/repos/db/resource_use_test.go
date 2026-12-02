@@ -33,8 +33,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/memwatch"
 )
 
-// firstErrorEntry returns the first ERROR-level log entry captured by hook,
-// or nil if none was emitted.
 func firstErrorEntry(hook *test.Hook) *logrus.Entry {
 	for _, e := range hook.AllEntries() {
 		if e.Level == logrus.ErrorLevel {

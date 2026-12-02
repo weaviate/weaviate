@@ -16,7 +16,6 @@ import (
 	"strings"
 )
 
-// LocalEndedTasks copies collection's ended tasks with a generation, which the end rules already compacted.
 func (m *Manager) LocalEndedTasks(namespace, collection string) []*Task {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -59,7 +58,6 @@ func (t *Task) compactCopy() *Task {
 	}
 }
 
-// GroupTotal counts a task's groups, switched ones without units (born, taken over) included.
 func (t *Task) GroupTotal() int {
 	if t.Summary != nil {
 		return t.Summary.Groups

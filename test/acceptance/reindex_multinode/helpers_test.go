@@ -247,8 +247,7 @@ func awaitReindexReachedFinalizing(t *testing.T, restURI, taskID string) string 
 		if task.Status == "FAILED" {
 			t.Fatalf("reindex task failed before reaching coordination phase: %s", task.Error)
 		}
-		// FINISHED means the window was missed; the caller reports it so the
-		// dataset can be re-tuned rather than passing on a stale repro.
+		// FINISHED means the window was missed; the caller reports it, never passes.
 		if task.Status == "PREPARING" || task.Status == "SWAPPING" || task.Status == "FINISHED" {
 			observed = task.Status
 			return true

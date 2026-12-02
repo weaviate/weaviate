@@ -263,7 +263,6 @@ func perTenantSwapFixture(t *testing.T, compose *docker.DockerCompose, className
 	batchImportTenant(t, restURI, className, "large", bulk)
 }
 
-// batchImportTenant writes at consistency ALL, so every replica answers for the objects at once.
 func batchImportTenant(t *testing.T, restURI, className, tenant string, texts []string) {
 	t.Helper()
 	const batchSize = 1000

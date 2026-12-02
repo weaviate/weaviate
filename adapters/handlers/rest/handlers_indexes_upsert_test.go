@@ -702,7 +702,6 @@ func (c *capturedTaskAdd) AddDistributedTaskWithGroupsBarrier(_ context.Context,
 	return nil
 }
 
-// Every submit is a generation run that switches per tenant through the barrier.
 func TestAddReindexTask(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -798,7 +797,6 @@ func TestValidateTenants(t *testing.T) {
 	}
 }
 
-// Pins that the partial status counts the newest partial generation run's switched set.
 func TestMigratedTenantsAcrossRuns(t *testing.T) {
 	start := time.Now()
 	// run uses the version as the generation, and version 0 builds a run without one.
@@ -939,7 +937,6 @@ func TestUpsertRefusedOnPartlyMigratedIndex(t *testing.T) {
 	}
 }
 
-// The REST pre-checks refuse exactly the submits the AddTask apply's Admit refuses.
 func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 	partial := func(props []string, mt db.ReindexMigrationType, tok, bucket string) *distributedtask.Task {
 		task := buildTask(t, "P", distributedtask.TaskStatusCancelled, db.ReindexTaskPayload{
@@ -995,7 +992,6 @@ func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 	}
 }
 
-// A run whose cutover landed despite a proposer error: drop and re-add must lock nothing and rebuild every tenant.
 func TestDropAndReAddAfterALandedRun(t *testing.T) {
 	cases := []struct {
 		name   string

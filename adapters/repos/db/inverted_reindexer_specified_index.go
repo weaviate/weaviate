@@ -119,7 +119,6 @@ func (t *ShardInvertedReindexTask_SpecifiedIndex) GetPropertiesToReindex(ctx con
 	return reindexableProperties, nil
 }
 
-// skipRunServed returns the plain folders of props' indexes that a reindex run owns past generation 0.
 func (t *ShardInvertedReindexTask_SpecifiedIndex) skipRunServed(shard ShardLike, props map[string]struct{},
 ) map[string]struct{} {
 	skip := map[string]struct{}{}

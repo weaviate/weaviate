@@ -31,7 +31,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
-// legacyCounts are a filter on "hello world" and BM25 on "hello" and "hello world".
 type legacyCounts struct{ filter, bm25Hello, bm25HelloWorld, scoreAtLeast5 int }
 
 var (
@@ -40,8 +39,6 @@ var (
 	legacyEmpty = legacyCounts{0, 0, 0, 0}
 )
 
-// Shard folders written by v1.39.17 with their migration records (see each
-// fixture's manifest.json), loaded by this version.
 func TestReindexLegacyRecords(t *testing.T) {
 	const filt, search = "property_title", "property_title_searchable"
 	for _, tc := range []struct {
@@ -62,8 +59,7 @@ func TestReindexLegacyRecords(t *testing.T) {
 		{fixture: "11-changealgo-swapped-effect-shown", want: legacyWord},
 		{fixture: "13-changealgo-merged-not-switched", want: legacyWord},
 		{fixture: "14-enablerangeable-swapped-effect-shown", want: legacyCounts{10, 10, 10, 5}},
-		// A partial run whose task v1.39.3-14 already deleted serves what the
-		// class names, which is empty where the swap deleted the plain folder.
+		// A partial run whose task v1.39.3-14 already deleted serves what the class names.
 		{fixture: "02-changetok-swapped-effect-not-shown", want: legacyEmpty},
 		{fixture: "04-changetok-promoted-effect-not-shown", want: legacyEmpty},
 		{fixture: "12-changealgo-swapped-effect-not-shown", want: legacyCounts{10, 0, 0, 0}},
@@ -149,8 +145,7 @@ func TestReindexLegacyRecords(t *testing.T) {
 
 const legacyTenant = "foo-tenant"
 
-// loadLegacyFixture starts a node with the fixture's class and tenant, then
-// puts the fixture's shard folder in place of the tenant's, unloaded.
+// loadLegacyFixture puts the fixture's folder in place of the tenant's while it is unloaded.
 func loadLegacyFixture(t *testing.T, fixture string, edit func(t *testing.T, lsm string)) (*genNode, string) {
 	dir := filepath.Join("testdata", "reindex_legacy", fixture)
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
@@ -189,7 +184,6 @@ func legacyStaged(plain string, gen int) string {
 	return fmt.Sprintf("%s__filt_retokenize_ingest_%d", plain, gen)
 }
 
-// writeLegacyRecord writes a change-tokenization record in the v1.39.17 format.
 func writeLegacyRecord(t *testing.T, lsm string, version uint64, state, target, canonical, staged string) {
 	raw, err := json.Marshal(map[string]any{"formatVersion": 1, "state": state, "subject": map[string]any{
 		"key":           map[string]any{"taskVersion": version},
@@ -206,7 +200,6 @@ func removeLegacyRecords(t *testing.T, lsm string) {
 	require.NoError(t, os.MkdirAll(filepath.Join(lsm, legacyRecordsDir), 0o755))
 }
 
-// legacyFolders lists the shard's top-level folders and everything under its migrations folder.
 func legacyFolders(t *testing.T, lsm string) []string {
 	entries, err := os.ReadDir(lsm)
 	require.NoError(t, err)

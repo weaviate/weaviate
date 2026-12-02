@@ -28,8 +28,7 @@ import (
 
 var unitTestNodes = []string{"node-2", "node-0", "node-1"}
 
-// shardingInOrder fills the shard map in a seed-chosen order, as replicas that applied the same tenant adds hold it.
-// A tenant missing from status is HOT.
+// shardingInOrder varies the fill order, as replicas that applied the same tenant adds do.
 func shardingInOrder(seed int64, tenants int, status map[string]string) *sharding.State {
 	names := make([]string, tenants)
 	for i := range names {
@@ -78,14 +77,13 @@ func titleRun(mt ReindexMigrationType, tenants ...string) ReindexTaskPayload {
 	}
 }
 
-// Every replica builds the same units in the same order, whatever order its shard map was filled in.
 func TestReindexUnits_SameOnEveryNode(t *testing.T) {
 	const tenants = 2000
 	for _, tc := range []struct {
 		name         string
 		payload      ReindexTaskPayload
 		units        int
-		singleTenant bool // one group "" covers every shard; a multi-tenant run has a group per tenant
+		singleTenant bool
 		wantFirst    []string
 	}{
 		{
@@ -141,7 +139,6 @@ func TestReindexUnits_SameOnEveryNode(t *testing.T) {
 	}
 }
 
-// A run is refused on every replica, whatever its shard map order, and no replica stores it.
 func TestReindexUnits_RefusedOnEveryNode(t *testing.T) {
 	status := map[string]string{
 		"tenant-00003": models.TenantActivityStatusCOLD,

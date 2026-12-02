@@ -110,8 +110,7 @@ func TestMultiNode_RollingRestartAfterMidRunEvent(t *testing.T) {
 			taskID := reindexhelpers.SubmitIndexUpsert(t, uri, className, "text", tc.indexType, tc.body)
 			tc.midRun(ctx, t, compose, uri, className, taskID)
 
-			// Fresh URIs, since a restart moves a node's port, and the indexes endpoint, since the
-			// run can end during the event and the task is removed when it ends.
+			// A restart moves ports, and the task is removed if the run ends during the event.
 			require.EventuallyWithT(t, func(ct *assert.CollectT) {
 				tasks, ok := reindexhelpers.TryFetchTasks(restURIOf(compose, 1))
 				if !assert.True(ct, ok) {

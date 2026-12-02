@@ -42,7 +42,6 @@ func ReindexLeftPartial(task *distributedtask.Task) bool {
 		len(task.SwapDecidedGroups) > 0
 }
 
-// CutoverLanded reports a run without a generation as landed, since it never serves.
 func (ReindexDetector) CutoverLanded(task *distributedtask.Task, classLive func(string) map[string]map[string]uint64) bool {
 	h, ok := ReindexHeaderOf(task)
 	if !ok {
@@ -120,7 +119,6 @@ func ReindexPartialRunConflict(tasks []*distributedtask.Task, collection, proper
 	return ""
 }
 
-// ReindexPartialRun skips runs without a generation, which never serve.
 func ReindexPartialRun(runs []ReindexRun, collection, property string, indexTypes []string) *ReindexRun {
 	var partial *ReindexRun
 	for i := range runs {

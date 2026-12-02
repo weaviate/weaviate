@@ -651,7 +651,6 @@ func refusePartlyMigratedRebuild(collection, propName string, mt db.ReindexMigra
 	return nil
 }
 
-// A tokenization NO_OP names no target, so any partial run refuses it. The AddTask apply decides.
 func refuseOtherThanPartialRun(collection, propName, tok string, plan upsertPlan, reindexTasks []*distributedtask.Task,
 	tenantCounts bool,
 ) string {
@@ -750,7 +749,6 @@ type reindexTaskAdder interface {
 		unitSpecs []distributedtask.UnitSpec, needsPreparationBarrier bool) error
 }
 
-// addReindexTask sends no units, since every replica builds them when it applies the task.
 func addReindexTask(ctx context.Context, adder reindexTaskAdder, taskID string, payload db.ReindexTaskPayload) error {
 	return adder.AddDistributedTaskWithGroupsBarrier(ctx, db.ReindexNamespace, taskID, payload, nil, true)
 }

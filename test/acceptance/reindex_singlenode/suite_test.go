@@ -270,9 +270,6 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 		testEnableFilterablePostRestart(t)
 		testEnableSearchablePostRestart(t)
 
-		// Post-restart: every migrated index is served from its run's
-		// generation folder, the folder it replaced is gone, and no build
-		// scratch is left. Each property here sees one run, so generation 1.
 		for _, si := range shardInfos {
 			dirs := listLSMDirs(ctx, t, container, si.className, si.shardName)
 			assertNoSuffixedBuckets(t, dirs, ".build")

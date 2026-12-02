@@ -32,7 +32,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
-// loadRecordingDB records what a shard loading inside db.AddClass reads: its tasks and the class's Live.
 type loadRecordingDB struct {
 	*fakes.MockSchemaExecutor
 	tasks *distributedtask.Manager

@@ -29,7 +29,6 @@ type ReindexTaskRules struct{}
 
 var _ distributedtask.TaskRules = ReindexTaskRules{}
 
-// Admit gives a run a new generation, or the generation of the run it takes over.
 func (ReindexTaskRules) Admit(task *distributedtask.Task, existing []*distributedtask.Task,
 	live map[string]map[string]uint64,
 ) (*distributedtask.Task, error) {
@@ -65,7 +64,6 @@ type admission struct {
 	kept, conflict   *distributedtask.Task
 }
 
-// reindexAdmission is the one rule for which partial run a submit takes over or is refused by.
 func reindexAdmission(h ReindexTaskHeader, existing []*distributedtask.Task) admission {
 	var a admission
 	for _, other := range existing {
@@ -87,7 +85,6 @@ func reindexAdmission(h ReindexTaskHeader, existing []*distributedtask.Task) adm
 	return a
 }
 
-// ReindexAdmissionConflict is the 409 text for a submit that Admit would refuse, or "".
 func ReindexAdmissionConflict(payload ReindexTaskPayload, existing []*distributedtask.Task, tenantCounts bool) string {
 	conflict := reindexAdmission(ReindexTaskHeader{ReindexTaskPayload: payload}, existing).conflict
 	if conflict == nil {
@@ -99,9 +96,7 @@ func ReindexAdmissionConflict(payload ReindexTaskPayload, existing []*distribute
 		ReindexResubmitCommand(&h.ReindexTaskPayload, payload.Properties[0]))
 }
 
-// Ended takes the run's switched tenants from older ended runs on its properties
-// whose index types it covers. A finished full run deletes itself and all such
-// runs, generation or not, because its flip already made the class serve it.
+// A finished full run's flip already made the class serve it, so it deletes the runs it covers.
 func (ReindexTaskRules) Ended(task *distributedtask.Task, existing []*distributedtask.Task) distributedtask.EndRuling {
 	h, ok := ReindexHeaderOf(task)
 	if !ok || h.Generation == 0 {
@@ -141,7 +136,6 @@ func (ReindexTaskRules) Ended(task *distributedtask.Task, existing []*distribute
 	return ruling
 }
 
-// IndexOff removes an ended run once Live, counting this off, covers every index type it builds.
 func (ReindexTaskRules) IndexOff(collection, property, indexType string, existing []*distributedtask.Task,
 	classLive map[string]map[string]uint64,
 ) (uint64, distributedtask.EndRuling) {
@@ -172,7 +166,6 @@ func ReindexRunServingIndex(task *distributedtask.Task, collection, property, in
 	return h, slices.Contains(types, indexType)
 }
 
-// BornSwitched holds for full runs, because a tenant created during one has nothing to build.
 func (ReindexTaskRules) BornSwitched(task *distributedtask.Task) bool {
 	h, ok := ReindexHeaderOf(task)
 	return ok && h.Generation > 0 && len(h.Tenants) == 0
@@ -182,9 +175,6 @@ func MigrationUnitID(shardName, nodeName string) string {
 	return shardName + "__" + nodeName
 }
 
-// Units gives each replica of each shard in scope one unit, shards by name and replicas in their stored
-// order. Each tenant switches as its own group. A missing named tenant, or any shard in scope that
-// is not HOT and not already switched, refuses the whole run.
 func (ReindexTaskRules) Units(header distributedtask.TaskHeader, state *sharding.State, switched map[string]time.Time,
 ) ([]distributedtask.UnitSpec, error) {
 	h, ok := header.(ReindexTaskHeader)

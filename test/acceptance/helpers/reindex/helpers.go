@@ -267,9 +267,7 @@ func TryGetIndexes(restURI, collection string) (*IndexesResponse, bool) {
 	return &out, true
 }
 
-// RunPoller reports FINISHED for a run that is gone once its indexes show
-// the target settings: a finished full run removes itself, while a failed or
-// cancelled one is retained and only goes when a later run flips the class.
+// RunPoller reports a gone run as FINISHED, since a finished full run removes itself.
 type RunPoller struct {
 	restURI string
 	taskID  string
@@ -280,7 +278,6 @@ func NewRunPoller(restURI, taskID string) *RunPoller {
 	return &RunPoller{restURI: restURI, taskID: taskID}
 }
 
-// Poll returns the task; ok=false means keep polling.
 func (p *RunPoller) Poll() (models.DistributedTask, bool) {
 	tasks, ok := TryFetchTasks(p.restURI)
 	if !ok {
@@ -292,8 +289,7 @@ func (p *RunPoller) Poll() (models.DistributedTask, bool) {
 			return task, true
 		}
 	}
-	// A run fast enough to end before the first poll, or a second submit
-	// that joined it, never shows its payload; its ID still names the scope.
+	// A run that ended before the first poll never shows its payload; its ID still names the scope.
 	if p.payload == nil {
 		p.payload = payloadFromTaskID(p.taskID)
 	}
@@ -303,8 +299,6 @@ func (p *RunPoller) Poll() (models.DistributedTask, bool) {
 	return models.DistributedTask{ID: p.taskID, Status: "FINISHED"}, true
 }
 
-// payloadFromTaskID reads collection:migrationType:firstProperty:suffix, the
-// shape the upsert handler mints, or returns nil for any other ID.
 func payloadFromTaskID(taskID string) *db.ReindexTaskPayload {
 	parts := strings.Split(taskID, ":")
 	if len(parts) != 4 {
@@ -338,8 +332,6 @@ func (p *RunPoller) indexesShowTarget() bool {
 	}
 	indexTypes, _ := db.ReindexIndexTypes(p.payload.MigrationType)
 	for _, prop := range p.payload.Properties {
-		// change-tokenization covers both types, but a property with one
-		// of them off has no entry for it, and nothing to wait for there.
 		checked := 0
 		for _, indexType := range indexTypes {
 			if indexType == "rangeable" {
@@ -364,7 +356,6 @@ func (p *RunPoller) indexesShowTarget() bool {
 	return true
 }
 
-// Status does one poll and returns the task's status, or "" while unknown.
 func (p *RunPoller) Status() string {
 	task, ok := p.Poll()
 	if !ok {
@@ -416,8 +407,6 @@ func AwaitReindexLive(t *testing.T, restURI, taskID string, opts ...Option) {
 	}
 }
 
-// AwaitReindexFinished polls until RunPoller reports FINISHED. Fails on
-// FAILED, CANCELLED or on timeout (default 120s).
 func AwaitReindexFinished(t *testing.T, restURI, taskID string, opts ...Option) {
 	t.Helper()
 	o := applyOptions(opts)

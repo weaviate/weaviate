@@ -21,7 +21,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
-// endRecordingRules compacts every ended task and takes t1 from the task named "older".
 type endRecordingRules struct {
 	ended []string
 	born  bool

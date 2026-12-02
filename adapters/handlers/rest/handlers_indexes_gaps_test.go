@@ -135,7 +135,6 @@ func TestTypesConflict_FullMatrix(t *testing.T) {
 		{"change-tok vs repair-filterable (same prop)", db.ReindexTypeChangeTokenization, db.ReindexTypeRepairFilterable, []string{"p"}, true, "overlapping properties"},
 		{"change-tok vs enable-filterable (same prop)", db.ReindexTypeChangeTokenization, db.ReindexTypeEnableFilterable, []string{"p"}, true, "overlapping properties"},
 
-		// enable-rangeable conflicts with anything else on the same prop.
 		{"enable-rangeable vs repair-searchable", db.ReindexTypeEnableRangeable, db.ReindexTypeChangeAlgorithm, []string{"p"}, true, "overlapping properties"},
 		{"enable-rangeable vs repair-filterable", db.ReindexTypeEnableRangeable, db.ReindexTypeRepairFilterable, []string{"p"}, true, "overlapping properties"},
 		{"enable-rangeable vs enable-filterable", db.ReindexTypeEnableRangeable, db.ReindexTypeEnableFilterable, []string{"p"}, true, "overlapping properties"},
@@ -1146,7 +1145,6 @@ func TestNormalizeSearchableAlgorithm(t *testing.T) {
 	}
 }
 
-// gateSourceOver answers task listings from one Manager, as the leader would.
 type gateSourceOver struct {
 	mgr *distributedtask.Manager
 	err error
@@ -1161,7 +1159,6 @@ func (s gateSourceOver) ListDistributedTaskHeaders(context.Context) (map[string]
 	return realFSMCanceller{s.mgr}.ListDistributedTaskHeaders(context.Background())
 }
 
-// A new leader's one refusal must not make an index delete look served by a run.
 func TestReindexRunServesIndexRetriesANewLeader(t *testing.T) {
 	refusals := &atomic.Int32{}
 	refusals.Store(1)

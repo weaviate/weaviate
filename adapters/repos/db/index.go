@@ -379,10 +379,8 @@ type Index struct {
 	// docs/usage_limits.md.
 	usageLimits *usagelimits.Manager
 
-	// db is the owning *DB, set by the caller right after NewIndex returns.
 	db *DB
 
-	// buildOpenSampler bounds the load warning across a wave of shard loads.
 	buildOpenSampler     *logrusext.Sampler
 	buildOpenSamplerOnce sync.Once
 }
@@ -1088,7 +1086,6 @@ func (i *Index) addProperty(ctx context.Context, props ...*models.Property) erro
 	return nil
 }
 
-// updateProperty leaves every bucket change to the shards' view refresh.
 func (i *Index) updateProperty() {
 	i.db.reindexRefresher().notify(i.Config.ClassName.String(), nil)
 }

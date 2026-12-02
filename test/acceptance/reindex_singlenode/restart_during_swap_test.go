@@ -28,9 +28,6 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// TestRestartDuringSwap kills the node the moment a change-tokenization run
-// reports done, restarts it, and checks that a write made right after the
-// restart is found at the target tokenization by BM25 and an Equal filter.
 func TestRestartDuringSwap(t *testing.T) {
 	ctx := context.Background()
 

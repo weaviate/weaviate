@@ -28,7 +28,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/logrusext"
 )
 
-// ReindexFlipper proposes a full run's flip once every tenant switched.
 type ReindexFlipper interface {
 	ReindexFlip(ctx context.Context, class string, req api.ReindexFlipRequest) (uint64, error)
 }
@@ -39,7 +38,6 @@ func (p *ReindexProvider) SetReindexFlipper(f ReindexFlipper) {
 	p.flipper = f
 }
 
-// startGenerationRun builds this node's unfinished units; each replica's view serves the switch.
 func (p *ReindexProvider) startGenerationRun(task *distributedtask.Task, h ReindexTaskHeader,
 ) (distributedtask.TaskHandle, error) {
 	idx := p.db.GetIndex(entschema.ClassName(h.Collection()))
@@ -78,7 +76,7 @@ func (p *ReindexProvider) startGenerationRun(task *distributedtask.Task, h Reind
 	return handle, nil
 }
 
-// buildGenerationUnit records the start after staging, so a crash in between never keeps a dead run's folder.
+// The start is recorded after staging, so a crash in between never keeps a dead run's folder.
 func (p *ReindexProvider) buildGenerationUnit(ctx context.Context, task *distributedtask.Task, h ReindexTaskHeader,
 	idx *Index, u *distributedtask.Unit,
 ) {
@@ -93,8 +91,8 @@ func (p *ReindexProvider) buildGenerationUnit(ctx context.Context, task *distrib
 	}()
 	err := p.runGenerationUnit(ctx, task, h, idx, u)
 	switch {
-	case errors.Is(err, context.Canceled): // the task restarts it
-	case errors.Is(err, distributedtask.ErrUnitAlreadyTerminal): // a relaunch from a trailing copy; the leader ended it
+	case errors.Is(err, context.Canceled):
+	case errors.Is(err, distributedtask.ErrUnitAlreadyTerminal):
 	case err != nil:
 		p.failUnit(ctx, task, u.ID, p.recorder, fmt.Sprintf("build: %v", err))
 	default:
@@ -140,8 +138,7 @@ func (p *ReindexProvider) runGenerationUnit(ctx context.Context, task *distribut
 	return nil
 }
 
-// recordUnitStarted proposes the start and waits until this node applied it, so
-// the shard's next refresh keeps the folder instead of emptying it.
+// Waits until this node applied the start, so the next refresh keeps the folder instead of emptying it.
 func (p *ReindexProvider) recordUnitStarted(ctx context.Context, task *distributedtask.Task, shard *Shard,
 	u *distributedtask.Unit,
 ) error {
@@ -174,8 +171,7 @@ func (p *ReindexProvider) recordUnitStarted(ctx context.Context, task *distribut
 	}
 }
 
-// completeGenerationRun flips a full run once every group decided; a
-// tenant-scoped run never flips, as no class value can name only some tenants.
+// A tenant-scoped run never flips, as no class value can name only some tenants.
 func (p *ReindexProvider) completeGenerationRun(task *distributedtask.Task, h ReindexTaskHeader) error {
 	if task.Status != distributedtask.TaskStatusSwapping || len(h.Tenants) > 0 {
 		return nil

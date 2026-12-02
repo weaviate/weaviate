@@ -27,8 +27,6 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// A replica added after a tenant switched, while one of its replicas is
-// paused, must serve the run's tokenization once the resubmit finishes.
 func TestMultiNode_ReplicaAddedWhileSwapOwed(t *testing.T) {
 	ctx := context.Background()
 	// The default 1s tick: switches land per tick, so a long one switches both tenants at once.
@@ -58,7 +56,6 @@ func TestMultiNode_ReplicaAddedWhileSwapOwed(t *testing.T) {
 	nodeIndex := func(name string) int {
 		return slices.Index([]string{"weaviate-0", "weaviate-1", "weaviate-2"}, name) + 1
 	}
-	// B is paused, so it is never the leader; requests go through A.
 	a, b := nodeIndex(holders[0]), nodeIndex(holders[1])
 	if b == leader {
 		a, b = b, a

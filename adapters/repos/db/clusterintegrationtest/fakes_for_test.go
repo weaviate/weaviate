@@ -584,7 +584,6 @@ func (f *fakeAuthorizer) FilterAuthorizedResources(ctx context.Context, _ *model
 	return resources, nil
 }
 
-// noReindexTasks is a db.ReindexTaskReader that reports no reindex tasks.
 type noReindexTasks struct{}
 
 func (noReindexTasks) LocalEndedTasks(namespace, collection string) []*distributedtask.Task {

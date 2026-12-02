@@ -62,7 +62,6 @@ type replicationFSM interface {
 type MutationGuard interface {
 	CheckPropertyUpdate(className, propertyName, indexOff string) error
 
-	// CheckMigrationPropertyUpdate admits a flip only while its run is SWAPPING and built gen (0: none).
 	CheckMigrationPropertyUpdate(className, propertyName string, gen uint64, run command.MigrationRun) error
 
 	// CheckClassMutation gates class-wide destructive ops (DeleteClass).

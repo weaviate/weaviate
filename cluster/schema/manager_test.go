@@ -911,7 +911,7 @@ func TestSchemaManager_UpdatePropertyTurnsIndexOff(t *testing.T) {
 		name         string
 		prop         models.Property
 		fields       []string
-		runLive      uint64 // what the task manager's IndexOff answers
+		runLive      uint64
 		wantIndexOff string
 		wantLive     map[string]map[string]uint64
 	}{

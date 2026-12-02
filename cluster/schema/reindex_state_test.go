@@ -104,7 +104,6 @@ func TestReindexFlip(t *testing.T) {
 	}
 }
 
-// runGuard answers only the flip's run check.
 type runGuard struct {
 	schema.MutationGuard
 	err error
@@ -114,8 +113,7 @@ func (g runGuard) CheckMigrationPropertyUpdate(string, string, uint64, command.M
 	return g.err
 }
 
-// A flip applies only while its run is SWAPPING, so a late flip of a removed
-// run leaves a class created again under the same name untouched.
+// A late flip of a removed run must not touch a same-name class created again.
 func TestReindexFlipNeedsItsRun(t *testing.T) {
 	flip := command.ReindexFlipRequest{
 		Run:  command.MigrationRun{Namespace: "reindex", ID: "run", Version: 1},

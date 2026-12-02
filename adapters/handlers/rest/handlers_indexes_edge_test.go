@@ -274,7 +274,6 @@ func TestMergeReindexStatus_CancelledTask_ShowsCancelledEntry(t *testing.T) {
 		"progress recorded before cancellation is preserved")
 }
 
-// An ended generation run reports from its summary once compacted.
 func TestMergeReindexStatus_EndedGenerationRun(t *testing.T) {
 	summary := &distributedtask.UnitSummary{Groups: 4, Counts: map[distributedtask.UnitStatus]int{
 		distributedtask.UnitStatusCompleted: 3, distributedtask.UnitStatusFailed: 1,
@@ -835,7 +834,6 @@ func TestCancelPreflight_WireResponsePerStatus(t *testing.T) {
 			http.StatusConflict, "cannot classify that status",
 		},
 		{"PREPARING", distributedtask.TaskStatusPreparing, payload.Properties, 0, ""},
-		// A SWAPPING task ends once its flip lands.
 		{"SWAPPING", distributedtask.TaskStatusSwapping, payload.Properties, http.StatusConflict, "can no longer be cancelled"},
 		// The three terminal rows never reach the refusal logic: they
 		// are filtered out as cancel targets, so what they pin is that a

@@ -244,13 +244,10 @@ func getRandomSeed() *rand.Rand {
 	return rand.New(rand.NewSource(time.Now().UnixNano()))
 }
 
-// installNoLiveReindexLookup installs a reader that reports no reindex task, so
-// fixtures that do not exercise the backup checks can build descriptors.
 func installNoLiveReindexLookup(db *DB) {
 	db.SetReindexTaskReader(fakeReindexTasks{})
 }
 
-// fakeReindexTasks answers both reads with its tasks by namespace and collection.
 type fakeReindexTasks map[[2]string][]*distributedtask.Task
 
 func (f fakeReindexTasks) LocalEndedTasks(namespace, collection string) []*distributedtask.Task {

@@ -23,7 +23,7 @@ import (
 // MapCollection → Inverted (blockmax WAND) migration of searchable properties.
 type MapToBlockmaxStrategy struct {
 	noAnalyzerOverlay
-	generation int // see genSuffix godoc
+	generation int
 }
 
 func (s *MapToBlockmaxStrategy) SourceBucketName(propName string) string {

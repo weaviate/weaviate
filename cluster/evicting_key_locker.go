@@ -13,7 +13,6 @@ package cluster
 
 import "sync"
 
-// evictingKeyLocker is a lock per key whose entry is dropped once no caller holds or waits on it.
 type evictingKeyLocker struct {
 	mu      sync.Mutex
 	entries map[string]*keyEntry

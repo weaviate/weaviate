@@ -17,7 +17,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 )
 
-// storeView serves every bucket from the store with the schema's settings.
 type storeView struct{ lsmkv.BucketLookup }
 
 func (storeView) Tokenization(_, schemaTokenization string) string { return schemaTokenization }

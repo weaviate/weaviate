@@ -86,7 +86,6 @@ func TestCreatesGeoIndex(t *testing.T) {
 	}
 }
 
-// The load sweep deletes every sidecar a v1.39 migration wrote only if isSidecarDirOf knows it.
 func TestEverySidecarSuffixIsASidecar(t *testing.T) {
 	const main = "property_category"
 	suffixes := []string{

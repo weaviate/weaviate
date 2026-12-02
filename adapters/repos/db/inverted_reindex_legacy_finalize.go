@@ -57,8 +57,7 @@ type legacyMigrationFinalizer struct {
 	class    *models.Class
 }
 
-// finalizeLegacyMigrations returns the folders the load sweep spares. Any error
-// stops the load, since the sweep would delete a staged folder holding the only copy.
+// Any error stops the load, since the sweep would delete a staged folder holding the only copy.
 func (s *Shard) finalizeLegacyMigrations(class *models.Class) (map[string]bool, error) {
 	f := legacyMigrationFinalizer{
 		buckets: shardBucketDirs(s.pathLSM()), trackers: shardBucketDirs(filepath.Join(s.pathLSM(), migrationsDir)),
@@ -134,7 +133,6 @@ func (f legacyMigrationFinalizer) strategyOf(prefix string) (MigrationStrategyCo
 }
 
 // promoteStaged ignores the class, so no index flag decides whether data survives.
-// A newer run renamed an older run's staged folder away, so one tracker at most finds it.
 func (f legacyMigrationFinalizer) promoteStaged(t legacyTracker) error {
 	layout := legacyMigrationLayouts[t.code]
 	for _, prop := range t.props {
@@ -161,7 +159,6 @@ func (f legacyMigrationFinalizer) promoteStaged(t legacyTracker) error {
 	return nil
 }
 
-// resolve keeps the tracker and folder of an index the class has off, for when the flip arrives.
 func (f legacyMigrationFinalizer) resolve(t legacyTracker, keep map[string]bool) (kept bool, err error) {
 	layout := legacyMigrationLayouts[t.code]
 	for _, prop := range t.props {

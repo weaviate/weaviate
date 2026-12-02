@@ -26,7 +26,6 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// A replica moved after a finished run must serve the migrated index on its target.
 func TestMultiNode_ReplicaMoveBeforeFinalizeKeepsMigratedIndex(t *testing.T) {
 	ctx := context.Background()
 	compose, cleanup := start3NodeReindexCluster(ctx, t,

@@ -31,7 +31,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
-// propTask is a gen-1 task on prop whose unit runs on the fixture's shard.
 func propTask(id, prop string, mt ReindexMigrationType, switched bool) distributedtask.ShardTaskState {
 	st := viewTaskState(id, 1, mt, distributedtask.TaskStatusStarted, switched, true)
 	h := st.Header.(ReindexTaskHeader)
@@ -46,9 +45,7 @@ func (f *viewFixture) putRow(title string, count, score int64) {
 	require.NoError(f.t, f.shard.PutObject(context.Background(), obj))
 }
 
-// newSwitchFixture stages three gen-1 builds and holds a view across their
-// switch. Two objects are written before the staging and three after, so the
-// builds hold only the last three.
+// newSwitchFixture writes two objects before staging and three after, so the builds hold only three.
 func newSwitchFixture(t *testing.T) (f *viewFixture, held *shardView) {
 	on, off := true, false
 	f = newViewFixture(t, "ViewTest",
@@ -86,8 +83,6 @@ func textFilter(op filters.Operator, value any, prop string, dt schema.DataType)
 	}}
 }
 
-// Each query answers from the view it holds. The old view keeps its answer
-// after the switch publishes, and a fresh query gets the new one.
 func TestReindexViewReads(t *testing.T) {
 	ctx := context.Background()
 	matches := func(filter *filters.LocalFilter) func(s *Shard, v *shardView) string {
@@ -129,8 +124,7 @@ func TestReindexViewReads(t *testing.T) {
 			name: "sort on the property",
 			query: func(s *Shard, v *shardView) string {
 				qctx := helpers.InitSlowQueryDetails(ctx)
-				// limit 1 makes the planner pick the filterable index. Its lowest
-				// score is doc 0 in the old view and doc 2 in the new one.
+				// limit 1 makes the planner pick the filterable index.
 				ids, err := s.sortedObjectList(qctx, v, 1, []filters.Sort{{Path: []string{"score"}, Order: "asc"}}, "ViewTest")
 				if err != nil {
 					return "error: " + err.Error()

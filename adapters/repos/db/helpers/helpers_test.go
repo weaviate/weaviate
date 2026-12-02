@@ -40,8 +40,6 @@ func TestBucketNestedMetaFromPropNameLSM(t *testing.T) {
 }
 
 func TestBucketGenerationAware(t *testing.T) {
-	// Generation 0 returns the plain name, so existing buckets load unchanged.
-	// A higher generation gets its own folder beside the old one.
 	type variant struct {
 		legacyName  func(string) string
 		atGenName   func(string, int64) string

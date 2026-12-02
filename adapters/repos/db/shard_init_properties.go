@@ -108,7 +108,6 @@ func (s *Shard) initPropertyBuckets(ctx context.Context, eg *enterrors.ErrorGrou
 		if createsGeoIndex(prop) {
 			geoProps = append(geoProps, &propCopy)
 		}
-		// one job per index family, as before: value buckets, null, length
 		var value, null, length []bucketNeed
 		for _, need := range s.propertyBucketNeeds(prop, s.loadView().props[prop.Name].gen, makeBucketOptions) {
 			switch need.kind {
@@ -231,13 +230,12 @@ const (
 )
 
 type bucketNeed struct {
-	kind string // an index type or a bucketNeed* constant
+	kind string
 	name string
 	opts []lsmkv.BucketOption
 }
 
-// propertyBucketNeeds lists the buckets a load opens for prop, served at gen,
-// so a refresh opens the same set. Geo and nested indexes open in the load only.
+// Shared by load and refresh so both open the same set. Geo and nested indexes open in the load only.
 func (s *Shard) propertyBucketNeeds(prop *models.Property, gen map[string]uint64,
 	makeBucketOptions lsmkv.MakeBucketOptions,
 ) []bucketNeed {
@@ -263,7 +261,7 @@ func (s *Shard) propertyBucketNeeds(prop *models.Property, gen map[string]uint64
 	}
 	switch schema.DataType(prop.DataType[0]) {
 	case schema.DataTypeGeoCoordinates, schema.DataTypePhoneNumber, schema.DataTypeBlob, schema.DataTypeBlobHash, schema.DataTypeInt,
-		schema.DataTypeNumber, schema.DataTypeBoolean, schema.DataTypeDate: // not in the inverted index
+		schema.DataTypeNumber, schema.DataTypeBoolean, schema.DataTypeDate:
 	default:
 		if s.index.invertedIndexConfig.IndexPropertyLength {
 			add(bucketNeedLength, helpers.BucketFromPropNameLengthLSM(prop.Name), makeBucketOptions(lsmkv.StrategyRoaringSet))

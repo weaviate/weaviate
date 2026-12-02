@@ -84,8 +84,7 @@ func New(dir, rootDir string, logger logrus.FieldLogger, metrics *Metrics, loadL
 	return s, s.init()
 }
 
-// BucketLookup resolves bucket names. A caller holds one lookup for a whole
-// query or write, so all its buckets come from the same lookup.
+// BucketLookup is held for a whole query or write, so all its buckets match.
 type BucketLookup interface {
 	Bucket(name string) *Bucket
 	AcquireBucketForRead(name string) (*Bucket, func())

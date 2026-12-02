@@ -16,13 +16,10 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 )
 
-// IndexView is a shard's property indexes and their settings, taken once per
-// query so a reindex switch never pairs a bucket with another tokenization.
+// IndexView is taken once per query so a reindex switch never pairs a bucket with another tokenization.
 type IndexView interface {
 	lsmkv.BucketLookup
 	Tokenization(propName, schemaTokenization string) string
-	// RangeableReady reports whether range filters on prop may read its
-	// rangeable index. Otherwise they walk the filterable one.
 	RangeableReady(prop *models.Property) bool
 	FallbackToSearchable() bool
 }

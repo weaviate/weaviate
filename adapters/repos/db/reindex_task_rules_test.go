@@ -256,7 +256,6 @@ func reindexRulesManager(t *testing.T, live map[string]map[string]uint64, seed .
 	return m
 }
 
-// reindexSeed builds a task with one unit per switched tenant plus one on t9.
 func reindexSeed(t *testing.T, id string, version uint64, status distributedtask.TaskStatus, p ReindexTaskPayload, switched ...string) *distributedtask.Task {
 	t.Helper()
 	p.ViewServed = p.Generation > 0
@@ -313,7 +312,7 @@ func TestReindexTaskRulesEnded(t *testing.T) {
 		seed func(t *testing.T) []*distributedtask.Task
 		end  func(t *testing.T, m *distributedtask.Manager)
 
-		want        map[string][]string // each remaining task's switched tenants
+		want        map[string][]string
 		wantCompact []string
 	}{
 		{
@@ -434,7 +433,6 @@ func sumCounts(s *distributedtask.UnitSummary) int {
 	return total
 }
 
-// TestReindexCutoverLanded fails a SWAPPING full run through Manager.MarkTaskFailed.
 func TestReindexCutoverLanded(t *testing.T) {
 	const gen = 2
 	searchableAt := func(g uint64) map[string]map[string]uint64 {

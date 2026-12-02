@@ -17,14 +17,12 @@ const (
 	ReindexRangeable  = "rangeable"
 )
 
-// ReindexFlipRequest makes generation Gen of Prop's IndexTypes the class's own,
-// with the run's target settings, once every tenant serves it.
 type ReindexFlipRequest struct {
-	Run          MigrationRun // the run that built Gen; the apply changes nothing unless it is SWAPPING
+	Run          MigrationRun // the apply changes nothing unless it is SWAPPING
 	Prop         string
 	Gen          uint64
 	Tokenization string // empty keeps the property's
 	IndexTypes   []string
 	Enable       bool
-	Blockmax     bool // stamps the searchable index
+	Blockmax     bool
 }

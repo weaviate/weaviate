@@ -22,7 +22,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 )
 
-// TestShouldRetainCompletedTask asks the TTL sweep's retainer about one ended task each.
 func TestShouldRetainCompletedTask(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

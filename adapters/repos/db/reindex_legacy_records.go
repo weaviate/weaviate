@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 )
 
-// legacyRecord is the part of a v1.39.3-17 migration record file that this frozen step reads.
 type legacyRecord struct {
 	file    string
 	State   string
@@ -43,7 +42,6 @@ type legacyRecordProp struct {
 
 var legacyRecordsDir = filepath.Join(migrationsDir, "records")
 
-// convertLegacyRecords applies the v1.39.3-17 records before the view loads, the newest per folder.
 // Each step is safe to repeat, and a failure fails the load before any record is deleted.
 func (s *Shard) convertLegacyRecords(class *models.Class) error {
 	recs, err := s.readLegacyRecords()
@@ -69,7 +67,6 @@ func (s *Shard) convertLegacyRecords(class *models.Class) error {
 	return nil
 }
 
-// Every record decodes before any acts, so an unreadable newest one never lets an older one act.
 func (s *Shard) readLegacyRecords() ([]*legacyRecord, error) {
 	dir := filepath.Join(s.pathLSM(), legacyRecordsDir)
 	entries, err := os.ReadDir(dir)
@@ -97,8 +94,6 @@ func (s *Shard) readLegacyRecords() ([]*legacyRecord, error) {
 	return recs, nil
 }
 
-// convertLegacyFolder leaves every folder it does not move to the load sweep. A promoted
-// record's data is already in the plain folder.
 func (s *Shard) convertLegacyFolder(class *models.Class, canonical string, props []legacyRecordProp) error {
 	newest := slices.MaxFunc(props, func(a, b legacyRecordProp) int {
 		if c := cmp.Compare(a.rec.Subject.Key.TaskVersion, b.rec.Subject.Key.TaskVersion); c != 0 {
@@ -117,7 +112,7 @@ func (s *Shard) convertLegacyFolder(class *models.Class, canonical string, props
 	}
 	staged := filepath.Join(s.pathLSM(), newest.staged)
 	if _, err := os.Stat(staged); errors.Is(err, os.ErrNotExist) {
-		return nil // moved before a crash
+		return nil
 	} else if err != nil {
 		return err
 	}

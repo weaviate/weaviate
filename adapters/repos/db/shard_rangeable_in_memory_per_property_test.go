@@ -32,8 +32,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
-// rangeableDocIDsAtLeast returns every docID whose value is >= v in a
-// RoaringSetRange bucket.
 func rangeableDocIDsAtLeast(t *testing.T, b *lsmkv.Bucket, v int64) []uint64 {
 	t.Helper()
 	reader := b.ReaderRoaringSetRange()

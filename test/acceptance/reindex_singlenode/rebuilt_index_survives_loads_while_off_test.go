@@ -34,8 +34,6 @@ const (
 	indexOffObjects   = 25
 )
 
-// Deleting an index while its tenant is inactive reaches the shard only when
-// it loads: every load serves the objects and opens no folder of that index.
 func TestRebuiltIndexSurvivesShardLoadsWhileTheIndexIsOff(t *testing.T) {
 	ctx := context.Background()
 

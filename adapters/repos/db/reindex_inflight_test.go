@@ -27,7 +27,6 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
-// reindexTaskOn is a reindex task of collection in status, with one unit on shard.
 func reindexTaskOn(t *testing.T, collection, shard string, status distributedtask.TaskStatus) *distributedtask.Task {
 	t.Helper()
 	raw, err := json.Marshal(ReindexTaskPayload{MigrationType: ReindexTypeEnableFilterable, Collection: collection, Properties: []string{"foo"}})
@@ -41,8 +40,7 @@ func reindexTaskOn(t *testing.T, collection, shard string, status distributedtas
 	}
 }
 
-// The check never sees the task's status, so the cancel it names has to
-// carry the condition under which the API accepts one.
+// The check never sees the task's status, so its cancel hint must carry the API's condition.
 func TestReindexInFlightError(t *testing.T) {
 	err := reindexInFlightError(`shard "shard1" (collection "MyClass")`)
 	require.True(t, errors.Is(err, entitiesbackup.ErrBackupBlockedByInFlightReindex))
@@ -56,8 +54,6 @@ func TestReindexInFlightError(t *testing.T) {
 	require.Contains(t, err.Error(), "refuses for about a second, so retry")
 }
 
-// A halt for a backup or a replica move refuses while a task this node applied
-// still builds on the shard.
 func TestShard_HaltForTransfer_RefusesWhileReindexRunsHere(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -101,7 +97,6 @@ func TestShard_HaltForTransfer_RefusesWhileReindexRunsHere(t *testing.T) {
 	}
 }
 
-// A replica move waits out a reindex on the shard, in both snapshot modes.
 func TestReplicaSnapshotDefersForAReindexOnTheShard(t *testing.T) {
 	for _, mode := range []struct {
 		name         string

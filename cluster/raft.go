@@ -93,18 +93,15 @@ func (s *Raft) LocalTaskStatuses(namespace, shard string) []distributedtask.Task
 	return s.store.LocalTaskStatuses(namespace, shard)
 }
 
-// SetDistributedTaskStateListener is called once at startup. A change applied
-// before it is set reaches no listener, and every shard load makes up for it.
+// A change applied before this is set reaches no listener; every shard load makes up for it.
 func (s *Raft) SetDistributedTaskStateListener(l distributedtask.StateListener) {
 	s.store.distributedTasksManager.SetStateListener(l)
 }
 
-// ShardTaskStates reads this node's FSM.
 func (s *Raft) ShardTaskStates(namespace, collection, shard, node string) []distributedtask.ShardTaskState {
 	return s.store.distributedTasksManager.ShardTaskStates(namespace, collection, shard, node)
 }
 
-// LocalTaskRunning reads this node's FSM.
 func (s *Raft) LocalTaskRunning(namespace, collection string) bool {
 	return s.store.distributedTasksManager.LocalTaskRunning(namespace, collection)
 }

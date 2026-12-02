@@ -44,8 +44,6 @@ func (c *genCluster) buildFolder(root, shard, indexType string, gen uint64) stri
 		reindexBucketName(genProp, indexType, gen))
 }
 
-// unprepend turns the oldest segment of dir back into the .tmp files a prepend
-// leaves when it crashes before its rename.
 func unprepend(t *testing.T, dir string) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
@@ -115,8 +113,6 @@ func unitStatus(t *testing.T, c *genCluster, unit string) distributedtask.UnitSt
 	return tasks[ReindexNamespace][0].Units[unit].Status
 }
 
-// A node crashes at each point of a run and restarts from its files and its
-// own log; the run finishes and every replica answers exactly.
 func TestReindexGenerationCrash_Points(t *testing.T) {
 	unit2 := MigrationUnitID("t1", "node2")
 	for _, point := range []struct {
@@ -191,8 +187,6 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 	}
 }
 
-// A unit's completion lands late on a replica that crashed or lost the reply,
-// and the replica's build is kept and stays exact.
 func TestReindexGenerationCrash_LateCompletion(t *testing.T) {
 	unit2 := MigrationUnitID("t1", "node2")
 	for _, tc := range []struct {
@@ -310,15 +304,12 @@ func recoveredPanics(n *genNode, value string) int {
 	return count
 }
 
-// A panicking unit fails the run once, instead of panicking again on every relaunch, and
-// its panic reaches GoWrapper, which reports it to Sentry.
 func TestReindexGenerationCrash_PanickingUnitFails(t *testing.T) {
 	// The integration job re-raises recovered panics, which would crash the binary.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	const startPanic = "start claim panicked"
 	for _, tc := range []struct {
-		name string
-		// failurePanics panics the FAILED write too, so nothing is recorded.
+		name          string
 		failurePanics bool
 		// terminate ends the handle before the unit panics, which also stops the FAILED write.
 		terminate bool
@@ -373,8 +364,6 @@ func TestReindexGenerationCrash_PanickingUnitFails(t *testing.T) {
 	}
 }
 
-// A unit of a run that took over a dead run's generation starts only once its
-// folder was staged, so the dead run's folder never survives into its build.
 func TestReindexGenerationCrash_StartAfterStaging(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	c.addTenants("t1", "t2")
@@ -386,7 +375,7 @@ func TestReindexGenerationCrash_StartAfterStaging(t *testing.T) {
 	require.NoError(t, err)
 	c.waitSwitched(id, "t1")
 	c.awaitHeld(genCompleted, aboutUnit(unit), 1)
-	held := c.nodes[0].shard("t2").acquireView() // holds off the retire of the dead run's folder
+	held := c.nodes[0].shard("t2").acquireView()
 	require.NoError(t, c.cancel(id))
 	releaseT2()
 	next, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
@@ -409,8 +398,6 @@ func TestReindexGenerationCrash_StartAfterStaging(t *testing.T) {
 	c.requireReads("t2", genReads{0, 3, 0, 3}, "t2 after the takeover")
 }
 
-// After a restart each shard of a single-tenant run keeps its folder only if
-// its own unit started.
 func TestReindexGenerationCrash_UnitStartedPerShard(t *testing.T) {
 	o := genDefaultOpts()
 	o.singleTenantShards = 2
@@ -449,8 +436,7 @@ func TestReindexGenerationCrash_UnitStartedPerShard(t *testing.T) {
 	}
 }
 
-// A rangeable build gets its in-memory structure after its last prepend, and
-// a relaunch reopens it without, so its next prepend is not refused.
+// A relaunch reopens without the in-memory structure, so its next prepend is not refused.
 func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	o := genDefaultOpts()
 	o.rangeableInMemory = true
@@ -465,7 +451,7 @@ func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	release := c.holdUnit(genCompleted, unit)
 	id, err := c.submit(ReindexTypeEnableRangeable, "")
 	require.NoError(t, err)
-	c.awaitHeld(genCompleted, aboutUnit(unit), 1) // the relaunch's, in the same process
+	c.awaitHeld(genCompleted, aboutUnit(unit), 1)
 	staged := func(n *genNode) *stagedBuild {
 		builds := n.shard("t1").loadView().staged
 		require.Len(t, builds, 1)
@@ -486,7 +472,6 @@ func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	require.True(t, b.RangeableServesFromMemory())
 }
 
-// pressuredAllocChecker refuses the rebuild's allocation, as memory pressure does, once released.
 type pressuredAllocChecker struct {
 	memwatch.AllocChecker
 	entered, release chan struct{}

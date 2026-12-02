@@ -256,7 +256,6 @@ func (ReindexDetector) CheckPropertyUpdate(className, propertyName, indexOff str
 	return nil
 }
 
-// IndexOffOfRun admits turning off an index a partial run builds, which then serves no tenant.
 func IndexOffOfRun(indexOff string) func(*ReindexRun) bool {
 	if indexOff == "" {
 		return nil

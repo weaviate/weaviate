@@ -64,8 +64,7 @@ func TestFinalizeLegacyMigrations(t *testing.T) {
 		edit        func(t *testing.T, lsm, tracker string)
 		wantErr     string
 		wantTracker bool
-		// fix repairs the state for a second load, which must serve every object.
-		fix func(t *testing.T, lsm string, class *models.Class)
+		fix         func(t *testing.T, lsm string, class *models.Class)
 	}{
 		{name: "map to blockmax", code: StrategyCodeSearchableMapToBlockmax, props: []string{"title"}, markers: finished},
 		{name: "repair filterable", code: StrategyCodeFilterableRoaringsetRefresh, props: []string{"title"}, markers: finished},
@@ -177,8 +176,6 @@ func TestFinalizeLegacyMigrations(t *testing.T) {
 	}
 }
 
-// The folder kept for an index turned off holds data from before it went off.
-// A later enable run serves its own generation, and the next load deletes the folder.
 func TestLegacyKeptFolderIsNotServedAfterReEnable(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
 	n := c.nodes[0]
@@ -231,7 +228,6 @@ func plantLegacyTracker(t *testing.T, lsm string, code MigrationStrategyCode, ge
 	return tracker
 }
 
-// requireLegacyFinalized checks a loaded shard, then shuts it down.
 func requireLegacyFinalized(t *testing.T, shard *Shard, class *models.Class, code MigrationStrategyCode,
 	props []string, wantTracker, indexOff bool,
 ) {

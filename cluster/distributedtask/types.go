@@ -297,7 +297,6 @@ type ConflictDetector interface {
 // applying the same log entry reaches the same decision.
 type SchemaMutationDetector interface {
 	// Every method's existingTasks is pre-filtered to className: tasks on a known other collection are dropped.
-	// indexOff names the index type an update only turns off, and is empty for any other update.
 	CheckPropertyUpdate(className, propertyName, indexOff string, existingTasks []*Task) error
 
 	// CheckClassMutation is called under [Manager.mu] from the schema FSM's
@@ -317,7 +316,6 @@ type SchemaMutationDetector interface {
 // CutoverOutcome judges a run's cutover write: did it land, may it still land. Called under [Manager.mu].
 type CutoverOutcome interface {
 	CutoverLanded(task *Task, classLive func(collection string) map[string]map[string]uint64) bool
-	// CheckMigrationPropertyUpdate admits a write that names run's generation; 0 names a run without one.
 	CheckMigrationPropertyUpdate(className, propertyName string, gen uint64, run *Task) error
 }
 
@@ -670,7 +668,6 @@ type Task struct {
 	// (no OnGroupCompleted to ack).
 	PostCompletionAcks map[string]PostCompletionAck `json:"postCompletionAcks,omitempty"`
 
-	// Summary replaces Units once the end rules compact an ended task.
 	Summary *UnitSummary `json:"summary,omitempty"`
 }
 
@@ -756,7 +753,6 @@ func (t *Task) updateUnit(u *Unit, write func()) {
 func (t *Task) forgetGroups(groups []string) {
 	for _, group := range groups {
 		_, decided := t.SwapDecidedGroups[group]
-		// Compaction, born tenants and takeovers leave switched groups without units.
 		delete(t.SwapDecidedGroups, group)
 		if !t.hasGroup(group) {
 			continue
@@ -861,7 +857,6 @@ func (t *Task) GroupSwapDecided(groupID string) bool {
 	return ok
 }
 
-// AllGroupsSwapDecided ignores switched groups without units, such as born tenants.
 func (t *Task) AllGroupsSwapDecided() bool {
 	return t.decidedWithUnits == t.groupCount
 }

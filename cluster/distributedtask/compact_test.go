@@ -220,7 +220,6 @@ func allocatedBytes(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// A tenant delete writes an ended task's switched set while a backup encodes its copy.
 func TestManager_LocalEndedTasksSharesNoSwitchedSet(t *testing.T) {
 	m := newCompactTestManager()
 	addCompactTestTask(t, m, "reindex", "T", `{"collection":"C","generation":1}`, true, spec("u1", "g1", "n1"), spec("u2", "g2", "n1"))

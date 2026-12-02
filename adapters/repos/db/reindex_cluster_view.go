@@ -32,7 +32,7 @@ var reindexIndexTypes = []string{indexTypeFilterable, indexTypeSearchable, index
 type reindexBuildTarget struct {
 	migrationType ReindexMigrationType
 	indexTypes    []string
-	tokenization  string // empty keeps the property's
+	tokenization  string
 	blockmax      bool
 	enable        bool
 }
@@ -72,10 +72,7 @@ type reindexPropView struct {
 	staged       []reindexStaged
 }
 
-// computeReindexView maps each property with a generation to what it serves.
-// An index serves the highest of the class's live generation and the
-// generation of every task that switched this shard, with the winner's
-// settings. A running task with an unswitched unit here is staged.
+// The highest generation wins, from Live or any task that switched this shard.
 func computeReindexView(class *models.Class, live map[string]map[string]uint64,
 	tasks []distributedtask.ShardTaskState,
 ) (map[string]reindexPropView, error) {
@@ -195,10 +192,7 @@ func (db *DB) reindexTaskStateSource() ReindexTaskStateSource {
 	return db.reindexTaskStates
 }
 
-// readReindexView reads the shard's tasks, then the live generations, then the
-// class. A full run writes Live and the class settings in its flip before its
-// task goes, so this order never misses both the task and what it flipped. A
-// DB not wired to cluster state has no view.
+// Tasks are read first: a flip writes Live and the class before its task goes.
 func (s *Shard) readReindexView() (*models.Class, map[string]reindexPropView, error) {
 	src := s.index.db.reindexTaskStateSource()
 	if src == nil {

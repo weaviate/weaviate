@@ -41,7 +41,7 @@ import (
 )
 
 type fakeSchemaGetter struct {
-	mu         sync.RWMutex // lets a test swap a class or live while a refresh loop reads them
+	mu         sync.RWMutex
 	schema     schema.Schema
 	shardState *sharding.State
 	live       map[string]map[string]map[string]uint64

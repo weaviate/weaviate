@@ -21,23 +21,18 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
-// TaskRules shapes a namespace's tasks inside the applies. Its methods must be
-// pure functions of their arguments, so every replica reaches the same result.
+// TaskRules methods must be pure functions of their arguments, so every replica reaches the same result.
 type TaskRules interface {
-	// Admit may rewrite the task before AddTask stores it, and names the ended task it takes over.
 	Admit(task *Task, existing []*Task, live map[string]map[string]uint64) (takesOver *Task, err error)
 	Ended(task *Task, existing []*Task) EndRuling
-	// IndexOff returns the live generation that turns a property's index off for every tenant, and what it covers.
 	IndexOff(collection, property, indexType string, existing []*Task, classLive map[string]map[string]uint64,
 	) (live uint64, covered EndRuling)
 	BornSwitched(task *Task) bool
-	// Units lists the units of a task submitted without any, from the sharding state at the task's log index,
-	// in an order that never follows a map, so every replica stores the same task. A switched group gets none.
+	// Units must never follow map order, so every replica stores the same task.
 	Units(header TaskHeader, state *sharding.State, switched map[string]time.Time) ([]UnitSpec, error)
 }
 
-// SwitchedByView is a header whose decisions every replica serves from its own
-// view, so a decision owes no swap.
+// SwitchedByView decisions are served from each replica's own view, so a decision owes no swap.
 type SwitchedByView interface {
 	SwitchedByView() bool
 }
@@ -53,7 +48,6 @@ type EndRuling struct {
 	Remove  []*Task
 }
 
-// TakeOver keeps the switched groups of the run it replaces; Units then builds none for them.
 func (t *Task) TakeOver(kept *Task) {
 	if len(kept.SwapDecidedGroups) == 0 {
 		return
@@ -71,7 +65,6 @@ func (t *Task) SetHeader(payload []byte, header TaskHeader) {
 
 func byVersion(a, b *Task) int { return cmp.Compare(a.Version, b.Version) }
 
-// applyEndRulesWithLock runs once per apply that can end a task, before the lock is released.
 func (m *Manager) applyEndRulesWithLock() {
 	for namespace := range m.taskRules {
 		var ended []*Task
@@ -135,7 +128,6 @@ func (m *Manager) TurnIndexOff(collection, property, indexType string) uint64 {
 	return live
 }
 
-// MarkTenantsBornSwitched switches new tenants in running tasks whose rules say they hold nothing to build.
 func (m *Manager) MarkTenantsBornSwitched(collection string, tenants []string) {
 	defer m.fireStates()
 	m.mu.Lock()
@@ -158,9 +150,7 @@ func (m *Manager) MarkTenantsBornSwitched(collection string, tenants []string) {
 	}
 }
 
-// StateListener hears every change to what a task makes shards serve. Nil
-// groups means every shard of the collection. It runs after the apply
-// released the Manager's lock.
+// StateListener runs after the apply released the Manager's lock.
 type StateListener func(namespace string, header TaskHeader, groups []string)
 
 func (m *Manager) SetStateListener(l StateListener) {
@@ -191,7 +181,6 @@ func (m *Manager) fireStates() {
 	}
 }
 
-// ShardTaskState is one task as one shard replica sees it.
 type ShardTaskState struct {
 	TaskDescriptor
 	Status                              TaskStatus
@@ -199,7 +188,6 @@ type ShardTaskState struct {
 	Switched, HasUnit, LocalUnitStarted bool
 }
 
-// ShardTaskStates decodes no payload and copies no unit map.
 func (m *Manager) ShardTaskStates(namespace, collection, shard, node string) []ShardTaskState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
