@@ -38,7 +38,7 @@ import (
 	"github.com/weaviate/weaviate/entities/versioned"
 )
 
-const FindObjectFn = "func(context.Context, string, strfmt.UUID, " +
+const FindObjectFn = "func(context.Context, string, string, strfmt.UUID, " +
 	"search.SelectProperties, additional.Properties, string) (*search.Result, error)"
 
 type fakeSchemaManager struct {
