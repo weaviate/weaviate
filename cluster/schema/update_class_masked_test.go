@@ -63,46 +63,30 @@ func TestSchemaManager_UpdateClass_FieldMask(t *testing.T) {
 		wantEF      int
 		wantProps   int
 		wantFlag    bool
-		wantVectorB string
 	}{
 		{
 			name:   "flag mask keeps newer settings",
 			stale:  func(c *models.Class) { c.InvertedIndexConfig.UsingBlockMaxWAND = true },
 			fields: []string{flag},
-			wantK1: 1.9, wantEF: 777, wantProps: 1, wantFlag: true, wantVectorB: "hnsw",
+			wantK1: 1.9, wantEF: 777, wantProps: 1, wantFlag: true,
 		},
 		{
 			name:        "flag mask applies after a property was added",
 			addProperty: true,
 			stale:       func(c *models.Class) { c.InvertedIndexConfig.UsingBlockMaxWAND = true },
 			fields:      []string{flag},
-			wantK1:      1.9, wantEF: 777, wantProps: 2, wantFlag: true, wantVectorB: "hnsw",
-		},
-		{
-			name: "marker mask keeps newer settings on the other vector",
-			stale: func(c *models.Class) {
-				b := c.VectorConfig["b"]
-				c.VectorConfig["b"] = models.VectorConfig{VectorIndexType: "none", Vectorizer: b.Vectorizer}
-			},
-			fields: []string{command.ClassFieldVectorConfig("b")},
-			wantK1: 1.9, wantEF: 777, wantProps: 1, wantVectorB: "none",
+			wantK1:      1.9, wantEF: 777, wantProps: 2, wantFlag: true,
 		},
 		{
 			name:   "nil mask replaces the class",
 			stale:  func(c *models.Class) { c.InvertedIndexConfig.UsingBlockMaxWAND = true },
-			wantK1: 1.2, wantEF: 100, wantProps: 1, wantFlag: true, wantVectorB: "hnsw",
+			wantK1: 1.2, wantEF: 100, wantProps: 1, wantFlag: true,
 		},
 		{
 			name:    "unknown field is refused",
 			stale:   func(c *models.Class) { c.Description = "stale" },
 			fields:  []string{"description"},
 			wantErr: `unknown class field "description"`,
-		},
-		{
-			name:    "masked removal of a live vector is refused",
-			stale:   func(c *models.Class) { delete(c.VectorConfig, "b") },
-			fields:  []string{command.ClassFieldVectorConfig("b")},
-			wantErr: `missing config for vector "b"`,
 		},
 	}
 	for _, tt := range tests {
@@ -138,7 +122,6 @@ func TestSchemaManager_UpdateClass_FieldMask(t *testing.T) {
 				require.Equal(t, tt.wantK1, c.InvertedIndexConfig.Bm25.K1)
 				require.Equal(t, tt.wantFlag, c.InvertedIndexConfig.UsingBlockMaxWAND)
 				require.Equal(t, tt.wantEF, efOf(t, c, "a"))
-				require.Equal(t, tt.wantVectorB, c.VectorConfig["b"].VectorIndexType)
 				require.Len(t, c.Properties, tt.wantProps)
 			}
 		})

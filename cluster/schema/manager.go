@@ -751,25 +751,13 @@ func mergeMaskedClass(current, payload *models.Class, fields []string) (*models.
 		return nil, fmt.Errorf("copy class %q: %w", current.Class, err)
 	}
 	for _, field := range fields {
-		if field == command.ClassFieldUsingBlockMaxWAND {
-			if payload.InvertedIndexConfig == nil || merged.InvertedIndexConfig == nil {
-				return nil, fmt.Errorf("class field %q: no inverted index config", field)
-			}
-			merged.InvertedIndexConfig.UsingBlockMaxWAND = payload.InvertedIndexConfig.UsingBlockMaxWAND
-			continue
-		}
-		name, ok := command.VectorConfigOfClassField(field)
-		if !ok {
+		if field != command.ClassFieldUsingBlockMaxWAND {
 			return nil, fmt.Errorf("unknown class field %q", field)
 		}
-		if cfg, ok := payload.VectorConfig[name]; ok {
-			if merged.VectorConfig == nil {
-				merged.VectorConfig = map[string]models.VectorConfig{}
-			}
-			merged.VectorConfig[name] = cfg
-		} else {
-			delete(merged.VectorConfig, name)
+		if payload.InvertedIndexConfig == nil || merged.InvertedIndexConfig == nil {
+			return nil, fmt.Errorf("class field %q: no inverted index config", field)
 		}
+		merged.InvertedIndexConfig.UsingBlockMaxWAND = payload.InvertedIndexConfig.UsingBlockMaxWAND
 	}
 	return merged, nil
 }

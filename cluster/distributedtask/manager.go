@@ -568,7 +568,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	// closes the multi-node parallel-submit race the REST handler's
 	// per-node submit lock cannot cover (#10675 family,
 	// parallel-migration bug). The detector must be a pure function
-	// of (newHeader, existingTasks) — see the ConflictDetector
+	// of (newHeader, newPayload, existingTasks) — see the ConflictDetector
 	// godoc on the FSM-determinism contract.
 	header := m.headerFor(r.Namespace, r.Payload)
 	if cd, ok := m.conflictDetectors[r.Namespace]; ok && cd != nil {
@@ -580,7 +580,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		for _, t := range m.tasks[r.Namespace] {
 			existing = append(existing, t)
 		}
-		if err := cd.CheckConflict(header, existing); err != nil {
+		if err := cd.CheckConflict(header, r.Payload, existing); err != nil {
 			// Wrap the permanent-rejection sentinel (see [ErrTaskConflict]) so
 			// the REST submit path classifies this as 409, not 500.
 			return wrapPermanent(ErrTaskConflict,

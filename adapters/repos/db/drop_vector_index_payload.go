@@ -542,17 +542,17 @@ func ExtractDropVectorIndexTaskTargets(payload []byte) (collection string, targe
 
 var _ distributedtask.HeaderDecoder = (*DropVectorIndexDetector)(nil)
 
-type dropVectorIndexTaskHeader struct {
-	*DropVectorIndexTaskPayload
-}
+type dropVectorIndexTaskHeader string
 
-func (h dropVectorIndexTaskHeader) Collection() string {
-	return h.DropVectorIndexTaskPayload.Collection
-}
+func (h dropVectorIndexTaskHeader) Collection() string { return string(h) }
 
-func (h dropVectorIndexTaskHeader) VisiblePayload() map[string]any {
+func (h dropVectorIndexTaskHeader) VisiblePayload(payload []byte) map[string]any {
+	p, err := decodeDropVectorIndexPayload(payload)
+	if err != nil {
+		return map[string]any{}
+	}
 	return visibleFields(DropVectorIndexTaskPayload{
-		Collection: h.DropVectorIndexTaskPayload.Collection, OpID: h.OpID, DropEpochID: h.DropEpochID, VerifyOnly: h.VerifyOnly,
+		Collection: p.Collection, OpID: p.OpID, DropEpochID: p.DropEpochID, VerifyOnly: p.VerifyOnly,
 	}, DropVectorIndexTaskVisiblePayloadFields)
 }
 
@@ -565,5 +565,5 @@ func (*DropVectorIndexDetector) DecodeHeader(payload []byte) (distributedtask.Ta
 	if err != nil {
 		return nil, err
 	}
-	return dropVectorIndexTaskHeader{p}, nil
+	return dropVectorIndexTaskHeader(p.Collection), nil
 }

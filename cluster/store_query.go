@@ -41,7 +41,7 @@ func (st *Store) leaderReadReady() error {
 
 func (st *Store) Query(req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
 	st.log.WithFields(logrus.Fields{"type": req.Type, "type_name": req.Type.String()}).Debug("server.query")
-	if req.Type == cmd.QueryRequest_TYPE_DISTRIBUTED_TASK_LIST || req.Type == cmd.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS {
+	if req.Type == cmd.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS {
 		if err := st.leaderReadReady(); err != nil {
 			return &cmd.QueryResponse{}, err
 		}

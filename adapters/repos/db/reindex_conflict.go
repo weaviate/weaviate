@@ -75,7 +75,7 @@ type ReindexDetector struct{}
 // of the same collection conflict, regardless of which bucket type
 // they primarily write to. See [typesConflictReason] for the
 // rationale.
-func (ReindexDetector) CheckConflict(newHeader distributedtask.TaskHeader, existingTasks []*distributedtask.Task) error {
+func (ReindexDetector) CheckConflict(newHeader distributedtask.TaskHeader, _ []byte, existingTasks []*distributedtask.Task) error {
 	h, ok := newHeader.(ReindexTaskHeader)
 	if !ok {
 		return fmt.Errorf("new reindex task has no reindex header")

@@ -27,7 +27,6 @@ type fakeClassUpdater struct {
 	updateErr   error // returned by every UpdateClassInternal
 	updateCalls int
 	updated     *models.Class
-	fields      []string
 }
 
 func (f *fakeClassUpdater) ReadOnlyClass(string) *models.Class {
@@ -42,13 +41,12 @@ func (f *fakeClassUpdater) ReadOnlyClass(string) *models.Class {
 	return &cp
 }
 
-func (f *fakeClassUpdater) UpdateClassInternal(_ context.Context, _ string, updated *models.Class, field string, more ...string) error {
+func (f *fakeClassUpdater) UpdateClassInternal(_ context.Context, _ string, updated *models.Class) error {
 	f.updateCalls++
 	if f.updateErr != nil {
 		return f.updateErr
 	}
 	f.updated = updated
-	f.fields = append([]string{field}, more...)
 	return nil
 }
 
@@ -59,20 +57,17 @@ func droppedCfg() models.VectorConfig {
 func TestRemoveDroppedVectorConfig(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("removes the dropped entries and keeps the rest", func(t *testing.T) {
+	t.Run("removes the dropped entry and keeps the rest", func(t *testing.T) {
 		up := &fakeClassUpdater{class: &models.Class{Class: "C", VectorConfig: map[string]models.VectorConfig{
-			"drop":  droppedCfg(),
-			"drop2": droppedCfg(),
-			"keep":  {VectorIndexType: "hnsw"},
+			"drop": droppedCfg(),
+			"keep": {VectorIndexType: "hnsw"},
 		}}}
 		f := &schemaVectorConfigFinalizer{mgr: up}
 
-		require.NoError(t, f.RemoveDroppedVectorConfig(ctx, "C", []string{"drop2", "drop"}))
+		require.NoError(t, f.RemoveDroppedVectorConfig(ctx, "C", []string{"drop"}))
 		require.Equal(t, 1, up.updateCalls)
 		require.NotContains(t, up.updated.VectorConfig, "drop")
-		require.NotContains(t, up.updated.VectorConfig, "drop2")
 		require.Contains(t, up.updated.VectorConfig, "keep")
-		require.Equal(t, []string{"vectorConfig/drop", "vectorConfig/drop2"}, up.fields)
 	})
 
 	t.Run("case-differing sibling is a different vector; its marker stays", func(t *testing.T) {
@@ -89,7 +84,6 @@ func TestRemoveDroppedVectorConfig(t *testing.T) {
 		require.Equal(t, 1, up.updateCalls)
 		require.NotContains(t, up.updated.VectorConfig, "drop")
 		require.Contains(t, up.updated.VectorConfig, "Drop", "the sibling's marker must survive")
-		require.Equal(t, []string{"vectorConfig/drop"}, up.fields)
 	})
 
 	t.Run("no-change is an idempotent no-op (entry already gone)", func(t *testing.T) {

@@ -51,8 +51,7 @@ func (s *Raft) UpdateClass(ctx context.Context, cls *models.Class, _ *sharding.S
 	return s.updateClass(ctx, cls, append([]string{field}, more...))
 }
 
-// ReplaceClass has one caller, the REST update. Any other writer builds its class
-// from a local read, which would revert newer fields, so it uses UpdateClass.
+// Only the REST update and drop-vector replace the class: one built from a local read reverts newer fields.
 func (s *Raft) ReplaceClass(ctx context.Context, cls *models.Class, _ *sharding.State) (uint64, error) {
 	return s.updateClass(ctx, cls, nil)
 }

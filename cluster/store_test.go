@@ -1728,13 +1728,13 @@ func namesExclusionCollection([]byte) (string, bool) { return exclusionCollectio
 
 type collectionHeader string
 
-func (h collectionHeader) Collection() string             { return string(h) }
-func (h collectionHeader) VisiblePayload() map[string]any { return nil }
+func (h collectionHeader) Collection() string                   { return string(h) }
+func (h collectionHeader) VisiblePayload([]byte) map[string]any { return nil }
 
 // decodeCollection is a detector that only supplies headers, refusing nothing.
 type decodeCollection func([]byte) (string, bool)
 
-func (d decodeCollection) CheckConflict(distributedtask.TaskHeader, []*distributedtask.Task) error {
+func (d decodeCollection) CheckConflict(distributedtask.TaskHeader, []byte, []*distributedtask.Task) error {
 	return nil
 }
 

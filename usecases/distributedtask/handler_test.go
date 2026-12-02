@@ -270,7 +270,7 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 	}
 }
 
-// A caller without tenant read gets the header's visible fields, and its listing decodes no payload.
+// A caller without tenant read gets only the visible payload fields, and a reindex listing decodes no payload.
 func TestHandler_RedactedPayloadComesFromTheHeader(t *testing.T) {
 	padding := strings.Repeat("x", 50<<20)
 	for _, tc := range []struct {
@@ -364,11 +364,11 @@ type collectionHeader struct {
 
 func (h collectionHeader) Collection() string { return h.Name }
 
-func (h collectionHeader) VisiblePayload() map[string]any {
+func (h collectionHeader) VisiblePayload([]byte) map[string]any {
 	return map[string]any{"collection": h.Name, "migrationType": h.MigrationType}
 }
 
-func (collectionDecoder) CheckConflict(distributedtask.TaskHeader, []*distributedtask.Task) error {
+func (collectionDecoder) CheckConflict(distributedtask.TaskHeader, []byte, []*distributedtask.Task) error {
 	return nil
 }
 

@@ -170,7 +170,7 @@ const redactedError = "hidden: requires read permission on the collection's tena
 
 func visiblePayload(task *distributedtask.Task) map[string]any {
 	if header := task.Header(); header != nil {
-		return header.VisiblePayload()
+		return header.VisiblePayload(task.Payload)
 	}
 	return map[string]any{}
 }

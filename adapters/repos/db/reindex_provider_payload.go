@@ -28,7 +28,7 @@ type ReindexTaskHeader struct {
 
 func (h ReindexTaskHeader) Collection() string { return h.ReindexTaskPayload.Collection }
 
-func (h ReindexTaskHeader) VisiblePayload() map[string]any {
+func (h ReindexTaskHeader) VisiblePayload([]byte) map[string]any {
 	return visibleFields(ReindexTaskPayload{
 		MigrationType: h.MigrationType, Collection: h.ReindexTaskPayload.Collection,
 		TargetTokenization: h.TargetTokenization, OriginalTokenization: h.OriginalTokenization,

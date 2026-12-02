@@ -60,11 +60,10 @@ func TestClassWriteFieldsReachTheLeader(t *testing.T) {
 		{
 			name: "update sends its fields",
 			write: func(srv *Raft) error {
-				_, err := srv.UpdateClass(context.Background(), cls, nil,
-					cmd.ClassFieldUsingBlockMaxWAND, cmd.ClassFieldVectorConfig("v"))
+				_, err := srv.UpdateClass(context.Background(), cls, nil, cmd.ClassFieldUsingBlockMaxWAND)
 				return err
 			},
-			wantFields: []string{cmd.ClassFieldUsingBlockMaxWAND, cmd.ClassFieldVectorConfig("v")},
+			wantFields: []string{cmd.ClassFieldUsingBlockMaxWAND},
 		},
 		{
 			name: "replace sends none",

@@ -130,11 +130,11 @@ type SchedulerNotifier interface {
 type TaskHeader interface {
 	Collection() string
 	// VisiblePayload returns the payload fields a caller without tenant read may see.
-	VisiblePayload() map[string]any
+	VisiblePayload(payload []byte) map[string]any
 }
 
 // HeaderDecoder is implemented by the detector whose checks read the header, so the two cannot be registered apart. DecodeHeader must be a pure function of the payload.
-// The Manager derives the header when a task copy enters memory (add, restore, receive). Its checks and the reindex readers read the header; drop-vector readers still decode the payload.
+// The Manager derives the header when a task copy enters memory (add, restore, receive). The reindex checks and readers read the header; drop-vector decodes the payload.
 type HeaderDecoder interface {
 	DecodeHeader(payload []byte) (TaskHeader, error)
 	// DecodeCollection reads only the header's collection, for a propose that needs nothing else.
@@ -274,7 +274,7 @@ type Provider interface {
 // the conflict error to the originating client.
 //
 // FSM-determinism contract: CheckConflict MUST be a pure function of
-// (newHeader, existingTasks). It must not read mutable process state
+// (newHeader, newPayload, existingTasks). It must not read mutable process state
 // (clocks, network, schema, RNG) — different nodes applying the same
 // log entry must reach the same accept/reject decision.
 type ConflictDetector interface {
@@ -283,7 +283,7 @@ type ConflictDetector interface {
 	// namespace-scoped task list at apply time. Return a non-nil error
 	// to reject the new task; the error propagates back to the
 	// AddDistributedTask caller.
-	CheckConflict(newHeader TaskHeader, existingTasks []*Task) error
+	CheckConflict(newHeader TaskHeader, newPayload []byte, existingTasks []*Task) error
 	HeaderDecoder
 }
 

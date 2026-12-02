@@ -61,18 +61,6 @@ func TestClassWritesNameTheirFields(t *testing.T) {
 			},
 			wantFields: []string{command.ClassFieldUsingBlockMaxWAND},
 		},
-		{
-			name: "drop-vector marker sends its vector",
-			write: func(t *testing.T) *fakeSchemaManager {
-				h, fake, _ := newDropVectorHandler(t, classWithVectors(map[string]models.VectorConfig{
-					"foo": {VectorIndexType: "hnsw"},
-				}))
-				expectClassWrites(fake)
-				require.NoError(t, h.DeleteClassVectorIndex(context.Background(), nil, "C", "foo"))
-				return fake
-			},
-			wantFields: []string{command.ClassFieldVectorConfig("foo")},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,9 +81,9 @@ func expectClassWrites(fake *fakeSchemaManager) {
 	fake.On("UpdateClass", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 }
 
-// A whole-class replace reverts every field changed since its payload was read,
-// so only the REST update, whose payload is the user's class, may send one.
-func TestOnlyRESTReplacesTheWholeClass(t *testing.T) {
+// A whole-class replace reverts every field changed since its payload was read, so only
+// the REST update, whose payload is the user's class, and drop-vector's writes send one.
+func TestOnlyKnownCallersReplaceTheWholeClass(t *testing.T) {
 	type call struct{ file, fn string }
 	const thisPackage = "usecases/schema"
 	var replaceCalls, emptyFieldCalls []call
@@ -157,8 +145,14 @@ func TestOnlyRESTReplacesTheWholeClass(t *testing.T) {
 		return nil
 	}))
 
-	require.Equal(t, []call{{"usecases/schema/class.go", "Handler.updateClass"}}, replaceCalls)
-	require.Equal(t, []call{{"usecases/schema/class.go", "Handler.UpdateClass"}}, emptyFieldCalls)
+	require.ElementsMatch(t, []call{
+		{"usecases/schema/class.go", "Handler.updateClass"},
+		{"usecases/schema/property.go", "Handler.DeleteClassVectorIndex"},
+	}, replaceCalls)
+	require.ElementsMatch(t, []call{
+		{"usecases/schema/class.go", "Handler.UpdateClass"},
+		{"usecases/schema/class.go", "ReplaceClassInternal"},
+	}, emptyFieldCalls)
 }
 
 func funcName(fn *ast.FuncDecl) string {

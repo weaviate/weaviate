@@ -32,8 +32,8 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
-// A quiet new leader refuses task lists until a query starts its catch-up, so each caller retries.
-func TestTaskListCallersRetryANewLeadersRefusal(t *testing.T) {
+// A quiet new leader refuses task lists until a query starts its catch-up, so GET /v1/tasks retries.
+func TestTaskListRetriesANewLeadersRefusal(t *testing.T) {
 	notCaughtUp := fmt.Errorf("%w: catching up", types.ErrFSMNotCaughtUp)
 	tasks := map[string][]*distributedtask.Task{db.DropVectorIndexNamespace: {{
 		Namespace:      db.DropVectorIndexNamespace,
@@ -41,38 +41,19 @@ func TestTaskListCallersRetryANewLeadersRefusal(t *testing.T) {
 		Payload:        mustDropPayload(t, "C", "v1"),
 		Status:         distributedtask.TaskStatusStarted,
 	}}}
-	for _, tc := range []struct {
-		name string
-		call func(t *testing.T, refusals *atomic.Int32)
-	}{
-		{name: "GET /v1/tasks", call: func(t *testing.T, refusals *atomic.Int32) {
-			authorizer := authorization.NewMockAuthorizer(t)
-			authorizer.EXPECT().Authorize(mock.Anything, mock.Anything, authorization.READ, authorization.Cluster()).Return(nil)
-			api := &operations.WeaviateAPI{}
-			setupDistributedTasksHandlers(api, authorizer, fakeTaskLister{tasks: tasks, err: notCaughtUp, refusals: refusals})
-			resp := api.DistributedTasksDistributedTasksGetHandler.Handle(
-				distributed_tasks.DistributedTasksGetParams{HTTPRequest: httptest.NewRequest("GET", "/v1/tasks", nil)},
-				&models.Principal{Username: "cluster-reader"})
-			ok, isOK := resp.(*distributed_tasks.DistributedTasksGetOK)
-			require.True(t, isOK, "got %T", resp)
-			require.Len(t, ok.Payload[db.DropVectorIndexNamespace], 1)
-		}},
-		{name: "re-issued vector index DELETE", call: func(t *testing.T, refusals *atomic.Int32) {
-			enq := &dropVectorIndexEnqueuer{clusterService: &fakeClusterDropClient{
-				tasks: tasks, listErr: notCaughtUp, listRefusals: refusals,
-			}}
-			active, err := enq.HasActiveDrop(context.Background(), "C", "v1")
-			require.NoError(t, err)
-			require.True(t, active)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			refusals := &atomic.Int32{}
-			refusals.Store(1)
-			tc.call(t, refusals)
-			require.Equal(t, int32(-1), refusals.Load(), "refused once, then answered")
-		})
-	}
+	refusals := &atomic.Int32{}
+	refusals.Store(1)
+	authorizer := authorization.NewMockAuthorizer(t)
+	authorizer.EXPECT().Authorize(mock.Anything, mock.Anything, authorization.READ, authorization.Cluster()).Return(nil)
+	api := &operations.WeaviateAPI{}
+	setupDistributedTasksHandlers(api, authorizer, fakeTaskLister{tasks: tasks, err: notCaughtUp, refusals: refusals})
+	resp := api.DistributedTasksDistributedTasksGetHandler.Handle(
+		distributed_tasks.DistributedTasksGetParams{HTTPRequest: httptest.NewRequest("GET", "/v1/tasks", nil)},
+		&models.Principal{Username: "cluster-reader"})
+	ok, isOK := resp.(*distributed_tasks.DistributedTasksGetOK)
+	require.True(t, isOK, "got %T", resp)
+	require.Len(t, ok.Payload[db.DropVectorIndexNamespace], 1)
+	require.Equal(t, int32(-1), refusals.Load(), "refused once, then answered")
 }
 
 // stubMigrationTaskRaft records whether the task list was reached at all.

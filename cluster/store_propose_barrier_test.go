@@ -262,22 +262,20 @@ func TestProposeBarrier_ReconfirmsAfterWaitingOnALock(t *testing.T) {
 	}
 }
 
-// A task query on a leader that has not applied its inherited log is refused at once and answered after one
+// A task header query on a leader that has not applied its inherited log is refused at once and answered after one
 // background barrier. Refusing never waits: the query can run inside an FSM apply, which a barrier waits on.
-func TestQuery_RefusesTaskQueriesUntilTheLeaderCaughtUp(t *testing.T) {
+func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
-		query         command.QueryRequest_Type
 		follower      bool
 		catchUpLocked bool
 	}{
-		{name: "task list", query: command.QueryRequest_TYPE_DISTRIBUTED_TASK_LIST},
-		{name: "task headers", query: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS},
-		{name: "task list while a catch-up holds its lock", query: command.QueryRequest_TYPE_DISTRIBUTED_TASK_LIST, catchUpLocked: true},
-		{name: "task headers on a node that cannot confirm", query: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS, follower: true},
+		{name: "on a leader"},
+		{name: "while a catch-up holds its lock", catchUpLocked: true},
+		{name: "on a node that cannot confirm", follower: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &command.QueryRequest{Type: tc.query}
+			req := &command.QueryRequest{Type: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS}
 			if tc.follower {
 				m := NewMockStore(t, "node-1", 0)
 				attachFollowerRaft(t, m.store)

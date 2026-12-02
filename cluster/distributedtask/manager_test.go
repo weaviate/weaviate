@@ -34,13 +34,13 @@ import (
 
 type testHeader string
 
-func (h testHeader) Collection() string             { return string(h) }
-func (h testHeader) VisiblePayload() map[string]any { return nil }
+func (h testHeader) Collection() string                   { return string(h) }
+func (h testHeader) VisiblePayload([]byte) map[string]any { return nil }
 
 // decodeWith is a detector that only supplies headers, refusing nothing.
 type decodeWith func([]byte) (string, bool)
 
-func (d decodeWith) CheckConflict(TaskHeader, []*Task) error { return nil }
+func (d decodeWith) CheckConflict(TaskHeader, []byte, []*Task) error { return nil }
 
 func (d decodeWith) DecodeHeader(payload []byte) (TaskHeader, error) {
 	if collection, ok := d(payload); ok {
@@ -65,7 +65,7 @@ type fakeConflictDetector struct {
 	rejectWith error
 }
 
-func (f *fakeConflictDetector) CheckConflict(_ TaskHeader, _ []*Task) error {
+func (f *fakeConflictDetector) CheckConflict(_ TaskHeader, _ []byte, _ []*Task) error {
 	f.called++
 	return f.rejectWith
 }

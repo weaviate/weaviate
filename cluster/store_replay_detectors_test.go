@@ -35,8 +35,8 @@ type refuseWhileTaskExists struct{}
 // replayHeader names no collection, so every check sees every task of its namespace.
 type replayHeader struct{}
 
-func (replayHeader) Collection() string             { return "" }
-func (replayHeader) VisiblePayload() map[string]any { return nil }
+func (replayHeader) Collection() string                   { return "" }
+func (replayHeader) VisiblePayload([]byte) map[string]any { return nil }
 
 func (refuseWhileTaskExists) DecodeHeader([]byte) (distributedtask.TaskHeader, error) {
 	return replayHeader{}, nil
@@ -44,7 +44,7 @@ func (refuseWhileTaskExists) DecodeHeader([]byte) (distributedtask.TaskHeader, e
 
 func (refuseWhileTaskExists) DecodeCollection([]byte) (string, error) { return "", nil }
 
-func (refuseWhileTaskExists) CheckConflict(_ distributedtask.TaskHeader, existing []*distributedtask.Task) error {
+func (refuseWhileTaskExists) CheckConflict(_ distributedtask.TaskHeader, _ []byte, existing []*distributedtask.Task) error {
 	if len(existing) > 0 {
 		return fmt.Errorf("conflicts with task %s", existing[0].ID)
 	}

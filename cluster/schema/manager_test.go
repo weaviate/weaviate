@@ -1214,16 +1214,6 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			reject: fmt.Errorf("should not be reached"),
 		},
 		{
-			name:        "a masked removal of a dropped entry asks the gate",
-			class:       "C",
-			updated:     withVectors("keep"),
-			fields:      []string{cmd.ClassFieldVectorConfig("vec1")},
-			reject:      fmt.Errorf("not drained"),
-			wantCalled:  1,
-			wantRemoved: []string{"vec1"},
-			wantErr:     true,
-		},
-		{
 			name:    "a masked write naming an unknown field is left for the apply to reject",
 			class:   "C",
 			updated: withVectors("keep"),
