@@ -290,49 +290,49 @@ func TestSSRFDialGuard(t *testing.T) {
 // Each special-purpose range rejects its bounds and allows its neighbours.
 func TestSpecialPurposeAddresses(t *testing.T) {
 	tests := []struct {
-		ip         string
-		disallowed bool
+		ip     string
+		reason string // empty when the address is allowed
 	}{
-		{ip: "0.0.0.0", disallowed: true},
-		{ip: "::", disallowed: true},
-		{ip: "0.1.2.3", disallowed: true},
-		{ip: "0.255.255.255", disallowed: true},
-		{ip: "1.0.0.0", disallowed: false},
-		{ip: "100.63.255.255", disallowed: false},
-		{ip: "100.64.0.0", disallowed: true},
-		{ip: "100.64.0.1", disallowed: true},
-		{ip: "100.100.100.200", disallowed: true},
-		{ip: "100.127.255.255", disallowed: true},
-		{ip: "100.128.0.0", disallowed: false},
-		{ip: "::ffff:100.64.0.1", disallowed: true},
-		{ip: "191.255.255.255", disallowed: false},
-		{ip: "192.0.0.0", disallowed: true},
-		{ip: "192.0.0.170", disallowed: true},
-		{ip: "192.0.0.255", disallowed: true},
-		{ip: "192.0.1.0", disallowed: false},
-		{ip: "198.17.255.255", disallowed: false},
-		{ip: "198.18.0.0", disallowed: true},
-		{ip: "198.19.1.2", disallowed: true},
-		{ip: "198.19.255.255", disallowed: true},
-		{ip: "198.20.0.0", disallowed: false},
-		{ip: "223.255.255.255", disallowed: false},
-		{ip: "224.0.1.1", disallowed: true},
-		{ip: "239.255.255.255", disallowed: true},
-		{ip: "ff0e::1", disallowed: true},
-		{ip: "240.0.0.0", disallowed: true},
-		{ip: "250.1.2.3", disallowed: true},
-		{ip: "255.255.255.255", disallowed: true},
-		{ip: "64:ff9b::10.0.0.1", disallowed: true},
-		{ip: "64:ff9b::100.64.0.1", disallowed: true},
-		{ip: "64:ff9b::8.8.8.8", disallowed: false},
-		{ip: "64:ff9b::1:a00:1", disallowed: false},
-		{ip: "64:ff9b:1::10.0.0.1", disallowed: true},
-		{ip: "64:ff9b:1::100.64.0.1", disallowed: true},
-		{ip: "64:ff9b:1:ffff::10.0.0.1", disallowed: true},
-		{ip: "64:ff9b:1:a00:0:100::", disallowed: true},
-		{ip: "64:ff9b:1::8.8.8.8", disallowed: false},
-		{ip: "8.8.8.8", disallowed: false},
-		{ip: "2606:4700:4700::1111", disallowed: false},
+		{ip: "0.0.0.0", reason: "0.0.0.0 is the unspecified address"},
+		{ip: "::", reason: ":: is the unspecified address"},
+		{ip: "0.1.2.3", reason: "0.1.2.3 is in 0.0.0.0/8, the this-network block"},
+		{ip: "0.255.255.255", reason: "0.255.255.255 is in 0.0.0.0/8, the this-network block"},
+		{ip: "1.0.0.0"},
+		{ip: "100.63.255.255"},
+		{ip: "100.64.0.0", reason: "100.64.0.0 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.64.0.1", reason: "100.64.0.1 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.100.100.200", reason: "100.100.100.200 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.127.255.255", reason: "100.127.255.255 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "100.128.0.0"},
+		{ip: "::ffff:100.64.0.1", reason: "100.64.0.1 is in 100.64.0.0/10, the CGNAT shared address space"},
+		{ip: "191.255.255.255"},
+		{ip: "192.0.0.0", reason: "192.0.0.0 is in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.0.170", reason: "192.0.0.170 is in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.0.255", reason: "192.0.0.255 is in 192.0.0.0/24, the IETF protocol assignment block"},
+		{ip: "192.0.1.0"},
+		{ip: "198.17.255.255"},
+		{ip: "198.18.0.0", reason: "198.18.0.0 is in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.19.1.2", reason: "198.19.1.2 is in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.19.255.255", reason: "198.19.255.255 is in 198.18.0.0/15, the benchmarking block"},
+		{ip: "198.20.0.0"},
+		{ip: "223.255.255.255"},
+		{ip: "224.0.1.1", reason: "224.0.1.1 is a multicast address"},
+		{ip: "239.255.255.255", reason: "239.255.255.255 is a multicast address"},
+		{ip: "ff0e::1", reason: "ff0e::1 is a multicast address"},
+		{ip: "240.0.0.0", reason: "240.0.0.0 is in 240.0.0.0/4, the reserved block"},
+		{ip: "250.1.2.3", reason: "250.1.2.3 is in 240.0.0.0/4, the reserved block"},
+		{ip: "255.255.255.255", reason: "255.255.255.255 is in 240.0.0.0/4, the reserved block"},
+		{ip: "64:ff9b::10.0.0.1", reason: "NAT64 address 64:ff9b::a00:1: 10.0.0.1 is a private address"},
+		{ip: "64:ff9b::100.64.0.1", reason: "NAT64 address 64:ff9b::6440:1: 100.64.0.1 is in 100.64.0.0/10"},
+		{ip: "64:ff9b::8.8.8.8"},
+		{ip: "64:ff9b::1:a00:1"},
+		{ip: "64:ff9b:1::10.0.0.1", reason: "NAT64 address 64:ff9b:1::a00:1: 10.0.0.1 is a private address"},
+		{ip: "64:ff9b:1::100.64.0.1", reason: "NAT64 address 64:ff9b:1::6440:1: 100.64.0.1 is in 100.64.0.0/10"},
+		{ip: "64:ff9b:1:ffff::10.0.0.1", reason: "NAT64 address 64:ff9b:1:ffff::a00:1: 10.0.0.1 is a private address"},
+		{ip: "64:ff9b:1:a00:0:100::", reason: "NAT64 address 64:ff9b:1:a00:0:100::: 0.0.0.0 is the unspecified address"},
+		{ip: "64:ff9b:1::8.8.8.8"},
+		{ip: "8.8.8.8"},
+		{ip: "2606:4700:4700::1111"},
 	}
 	t.Setenv("MODULES_VALIDATE_BASE_URL", "true")
 	for _, tt := range tests {
@@ -340,9 +340,9 @@ func TestSpecialPurposeAddresses(t *testing.T) {
 			hostPort := net.JoinHostPort(tt.ip, "443")
 			validateErr := ValidateBaseURL("https://" + hostPort)
 			dialErr := ssrfDialGuard("tcp", hostPort, nil)
-			if tt.disallowed {
-				assert.Error(t, validateErr)
-				assert.Error(t, dialErr)
+			if tt.reason != "" {
+				assert.ErrorContains(t, validateErr, tt.reason)
+				assert.ErrorContains(t, dialErr, tt.reason)
 			} else {
 				assert.NoError(t, validateErr)
 				assert.NoError(t, dialErr)
