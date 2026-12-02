@@ -9235,6 +9235,16 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 4. **`sync` en cada `healAll`, el 2.4 %:** las aristas, con el `Flush` normal, y la marca de asentado durable con ellas.
 - **Sin candidato todavía:** las filas de los votos (9.1 %).
 
+**Enmienda 4, el orden de los arreglos, por orden del usuario** (2 de diciembre a las 16:00, después de leer este diagnóstico; la sustituye): «1. Cola detrás del apply: la lectura es larga porque lee del store con el RLock tomado (votos y miembros, ~17,5 % de la pared). Primero saca esa E/S del cerrojo: bajo el RLock solo copia los ids y la versión del posting, lee fuera y valida la versión al aplicar. Si la espera de p.mu no baja a menos de la mitad, aplica por tandas para reducir los 868 apply/s. 2. pickMu: componer fuera del cerrojo y cachear los centroides descodificados. 3. CPU, como un solo paquete: códigos en RAM; reutilizar búferes (el GC es el 33 %); arrays densos o slices en lugar de los mapas calientes (10 %). 4. El sync, al final. Después de cada arreglo, contra su "antes", mide: la CPU por vector del último décimo; los núcleos usados; la espera de p.mu; la parte de tiempo con el freno al tope. Calidad, cuando tengas la cobertura: si la pérdida se concentra en los splits, tras cada split vuelve a encolar como recientes los vectores de las dos mitades (B1–B3 con test rojo primero); mide en la corrida corta el brazo de 256 postings para los poco cubiertos: su coste y su calidad a 0,99.»
+- **Lo que cambia en marcha** (*mío*):
+  - El arreglo de trozos de lectura más cortos (`129953b19d`, en `local/heal-fix`) no está en este orden y no se mide.
+    - Su corrida (f1) estaba en cola detrás de la cobertura, y se cortó la cadena antes de que empezara (16:05).
+    - El commit se revierte en la rama (`b2838fdb83`).
+  - La medida de la cobertura sigue: la base (b1) acabó; el prototipo (h1) sigue; la simulación (s1) va después de él, a mano.
+  - **El «antes» del primer arreglo es h1:** el prototipo sin arreglos, con el mismo arnés y el reparto de pared encendido. Cada arreglo se mide con `quality300k.sh`, que da su curva a 0.99 y su cobertura.
+  - **«La parte de tiempo con el freno al tope»:** la fracción de las muestras por segundo del arnés con el atraso en B o a uno de B.
+  - El arreglo de `pickMu` ya escrito, sin compilar (rama `local/heal-fix2-wip`), lleva la composición fuera del cerrojo. Le falta la caché de centroides descodificados.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;
