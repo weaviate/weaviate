@@ -350,27 +350,95 @@ func (b *healBlock) voteSeenHas(q uint32) bool {
 // pairs of two of the others. A seed one of whose postings is in a block in
 // flight waits, without its block (waited); one that is not open any more is
 // let go (gone). The caller holds what a search holds.
+//
+// pickMu is held only to decide (composeLocked): what takes long, the
+// questions to the centroid graph and the centroids decoded to order the
+// votes, is done with it released, between tries, and the block is made again
+// with the answers. After healComposeTries tries the graph is asked with it
+// held, as before, so that a block is always made.
 func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
-	g := h.g
 	clock := time.Now()
+	defer func() { b.stats.PickTime += time.Since(clock) }()
+	dists := map[uint32]float32{}
+	for try := 0; ; try++ {
+		var ask healNearQuery
+		asking := &ask
+		if try >= healComposeTries {
+			asking = nil
+		}
+		want, err := h.composeLocked(ctx, b, asking, dists)
+		switch {
+		case errors.Is(err, errHealNearQuery):
+			b.clock.lap(healComputeHeld)
+			if err := h.askNear(ctx, ask, &b.stats); err != nil {
+				return err
+			}
+			b.clock.lap(healComputeHeld)
+		case err != nil:
+			return err
+		case len(want) > 0:
+			b.clock.lap(healComputeHeld)
+			if err := h.voteDistances(b.posts[0], want, dists, &b.stats); err != nil {
+				return err
+			}
+			b.clock.lap(healComputeHeld)
+		default:
+			return nil
+		}
+	}
+}
+
+// healComposeTries is how many times compose makes a block with the centroid
+// graph asked with pickMu released before it asks it with pickMu held.
+const healComposeTries = 2 * healNearAsks
+
+// voteDistances decodes the centroid of the seed and of each of the postings
+// it is given, and keeps their squared distance to the seed's in dists: how
+// the votes for postings that are not among the seed's nearest are ordered.
+// The caller holds what a search holds, and not pickMu.
+func (h *growHeal) voteDistances(seed uint32, want []uint32, dists map[uint32]float32, stats *growHealStats) error {
+	g := h.g
+	centroid, err := g.st.centroids.vector(seed)
+	if err != nil {
+		return errors.Wrapf(err, "the centroid of posting %d", seed)
+	}
+	for _, q := range want {
+		other, err := g.st.centroids.vector(q)
+		if err != nil {
+			return errors.Wrapf(err, "the centroid of posting %d", q)
+		}
+		dists[q] = healSquaredL2(centroid, other)
+		stats.VoteCentroidDistances++
+	}
+	return nil
+}
+
+// composeLocked is one try of compose, with pickMu held. With ask not nil,
+// when the centroid graph has to be asked it fills ask and fails with
+// errHealNearQuery; when a vote needs a distance dists does not have, it
+// returns the postings whose distances are wanted. Either way it leaves
+// nothing taken, and the try is made again. dists are the squared distances
+// of the centroids of postings to the seed's.
+func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNearQuery,
+	dists map[uint32]float32,
+) (want []uint32, err error) {
+	g := h.g
 	b.clock.lap(healComputeHeld)
 	h.pickMu.Lock()
 	b.clock.lap(healWaitPick)
-	defer func() {
-		h.pickMu.Unlock()
-		b.stats.PickTime += time.Since(clock)
-	}()
+	defer h.pickMu.Unlock()
+	b.posts = b.posts[:1]
 	seed := b.posts[0]
 	hp := h.postings[seed]
 	if hp == nil || hp.recent <= 0 || int(seed) >= len(g.retired) || g.retired[seed] {
 		b.gone = true
-		return nil
+		return nil, nil
 	}
 	k := h.cfg.blockPostings - 1
 	// Its nearest by the centroid graph, for the order of the votes and to
 	// fill its block.
-	if _, _, err := h.nextOf(ctx, seed, hp, k, nil, &b.stats); err != nil {
-		return err
+	if _, _, err := h.nextOfAsking(ctx, seed, hp, k, nil, &b.stats, ask); err != nil {
+		return nil, err
 	}
 	rankOf := make(map[uint32]int32, len(hp.near))
 	for i, q := range hp.near {
@@ -378,7 +446,6 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 			rankOf[q] = int32(i)
 		}
 	}
-	var centroid []float32
 	votes := make([]healVote, 0, len(b.voteTouched))
 	for _, q := range b.voteTouched {
 		if int(q) >= len(g.retired) || g.retired[q] {
@@ -387,21 +454,16 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 		v := healVote{p: q, votes: b.voteCounts[q], rank: -1}
 		if rank, near := rankOf[q]; near {
 			v.rank = rank
+		} else if dist, known := dists[q]; known {
+			v.dist = dist
 		} else {
-			if centroid == nil {
-				var err error
-				if centroid, err = g.st.centroids.vector(seed); err != nil {
-					return errors.Wrapf(err, "the centroid of posting %d", seed)
-				}
-			}
-			other, err := g.st.centroids.vector(q)
-			if err != nil {
-				return errors.Wrapf(err, "the centroid of posting %d", q)
-			}
-			v.dist = healSquaredL2(centroid, other)
-			b.stats.VoteCentroidDistances++
+			want = append(want, q)
+			continue
 		}
 		votes = append(votes, v)
+	}
+	if len(want) > 0 {
+		return want, nil
 	}
 	healOrderVotes(votes)
 	hp.voted, hp.votedAt = votes, hp.change
@@ -410,20 +472,20 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 	if len(hp.crossed) < h.cfg.maxPairs {
 		picks = healPickVoted(votes, k, h.votedSkip(seed, hp, h.cfg.loose), nil)
 		if len(picks) < k {
-			more, taken, err := h.nextOf(ctx, seed, hp, k-len(picks), picks, &b.stats)
+			more, taken, err := h.nextOfAsking(ctx, seed, hp, k-len(picks), picks, &b.stats, ask)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if taken {
 				b.waited = true
-				return nil
+				return nil, nil
 			}
 			picks = append(picks, more...)
 		}
 	}
 	if !h.cfg.loose && h.anyBusy(picks) {
 		b.waited = true
-		return nil
+		return nil, nil
 	}
 
 	b.posts = append(b.posts[:1], picks...)
@@ -471,7 +533,7 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 				next = healPickVoted(x.voted, k, skipSeed, nil)
 			}
 			if len(next) < k {
-				more, _, err := h.nextOf(ctx, p, x, k-len(next), append(next, seed), &b.stats)
+				more, _, err := h.nextOfAsking(ctx, p, x, k-len(next), append(next, seed), &b.stats, ask)
 				if err != nil {
 					return false, err
 				}
@@ -488,7 +550,7 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 				near, err = among(c, b.posts[a])
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if !near {
 				continue
@@ -502,7 +564,7 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 		h.busy[p] = struct{}{}
 	}
 	b.voting = false
-	return nil
+	return nil, nil
 }
 
 // healSquaredL2 is the squared distance of two vectors of the same length.

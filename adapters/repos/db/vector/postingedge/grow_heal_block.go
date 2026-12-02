@@ -441,6 +441,30 @@ func (h *growHeal) crossedIn(crossed []uint32, q uint32) bool {
 func (h *growHeal) nextOf(ctx context.Context, p uint32, hp *healPosting, k int, exclude []uint32,
 	stats *growHealStats,
 ) (next []uint32, taken bool, err error) {
+	return h.nextOfAsking(ctx, p, hp, k, exclude, stats, nil)
+}
+
+// healNearQuery is a question to the centroid graph that nextOfAsking was told
+// not to ask with pickMu held: the nearest postings of posting p, as many as
+// limit, for hp as it was at nearSeq. compose asks it with pickMu released
+// (askNear) and starts again.
+type healNearQuery struct {
+	p       uint32
+	hp      *healPosting
+	limit   int
+	nearSeq uint64
+}
+
+// errHealNearQuery is nextOfAsking telling that it needs the answer of the
+// centroid graph to a healNearQuery.
+var errHealNearQuery = errors.New("the nearest postings of a posting are needed from the centroid graph")
+
+// nextOfAsking is nextOf, but with ask not nil it does not ask the centroid
+// graph itself: it fills ask with the question and fails with
+// errHealNearQuery. The caller holds what a search holds, and pickMu.
+func (h *growHeal) nextOfAsking(ctx context.Context, p uint32, hp *healPosting, k int, exclude []uint32,
+	stats *growHealStats, ask *healNearQuery,
+) (next []uint32, taken bool, err error) {
 	g := h.g
 	if len(hp.crossed) >= h.cfg.maxPairs || k <= 0 {
 		return nil, false, nil
@@ -476,21 +500,61 @@ func (h *growHeal) nextOf(ctx context.Context, p uint32, hp *healPosting, k int,
 		if !gone || limit == 0 {
 			limit = max(2*limit, 2*(k+1), healNearFirst)
 		}
-		centroid, err := g.st.centroids.vector(p)
-		if err != nil {
-			return nil, false, errors.Wrapf(err, "the centroid of posting %d", p)
+		if ask != nil {
+			*ask = healNearQuery{p: p, hp: hp, limit: limit, nearSeq: hp.nearSeq}
+			return nil, false, errHealNearQuery
 		}
-		ids, err := g.st.centroids.nearest(ctx, centroid, limit)
+		ids, err := h.nearPostings(ctx, p, limit)
 		if err != nil {
-			return nil, false, errors.Wrapf(err, "the nearest postings of %d", p)
+			return nil, false, err
 		}
 		stats.GraphQueries++
-		hp.near = hp.near[:0]
-		for _, id := range ids {
-			hp.near = append(hp.near, uint32(id))
-		}
-		hp.asked, hp.whole = limit, len(ids) < limit
+		hp.setNear(ids, limit)
 	}
+}
+
+// nearPostings asks the centroid graph for the limit nearest postings of
+// posting p. The caller holds what a search holds; pickMu or not.
+func (h *growHeal) nearPostings(ctx context.Context, p uint32, limit int) ([]uint64, error) {
+	g := h.g
+	centroid, err := g.st.centroids.vector(p)
+	if err != nil {
+		return nil, errors.Wrapf(err, "the centroid of posting %d", p)
+	}
+	ids, err := g.st.centroids.nearest(ctx, centroid, limit)
+	if err != nil {
+		return nil, errors.Wrapf(err, "the nearest postings of %d", p)
+	}
+	return ids, nil
+}
+
+// setNear keeps what the centroid graph answered for the limit nearest
+// postings of the posting. The caller holds pickMu.
+func (hp *healPosting) setNear(ids []uint64, limit int) {
+	hp.near = hp.near[:0]
+	for _, id := range ids {
+		hp.near = append(hp.near, uint32(id))
+	}
+	hp.asked, hp.whole = limit, len(ids) < limit
+	hp.nearSeq++
+}
+
+// askNear asks the centroid graph the question of a healNearQuery with
+// pickMu released, and keeps the answer if the posting is still the one asked
+// for and its nearest have not been set since; otherwise the next try asks
+// again. The caller holds what a search holds, and not pickMu.
+func (h *growHeal) askNear(ctx context.Context, ask healNearQuery, stats *growHealStats) error {
+	ids, err := h.nearPostings(ctx, ask.p, ask.limit)
+	if err != nil {
+		return err
+	}
+	stats.GraphQueries++
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	if h.postings[ask.p] == ask.hp && ask.hp.nearSeq == ask.nearSeq {
+		ask.hp.setNear(ids, ask.limit)
+	}
+	return nil
 }
 
 // pick returns the next block of the centroids, with its postings taken, or

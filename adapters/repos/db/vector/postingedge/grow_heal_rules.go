@@ -553,6 +553,10 @@ type healPosting struct {
 	near  []uint32
 	asked int
 	whole bool
+	// nearSeq counts the times near was set: an answer of the graph asked
+	// for with pickMu released (healNearQuery) is kept only if near is still
+	// the one it was asked from.
+	nearSeq uint64
 	// blocks counts the blocks it was the seed of since it opened, and
 	// oldest is when its oldest recent vector came.
 	blocks int
