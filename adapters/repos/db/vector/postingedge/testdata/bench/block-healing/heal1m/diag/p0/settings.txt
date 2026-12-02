@@ -1,0 +1,9 @@
+label p0
+vectors 300000
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-diagheal.test
+blockprofilerate 100000
+mutexprofilefraction 10
+heal workers default
+iostat disk disk0
+index /Volumes/v40bench/heal1m/diag-p0
+sample off 20

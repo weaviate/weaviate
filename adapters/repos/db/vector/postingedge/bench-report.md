@@ -9103,6 +9103,179 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - **«Al final del prefijo»:** la CPU por vector del último 10 % del prefijo (de 270 000 a 300 000 llegados), en las dos, y no la media desde el principio. En el prototipo sale de la CPU del proceso cada 10 s y de las llegadas; en la simulación, de sus puntos de control a 270 000 y 300 000.
     - **La regla de la enmienda 1 sigue:** un arreglo se queda si baja la CPU por vector o sube los inserts por segundo más de un 10 %. Además, ahora la calidad a 0.99 no puede quedar peor que antes del arreglo más allá del ruido entre las dos bases.
 
+#### El prototipo: el diagnóstico de la CPU y de los núcleos parados, resultado (2 de diciembre, cadena de 14:38 a 15:27, escrito a las 15:35)
+
+**Las corridas.** Hubo tres, una detrás de otra, sin usar el Mac (la simulación arrancó con 17 875 s sin uso):
+- **p1:** el prototipo a 300 000, con los perfiles de CPU, block y mutex y `sample(1)` de 20 s a los 600 s;
+- **p0:** la misma, sin perfiles;
+- **la simulación a 300 000 otra vez,** con la forma del prototipo y W = 8.
+  - La primera simulación (14:23) tuvo en sus primeros 35 s el lector de otro subagente y 3 s de un binario de tests.
+  - Repetida da 0.340 ms por vector frente a 0.338: no la movió.
+  - p1 y p0 dan 15.84 y 15.81 ms por vector. Los perfiles no distorsionan, como se pre-registró: la diferencia es del 0.2 %.
+
+**El orden de llegada es el mismo en las dos:** las filas `nightOrder[0:300000]`. Lo que difiere:
+- **Los 10 000 primeros:** el arnés los construye como base y la simulación los sana. La tabla cuenta de 10 000 a 300 000 en las dos.
+- **Las llegadas:** en el arnés, rondas de 8 llamadores con lotes de 100; en la simulación, de una en una.
+- **El ritmo:** el que permite el índice, frente a uno fijo.
+
+**El trabajo por vector asentado,** de 10 000 a 300 000 (p0, y la simulación entre sus puntos de control a 10 000 y al asentarse):
+
+| por vector | prototipo | simulación | cociente |
+| --- | --- | --- | --- |
+| bloques por reciente | 3.80 (3.31 de semilla + 0.49 de completar) | 4.58 | 0.8 |
+| postings por bloque | 14.4 | 16.0 | 0.9 |
+| miembros por bloque | 3 518 | 659 | **5.3** |
+| recientes cruzados por bloque de semilla | 1.43 | 1.00 | 1.4 |
+| comparaciones por código | 14 446 | 2 936 | **4.9** |
+| extremos de los votos (primer + segundo salto) | 1 621 | 1 016 | 1.6 |
+| distancias exactas | 40.9 | 46.0 | 0.9 |
+| lecturas: filas de miembros | 66.6, 3.50 MB | 73.3, ≈ 0.63 MB (RAM) | 5.6 en bytes |
+| lecturas: filas de aristas | 54.8, 564 KB | (RAM) | |
+| lecturas: filas de los votos | 67.9, 677 KB | 38.3 sin caché (RAM) | |
+| lecturas: vectores exactos | 41.8, 257 KB | 47.0, ≈ 289 KB | 0.9 |
+| lecturas: filas de distancias | 127.5, 4.7 KB | 138.3 listas, ≈ 17.7 KB (RAM) | |
+| escrito (contadores del índice) | 10.3 KB: diario 6.5, filas 2.1, listas 0.8, registro de pendientes 0.8 | 0 | |
+| escrito (proceso; sistema por `ioreg`) | 35 312 B; 45 280 B | 0 | |
+| aristas aplicadas | 102.9 escritas por los apply (34.4 entradas) | 30.9 (y 36.6 en depósitos) | |
+| CPU por vector, media de 10 000 a 300 000 | 15.81 ms (todo el proceso) | 0.338 ms (CPU de sanar) | 47 |
+| **CPU por vector en el último décimo** (de 270 000 a 300 000) | **14.17 ms** (todo el proceso) | **0.403 ms** de sanar, **0.49** con las llegadas | **29** |
+
+- **Por bloque, el prototipo cruza 5 veces más miembros que la simulación.** No es el algoritmo: es la partición.
+  - La simulación tiene desde el principio los 4 107 postings finales, con unos 73 miembros a 300 000.
+  - El índice real se parte desde 43 postings a 360 miembros y lleva unos 250 por posting.
+  - A 1M las dos tienen unos 240. A este prefijo, la simulación sale barata por eso, y no es comparable en las filas por bloque.
+- **La CPU de la simulación es solo la de sanar.** La del prototipo es la de todo el proceso: llegadas, queries (0.37 ms por vector), cerrojos y GC. Aun así quedan 29 veces de diferencia.
+
+**El reparto de la pared de los 8 trabajadores** (p0, 8 × 1 273 s):
+
+| casilla | parte | media por tramo | de dónde |
+| --- | --- | --- | --- |
+| esperar trabajo | 21.3 % (+ 2.0 % de pasos vacíos) | 978 µs | el `select` de `startHeal` |
+| **esperar `p.mu` para leer** | **28.6 %** | 110 µs, 26.6 M tramos | `persistent_heal.go:83` (`read`) |
+| esperar `pickMu` | 7.5 % | 51 µs, 15 M | `compose` y `pickVotes` |
+| esperar `p.mu` para escribir | 3.8 % | 350 µs | `write`, por `apply` |
+| esperar `writeMu` | 2.6 % (+ 1.2 % en `Flush`) | 236 µs | `write` y `Flush` |
+| leer filas de miembros | 8.4 % | 44 µs | `loadSome` → `fetchMembers` |
+| leer filas de los votos | 9.1 % | 144 µs | `voteSome` → `readEdges` |
+| leer vectores exactos y filas de distancias | 1.7 % | | `readSome` |
+| calcular con el cerrojo de lectura | 10.1 % | | decodificar, mapas, votos, `compose` |
+| calcular sin cerrojo | 1.5 % | | `rank`, `decide`, `offerByCode` |
+| escribir (`apply`) y `sync` de `Flush` | 1.1 % + 1.2 % | 96 µs por `apply`; 353 µs por `sync` | |
+
+- **Por qué solo 3.6 núcleos:**
+  - los trabajadores están ocupados 6.13 de 8 de media;
+  - pero el 56.8 % de ese tiempo ocupado es esperar un cerrojo, y sobre todo leer detrás de un `apply`.
+- **La cola detrás del cerrojo:**
+  - `p.mu` es un `RWMutex` de Go, que da preferencia al escritor.
+  - Cada `apply` pide el cerrojo exclusivo y espera unos 350 µs a que acaben las lecturas en curso. Durante esa espera, y durante sus ~96 µs de escritura, ninguna lectura nueva entra.
+  - Con 868 `apply` por segundo, el índice está cerrado para leer en torno al 39 % del tiempo. Cada bloque coge el cerrojo de lectura 24 veces.
+  - El perfil de mutex atribuye a la liberación de la escritura de `apply` (`persistent_heal.go:101`) el 46 % de todo el retraso.
+
+**Los 10 primeros de CPU.** El perfil de CPU de Go no sirve en este Mac: pone 3 647 s de sus muestras en llamadas al sistema y al planificador, frente a 343 s de tiempo de sistema del proceso. Las pilas de `sample(1)` llegan cortadas en arm64. Así que van **las hojas de los hilos que corren**: 56 310 muestras de 1 ms en 20 s, en p1.
+- **Las diez primeras:**
+  - `tryDeferToSpanScan` (GC), 7.5 %;
+  - `memmove`, 5.6 %;
+  - `FastRotation.UnRotateInPlace`, 4.2 %;
+  - `mapassign_fast32`, 3.6 %;
+  - `scanObjectsSmall` (GC), 3.4 %;
+  - `fetchMembers`, 3.2 %;
+  - `_sigtramp`, 3.0 %, por las señales del propio perfil;
+  - `growBlock.decode`, 2.9 %;
+  - `mapaccess2_fast64`, 2.7 %;
+  - `memequal`, 2.5 %.
+- **Agrupadas:**
+  - GC, 20 %, y asignaciones, 13 %;
+  - mapas, unos 10 %: `memberAt` mete un elemento en un mapa por miembro cargado, unos 13 000 por vector;
+  - leer y decodificar filas, unos 18 %;
+  - **descodificar centroides RQ8, unos 7.6 %:**
+    - es `UnRotateInPlace`, `fwht256NEON` y `RotationalQuantizer.Restore`;
+    - `compose` pide `centroids.vector()` unas 130 veces por vector, solo para ordenar los empates de los votos;
+    - cada una descodifica un centroide de 1 536 floats, y todo con `pickMu` cogido;
+  - `weightedHamming` del grafo de centroides, 1.4 %.
+
+**Los 10 primeros de bloqueo, en nuestro código.** Perfil de block, retraso acumulado, sin `select`, canales ni `WaitGroup`:
+- `persistent_heal.go:83`, el `RLock` de `read`: 2 062 s;
+- `grow_heal_block.go:1864`, la carga de los postings por trozos: 679 s;
+- `grow_heal_block.go:1951`, el `write` del `apply`: 627 s;
+- `grow_heal_block.go:1801`, la lectura de los votos: 588 s;
+- `grow_heal_block.go:1803` → `grow_heal_votes.go:340`, `compose` esperando `pickMu`: 533 s;
+- **en el perfil de mutex:**
+  - `persistent_heal.go:101`, la liberación de la escritura de `apply`: 2 289 s;
+  - el `RUnlock` de `read`: 1 405 s;
+  - `pickMu` en `compose`: 795 s.
+
+**Las hipótesis, con las reglas pre-registradas:**
+- **a) Distancias exactas o vectores leídos del store: descartada tal como se escribió.**
+  - Las distancias exactas (40.9 frente a 46.0) y los vectores exactos leídos (41.8 frente a 47.0) son como en la simulación.
+  - **Pero los códigos sí se leen del store en cada bloque,** donde la simulación los tenía en RAM: 3.50 MB por vector en filas de miembros, 5.6 veces los bytes. Leerlos y decodificarlos pesa en torno a un 18 % de la CPU que corre y un 8.4 % de la pared.
+  - Y `compose` descodifica centroides RQ8 (7.6 % de la CPU) donde la simulación tenía floats.
+- **b) El estimador: descartada.** Se hace 1.00 vez por vector y se reutiliza 4.23.
+- **c) Asignaciones y GC: confirmada.** GC más `mallocgc` son el 33 % de la CPU que corre, con el umbral en 15 %. Lo que asigna:
+  - las filas del LSM, unos 48 KB por fila de miembros;
+  - `readEdges` en los votos;
+  - los centroides descodificados;
+  - los mapas por bloque.
+- **d) Los trabajadores se serializan en el cerrojo de escritura al aplicar: descartada tal como se escribió.** Su espera por `writeMu` y por `p.mu` para escribir es el 6.4 % de su pared, con el umbral en 15 %.
+  - **El mismo cerrojo es la casilla mayor de todas,** por la cola que forma ante las lecturas: un 28.6 %.
+- **e) Lecturas y escrituras del store por bloque: no llega al umbral por poco.**
+  - Son el 21.5 % de la pared (lecturas 19.2 %, escrituras 2.3 %) y en torno al 20 % de la CPU que corre, sin contar el GC que provocan. El umbral está en 25 %.
+- **f) El freno y la cola despiertan tarde: descartada como causa principal.**
+  - Esperar trabajo es el 23.3 % de la pared, con el umbral en 30 %.
+  - Hay muchos despertares en vano: 2.2 M, el 85 % sin nada que cruzar.
+- **Dos causas fuera de la lista:**
+  - la cola de las lecturas detrás del `apply` exclusivo (arriba);
+  - **`pickMu`:** `compose` hace con él cogido las consultas al grafo de centroides y las ~130 descodificaciones de centroide por vector. Son el 7.5 % de espera, más un 4.2 % de trabajo con el cerrojo.
+
+**El orden de los arreglos** (*mío*, por la enmienda 3: la parte de la pared de p0 que mide cada causa):
+1. **La cola detrás del `apply` exclusivo, el 35.0 %:** espera de lectura 28.6, de escritura 3.8 y de `writeMu` 2.6. No está entre los tres candidatos de la enmienda 3. Es el (2) de la enmienda 1, y es lo que más pesa.
+   - **Primer arreglo, el más pequeño:** acortar los trozos de lectura, de 4 postings o filas de votos a 1, para que un `apply` espere menos a que se vacíen las lecturas.
+   - **Si no mueve el número:** se revierte, y el siguiente es aplicar por tandas (un escritor aplica de una vez los bloques que esperan).
+2. **`pickMu`, el 11.7 %:** componer fuera del cerrojo, con las consultas al grafo, y guardar los centroides descodificados. El cerrojo solo reclama los postings.
+3. **Los códigos del store, el 8.4 % de la pared**, más su decodificación y su GC: cruzar contra códigos en RAM.
+4. **`sync` en cada `healAll`, el 2.4 %:** las aristas, con el `Flush` normal, y la marca de asentado durable con ellas.
+- **Sin candidato todavía:** las filas de los votos (9.1 %).
+
+**Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
+- La simulación lo tiene todo en RAM:
+  - postings, códigos y listas, sin store;
+  - sin cerrojos;
+  - y a este prefijo, con postings 5 veces más pequeños.
+- El prototipo lee del store la fila de cada posting que cruza.
+- Los cuatro arreglos atacan la pared (los núcleos parados) y parte de la CPU. Si no llegan, se dirá.
+
+**Lo que dijo la lectura del código** (`heal1m/diag/agent-report-codecheck.md`; un subagente, sin compilar):
+- **El prototipo sigue las reglas de la simulación** paso a paso. Solo aproxima:
+  - los 16 postings más cercanos salen del grafo y no exactos;
+  - los votos de las parejas cercanas pueden estar viejos;
+  - los empates van por L2.
+- **«Completar 16/1» no es la comprobación de 256 postings.**
+  - Mira los 16 postings más cercanos del vector. Si alguno no se cruzó, cruza solo los miembros de los que faltan (unos 3), se queda 32 por código y los ofrece exactos.
+  - La regla de 256 postings con 64 exactos es otro brazo (`batch16`): 63.67 cargas a 0.99, a unas 6.5 veces la CPU.
+- **La premisa de la calidad, a medias:**
+  - las dos tiradas de la simulación con W = 8 se asentaron a +9.1 % y +11.7 % a 0.99 sobre su «hoy» (69.60), dentro del rango de los seis crecimientos;
+  - **la única con freno (W = 4), el régimen del prototipo, se asentó en 81.67: +17.3 %, fuera de ese rango;**
+  - frente a ella, el prototipo añade un 15 % (94.27), no un 33 %.
+- **Los splits** son la causa más probable de ese 15 %, por leer:
+  - la simulación no parte nunca;
+  - el prototipo pasa por 4 078 splits, y cada vector ve partirse su posting otras 1.4 veces después de asentarse;
+  - **en un split:**
+    - los votos, `crossed` y `self` del posting se pierden;
+    - las mitades con recientes se abren sin nada cruzado;
+    - las que solo tienen viejos quedan por asentadas;
+    - los avisos, depósitos y estimadores guardados sobreviven, porque van por documento;
+    - los miembros viejos nunca se vuelven a enlazar entre las dos mitades. El insert de hoy hace lo mismo en un split.
+  - Lo mide la cobertura por grupo de la enmienda 2.
+- **Bytes escritos:**
+  - las listas se escriben 12.65 veces por vector, frente a 5.62 en la base: la lista propia de un reciente, 3 veces o más;
+  - cada escritura cuenta como un cambio hacia los 64 que reescriben la fila entera de aristas del posting;
+  - cada registro de bloque del diario lleva el meta entero, unos 337 B;
+  - lo que el sistema escribe de más, por leer y sin medir, son sobre todo los `sync` de `healAll`, unos 0.8 por vector.
+- **Tres defectos que van a test rojo** (ninguno pierde datos):
+  - **B1:** con una compleción en vuelo, un split hace perder el linaje y se vuelve a cruzar lo ya cruzado;
+  - **B2:** una oferta a una lista vieja se decide por código y se guarda con la distancia exacta, así que puede cambiar la peor arista por una más lejana. La simulación lo comparte;
+  - **B3:** la primera tanda de una mitad recruza lo ya cruzado, no mete nada y la asienta antes de tiempo.
+  - Un cuarto (B4: la semilla se elige por número de posting) es de justicia entre postings, no de calidad. Se mira el más antiguo de los recientes.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»

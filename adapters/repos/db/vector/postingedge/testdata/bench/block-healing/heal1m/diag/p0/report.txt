@@ -1,0 +1,139 @@
+== the diagnosis p0
+   built 2026-12-02 14:20:57 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healwt
+   2aa22b10cc postingedge: the split of the wall time of the healing tells the reads of the store by kind, and the counts tell what the completions read
+   label p0
+   vectors 300000
+   binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-diagheal.test
+   blockprofilerate 100000
+   mutexprofilefraction 10
+   heal workers default
+   iostat disk disk0
+   index /Volumes/v40bench/heal1m/diag-p0
+   sample off 20
+
+-- the run
+vectors 300000, base 10000, timed 290000, callers 8, procs 10, heal {'blockHeal': 'on, the defaults of the prototype', 'timing': True}
+inserts a second 228.0 over 1271.9 s; settled 1272.0 s after the start, 0.1 s after the last insert
+CPU start->settled 4585.2 s over 1272.0 s = 3.60 cores; to the last insert 4584.7 s over 1271.9 s = 3.60 cores
+CPU a timed vector 15.81 ms (to the last insert 15.81); a recent vector settled 15.81 ms
+of it user 4251.6 s, system 333.6 s; queries during 63594, busy 108.5 s
+rusage of the whole process: 1273.82 real      4256.87 user       334.00 sys
+  maximum resident set size 986,005,504; block input operations 0; block output operations 0; voluntary context switches 516,504; involuntary context switches 35,458,261; instructions retired 34,308,472,882,235; cycles elapsed 13,835,215,892,315; peak memory footprint 680,742,144
+ps every 10 s, 128 samples: cores from the CPU time mean 3.61, median 3.85, max 4.58; RSS max 0.83 GiB
+iostat of the disk (127 intervals of 10 s, the whole physical disk): MB/s mean 12.8, max 102.2; tps mean 1040, max 5245
+ioreg: the system wrote 13.13 GB during the run, 45280 B a timed vector
+
+-- the work a recent vector settled: 290000 settled (281647 postings), 290000 arrived, 1102627 blocks applied
+                                                          total        /settled       /block
+  blocks applied                                      1,102,627           3.802        1.000
+    of seeds (votes)                                    962,032           3.317        0.872
+    completions                                         140,595           0.485        0.128
+  blocks dropped                                            146           0.001        0.000
+    of seeds                                                142           0.000        0.000
+    completions                                               4           0.000        0.000
+    at their apply                                           35           0.000        0.000
+  seeds picked                                        3,502,503          12.078        3.177
+    votes that waited (voteSeedsThatWaited)           2,540,328           8.760        2.304
+    votes whose seed was retired                              1           0.000        0.000
+    votes whose seed was not open                             0           0.000        0.000
+  completions checked (vectors)                         290,004           1.000        0.263
+    badly covered                                       143,622           0.495        0.130
+    completions with nobody badly covered               141,052           0.486        0.128
+    completions back in line for postings                23,119           0.080        0.021
+  postings loaded                                    15,913,364          54.874       14.432
+    by seeds                                         15,378,637          53.030       13.947
+    by completions                                      534,727           1.844        0.485
+  members loaded by seeds                         3,874,427,699       13360.096     3513.815
+  members loaded by completions                     131,803,429         454.495      119.536
+  ranked in seeds (recent)                            1,372,125           4.731        1.244
+    of the seed posting                               1,000,149           3.449        0.907
+    in blocks applied                                 1,372,034           4.731        1.244
+  ranked in completions (badly covered)                 143,622           0.495        0.130
+  candidates kept                                    48,503,072         167.252       43.989
+  estimators made                                       290,017           1.000        0.263
+  estimators kept from a crossing before              1,225,704           4.227        1.112
+  code distances (crossing)                       4,182,804,753       14423.465     3793.490
+    of completions                                   95,971,258         330.935       87.039
+  vote entries, first hop                            57,072,177         196.801       51.760
+  vote entries, second hop                          425,109,302        1465.894      385.542
+  vote centroid distances                            38,481,765         132.696       34.900
+  vote recounts                                       3,502,502          12.078        3.177
+  centroid graph queries (blocks)                       502,865           1.734        0.456
+  centroid graph queries (completions)                  290,004           1.000        0.263
+  exact distances                                    11,825,904          40.779       10.725
+    in the offers                                     2,589,440           8.929        2.348
+    in the flush of deposits                          4,640,592          16.002        4.209
+    in completions                                    4,595,872          15.848        4.168
+  inverse exact reads (decide)                        2,588,605           8.926        2.348
+  settle exact reads (wantFlush entries)              4,640,592          16.002        4.209
+  entered                                             9,957,145          34.335        9.030
+  edges written by the applies                       29,972,641         103.354       27.183
+  store reads:
+  member rows                                        19,415,867          66.951       17.609   bytes 1,017,965,136,864      3510225 a settled
+  edge rows                                          15,913,364          54.874       14.432   bytes  164,034,245,887       565635 a settled
+  exact vectors                                      12,106,917          41.748       10.980   bytes   74,384,898,048       256500 a settled
+    to rank                                             290,017           1.000        0.263   bytes    1,781,864,448         6144 a settled
+    for the offers                                    7,181,286          24.763        6.513   bytes   44,121,821,184       152144 a settled
+    for the flush                                     4,635,614          15.985        4.204   bytes   28,481,212,416        98211 a settled
+    to detect (completions)                                   0           0.000        0.000   bytes                0            0 a settled
+    by completions (detect too)                       4,592,682          15.837        4.165   bytes   28,217,438,208        97302 a settled
+  distance rows                                      37,009,391         127.619       33.565   bytes    1,372,630,784         4733 a settled
+    by completions                                    3,887,663          13.406        3.526   bytes      139,891,004          482 a settled
+  lists taken to offer to (store or waiting)         43,495,547         149.985       39.447
+  vote rows                                          20,222,828          69.734       18.341   bytes  202,257,334,431       697439 a settled
+  arrival rows (inserts' provisional lists)             580,000           2.000        0.526   bytes   18,064,728,719        62292 a settled
+  writes:
+  lists                                               3,225,147          11.121        2.925   bytes      243,006,275          838 a settled
+  marks                                                 580,000           2.000        0.526   bytes          580,000            2 a settled
+  pending log                                         3,225,147          11.121        2.925   bytes      243,006,275          838 a settled
+  rows of edges                                          48,825           0.168        0.044   bytes      612,005,133         2110 a settled
+  journal                                               953,368           3.287        0.865   bytes    1,887,745,206         6509 a settled
+
+-- the workers: 2210675 wakes, 10157 ticks, 1874352 with nothing to cross; 3807273 steps, 2220832 that found nothing
+   flushes: by the workers 358971 (234764 synced), by the callers 0 (0), others 463 (462)
+   brake: 280851 waits, 9352.8 s, 0 blocks crossed by callers, B 39, the most recent at once 39
+   the timers of the blocks, always on (summed over blocks, all goroutines): pick 1186.3 s, load 2397.7 s, rank 133.7 s, offer 7.3 s, apply 98.4 s
+
+-- the split of the wall time of the workers: 8 x 1273.2 s = 10185.9 s (from the open of the index to settled)
+  bucket                seconds    share    stretches    mean us
+  idleWait               2171.9    21.3%    2,220,832      978.0
+  idleEmptyStep           203.2     2.0%    2,220,832       91.5
+  waitReadLock           2910.4    28.6%   26,556,470      109.6
+  waitWriteMu             260.2     2.6%    1,102,662      236.0
+  waitWriteLock           385.9     3.8%    1,102,662      349.9
+  waitFlushWriteMu        117.3     1.2%      358,971      326.8
+  waitPickMu              761.7     7.5%   15,064,920       50.6
+  waitStatsMu               0.6     0.0%    7,309,776        0.1
+  storeRows               853.1     8.4%   19,415,867       43.9
+  storeVoteRows           928.9     9.1%    6,433,802      144.4
+  storeVectors             54.2     0.5%    6,898,166        7.9
+  storeDists              122.0     1.2%    3,449,083       35.4
+  computeHeld            1025.9    10.1%   70,310,602       14.6
+  computeFree             157.7     1.5%   39,744,692        4.0
+  writeStore               47.8     0.5%    1,102,627       43.3
+  writeRest                58.0     0.6%    2,205,289       26.3
+  flushSync               126.9     1.2%      358,971      353.4
+  sum                   10185.6   100.0%
+  not split                 0.3     0.0%  (each worker's stretch since its last commit)
+  idle 23.3% | lock waits 43.6% | store reads 19.2% | compute 11.6% | writes 2.3%
+  of idleEmptyStep, waiting for the read lock: 87.0 s (workers and callers)
+  workers busy (split and not idle): 7810.5 s = 6.13 workers on average; of it, waiting for a lock 56.8%
+-- the split of the callers that crossed blocks themselves: 0.0 s
+
+-- the ten lines of most CPU: go tool pprof -top -lines -nodecount=10
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/cpu.pprof is missing or empty
+
+-- the thirty functions of most cumulative CPU: go tool pprof -top -cum -nodecount=30
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/cpu.pprof is missing or empty
+
+-- the ten lines of most blocking (delay): go tool pprof -top -lines -nodecount=10 -sample_index=delay
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/block.pprof is missing or empty
+
+-- the ten lines of most blocking (delay) that is not a select, a channel or a WaitGroup: go tool pprof -top -lines -nodecount=10 -sample_index=delay -ignore=runtime\.selectgo|runtime\.chanrecv|sync\.\(\*WaitGroup\)\.Wait|sync\.\(\*Cond\)\.Wait
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/block.pprof is missing or empty
+
+-- the ten lines of most mutex delay: go tool pprof -top -lines -nodecount=10 -sample_index=delay
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/mutex.pprof is missing or empty
+
+-- the twenty functions of most cumulative mutex delay: go tool pprof -top -cum -nodecount=20 -sample_index=delay
+   NO PROFILE: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/p0/mutex.pprof is missing or empty

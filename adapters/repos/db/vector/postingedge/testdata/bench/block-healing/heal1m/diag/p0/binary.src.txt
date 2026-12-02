@@ -1,0 +1,8 @@
+built 2026-12-02 14:20:57 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healwt
+2aa22b10cc postingedge: the split of the wall time of the healing tells the reads of the store by kind, and the counts tell what the completions read
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  54b1fca1e3ab9ab905eae87217c6985a bench_heal1m_test.go
+  ba4b988733a9284f3827d7c1f5971f85 bench_heal1m_heal_test.go

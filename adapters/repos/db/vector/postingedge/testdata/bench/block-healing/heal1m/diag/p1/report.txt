@@ -1,0 +1,305 @@
+== the diagnosis p1
+   built 2026-12-02 14:20:57 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healwt
+   2aa22b10cc postingedge: the split of the wall time of the healing tells the reads of the store by kind, and the counts tell what the completions read
+   label p1
+   vectors 300000
+   binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-diagheal.test
+   blockprofilerate 100000
+   mutexprofilefraction 10
+   heal workers default
+   iostat disk disk0
+   index /Volumes/v40bench/heal1m/diag-p1
+   sample 600 20
+
+-- the run
+vectors 300000, base 10000, timed 290000, callers 8, procs 10, heal {'blockHeal': 'on, the defaults of the prototype', 'timing': True}
+inserts a second 228.2 over 1270.7 s; settled 1270.8 s after the start, 0.1 s after the last insert
+CPU start->settled 4592.4 s over 1270.8 s = 3.61 cores; to the last insert 4592.0 s over 1270.7 s = 3.61 cores
+CPU a timed vector 15.84 ms (to the last insert 15.83); a recent vector settled 15.84 ms
+of it user 4249.6 s, system 342.7 s; queries during 63538, busy 108.3 s
+rusage of the whole process: 1272.84 real      4254.92 user       343.20 sys
+  maximum resident set size 908,558,336; block input operations 0; block output operations 0; voluntary context switches 581,830; involuntary context switches 35,207,821; instructions retired 34,393,685,433,336; cycles elapsed 13,866,995,357,537; peak memory footprint 691,916,032
+ps every 10 s, 128 samples: cores from the CPU time mean 3.61, median 3.83, max 4.63; RSS max 0.84 GiB
+iostat of the disk (127 intervals of 10 s, the whole physical disk): MB/s mean 10.0, max 102.1; tps mean 436, max 1247
+ioreg: the system wrote 13.04 GB during the run, 44972 B a timed vector
+
+-- the work a recent vector settled: 290000 settled (281739 postings), 290000 arrived, 1102550 blocks applied
+                                                          total        /settled       /block
+  blocks applied                                      1,102,550           3.802        1.000
+    of seeds (votes)                                    960,835           3.313        0.871
+    completions                                         141,715           0.489        0.129
+  blocks dropped                                            125           0.000        0.000
+    of seeds                                                118           0.000        0.000
+    completions                                               7           0.000        0.000
+    at their apply                                           37           0.000        0.000
+  seeds picked                                        3,421,700          11.799        3.103
+    votes that waited (voteSeedsThatWaited)           2,460,744           8.485        2.232
+    votes whose seed was retired                              2           0.000        0.000
+    votes whose seed was not open                             1           0.000        0.000
+  completions checked (vectors)                         290,007           1.000        0.263
+    badly covered                                       144,642           0.499        0.131
+    completions with nobody badly covered               140,024           0.483        0.127
+    completions back in line for postings                23,726           0.082        0.022
+  postings loaded                                    15,900,543          54.829       14.422
+    by seeds                                         15,358,889          52.962       13.930
+    by completions                                      541,654           1.868        0.491
+  members loaded by seeds                         3,878,464,143       13374.014     3517.722
+  members loaded by completions                     133,931,652         461.833      121.474
+  ranked in seeds (recent)                            1,371,759           4.730        1.244
+    of the seed posting                                 998,901           3.444        0.906
+    in blocks applied                                 1,371,681           4.730        1.244
+  ranked in completions (badly covered)                 144,642           0.499        0.131
+  candidates kept                                    48,524,320         167.325       44.011
+  estimators made                                       290,016           1.000        0.263
+  estimators kept from a crossing before              1,226,369           4.229        1.112
+  code distances (crossing)                       4,189,303,389       14445.874     3799.649
+    of completions                                   97,790,028         337.207       88.694
+  vote entries, first hop                            55,730,644         192.175       50.547
+  vote entries, second hop                          414,463,293        1429.184      375.913
+  vote centroid distances                            37,711,404         130.039       34.204
+  vote recounts                                       3,421,698          11.799        3.103
+  centroid graph queries (blocks)                       502,681           1.733        0.456
+  centroid graph queries (completions)                  290,007           1.000        0.263
+  exact distances                                    11,851,522          40.867       10.749
+    in the offers                                     2,582,210           8.904        2.342
+    in the flush of deposits                          4,640,800          16.003        4.209
+    in completions                                    4,628,512          15.960        4.198
+  inverse exact reads (decide)                        2,581,466           8.902        2.341
+  settle exact reads (wantFlush entries)              4,640,800          16.003        4.209
+  entered                                             9,968,519          34.374        9.041
+  edges written by the applies                       29,841,626         102.902       27.066
+  store reads:
+  member rows                                        19,322,243          66.628       17.525   bytes 1,014,674,334,752      3498877 a settled
+  edge rows                                          15,900,543          54.829       14.422   bytes  163,558,286,956       563994 a settled
+  exact vectors                                      12,132,782          41.837       11.004   bytes   74,543,812,608       257048 a settled
+    to rank                                             290,016           1.000        0.263   bytes    1,781,858,304         6144 a settled
+    for the offers                                    7,206,815          24.851        6.536   bytes   44,278,671,360       152685 a settled
+    for the flush                                     4,635,951          15.986        4.205   bytes   28,483,282,944        98218 a settled
+    to detect (completions)                                   0           0.000        0.000   bytes                0            0 a settled
+    by completions (detect too)                       4,625,359          15.950        4.195   bytes   28,418,205,696        97994 a settled
+  distance rows                                      36,987,517         127.543       33.547   bytes    1,366,759,320         4713 a settled
+    by completions                                    3,911,852          13.489        3.548   bytes      140,376,380          484 a settled
+  lists taken to offer to (store or waiting)         43,509,932         150.034       39.463
+  vote rows                                          19,689,122          67.894       17.858   bytes  196,272,385,126       676801 a settled
+  arrival rows (inserts' provisional lists)             580,000           2.000        0.526   bytes   18,080,988,531        62348 a settled
+  writes:
+  lists                                               3,219,510          11.102        2.920   bytes      241,952,518          834 a settled
+  marks                                                 580,000           2.000        0.526   bytes          580,000            2 a settled
+  pending log                                         3,219,510          11.102        2.920   bytes      241,952,518          834 a settled
+  rows of edges                                          48,657           0.168        0.044   bytes      609,692,562         2102 a settled
+  journal                                               952,982           3.286        0.864   bytes    1,881,967,078         6490 a settled
+
+-- the workers: 2199715 wakes, 10132 ticks, 1868021 with nothing to cross; 3727172 steps, 2209847 that found nothing
+   flushes: by the workers 354002 (232853 synced), by the callers 0 (0), others 463 (460)
+   brake: 281010 waits, 9313.5 s, 0 blocks crossed by callers, B 39, the most recent at once 39
+   the timers of the blocks, always on (summed over blocks, all goroutines): pick 1163.2 s, load 2395.9 s, rank 134.0 s, offer 7.3 s, apply 97.1 s
+
+-- the split of the wall time of the workers: 8 x 1272.1 s = 10176.4 s (from the open of the index to settled)
+  bucket                seconds    share    stretches    mean us
+  idleWait               2176.3    21.4%    2,209,847      984.8
+  idleEmptyStep           202.2     2.0%    2,209,847       91.5
+  waitReadLock           2920.7    28.7%   26,152,381      111.7
+  waitWriteMu             260.4     2.6%    1,102,587      236.1
+  waitWriteLock           392.2     3.9%    1,102,587      355.7
+  waitFlushWriteMu        113.4     1.1%      354,002      320.3
+  waitPickMu              746.2     7.3%   14,744,936       50.6
+  waitStatsMu               0.6     0.0%    7,148,872        0.1
+  storeRows               858.8     8.4%   19,322,243       44.4
+  storeVoteRows           918.2     9.0%    6,273,644      146.4
+  storeVectors             56.8     0.6%    6,895,694        8.2
+  storeDists              120.8     1.2%    3,447,847       35.0
+  computeHeld            1022.4    10.0%   69,330,107       14.7
+  computeFree             157.8     1.6%   39,095,958        4.0
+  writeStore               46.3     0.5%    1,102,550       42.0
+  writeRest                58.9     0.6%    2,205,137       26.7
+  flushSync               124.0     1.2%      354,002      350.2
+  sum                   10176.1   100.0%
+  not split                 0.3     0.0%  (each worker's stretch since its last commit)
+  idle 23.4% | lock waits 43.6% | store reads 19.2% | compute 11.6% | writes 2.3%
+  of idleEmptyStep, waiting for the read lock: 86.5 s (workers and callers)
+  workers busy (split and not idle): 7797.6 s = 6.13 workers on average; of it, waiting for a lock 56.9%
+-- the split of the callers that crossed blocks themselves: 0.0 s
+
+-- a check of the CPU profile: 3646.9 s of its samples are in syscalls and the libc calls of the scheduler (flat), against 343.2 s of system time of the whole process (rusage), of 4129.3 s sampled
+   THE PROFILE OVER-ATTRIBUTES THE KERNEL (darwin): its flat top and its cumulative shares do not split the CPU; the wall split and the counters above do
+
+-- sample(1): the leaves of the stacks of every thread, running or waiting (Sort by top of stack)
+  223,243 thread samples (the list stops at 5 or more a leaf): 167,866 in waits of the kernel, 55,377 of threads that run or are in another call
+  __psynch_cvwait  (in libsystem_kernel.dylib)        137355
+  __semwait_signal  (in libsystem_kernel.dylib)        16735
+  kevent  (in libsystem_kernel.dylib)        13745
+  runtime.tryDeferToSpanScan  (in postingedge-diagheal.test)        4234
+  runtime.memmove  (in postingedge-diagheal.test)        3179
+  github.com/weaviate/weaviate/entities/vectorindex/compression.(*FastRotation).UnRotateInPlace  (in postingedge-diagheal.test)        2389
+  runtime.mapassign_fast32  (in postingedge-diagheal.test)        2021
+  runtime.scanObjectsSmall  (in postingedge-diagheal.test)        1900
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).fetchMembers  (in postingedge-diagheal.test)        1774
+  _sigtramp  (in libsystem_platform.dylib)        1715
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growBlock).decode  (in postingedge-diagheal.test)        1646
+  runtime.mapaccess2_fast64  (in postingedge-diagheal.test)        1512
+  runtime.memequal  (in postingedge-diagheal.test)        1430
+  runtime.(*spanInlineMarkBits).tryAcquire  (in postingedge-diagheal.test)        1374
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*healBlock).loadSome  (in postingedge-diagheal.test)        1224
+  runtime.memclrNoHeapPointers  (in postingedge-diagheal.test)        1190
+  runtime.mapaccess2_fast32  (in postingedge-diagheal.test)        1045
+  github.com/weaviate/weaviate/entities/vectorindex/compression.fwht256NEON.abi0  (in postingedge-diagheal.test)        1005
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).compose  (in postingedge-diagheal.test)        954
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.(*RotationalQuantizer).Restore  (in postingedge-diagheal.test)        896
+  internal/runtime/maps.memHashAES  (in postingedge-diagheal.test)        881
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.weightedHammingAsm.abi0  (in postingedge-diagheal.test)        804
+  mach_absolute_time  (in libsystem_kernel.dylib)        792
+  runtime.scanObjectSmall  (in postingedge-diagheal.test)        615
+  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).collectionStratParseDataBytes  (in postingedge-diagheal.test)        610
+  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*binarySearchNode).getNode  (in postingedge-diagheal.test)        587
+  pread  (in libsystem_kernel.dylib)        567
+  __rename  (in libsystem_kernel.dylib)        542
+  __psynch_cvsignal  (in libsystem_kernel.dylib)        534
+  runtime.scanSpan  (in postingedge-diagheal.test)        493
+
+-- the ten lines of most CPU: go tool pprof -top -lines -nodecount=10
+File: postingedge-diagheal.test
+Type: cpu
+Time: 2026-12-02 14:38:25 CET
+Duration: 1272.74s, Total samples = 4129.28s (324.44%)
+Showing nodes accounting for 3684.95s, 89.24% of 4129.28s total
+Dropped 5202 nodes (cum <= 20.65s)
+Showing top 10 nodes out of 169
+      flat  flat%   sum%        cum   cum%
+  1202.22s 29.11% 29.11%   1202.22s 29.11%  runtime.pthread_cond_wait runtime/sys_darwin.go:470
+   903.89s 21.89% 51.00%    903.90s 21.89%  runtime.pthread_cond_signal runtime/sys_darwin.go:491
+   788.99s 19.11% 70.11%    788.99s 19.11%  runtime.usleep runtime/sys_darwin.go:256
+   609.07s 14.75% 84.86%    609.07s 14.75%  syscall.rawsyscalln runtime/sys_darwin.go:49
+   142.67s  3.46% 88.32%    142.67s  3.46%  runtime.pthread_kill runtime/sys_darwin.go:131
+    35.36s  0.86% 89.17%     35.39s  0.86%  runtime.tryDeferToSpanScan runtime/mgcmark_greenteagc.go:283
+     1.97s 0.048% 89.22%     81.42s  1.97%  runtime.scanObjectsSmall runtime/mgcmark_greenteagc.go:1055
+     0.40s 0.0097% 89.23%    119.65s  2.90%  runtime.scanSpan runtime/mgcmark_greenteagc.go:897
+     0.22s 0.0053% 89.24%     22.27s  0.54%  runtime.scanObjectSmall runtime/mgcmark_greenteagc.go:1007
+     0.16s 0.0039% 89.24%    173.69s  4.21%  runtime.gcDrain runtime/mgcmark.go:1347
+
+-- the thirty functions of most cumulative CPU: go tool pprof -top -cum -nodecount=30
+File: postingedge-diagheal.test
+Type: cpu
+Time: 2026-12-02 14:38:25 CET
+Duration: 1272.74s, Total samples = 4129.28s (324.44%)
+Showing nodes accounting for 2899.74s, 70.22% of 4129.28s total
+Dropped 1481 nodes (cum <= 20.65s)
+Showing top 30 nodes out of 156
+      flat  flat%   sum%        cum   cum%
+     0.64s 0.015% 0.015%   1986.59s 48.11%  runtime.systemstack
+     0.46s 0.011% 0.027%   1290.82s 31.26%  runtime.schedule
+     0.02s 0.00048% 0.027%   1276.83s 30.92%  runtime.mcall
+     0.40s 0.0097% 0.037%   1254.79s 30.39%  runtime.findRunnable
+     0.08s 0.0019% 0.039%   1233.16s 29.86%  runtime.park_m
+     0.02s 0.00048% 0.039%      1203s 29.13%  runtime.semasleep
+  1202.22s 29.11% 29.15%   1202.22s 29.11%  runtime.pthread_cond_wait
+     0.03s 0.00073% 29.15%   1074.24s 26.02%  runtime.stopm
+         0     0% 29.15%   1053.58s 25.51%  runtime.mPark (inline)
+         0     0% 29.15%   1053.58s 25.51%  runtime.notesleep
+         0     0% 29.15%    904.83s 21.91%  runtime.semawakeup
+   903.89s 21.89% 51.04%    903.90s 21.89%  runtime.pthread_cond_signal
+     1.83s 0.044% 51.09%    831.56s 20.14%  runtime.lock2
+         0     0% 51.09%    831.56s 20.14%  runtime.lockWithRank (inline)
+     0.02s 0.00048% 51.09%    827.97s 20.05%  runtime.lock (partial-inline)
+     0.29s 0.007% 51.10%    802.64s 19.44%  runtime.wakep
+         0     0% 51.10%    797.56s 19.31%  runtime.notewakeup
+     0.02s 0.00048% 51.10%    796.29s 19.28%  runtime.startm
+   788.99s 19.11% 70.20%    788.99s 19.11%  runtime.usleep
+         0     0% 70.20%    745.83s 18.06%  github.com/weaviate/weaviate/entities/errors.GoWrapper.func1
+     0.11s 0.0027% 70.21%    745.28s 18.05%  runtime.(*mheap).alloc.func1
+     0.68s 0.016% 70.22%    744.32s 18.03%  runtime.(*mheap).allocSpan
+         0     0% 70.22%    734.49s 17.79%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).startHeal.func1
+         0     0% 70.22%    732.24s 17.73%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healAllClocked
+         0     0% 70.22%    698.53s 16.92%  .goready.func1
+         0     0% 70.22%    698.53s 16.92%  runtime.ready
+         0     0% 70.22%    680.60s 16.48%  runtime.osyield (inline)
+         0     0% 70.22%    613.86s 14.87%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healStepClocked
+     0.03s 0.00073% 70.22%    613.13s 14.85%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).runClocked
+     0.01s 0.00024% 70.22%    609.16s 14.75%  syscall.syscalln
+
+-- the ten lines of most blocking (delay): go tool pprof -top -lines -nodecount=10 -sample_index=delay
+File: postingedge-diagheal.test
+Type: delay
+Time: 2026-12-02 14:59:38 CET
+Showing nodes accounting for 7.45hrs, 99.89% of 7.46hrs total
+Dropped 299 nodes (cum <= 0.04hrs)
+Showing top 10 nodes out of 54
+      flat  flat%   sum%        cum   cum%
+   5.54hrs 74.26% 74.26%    5.54hrs 74.26%  runtime.selectgo runtime/select.go:535
+   0.73hrs  9.79% 84.05%    0.73hrs  9.79%  sync.(*RWMutex).RLock sync/rwmutex.go:74 (inline)
+   0.36hrs  4.85% 88.90%    0.36hrs  4.85%  sync.(*WaitGroup).Wait sync/waitgroup.go:206
+   0.35hrs  4.74% 93.64%    0.35hrs  4.74%  runtime.chanrecv1 runtime/chan.go:509
+   0.33hrs  4.47% 98.10%    0.33hrs  4.47%  sync.(*Mutex).Lock sync/mutex.go:46 (inline)
+   0.13hrs  1.79% 99.89%    0.13hrs  1.79%  sync.(*RWMutex).Lock sync/rwmutex.go:155
+         0     0% 99.89%    2.59hrs 34.70%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent.go:802
+         0     0% 99.89%    2.53hrs 33.94%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:105
+         0     0% 99.89%    0.06hrs  0.76%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:112
+         0     0% 99.89%    2.50hrs 33.54%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).admitHeal github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_heal.go:410
+
+-- the ten lines of most blocking (delay) that is not a select, a channel or a WaitGroup: go tool pprof -top -lines -nodecount=10 -sample_index=delay -ignore=runtime\.selectgo|runtime\.chanrecv|sync\.\(\*WaitGroup\)\.Wait|sync\.\(\*Cond\)\.Wait
+File: postingedge-diagheal.test
+Type: delay
+Time: 2026-12-02 14:59:38 CET
+Active filters:
+   ignore=runtime\.selectgo|runtime\.chanrecv|sync\.\(\*WaitGroup\)\.Wait|sync\.\(\…
+Showing nodes accounting for 1.20hrs, 16.04% of 7.46hrs total
+Dropped 230 nodes (cum <= 0.04hrs)
+Showing top 10 nodes out of 40
+      flat  flat%   sum%        cum   cum%
+   0.73hrs  9.79%  9.79%    0.73hrs  9.79%  sync.(*RWMutex).RLock sync/rwmutex.go:74 (inline)
+   0.33hrs  4.47% 14.25%    0.33hrs  4.47%  sync.(*Mutex).Lock sync/mutex.go:46 (inline)
+   0.13hrs  1.79% 16.04%    0.13hrs  1.79%  sync.(*RWMutex).Lock sync/rwmutex.go:155
+         0     0% 16.04%    0.08hrs  1.05%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent.go:802
+         0     0% 16.04%    0.03hrs  0.39%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:105
+         0     0% 16.04%    0.05hrs  0.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:112
+         0     0% 16.04%    0.03hrs  0.39%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).admitHeal github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_heal.go:352
+         0     0% 16.04%    0.02hrs   0.3%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:270
+         0     0% 16.04%    0.03hrs  0.35%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:276
+         0     0% 16.04%    0.05hrs  0.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyIfDue github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:222
+
+-- the ten lines of most mutex delay: go tool pprof -top -lines -nodecount=10 -sample_index=delay
+File: postingedge-diagheal.test
+Type: delay
+Time: 2026-12-02 14:59:38 CET
+Showing nodes accounting for 4977.42s, 99.94% of 4980.36s total
+Dropped 1120 nodes (cum <= 24.90s)
+Showing top 10 nodes out of 97
+      flat  flat%   sum%        cum   cum%
+  2864.78s 57.52% 57.52%   2864.82s 57.52%  sync.(*RWMutex).Unlock sync/rwmutex.go:216
+  1358.65s 27.28% 84.80%   1358.71s 27.28%  sync.(*Mutex).Unlock sync/mutex.go:65
+   479.74s  9.63% 94.43%    479.74s  9.63%  sync.(*RWMutex).RUnlock sync/rwmutex.go:122
+   274.24s  5.51% 99.94%    274.24s  5.51%  runtime.unlock runtime/lock_spinbit.go:270
+         0     0% 99.94%     76.32s  1.53%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).SetList github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket.go:1216
+         0     0% 99.94%     34.65s   0.7%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).SetRawList github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket_set_raw.go:25
+         0     0% 99.94%     56.02s  1.12%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).setListFromConsistentView github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket.go:1246
+         0     0% 99.94%     31.55s  0.63%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).setRawListFromConsistentView github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket_set_raw.go:31
+         0     0% 99.94%     29.25s  0.59%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).getCollectionBytes github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segment_group.go:1222
+         0     0% 99.94%     27.08s  0.54%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).getCollectionBytes github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segment_collection_strategy.go:91
+
+-- the twenty functions of most cumulative mutex delay: go tool pprof -top -cum -nodecount=20 -sample_index=delay
+File: postingedge-diagheal.test
+Type: delay
+Time: 2026-12-02 14:59:38 CET
+Showing nodes accounting for 4223.44s, 84.80% of 4980.36s total
+Dropped 660 nodes (cum <= 24.90s)
+Showing top 20 nodes out of 86
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   4177.66s 83.88%  github.com/weaviate/weaviate/entities/errors.GoWrapper.func1
+         0     0%     0%   4111.26s 82.55%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).startHeal.func1
+         0     0%     0%   4111.23s 82.55%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healAllClocked
+         0     0%     0%   3940.36s 79.12%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healStepClocked
+         0     0%     0%   3940.11s 79.11%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).runClocked
+  2864.78s 57.52% 57.52%   2864.98s 57.53%  sync.(*RWMutex).Unlock
+         0     0% 57.52%   2533.75s 50.87%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healStepClocked.func2
+         0     0% 57.52%   2533.73s 50.87%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healStepClocked.func2.1
+         0     0% 57.52%   1404.71s 28.21%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).healStepClocked.func1
+  1358.65s 27.28% 84.80%   1358.71s 27.28%  sync.(*Mutex).Unlock (partial-inline)
+         0     0% 84.80%    794.92s 15.96%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).compose
+         0     0% 84.80%    794.92s 15.96%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).runClocked.func5
+         0     0% 84.80%    794.66s 15.96%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growHeal).compose.func1
+         0     0% 84.80%    661.34s 13.28%  golang.org/x/sync/errgroup.(*Group).Go.func1
+         0     0% 84.80%    661.33s 13.28%  github.com/weaviate/weaviate/entities/errors.(*ErrorGroupWrapper).withRecovery.func1
+         0     0% 84.80%    651.51s 13.08%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func6
+         0     0% 84.80%    651.51s 13.08%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch
+         0     0% 84.80%    650.68s 13.06%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches
+         0     0% 84.80%    650.44s 13.06%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).searchWindow
+         0     0% 84.80%    647.23s 13.00%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyBatch
