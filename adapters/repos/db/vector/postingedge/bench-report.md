@@ -9488,6 +9488,33 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **Toca el camino del insert de la base:** la decisión es del usuario.
   - **Decisión del usuario** (21:15): «arréglalo en la misma rama local/cleanup-nearest-first, sin tocar la base congelada. 1. Ordena las aristas propias por la distancia exacta que ya guardan. 2. En enterNeighbors compara con la distancia exacta. Primero reutiliza la de la arista propia de q a n (es simétrica) y lee el vector solo cuando no esté. 3. Di cuántas lecturas por insert añade esto con rescoreLimit 0, y que con el recálculo por defecto no cambia nada. Verifícalo con el de la limpieza cuando acabe la noche.»
     - Lo escribe el mismo subagente, sin compilar. Se verifica con el de la limpieza cuando acaben las corridas de la noche.
+- **Los dos arreglos, verificados** (3 de diciembre, de 00:03 a 00:10, con la Mac libre de corridas cronometradas; `pe-work/scratch/cleanfix-run/`, informe `heal1m/diag/agent-report-cleanup.md`). Están en `local/cleanup-nearest-first`, en local y sin subir, encima de `771c5546e0`. La rama congelada no se tocó.
+
+  | paso | commit | resultado |
+  | --- | --- | --- |
+  | rojo de la limpieza | `f36bae27d3` | falla solo por el orden: 50 de 502 listas tras la primera pasada, 99 de 472 tras la segunda; las distancias coinciden con sus entradas |
+  | arreglo de la limpieza | `1501158f5a` | pasa |
+  | rojo sin recálculo | `95848e254e` | falla con 409 de 1 050 listas fuera de orden; el caso con recálculo pasa |
+  | arreglo sin recálculo | `2b4c23468e` | pasan los tres tests de orden |
+  | limpieza, halo, borrados, caídas, refresco, inserts, lotes y consolidado, con `-race` | `2b4c23468e` | pasan, 38.5 s |
+  | el paquete entero con `-race` | `2b4c23468e` | pasa, 174 s |
+  | `golangci-lint` y `linter_go_routines.sh` | `2b4c23468e` | 0 issues, y sale con 0 |
+
+  - **Lo que hace el arreglo de `rescoreLimit` 0** (`2b4c23468e`, como lo ordenó el usuario):
+    - actúa solo cuando la búsqueda del insert no recalculó, según lo que la búsqueda hizo de verdad;
+    - la lista propia se ordena por la distancia exacta que ya lleva, también en el refresco;
+    - cada oferta inversa se decide por la distancia exacta, tomada de la arista propia del insert a ese vecino. La vuelta atrás que leería el vector no se alcanza nunca.
+  - **Lecturas que añade con `rescoreLimit` 0: cero vectores por insert.**
+    - En el índice del test (900 de base y 150 inserts), 7.18 ofertas por insert se decidieron por la distancia exacta, todas tomadas de la arista propia. 130 de las 150 listas propias se reordenaron.
+    - Las escrituras ya leían 7.23 vectores vecinos por insert para las distancias exactas de las aristas propias. Ese coste estaba antes del arreglo.
+  - **Con el recálculo por defecto no cambia nada:**
+    - sus tres contadores nuevos quedan en 0;
+    - un test nuevo compara, insert a insert y lista a lista, los inserts con recálculo contra el índice de referencia en memoria, que inserta como antes del arreglo;
+    - no se ordena con recálculo, a propósito (*del subagente*, que acepto): en un índice coseno, el recálculo normaliza otra vez el vector que lee, y ordenar podría intercambiar vecinos a 1e-7 de distancia. Las listas por defecto dejarían de ser idénticas byte a byte.
+  - **Tests que los arreglos obligaron a cambiar:**
+    - el índice de referencia en memoria lleva el interruptor `placed` para colocar igual; solo lo encienden los gemelos del índice en disco, y las celdas de los experimentos quedan como se midieron;
+    - `TestGrowCleanMerges` pedía las aristas conservadas como prefijo de cada lista. Ahora las pide como subsecuencia en orden, y que toda lista que estaba ordenada antes de la limpieza siga ordenada después.
+  - **Pendiente:** las rondas de borrados v6.x con y sin el arreglo, cuando la Mac esté libre.
 - **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
 
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
