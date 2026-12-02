@@ -1,0 +1,6 @@
+built 2026-12-02 10:15:58 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/nextwt
+b50c8362af postingedge: the four levers of the inserts are on by default: a batch applied in holds of eight inserts, a quota of two rows written by the budget a hold, the delete marks kept by posting, and the split that reads its vectors before the index is taken
+?? adapters/repos/db/vector/postingedge/bench_heal1m_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_grow_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_points_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_tables_test.go

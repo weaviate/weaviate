@@ -1,0 +1,80 @@
+                                                                   base-a                           base-b                             next                             heal                           hfresh
+-- the ingest
+vectors timed (base before the clock)                      980000 (10000)                   980000 (10000)                   980000 (10000)                   980000 (10000)                       990000 (0)
+callers x batch                                                   8 x 100                          8 x 100                          8 x 100                          8 x 100                            8 x 1
+inserts a second, to the last insert                                  661                              653                              696                              255                             7066
+s to the last insert                                               1483.1                           1500.4                           1409.0                           3836.3                            140.1
+s to settled                                                       1483.1                           1500.4                           1409.0                           3836.7                            219.6
+  of them after the last insert                                       0.0                              0.0                              0.0                              0.4                             79.5
+  settled by                                                   last Flush                       last Flush                       last Flush                        no recent                     queues empty
+  settled / HFresh's settled                                         6.75                             6.83                             6.42                            17.47                             1.00
+CPU ms a vector, to settled                                          9.69                             9.85                             9.27                            14.19                             1.64
+CPU ms a vector, to the last insert                                  9.69                             9.85                             9.27                            14.19                             1.15
+query busy s (in that CPU)                                            237                              246                              182                              382                              190
+-- bytes written a vector, start to flushed
+by the process (rusage)                                             27592                            27624                            26939                            47458                            15764
+by the system (ioreg, in-process)                                   31317                            30510                            37533                            74361                            16739
+by the system (ioreg, whole process)                                31521                            30717                            37742                            74573                            29981
+index counters (logical)                                            13082                            13083                            13113                            21384                                -
+heal counters (logical, may overlap)                                    -                                -                                -                            11280                                -
+-- queries during the ingest (fixed pace)
+ef / searchProbe, rescore                                   ef 21, r auto                    ef 21, r auto                    ef 21, r auto                    ef 21, r auto                  probe 145, r350
+pace q/s, queries, skipped                                  50, 74091, 65                    50, 74931, 88                    50, 70395, 53                   50, 191812, 23                   50, 10165, 762
+recall 0-10%                                                       0.9822                           0.9812                           0.9813                           0.9825                           0.9924
+recall 10-20%                                                      0.9723                           0.9728                           0.9736                           0.9710                           0.9869
+recall 20-30%                                                      0.9663                           0.9687                           0.9675                           0.9660                           0.9790
+recall 30-40%                                                      0.9628                           0.9645                           0.9640                           0.9603                           0.9756
+recall 40-50%                                                      0.9597                           0.9592                           0.9593                           0.9579                           0.9698
+recall 50-60%                                                      0.9558                           0.9594                           0.9587                           0.9557                           0.9691
+recall 60-70%                                                      0.9537                           0.9572                           0.9564                           0.9537                           0.9643
+recall 70-80%                                                      0.9526                           0.9535                           0.9551                           0.9523                           0.9618
+recall 80-90%                                                      0.9520                           0.9532                           0.9523                           0.9490                           0.9577
+recall 90-100%                                                     0.9517                           0.9517                           0.9518                           0.9487                           0.9550
+recall settling                                                         -                                -                                -                           0.9824                           0.9541
+p50 / p99 ms 0-10%                                           2.22 / 18.66                     2.27 / 20.80                      1.91 / 9.73                      1.21 / 4.65                     8.46 / 31.12
+p50 / p99 ms 10-20%                                          2.08 / 16.66                     2.10 / 19.29                     1.84 / 10.78                      1.44 / 6.26                    12.50 / 31.62
+p50 / p99 ms 20-30%                                          1.97 / 15.82                     1.98 / 17.35                     1.74 / 11.71                      1.54 / 7.27                    14.70 / 39.98
+p50 / p99 ms 30-40%                                          1.97 / 17.73                     1.97 / 17.25                     1.70 / 10.97                      1.58 / 7.45                    15.01 / 37.26
+p50 / p99 ms 40-50%                                          1.95 / 17.37                     1.97 / 17.71                     1.70 / 12.56                      1.62 / 8.18                    16.83 / 42.66
+p50 / p99 ms 50-60%                                          1.96 / 16.86                     1.96 / 19.75                     1.73 / 12.68                      1.67 / 8.41                    17.86 / 40.61
+p50 / p99 ms 60-70%                                          2.02 / 18.22                     2.05 / 20.31                     1.78 / 14.08                      1.68 / 8.88                    19.44 / 46.91
+p50 / p99 ms 70-80%                                          1.99 / 18.69                     2.05 / 19.03                     1.84 / 14.23                      1.71 / 9.25                    20.97 / 46.62
+p50 / p99 ms 80-90%                                          2.05 / 19.19                     2.09 / 21.01                     1.92 / 14.56                      1.75 / 9.63                    22.57 / 48.56
+p50 / p99 ms 90-100%                                         2.12 / 18.91                     2.10 / 21.54                     1.98 / 16.69                      1.74 / 9.69                    24.43 / 53.53
+p50 / p99 ms settling                                                   -                                -                                -                      1.88 / 6.93                    17.45 / 31.54
+loads 0-10%                                                         12.59                            12.65                            12.64                            12.49                                -
+loads 10-20%                                                        14.64                            14.59                            14.49                            14.67                                -
+loads 20-30%                                                        15.57                            15.70                            15.75                            15.88                                -
+loads 30-40%                                                        16.55                            16.52                            16.44                            16.52                                -
+loads 40-50%                                                        17.06                            16.92                            17.07                            17.14                                -
+loads 50-60%                                                        17.37                            17.52                            17.49                            17.55                                -
+loads 60-70%                                                        17.77                            17.86                            17.83                            17.69                                -
+loads 70-80%                                                        18.18                            18.00                            18.06                            17.84                                -
+loads 80-90%                                                        18.50                            18.42                            18.38                            18.28                                -
+loads 90-100%                                                       18.83                            18.66                            18.69                            18.62                                -
+loads settling                                                          -                                -                                -                            19.12                                -
+in-flight hits, phantoms                                          1173, 0                          1137, 0                          1109, 0                          4111, 0                            10, 0
+-- after settled (the curve)
+0.95: ef / probe                                                       21                               21                               21                               23                              128
+0.95: recall                                                       0.9514                           0.9510                           0.9519                           0.9514                           0.9500
+0.95: loads                                                         18.95                            18.87                            18.87                            19.84                                -
+0.95: p50 / p99 ms                                           1.91 / 11.92                     1.88 / 11.76                     1.92 / 11.64                     2.17 / 14.71                    23.82 / 32.87
+0.99: ef / probe                                                      157                              141                              152                              243                              926
+0.99: recall                                                       0.9900                           0.9900                           0.9900                           0.9901                           0.9900
+0.99: loads                                                         70.59                            65.53                            69.16                            94.27                                -
+0.99: p50 / p99 ms                                           6.58 / 38.16                     5.64 / 33.88                     6.30 / 35.65                     9.47 / 50.56                  145.58 / 173.46
+recall basis                             the neighbours the dataset ships the neighbours the dataset ships the neighbours the dataset ships the neighbours the dataset ships the neighbours the dataset ships
+on disk GB                                                           6.90                             6.88                             6.95                             7.13                             9.25
+
+-- the criterion (pre-registered, read against base-a)
+settled in 3836.7 s; 1.5 x HFresh's 219.6 s = 329.4 s: DOES NOT MEET
+0.95: heal 19.84 loads, base-a 18.95: +4.7 % (limit +5 %): meets
+0.99: heal 94.27 loads, base-a 70.59: +33.5 % (limit +10 %): DOES NOT MEET
+
+-- amendment 1: heal's settled loads against the highest and the lowest of the two base growths
+0.95: heal 19.84 loads | highest of base-a, base-b 18.95: 104.7 % of it | lowest 18.87: 105.2 % of it
+0.99: heal 94.27 loads | highest of base-a, base-b 70.59: 133.5 % of it | lowest 65.53: 143.9 % of it
+
+-- desirable, not deciding
+inserts a second: heal 255, HFresh 7066 (0.04 x)
+last tenth of the ingest: heal recall 0.9487 with 18.62 loads at ef 21; HFresh recall 0.9550 at searchProbe 145 (its loads are not counted)

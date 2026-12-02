@@ -1,0 +1,7 @@
+built 2026-12-02 10:16:03 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+ M adapters/repos/db/vector/testinghelpers/raw_dataset.go
+ M adapters/repos/db/vector/testinghelpers/raw_dataset_test.go
+?? adapters/repos/db/bench_shard_e2e_test.go
+?? adapters/repos/db/shard_batch_crash_integration_test.go
+?? adapters/repos/db/vector/hfresh/bench_heal1m_test.go

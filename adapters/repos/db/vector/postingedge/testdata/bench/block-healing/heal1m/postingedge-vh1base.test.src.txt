@@ -1,0 +1,8 @@
+built 2026-12-02 10:15:41 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src
+771c5546e0 postingedge: the end of the pass that makes the list of far vectors again takes the lock of the writes too: it marks the index for the next flush, which reads the mark under that lock, and the two were a data race; a test that flushes next to the pass, red with -race without it
+?? adapters/repos/db/vector/postingedge/bench_heal1m_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_grow_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_points_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_tables_test.go
+?? adapters/repos/db/vector/postingedge/bench_reach_runaways_test.go
+?? adapters/repos/db/vector/postingedge/reach_diag_test.go

@@ -8982,6 +8982,64 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Otro subagente prepara el arnés** de los cuatro (base, next, prototipo y HFresh), con las queries durante la ingesta, el asentado, la CPU y los bytes por vector, sin correr nada cronometrado.
 - **La cuenta de 10M a ef 160** sigue desde las 09:36.
 
+#### El sanado por bloques en el índice real a 1M: no cumple. Se asienta a los 3 837 s, 17.5 veces lo que tarda HFresh en vaciar sus colas en la misma sesión, y a 0.99 carga un 33.5 % más que base-a (2 de diciembre, cadena de 11:34 a 14:07, escrito a las 14:10)
+
+**Veredicto pre-registrado: no cumple, por el tiempo y por la calidad a 0.99.** Se lee contra base-a, la primera base de la sesión, y la referencia es el HFresh de esta sesión: vacía sus colas a los 219.6 s, no a los 198 del 28.
+
+| criterio | prototipo | referencia | límite | ¿cumple? |
+| --- | --- | --- | --- | --- |
+| asentado | 3 836.7 s | HFresh, 219.6 s | 1.5 × 219.6 = 329.4 s | **no** (11.6 veces el límite) |
+| cargas a 0.95 al asentarse | 19.84 (ef 23) | base-a, 18.95 (ef 21) | +5 % | sí (+4.7 %) |
+| cargas a 0.99 al asentarse | 94.27 (ef 243) | base-a, 70.59 (ef 157) | +10 % | **no** (+33.5 %) |
+
+**Enmienda 1, la variación de la base** (dos crecimientos en la misma sesión, con el mismo binario):
+- **A 0.95,** las dos bases dan 18.95 y 18.87. El prototipo queda en el 104.7 % de la más alta y el 105.2 % de la más baja.
+- **A 0.99,** dan 70.59 (base-a) y 65.53 (base-b). El prototipo queda en el 133.5 % de la más alta y el 143.9 % de la más baja.
+- **A 0.99, la variación entre las dos bases es de un 7.7 %.** El prototipo queda a más de cuatro veces esa distancia de la más alta.
+
+**Deseable, sin que decida:**
+- **Inserts por segundo:** 255, frente a 7 066 de HFresh (0.04 veces) y 661 de base-a.
+- **En el último décimo de la ingesta:**
+  - el prototipo busca con recall 0.9487 a ef 21, con 18.62 cargas y p50 de 1.74 ms;
+  - HFresh, con 0.9550 a searchProbe 145 y p50 de 24.43 ms. Sus cargas no se cuentan;
+  - no es «buscar mejor» en recall; en latencia, sí.
+
+| run | inserts/s | asentado (s) | CPU por vector (ms) | escrito por vector, proceso (B) | cargas a 0.95 | cargas a 0.99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| base-a | 661 | 1 483.1 | 9.69 | 27 592 | 18.95 | 70.59 |
+| base-b | 653 | 1 500.4 | 9.85 | 27 624 | 18.87 | 65.53 |
+| next | 696 | 1 409.0 | 9.27 | 26 939 | 18.87 | 69.16 |
+| prototipo | 255 | 3 836.7 | 14.19 | 47 458 | 19.84 | 94.27 |
+| HFresh | 7 066 | 219.6 | 1.64 | 15 764 | (probe 128) | (probe 926) |
+
+- **HFresh, después de asentarse:** 0.95 a searchProbe 128, con p50 de 23.82 ms; 0.99 a 926, con 145.58 ms. Nuestros índices, de 1.88 a 2.17 ms y de 5.64 a 9.47 ms.
+- **HFresh escribe sus vectores exactos antes del reloj,** y los nuestros dentro: lo dicho en el arnés. Aun así, el criterio de tiempo queda lejos por un orden de magnitud.
+- **Sin reposos del Mac** durante la cadena (`pmset`). El Mac no se usó.
+- **Archivado** en `testdata/bench/block-healing/heal1m/` (registros, JSON, tabla, cadena, lector y arnés).
+
+**Una corrección:** en el chat de las 13:41 di las cargas a 0.99 de las bases cambiadas. Las buenas son las de esta tabla: base-a 70.59, base-b 65.53 y next 69.16.
+
+**Lo que ya dicen los contadores del prototipo en esta corrida, por vector y sobre el millón entero** (sin perfiles todavía; el diagnóstico pre-registrado abajo los separa):
+- **Bloques:** 4.07 bloques y 58.6 postings cargados por vector, 14.4 por bloque.
+- **Cada asentamiento sana 1.03 recientes:** 952 464 postings asentados para 980 000 vectores, con 3.63 bloques cada uno. Con el freno al tope (B = 129 a 1M), casi cada vector paga solo una tanda entera de bloques.
+- **Lecturas del store por vector:**
+  - 125 filas de postings, 4.14 MB (33 KB por fila);
+  - 51 filas de los votos, 545 KB;
+  - 44 vectores exactos, 269 KB;
+  - 139 filas de distancias, 5.4 KB;
+  - en la llegada, 63 KB.
+- **Cruce:** 15 265 distancias por código y 43 exactas por vector. Entraron 33.9 aristas por vector.
+- **Escrito por vector:** el diario del sanado, 7.1 KB; las filas, 2.3 KB; las listas, 0.9 KB.
+- **El tiempo de los trabajadores, sumado:**
+  - `load` (cargar postings y leer vectores y filas), 7 003 s: el 50 % de toda la CPU del proceso;
+  - `pick`, 3 192 s (23 %), que puede incluir la espera de `pickMu`;
+  - `rank`, 476 s (3.4 %);
+  - `apply`, 353 s (2.5 %);
+  - `offer`, 27 s.
+  - Suman 11 051 s, el 36 % de los 30 694 s de pared de los 8 trabajadores. El resto, sin medir, es espera.
+- **Los llamadores esperaron al freno 27 681 s** de sus 30 690 s de pared: el 90 %.
+- **Proceso:** 3.62 núcleos de media (13 906 s de CPU en 3 837 s).
+
 #### El prototipo: por qué cuesta tanta CPU por vector y por qué deja núcleos parados (pre-registro, 2 de diciembre, escrito a las 13:52, por orden del usuario; con la cadena de 1M en el prototipo y antes de compilar nada del diagnóstico)
 
 **La orden del usuario:** «Deja terminar HFresh y da el veredicto pre-registrado tal como lo definiste, contra base-a y con el rango de las dos bases. La referencia es el HFresh de esta sesión, no los 198 s de antes. Después, no reanudes todavía la cuenta de 10M a ef 160. La Mac queda para diagnosticar el prototipo; la cuenta va esta noche o cuando la Mac esté libre. Contexto: 3,6 núcleos × ~3 800 s / 990 000 vectores ≈ 14 ms de CPU por vector. Es más que la base (9,7 ms) y unas 10 veces la simulación (≤1 ms). Y con el freno al tope solo se usan 3,6 núcleos. Hay que explicar las dos cosas. 1. Contadores de trabajo por vector, en el prototipo y en la simulación, sobre el mismo prefijo (los primeros 300 000): bloques por reciente, postings por bloque, recientes cruzados por bloque, comparaciones por código, distancias exactas, lecturas al store (número y bytes), bytes escritos y aristas aplicadas. Los que falten en el prototipo, añádelos desactivados por defecto. 2. Una corrida corta del prototipo hasta 300 000, que no cuenta para el veredicto. Con ella: pprof de CPU, block y mutex; el disco del sistema; y reparte el tiempo de pared de los helpers entre calcular, esperar cerrojo (di cuál), leer del store, escribir y esperar trabajo, con las líneas que lo producen. 3. Confirma o descarta con números cada una de estas hipótesis: a) cruza con distancias exactas, o decodifica vectores del store, donde la simulación usaba códigos en RAM; b) no reutiliza el estimador preparado; c) asignaciones y GC; d) los helpers se serializan en el cerrojo de escritura del índice al aplicar; e) lecturas o escrituras al store por bloque; f) el freno o la cola despiertan tarde y dejan helpers parados. 4. Si una causa está clara y el arreglo es pequeño, aplícalo en la rama del prototipo y mídelo con la misma corrida corta, antes y después. Un arreglo cada vez; si no mueve el número, revierte y sigue con el siguiente. 5. Repite la de 1M completa contra el HFresh de esta sesión solo cuando la CPU por vector en la corrida corta se acerque a la simulación.»
@@ -9018,7 +9076,7 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - Un arreglo se queda si baja la CPU por vector, o sube los inserts por segundo, en más de un 10 %. Si no, se revierte.
 - **La de 1M entera** se repite contra el HFresh de esta sesión solo cuando la CPU por vector de la corrida corta quede a no más de 2 veces la de la simulación en el mismo prefijo.
 - **La cuenta de 10M a ef 160** queda parada hasta la noche o hasta que el Mac esté libre.
-- **Enmienda 1, por orden del usuario** (2 de diciembre a las 14:05, con HFresh corriendo y antes de ningún dato del diagnóstico): «Si el diagnóstico confirma los dos sospechosos, prioriza: (1) cruzar contra los códigos en RAM como la forma (i) de la simulación, sin cargar vectores completos del store salvo al asentar, y reporta bytes leídos y recientes cruzados por bloque; (2) quitar el cerrojo exclusivo del índice en apply (por posting, o por tandas como en next). No subas el tope del freno para llenar bloques: en la simulación más backlog era lo que colapsaba.»
+- **Enmienda 1, por orden del usuario** (2 de diciembre a las 14:04, con HFresh corriendo y antes de ningún dato del diagnóstico): «Si el diagnóstico confirma los dos sospechosos, prioriza: (1) cruzar contra los códigos en RAM como la forma (i) de la simulación, sin cargar vectores completos del store salvo al asentar, y reporta bytes leídos y recientes cruzados por bloque; (2) quitar el cerrojo exclusivo del índice en apply (por posting, o por tandas como en next). No subas el tope del freno para llenar bloques: en la simulación más backlog era lo que colapsaba.»
   - **Los dos sospechosos** son los que dije al usuario antes de esta orden:
     - cada bloque carga del store 16 postings para cruzar muy pocos recientes;
     - `apply` toma el cerrojo exclusivo del índice.

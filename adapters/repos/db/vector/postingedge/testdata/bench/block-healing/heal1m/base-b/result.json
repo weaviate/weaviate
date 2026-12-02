@@ -1,0 +1,8317 @@
+{
+  "after": {
+    "param": "ef",
+    "recallBasis": "the neighbours the dataset ships",
+    "present": 990000,
+    "queries": 1000,
+    "threads": 8,
+    "budget": 8,
+    "points": [
+      {
+        "target": 0.95,
+        "reached": true,
+        "value": 21,
+        "recall": 0.951,
+        "recordsRecall": 0.951,
+        "datasetRecall": 0.951,
+        "loads": 18.867,
+        "rounds": 4.47,
+        "members": 4850.837,
+        "rescored": 64,
+        "p50ms": 1.884333,
+        "p95ms": 6.221,
+        "p99ms": 11.760042,
+        "meanms": 2.4664704120000005,
+        "qps": 3231.6264231581868
+      },
+      {
+        "target": 0.99,
+        "reached": true,
+        "value": 141,
+        "recall": 0.99,
+        "recordsRecall": 0.99,
+        "datasetRecall": 0.99,
+        "loads": 65.527,
+        "rounds": 16.132,
+        "members": 16763.626,
+        "rescored": 64,
+        "p50ms": 5.642,
+        "p95ms": 20.972292,
+        "p99ms": 33.880458,
+        "meanms": 7.764838435000005,
+        "qps": 1025.5363241674047
+      }
+    ],
+    "tried": [
+      {
+        "value": 10,
+        "recall": 0.9156,
+        "recordsRecall": 0.9156,
+        "datasetRecall": 0.9156,
+        "loads": 12.313,
+        "rounds": 2.831,
+        "members": 3178.686,
+        "rescored": 64,
+        "p50ms": 1.379333,
+        "p95ms": 4.277709,
+        "p99ms": 7.457333,
+        "meanms": 1.7835527919999998,
+        "qps": 4472.525283889852
+      },
+      {
+        "value": 20,
+        "recall": 0.9484,
+        "recordsRecall": 0.9484,
+        "datasetRecall": 0.9484,
+        "loads": 18.271,
+        "rounds": 4.321,
+        "members": 4699.835,
+        "rescored": 64,
+        "p50ms": 1.781625,
+        "p95ms": 5.773375,
+        "p99ms": 10.45,
+        "meanms": 2.397591662999999,
+        "qps": 3322.2986837082512
+      },
+      {
+        "value": 40,
+        "recall": 0.9732,
+        "recordsRecall": 0.9732,
+        "datasetRecall": 0.9732,
+        "loads": 28.437,
+        "rounds": 6.862,
+        "members": 7293.659,
+        "rescored": 64,
+        "p50ms": 2.469666,
+        "p95ms": 9.215292,
+        "p99ms": 16.065375,
+        "meanms": 3.4927174660000007,
+        "qps": 2282.55696943779
+      },
+      {
+        "value": 30,
+        "recall": 0.9644,
+        "recordsRecall": 0.9644,
+        "datasetRecall": 0.9644,
+        "loads": 23.555,
+        "rounds": 5.642,
+        "members": 6048.724,
+        "rescored": 64,
+        "p50ms": 2.157833,
+        "p95ms": 7.615583,
+        "p99ms": 13.883917,
+        "meanms": 2.9826111289999995,
+        "qps": 2673.3021018934014
+      },
+      {
+        "value": 25,
+        "recall": 0.959,
+        "recordsRecall": 0.959,
+        "datasetRecall": 0.959,
+        "loads": 21.143,
+        "rounds": 5.039,
+        "members": 5432.938,
+        "rescored": 64,
+        "p50ms": 2.000291,
+        "p95ms": 6.745458,
+        "p99ms": 12.150833,
+        "meanms": 2.709024643000001,
+        "qps": 2942.9140882447505
+      },
+      {
+        "value": 22,
+        "recall": 0.9524,
+        "recordsRecall": 0.9524,
+        "datasetRecall": 0.9524,
+        "loads": 19.415,
+        "rounds": 4.607,
+        "members": 4991.596,
+        "rescored": 64,
+        "p50ms": 1.899417,
+        "p95ms": 6.594125,
+        "p99ms": 11.854542,
+        "meanms": 2.5645731260000018,
+        "qps": 3107.270757844974
+      },
+      {
+        "value": 21,
+        "recall": 0.951,
+        "recordsRecall": 0.951,
+        "datasetRecall": 0.951,
+        "loads": 18.867,
+        "rounds": 4.47,
+        "members": 4850.837,
+        "rescored": 64,
+        "p50ms": 1.884333,
+        "p95ms": 6.221,
+        "p99ms": 11.760042,
+        "meanms": 2.4664704120000005,
+        "qps": 3231.6264231581868
+      },
+      {
+        "value": 10,
+        "recall": 0.9156,
+        "recordsRecall": 0.9156,
+        "datasetRecall": 0.9156,
+        "loads": 12.313,
+        "rounds": 2.831,
+        "members": 3178.686,
+        "rescored": 64,
+        "p50ms": 1.3525,
+        "p95ms": 4.185709,
+        "p99ms": 6.827875,
+        "meanms": 1.7355006480000013,
+        "qps": 4588.696923506312
+      },
+      {
+        "value": 20,
+        "recall": 0.9484,
+        "recordsRecall": 0.9484,
+        "datasetRecall": 0.9484,
+        "loads": 18.271,
+        "rounds": 4.321,
+        "members": 4699.835,
+        "rescored": 64,
+        "p50ms": 1.787375,
+        "p95ms": 6.430542,
+        "p99ms": 11.426958,
+        "meanms": 2.4110645040000023,
+        "qps": 3297.0184989179875
+      },
+      {
+        "value": 40,
+        "recall": 0.9732,
+        "recordsRecall": 0.9732,
+        "datasetRecall": 0.9732,
+        "loads": 28.437,
+        "rounds": 6.862,
+        "members": 7293.659,
+        "rescored": 64,
+        "p50ms": 2.532167,
+        "p95ms": 9.379625,
+        "p99ms": 16.213208,
+        "meanms": 3.519684238000004,
+        "qps": 2264.8075239170753
+      },
+      {
+        "value": 80,
+        "recall": 0.9839,
+        "recordsRecall": 0.9839,
+        "datasetRecall": 0.9839,
+        "loads": 44.393,
+        "rounds": 10.849,
+        "members": 11371.787,
+        "rescored": 64,
+        "p50ms": 3.859959,
+        "p95ms": 14.982708,
+        "p99ms": 24.043167,
+        "meanms": 5.332620969999999,
+        "qps": 1495.0681447051877
+      },
+      {
+        "value": 160,
+        "recall": 0.9907,
+        "recordsRecall": 0.9907,
+        "datasetRecall": 0.9907,
+        "loads": 71.475,
+        "rounds": 17.619,
+        "members": 18282.955,
+        "rescored": 64,
+        "p50ms": 6.062292,
+        "p95ms": 21.922917,
+        "p99ms": 34.232791,
+        "meanms": 8.293225587,
+        "qps": 960.9999402728927
+      },
+      {
+        "value": 120,
+        "recall": 0.9888,
+        "recordsRecall": 0.9888,
+        "datasetRecall": 0.9888,
+        "loads": 58.723,
+        "rounds": 14.431,
+        "members": 15026.7,
+        "rescored": 64,
+        "p50ms": 4.879041,
+        "p95ms": 18.76975,
+        "p99ms": 30.438875,
+        "meanms": 6.931932532000003,
+        "qps": 1150.4628527768507
+      },
+      {
+        "value": 140,
+        "recall": 0.9899,
+        "recordsRecall": 0.9899,
+        "datasetRecall": 0.9899,
+        "loads": 65.223,
+        "rounds": 16.056,
+        "members": 16686.342,
+        "rescored": 64,
+        "p50ms": 5.733333,
+        "p95ms": 20.300625,
+        "p99ms": 32.046791,
+        "meanms": 7.671048454999999,
+        "qps": 1038.2619429456934
+      },
+      {
+        "value": 150,
+        "recall": 0.9904,
+        "recordsRecall": 0.9904,
+        "datasetRecall": 0.9904,
+        "loads": 68.403,
+        "rounds": 16.851,
+        "members": 17496.038,
+        "rescored": 64,
+        "p50ms": 5.995584,
+        "p95ms": 20.953791,
+        "p99ms": 33.489375,
+        "meanms": 7.982413921999998,
+        "qps": 997.8873895716237
+      },
+      {
+        "value": 145,
+        "recall": 0.9903,
+        "recordsRecall": 0.9903,
+        "datasetRecall": 0.9903,
+        "loads": 66.771,
+        "rounds": 16.443,
+        "members": 17080.448,
+        "rescored": 64,
+        "p50ms": 5.728083,
+        "p95ms": 20.4345,
+        "p99ms": 33.102292,
+        "meanms": 7.7987893420000045,
+        "qps": 1022.4342523654017
+      },
+      {
+        "value": 142,
+        "recall": 0.9902,
+        "recordsRecall": 0.9902,
+        "datasetRecall": 0.9902,
+        "loads": 65.823,
+        "rounds": 16.206,
+        "members": 16838.727,
+        "rescored": 64,
+        "p50ms": 5.751708,
+        "p95ms": 20.7405,
+        "p99ms": 33.922583,
+        "meanms": 7.758926007999997,
+        "qps": 1026.793975209957
+      },
+      {
+        "value": 141,
+        "recall": 0.99,
+        "recordsRecall": 0.99,
+        "datasetRecall": 0.99,
+        "loads": 65.527,
+        "rounds": 16.132,
+        "members": 16763.626,
+        "rescored": 64,
+        "p50ms": 5.642,
+        "p95ms": 20.972292,
+        "p99ms": 33.880458,
+        "meanms": 7.764838435000005,
+        "qps": 1025.5363241674047
+      }
+    ],
+    "seconds": 10.74516775
+  },
+  "base": 10000,
+  "baseSeconds": 1.03588725,
+  "batchSize": 100,
+  "callers": 8,
+  "cpuMsPerVector": 9.845405011393877,
+  "cpuMsPerVectorToLastInsert": 9.845356037881633,
+  "dataset": "/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin",
+  "dirBytes": 6877249266,
+  "done": true,
+  "during": [
+    {
+      "phase": "0-10%",
+      "from": 0,
+      "to": 99000,
+      "queries": 5660,
+      "truths": 56600,
+      "hits": 55538,
+      "recall": 0.9812367491166077,
+      "inFlightHits": 491,
+      "p50ms": 2.268666,
+      "p95ms": 12.82875,
+      "p99ms": 20.800709,
+      "meanms": 3.741544533745582,
+      "maxms": 45.603292,
+      "loads": 12.647173144876325,
+      "rounds": 2.9120141342756183
+    },
+    {
+      "phase": "10-20%",
+      "from": 99000,
+      "to": 198000,
+      "queries": 6843,
+      "truths": 68430,
+      "hits": 66568,
+      "recall": 0.9727897121145697,
+      "inFlightHits": 185,
+      "p50ms": 2.097208,
+      "p95ms": 10.227084,
+      "p99ms": 19.29025,
+      "meanms": 3.312884512494517,
+      "maxms": 54.363917,
+      "loads": 14.592137951190997,
+      "rounds": 3.3980710214818064
+    },
+    {
+      "phase": "20-30%",
+      "from": 198000,
+      "to": 297000,
+      "queries": 6898,
+      "truths": 68980,
+      "hits": 66822,
+      "recall": 0.9687155697303567,
+      "inFlightHits": 116,
+      "p50ms": 1.979,
+      "p95ms": 9.338333,
+      "p99ms": 17.345916,
+      "meanms": 3.086298529428819,
+      "maxms": 42.094959,
+      "loads": 15.698173383589447,
+      "rounds": 3.674978254566541
+    },
+    {
+      "phase": "30-40%",
+      "from": 297000,
+      "to": 396000,
+      "queries": 7101,
+      "truths": 71010,
+      "hits": 68491,
+      "recall": 0.9645261230812562,
+      "inFlightHits": 78,
+      "p50ms": 1.973083,
+      "p95ms": 9.176584,
+      "p99ms": 17.254958,
+      "meanms": 3.061051405576679,
+      "maxms": 56.759834,
+      "loads": 16.52429235318969,
+      "rounds": 3.8822701028024222
+    },
+    {
+      "phase": "40-50%",
+      "from": 396000,
+      "to": 495000,
+      "queries": 7415,
+      "truths": 74150,
+      "hits": 71128,
+      "recall": 0.9592447741065407,
+      "inFlightHits": 70,
+      "p50ms": 1.97275,
+      "p95ms": 9.384375,
+      "p99ms": 17.713125,
+      "meanms": 3.0908676010789016,
+      "maxms": 48.89775,
+      "loads": 16.92312879298719,
+      "rounds": 3.982872555630479
+    },
+    {
+      "phase": "50-60%",
+      "from": 495000,
+      "to": 594000,
+      "queries": 7530,
+      "truths": 75300,
+      "hits": 72242,
+      "recall": 0.9593891102257636,
+      "inFlightHits": 38,
+      "p50ms": 1.962917,
+      "p95ms": 9.925334,
+      "p99ms": 19.752084,
+      "meanms": 3.1673270054448865,
+      "maxms": 98.773291,
+      "loads": 17.51553784860558,
+      "rounds": 4.131341301460823
+    },
+    {
+      "phase": "60-70%",
+      "from": 594000,
+      "to": 693000,
+      "queries": 7746,
+      "truths": 77460,
+      "hits": 74144,
+      "recall": 0.9571908081590498,
+      "inFlightHits": 47,
+      "p50ms": 2.047375,
+      "p95ms": 9.958375,
+      "p99ms": 20.307334,
+      "meanms": 3.3143994442292732,
+      "maxms": 173.6875,
+      "loads": 17.861993286857732,
+      "rounds": 4.218306222566486
+    },
+    {
+      "phase": "70-80%",
+      "from": 693000,
+      "to": 792000,
+      "queries": 8441,
+      "truths": 84410,
+      "hits": 80486,
+      "recall": 0.9535126169885084,
+      "inFlightHits": 40,
+      "p50ms": 2.054834,
+      "p95ms": 9.893917,
+      "p99ms": 19.026958,
+      "meanms": 3.3044932067290596,
+      "maxms": 65.457,
+      "loads": 18.00059234687833,
+      "rounds": 4.253169055799076
+    },
+    {
+      "phase": "80-90%",
+      "from": 792000,
+      "to": 891000,
+      "queries": 8580,
+      "truths": 85800,
+      "hits": 81787,
+      "recall": 0.9532284382284383,
+      "inFlightHits": 46,
+      "p50ms": 2.090209,
+      "p95ms": 10.2045,
+      "p99ms": 21.010083,
+      "meanms": 3.387924588344988,
+      "maxms": 58.146,
+      "loads": 18.42214452214452,
+      "rounds": 4.358741258741259
+    },
+    {
+      "phase": "90-100%",
+      "from": 891000,
+      "to": 990000,
+      "queries": 8717,
+      "truths": 87170,
+      "hits": 82961,
+      "recall": 0.9517150395778364,
+      "inFlightHits": 26,
+      "p50ms": 2.099875,
+      "p95ms": 10.465625,
+      "p99ms": 21.537416,
+      "meanms": 3.4311256524033533,
+      "maxms": 73.44575,
+      "loads": 18.664334059882986,
+      "rounds": 4.41918091086383
+    }
+  ],
+  "duringQueries": 74931,
+  "extra": {
+    "cacheMode": "routing",
+    "livePostings": 4081,
+    "meta": {
+      "version": 1,
+      "distance": "cosine-dot",
+      "dims": 1536,
+      "keys": 1237381,
+      "scanCodeWords": 25,
+      "routingBits": 512,
+      "routingCodeWords": 9,
+      "neighbors": 16,
+      "threshold": 360,
+      "seed": 0,
+      "postings": 8119,
+      "splits": 4038,
+      "splitsFailed": 0,
+      "live": 990000,
+      "consolidate": 64,
+      "rowsWithMembers": true,
+      "vectorGen": 4,
+      "vectorsLaidOut": 640364,
+      "refreshedAt": 10000
+    }
+  },
+  "indexCounters": {
+    "applyPhaseNs": 0,
+    "assignNs": 65904666254,
+    "cycleNs": 133760,
+    "haloAdded": {
+      "bytes": 0,
+      "n": 0
+    },
+    "haloReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "haloRows": {
+      "bytes": 0,
+      "n": 0
+    },
+    "haloTrimmed": {
+      "bytes": 0,
+      "n": 0
+    },
+    "haloTrims": 0,
+    "inserted": 980000,
+    "inverseChecks": 8552906,
+    "inverseDistReads": {
+      "bytes": 276892580,
+      "n": 7296905
+    },
+    "inverseDistWrites": {
+      "bytes": 0,
+      "n": 0
+    },
+    "inverseEdges": 4533267,
+    "inverseListReads": 458427,
+    "inverseLists": {
+      "bytes": 0,
+      "n": 0
+    },
+    "inverseNs": 61289818349,
+    "inversePostings": 3203734,
+    "inverseTombstones": {
+      "bytes": 0,
+      "n": 0
+    },
+    "inverseVectorReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "journalBytes": 3692319102,
+    "journalRecords": 18012,
+    "layoutVectors": 845460,
+    "layouts": 3,
+    "memberMap": {
+      "bytes": 3920000,
+      "n": 980000
+    },
+    "memberRouting": {
+      "bytes": 70560000,
+      "n": 980000
+    },
+    "memberRow": {
+      "bytes": 203840000,
+      "n": 980000
+    },
+    "memberVector": {
+      "bytes": 6021120000,
+      "n": 980000
+    },
+    "metaSplits": 4038,
+    "ownDists": {
+      "bytes": 0,
+      "n": 0
+    },
+    "ownEdges": {
+      "bytes": 0,
+      "n": 0
+    },
+    "pendingLogWrites": {
+      "bytes": 455466131,
+      "n": 5513267
+    },
+    "pendingPeakBytes": 9105704,
+    "pendingPeakMembers": 113741,
+    "pendingPeakPostings": 3970,
+    "plansReassigned": 158,
+    "postingsGivenOut": 8076,
+    "routingReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "rowDeletes": 4038,
+    "rowDistWrites": {
+      "bytes": 191953260,
+      "n": 4752929
+    },
+    "rowNs": 5168657097,
+    "rowReads": {
+      "bytes": 865210003,
+      "n": 81606
+    },
+    "rowTombstones": {
+      "bytes": 865210003,
+      "n": 81606
+    },
+    "rowWrites": {
+      "bytes": 958759699,
+      "n": 89682
+    },
+    "rowWritesBudget": 0,
+    "rowWritesClose": 0,
+    "rowWritesFull": 81606,
+    "rowWritesSplit": 8076,
+    "searchLoads": 60856215,
+    "searchNs": 7697684434681,
+    "searchPhaseNs": 0,
+    "searchRounds": 14969182,
+    "searchRows": {
+      "bytes": 3858966763698,
+      "n": 121712430
+    },
+    "searchVectors": {
+      "bytes": 385351680000,
+      "n": 62720000
+    },
+    "splitCentroidWrites": {
+      "bytes": 49618944,
+      "n": 8076
+    },
+    "splitMapWrites": {
+      "bytes": 5830872,
+      "n": 1457718
+    },
+    "splitNs": 25546737220,
+    "splitRowReads": {
+      "bytes": 357493074,
+      "n": 8076
+    },
+    "splitRowWrites": {
+      "bytes": 303205344,
+      "n": 1457718
+    },
+    "splitVectorReads": {
+      "bytes": 8956219392,
+      "n": 1457718
+    },
+    "splits": 4038,
+    "splitsFailed": 0,
+    "staleLists": 457364,
+    "storeInverseReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "storeRowReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "storeSearchReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "storeSplitReads": {
+      "bytes": 0,
+      "n": 0
+    },
+    "writeNs": 43783505558
+  },
+  "insertSeconds": 1500.380824125,
+  "insertsPerSecond": 653.1675053708592,
+  "k": 10,
+  "kind": "postingedge",
+  "label": "base-b",
+  "marks": {
+    "flushed": {
+      "seconds": 1500.711915583,
+      "inserted": 990000,
+      "userNs": 8948333761916,
+      "systemNs": 705679045291,
+      "processBytesWritten": 27256328192,
+      "processBytesRead": 1664876544,
+      "systemBytesWritten": 18478504370176,
+      "systemBytesWrittenByDriver": [
+        0,
+        18478504370176,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "physFootprint": 3360156288,
+      "freeBytes": 43098161152
+    },
+    "lastInsert": {
+      "seconds": 1500.380824125,
+      "inserted": 990000,
+      "userNs": 8948229858166,
+      "systemNs": 705574225416,
+      "processBytesWritten": 27194712064,
+      "processBytesRead": 1664868352,
+      "systemBytesWritten": 18478438944768,
+      "systemBytesWrittenByDriver": [
+        0,
+        18478438944768,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "physFootprint": 3302042240,
+      "freeBytes": 43118743552
+    },
+    "settled": {
+      "seconds": 1500.380824125,
+      "inserted": 990000,
+      "userNs": 8948243819166,
+      "systemNs": 705608258458,
+      "processBytesWritten": 27194716160,
+      "processBytesRead": 1664868352,
+      "systemBytesWritten": 18478438948864,
+      "systemBytesWrittenByDriver": [
+        0,
+        18478438948864,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "physFootprint": 3302042240,
+      "freeBytes": 43118739456
+    },
+    "start": {
+      "seconds": 0,
+      "inserted": 10000,
+      "userNs": 5069837125,
+      "systemNs": 285329333,
+      "processBytesWritten": 184885248,
+      "processBytesRead": 200704,
+      "systemBytesWritten": 18448604282880,
+      "systemBytesWrittenByDriver": [
+        0,
+        18448604282880,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "physFootprint": 438798656,
+      "freeBytes": 49943388160
+    }
+  },
+  "order": "PCG(1, 1) shuffle of the 990000 rows, doc id = row",
+  "paceQPS": 50,
+  "phantoms": 0,
+  "processBytesWrittenPerVector": 27623.921371428572,
+  "procs": 10,
+  "queriesAfterSettled": 4,
+  "queriesSkipped": 88,
+  "queryBudget": 8,
+  "queryBusySeconds": 246.18586021300138,
+  "queryParam": "ef",
+  "querySet": 1000,
+  "queryStart": 10000,
+  "queryValue": 21,
+  "roundSeconds": 1500.37868956,
+  "samples": [
+    {
+      "s": 1.000323958,
+      "inserted": 10800,
+      "backlog": 0
+    },
+    {
+      "s": 2.000323041,
+      "inserted": 12400,
+      "backlog": 0
+    },
+    {
+      "s": 3.000323791,
+      "inserted": 13200,
+      "backlog": 0
+    },
+    {
+      "s": 4.00032425,
+      "inserted": 14800,
+      "backlog": 0
+    },
+    {
+      "s": 5.000323292,
+      "inserted": 15600,
+      "backlog": 0
+    },
+    {
+      "s": 6.000323875,
+      "inserted": 16400,
+      "backlog": 0
+    },
+    {
+      "s": 7.000323208,
+      "inserted": 18000,
+      "backlog": 0
+    },
+    {
+      "s": 8.000323958,
+      "inserted": 18800,
+      "backlog": 0
+    },
+    {
+      "s": 9.000324834,
+      "inserted": 19600,
+      "backlog": 0
+    },
+    {
+      "s": 10.000324334,
+      "inserted": 20400,
+      "backlog": 0
+    },
+    {
+      "s": 11.000323125,
+      "inserted": 21200,
+      "backlog": 0
+    },
+    {
+      "s": 12.000322958,
+      "inserted": 22000,
+      "backlog": 0
+    },
+    {
+      "s": 13.000322542,
+      "inserted": 22800,
+      "backlog": 0
+    },
+    {
+      "s": 14.000323042,
+      "inserted": 23600,
+      "backlog": 0
+    },
+    {
+      "s": 15.000322834,
+      "inserted": 25200,
+      "backlog": 0
+    },
+    {
+      "s": 16.000323334,
+      "inserted": 26000,
+      "backlog": 0
+    },
+    {
+      "s": 17.000323583,
+      "inserted": 26800,
+      "backlog": 0
+    },
+    {
+      "s": 18.000323583,
+      "inserted": 27600,
+      "backlog": 0
+    },
+    {
+      "s": 19.000325,
+      "inserted": 28400,
+      "backlog": 0
+    },
+    {
+      "s": 20.000323291,
+      "inserted": 29200,
+      "backlog": 0
+    },
+    {
+      "s": 21.000323208,
+      "inserted": 30000,
+      "backlog": 0
+    },
+    {
+      "s": 22.000323125,
+      "inserted": 30800,
+      "backlog": 0
+    },
+    {
+      "s": 23.000322625,
+      "inserted": 31600,
+      "backlog": 0
+    },
+    {
+      "s": 24.000323292,
+      "inserted": 32400,
+      "backlog": 0
+    },
+    {
+      "s": 25.000323208,
+      "inserted": 33200,
+      "backlog": 0
+    },
+    {
+      "s": 26.000324458,
+      "inserted": 34000,
+      "backlog": 0
+    },
+    {
+      "s": 27.00032325,
+      "inserted": 34800,
+      "backlog": 0
+    },
+    {
+      "s": 28.000324666,
+      "inserted": 35600,
+      "backlog": 0
+    },
+    {
+      "s": 29.00032325,
+      "inserted": 36400,
+      "backlog": 0
+    },
+    {
+      "s": 30.000323333,
+      "inserted": 37200,
+      "backlog": 0
+    },
+    {
+      "s": 31.0003255,
+      "inserted": 38000,
+      "backlog": 0
+    },
+    {
+      "s": 32.000323708,
+      "inserted": 38000,
+      "backlog": 0
+    },
+    {
+      "s": 33.000323209,
+      "inserted": 38800,
+      "backlog": 0
+    },
+    {
+      "s": 34.000322916,
+      "inserted": 39600,
+      "backlog": 0
+    },
+    {
+      "s": 35.000322958,
+      "inserted": 40400,
+      "backlog": 0
+    },
+    {
+      "s": 36.000323125,
+      "inserted": 41200,
+      "backlog": 0
+    },
+    {
+      "s": 37.000322708,
+      "inserted": 42000,
+      "backlog": 0
+    },
+    {
+      "s": 38.000322792,
+      "inserted": 42800,
+      "backlog": 0
+    },
+    {
+      "s": 39.000322834,
+      "inserted": 43600,
+      "backlog": 0
+    },
+    {
+      "s": 40.000323209,
+      "inserted": 44400,
+      "backlog": 0
+    },
+    {
+      "s": 41.000323167,
+      "inserted": 45200,
+      "backlog": 0
+    },
+    {
+      "s": 42.00032275,
+      "inserted": 46800,
+      "backlog": 0
+    },
+    {
+      "s": 43.000322625,
+      "inserted": 46800,
+      "backlog": 0
+    },
+    {
+      "s": 44.000323,
+      "inserted": 47600,
+      "backlog": 0
+    },
+    {
+      "s": 45.000323708,
+      "inserted": 48400,
+      "backlog": 0
+    },
+    {
+      "s": 46.000323,
+      "inserted": 49200,
+      "backlog": 0
+    },
+    {
+      "s": 47.000323917,
+      "inserted": 50000,
+      "backlog": 0
+    },
+    {
+      "s": 48.000323625,
+      "inserted": 50800,
+      "backlog": 0
+    },
+    {
+      "s": 49.000324792,
+      "inserted": 51600,
+      "backlog": 0
+    },
+    {
+      "s": 50.000324084,
+      "inserted": 52400,
+      "backlog": 0
+    },
+    {
+      "s": 51.000322791,
+      "inserted": 53200,
+      "backlog": 0
+    },
+    {
+      "s": 52.000323459,
+      "inserted": 53200,
+      "backlog": 0
+    },
+    {
+      "s": 53.000322875,
+      "inserted": 54000,
+      "backlog": 0
+    },
+    {
+      "s": 54.00032325,
+      "inserted": 54800,
+      "backlog": 0
+    },
+    {
+      "s": 55.000322791,
+      "inserted": 55600,
+      "backlog": 0
+    },
+    {
+      "s": 56.000323167,
+      "inserted": 56400,
+      "backlog": 0
+    },
+    {
+      "s": 57.000322833,
+      "inserted": 56400,
+      "backlog": 0
+    },
+    {
+      "s": 58.000323333,
+      "inserted": 57200,
+      "backlog": 0
+    },
+    {
+      "s": 59.000322833,
+      "inserted": 58800,
+      "backlog": 0
+    },
+    {
+      "s": 60.000324084,
+      "inserted": 59600,
+      "backlog": 0
+    },
+    {
+      "s": 61.000322875,
+      "inserted": 60400,
+      "backlog": 0
+    },
+    {
+      "s": 62.000323375,
+      "inserted": 61200,
+      "backlog": 0
+    },
+    {
+      "s": 63.000324917,
+      "inserted": 62000,
+      "backlog": 0
+    },
+    {
+      "s": 64.000323166,
+      "inserted": 62800,
+      "backlog": 0
+    },
+    {
+      "s": 65.00032325,
+      "inserted": 63600,
+      "backlog": 0
+    },
+    {
+      "s": 66.000322667,
+      "inserted": 64400,
+      "backlog": 0
+    },
+    {
+      "s": 67.000322625,
+      "inserted": 65200,
+      "backlog": 0
+    },
+    {
+      "s": 68.000323041,
+      "inserted": 65200,
+      "backlog": 0
+    },
+    {
+      "s": 69.00032275,
+      "inserted": 66000,
+      "backlog": 0
+    },
+    {
+      "s": 70.000323083,
+      "inserted": 66800,
+      "backlog": 0
+    },
+    {
+      "s": 71.000323542,
+      "inserted": 67600,
+      "backlog": 0
+    },
+    {
+      "s": 72.0003245,
+      "inserted": 68400,
+      "backlog": 0
+    },
+    {
+      "s": 73.000322666,
+      "inserted": 69200,
+      "backlog": 0
+    },
+    {
+      "s": 74.000325375,
+      "inserted": 70000,
+      "backlog": 0
+    },
+    {
+      "s": 75.00032375,
+      "inserted": 70000,
+      "backlog": 0
+    },
+    {
+      "s": 76.000323209,
+      "inserted": 70800,
+      "backlog": 0
+    },
+    {
+      "s": 77.000323,
+      "inserted": 71600,
+      "backlog": 0
+    },
+    {
+      "s": 78.000323792,
+      "inserted": 72400,
+      "backlog": 0
+    },
+    {
+      "s": 79.000322625,
+      "inserted": 73200,
+      "backlog": 0
+    },
+    {
+      "s": 80.000324375,
+      "inserted": 74000,
+      "backlog": 0
+    },
+    {
+      "s": 81.000322667,
+      "inserted": 74800,
+      "backlog": 0
+    },
+    {
+      "s": 82.000323208,
+      "inserted": 75600,
+      "backlog": 0
+    },
+    {
+      "s": 83.000324292,
+      "inserted": 76400,
+      "backlog": 0
+    },
+    {
+      "s": 84.000323958,
+      "inserted": 78000,
+      "backlog": 0
+    },
+    {
+      "s": 85.000322959,
+      "inserted": 78800,
+      "backlog": 0
+    },
+    {
+      "s": 86.000322958,
+      "inserted": 79600,
+      "backlog": 0
+    },
+    {
+      "s": 87.000323417,
+      "inserted": 80400,
+      "backlog": 0
+    },
+    {
+      "s": 88.000323125,
+      "inserted": 81200,
+      "backlog": 0
+    },
+    {
+      "s": 89.000323375,
+      "inserted": 81200,
+      "backlog": 0
+    },
+    {
+      "s": 90.000322542,
+      "inserted": 82000,
+      "backlog": 0
+    },
+    {
+      "s": 91.000322792,
+      "inserted": 82800,
+      "backlog": 0
+    },
+    {
+      "s": 92.000323084,
+      "inserted": 83600,
+      "backlog": 0
+    },
+    {
+      "s": 93.000323166,
+      "inserted": 84400,
+      "backlog": 0
+    },
+    {
+      "s": 94.000323083,
+      "inserted": 85200,
+      "backlog": 0
+    },
+    {
+      "s": 95.000323125,
+      "inserted": 86000,
+      "backlog": 0
+    },
+    {
+      "s": 96.000323792,
+      "inserted": 86800,
+      "backlog": 0
+    },
+    {
+      "s": 97.000334417,
+      "inserted": 86800,
+      "backlog": 0
+    },
+    {
+      "s": 98.000323125,
+      "inserted": 87600,
+      "backlog": 0
+    },
+    {
+      "s": 99.000324083,
+      "inserted": 88400,
+      "backlog": 0
+    },
+    {
+      "s": 100.000325417,
+      "inserted": 89200,
+      "backlog": 0
+    },
+    {
+      "s": 101.000324958,
+      "inserted": 89200,
+      "backlog": 0
+    },
+    {
+      "s": 102.000323333,
+      "inserted": 90000,
+      "backlog": 0
+    },
+    {
+      "s": 103.0003235,
+      "inserted": 91600,
+      "backlog": 0
+    },
+    {
+      "s": 104.000323417,
+      "inserted": 92400,
+      "backlog": 0
+    },
+    {
+      "s": 105.000323375,
+      "inserted": 93200,
+      "backlog": 0
+    },
+    {
+      "s": 106.000323167,
+      "inserted": 94000,
+      "backlog": 0
+    },
+    {
+      "s": 107.000323167,
+      "inserted": 94800,
+      "backlog": 0
+    },
+    {
+      "s": 108.000322959,
+      "inserted": 95600,
+      "backlog": 0
+    },
+    {
+      "s": 109.000324916,
+      "inserted": 95600,
+      "backlog": 0
+    },
+    {
+      "s": 110.000323084,
+      "inserted": 96400,
+      "backlog": 0
+    },
+    {
+      "s": 111.000323209,
+      "inserted": 97200,
+      "backlog": 0
+    },
+    {
+      "s": 112.0003225,
+      "inserted": 98000,
+      "backlog": 0
+    },
+    {
+      "s": 113.000322917,
+      "inserted": 98800,
+      "backlog": 0
+    },
+    {
+      "s": 114.000324042,
+      "inserted": 99600,
+      "backlog": 0
+    },
+    {
+      "s": 115.000323334,
+      "inserted": 100400,
+      "backlog": 0
+    },
+    {
+      "s": 116.000323833,
+      "inserted": 101200,
+      "backlog": 0
+    },
+    {
+      "s": 117.000323458,
+      "inserted": 102000,
+      "backlog": 0
+    },
+    {
+      "s": 118.000323292,
+      "inserted": 102800,
+      "backlog": 0
+    },
+    {
+      "s": 119.000323542,
+      "inserted": 102800,
+      "backlog": 0
+    },
+    {
+      "s": 120.000323667,
+      "inserted": 103600,
+      "backlog": 0
+    },
+    {
+      "s": 121.000323292,
+      "inserted": 104400,
+      "backlog": 0
+    },
+    {
+      "s": 122.000323334,
+      "inserted": 105200,
+      "backlog": 0
+    },
+    {
+      "s": 123.0003235,
+      "inserted": 106000,
+      "backlog": 0
+    },
+    {
+      "s": 124.000323625,
+      "inserted": 106800,
+      "backlog": 0
+    },
+    {
+      "s": 125.000323209,
+      "inserted": 106800,
+      "backlog": 0
+    },
+    {
+      "s": 126.000324917,
+      "inserted": 107600,
+      "backlog": 0
+    },
+    {
+      "s": 127.000323,
+      "inserted": 108400,
+      "backlog": 0
+    },
+    {
+      "s": 128.0003225,
+      "inserted": 109200,
+      "backlog": 0
+    },
+    {
+      "s": 129.000323416,
+      "inserted": 110800,
+      "backlog": 0
+    },
+    {
+      "s": 130.00032225,
+      "inserted": 111600,
+      "backlog": 0
+    },
+    {
+      "s": 131.000323291,
+      "inserted": 112400,
+      "backlog": 0
+    },
+    {
+      "s": 132.000323167,
+      "inserted": 113200,
+      "backlog": 0
+    },
+    {
+      "s": 133.000322667,
+      "inserted": 114000,
+      "backlog": 0
+    },
+    {
+      "s": 134.000325,
+      "inserted": 114800,
+      "backlog": 0
+    },
+    {
+      "s": 135.000323667,
+      "inserted": 115600,
+      "backlog": 0
+    },
+    {
+      "s": 136.000323417,
+      "inserted": 116400,
+      "backlog": 0
+    },
+    {
+      "s": 137.0003225,
+      "inserted": 117200,
+      "backlog": 0
+    },
+    {
+      "s": 138.000322958,
+      "inserted": 117200,
+      "backlog": 0
+    },
+    {
+      "s": 139.000323125,
+      "inserted": 118000,
+      "backlog": 0
+    },
+    {
+      "s": 140.000323625,
+      "inserted": 118800,
+      "backlog": 0
+    },
+    {
+      "s": 141.000323875,
+      "inserted": 119600,
+      "backlog": 0
+    },
+    {
+      "s": 142.00032325,
+      "inserted": 120400,
+      "backlog": 0
+    },
+    {
+      "s": 143.000323417,
+      "inserted": 121200,
+      "backlog": 0
+    },
+    {
+      "s": 144.000322541,
+      "inserted": 122000,
+      "backlog": 0
+    },
+    {
+      "s": 145.000323083,
+      "inserted": 122800,
+      "backlog": 0
+    },
+    {
+      "s": 146.000323125,
+      "inserted": 122800,
+      "backlog": 0
+    },
+    {
+      "s": 147.00032475,
+      "inserted": 123600,
+      "backlog": 0
+    },
+    {
+      "s": 148.000323291,
+      "inserted": 124400,
+      "backlog": 0
+    },
+    {
+      "s": 149.000323458,
+      "inserted": 125200,
+      "backlog": 0
+    },
+    {
+      "s": 150.000323208,
+      "inserted": 126000,
+      "backlog": 0
+    },
+    {
+      "s": 151.000323208,
+      "inserted": 126000,
+      "backlog": 0
+    },
+    {
+      "s": 152.000323125,
+      "inserted": 126800,
+      "backlog": 0
+    },
+    {
+      "s": 153.000324167,
+      "inserted": 127600,
+      "backlog": 0
+    },
+    {
+      "s": 154.00032325,
+      "inserted": 128400,
+      "backlog": 0
+    },
+    {
+      "s": 155.000322875,
+      "inserted": 129200,
+      "backlog": 0
+    },
+    {
+      "s": 156.000323125,
+      "inserted": 130000,
+      "backlog": 0
+    },
+    {
+      "s": 157.00032325,
+      "inserted": 130800,
+      "backlog": 0
+    },
+    {
+      "s": 158.000323375,
+      "inserted": 131600,
+      "backlog": 0
+    },
+    {
+      "s": 159.000323125,
+      "inserted": 132400,
+      "backlog": 0
+    },
+    {
+      "s": 160.000322875,
+      "inserted": 133200,
+      "backlog": 0
+    },
+    {
+      "s": 161.000323375,
+      "inserted": 134000,
+      "backlog": 0
+    },
+    {
+      "s": 162.000323208,
+      "inserted": 134800,
+      "backlog": 0
+    },
+    {
+      "s": 163.000323,
+      "inserted": 134800,
+      "backlog": 0
+    },
+    {
+      "s": 164.000322958,
+      "inserted": 135600,
+      "backlog": 0
+    },
+    {
+      "s": 165.000324917,
+      "inserted": 136400,
+      "backlog": 0
+    },
+    {
+      "s": 166.000323125,
+      "inserted": 137200,
+      "backlog": 0
+    },
+    {
+      "s": 167.000323083,
+      "inserted": 138000,
+      "backlog": 0
+    },
+    {
+      "s": 168.000322792,
+      "inserted": 138800,
+      "backlog": 0
+    },
+    {
+      "s": 169.000323125,
+      "inserted": 139600,
+      "backlog": 0
+    },
+    {
+      "s": 170.000322708,
+      "inserted": 140400,
+      "backlog": 0
+    },
+    {
+      "s": 171.000323334,
+      "inserted": 141200,
+      "backlog": 0
+    },
+    {
+      "s": 172.000323334,
+      "inserted": 142000,
+      "backlog": 0
+    },
+    {
+      "s": 173.000323625,
+      "inserted": 142800,
+      "backlog": 0
+    },
+    {
+      "s": 174.000323166,
+      "inserted": 143600,
+      "backlog": 0
+    },
+    {
+      "s": 175.000323375,
+      "inserted": 144400,
+      "backlog": 0
+    },
+    {
+      "s": 176.000322666,
+      "inserted": 145200,
+      "backlog": 0
+    },
+    {
+      "s": 177.00032325,
+      "inserted": 146000,
+      "backlog": 0
+    },
+    {
+      "s": 178.000323042,
+      "inserted": 146800,
+      "backlog": 0
+    },
+    {
+      "s": 179.000322667,
+      "inserted": 147600,
+      "backlog": 0
+    },
+    {
+      "s": 180.000323375,
+      "inserted": 148400,
+      "backlog": 0
+    },
+    {
+      "s": 181.000323167,
+      "inserted": 148400,
+      "backlog": 0
+    },
+    {
+      "s": 182.000322958,
+      "inserted": 150000,
+      "backlog": 0
+    },
+    {
+      "s": 183.000322916,
+      "inserted": 150000,
+      "backlog": 0
+    },
+    {
+      "s": 184.000324292,
+      "inserted": 150800,
+      "backlog": 0
+    },
+    {
+      "s": 185.000323083,
+      "inserted": 151600,
+      "backlog": 0
+    },
+    {
+      "s": 186.000323083,
+      "inserted": 152400,
+      "backlog": 0
+    },
+    {
+      "s": 187.00032325,
+      "inserted": 153200,
+      "backlog": 0
+    },
+    {
+      "s": 188.000323208,
+      "inserted": 154000,
+      "backlog": 0
+    },
+    {
+      "s": 189.000323,
+      "inserted": 154800,
+      "backlog": 0
+    },
+    {
+      "s": 190.000322875,
+      "inserted": 155600,
+      "backlog": 0
+    },
+    {
+      "s": 191.000323792,
+      "inserted": 155600,
+      "backlog": 0
+    },
+    {
+      "s": 192.000323292,
+      "inserted": 156400,
+      "backlog": 0
+    },
+    {
+      "s": 193.000323542,
+      "inserted": 157200,
+      "backlog": 0
+    },
+    {
+      "s": 194.00032325,
+      "inserted": 158000,
+      "backlog": 0
+    },
+    {
+      "s": 195.000323209,
+      "inserted": 158800,
+      "backlog": 0
+    },
+    {
+      "s": 196.000323084,
+      "inserted": 159600,
+      "backlog": 0
+    },
+    {
+      "s": 197.000323333,
+      "inserted": 160400,
+      "backlog": 0
+    },
+    {
+      "s": 198.000323083,
+      "inserted": 161200,
+      "backlog": 0
+    },
+    {
+      "s": 199.000323292,
+      "inserted": 162000,
+      "backlog": 0
+    },
+    {
+      "s": 200.000323125,
+      "inserted": 162800,
+      "backlog": 0
+    },
+    {
+      "s": 201.000323083,
+      "inserted": 163600,
+      "backlog": 0
+    },
+    {
+      "s": 202.000323291,
+      "inserted": 164400,
+      "backlog": 0
+    },
+    {
+      "s": 203.000323042,
+      "inserted": 165200,
+      "backlog": 0
+    },
+    {
+      "s": 204.000323041,
+      "inserted": 166000,
+      "backlog": 0
+    },
+    {
+      "s": 205.000323042,
+      "inserted": 166800,
+      "backlog": 0
+    },
+    {
+      "s": 206.000322625,
+      "inserted": 167600,
+      "backlog": 0
+    },
+    {
+      "s": 207.000323125,
+      "inserted": 168400,
+      "backlog": 0
+    },
+    {
+      "s": 208.000323917,
+      "inserted": 169200,
+      "backlog": 0
+    },
+    {
+      "s": 209.000323583,
+      "inserted": 169200,
+      "backlog": 0
+    },
+    {
+      "s": 210.000323042,
+      "inserted": 170000,
+      "backlog": 0
+    },
+    {
+      "s": 211.000324709,
+      "inserted": 170800,
+      "backlog": 0
+    },
+    {
+      "s": 212.000322583,
+      "inserted": 171600,
+      "backlog": 0
+    },
+    {
+      "s": 213.000322958,
+      "inserted": 172400,
+      "backlog": 0
+    },
+    {
+      "s": 214.000323542,
+      "inserted": 173200,
+      "backlog": 0
+    },
+    {
+      "s": 215.000323417,
+      "inserted": 173200,
+      "backlog": 0
+    },
+    {
+      "s": 216.000323041,
+      "inserted": 174000,
+      "backlog": 0
+    },
+    {
+      "s": 217.00032425,
+      "inserted": 174800,
+      "backlog": 0
+    },
+    {
+      "s": 218.000323167,
+      "inserted": 175600,
+      "backlog": 0
+    },
+    {
+      "s": 219.000323958,
+      "inserted": 175600,
+      "backlog": 0
+    },
+    {
+      "s": 220.000323167,
+      "inserted": 176400,
+      "backlog": 0
+    },
+    {
+      "s": 221.000323833,
+      "inserted": 177200,
+      "backlog": 0
+    },
+    {
+      "s": 222.000323292,
+      "inserted": 178000,
+      "backlog": 0
+    },
+    {
+      "s": 223.000322584,
+      "inserted": 178800,
+      "backlog": 0
+    },
+    {
+      "s": 224.000322583,
+      "inserted": 179600,
+      "backlog": 0
+    },
+    {
+      "s": 225.000323291,
+      "inserted": 180400,
+      "backlog": 0
+    },
+    {
+      "s": 226.000323,
+      "inserted": 181200,
+      "backlog": 0
+    },
+    {
+      "s": 227.000322583,
+      "inserted": 182000,
+      "backlog": 0
+    },
+    {
+      "s": 228.00032325,
+      "inserted": 182800,
+      "backlog": 0
+    },
+    {
+      "s": 229.000323334,
+      "inserted": 183600,
+      "backlog": 0
+    },
+    {
+      "s": 230.0003225,
+      "inserted": 183600,
+      "backlog": 0
+    },
+    {
+      "s": 231.000324042,
+      "inserted": 184400,
+      "backlog": 0
+    },
+    {
+      "s": 232.000323291,
+      "inserted": 185200,
+      "backlog": 0
+    },
+    {
+      "s": 233.000323959,
+      "inserted": 186000,
+      "backlog": 0
+    },
+    {
+      "s": 234.000328625,
+      "inserted": 186800,
+      "backlog": 0
+    },
+    {
+      "s": 235.000323166,
+      "inserted": 187600,
+      "backlog": 0
+    },
+    {
+      "s": 236.000323375,
+      "inserted": 188400,
+      "backlog": 0
+    },
+    {
+      "s": 237.000323042,
+      "inserted": 188400,
+      "backlog": 0
+    },
+    {
+      "s": 238.000323167,
+      "inserted": 189200,
+      "backlog": 0
+    },
+    {
+      "s": 239.000335417,
+      "inserted": 190000,
+      "backlog": 0
+    },
+    {
+      "s": 240.000323292,
+      "inserted": 190800,
+      "backlog": 0
+    },
+    {
+      "s": 241.000323042,
+      "inserted": 191600,
+      "backlog": 0
+    },
+    {
+      "s": 242.000322958,
+      "inserted": 191600,
+      "backlog": 0
+    },
+    {
+      "s": 243.000323875,
+      "inserted": 192400,
+      "backlog": 0
+    },
+    {
+      "s": 244.000323208,
+      "inserted": 193200,
+      "backlog": 0
+    },
+    {
+      "s": 245.000323667,
+      "inserted": 194000,
+      "backlog": 0
+    },
+    {
+      "s": 246.000324333,
+      "inserted": 194800,
+      "backlog": 0
+    },
+    {
+      "s": 247.000323125,
+      "inserted": 195600,
+      "backlog": 0
+    },
+    {
+      "s": 248.000323166,
+      "inserted": 196400,
+      "backlog": 0
+    },
+    {
+      "s": 249.00032325,
+      "inserted": 196400,
+      "backlog": 0
+    },
+    {
+      "s": 250.000323,
+      "inserted": 197200,
+      "backlog": 0
+    },
+    {
+      "s": 251.000323542,
+      "inserted": 198000,
+      "backlog": 0
+    },
+    {
+      "s": 252.000323042,
+      "inserted": 198800,
+      "backlog": 0
+    },
+    {
+      "s": 253.000323417,
+      "inserted": 199600,
+      "backlog": 0
+    },
+    {
+      "s": 254.000322792,
+      "inserted": 200400,
+      "backlog": 0
+    },
+    {
+      "s": 255.000322458,
+      "inserted": 201200,
+      "backlog": 0
+    },
+    {
+      "s": 256.000324584,
+      "inserted": 202000,
+      "backlog": 0
+    },
+    {
+      "s": 257.000324083,
+      "inserted": 202800,
+      "backlog": 0
+    },
+    {
+      "s": 258.000322958,
+      "inserted": 203600,
+      "backlog": 0
+    },
+    {
+      "s": 259.000323292,
+      "inserted": 204400,
+      "backlog": 0
+    },
+    {
+      "s": 260.000323125,
+      "inserted": 205200,
+      "backlog": 0
+    },
+    {
+      "s": 261.000324,
+      "inserted": 206000,
+      "backlog": 0
+    },
+    {
+      "s": 262.000322833,
+      "inserted": 206800,
+      "backlog": 0
+    },
+    {
+      "s": 263.000324625,
+      "inserted": 207600,
+      "backlog": 0
+    },
+    {
+      "s": 264.000323208,
+      "inserted": 208400,
+      "backlog": 0
+    },
+    {
+      "s": 265.000325416,
+      "inserted": 209200,
+      "backlog": 0
+    },
+    {
+      "s": 266.0003245,
+      "inserted": 210000,
+      "backlog": 0
+    },
+    {
+      "s": 267.000323333,
+      "inserted": 210800,
+      "backlog": 0
+    },
+    {
+      "s": 268.000323792,
+      "inserted": 211600,
+      "backlog": 0
+    },
+    {
+      "s": 269.000322958,
+      "inserted": 212400,
+      "backlog": 0
+    },
+    {
+      "s": 270.000322541,
+      "inserted": 213200,
+      "backlog": 0
+    },
+    {
+      "s": 271.000323084,
+      "inserted": 214000,
+      "backlog": 0
+    },
+    {
+      "s": 272.000324,
+      "inserted": 214800,
+      "backlog": 0
+    },
+    {
+      "s": 273.000323208,
+      "inserted": 215600,
+      "backlog": 0
+    },
+    {
+      "s": 274.000324209,
+      "inserted": 215600,
+      "backlog": 0
+    },
+    {
+      "s": 275.000323167,
+      "inserted": 216400,
+      "backlog": 0
+    },
+    {
+      "s": 276.000323375,
+      "inserted": 217200,
+      "backlog": 0
+    },
+    {
+      "s": 277.000324333,
+      "inserted": 218000,
+      "backlog": 0
+    },
+    {
+      "s": 278.000323792,
+      "inserted": 218800,
+      "backlog": 0
+    },
+    {
+      "s": 279.000322916,
+      "inserted": 219600,
+      "backlog": 0
+    },
+    {
+      "s": 280.000322708,
+      "inserted": 219600,
+      "backlog": 0
+    },
+    {
+      "s": 281.000323917,
+      "inserted": 220400,
+      "backlog": 0
+    },
+    {
+      "s": 282.000323041,
+      "inserted": 221200,
+      "backlog": 0
+    },
+    {
+      "s": 283.000323792,
+      "inserted": 222000,
+      "backlog": 0
+    },
+    {
+      "s": 284.000323208,
+      "inserted": 222800,
+      "backlog": 0
+    },
+    {
+      "s": 285.000323459,
+      "inserted": 223600,
+      "backlog": 0
+    },
+    {
+      "s": 286.000322542,
+      "inserted": 224400,
+      "backlog": 0
+    },
+    {
+      "s": 287.000322708,
+      "inserted": 225200,
+      "backlog": 0
+    },
+    {
+      "s": 288.000323958,
+      "inserted": 226000,
+      "backlog": 0
+    },
+    {
+      "s": 289.000323292,
+      "inserted": 226800,
+      "backlog": 0
+    },
+    {
+      "s": 290.000323458,
+      "inserted": 227600,
+      "backlog": 0
+    },
+    {
+      "s": 291.000323042,
+      "inserted": 228400,
+      "backlog": 0
+    },
+    {
+      "s": 292.000323167,
+      "inserted": 229200,
+      "backlog": 0
+    },
+    {
+      "s": 293.000323333,
+      "inserted": 229200,
+      "backlog": 0
+    },
+    {
+      "s": 294.000322958,
+      "inserted": 230000,
+      "backlog": 0
+    },
+    {
+      "s": 295.000324333,
+      "inserted": 230800,
+      "backlog": 0
+    },
+    {
+      "s": 296.000323084,
+      "inserted": 231600,
+      "backlog": 0
+    },
+    {
+      "s": 297.000323125,
+      "inserted": 232400,
+      "backlog": 0
+    },
+    {
+      "s": 298.000323083,
+      "inserted": 233200,
+      "backlog": 0
+    },
+    {
+      "s": 299.000323125,
+      "inserted": 234000,
+      "backlog": 0
+    },
+    {
+      "s": 300.000322958,
+      "inserted": 234000,
+      "backlog": 0
+    },
+    {
+      "s": 301.000322791,
+      "inserted": 234800,
+      "backlog": 0
+    },
+    {
+      "s": 302.000324625,
+      "inserted": 235600,
+      "backlog": 0
+    },
+    {
+      "s": 303.000322667,
+      "inserted": 236400,
+      "backlog": 0
+    },
+    {
+      "s": 304.000323,
+      "inserted": 237200,
+      "backlog": 0
+    },
+    {
+      "s": 305.00032275,
+      "inserted": 237200,
+      "backlog": 0
+    },
+    {
+      "s": 306.000322917,
+      "inserted": 238000,
+      "backlog": 0
+    },
+    {
+      "s": 307.000322625,
+      "inserted": 238800,
+      "backlog": 0
+    },
+    {
+      "s": 308.000323375,
+      "inserted": 239600,
+      "backlog": 0
+    },
+    {
+      "s": 309.000323125,
+      "inserted": 240400,
+      "backlog": 0
+    },
+    {
+      "s": 310.000323,
+      "inserted": 241200,
+      "backlog": 0
+    },
+    {
+      "s": 311.000323125,
+      "inserted": 242000,
+      "backlog": 0
+    },
+    {
+      "s": 312.000322375,
+      "inserted": 242800,
+      "backlog": 0
+    },
+    {
+      "s": 313.000323625,
+      "inserted": 243600,
+      "backlog": 0
+    },
+    {
+      "s": 314.000323292,
+      "inserted": 244400,
+      "backlog": 0
+    },
+    {
+      "s": 315.000323167,
+      "inserted": 245200,
+      "backlog": 0
+    },
+    {
+      "s": 316.000322833,
+      "inserted": 245200,
+      "backlog": 0
+    },
+    {
+      "s": 317.000322666,
+      "inserted": 246000,
+      "backlog": 0
+    },
+    {
+      "s": 318.000323,
+      "inserted": 246800,
+      "backlog": 0
+    },
+    {
+      "s": 319.000323042,
+      "inserted": 247600,
+      "backlog": 0
+    },
+    {
+      "s": 320.000322958,
+      "inserted": 248400,
+      "backlog": 0
+    },
+    {
+      "s": 321.000323209,
+      "inserted": 249200,
+      "backlog": 0
+    },
+    {
+      "s": 322.00032325,
+      "inserted": 250000,
+      "backlog": 0
+    },
+    {
+      "s": 323.00032325,
+      "inserted": 250800,
+      "backlog": 0
+    },
+    {
+      "s": 324.00032375,
+      "inserted": 251600,
+      "backlog": 0
+    },
+    {
+      "s": 325.000323125,
+      "inserted": 252400,
+      "backlog": 0
+    },
+    {
+      "s": 326.000323125,
+      "inserted": 253200,
+      "backlog": 0
+    },
+    {
+      "s": 327.000323625,
+      "inserted": 254000,
+      "backlog": 0
+    },
+    {
+      "s": 328.000323167,
+      "inserted": 254800,
+      "backlog": 0
+    },
+    {
+      "s": 329.000323125,
+      "inserted": 254800,
+      "backlog": 0
+    },
+    {
+      "s": 330.000323208,
+      "inserted": 255600,
+      "backlog": 0
+    },
+    {
+      "s": 331.000323208,
+      "inserted": 256400,
+      "backlog": 0
+    },
+    {
+      "s": 332.000322584,
+      "inserted": 257200,
+      "backlog": 0
+    },
+    {
+      "s": 333.000324667,
+      "inserted": 258000,
+      "backlog": 0
+    },
+    {
+      "s": 334.000322958,
+      "inserted": 258800,
+      "backlog": 0
+    },
+    {
+      "s": 335.000322916,
+      "inserted": 259600,
+      "backlog": 0
+    },
+    {
+      "s": 336.000323125,
+      "inserted": 260400,
+      "backlog": 0
+    },
+    {
+      "s": 337.000325958,
+      "inserted": 261200,
+      "backlog": 0
+    },
+    {
+      "s": 338.000323208,
+      "inserted": 262000,
+      "backlog": 0
+    },
+    {
+      "s": 339.000323208,
+      "inserted": 262000,
+      "backlog": 0
+    },
+    {
+      "s": 340.000322958,
+      "inserted": 262800,
+      "backlog": 0
+    },
+    {
+      "s": 341.000324333,
+      "inserted": 263600,
+      "backlog": 0
+    },
+    {
+      "s": 342.000323375,
+      "inserted": 264400,
+      "backlog": 0
+    },
+    {
+      "s": 343.000322666,
+      "inserted": 265200,
+      "backlog": 0
+    },
+    {
+      "s": 344.000323291,
+      "inserted": 266000,
+      "backlog": 0
+    },
+    {
+      "s": 345.0003265,
+      "inserted": 266000,
+      "backlog": 0
+    },
+    {
+      "s": 346.000323042,
+      "inserted": 266800,
+      "backlog": 0
+    },
+    {
+      "s": 347.000323667,
+      "inserted": 267600,
+      "backlog": 0
+    },
+    {
+      "s": 348.000324542,
+      "inserted": 268400,
+      "backlog": 0
+    },
+    {
+      "s": 349.000322917,
+      "inserted": 269200,
+      "backlog": 0
+    },
+    {
+      "s": 350.000323125,
+      "inserted": 270000,
+      "backlog": 0
+    },
+    {
+      "s": 351.000323167,
+      "inserted": 270800,
+      "backlog": 0
+    },
+    {
+      "s": 352.000324167,
+      "inserted": 271600,
+      "backlog": 0
+    },
+    {
+      "s": 353.000323042,
+      "inserted": 272400,
+      "backlog": 0
+    },
+    {
+      "s": 354.000323042,
+      "inserted": 273200,
+      "backlog": 0
+    },
+    {
+      "s": 355.000322958,
+      "inserted": 273200,
+      "backlog": 0
+    },
+    {
+      "s": 356.000323875,
+      "inserted": 274000,
+      "backlog": 0
+    },
+    {
+      "s": 357.00032275,
+      "inserted": 274800,
+      "backlog": 0
+    },
+    {
+      "s": 358.000322708,
+      "inserted": 275600,
+      "backlog": 0
+    },
+    {
+      "s": 359.000322917,
+      "inserted": 276400,
+      "backlog": 0
+    },
+    {
+      "s": 360.000323042,
+      "inserted": 277200,
+      "backlog": 0
+    },
+    {
+      "s": 361.000323,
+      "inserted": 278000,
+      "backlog": 0
+    },
+    {
+      "s": 362.000322959,
+      "inserted": 278000,
+      "backlog": 0
+    },
+    {
+      "s": 363.000323041,
+      "inserted": 278800,
+      "backlog": 0
+    },
+    {
+      "s": 364.000322708,
+      "inserted": 279600,
+      "backlog": 0
+    },
+    {
+      "s": 365.000322834,
+      "inserted": 280400,
+      "backlog": 0
+    },
+    {
+      "s": 366.000322791,
+      "inserted": 281200,
+      "backlog": 0
+    },
+    {
+      "s": 367.00032325,
+      "inserted": 281200,
+      "backlog": 0
+    },
+    {
+      "s": 368.00032325,
+      "inserted": 282000,
+      "backlog": 0
+    },
+    {
+      "s": 369.000323,
+      "inserted": 282800,
+      "backlog": 0
+    },
+    {
+      "s": 370.000322792,
+      "inserted": 283600,
+      "backlog": 0
+    },
+    {
+      "s": 371.000323292,
+      "inserted": 284400,
+      "backlog": 0
+    },
+    {
+      "s": 372.000323208,
+      "inserted": 284400,
+      "backlog": 0
+    },
+    {
+      "s": 373.000324583,
+      "inserted": 285200,
+      "backlog": 0
+    },
+    {
+      "s": 374.000323125,
+      "inserted": 286000,
+      "backlog": 0
+    },
+    {
+      "s": 375.000322833,
+      "inserted": 286800,
+      "backlog": 0
+    },
+    {
+      "s": 376.000323042,
+      "inserted": 287600,
+      "backlog": 0
+    },
+    {
+      "s": 377.000323291,
+      "inserted": 288400,
+      "backlog": 0
+    },
+    {
+      "s": 378.000323042,
+      "inserted": 289200,
+      "backlog": 0
+    },
+    {
+      "s": 379.000323166,
+      "inserted": 290000,
+      "backlog": 0
+    },
+    {
+      "s": 380.000322833,
+      "inserted": 290800,
+      "backlog": 0
+    },
+    {
+      "s": 381.000322667,
+      "inserted": 291600,
+      "backlog": 0
+    },
+    {
+      "s": 382.00032325,
+      "inserted": 292400,
+      "backlog": 0
+    },
+    {
+      "s": 383.000323291,
+      "inserted": 292400,
+      "backlog": 0
+    },
+    {
+      "s": 384.000323917,
+      "inserted": 293200,
+      "backlog": 0
+    },
+    {
+      "s": 385.000323417,
+      "inserted": 294000,
+      "backlog": 0
+    },
+    {
+      "s": 386.000322791,
+      "inserted": 294800,
+      "backlog": 0
+    },
+    {
+      "s": 387.000322667,
+      "inserted": 295600,
+      "backlog": 0
+    },
+    {
+      "s": 388.000323083,
+      "inserted": 296400,
+      "backlog": 0
+    },
+    {
+      "s": 389.000323,
+      "inserted": 297200,
+      "backlog": 0
+    },
+    {
+      "s": 390.000335917,
+      "inserted": 298000,
+      "backlog": 0
+    },
+    {
+      "s": 391.0003235,
+      "inserted": 298800,
+      "backlog": 0
+    },
+    {
+      "s": 392.000327292,
+      "inserted": 299600,
+      "backlog": 0
+    },
+    {
+      "s": 393.000323,
+      "inserted": 300400,
+      "backlog": 0
+    },
+    {
+      "s": 394.000323042,
+      "inserted": 301200,
+      "backlog": 0
+    },
+    {
+      "s": 395.000322792,
+      "inserted": 302000,
+      "backlog": 0
+    },
+    {
+      "s": 396.00032275,
+      "inserted": 302800,
+      "backlog": 0
+    },
+    {
+      "s": 397.000323208,
+      "inserted": 303600,
+      "backlog": 0
+    },
+    {
+      "s": 398.000322917,
+      "inserted": 304400,
+      "backlog": 0
+    },
+    {
+      "s": 399.000323833,
+      "inserted": 304400,
+      "backlog": 0
+    },
+    {
+      "s": 400.00032325,
+      "inserted": 305200,
+      "backlog": 0
+    },
+    {
+      "s": 401.000324167,
+      "inserted": 306000,
+      "backlog": 0
+    },
+    {
+      "s": 402.000322542,
+      "inserted": 306800,
+      "backlog": 0
+    },
+    {
+      "s": 403.000323042,
+      "inserted": 307600,
+      "backlog": 0
+    },
+    {
+      "s": 404.000322875,
+      "inserted": 307600,
+      "backlog": 0
+    },
+    {
+      "s": 405.000323042,
+      "inserted": 308400,
+      "backlog": 0
+    },
+    {
+      "s": 406.000323708,
+      "inserted": 309200,
+      "backlog": 0
+    },
+    {
+      "s": 407.000325666,
+      "inserted": 310000,
+      "backlog": 0
+    },
+    {
+      "s": 408.000323375,
+      "inserted": 310800,
+      "backlog": 0
+    },
+    {
+      "s": 409.000322833,
+      "inserted": 311600,
+      "backlog": 0
+    },
+    {
+      "s": 410.000323,
+      "inserted": 312400,
+      "backlog": 0
+    },
+    {
+      "s": 411.00032325,
+      "inserted": 313200,
+      "backlog": 0
+    },
+    {
+      "s": 412.000322583,
+      "inserted": 314000,
+      "backlog": 0
+    },
+    {
+      "s": 413.000323208,
+      "inserted": 314800,
+      "backlog": 0
+    },
+    {
+      "s": 414.000325375,
+      "inserted": 315600,
+      "backlog": 0
+    },
+    {
+      "s": 415.000323,
+      "inserted": 316400,
+      "backlog": 0
+    },
+    {
+      "s": 416.000323833,
+      "inserted": 316400,
+      "backlog": 0
+    },
+    {
+      "s": 417.000323333,
+      "inserted": 317200,
+      "backlog": 0
+    },
+    {
+      "s": 418.000322708,
+      "inserted": 318000,
+      "backlog": 0
+    },
+    {
+      "s": 419.000325667,
+      "inserted": 318800,
+      "backlog": 0
+    },
+    {
+      "s": 420.000322792,
+      "inserted": 319600,
+      "backlog": 0
+    },
+    {
+      "s": 421.00032325,
+      "inserted": 320400,
+      "backlog": 0
+    },
+    {
+      "s": 422.000323667,
+      "inserted": 321200,
+      "backlog": 0
+    },
+    {
+      "s": 423.000323208,
+      "inserted": 322000,
+      "backlog": 0
+    },
+    {
+      "s": 424.000322709,
+      "inserted": 322000,
+      "backlog": 0
+    },
+    {
+      "s": 425.000322875,
+      "inserted": 322800,
+      "backlog": 0
+    },
+    {
+      "s": 426.000322667,
+      "inserted": 323600,
+      "backlog": 0
+    },
+    {
+      "s": 427.000323209,
+      "inserted": 324400,
+      "backlog": 0
+    },
+    {
+      "s": 428.000323167,
+      "inserted": 324400,
+      "backlog": 0
+    },
+    {
+      "s": 429.000323125,
+      "inserted": 325200,
+      "backlog": 0
+    },
+    {
+      "s": 430.000323334,
+      "inserted": 326000,
+      "backlog": 0
+    },
+    {
+      "s": 431.000323166,
+      "inserted": 326800,
+      "backlog": 0
+    },
+    {
+      "s": 432.00032375,
+      "inserted": 327600,
+      "backlog": 0
+    },
+    {
+      "s": 433.000322417,
+      "inserted": 328400,
+      "backlog": 0
+    },
+    {
+      "s": 434.000322958,
+      "inserted": 329200,
+      "backlog": 0
+    },
+    {
+      "s": 435.000322917,
+      "inserted": 330000,
+      "backlog": 0
+    },
+    {
+      "s": 436.000323125,
+      "inserted": 330000,
+      "backlog": 0
+    },
+    {
+      "s": 437.000323875,
+      "inserted": 330800,
+      "backlog": 0
+    },
+    {
+      "s": 438.000323833,
+      "inserted": 331600,
+      "backlog": 0
+    },
+    {
+      "s": 439.000325208,
+      "inserted": 332400,
+      "backlog": 0
+    },
+    {
+      "s": 440.000324417,
+      "inserted": 333200,
+      "backlog": 0
+    },
+    {
+      "s": 441.000323542,
+      "inserted": 334000,
+      "backlog": 0
+    },
+    {
+      "s": 442.000323166,
+      "inserted": 334800,
+      "backlog": 0
+    },
+    {
+      "s": 443.000323542,
+      "inserted": 334800,
+      "backlog": 0
+    },
+    {
+      "s": 444.000322667,
+      "inserted": 335600,
+      "backlog": 0
+    },
+    {
+      "s": 445.000323125,
+      "inserted": 336400,
+      "backlog": 0
+    },
+    {
+      "s": 446.000323375,
+      "inserted": 337200,
+      "backlog": 0
+    },
+    {
+      "s": 447.000323083,
+      "inserted": 338000,
+      "backlog": 0
+    },
+    {
+      "s": 448.000323166,
+      "inserted": 338000,
+      "backlog": 0
+    },
+    {
+      "s": 449.000326875,
+      "inserted": 338800,
+      "backlog": 0
+    },
+    {
+      "s": 450.000323959,
+      "inserted": 339600,
+      "backlog": 0
+    },
+    {
+      "s": 451.000323875,
+      "inserted": 340400,
+      "backlog": 0
+    },
+    {
+      "s": 452.000323708,
+      "inserted": 341200,
+      "backlog": 0
+    },
+    {
+      "s": 453.0003235,
+      "inserted": 342000,
+      "backlog": 0
+    },
+    {
+      "s": 454.000322625,
+      "inserted": 342000,
+      "backlog": 0
+    },
+    {
+      "s": 455.000323208,
+      "inserted": 342800,
+      "backlog": 0
+    },
+    {
+      "s": 456.000323959,
+      "inserted": 343600,
+      "backlog": 0
+    },
+    {
+      "s": 457.000322916,
+      "inserted": 344400,
+      "backlog": 0
+    },
+    {
+      "s": 458.000322958,
+      "inserted": 345200,
+      "backlog": 0
+    },
+    {
+      "s": 459.000323208,
+      "inserted": 346000,
+      "backlog": 0
+    },
+    {
+      "s": 460.000322708,
+      "inserted": 346800,
+      "backlog": 0
+    },
+    {
+      "s": 461.000323459,
+      "inserted": 347600,
+      "backlog": 0
+    },
+    {
+      "s": 462.000323208,
+      "inserted": 348400,
+      "backlog": 0
+    },
+    {
+      "s": 463.0003255,
+      "inserted": 348400,
+      "backlog": 0
+    },
+    {
+      "s": 464.000322916,
+      "inserted": 349200,
+      "backlog": 0
+    },
+    {
+      "s": 465.000323167,
+      "inserted": 350000,
+      "backlog": 0
+    },
+    {
+      "s": 466.000322542,
+      "inserted": 350800,
+      "backlog": 0
+    },
+    {
+      "s": 467.00032325,
+      "inserted": 351600,
+      "backlog": 0
+    },
+    {
+      "s": 468.000323,
+      "inserted": 352400,
+      "backlog": 0
+    },
+    {
+      "s": 469.000323,
+      "inserted": 353200,
+      "backlog": 0
+    },
+    {
+      "s": 470.000322917,
+      "inserted": 354000,
+      "backlog": 0
+    },
+    {
+      "s": 471.000322833,
+      "inserted": 354800,
+      "backlog": 0
+    },
+    {
+      "s": 472.000322959,
+      "inserted": 355600,
+      "backlog": 0
+    },
+    {
+      "s": 473.000323292,
+      "inserted": 356400,
+      "backlog": 0
+    },
+    {
+      "s": 474.000323208,
+      "inserted": 357200,
+      "backlog": 0
+    },
+    {
+      "s": 475.000323042,
+      "inserted": 358000,
+      "backlog": 0
+    },
+    {
+      "s": 476.000323042,
+      "inserted": 358000,
+      "backlog": 0
+    },
+    {
+      "s": 477.000323167,
+      "inserted": 358800,
+      "backlog": 0
+    },
+    {
+      "s": 478.000322833,
+      "inserted": 359600,
+      "backlog": 0
+    },
+    {
+      "s": 479.000323375,
+      "inserted": 360400,
+      "backlog": 0
+    },
+    {
+      "s": 480.00032325,
+      "inserted": 361200,
+      "backlog": 0
+    },
+    {
+      "s": 481.000322916,
+      "inserted": 362000,
+      "backlog": 0
+    },
+    {
+      "s": 482.000325917,
+      "inserted": 362800,
+      "backlog": 0
+    },
+    {
+      "s": 483.000323625,
+      "inserted": 363600,
+      "backlog": 0
+    },
+    {
+      "s": 484.000323292,
+      "inserted": 363600,
+      "backlog": 0
+    },
+    {
+      "s": 485.0003235,
+      "inserted": 364400,
+      "backlog": 0
+    },
+    {
+      "s": 486.000324209,
+      "inserted": 365200,
+      "backlog": 0
+    },
+    {
+      "s": 487.000322875,
+      "inserted": 366000,
+      "backlog": 0
+    },
+    {
+      "s": 488.000322958,
+      "inserted": 366800,
+      "backlog": 0
+    },
+    {
+      "s": 489.000323041,
+      "inserted": 367600,
+      "backlog": 0
+    },
+    {
+      "s": 490.000324416,
+      "inserted": 368400,
+      "backlog": 0
+    },
+    {
+      "s": 491.000325209,
+      "inserted": 368400,
+      "backlog": 0
+    },
+    {
+      "s": 492.000323084,
+      "inserted": 369200,
+      "backlog": 0
+    },
+    {
+      "s": 493.000323625,
+      "inserted": 370000,
+      "backlog": 0
+    },
+    {
+      "s": 494.000323083,
+      "inserted": 370800,
+      "backlog": 0
+    },
+    {
+      "s": 495.000324167,
+      "inserted": 371600,
+      "backlog": 0
+    },
+    {
+      "s": 496.000323334,
+      "inserted": 372400,
+      "backlog": 0
+    },
+    {
+      "s": 497.000323,
+      "inserted": 373200,
+      "backlog": 0
+    },
+    {
+      "s": 498.000323167,
+      "inserted": 374000,
+      "backlog": 0
+    },
+    {
+      "s": 499.000323916,
+      "inserted": 374800,
+      "backlog": 0
+    },
+    {
+      "s": 500.000323667,
+      "inserted": 375600,
+      "backlog": 0
+    },
+    {
+      "s": 501.000338375,
+      "inserted": 375600,
+      "backlog": 0
+    },
+    {
+      "s": 502.000323083,
+      "inserted": 376400,
+      "backlog": 0
+    },
+    {
+      "s": 503.000322709,
+      "inserted": 377200,
+      "backlog": 0
+    },
+    {
+      "s": 504.000322875,
+      "inserted": 378000,
+      "backlog": 0
+    },
+    {
+      "s": 505.000322917,
+      "inserted": 378800,
+      "backlog": 0
+    },
+    {
+      "s": 506.000324166,
+      "inserted": 379600,
+      "backlog": 0
+    },
+    {
+      "s": 507.000322959,
+      "inserted": 379600,
+      "backlog": 0
+    },
+    {
+      "s": 508.00032575,
+      "inserted": 380400,
+      "backlog": 0
+    },
+    {
+      "s": 509.0003235,
+      "inserted": 381200,
+      "backlog": 0
+    },
+    {
+      "s": 510.00032325,
+      "inserted": 382000,
+      "backlog": 0
+    },
+    {
+      "s": 511.000323375,
+      "inserted": 382800,
+      "backlog": 0
+    },
+    {
+      "s": 512.000322875,
+      "inserted": 382800,
+      "backlog": 0
+    },
+    {
+      "s": 513.000322959,
+      "inserted": 383600,
+      "backlog": 0
+    },
+    {
+      "s": 514.000324167,
+      "inserted": 384400,
+      "backlog": 0
+    },
+    {
+      "s": 515.000323458,
+      "inserted": 385200,
+      "backlog": 0
+    },
+    {
+      "s": 516.000324583,
+      "inserted": 386000,
+      "backlog": 0
+    },
+    {
+      "s": 517.000322584,
+      "inserted": 386800,
+      "backlog": 0
+    },
+    {
+      "s": 518.000322917,
+      "inserted": 387600,
+      "backlog": 0
+    },
+    {
+      "s": 519.000323084,
+      "inserted": 388400,
+      "backlog": 0
+    },
+    {
+      "s": 520.000323125,
+      "inserted": 389200,
+      "backlog": 0
+    },
+    {
+      "s": 521.000324167,
+      "inserted": 390000,
+      "backlog": 0
+    },
+    {
+      "s": 522.000322917,
+      "inserted": 390000,
+      "backlog": 0
+    },
+    {
+      "s": 523.000322875,
+      "inserted": 390800,
+      "backlog": 0
+    },
+    {
+      "s": 524.000322833,
+      "inserted": 391600,
+      "backlog": 0
+    },
+    {
+      "s": 525.000322833,
+      "inserted": 392400,
+      "backlog": 0
+    },
+    {
+      "s": 526.000324,
+      "inserted": 393200,
+      "backlog": 0
+    },
+    {
+      "s": 527.000322875,
+      "inserted": 394000,
+      "backlog": 0
+    },
+    {
+      "s": 528.00032375,
+      "inserted": 394800,
+      "backlog": 0
+    },
+    {
+      "s": 529.000322875,
+      "inserted": 394800,
+      "backlog": 0
+    },
+    {
+      "s": 530.000323333,
+      "inserted": 395600,
+      "backlog": 0
+    },
+    {
+      "s": 531.000323166,
+      "inserted": 396400,
+      "backlog": 0
+    },
+    {
+      "s": 532.000323334,
+      "inserted": 397200,
+      "backlog": 0
+    },
+    {
+      "s": 533.000322708,
+      "inserted": 398000,
+      "backlog": 0
+    },
+    {
+      "s": 534.000322833,
+      "inserted": 398800,
+      "backlog": 0
+    },
+    {
+      "s": 535.0003235,
+      "inserted": 399600,
+      "backlog": 0
+    },
+    {
+      "s": 536.000323208,
+      "inserted": 400400,
+      "backlog": 0
+    },
+    {
+      "s": 537.000323292,
+      "inserted": 401200,
+      "backlog": 0
+    },
+    {
+      "s": 538.000323166,
+      "inserted": 401200,
+      "backlog": 0
+    },
+    {
+      "s": 539.000323125,
+      "inserted": 402000,
+      "backlog": 0
+    },
+    {
+      "s": 540.000324416,
+      "inserted": 402800,
+      "backlog": 0
+    },
+    {
+      "s": 541.0003235,
+      "inserted": 403600,
+      "backlog": 0
+    },
+    {
+      "s": 542.000323459,
+      "inserted": 404400,
+      "backlog": 0
+    },
+    {
+      "s": 543.000322958,
+      "inserted": 405200,
+      "backlog": 0
+    },
+    {
+      "s": 544.00032375,
+      "inserted": 405200,
+      "backlog": 0
+    },
+    {
+      "s": 545.000323208,
+      "inserted": 406000,
+      "backlog": 0
+    },
+    {
+      "s": 546.000323125,
+      "inserted": 406800,
+      "backlog": 0
+    },
+    {
+      "s": 547.000322667,
+      "inserted": 407600,
+      "backlog": 0
+    },
+    {
+      "s": 548.000323333,
+      "inserted": 408400,
+      "backlog": 0
+    },
+    {
+      "s": 549.000323125,
+      "inserted": 408400,
+      "backlog": 0
+    },
+    {
+      "s": 550.0003225,
+      "inserted": 409200,
+      "backlog": 0
+    },
+    {
+      "s": 551.000323209,
+      "inserted": 410000,
+      "backlog": 0
+    },
+    {
+      "s": 552.000326667,
+      "inserted": 410800,
+      "backlog": 0
+    },
+    {
+      "s": 553.000322834,
+      "inserted": 411600,
+      "backlog": 0
+    },
+    {
+      "s": 554.000322875,
+      "inserted": 412400,
+      "backlog": 0
+    },
+    {
+      "s": 555.00032325,
+      "inserted": 412400,
+      "backlog": 0
+    },
+    {
+      "s": 556.000322917,
+      "inserted": 413200,
+      "backlog": 0
+    },
+    {
+      "s": 557.000324458,
+      "inserted": 414000,
+      "backlog": 0
+    },
+    {
+      "s": 558.000323292,
+      "inserted": 414800,
+      "backlog": 0
+    },
+    {
+      "s": 559.000322791,
+      "inserted": 415600,
+      "backlog": 0
+    },
+    {
+      "s": 560.00032325,
+      "inserted": 416400,
+      "backlog": 0
+    },
+    {
+      "s": 561.000322791,
+      "inserted": 417200,
+      "backlog": 0
+    },
+    {
+      "s": 562.000322833,
+      "inserted": 417200,
+      "backlog": 0
+    },
+    {
+      "s": 563.000323042,
+      "inserted": 418000,
+      "backlog": 0
+    },
+    {
+      "s": 564.000324,
+      "inserted": 418800,
+      "backlog": 0
+    },
+    {
+      "s": 565.000325167,
+      "inserted": 419600,
+      "backlog": 0
+    },
+    {
+      "s": 566.000324333,
+      "inserted": 420400,
+      "backlog": 0
+    },
+    {
+      "s": 567.000322708,
+      "inserted": 421200,
+      "backlog": 0
+    },
+    {
+      "s": 568.000323167,
+      "inserted": 421200,
+      "backlog": 0
+    },
+    {
+      "s": 569.000322875,
+      "inserted": 422000,
+      "backlog": 0
+    },
+    {
+      "s": 570.000322708,
+      "inserted": 422800,
+      "backlog": 0
+    },
+    {
+      "s": 571.000322791,
+      "inserted": 423600,
+      "backlog": 0
+    },
+    {
+      "s": 572.00032325,
+      "inserted": 424400,
+      "backlog": 0
+    },
+    {
+      "s": 573.000322458,
+      "inserted": 424400,
+      "backlog": 0
+    },
+    {
+      "s": 574.000324625,
+      "inserted": 425200,
+      "backlog": 0
+    },
+    {
+      "s": 575.000323166,
+      "inserted": 426000,
+      "backlog": 0
+    },
+    {
+      "s": 576.000323083,
+      "inserted": 426800,
+      "backlog": 0
+    },
+    {
+      "s": 577.000322917,
+      "inserted": 427600,
+      "backlog": 0
+    },
+    {
+      "s": 578.000323084,
+      "inserted": 427600,
+      "backlog": 0
+    },
+    {
+      "s": 579.000322875,
+      "inserted": 428400,
+      "backlog": 0
+    },
+    {
+      "s": 580.000322833,
+      "inserted": 429200,
+      "backlog": 0
+    },
+    {
+      "s": 581.000323333,
+      "inserted": 430000,
+      "backlog": 0
+    },
+    {
+      "s": 582.000323,
+      "inserted": 430800,
+      "backlog": 0
+    },
+    {
+      "s": 583.000323042,
+      "inserted": 431600,
+      "backlog": 0
+    },
+    {
+      "s": 584.000323667,
+      "inserted": 432400,
+      "backlog": 0
+    },
+    {
+      "s": 585.000323875,
+      "inserted": 433200,
+      "backlog": 0
+    },
+    {
+      "s": 586.00032375,
+      "inserted": 434000,
+      "backlog": 0
+    },
+    {
+      "s": 587.000322583,
+      "inserted": 434000,
+      "backlog": 0
+    },
+    {
+      "s": 588.000325708,
+      "inserted": 434800,
+      "backlog": 0
+    },
+    {
+      "s": 589.000324625,
+      "inserted": 435600,
+      "backlog": 0
+    },
+    {
+      "s": 590.000323125,
+      "inserted": 436400,
+      "backlog": 0
+    },
+    {
+      "s": 591.000322958,
+      "inserted": 437200,
+      "backlog": 0
+    },
+    {
+      "s": 592.000323292,
+      "inserted": 438000,
+      "backlog": 0
+    },
+    {
+      "s": 593.000322666,
+      "inserted": 438000,
+      "backlog": 0
+    },
+    {
+      "s": 594.000323333,
+      "inserted": 438800,
+      "backlog": 0
+    },
+    {
+      "s": 595.000324083,
+      "inserted": 439600,
+      "backlog": 0
+    },
+    {
+      "s": 596.000323291,
+      "inserted": 440400,
+      "backlog": 0
+    },
+    {
+      "s": 597.000323042,
+      "inserted": 441200,
+      "backlog": 0
+    },
+    {
+      "s": 598.00032275,
+      "inserted": 442000,
+      "backlog": 0
+    },
+    {
+      "s": 599.000323667,
+      "inserted": 442800,
+      "backlog": 0
+    },
+    {
+      "s": 600.000323209,
+      "inserted": 443600,
+      "backlog": 0
+    },
+    {
+      "s": 601.000322708,
+      "inserted": 443600,
+      "backlog": 0
+    },
+    {
+      "s": 602.00032275,
+      "inserted": 444400,
+      "backlog": 0
+    },
+    {
+      "s": 603.000323166,
+      "inserted": 445200,
+      "backlog": 0
+    },
+    {
+      "s": 604.00032325,
+      "inserted": 446000,
+      "backlog": 0
+    },
+    {
+      "s": 605.00032375,
+      "inserted": 446800,
+      "backlog": 0
+    },
+    {
+      "s": 606.000323291,
+      "inserted": 447600,
+      "backlog": 0
+    },
+    {
+      "s": 607.000322709,
+      "inserted": 448400,
+      "backlog": 0
+    },
+    {
+      "s": 608.000323375,
+      "inserted": 448400,
+      "backlog": 0
+    },
+    {
+      "s": 609.000322833,
+      "inserted": 449200,
+      "backlog": 0
+    },
+    {
+      "s": 610.000323125,
+      "inserted": 450000,
+      "backlog": 0
+    },
+    {
+      "s": 611.00032325,
+      "inserted": 450800,
+      "backlog": 0
+    },
+    {
+      "s": 612.000323083,
+      "inserted": 451600,
+      "backlog": 0
+    },
+    {
+      "s": 613.000323167,
+      "inserted": 452400,
+      "backlog": 0
+    },
+    {
+      "s": 614.000323292,
+      "inserted": 452400,
+      "backlog": 0
+    },
+    {
+      "s": 615.000323166,
+      "inserted": 453200,
+      "backlog": 0
+    },
+    {
+      "s": 616.00032475,
+      "inserted": 454000,
+      "backlog": 0
+    },
+    {
+      "s": 617.000323709,
+      "inserted": 454800,
+      "backlog": 0
+    },
+    {
+      "s": 618.000322834,
+      "inserted": 455600,
+      "backlog": 0
+    },
+    {
+      "s": 619.000322709,
+      "inserted": 455600,
+      "backlog": 0
+    },
+    {
+      "s": 620.000323417,
+      "inserted": 456400,
+      "backlog": 0
+    },
+    {
+      "s": 621.000323708,
+      "inserted": 457200,
+      "backlog": 0
+    },
+    {
+      "s": 622.000323042,
+      "inserted": 458000,
+      "backlog": 0
+    },
+    {
+      "s": 623.000323083,
+      "inserted": 458800,
+      "backlog": 0
+    },
+    {
+      "s": 624.000323167,
+      "inserted": 459600,
+      "backlog": 0
+    },
+    {
+      "s": 625.000323208,
+      "inserted": 459600,
+      "backlog": 0
+    },
+    {
+      "s": 626.000323833,
+      "inserted": 460400,
+      "backlog": 0
+    },
+    {
+      "s": 627.000326459,
+      "inserted": 461200,
+      "backlog": 0
+    },
+    {
+      "s": 628.00032525,
+      "inserted": 462000,
+      "backlog": 0
+    },
+    {
+      "s": 629.000322833,
+      "inserted": 462800,
+      "backlog": 0
+    },
+    {
+      "s": 630.000323,
+      "inserted": 462800,
+      "backlog": 0
+    },
+    {
+      "s": 631.000322625,
+      "inserted": 463600,
+      "backlog": 0
+    },
+    {
+      "s": 632.000324208,
+      "inserted": 464400,
+      "backlog": 0
+    },
+    {
+      "s": 633.00032375,
+      "inserted": 465200,
+      "backlog": 0
+    },
+    {
+      "s": 634.000322708,
+      "inserted": 466000,
+      "backlog": 0
+    },
+    {
+      "s": 635.000323333,
+      "inserted": 466800,
+      "backlog": 0
+    },
+    {
+      "s": 636.000323083,
+      "inserted": 467600,
+      "backlog": 0
+    },
+    {
+      "s": 637.000323083,
+      "inserted": 467600,
+      "backlog": 0
+    },
+    {
+      "s": 638.000322917,
+      "inserted": 468400,
+      "backlog": 0
+    },
+    {
+      "s": 639.000323292,
+      "inserted": 469200,
+      "backlog": 0
+    },
+    {
+      "s": 640.000322709,
+      "inserted": 470000,
+      "backlog": 0
+    },
+    {
+      "s": 641.000322625,
+      "inserted": 470800,
+      "backlog": 0
+    },
+    {
+      "s": 642.000323333,
+      "inserted": 470800,
+      "backlog": 0
+    },
+    {
+      "s": 643.000323459,
+      "inserted": 471600,
+      "backlog": 0
+    },
+    {
+      "s": 644.00032375,
+      "inserted": 472400,
+      "backlog": 0
+    },
+    {
+      "s": 645.000323209,
+      "inserted": 473200,
+      "backlog": 0
+    },
+    {
+      "s": 646.000324583,
+      "inserted": 473200,
+      "backlog": 0
+    },
+    {
+      "s": 647.000323333,
+      "inserted": 474000,
+      "backlog": 0
+    },
+    {
+      "s": 648.000322958,
+      "inserted": 474800,
+      "backlog": 0
+    },
+    {
+      "s": 649.000324542,
+      "inserted": 475600,
+      "backlog": 0
+    },
+    {
+      "s": 650.000323041,
+      "inserted": 476400,
+      "backlog": 0
+    },
+    {
+      "s": 651.000323166,
+      "inserted": 477200,
+      "backlog": 0
+    },
+    {
+      "s": 652.000324125,
+      "inserted": 477200,
+      "backlog": 0
+    },
+    {
+      "s": 653.0003235,
+      "inserted": 478000,
+      "backlog": 0
+    },
+    {
+      "s": 654.000323125,
+      "inserted": 478800,
+      "backlog": 0
+    },
+    {
+      "s": 655.000323833,
+      "inserted": 479600,
+      "backlog": 0
+    },
+    {
+      "s": 656.000322834,
+      "inserted": 480400,
+      "backlog": 0
+    },
+    {
+      "s": 657.000322625,
+      "inserted": 481200,
+      "backlog": 0
+    },
+    {
+      "s": 658.000322666,
+      "inserted": 482000,
+      "backlog": 0
+    },
+    {
+      "s": 659.000322625,
+      "inserted": 482000,
+      "backlog": 0
+    },
+    {
+      "s": 660.000322792,
+      "inserted": 482800,
+      "backlog": 0
+    },
+    {
+      "s": 661.000322875,
+      "inserted": 483600,
+      "backlog": 0
+    },
+    {
+      "s": 662.000323125,
+      "inserted": 484400,
+      "backlog": 0
+    },
+    {
+      "s": 663.000323292,
+      "inserted": 485200,
+      "backlog": 0
+    },
+    {
+      "s": 664.000323166,
+      "inserted": 486000,
+      "backlog": 0
+    },
+    {
+      "s": 665.000323417,
+      "inserted": 486800,
+      "backlog": 0
+    },
+    {
+      "s": 666.000323708,
+      "inserted": 486800,
+      "backlog": 0
+    },
+    {
+      "s": 667.000323375,
+      "inserted": 487600,
+      "backlog": 0
+    },
+    {
+      "s": 668.000323333,
+      "inserted": 488400,
+      "backlog": 0
+    },
+    {
+      "s": 669.000322958,
+      "inserted": 489200,
+      "backlog": 0
+    },
+    {
+      "s": 670.000323292,
+      "inserted": 490000,
+      "backlog": 0
+    },
+    {
+      "s": 671.000324583,
+      "inserted": 490800,
+      "backlog": 0
+    },
+    {
+      "s": 672.000323417,
+      "inserted": 490800,
+      "backlog": 0
+    },
+    {
+      "s": 673.000323084,
+      "inserted": 491600,
+      "backlog": 0
+    },
+    {
+      "s": 674.000324959,
+      "inserted": 492400,
+      "backlog": 0
+    },
+    {
+      "s": 675.000323417,
+      "inserted": 493200,
+      "backlog": 0
+    },
+    {
+      "s": 676.000324125,
+      "inserted": 494000,
+      "backlog": 0
+    },
+    {
+      "s": 677.000324,
+      "inserted": 494000,
+      "backlog": 0
+    },
+    {
+      "s": 678.000323083,
+      "inserted": 494800,
+      "backlog": 0
+    },
+    {
+      "s": 679.000323375,
+      "inserted": 495600,
+      "backlog": 0
+    },
+    {
+      "s": 680.000323083,
+      "inserted": 496400,
+      "backlog": 0
+    },
+    {
+      "s": 681.000323125,
+      "inserted": 496400,
+      "backlog": 0
+    },
+    {
+      "s": 682.000323334,
+      "inserted": 497200,
+      "backlog": 0
+    },
+    {
+      "s": 683.000323292,
+      "inserted": 498000,
+      "backlog": 0
+    },
+    {
+      "s": 684.000324,
+      "inserted": 498800,
+      "backlog": 0
+    },
+    {
+      "s": 685.000323667,
+      "inserted": 499600,
+      "backlog": 0
+    },
+    {
+      "s": 686.000322916,
+      "inserted": 499600,
+      "backlog": 0
+    },
+    {
+      "s": 687.00032325,
+      "inserted": 500400,
+      "backlog": 0
+    },
+    {
+      "s": 688.000323125,
+      "inserted": 501200,
+      "backlog": 0
+    },
+    {
+      "s": 689.000322667,
+      "inserted": 502000,
+      "backlog": 0
+    },
+    {
+      "s": 690.000322875,
+      "inserted": 502800,
+      "backlog": 0
+    },
+    {
+      "s": 691.000323084,
+      "inserted": 502800,
+      "backlog": 0
+    },
+    {
+      "s": 692.000323167,
+      "inserted": 503600,
+      "backlog": 0
+    },
+    {
+      "s": 693.000326625,
+      "inserted": 504400,
+      "backlog": 0
+    },
+    {
+      "s": 694.000326875,
+      "inserted": 505200,
+      "backlog": 0
+    },
+    {
+      "s": 695.000335959,
+      "inserted": 506000,
+      "backlog": 0
+    },
+    {
+      "s": 696.0003235,
+      "inserted": 506800,
+      "backlog": 0
+    },
+    {
+      "s": 697.000322541,
+      "inserted": 507600,
+      "backlog": 0
+    },
+    {
+      "s": 698.000323541,
+      "inserted": 507600,
+      "backlog": 0
+    },
+    {
+      "s": 699.000324792,
+      "inserted": 508400,
+      "backlog": 0
+    },
+    {
+      "s": 700.000323833,
+      "inserted": 509200,
+      "backlog": 0
+    },
+    {
+      "s": 701.000323,
+      "inserted": 510000,
+      "backlog": 0
+    },
+    {
+      "s": 702.000323667,
+      "inserted": 510800,
+      "backlog": 0
+    },
+    {
+      "s": 703.000323167,
+      "inserted": 511600,
+      "backlog": 0
+    },
+    {
+      "s": 704.000324291,
+      "inserted": 512400,
+      "backlog": 0
+    },
+    {
+      "s": 705.00032425,
+      "inserted": 512400,
+      "backlog": 0
+    },
+    {
+      "s": 706.000323375,
+      "inserted": 513200,
+      "backlog": 0
+    },
+    {
+      "s": 707.000323375,
+      "inserted": 514000,
+      "backlog": 0
+    },
+    {
+      "s": 708.000323,
+      "inserted": 514800,
+      "backlog": 0
+    },
+    {
+      "s": 709.00032425,
+      "inserted": 515600,
+      "backlog": 0
+    },
+    {
+      "s": 710.000322791,
+      "inserted": 516400,
+      "backlog": 0
+    },
+    {
+      "s": 711.000323291,
+      "inserted": 517200,
+      "backlog": 0
+    },
+    {
+      "s": 712.000323167,
+      "inserted": 517200,
+      "backlog": 0
+    },
+    {
+      "s": 713.000323667,
+      "inserted": 518000,
+      "backlog": 0
+    },
+    {
+      "s": 714.000322584,
+      "inserted": 518800,
+      "backlog": 0
+    },
+    {
+      "s": 715.000323084,
+      "inserted": 519600,
+      "backlog": 0
+    },
+    {
+      "s": 716.000324834,
+      "inserted": 520400,
+      "backlog": 0
+    },
+    {
+      "s": 717.000323083,
+      "inserted": 520400,
+      "backlog": 0
+    },
+    {
+      "s": 718.000323459,
+      "inserted": 521200,
+      "backlog": 0
+    },
+    {
+      "s": 719.000324959,
+      "inserted": 522000,
+      "backlog": 0
+    },
+    {
+      "s": 720.000323209,
+      "inserted": 522800,
+      "backlog": 0
+    },
+    {
+      "s": 721.000322833,
+      "inserted": 523600,
+      "backlog": 0
+    },
+    {
+      "s": 722.000322875,
+      "inserted": 523600,
+      "backlog": 0
+    },
+    {
+      "s": 723.000324291,
+      "inserted": 524400,
+      "backlog": 0
+    },
+    {
+      "s": 724.000323167,
+      "inserted": 525200,
+      "backlog": 0
+    },
+    {
+      "s": 725.000324584,
+      "inserted": 526000,
+      "backlog": 0
+    },
+    {
+      "s": 726.000323208,
+      "inserted": 526800,
+      "backlog": 0
+    },
+    {
+      "s": 727.0003265,
+      "inserted": 527600,
+      "backlog": 0
+    },
+    {
+      "s": 728.000323333,
+      "inserted": 527600,
+      "backlog": 0
+    },
+    {
+      "s": 729.000323167,
+      "inserted": 528400,
+      "backlog": 0
+    },
+    {
+      "s": 730.000322584,
+      "inserted": 529200,
+      "backlog": 0
+    },
+    {
+      "s": 731.000323833,
+      "inserted": 530000,
+      "backlog": 0
+    },
+    {
+      "s": 732.000323167,
+      "inserted": 530800,
+      "backlog": 0
+    },
+    {
+      "s": 733.000323084,
+      "inserted": 531600,
+      "backlog": 0
+    },
+    {
+      "s": 734.000323167,
+      "inserted": 531600,
+      "backlog": 0
+    },
+    {
+      "s": 735.000323375,
+      "inserted": 532400,
+      "backlog": 0
+    },
+    {
+      "s": 736.00032375,
+      "inserted": 533200,
+      "backlog": 0
+    },
+    {
+      "s": 737.000324625,
+      "inserted": 534000,
+      "backlog": 0
+    },
+    {
+      "s": 738.000323542,
+      "inserted": 534800,
+      "backlog": 0
+    },
+    {
+      "s": 739.000323125,
+      "inserted": 535600,
+      "backlog": 0
+    },
+    {
+      "s": 740.000322667,
+      "inserted": 535600,
+      "backlog": 0
+    },
+    {
+      "s": 741.000324125,
+      "inserted": 536400,
+      "backlog": 0
+    },
+    {
+      "s": 742.000322959,
+      "inserted": 537200,
+      "backlog": 0
+    },
+    {
+      "s": 743.000323708,
+      "inserted": 538000,
+      "backlog": 0
+    },
+    {
+      "s": 744.000323417,
+      "inserted": 538800,
+      "backlog": 0
+    },
+    {
+      "s": 745.000323375,
+      "inserted": 539600,
+      "backlog": 0
+    },
+    {
+      "s": 746.000323583,
+      "inserted": 539600,
+      "backlog": 0
+    },
+    {
+      "s": 747.000323916,
+      "inserted": 540400,
+      "backlog": 0
+    },
+    {
+      "s": 748.000323,
+      "inserted": 541200,
+      "backlog": 0
+    },
+    {
+      "s": 749.00032325,
+      "inserted": 542000,
+      "backlog": 0
+    },
+    {
+      "s": 750.000322709,
+      "inserted": 542800,
+      "backlog": 0
+    },
+    {
+      "s": 751.00032425,
+      "inserted": 543600,
+      "backlog": 0
+    },
+    {
+      "s": 752.000322917,
+      "inserted": 543600,
+      "backlog": 0
+    },
+    {
+      "s": 753.000323292,
+      "inserted": 544400,
+      "backlog": 0
+    },
+    {
+      "s": 754.000323166,
+      "inserted": 545200,
+      "backlog": 0
+    },
+    {
+      "s": 755.000323417,
+      "inserted": 546000,
+      "backlog": 0
+    },
+    {
+      "s": 756.000322583,
+      "inserted": 546800,
+      "backlog": 0
+    },
+    {
+      "s": 757.000322875,
+      "inserted": 546800,
+      "backlog": 0
+    },
+    {
+      "s": 758.000323,
+      "inserted": 547600,
+      "backlog": 0
+    },
+    {
+      "s": 759.00032325,
+      "inserted": 548400,
+      "backlog": 0
+    },
+    {
+      "s": 760.000323292,
+      "inserted": 549200,
+      "backlog": 0
+    },
+    {
+      "s": 761.000323334,
+      "inserted": 550000,
+      "backlog": 0
+    },
+    {
+      "s": 762.000323291,
+      "inserted": 550000,
+      "backlog": 0
+    },
+    {
+      "s": 763.000322875,
+      "inserted": 550800,
+      "backlog": 0
+    },
+    {
+      "s": 764.000323291,
+      "inserted": 551600,
+      "backlog": 0
+    },
+    {
+      "s": 765.00032325,
+      "inserted": 552400,
+      "backlog": 0
+    },
+    {
+      "s": 766.000322666,
+      "inserted": 553200,
+      "backlog": 0
+    },
+    {
+      "s": 767.000323083,
+      "inserted": 554000,
+      "backlog": 0
+    },
+    {
+      "s": 768.000322708,
+      "inserted": 554800,
+      "backlog": 0
+    },
+    {
+      "s": 769.000323166,
+      "inserted": 554800,
+      "backlog": 0
+    },
+    {
+      "s": 770.000323208,
+      "inserted": 555600,
+      "backlog": 0
+    },
+    {
+      "s": 771.000323375,
+      "inserted": 556400,
+      "backlog": 0
+    },
+    {
+      "s": 772.000323375,
+      "inserted": 557200,
+      "backlog": 0
+    },
+    {
+      "s": 773.00032325,
+      "inserted": 558000,
+      "backlog": 0
+    },
+    {
+      "s": 774.000322959,
+      "inserted": 558800,
+      "backlog": 0
+    },
+    {
+      "s": 775.000322791,
+      "inserted": 558800,
+      "backlog": 0
+    },
+    {
+      "s": 776.000323083,
+      "inserted": 559600,
+      "backlog": 0
+    },
+    {
+      "s": 777.00032475,
+      "inserted": 560400,
+      "backlog": 0
+    },
+    {
+      "s": 778.000322709,
+      "inserted": 561200,
+      "backlog": 0
+    },
+    {
+      "s": 779.000323292,
+      "inserted": 562000,
+      "backlog": 0
+    },
+    {
+      "s": 780.000324167,
+      "inserted": 562000,
+      "backlog": 0
+    },
+    {
+      "s": 781.000323917,
+      "inserted": 562800,
+      "backlog": 0
+    },
+    {
+      "s": 782.000323166,
+      "inserted": 563600,
+      "backlog": 0
+    },
+    {
+      "s": 783.0003235,
+      "inserted": 564400,
+      "backlog": 0
+    },
+    {
+      "s": 784.000323167,
+      "inserted": 565200,
+      "backlog": 0
+    },
+    {
+      "s": 785.000323125,
+      "inserted": 565200,
+      "backlog": 0
+    },
+    {
+      "s": 786.000322708,
+      "inserted": 566000,
+      "backlog": 0
+    },
+    {
+      "s": 787.000322959,
+      "inserted": 566800,
+      "backlog": 0
+    },
+    {
+      "s": 788.000323125,
+      "inserted": 566800,
+      "backlog": 0
+    },
+    {
+      "s": 789.000323375,
+      "inserted": 567600,
+      "backlog": 0
+    },
+    {
+      "s": 790.000323916,
+      "inserted": 568400,
+      "backlog": 0
+    },
+    {
+      "s": 791.000323125,
+      "inserted": 569200,
+      "backlog": 0
+    },
+    {
+      "s": 792.00032325,
+      "inserted": 570000,
+      "backlog": 0
+    },
+    {
+      "s": 793.000323791,
+      "inserted": 570000,
+      "backlog": 0
+    },
+    {
+      "s": 794.0003225,
+      "inserted": 570800,
+      "backlog": 0
+    },
+    {
+      "s": 795.000323458,
+      "inserted": 571600,
+      "backlog": 0
+    },
+    {
+      "s": 796.000322541,
+      "inserted": 572400,
+      "backlog": 0
+    },
+    {
+      "s": 797.000323416,
+      "inserted": 573200,
+      "backlog": 0
+    },
+    {
+      "s": 798.000323125,
+      "inserted": 573200,
+      "backlog": 0
+    },
+    {
+      "s": 799.000322792,
+      "inserted": 574000,
+      "backlog": 0
+    },
+    {
+      "s": 800.000322834,
+      "inserted": 574800,
+      "backlog": 0
+    },
+    {
+      "s": 801.000322792,
+      "inserted": 575600,
+      "backlog": 0
+    },
+    {
+      "s": 802.000323166,
+      "inserted": 576400,
+      "backlog": 0
+    },
+    {
+      "s": 803.000322833,
+      "inserted": 577200,
+      "backlog": 0
+    },
+    {
+      "s": 804.000324125,
+      "inserted": 577200,
+      "backlog": 0
+    },
+    {
+      "s": 805.000323208,
+      "inserted": 578000,
+      "backlog": 0
+    },
+    {
+      "s": 806.000323042,
+      "inserted": 578800,
+      "backlog": 0
+    },
+    {
+      "s": 807.000323042,
+      "inserted": 579600,
+      "backlog": 0
+    },
+    {
+      "s": 808.000322709,
+      "inserted": 580400,
+      "backlog": 0
+    },
+    {
+      "s": 809.000322917,
+      "inserted": 581200,
+      "backlog": 0
+    },
+    {
+      "s": 810.000322708,
+      "inserted": 581200,
+      "backlog": 0
+    },
+    {
+      "s": 811.000323167,
+      "inserted": 582000,
+      "backlog": 0
+    },
+    {
+      "s": 812.000322459,
+      "inserted": 582800,
+      "backlog": 0
+    },
+    {
+      "s": 813.000322958,
+      "inserted": 583600,
+      "backlog": 0
+    },
+    {
+      "s": 814.00032425,
+      "inserted": 583600,
+      "backlog": 0
+    },
+    {
+      "s": 815.000323083,
+      "inserted": 584400,
+      "backlog": 0
+    },
+    {
+      "s": 816.000322875,
+      "inserted": 585200,
+      "backlog": 0
+    },
+    {
+      "s": 817.000323292,
+      "inserted": 586000,
+      "backlog": 0
+    },
+    {
+      "s": 818.0003235,
+      "inserted": 586800,
+      "backlog": 0
+    },
+    {
+      "s": 819.000323,
+      "inserted": 586800,
+      "backlog": 0
+    },
+    {
+      "s": 820.000323,
+      "inserted": 587600,
+      "backlog": 0
+    },
+    {
+      "s": 821.000322833,
+      "inserted": 588400,
+      "backlog": 0
+    },
+    {
+      "s": 822.000323125,
+      "inserted": 589200,
+      "backlog": 0
+    },
+    {
+      "s": 823.000323458,
+      "inserted": 589200,
+      "backlog": 0
+    },
+    {
+      "s": 824.000323209,
+      "inserted": 590000,
+      "backlog": 0
+    },
+    {
+      "s": 825.00032325,
+      "inserted": 590800,
+      "backlog": 0
+    },
+    {
+      "s": 826.000323916,
+      "inserted": 591600,
+      "backlog": 0
+    },
+    {
+      "s": 827.00032375,
+      "inserted": 592400,
+      "backlog": 0
+    },
+    {
+      "s": 828.00032325,
+      "inserted": 592400,
+      "backlog": 0
+    },
+    {
+      "s": 829.000323,
+      "inserted": 593200,
+      "backlog": 0
+    },
+    {
+      "s": 830.0003245,
+      "inserted": 594000,
+      "backlog": 0
+    },
+    {
+      "s": 831.000323333,
+      "inserted": 594800,
+      "backlog": 0
+    },
+    {
+      "s": 832.00032325,
+      "inserted": 595600,
+      "backlog": 0
+    },
+    {
+      "s": 833.000323417,
+      "inserted": 596400,
+      "backlog": 0
+    },
+    {
+      "s": 834.000323083,
+      "inserted": 597200,
+      "backlog": 0
+    },
+    {
+      "s": 835.000323125,
+      "inserted": 597200,
+      "backlog": 0
+    },
+    {
+      "s": 836.000322875,
+      "inserted": 598000,
+      "backlog": 0
+    },
+    {
+      "s": 837.000323,
+      "inserted": 598800,
+      "backlog": 0
+    },
+    {
+      "s": 838.000323125,
+      "inserted": 599600,
+      "backlog": 0
+    },
+    {
+      "s": 839.000323709,
+      "inserted": 600400,
+      "backlog": 0
+    },
+    {
+      "s": 840.000323333,
+      "inserted": 600400,
+      "backlog": 0
+    },
+    {
+      "s": 841.000323208,
+      "inserted": 601200,
+      "backlog": 0
+    },
+    {
+      "s": 842.000323417,
+      "inserted": 602000,
+      "backlog": 0
+    },
+    {
+      "s": 843.000323042,
+      "inserted": 602800,
+      "backlog": 0
+    },
+    {
+      "s": 844.000322875,
+      "inserted": 602800,
+      "backlog": 0
+    },
+    {
+      "s": 845.000324375,
+      "inserted": 603600,
+      "backlog": 0
+    },
+    {
+      "s": 846.000323208,
+      "inserted": 604400,
+      "backlog": 0
+    },
+    {
+      "s": 847.000323167,
+      "inserted": 605200,
+      "backlog": 0
+    },
+    {
+      "s": 848.000322709,
+      "inserted": 606000,
+      "backlog": 0
+    },
+    {
+      "s": 849.00032275,
+      "inserted": 606000,
+      "backlog": 0
+    },
+    {
+      "s": 850.000324083,
+      "inserted": 606800,
+      "backlog": 0
+    },
+    {
+      "s": 851.000324583,
+      "inserted": 607600,
+      "backlog": 0
+    },
+    {
+      "s": 852.000322708,
+      "inserted": 608400,
+      "backlog": 0
+    },
+    {
+      "s": 853.000323,
+      "inserted": 609200,
+      "backlog": 0
+    },
+    {
+      "s": 854.000323084,
+      "inserted": 610000,
+      "backlog": 0
+    },
+    {
+      "s": 855.000322791,
+      "inserted": 610000,
+      "backlog": 0
+    },
+    {
+      "s": 856.000324208,
+      "inserted": 610800,
+      "backlog": 0
+    },
+    {
+      "s": 857.000322708,
+      "inserted": 611600,
+      "backlog": 0
+    },
+    {
+      "s": 858.000322875,
+      "inserted": 612400,
+      "backlog": 0
+    },
+    {
+      "s": 859.000323291,
+      "inserted": 613200,
+      "backlog": 0
+    },
+    {
+      "s": 860.000322958,
+      "inserted": 613200,
+      "backlog": 0
+    },
+    {
+      "s": 861.000323083,
+      "inserted": 614000,
+      "backlog": 0
+    },
+    {
+      "s": 862.000323584,
+      "inserted": 614800,
+      "backlog": 0
+    },
+    {
+      "s": 863.000323792,
+      "inserted": 615600,
+      "backlog": 0
+    },
+    {
+      "s": 864.000323375,
+      "inserted": 616400,
+      "backlog": 0
+    },
+    {
+      "s": 865.000322708,
+      "inserted": 616400,
+      "backlog": 0
+    },
+    {
+      "s": 866.000323125,
+      "inserted": 617200,
+      "backlog": 0
+    },
+    {
+      "s": 867.000324166,
+      "inserted": 618000,
+      "backlog": 0
+    },
+    {
+      "s": 868.000323458,
+      "inserted": 618800,
+      "backlog": 0
+    },
+    {
+      "s": 869.000323209,
+      "inserted": 618800,
+      "backlog": 0
+    },
+    {
+      "s": 870.000322833,
+      "inserted": 619600,
+      "backlog": 0
+    },
+    {
+      "s": 871.000323625,
+      "inserted": 620400,
+      "backlog": 0
+    },
+    {
+      "s": 872.000323333,
+      "inserted": 621200,
+      "backlog": 0
+    },
+    {
+      "s": 873.000323083,
+      "inserted": 622000,
+      "backlog": 0
+    },
+    {
+      "s": 874.000324292,
+      "inserted": 622800,
+      "backlog": 0
+    },
+    {
+      "s": 875.000322916,
+      "inserted": 622800,
+      "backlog": 0
+    },
+    {
+      "s": 876.000325125,
+      "inserted": 623600,
+      "backlog": 0
+    },
+    {
+      "s": 877.000324625,
+      "inserted": 624400,
+      "backlog": 0
+    },
+    {
+      "s": 878.000322875,
+      "inserted": 625200,
+      "backlog": 0
+    },
+    {
+      "s": 879.000322541,
+      "inserted": 626000,
+      "backlog": 0
+    },
+    {
+      "s": 880.000322625,
+      "inserted": 626000,
+      "backlog": 0
+    },
+    {
+      "s": 881.000323042,
+      "inserted": 626800,
+      "backlog": 0
+    },
+    {
+      "s": 882.000322916,
+      "inserted": 627600,
+      "backlog": 0
+    },
+    {
+      "s": 883.000323292,
+      "inserted": 628400,
+      "backlog": 0
+    },
+    {
+      "s": 884.000323666,
+      "inserted": 629200,
+      "backlog": 0
+    },
+    {
+      "s": 885.000322875,
+      "inserted": 629200,
+      "backlog": 0
+    },
+    {
+      "s": 886.000322875,
+      "inserted": 630000,
+      "backlog": 0
+    },
+    {
+      "s": 887.000326875,
+      "inserted": 630800,
+      "backlog": 0
+    },
+    {
+      "s": 888.000323,
+      "inserted": 631600,
+      "backlog": 0
+    },
+    {
+      "s": 889.000323083,
+      "inserted": 632400,
+      "backlog": 0
+    },
+    {
+      "s": 890.000322625,
+      "inserted": 632400,
+      "backlog": 0
+    },
+    {
+      "s": 891.00032325,
+      "inserted": 633200,
+      "backlog": 0
+    },
+    {
+      "s": 892.000323083,
+      "inserted": 634000,
+      "backlog": 0
+    },
+    {
+      "s": 893.000323167,
+      "inserted": 634800,
+      "backlog": 0
+    },
+    {
+      "s": 894.00032625,
+      "inserted": 635600,
+      "backlog": 0
+    },
+    {
+      "s": 895.000323875,
+      "inserted": 635600,
+      "backlog": 0
+    },
+    {
+      "s": 896.000322875,
+      "inserted": 636400,
+      "backlog": 0
+    },
+    {
+      "s": 897.000326375,
+      "inserted": 637200,
+      "backlog": 0
+    },
+    {
+      "s": 898.000323459,
+      "inserted": 638000,
+      "backlog": 0
+    },
+    {
+      "s": 899.000323042,
+      "inserted": 638800,
+      "backlog": 0
+    },
+    {
+      "s": 900.000322791,
+      "inserted": 638800,
+      "backlog": 0
+    },
+    {
+      "s": 901.000323959,
+      "inserted": 639600,
+      "backlog": 0
+    },
+    {
+      "s": 902.000323167,
+      "inserted": 640400,
+      "backlog": 0
+    },
+    {
+      "s": 903.000323084,
+      "inserted": 641200,
+      "backlog": 0
+    },
+    {
+      "s": 904.000323209,
+      "inserted": 642000,
+      "backlog": 0
+    },
+    {
+      "s": 905.000323125,
+      "inserted": 642000,
+      "backlog": 0
+    },
+    {
+      "s": 906.000326834,
+      "inserted": 642800,
+      "backlog": 0
+    },
+    {
+      "s": 907.000323375,
+      "inserted": 643600,
+      "backlog": 0
+    },
+    {
+      "s": 908.0003245,
+      "inserted": 644400,
+      "backlog": 0
+    },
+    {
+      "s": 909.000322667,
+      "inserted": 644400,
+      "backlog": 0
+    },
+    {
+      "s": 910.000324833,
+      "inserted": 645200,
+      "backlog": 0
+    },
+    {
+      "s": 911.000323208,
+      "inserted": 646000,
+      "backlog": 0
+    },
+    {
+      "s": 912.000322541,
+      "inserted": 646800,
+      "backlog": 0
+    },
+    {
+      "s": 913.000322667,
+      "inserted": 646800,
+      "backlog": 0
+    },
+    {
+      "s": 914.000322833,
+      "inserted": 647600,
+      "backlog": 0
+    },
+    {
+      "s": 915.000323,
+      "inserted": 648400,
+      "backlog": 0
+    },
+    {
+      "s": 916.00032425,
+      "inserted": 649200,
+      "backlog": 0
+    },
+    {
+      "s": 917.000323042,
+      "inserted": 650000,
+      "backlog": 0
+    },
+    {
+      "s": 918.0003235,
+      "inserted": 650000,
+      "backlog": 0
+    },
+    {
+      "s": 919.000322584,
+      "inserted": 650800,
+      "backlog": 0
+    },
+    {
+      "s": 920.000325833,
+      "inserted": 651600,
+      "backlog": 0
+    },
+    {
+      "s": 921.000322959,
+      "inserted": 652400,
+      "backlog": 0
+    },
+    {
+      "s": 922.000323042,
+      "inserted": 653200,
+      "backlog": 0
+    },
+    {
+      "s": 923.000323417,
+      "inserted": 654000,
+      "backlog": 0
+    },
+    {
+      "s": 924.000322917,
+      "inserted": 654000,
+      "backlog": 0
+    },
+    {
+      "s": 925.000323084,
+      "inserted": 654800,
+      "backlog": 0
+    },
+    {
+      "s": 926.000322875,
+      "inserted": 655600,
+      "backlog": 0
+    },
+    {
+      "s": 927.000323042,
+      "inserted": 656400,
+      "backlog": 0
+    },
+    {
+      "s": 928.000323708,
+      "inserted": 657200,
+      "backlog": 0
+    },
+    {
+      "s": 929.000326458,
+      "inserted": 658000,
+      "backlog": 0
+    },
+    {
+      "s": 930.000322917,
+      "inserted": 658000,
+      "backlog": 0
+    },
+    {
+      "s": 931.000322958,
+      "inserted": 658800,
+      "backlog": 0
+    },
+    {
+      "s": 932.0003255,
+      "inserted": 659600,
+      "backlog": 0
+    },
+    {
+      "s": 933.00032325,
+      "inserted": 660400,
+      "backlog": 0
+    },
+    {
+      "s": 934.000322583,
+      "inserted": 661200,
+      "backlog": 0
+    },
+    {
+      "s": 935.000323333,
+      "inserted": 661200,
+      "backlog": 0
+    },
+    {
+      "s": 936.000323791,
+      "inserted": 662000,
+      "backlog": 0
+    },
+    {
+      "s": 937.000322708,
+      "inserted": 662800,
+      "backlog": 0
+    },
+    {
+      "s": 938.000323333,
+      "inserted": 663600,
+      "backlog": 0
+    },
+    {
+      "s": 939.000323,
+      "inserted": 664400,
+      "backlog": 0
+    },
+    {
+      "s": 940.000323208,
+      "inserted": 664400,
+      "backlog": 0
+    },
+    {
+      "s": 941.000323708,
+      "inserted": 665200,
+      "backlog": 0
+    },
+    {
+      "s": 942.000322875,
+      "inserted": 666000,
+      "backlog": 0
+    },
+    {
+      "s": 943.000325125,
+      "inserted": 666800,
+      "backlog": 0
+    },
+    {
+      "s": 944.0003235,
+      "inserted": 667600,
+      "backlog": 0
+    },
+    {
+      "s": 945.000323792,
+      "inserted": 667600,
+      "backlog": 0
+    },
+    {
+      "s": 946.000322917,
+      "inserted": 668400,
+      "backlog": 0
+    },
+    {
+      "s": 947.000324208,
+      "inserted": 669200,
+      "backlog": 0
+    },
+    {
+      "s": 948.000323166,
+      "inserted": 670000,
+      "backlog": 0
+    },
+    {
+      "s": 949.000323042,
+      "inserted": 670000,
+      "backlog": 0
+    },
+    {
+      "s": 950.000324458,
+      "inserted": 670800,
+      "backlog": 0
+    },
+    {
+      "s": 951.000322875,
+      "inserted": 671600,
+      "backlog": 0
+    },
+    {
+      "s": 952.000322917,
+      "inserted": 672400,
+      "backlog": 0
+    },
+    {
+      "s": 953.000323,
+      "inserted": 673200,
+      "backlog": 0
+    },
+    {
+      "s": 954.00032325,
+      "inserted": 674000,
+      "backlog": 0
+    },
+    {
+      "s": 955.000322791,
+      "inserted": 674000,
+      "backlog": 0
+    },
+    {
+      "s": 956.000337167,
+      "inserted": 674800,
+      "backlog": 0
+    },
+    {
+      "s": 957.000323792,
+      "inserted": 675600,
+      "backlog": 0
+    },
+    {
+      "s": 958.000322625,
+      "inserted": 675600,
+      "backlog": 0
+    },
+    {
+      "s": 959.000322417,
+      "inserted": 676400,
+      "backlog": 0
+    },
+    {
+      "s": 960.000323833,
+      "inserted": 677200,
+      "backlog": 0
+    },
+    {
+      "s": 961.000322917,
+      "inserted": 678000,
+      "backlog": 0
+    },
+    {
+      "s": 962.000322958,
+      "inserted": 678800,
+      "backlog": 0
+    },
+    {
+      "s": 963.000323083,
+      "inserted": 678800,
+      "backlog": 0
+    },
+    {
+      "s": 964.000323125,
+      "inserted": 679600,
+      "backlog": 0
+    },
+    {
+      "s": 965.000324042,
+      "inserted": 680400,
+      "backlog": 0
+    },
+    {
+      "s": 966.000323541,
+      "inserted": 681200,
+      "backlog": 0
+    },
+    {
+      "s": 967.000323084,
+      "inserted": 682000,
+      "backlog": 0
+    },
+    {
+      "s": 968.000323541,
+      "inserted": 682800,
+      "backlog": 0
+    },
+    {
+      "s": 969.000323041,
+      "inserted": 682800,
+      "backlog": 0
+    },
+    {
+      "s": 970.000322875,
+      "inserted": 683600,
+      "backlog": 0
+    },
+    {
+      "s": 971.000323042,
+      "inserted": 684400,
+      "backlog": 0
+    },
+    {
+      "s": 972.000322709,
+      "inserted": 685200,
+      "backlog": 0
+    },
+    {
+      "s": 973.0003225,
+      "inserted": 686000,
+      "backlog": 0
+    },
+    {
+      "s": 974.000323666,
+      "inserted": 686000,
+      "backlog": 0
+    },
+    {
+      "s": 975.000322625,
+      "inserted": 686800,
+      "backlog": 0
+    },
+    {
+      "s": 976.0003275,
+      "inserted": 687600,
+      "backlog": 0
+    },
+    {
+      "s": 977.000323084,
+      "inserted": 688400,
+      "backlog": 0
+    },
+    {
+      "s": 978.000324209,
+      "inserted": 689200,
+      "backlog": 0
+    },
+    {
+      "s": 979.00032375,
+      "inserted": 689200,
+      "backlog": 0
+    },
+    {
+      "s": 980.000323458,
+      "inserted": 690000,
+      "backlog": 0
+    },
+    {
+      "s": 981.000334333,
+      "inserted": 690800,
+      "backlog": 0
+    },
+    {
+      "s": 982.000323333,
+      "inserted": 690800,
+      "backlog": 0
+    },
+    {
+      "s": 983.000322875,
+      "inserted": 691600,
+      "backlog": 0
+    },
+    {
+      "s": 984.000322584,
+      "inserted": 692400,
+      "backlog": 0
+    },
+    {
+      "s": 985.000322833,
+      "inserted": 693200,
+      "backlog": 0
+    },
+    {
+      "s": 986.000322875,
+      "inserted": 693200,
+      "backlog": 0
+    },
+    {
+      "s": 987.000323458,
+      "inserted": 694000,
+      "backlog": 0
+    },
+    {
+      "s": 988.000323708,
+      "inserted": 694800,
+      "backlog": 0
+    },
+    {
+      "s": 989.000323,
+      "inserted": 695600,
+      "backlog": 0
+    },
+    {
+      "s": 990.000322792,
+      "inserted": 695600,
+      "backlog": 0
+    },
+    {
+      "s": 991.000323042,
+      "inserted": 696400,
+      "backlog": 0
+    },
+    {
+      "s": 992.000323875,
+      "inserted": 697200,
+      "backlog": 0
+    },
+    {
+      "s": 993.000322709,
+      "inserted": 697200,
+      "backlog": 0
+    },
+    {
+      "s": 994.0003245,
+      "inserted": 698000,
+      "backlog": 0
+    },
+    {
+      "s": 995.000323667,
+      "inserted": 698800,
+      "backlog": 0
+    },
+    {
+      "s": 996.000323166,
+      "inserted": 699600,
+      "backlog": 0
+    },
+    {
+      "s": 997.000323083,
+      "inserted": 699600,
+      "backlog": 0
+    },
+    {
+      "s": 998.000323417,
+      "inserted": 700400,
+      "backlog": 0
+    },
+    {
+      "s": 999.000323541,
+      "inserted": 701200,
+      "backlog": 0
+    },
+    {
+      "s": 1000.000322791,
+      "inserted": 701200,
+      "backlog": 0
+    },
+    {
+      "s": 1001.000322709,
+      "inserted": 702000,
+      "backlog": 0
+    },
+    {
+      "s": 1002.000323333,
+      "inserted": 702800,
+      "backlog": 0
+    },
+    {
+      "s": 1003.000323667,
+      "inserted": 702800,
+      "backlog": 0
+    },
+    {
+      "s": 1004.000325542,
+      "inserted": 703600,
+      "backlog": 0
+    },
+    {
+      "s": 1005.000322959,
+      "inserted": 704400,
+      "backlog": 0
+    },
+    {
+      "s": 1006.000323375,
+      "inserted": 704400,
+      "backlog": 0
+    },
+    {
+      "s": 1007.000323083,
+      "inserted": 705200,
+      "backlog": 0
+    },
+    {
+      "s": 1008.000322583,
+      "inserted": 706000,
+      "backlog": 0
+    },
+    {
+      "s": 1009.000323,
+      "inserted": 706800,
+      "backlog": 0
+    },
+    {
+      "s": 1010.000324375,
+      "inserted": 706800,
+      "backlog": 0
+    },
+    {
+      "s": 1011.00032325,
+      "inserted": 707600,
+      "backlog": 0
+    },
+    {
+      "s": 1012.000323083,
+      "inserted": 708400,
+      "backlog": 0
+    },
+    {
+      "s": 1013.000323792,
+      "inserted": 708400,
+      "backlog": 0
+    },
+    {
+      "s": 1014.000322959,
+      "inserted": 709200,
+      "backlog": 0
+    },
+    {
+      "s": 1015.000323208,
+      "inserted": 710000,
+      "backlog": 0
+    },
+    {
+      "s": 1016.000322916,
+      "inserted": 710000,
+      "backlog": 0
+    },
+    {
+      "s": 1017.000324667,
+      "inserted": 710800,
+      "backlog": 0
+    },
+    {
+      "s": 1018.000323334,
+      "inserted": 711600,
+      "backlog": 0
+    },
+    {
+      "s": 1019.000323167,
+      "inserted": 711600,
+      "backlog": 0
+    },
+    {
+      "s": 1020.00032275,
+      "inserted": 712400,
+      "backlog": 0
+    },
+    {
+      "s": 1021.000323792,
+      "inserted": 713200,
+      "backlog": 0
+    },
+    {
+      "s": 1022.000323375,
+      "inserted": 714000,
+      "backlog": 0
+    },
+    {
+      "s": 1023.000323083,
+      "inserted": 714000,
+      "backlog": 0
+    },
+    {
+      "s": 1024.000322667,
+      "inserted": 714800,
+      "backlog": 0
+    },
+    {
+      "s": 1025.000323125,
+      "inserted": 715600,
+      "backlog": 0
+    },
+    {
+      "s": 1026.000323,
+      "inserted": 715600,
+      "backlog": 0
+    },
+    {
+      "s": 1027.000323208,
+      "inserted": 716400,
+      "backlog": 0
+    },
+    {
+      "s": 1028.000322959,
+      "inserted": 717200,
+      "backlog": 0
+    },
+    {
+      "s": 1029.000322583,
+      "inserted": 717200,
+      "backlog": 0
+    },
+    {
+      "s": 1030.000322708,
+      "inserted": 718000,
+      "backlog": 0
+    },
+    {
+      "s": 1031.000323084,
+      "inserted": 718800,
+      "backlog": 0
+    },
+    {
+      "s": 1032.000323042,
+      "inserted": 718800,
+      "backlog": 0
+    },
+    {
+      "s": 1033.000323084,
+      "inserted": 719600,
+      "backlog": 0
+    },
+    {
+      "s": 1034.000323042,
+      "inserted": 720400,
+      "backlog": 0
+    },
+    {
+      "s": 1035.000323208,
+      "inserted": 721200,
+      "backlog": 0
+    },
+    {
+      "s": 1036.000323709,
+      "inserted": 722000,
+      "backlog": 0
+    },
+    {
+      "s": 1037.000323459,
+      "inserted": 722000,
+      "backlog": 0
+    },
+    {
+      "s": 1038.000322709,
+      "inserted": 722800,
+      "backlog": 0
+    },
+    {
+      "s": 1039.000322583,
+      "inserted": 723600,
+      "backlog": 0
+    },
+    {
+      "s": 1040.000323,
+      "inserted": 724400,
+      "backlog": 0
+    },
+    {
+      "s": 1041.000324375,
+      "inserted": 725200,
+      "backlog": 0
+    },
+    {
+      "s": 1042.000323709,
+      "inserted": 725200,
+      "backlog": 0
+    },
+    {
+      "s": 1043.000322917,
+      "inserted": 726000,
+      "backlog": 0
+    },
+    {
+      "s": 1044.00032375,
+      "inserted": 726800,
+      "backlog": 0
+    },
+    {
+      "s": 1045.000323541,
+      "inserted": 727600,
+      "backlog": 0
+    },
+    {
+      "s": 1046.000322625,
+      "inserted": 727600,
+      "backlog": 0
+    },
+    {
+      "s": 1047.000325417,
+      "inserted": 728400,
+      "backlog": 0
+    },
+    {
+      "s": 1048.000322666,
+      "inserted": 729200,
+      "backlog": 0
+    },
+    {
+      "s": 1049.000322917,
+      "inserted": 730000,
+      "backlog": 0
+    },
+    {
+      "s": 1050.000322958,
+      "inserted": 730800,
+      "backlog": 0
+    },
+    {
+      "s": 1051.000322791,
+      "inserted": 730800,
+      "backlog": 0
+    },
+    {
+      "s": 1052.000323125,
+      "inserted": 731600,
+      "backlog": 0
+    },
+    {
+      "s": 1053.000323708,
+      "inserted": 732400,
+      "backlog": 0
+    },
+    {
+      "s": 1054.000323125,
+      "inserted": 733200,
+      "backlog": 0
+    },
+    {
+      "s": 1055.000323625,
+      "inserted": 734000,
+      "backlog": 0
+    },
+    {
+      "s": 1056.000322667,
+      "inserted": 734000,
+      "backlog": 0
+    },
+    {
+      "s": 1057.000323625,
+      "inserted": 734800,
+      "backlog": 0
+    },
+    {
+      "s": 1058.000323292,
+      "inserted": 735600,
+      "backlog": 0
+    },
+    {
+      "s": 1059.000322834,
+      "inserted": 736400,
+      "backlog": 0
+    },
+    {
+      "s": 1060.000323083,
+      "inserted": 736400,
+      "backlog": 0
+    },
+    {
+      "s": 1061.000322917,
+      "inserted": 737200,
+      "backlog": 0
+    },
+    {
+      "s": 1062.000322583,
+      "inserted": 738000,
+      "backlog": 0
+    },
+    {
+      "s": 1063.000322625,
+      "inserted": 738800,
+      "backlog": 0
+    },
+    {
+      "s": 1064.000323292,
+      "inserted": 738800,
+      "backlog": 0
+    },
+    {
+      "s": 1065.000323083,
+      "inserted": 739600,
+      "backlog": 0
+    },
+    {
+      "s": 1066.000322917,
+      "inserted": 740400,
+      "backlog": 0
+    },
+    {
+      "s": 1067.000322958,
+      "inserted": 741200,
+      "backlog": 0
+    },
+    {
+      "s": 1068.000323083,
+      "inserted": 741200,
+      "backlog": 0
+    },
+    {
+      "s": 1069.000323458,
+      "inserted": 742000,
+      "backlog": 0
+    },
+    {
+      "s": 1070.000324,
+      "inserted": 742800,
+      "backlog": 0
+    },
+    {
+      "s": 1071.000322917,
+      "inserted": 743600,
+      "backlog": 0
+    },
+    {
+      "s": 1072.000323083,
+      "inserted": 744400,
+      "backlog": 0
+    },
+    {
+      "s": 1073.000322875,
+      "inserted": 744400,
+      "backlog": 0
+    },
+    {
+      "s": 1074.000323,
+      "inserted": 745200,
+      "backlog": 0
+    },
+    {
+      "s": 1075.000322792,
+      "inserted": 746000,
+      "backlog": 0
+    },
+    {
+      "s": 1076.000322833,
+      "inserted": 746800,
+      "backlog": 0
+    },
+    {
+      "s": 1077.000324291,
+      "inserted": 746800,
+      "backlog": 0
+    },
+    {
+      "s": 1078.000323084,
+      "inserted": 747600,
+      "backlog": 0
+    },
+    {
+      "s": 1079.000323584,
+      "inserted": 748400,
+      "backlog": 0
+    },
+    {
+      "s": 1080.00032325,
+      "inserted": 749200,
+      "backlog": 0
+    },
+    {
+      "s": 1081.000323792,
+      "inserted": 749200,
+      "backlog": 0
+    },
+    {
+      "s": 1082.000323125,
+      "inserted": 750000,
+      "backlog": 0
+    },
+    {
+      "s": 1083.000323292,
+      "inserted": 750800,
+      "backlog": 0
+    },
+    {
+      "s": 1084.000323208,
+      "inserted": 751600,
+      "backlog": 0
+    },
+    {
+      "s": 1085.00032425,
+      "inserted": 751600,
+      "backlog": 0
+    },
+    {
+      "s": 1086.000323125,
+      "inserted": 752400,
+      "backlog": 0
+    },
+    {
+      "s": 1087.000323167,
+      "inserted": 753200,
+      "backlog": 0
+    },
+    {
+      "s": 1088.00032275,
+      "inserted": 754000,
+      "backlog": 0
+    },
+    {
+      "s": 1089.000323208,
+      "inserted": 754000,
+      "backlog": 0
+    },
+    {
+      "s": 1090.000327958,
+      "inserted": 754800,
+      "backlog": 0
+    },
+    {
+      "s": 1091.000323834,
+      "inserted": 755600,
+      "backlog": 0
+    },
+    {
+      "s": 1092.000323875,
+      "inserted": 756400,
+      "backlog": 0
+    },
+    {
+      "s": 1093.000324417,
+      "inserted": 756400,
+      "backlog": 0
+    },
+    {
+      "s": 1094.000323,
+      "inserted": 757200,
+      "backlog": 0
+    },
+    {
+      "s": 1095.000323333,
+      "inserted": 758000,
+      "backlog": 0
+    },
+    {
+      "s": 1096.00032425,
+      "inserted": 758800,
+      "backlog": 0
+    },
+    {
+      "s": 1097.000323333,
+      "inserted": 758800,
+      "backlog": 0
+    },
+    {
+      "s": 1098.000322541,
+      "inserted": 759600,
+      "backlog": 0
+    },
+    {
+      "s": 1099.000324583,
+      "inserted": 760400,
+      "backlog": 0
+    },
+    {
+      "s": 1100.000324583,
+      "inserted": 760400,
+      "backlog": 0
+    },
+    {
+      "s": 1101.000323,
+      "inserted": 761200,
+      "backlog": 0
+    },
+    {
+      "s": 1102.000326875,
+      "inserted": 762000,
+      "backlog": 0
+    },
+    {
+      "s": 1103.00032275,
+      "inserted": 762000,
+      "backlog": 0
+    },
+    {
+      "s": 1104.000323292,
+      "inserted": 762800,
+      "backlog": 0
+    },
+    {
+      "s": 1105.000322708,
+      "inserted": 763600,
+      "backlog": 0
+    },
+    {
+      "s": 1106.000323291,
+      "inserted": 763600,
+      "backlog": 0
+    },
+    {
+      "s": 1107.000323209,
+      "inserted": 764400,
+      "backlog": 0
+    },
+    {
+      "s": 1108.000323333,
+      "inserted": 765200,
+      "backlog": 0
+    },
+    {
+      "s": 1109.000324167,
+      "inserted": 766000,
+      "backlog": 0
+    },
+    {
+      "s": 1110.000322875,
+      "inserted": 766000,
+      "backlog": 0
+    },
+    {
+      "s": 1111.00033925,
+      "inserted": 766800,
+      "backlog": 0
+    },
+    {
+      "s": 1112.0003235,
+      "inserted": 767600,
+      "backlog": 0
+    },
+    {
+      "s": 1113.000322666,
+      "inserted": 768400,
+      "backlog": 0
+    },
+    {
+      "s": 1114.000322958,
+      "inserted": 768400,
+      "backlog": 0
+    },
+    {
+      "s": 1115.00032275,
+      "inserted": 769200,
+      "backlog": 0
+    },
+    {
+      "s": 1116.000324083,
+      "inserted": 770000,
+      "backlog": 0
+    },
+    {
+      "s": 1117.000322917,
+      "inserted": 770800,
+      "backlog": 0
+    },
+    {
+      "s": 1118.000324041,
+      "inserted": 770800,
+      "backlog": 0
+    },
+    {
+      "s": 1119.000323292,
+      "inserted": 771600,
+      "backlog": 0
+    },
+    {
+      "s": 1120.000323708,
+      "inserted": 772400,
+      "backlog": 0
+    },
+    {
+      "s": 1121.000322542,
+      "inserted": 773200,
+      "backlog": 0
+    },
+    {
+      "s": 1122.000323125,
+      "inserted": 773200,
+      "backlog": 0
+    },
+    {
+      "s": 1123.000322542,
+      "inserted": 774000,
+      "backlog": 0
+    },
+    {
+      "s": 1124.000322708,
+      "inserted": 774800,
+      "backlog": 0
+    },
+    {
+      "s": 1125.000322875,
+      "inserted": 775600,
+      "backlog": 0
+    },
+    {
+      "s": 1126.000323959,
+      "inserted": 776400,
+      "backlog": 0
+    },
+    {
+      "s": 1127.0003235,
+      "inserted": 776400,
+      "backlog": 0
+    },
+    {
+      "s": 1128.000324083,
+      "inserted": 777200,
+      "backlog": 0
+    },
+    {
+      "s": 1129.000323125,
+      "inserted": 778000,
+      "backlog": 0
+    },
+    {
+      "s": 1130.000324541,
+      "inserted": 778000,
+      "backlog": 0
+    },
+    {
+      "s": 1131.000323291,
+      "inserted": 778800,
+      "backlog": 0
+    },
+    {
+      "s": 1132.000322625,
+      "inserted": 779600,
+      "backlog": 0
+    },
+    {
+      "s": 1133.00032275,
+      "inserted": 780400,
+      "backlog": 0
+    },
+    {
+      "s": 1134.00032325,
+      "inserted": 780400,
+      "backlog": 0
+    },
+    {
+      "s": 1135.000323291,
+      "inserted": 781200,
+      "backlog": 0
+    },
+    {
+      "s": 1136.000325458,
+      "inserted": 782000,
+      "backlog": 0
+    },
+    {
+      "s": 1137.000323208,
+      "inserted": 782800,
+      "backlog": 0
+    },
+    {
+      "s": 1138.000323667,
+      "inserted": 782800,
+      "backlog": 0
+    },
+    {
+      "s": 1139.000323333,
+      "inserted": 783600,
+      "backlog": 0
+    },
+    {
+      "s": 1140.000322917,
+      "inserted": 784400,
+      "backlog": 0
+    },
+    {
+      "s": 1141.000323,
+      "inserted": 785200,
+      "backlog": 0
+    },
+    {
+      "s": 1142.000323083,
+      "inserted": 785200,
+      "backlog": 0
+    },
+    {
+      "s": 1143.000323166,
+      "inserted": 786000,
+      "backlog": 0
+    },
+    {
+      "s": 1144.000322875,
+      "inserted": 786800,
+      "backlog": 0
+    },
+    {
+      "s": 1145.000322875,
+      "inserted": 786800,
+      "backlog": 0
+    },
+    {
+      "s": 1146.000322792,
+      "inserted": 787600,
+      "backlog": 0
+    },
+    {
+      "s": 1147.000324292,
+      "inserted": 788400,
+      "backlog": 0
+    },
+    {
+      "s": 1148.000323166,
+      "inserted": 789200,
+      "backlog": 0
+    },
+    {
+      "s": 1149.000324041,
+      "inserted": 789200,
+      "backlog": 0
+    },
+    {
+      "s": 1150.000324833,
+      "inserted": 790000,
+      "backlog": 0
+    },
+    {
+      "s": 1151.000324791,
+      "inserted": 790800,
+      "backlog": 0
+    },
+    {
+      "s": 1152.000324042,
+      "inserted": 790800,
+      "backlog": 0
+    },
+    {
+      "s": 1153.000322791,
+      "inserted": 791600,
+      "backlog": 0
+    },
+    {
+      "s": 1154.000322875,
+      "inserted": 792400,
+      "backlog": 0
+    },
+    {
+      "s": 1155.000324083,
+      "inserted": 792400,
+      "backlog": 0
+    },
+    {
+      "s": 1156.00032325,
+      "inserted": 793200,
+      "backlog": 0
+    },
+    {
+      "s": 1157.00032775,
+      "inserted": 794000,
+      "backlog": 0
+    },
+    {
+      "s": 1158.000323417,
+      "inserted": 794000,
+      "backlog": 0
+    },
+    {
+      "s": 1159.00032675,
+      "inserted": 794800,
+      "backlog": 0
+    },
+    {
+      "s": 1160.000323625,
+      "inserted": 795600,
+      "backlog": 0
+    },
+    {
+      "s": 1161.000323833,
+      "inserted": 796400,
+      "backlog": 0
+    },
+    {
+      "s": 1162.000323209,
+      "inserted": 796400,
+      "backlog": 0
+    },
+    {
+      "s": 1163.00032275,
+      "inserted": 797200,
+      "backlog": 0
+    },
+    {
+      "s": 1164.000323416,
+      "inserted": 798000,
+      "backlog": 0
+    },
+    {
+      "s": 1165.000324375,
+      "inserted": 798000,
+      "backlog": 0
+    },
+    {
+      "s": 1166.000322916,
+      "inserted": 798800,
+      "backlog": 0
+    },
+    {
+      "s": 1167.000322792,
+      "inserted": 799600,
+      "backlog": 0
+    },
+    {
+      "s": 1168.000323459,
+      "inserted": 799600,
+      "backlog": 0
+    },
+    {
+      "s": 1169.000323,
+      "inserted": 800400,
+      "backlog": 0
+    },
+    {
+      "s": 1170.000323541,
+      "inserted": 801200,
+      "backlog": 0
+    },
+    {
+      "s": 1171.00032325,
+      "inserted": 802000,
+      "backlog": 0
+    },
+    {
+      "s": 1172.000322791,
+      "inserted": 802000,
+      "backlog": 0
+    },
+    {
+      "s": 1173.000322959,
+      "inserted": 802800,
+      "backlog": 0
+    },
+    {
+      "s": 1174.000322834,
+      "inserted": 803600,
+      "backlog": 0
+    },
+    {
+      "s": 1175.000323584,
+      "inserted": 804400,
+      "backlog": 0
+    },
+    {
+      "s": 1176.000323125,
+      "inserted": 804400,
+      "backlog": 0
+    },
+    {
+      "s": 1177.000323584,
+      "inserted": 805200,
+      "backlog": 0
+    },
+    {
+      "s": 1178.000323417,
+      "inserted": 806000,
+      "backlog": 0
+    },
+    {
+      "s": 1179.000323,
+      "inserted": 806800,
+      "backlog": 0
+    },
+    {
+      "s": 1180.000323083,
+      "inserted": 806800,
+      "backlog": 0
+    },
+    {
+      "s": 1181.000323125,
+      "inserted": 807600,
+      "backlog": 0
+    },
+    {
+      "s": 1182.00032425,
+      "inserted": 808400,
+      "backlog": 0
+    },
+    {
+      "s": 1183.000323042,
+      "inserted": 808400,
+      "backlog": 0
+    },
+    {
+      "s": 1184.000323333,
+      "inserted": 809200,
+      "backlog": 0
+    },
+    {
+      "s": 1185.000323125,
+      "inserted": 810000,
+      "backlog": 0
+    },
+    {
+      "s": 1186.000324041,
+      "inserted": 810800,
+      "backlog": 0
+    },
+    {
+      "s": 1187.000323333,
+      "inserted": 810800,
+      "backlog": 0
+    },
+    {
+      "s": 1188.00032325,
+      "inserted": 811600,
+      "backlog": 0
+    },
+    {
+      "s": 1189.000323167,
+      "inserted": 812400,
+      "backlog": 0
+    },
+    {
+      "s": 1190.000324209,
+      "inserted": 812400,
+      "backlog": 0
+    },
+    {
+      "s": 1191.000323334,
+      "inserted": 813200,
+      "backlog": 0
+    },
+    {
+      "s": 1192.000322958,
+      "inserted": 814000,
+      "backlog": 0
+    },
+    {
+      "s": 1193.000323167,
+      "inserted": 814000,
+      "backlog": 0
+    },
+    {
+      "s": 1194.000323417,
+      "inserted": 814800,
+      "backlog": 0
+    },
+    {
+      "s": 1195.000323375,
+      "inserted": 815600,
+      "backlog": 0
+    },
+    {
+      "s": 1196.000323292,
+      "inserted": 815600,
+      "backlog": 0
+    },
+    {
+      "s": 1197.00032475,
+      "inserted": 816400,
+      "backlog": 0
+    },
+    {
+      "s": 1198.000323375,
+      "inserted": 817200,
+      "backlog": 0
+    },
+    {
+      "s": 1199.000323584,
+      "inserted": 817200,
+      "backlog": 0
+    },
+    {
+      "s": 1200.000327958,
+      "inserted": 818000,
+      "backlog": 0
+    },
+    {
+      "s": 1201.000323334,
+      "inserted": 818800,
+      "backlog": 0
+    },
+    {
+      "s": 1202.000323416,
+      "inserted": 818800,
+      "backlog": 0
+    },
+    {
+      "s": 1203.00032375,
+      "inserted": 819600,
+      "backlog": 0
+    },
+    {
+      "s": 1204.000322667,
+      "inserted": 820400,
+      "backlog": 0
+    },
+    {
+      "s": 1205.000323041,
+      "inserted": 821200,
+      "backlog": 0
+    },
+    {
+      "s": 1206.000322542,
+      "inserted": 821200,
+      "backlog": 0
+    },
+    {
+      "s": 1207.000324417,
+      "inserted": 822000,
+      "backlog": 0
+    },
+    {
+      "s": 1208.000323208,
+      "inserted": 822800,
+      "backlog": 0
+    },
+    {
+      "s": 1209.000322917,
+      "inserted": 823600,
+      "backlog": 0
+    },
+    {
+      "s": 1210.000322916,
+      "inserted": 823600,
+      "backlog": 0
+    },
+    {
+      "s": 1211.000323209,
+      "inserted": 824400,
+      "backlog": 0
+    },
+    {
+      "s": 1212.000323208,
+      "inserted": 825200,
+      "backlog": 0
+    },
+    {
+      "s": 1213.000324792,
+      "inserted": 826000,
+      "backlog": 0
+    },
+    {
+      "s": 1214.00032375,
+      "inserted": 826800,
+      "backlog": 0
+    },
+    {
+      "s": 1215.000323167,
+      "inserted": 826800,
+      "backlog": 0
+    },
+    {
+      "s": 1216.000323334,
+      "inserted": 827600,
+      "backlog": 0
+    },
+    {
+      "s": 1217.000323,
+      "inserted": 828400,
+      "backlog": 0
+    },
+    {
+      "s": 1218.000322958,
+      "inserted": 829200,
+      "backlog": 0
+    },
+    {
+      "s": 1219.000323916,
+      "inserted": 829200,
+      "backlog": 0
+    },
+    {
+      "s": 1220.000322708,
+      "inserted": 830000,
+      "backlog": 0
+    },
+    {
+      "s": 1221.000323375,
+      "inserted": 830800,
+      "backlog": 0
+    },
+    {
+      "s": 1222.000322917,
+      "inserted": 831600,
+      "backlog": 0
+    },
+    {
+      "s": 1223.000323375,
+      "inserted": 831600,
+      "backlog": 0
+    },
+    {
+      "s": 1224.000323208,
+      "inserted": 832400,
+      "backlog": 0
+    },
+    {
+      "s": 1225.000323375,
+      "inserted": 833200,
+      "backlog": 0
+    },
+    {
+      "s": 1226.000322667,
+      "inserted": 834000,
+      "backlog": 0
+    },
+    {
+      "s": 1227.00032325,
+      "inserted": 834000,
+      "backlog": 0
+    },
+    {
+      "s": 1228.000326,
+      "inserted": 834800,
+      "backlog": 0
+    },
+    {
+      "s": 1229.000323208,
+      "inserted": 835600,
+      "backlog": 0
+    },
+    {
+      "s": 1230.000324959,
+      "inserted": 836400,
+      "backlog": 0
+    },
+    {
+      "s": 1231.000322958,
+      "inserted": 836400,
+      "backlog": 0
+    },
+    {
+      "s": 1232.000323083,
+      "inserted": 837200,
+      "backlog": 0
+    },
+    {
+      "s": 1233.000323333,
+      "inserted": 838000,
+      "backlog": 0
+    },
+    {
+      "s": 1234.000322583,
+      "inserted": 838000,
+      "backlog": 0
+    },
+    {
+      "s": 1235.000323208,
+      "inserted": 838800,
+      "backlog": 0
+    },
+    {
+      "s": 1236.000323542,
+      "inserted": 839600,
+      "backlog": 0
+    },
+    {
+      "s": 1237.000323166,
+      "inserted": 840400,
+      "backlog": 0
+    },
+    {
+      "s": 1238.000323459,
+      "inserted": 840400,
+      "backlog": 0
+    },
+    {
+      "s": 1239.000324,
+      "inserted": 841200,
+      "backlog": 0
+    },
+    {
+      "s": 1240.00032325,
+      "inserted": 842000,
+      "backlog": 0
+    },
+    {
+      "s": 1241.000323084,
+      "inserted": 842800,
+      "backlog": 0
+    },
+    {
+      "s": 1242.000323875,
+      "inserted": 842800,
+      "backlog": 0
+    },
+    {
+      "s": 1243.000323375,
+      "inserted": 843600,
+      "backlog": 0
+    },
+    {
+      "s": 1244.000323083,
+      "inserted": 844400,
+      "backlog": 0
+    },
+    {
+      "s": 1245.00032425,
+      "inserted": 844400,
+      "backlog": 0
+    },
+    {
+      "s": 1246.000323541,
+      "inserted": 845200,
+      "backlog": 0
+    },
+    {
+      "s": 1247.000322708,
+      "inserted": 846000,
+      "backlog": 0
+    },
+    {
+      "s": 1248.000323708,
+      "inserted": 846000,
+      "backlog": 0
+    },
+    {
+      "s": 1249.000324041,
+      "inserted": 846800,
+      "backlog": 0
+    },
+    {
+      "s": 1250.000322916,
+      "inserted": 847600,
+      "backlog": 0
+    },
+    {
+      "s": 1251.000322917,
+      "inserted": 847600,
+      "backlog": 0
+    },
+    {
+      "s": 1252.000323167,
+      "inserted": 848400,
+      "backlog": 0
+    },
+    {
+      "s": 1253.000324375,
+      "inserted": 849200,
+      "backlog": 0
+    },
+    {
+      "s": 1254.000324416,
+      "inserted": 849200,
+      "backlog": 0
+    },
+    {
+      "s": 1255.000323791,
+      "inserted": 850000,
+      "backlog": 0
+    },
+    {
+      "s": 1256.000323,
+      "inserted": 850800,
+      "backlog": 0
+    },
+    {
+      "s": 1257.000323083,
+      "inserted": 850800,
+      "backlog": 0
+    },
+    {
+      "s": 1258.000322584,
+      "inserted": 851600,
+      "backlog": 0
+    },
+    {
+      "s": 1259.000324166,
+      "inserted": 852400,
+      "backlog": 0
+    },
+    {
+      "s": 1260.000323917,
+      "inserted": 852400,
+      "backlog": 0
+    },
+    {
+      "s": 1261.000324042,
+      "inserted": 853200,
+      "backlog": 0
+    },
+    {
+      "s": 1262.000323208,
+      "inserted": 854000,
+      "backlog": 0
+    },
+    {
+      "s": 1263.000323625,
+      "inserted": 854000,
+      "backlog": 0
+    },
+    {
+      "s": 1264.0003225,
+      "inserted": 854800,
+      "backlog": 0
+    },
+    {
+      "s": 1265.000323,
+      "inserted": 855600,
+      "backlog": 0
+    },
+    {
+      "s": 1266.00032275,
+      "inserted": 856400,
+      "backlog": 0
+    },
+    {
+      "s": 1267.000323125,
+      "inserted": 856400,
+      "backlog": 0
+    },
+    {
+      "s": 1268.00032275,
+      "inserted": 857200,
+      "backlog": 0
+    },
+    {
+      "s": 1269.000323666,
+      "inserted": 858000,
+      "backlog": 0
+    },
+    {
+      "s": 1270.000323,
+      "inserted": 858000,
+      "backlog": 0
+    },
+    {
+      "s": 1271.000323417,
+      "inserted": 858800,
+      "backlog": 0
+    },
+    {
+      "s": 1272.000323292,
+      "inserted": 859600,
+      "backlog": 0
+    },
+    {
+      "s": 1273.000323167,
+      "inserted": 860400,
+      "backlog": 0
+    },
+    {
+      "s": 1274.000322917,
+      "inserted": 860400,
+      "backlog": 0
+    },
+    {
+      "s": 1275.000322833,
+      "inserted": 861200,
+      "backlog": 0
+    },
+    {
+      "s": 1276.000323167,
+      "inserted": 862000,
+      "backlog": 0
+    },
+    {
+      "s": 1277.00032275,
+      "inserted": 862800,
+      "backlog": 0
+    },
+    {
+      "s": 1278.000322833,
+      "inserted": 862800,
+      "backlog": 0
+    },
+    {
+      "s": 1279.000323,
+      "inserted": 863600,
+      "backlog": 0
+    },
+    {
+      "s": 1280.000323833,
+      "inserted": 864400,
+      "backlog": 0
+    },
+    {
+      "s": 1281.000322917,
+      "inserted": 865200,
+      "backlog": 0
+    },
+    {
+      "s": 1282.000322583,
+      "inserted": 865200,
+      "backlog": 0
+    },
+    {
+      "s": 1283.000324084,
+      "inserted": 866000,
+      "backlog": 0
+    },
+    {
+      "s": 1284.000322667,
+      "inserted": 866800,
+      "backlog": 0
+    },
+    {
+      "s": 1285.000324916,
+      "inserted": 867600,
+      "backlog": 0
+    },
+    {
+      "s": 1286.000323334,
+      "inserted": 867600,
+      "backlog": 0
+    },
+    {
+      "s": 1287.000323666,
+      "inserted": 868400,
+      "backlog": 0
+    },
+    {
+      "s": 1288.000323125,
+      "inserted": 869200,
+      "backlog": 0
+    },
+    {
+      "s": 1289.000323,
+      "inserted": 869200,
+      "backlog": 0
+    },
+    {
+      "s": 1290.000323334,
+      "inserted": 870000,
+      "backlog": 0
+    },
+    {
+      "s": 1291.000323875,
+      "inserted": 870800,
+      "backlog": 0
+    },
+    {
+      "s": 1292.000323,
+      "inserted": 871600,
+      "backlog": 0
+    },
+    {
+      "s": 1293.00032375,
+      "inserted": 871600,
+      "backlog": 0
+    },
+    {
+      "s": 1294.000322792,
+      "inserted": 872400,
+      "backlog": 0
+    },
+    {
+      "s": 1295.00032275,
+      "inserted": 873200,
+      "backlog": 0
+    },
+    {
+      "s": 1296.000323834,
+      "inserted": 874000,
+      "backlog": 0
+    },
+    {
+      "s": 1297.000324417,
+      "inserted": 874000,
+      "backlog": 0
+    },
+    {
+      "s": 1298.0003265,
+      "inserted": 874800,
+      "backlog": 0
+    },
+    {
+      "s": 1299.000324416,
+      "inserted": 875600,
+      "backlog": 0
+    },
+    {
+      "s": 1300.000323,
+      "inserted": 876400,
+      "backlog": 0
+    },
+    {
+      "s": 1301.000323042,
+      "inserted": 876400,
+      "backlog": 0
+    },
+    {
+      "s": 1302.000323333,
+      "inserted": 877200,
+      "backlog": 0
+    },
+    {
+      "s": 1303.000323167,
+      "inserted": 878000,
+      "backlog": 0
+    },
+    {
+      "s": 1304.000323416,
+      "inserted": 878800,
+      "backlog": 0
+    },
+    {
+      "s": 1305.00032325,
+      "inserted": 879600,
+      "backlog": 0
+    },
+    {
+      "s": 1306.000322583,
+      "inserted": 879600,
+      "backlog": 0
+    },
+    {
+      "s": 1307.00032275,
+      "inserted": 880400,
+      "backlog": 0
+    },
+    {
+      "s": 1308.000323375,
+      "inserted": 881200,
+      "backlog": 0
+    },
+    {
+      "s": 1309.000323416,
+      "inserted": 882000,
+      "backlog": 0
+    },
+    {
+      "s": 1310.000322917,
+      "inserted": 882000,
+      "backlog": 0
+    },
+    {
+      "s": 1311.000323417,
+      "inserted": 882800,
+      "backlog": 0
+    },
+    {
+      "s": 1312.0003225,
+      "inserted": 883600,
+      "backlog": 0
+    },
+    {
+      "s": 1313.000323042,
+      "inserted": 884400,
+      "backlog": 0
+    },
+    {
+      "s": 1314.000322834,
+      "inserted": 884400,
+      "backlog": 0
+    },
+    {
+      "s": 1315.000323083,
+      "inserted": 885200,
+      "backlog": 0
+    },
+    {
+      "s": 1316.000322875,
+      "inserted": 886000,
+      "backlog": 0
+    },
+    {
+      "s": 1317.000325167,
+      "inserted": 886000,
+      "backlog": 0
+    },
+    {
+      "s": 1318.000323291,
+      "inserted": 886800,
+      "backlog": 0
+    },
+    {
+      "s": 1319.000324,
+      "inserted": 887600,
+      "backlog": 0
+    },
+    {
+      "s": 1320.000322834,
+      "inserted": 888400,
+      "backlog": 0
+    },
+    {
+      "s": 1321.000323042,
+      "inserted": 888400,
+      "backlog": 0
+    },
+    {
+      "s": 1322.000325375,
+      "inserted": 889200,
+      "backlog": 0
+    },
+    {
+      "s": 1323.000322667,
+      "inserted": 890000,
+      "backlog": 0
+    },
+    {
+      "s": 1324.000323416,
+      "inserted": 890000,
+      "backlog": 0
+    },
+    {
+      "s": 1325.000322958,
+      "inserted": 890800,
+      "backlog": 0
+    },
+    {
+      "s": 1326.000323709,
+      "inserted": 891600,
+      "backlog": 0
+    },
+    {
+      "s": 1327.000323375,
+      "inserted": 891600,
+      "backlog": 0
+    },
+    {
+      "s": 1328.000324208,
+      "inserted": 892400,
+      "backlog": 0
+    },
+    {
+      "s": 1329.000324292,
+      "inserted": 893200,
+      "backlog": 0
+    },
+    {
+      "s": 1330.000323041,
+      "inserted": 894000,
+      "backlog": 0
+    },
+    {
+      "s": 1331.000322375,
+      "inserted": 894000,
+      "backlog": 0
+    },
+    {
+      "s": 1332.000322708,
+      "inserted": 894800,
+      "backlog": 0
+    },
+    {
+      "s": 1333.000323084,
+      "inserted": 895600,
+      "backlog": 0
+    },
+    {
+      "s": 1334.00032325,
+      "inserted": 895600,
+      "backlog": 0
+    },
+    {
+      "s": 1335.000323209,
+      "inserted": 896400,
+      "backlog": 0
+    },
+    {
+      "s": 1336.000323542,
+      "inserted": 897200,
+      "backlog": 0
+    },
+    {
+      "s": 1337.000323167,
+      "inserted": 898000,
+      "backlog": 0
+    },
+    {
+      "s": 1338.000323917,
+      "inserted": 898000,
+      "backlog": 0
+    },
+    {
+      "s": 1339.000322625,
+      "inserted": 898800,
+      "backlog": 0
+    },
+    {
+      "s": 1340.000324333,
+      "inserted": 899600,
+      "backlog": 0
+    },
+    {
+      "s": 1341.000323542,
+      "inserted": 899600,
+      "backlog": 0
+    },
+    {
+      "s": 1342.000322833,
+      "inserted": 900400,
+      "backlog": 0
+    },
+    {
+      "s": 1343.000323209,
+      "inserted": 901200,
+      "backlog": 0
+    },
+    {
+      "s": 1344.000322708,
+      "inserted": 901200,
+      "backlog": 0
+    },
+    {
+      "s": 1345.000323208,
+      "inserted": 902000,
+      "backlog": 0
+    },
+    {
+      "s": 1346.000322625,
+      "inserted": 902800,
+      "backlog": 0
+    },
+    {
+      "s": 1347.000322667,
+      "inserted": 902800,
+      "backlog": 0
+    },
+    {
+      "s": 1348.000324708,
+      "inserted": 903600,
+      "backlog": 0
+    },
+    {
+      "s": 1349.000322959,
+      "inserted": 904400,
+      "backlog": 0
+    },
+    {
+      "s": 1350.000323334,
+      "inserted": 904400,
+      "backlog": 0
+    },
+    {
+      "s": 1351.000323792,
+      "inserted": 905200,
+      "backlog": 0
+    },
+    {
+      "s": 1352.000322625,
+      "inserted": 906000,
+      "backlog": 0
+    },
+    {
+      "s": 1353.000323792,
+      "inserted": 906800,
+      "backlog": 0
+    },
+    {
+      "s": 1354.000323125,
+      "inserted": 906800,
+      "backlog": 0
+    },
+    {
+      "s": 1355.000322459,
+      "inserted": 907600,
+      "backlog": 0
+    },
+    {
+      "s": 1356.000323334,
+      "inserted": 908400,
+      "backlog": 0
+    },
+    {
+      "s": 1357.000322583,
+      "inserted": 909200,
+      "backlog": 0
+    },
+    {
+      "s": 1358.000323209,
+      "inserted": 910000,
+      "backlog": 0
+    },
+    {
+      "s": 1359.000322959,
+      "inserted": 910000,
+      "backlog": 0
+    },
+    {
+      "s": 1360.0003225,
+      "inserted": 910800,
+      "backlog": 0
+    },
+    {
+      "s": 1361.000323,
+      "inserted": 911600,
+      "backlog": 0
+    },
+    {
+      "s": 1362.000322583,
+      "inserted": 911600,
+      "backlog": 0
+    },
+    {
+      "s": 1363.0003245,
+      "inserted": 912400,
+      "backlog": 0
+    },
+    {
+      "s": 1364.000322917,
+      "inserted": 913200,
+      "backlog": 0
+    },
+    {
+      "s": 1365.000323125,
+      "inserted": 914000,
+      "backlog": 0
+    },
+    {
+      "s": 1366.000323,
+      "inserted": 914000,
+      "backlog": 0
+    },
+    {
+      "s": 1367.000323167,
+      "inserted": 914800,
+      "backlog": 0
+    },
+    {
+      "s": 1368.000324208,
+      "inserted": 915600,
+      "backlog": 0
+    },
+    {
+      "s": 1369.000322542,
+      "inserted": 915600,
+      "backlog": 0
+    },
+    {
+      "s": 1370.000324667,
+      "inserted": 916400,
+      "backlog": 0
+    },
+    {
+      "s": 1371.0003245,
+      "inserted": 917200,
+      "backlog": 0
+    },
+    {
+      "s": 1372.000322625,
+      "inserted": 918000,
+      "backlog": 0
+    },
+    {
+      "s": 1373.000327583,
+      "inserted": 918000,
+      "backlog": 0
+    },
+    {
+      "s": 1374.000322542,
+      "inserted": 918800,
+      "backlog": 0
+    },
+    {
+      "s": 1375.0003235,
+      "inserted": 919600,
+      "backlog": 0
+    },
+    {
+      "s": 1376.0003225,
+      "inserted": 919600,
+      "backlog": 0
+    },
+    {
+      "s": 1377.000323625,
+      "inserted": 920400,
+      "backlog": 0
+    },
+    {
+      "s": 1378.000322833,
+      "inserted": 921200,
+      "backlog": 0
+    },
+    {
+      "s": 1379.000323084,
+      "inserted": 921200,
+      "backlog": 0
+    },
+    {
+      "s": 1380.000325125,
+      "inserted": 922000,
+      "backlog": 0
+    },
+    {
+      "s": 1381.000323125,
+      "inserted": 922800,
+      "backlog": 0
+    },
+    {
+      "s": 1382.00032375,
+      "inserted": 923600,
+      "backlog": 0
+    },
+    {
+      "s": 1383.000323375,
+      "inserted": 923600,
+      "backlog": 0
+    },
+    {
+      "s": 1384.000323,
+      "inserted": 924400,
+      "backlog": 0
+    },
+    {
+      "s": 1385.000323208,
+      "inserted": 925200,
+      "backlog": 0
+    },
+    {
+      "s": 1386.000323083,
+      "inserted": 926000,
+      "backlog": 0
+    },
+    {
+      "s": 1387.000322958,
+      "inserted": 926000,
+      "backlog": 0
+    },
+    {
+      "s": 1388.000323375,
+      "inserted": 926800,
+      "backlog": 0
+    },
+    {
+      "s": 1389.000333666,
+      "inserted": 927600,
+      "backlog": 0
+    },
+    {
+      "s": 1390.000323084,
+      "inserted": 928400,
+      "backlog": 0
+    },
+    {
+      "s": 1391.000323083,
+      "inserted": 928400,
+      "backlog": 0
+    },
+    {
+      "s": 1392.000322917,
+      "inserted": 929200,
+      "backlog": 0
+    },
+    {
+      "s": 1393.000322625,
+      "inserted": 930000,
+      "backlog": 0
+    },
+    {
+      "s": 1394.000323042,
+      "inserted": 930800,
+      "backlog": 0
+    },
+    {
+      "s": 1395.00032375,
+      "inserted": 930800,
+      "backlog": 0
+    },
+    {
+      "s": 1396.00032275,
+      "inserted": 931600,
+      "backlog": 0
+    },
+    {
+      "s": 1397.000323625,
+      "inserted": 932400,
+      "backlog": 0
+    },
+    {
+      "s": 1398.000324,
+      "inserted": 932400,
+      "backlog": 0
+    },
+    {
+      "s": 1399.000322875,
+      "inserted": 933200,
+      "backlog": 0
+    },
+    {
+      "s": 1400.000323208,
+      "inserted": 934000,
+      "backlog": 0
+    },
+    {
+      "s": 1401.000322625,
+      "inserted": 934000,
+      "backlog": 0
+    },
+    {
+      "s": 1402.000451958,
+      "inserted": 934800,
+      "backlog": 0
+    },
+    {
+      "s": 1403.000322709,
+      "inserted": 935600,
+      "backlog": 0
+    },
+    {
+      "s": 1404.000323541,
+      "inserted": 936400,
+      "backlog": 0
+    },
+    {
+      "s": 1405.000323292,
+      "inserted": 936400,
+      "backlog": 0
+    },
+    {
+      "s": 1406.000323,
+      "inserted": 937200,
+      "backlog": 0
+    },
+    {
+      "s": 1407.000322875,
+      "inserted": 938000,
+      "backlog": 0
+    },
+    {
+      "s": 1408.000323542,
+      "inserted": 938000,
+      "backlog": 0
+    },
+    {
+      "s": 1409.000322917,
+      "inserted": 938800,
+      "backlog": 0
+    },
+    {
+      "s": 1410.0003235,
+      "inserted": 939600,
+      "backlog": 0
+    },
+    {
+      "s": 1411.00032325,
+      "inserted": 940400,
+      "backlog": 0
+    },
+    {
+      "s": 1412.000323167,
+      "inserted": 940400,
+      "backlog": 0
+    },
+    {
+      "s": 1413.000323125,
+      "inserted": 941200,
+      "backlog": 0
+    },
+    {
+      "s": 1414.000323709,
+      "inserted": 942000,
+      "backlog": 0
+    },
+    {
+      "s": 1415.00032275,
+      "inserted": 942000,
+      "backlog": 0
+    },
+    {
+      "s": 1416.000326042,
+      "inserted": 942800,
+      "backlog": 0
+    },
+    {
+      "s": 1417.000322791,
+      "inserted": 943600,
+      "backlog": 0
+    },
+    {
+      "s": 1418.000323125,
+      "inserted": 944400,
+      "backlog": 0
+    },
+    {
+      "s": 1419.000324,
+      "inserted": 944400,
+      "backlog": 0
+    },
+    {
+      "s": 1420.000323125,
+      "inserted": 945200,
+      "backlog": 0
+    },
+    {
+      "s": 1421.00033875,
+      "inserted": 946000,
+      "backlog": 0
+    },
+    {
+      "s": 1422.000322792,
+      "inserted": 946000,
+      "backlog": 0
+    },
+    {
+      "s": 1423.000323166,
+      "inserted": 946800,
+      "backlog": 0
+    },
+    {
+      "s": 1424.000322541,
+      "inserted": 947600,
+      "backlog": 0
+    },
+    {
+      "s": 1425.000323166,
+      "inserted": 947600,
+      "backlog": 0
+    },
+    {
+      "s": 1426.000323083,
+      "inserted": 948400,
+      "backlog": 0
+    },
+    {
+      "s": 1427.000323666,
+      "inserted": 949200,
+      "backlog": 0
+    },
+    {
+      "s": 1428.000323042,
+      "inserted": 949200,
+      "backlog": 0
+    },
+    {
+      "s": 1429.000322917,
+      "inserted": 950000,
+      "backlog": 0
+    },
+    {
+      "s": 1430.0003235,
+      "inserted": 950000,
+      "backlog": 0
+    },
+    {
+      "s": 1431.000322833,
+      "inserted": 950800,
+      "backlog": 0
+    },
+    {
+      "s": 1432.0003225,
+      "inserted": 951600,
+      "backlog": 0
+    },
+    {
+      "s": 1433.000322458,
+      "inserted": 952400,
+      "backlog": 0
+    },
+    {
+      "s": 1434.000323,
+      "inserted": 952400,
+      "backlog": 0
+    },
+    {
+      "s": 1435.000323,
+      "inserted": 953200,
+      "backlog": 0
+    },
+    {
+      "s": 1436.000323209,
+      "inserted": 954000,
+      "backlog": 0
+    },
+    {
+      "s": 1437.000322917,
+      "inserted": 954000,
+      "backlog": 0
+    },
+    {
+      "s": 1438.000323042,
+      "inserted": 954800,
+      "backlog": 0
+    },
+    {
+      "s": 1439.000323375,
+      "inserted": 954800,
+      "backlog": 0
+    },
+    {
+      "s": 1440.000323208,
+      "inserted": 955600,
+      "backlog": 0
+    },
+    {
+      "s": 1441.000322791,
+      "inserted": 956400,
+      "backlog": 0
+    },
+    {
+      "s": 1442.000322834,
+      "inserted": 956400,
+      "backlog": 0
+    },
+    {
+      "s": 1443.0003235,
+      "inserted": 957200,
+      "backlog": 0
+    },
+    {
+      "s": 1444.000326666,
+      "inserted": 958000,
+      "backlog": 0
+    },
+    {
+      "s": 1445.000323208,
+      "inserted": 958000,
+      "backlog": 0
+    },
+    {
+      "s": 1446.000322584,
+      "inserted": 958800,
+      "backlog": 0
+    },
+    {
+      "s": 1447.000322833,
+      "inserted": 958800,
+      "backlog": 0
+    },
+    {
+      "s": 1448.000322833,
+      "inserted": 959600,
+      "backlog": 0
+    },
+    {
+      "s": 1449.000324125,
+      "inserted": 960400,
+      "backlog": 0
+    },
+    {
+      "s": 1450.00032325,
+      "inserted": 960400,
+      "backlog": 0
+    },
+    {
+      "s": 1451.000325958,
+      "inserted": 961200,
+      "backlog": 0
+    },
+    {
+      "s": 1452.000324042,
+      "inserted": 962000,
+      "backlog": 0
+    },
+    {
+      "s": 1453.000323041,
+      "inserted": 962800,
+      "backlog": 0
+    },
+    {
+      "s": 1454.000323792,
+      "inserted": 963600,
+      "backlog": 0
+    },
+    {
+      "s": 1455.000323208,
+      "inserted": 963600,
+      "backlog": 0
+    },
+    {
+      "s": 1456.000323459,
+      "inserted": 964400,
+      "backlog": 0
+    },
+    {
+      "s": 1457.000323292,
+      "inserted": 965200,
+      "backlog": 0
+    },
+    {
+      "s": 1458.000324208,
+      "inserted": 966000,
+      "backlog": 0
+    },
+    {
+      "s": 1459.000323083,
+      "inserted": 966000,
+      "backlog": 0
+    },
+    {
+      "s": 1460.000323125,
+      "inserted": 966800,
+      "backlog": 0
+    },
+    {
+      "s": 1461.00032325,
+      "inserted": 967600,
+      "backlog": 0
+    },
+    {
+      "s": 1462.000323208,
+      "inserted": 968400,
+      "backlog": 0
+    },
+    {
+      "s": 1463.000323292,
+      "inserted": 968400,
+      "backlog": 0
+    },
+    {
+      "s": 1464.0003235,
+      "inserted": 969200,
+      "backlog": 0
+    },
+    {
+      "s": 1465.000323042,
+      "inserted": 970000,
+      "backlog": 0
+    },
+    {
+      "s": 1466.000323584,
+      "inserted": 970000,
+      "backlog": 0
+    },
+    {
+      "s": 1467.000323208,
+      "inserted": 970800,
+      "backlog": 0
+    },
+    {
+      "s": 1468.000322834,
+      "inserted": 971600,
+      "backlog": 0
+    },
+    {
+      "s": 1469.000322666,
+      "inserted": 971600,
+      "backlog": 0
+    },
+    {
+      "s": 1470.000323709,
+      "inserted": 972400,
+      "backlog": 0
+    },
+    {
+      "s": 1471.000324458,
+      "inserted": 973200,
+      "backlog": 0
+    },
+    {
+      "s": 1472.000323125,
+      "inserted": 974000,
+      "backlog": 0
+    },
+    {
+      "s": 1473.000322875,
+      "inserted": 974000,
+      "backlog": 0
+    },
+    {
+      "s": 1474.000323208,
+      "inserted": 974800,
+      "backlog": 0
+    },
+    {
+      "s": 1475.000324375,
+      "inserted": 975600,
+      "backlog": 0
+    },
+    {
+      "s": 1476.0003235,
+      "inserted": 976400,
+      "backlog": 0
+    },
+    {
+      "s": 1477.000323292,
+      "inserted": 976400,
+      "backlog": 0
+    },
+    {
+      "s": 1478.000322875,
+      "inserted": 977200,
+      "backlog": 0
+    },
+    {
+      "s": 1479.000324,
+      "inserted": 978000,
+      "backlog": 0
+    },
+    {
+      "s": 1480.000322708,
+      "inserted": 978000,
+      "backlog": 0
+    },
+    {
+      "s": 1481.000323083,
+      "inserted": 978800,
+      "backlog": 0
+    },
+    {
+      "s": 1482.000323167,
+      "inserted": 979600,
+      "backlog": 0
+    },
+    {
+      "s": 1483.000323292,
+      "inserted": 979600,
+      "backlog": 0
+    },
+    {
+      "s": 1484.00032275,
+      "inserted": 980400,
+      "backlog": 0
+    },
+    {
+      "s": 1485.000323292,
+      "inserted": 981200,
+      "backlog": 0
+    },
+    {
+      "s": 1486.000323333,
+      "inserted": 981200,
+      "backlog": 0
+    },
+    {
+      "s": 1487.000323416,
+      "inserted": 982000,
+      "backlog": 0
+    },
+    {
+      "s": 1488.000322875,
+      "inserted": 982800,
+      "backlog": 0
+    },
+    {
+      "s": 1489.000323167,
+      "inserted": 982800,
+      "backlog": 0
+    },
+    {
+      "s": 1490.00032275,
+      "inserted": 983600,
+      "backlog": 0
+    },
+    {
+      "s": 1491.000323417,
+      "inserted": 984400,
+      "backlog": 0
+    },
+    {
+      "s": 1492.000322875,
+      "inserted": 984400,
+      "backlog": 0
+    },
+    {
+      "s": 1493.000323959,
+      "inserted": 985200,
+      "backlog": 0
+    },
+    {
+      "s": 1494.000324167,
+      "inserted": 986000,
+      "backlog": 0
+    },
+    {
+      "s": 1495.000323333,
+      "inserted": 986000,
+      "backlog": 0
+    },
+    {
+      "s": 1496.000323,
+      "inserted": 986800,
+      "backlog": 0
+    },
+    {
+      "s": 1497.000322958,
+      "inserted": 987600,
+      "backlog": 0
+    },
+    {
+      "s": 1498.000323125,
+      "inserted": 988400,
+      "backlog": 0
+    },
+    {
+      "s": 1499.000323167,
+      "inserted": 989200,
+      "backlog": 0
+    },
+    {
+      "s": 1500.000323167,
+      "inserted": 989200,
+      "backlog": 0
+    }
+  ],
+  "settleCallSeconds": 0.000003333,
+  "settledAfterLastInsertSeconds": 0,
+  "settledBy": "the Flush after the last round",
+  "settledSeconds": 1500.380824125,
+  "systemBytesWrittenPerVector": 30510.293159183675,
+  "timedVectors": 980000,
+  "vectors": 990000
+}

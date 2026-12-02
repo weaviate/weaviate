@@ -1,0 +1,5 @@
+2026-12-01 06:03:49 +0100 WakeDetails         	DriverReason:NUB.SPMISw3IRQ - DriverDetails:                               
+2026-12-01 06:03:49 +0100 WakeTime            	WakeTime: 0.354 sec                                                        	          
+2026-12-01 11:15:08 +0100 Wake                	DarkWake to FullWake from Deep Idle [CDNVA] : due to UserActivity Assertion Using AC (Charge:100%)           
+2026-12-01 11:15:08 +0100 WakeDetails         	DriverReason:NUB.SPMISw3IRQ - DriverDetails:                               
+2026-12-01 11:15:08 +0100 WakeTime            	WakeTime: 0.013 sec                                                        	          
