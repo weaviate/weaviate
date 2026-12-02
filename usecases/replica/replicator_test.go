@@ -1210,7 +1210,7 @@ func TestReplicatorReachabilityCheck(t *testing.T) {
 				rep := f.newReplicator()
 				f.WClient.On("PutObject", mock.Anything, "A", cls, shard, anyVal, obj, uint64(123)).Return(replica.SimpleResponse{}, nil)
 				f.WClient.On("Commit", ctx, "A", cls, shard, anyVal, anyVal).Return(nil)
-				f.RClient.EXPECT().FetchObject(anyVal, "A", cls, shard, id, proj, adds, 0).Return(item, nil)
+				f.RClient.EXPECT().FetchObject(anyVal, "A", cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
 
 				assert.NoError(t, rep.PutObject(ctx, shard, obj, types.ConsistencyLevelOne, 123))
 
@@ -1228,8 +1228,8 @@ func TestReplicatorReachabilityCheck(t *testing.T) {
 							f.WClient.On("PutObject", mock.Anything, n, cls, shard, anyVal, obj, uint64(123)).Return(replica.SimpleResponse{}, nil)
 							f.WClient.On("Commit", ctx, n, cls, shard, anyVal, anyVal).Return(nil)
 						}
-						f.RClient.EXPECT().FetchObject(anyVal, "A", cls, shard, id, proj, adds, 0).Return(item, nil)
-						f.RClient.EXPECT().DigestObjects(anyVal, "B", cls, shard, []strfmt.UUID{id}, 0).Return(digestR, nil)
+						f.RClient.EXPECT().FetchObject(anyVal, "A", cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+						f.RClient.EXPECT().DigestObjects(anyVal, "B", cls, shard, []strfmt.UUID{id}, 0, mock.Anything).Return(digestR, nil)
 
 						assert.NoError(t, rep.PutObject(ctx, shard, obj, level, 123))
 
@@ -1415,6 +1415,7 @@ func (f *fakeFactory) newReplicatorWithSourceNode(thisNode string) *replica.Repl
 			replica.RClient
 			replica.WClient
 		}{f.RClient, f.WClient},
+		nil,
 		metrics,
 		f.log,
 	)
@@ -1453,6 +1454,7 @@ func (f *fakeFactory) newReplicatorWithMetrics(metrics *monitoring.PrometheusMet
 			replica.RClient
 			replica.WClient
 		}{f.RClient, f.WClient},
+		nil,
 		metrics,
 		f.log,
 	)
@@ -1481,7 +1483,7 @@ func (f *fakeFactory) newFinderWithTimings(thisNode string, tInitial time.Durati
 		f.t.Fatalf("could not create metrics: %v", err)
 	}
 
-	return replica.NewFinder(f.CLS, router, nodeResolver, thisNode, f.RClient, metrics, f.log, getDeletionStrategy)
+	return replica.NewFinder(f.CLS, router, nodeResolver, thisNode, f.RClient, nil, metrics, f.log, getDeletionStrategy)
 }
 
 func (f *fakeFactory) newFinder(thisNode string) *replica.Finder {

@@ -129,6 +129,7 @@ type objectsMetrics interface {
 	UpdateReferenceDec()
 	DeleteReferenceInc()
 	DeleteReferenceDec()
+	MultiTargetRefWithoutClassInc()
 	AddUsageDimensions(className, queryType, operation string, dims int)
 }
 
@@ -167,6 +168,8 @@ type ModulesProvider interface {
 	UsingRef2Vec(className string) bool
 	UpdateVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,
 		logger logrus.FieldLogger) error
+	UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,
+		logger logrus.FieldLogger) error
 	BatchUpdateVector(ctx context.Context, class *models.Class, objects []*models.Object,
 		findObjectFn modulecapabilities.FindObjectFn,
 		logger logrus.FieldLogger) (map[int]error, error)
@@ -203,6 +206,16 @@ func NewManager(schemaManager schemaManager,
 // underlying class.
 func (m *Manager) resolveNS(principal *models.Principal, name string) (class, qualifiedAlias string, err error) {
 	return namespacing.Resolve(principal, m.schemaManager, m.qualifier, name)
+}
+
+// checkExactClass returns ErrNotFound unless a collection is stored under exactly class.
+// Callers authorize only that spelling, while vectorRepo matches names case-insensitively.
+// An empty class (the deprecated classless route) passes.
+func (m *Manager) checkExactClass(class string) error {
+	if class == "" || m.schemaManager.ReadOnlyClass(class) != nil {
+		return nil
+	}
+	return NewErrNotFound("collection %q not found", class)
 }
 
 func generateUUID() (strfmt.UUID, error) {

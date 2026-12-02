@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -372,7 +373,7 @@ func (c *Client) getVectorizationResult(input []string, resBody *embeddingsRespo
 }
 
 func (c *Client) getVoyageAIUrl(ctx context.Context, baseURL, model string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Voyageai-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Voyageai-Baseurl", "", baseURL, "X-Voyageai-Api-Key")
 	if err != nil {
 		return "", err
 	}
@@ -393,9 +394,9 @@ func (c *Client) getApiKey(ctx context.Context) (string, error) {
 	if c.apiKey != "" {
 		return c.apiKey, nil
 	}
-	return "", errors.New("no api key found " +
+	return "", enterrors.NewErrModulePrecondition(errors.New("no api key found " +
 		"neither in request header: X-VoyageAI-Api-Key " +
-		"nor in environment variable under VOYAGEAI_APIKEY")
+		"nor in environment variable under VOYAGEAI_APIKEY"))
 }
 
 func (c *Client) GetApiKeyHash(ctx context.Context, cfg moduletools.ClassConfig) [32]byte {

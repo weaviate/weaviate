@@ -222,6 +222,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "429": {
+            "description": "The server's query rate limit was reached; retry later.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -3170,7 +3176,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -3857,6 +3863,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4008,6 +4020,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4072,6 +4090,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -5676,7 +5700,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, the plan adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, in list order, and a lower factor removes the other replicas before those. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -6904,7 +6928,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -7461,7 +7485,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -7647,7 +7671,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -10212,7 +10236,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10245,7 +10269,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10272,7 +10296,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -12162,9 +12186,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -12215,9 +12251,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -12255,9 +12302,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -12294,25 +12352,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -12326,12 +12392,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -12552,6 +12636,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true
@@ -13606,6 +13742,12 @@ func init() {
           },
           "422": {
             "description": "Either a request-schema violation (an invalid enum or field type in the where filter), or a well-formed request that cannot run: a reserved (not yet supported) parameter or returnMetrics entry is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "429": {
+            "description": "The server's query rate limit was reached; retry later.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -16546,7 +16688,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -17283,6 +17425,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -17443,6 +17591,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -17513,6 +17667,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -19162,7 +19322,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, the plan adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, in list order, and a lower factor removes the other replicas before those. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -20390,7 +20550,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -20947,7 +21107,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -21133,7 +21293,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -23845,7 +24005,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -23878,7 +24038,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -23905,7 +24065,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -26001,9 +26161,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -26054,9 +26226,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -26094,9 +26277,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -26133,25 +26327,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -26165,12 +26367,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -26391,6 +26611,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,7 +78,7 @@ func TestBackup_DBLevel(t *testing.T) {
 		shards, err := db.schemaReader.Shards(className)
 		require.Nil(t, err)
 		expectedShardName := shards[0]
-		testShd := db.GetIndex(schema.ClassName(className)).shards.Load(expectedShardName)
+		testShd := db.GetIndex(context.Background(), schema.ClassName(className)).shards.Load(expectedShardName)
 		expectedCounterPath, _ := filepath.Rel(testShd.Index().Config.RootPath, testShd.Counter().FileName())
 		expectedCounter, err := os.ReadFile(testShd.Counter().FileName())
 		require.Nil(t, err)
@@ -747,6 +748,9 @@ func restoreAndVerify(
 	for i, err := range errs {
 		require.NoError(t, err, "chunk %d restore failed", i)
 	}
+	top, err := os.ReadDir(restoreDir)
+	require.NoError(t, err)
+	require.True(t, len(top) == 1 && top[0].Name() == strings.ToLower(classDescs[0].Name) && top[0].IsDir(), "staged top-level entries: %v", top)
 
 	for _, sd := range classDescs[0].Shards {
 		src := classDescs[0].ShardFileSource(sd.Name)

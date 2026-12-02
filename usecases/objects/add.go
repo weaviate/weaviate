@@ -39,6 +39,12 @@ import (
 func (m *Manager) AddObject(ctx context.Context, principal *models.Principal, object *models.Object,
 	repl *additional.ReplicationProperties,
 ) (*models.Object, error) {
+	// checkIDOrAssignNew would pass an empty class to Exists, which searches every
+	// collection for the id. resolveNS turns a namespaced caller's "" into "<ns>:".
+	if object.Class == "" {
+		return nil, NewErrInvalidUserInput("invalid object: %s", validation.ErrorMissingClass)
+	}
+
 	className, _, err := m.resolveNS(principal, object.Class)
 	if err != nil {
 		return nil, userInputOrForbidden(err)
@@ -96,12 +102,13 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 	}
 	object.ID = id
 
-	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, true, fetchedClasses, object)
+	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, m.authorizer, true, fetchedClasses, object)
 	if err != nil {
-		// A denial and a usage limit keep their own status. Every other error,
+		// Authorization failures and usage limits keep their own status. Every other error,
 		// a cluster failure writing the schema included, is reported as invalid
 		// input.
-		if _, limited := usagelimits.AsLimitExceeded(err); limited || errors.As(err, &authzerrs.Forbidden{}) {
+		if _, limited := usagelimits.AsLimitExceeded(err); limited ||
+			errors.As(err, &authzerrs.Forbidden{}) || isAutoSchemaAuthorizationError(err) {
 			return nil, fmt.Errorf("invalid object: %w", err)
 		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)
@@ -170,6 +177,9 @@ func (m *Manager) checkIDOrAssignNew(ctx context.Context, principal *models.Prin
 	// like filtering are not affected.
 	// See: https://github.com/weaviate/weaviate/issues/2647
 	validatedID := strfmt.UUID(strings.ToLower(id.String()))
+	if m.checkExactClass(className) != nil {
+		return validatedID, nil
+	}
 
 	exists, err := m.vectorRepo.Exists(ctx, className, validatedID, repl, tenant)
 	if err != nil {
@@ -210,7 +220,7 @@ func (m *Manager) validateObjectAndNormalizeNames(ctx context.Context,
 	class := fetchedClasses[incoming.Class].Class
 
 	return validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier).
+		principal, m.qualifier, m.metrics).
 		Object(ctx, class, incoming, existing)
 }
 

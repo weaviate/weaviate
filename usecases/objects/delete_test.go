@@ -75,6 +75,7 @@ func Test_DeleteObject(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			manager, repo, _, smanager := newDeleteDependency()
 			smanager.ClassVersion = classVersion
+			smanager.GetSchemaResponse = schemaWithClasses(cls)
 			repo.On("DeleteObject", cls, id, mock.Anything).Return(tt.repoErr).Once()
 
 			err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
@@ -110,6 +111,7 @@ func TestDeleteObject_RbacResolveAlias(t *testing.T) {
 	// what returned from `resolveAlias`, so that we can confirm, resolveAlias
 	// always happens before rbac authorize.
 	schema.resolveAliasTo = class
+	schema.GetSchemaResponse = schemaWithClasses(class)
 
 	err := manager.DeleteObject(ctx, nil, alias, id, nil, "")
 	require.NoError(t, err)

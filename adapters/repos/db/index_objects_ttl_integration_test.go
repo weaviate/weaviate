@@ -174,7 +174,7 @@ func setupTTLShardRepo(t *testing.T, batchSize int, shardState *sharding.State,
 func ttlIndex(t *testing.T, repo *DB) (*Index, *logrus.Logger) {
 	t.Helper()
 
-	index := repo.GetIndex(schema.ClassName(batchDeleteTTLClassName))
+	index := repo.GetIndex(context.Background(), schema.ClassName(batchDeleteTTLClassName))
 	require.NotNil(t, index)
 	logger, ok := repo.logger.(*logrus.Logger)
 	require.True(t, ok, "the test DB logs through a *logrus.Logger")

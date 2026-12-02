@@ -88,16 +88,19 @@ func (m *Manager) updateObjectToConnectorAndSchema(ctx context.Context,
 		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", maxSchemaVersion, err)
 	}
 
+	if err := m.checkExactClass(className); err != nil {
+		return nil, err
+	}
 	obj, err := m.getObjectFromRepo(ctx, className, id, additional.Properties{}, repl, updates.Tenant)
 	if err != nil {
 		return nil, err
 	}
 
-	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, false, fetchedClasses, updates)
+	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, m.authorizer, false, fetchedClasses, updates)
 	if err != nil {
-		// Extending the collection needs its own permission; reporting a denial
-		// as invalid input would hide the missing grant behind a 422.
-		if errors.As(err, &authzerrs.Forbidden{}) {
+		// Extending the collection needs its own permission. Authorization
+		// failures must retain their status instead of becoming invalid input.
+		if errors.As(err, &authzerrs.Forbidden{}) || isAutoSchemaAuthorizationError(err) {
 			return nil, err
 		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)

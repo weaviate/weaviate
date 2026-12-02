@@ -103,6 +103,10 @@ func (r ttlProbeRepo) GetIndexForIncomingSharding(context.Context, schema.ClassN
 	return r.index
 }
 
+func (r ttlProbeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
+}
+
 type ttlProbeSchema struct {
 	local.VersionedReader
 }
@@ -208,6 +212,10 @@ func (r *sweptTTLRepo) GetIndexForIncomingSharding(_ context.Context, class sche
 		return r.indexFor(class)
 	}
 	return noopTTLIndex{}
+}
+
+func (r *sweptTTLRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
 }
 
 func (r *sweptTTLRepo) sweptCollections() []string {

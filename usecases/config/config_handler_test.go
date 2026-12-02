@@ -460,17 +460,23 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 	}
 }
 
-// TestConfigValidation_Namespaces covers the two cross-field requirements that
-// NAMESPACES_ENABLED=true mandates: DISABLE_GRAPHQL=true and RBAC enabled. We
-// assert on the error substring to distinguish these from downstream validation
-// noise. The graphql check runs before the RBAC check, so each row isolates a
-// single expected failure.
+// TestConfigValidation_Namespaces pins the DISABLE_GRAPHQL, RBAC and static
+// API-key user-name checks NAMESPACES_ENABLED=true adds to Validate by their
+// error substrings. Each row breaks at most one requirement.
 func TestConfigValidation_Namespaces(t *testing.T) {
+	const (
+		graphQLErr    = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
+		rbacErr       = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
+		staticUserErr = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+	)
 	tests := []struct {
 		name              string
 		namespacesEnabled bool
 		disableGraphQL    bool
 		rbacEnabled       bool
+		// apiKeyUsers defaults to the single user "u".
+		apiKeyUsers    []string
+		apiKeyDisabled bool
 		// wantErrSubstr is empty when no namespace cross-field error is expected.
 		wantErrSubstr string
 	}{
@@ -486,14 +492,14 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			namespacesEnabled: true,
 			disableGraphQL:    true,
 			rbacEnabled:       false,
-			wantErrSubstr:     "NAMESPACES_ENABLED=true requires RBAC to be enabled",
+			wantErrSubstr:     rbacErr,
 		},
 		{
 			name:              "namespaces enabled without DISABLE_GRAPHQL — requires DISABLE_GRAPHQL error",
 			namespacesEnabled: true,
 			disableGraphQL:    false,
 			rbacEnabled:       true,
-			wantErrSubstr:     "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true",
+			wantErrSubstr:     graphQLErr,
 		},
 		{
 			name:              "namespaces enabled with DISABLE_GRAPHQL and RBAC — no namespace error",
@@ -502,12 +508,46 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			rbacEnabled:       true,
 			wantErrSubstr:     "",
 		},
+		{
+			name:              "namespaces enabled with a static API-key user containing ':' — names the user",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"ops", "acme:ops"},
+			wantErrSubstr:     staticUserErr + `, got "acme:ops"; revoke its roles before renaming it`,
+		},
+		{
+			name:              "namespaces disabled with a static API-key user containing ':' — no namespace error",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"acme:ops"},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with API keys disabled and a listed user containing ':' — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"acme:ops"},
+			apiKeyDisabled:    true,
+			wantErrSubstr:     "",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			users := tc.apiKeyUsers
+			if users == nil {
+				users = []string{"u"}
+			}
 			c := &Config{
-				Authentication: Authentication{APIKey: StaticAPIKey{Enabled: true, Users: []string{"u"}, AllowedKeys: []string{"k"}}},
+				Authentication: Authentication{
+					APIKey: StaticAPIKey{Enabled: !tc.apiKeyDisabled, Users: users, AllowedKeys: []string{"k"}},
+					// DB users keep an auth method selected when a row disables API keys,
+					// so Validate gets past Authentication.Validate to the namespace checks.
+					DBUsers: DbUsers{Enabled: true},
+				},
 				Authorization:  Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
 				DisableGraphQL: runtime.NewDynamicValue(tc.disableGraphQL),
 				Namespaces:     Namespaces{Enabled: tc.namespacesEnabled},
@@ -517,10 +557,11 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrSubstr)
 			} else if err != nil {
-				// Validate may still fail on unrelated fields (e.g. Persistence);
-				// only assert it does NOT fail on either namespace cross-field check.
-				assert.NotContains(t, err.Error(), "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true")
-				assert.NotContains(t, err.Error(), "NAMESPACES_ENABLED=true requires RBAC to be enabled")
+				// Validate may still fail on an unrelated field such as Persistence,
+				// so the row only asserts that no namespace check fired.
+				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr} {
+					assert.NotContains(t, err.Error(), nsErr)
+				}
 			}
 		})
 	}

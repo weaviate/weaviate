@@ -25,6 +25,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/dto"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
@@ -165,16 +166,16 @@ func getToken(ctx context.Context) (string, error) {
 	if token := modulecomponents.GetValueFromContext(ctx, "Authorization"); token != "" {
 		return token, nil
 	}
-	return "", errors.New("no authentication token found in request header: Authorization")
+	return "", enterrors.NewErrModulePrecondition(errors.New("no authentication token found in request header: Authorization"))
 }
 
 func getClusterURL(ctx context.Context) (string, error) {
-	clusterURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Weaviate-Cluster-Url", "")
-	if err != nil {
-		return "", err
-	}
+	clusterURL := modulecomponents.GetValueFromContext(ctx, "X-Weaviate-Cluster-Url")
 	if clusterURL == "" {
-		return "", errors.New("no cluster URL found in request header: X-Weaviate-Cluster-Url")
+		return "", enterrors.NewErrModulePrecondition(errors.New("no cluster URL found in request header: X-Weaviate-Cluster-Url"))
+	}
+	if err := modulecomponents.ValidateBaseURL(clusterURL); err != nil {
+		return "", err
 	}
 	return clusterURL, nil
 }
