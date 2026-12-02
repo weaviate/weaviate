@@ -296,14 +296,61 @@ func TestNodesStatusReleasesItsPinOnPanic(t *testing.T) {
 }
 
 func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing.T) {
-	f := newUnloadFixture(t)
-	id := f.put(t)
-	s := f.lazy.currentShard()
-	restore := replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingCompressedIndex{v} })
-	func() {
-		defer func() { require.NotNil(t, recover()) }()
-		f.lazy.TryUnload(testCtx(), UnloadRequest{})
-	}()
-	restore()
-	require.True(t, f.exists(t, id), "the collector logs a panicked unload as a shard that stays loaded")
+	for _, tt := range []struct {
+		name string
+		arm  func(t *testing.T, f *unloadFixture, s *Shard) func()
+	}{
+		{name: "count", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			f.lazy.unloadCountHook = func() { panic("injected count panic") }
+			return func() { f.lazy.unloadCountHook = nil }
+		}},
+		{name: "compression", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			return replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingCompressedIndex{v} })
+		}},
+	} {
+		for _, shutdown := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, shutdown=%v", tt.name, shutdown), func(t *testing.T) {
+				f := newUnloadFixture(t)
+				id := f.put(t)
+				s := f.lazy.currentShard()
+				undo := tt.arm(t, f, s)
+				func() {
+					defer func() { require.NotNil(t, recover()) }()
+					f.lazy.TryUnload(testCtx(), UnloadRequest{})
+				}()
+				undo()
+
+				require.Same(t, s, f.lazy.currentShard())
+				require.False(t, s.teardownFinished(), "a vector index drop takes the loaded path")
+				require.EqualValues(t, 1, f.unloader.registry.Loaded())
+				require.False(t, f.lazy.idleUnloaded.Load())
+				require.EqualValues(t, -1, f.lazy.coldCount.Load())
+				require.Nil(t, f.lazy.savedDims.Load())
+				require.Nil(t, f.lazy.savedCompression.Load())
+				node, _ := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+				require.True(t, node.Loaded)
+				require.True(t, f.exists(t, id))
+				f.put(t)
+				_, release, err := f.index.getOrInitShard(testCtx(), f.name)
+				require.NoError(t, err)
+				release()
+				require.Same(t, f.lazy, f.index.shards.Load(f.name))
+				require.Same(t, s, f.lazy.currentShard())
+
+				if shutdown {
+					require.NoError(t, f.lazy.Shutdown(testCtx()))
+					require.True(t, s.shut.Load())
+					require.NoError(t, s.teardownError())
+					require.Zero(t, f.unloader.registry.Loaded())
+					return
+				}
+				require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+				count, ok := f.lazy.idleUnloadedCount()
+				require.True(t, ok)
+				require.EqualValues(t, 2, count)
+				require.True(t, f.exists(t, id))
+				require.EqualValues(t, 1, f.unloader.registry.Loaded())
+			})
+		}
+	}
 }

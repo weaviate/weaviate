@@ -356,9 +356,10 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 // a shard that is shut, pinned or asked to shut down or drop, and never sets
 // shutdownRequested, so a concurrent pin is never answered errShutdownInProgress.
 // stillIdle runs once no pin is left or can start, so it sees every stamp made under one.
+// capture runs next, before shut is set, so a panic in it leaves the shard serving.
 // marked runs once shut is set, before the teardown; the caller releases
 // shardCreateLocks there.
-func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, marked func()) (bool, error) {
+func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capture, marked func()) (bool, error) {
 	if !s.shutdownLock.TryLock() {
 		return false, nil
 	}
@@ -371,6 +372,9 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, mark
 	}
 	if !stillIdle() {
 		return false, nil
+	}
+	if capture != nil {
+		capture()
 	}
 	if err := s.teardownLocked(ctx, marked); err != nil {
 		if s.teardownErr == nil {

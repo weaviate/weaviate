@@ -214,18 +214,27 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		// Checked where no pin can start: only a load re-derives the hold, and queued records would wait for the next load.
 		return len(shard.migrationMirrors.heldUnarmed()) == 0 && !shard.indexQueuesHoldWork()
 	}
-	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, func() {
-		// Shut, so no pin can change what is saved. Saved, and idleUnloaded published, before
-		// Tearing, from which readers take the shard as unloaded and status reads go to coldStatus.
-		l.savedManualReadOnly.Store(shard.manualReadOnly.Load())
+	// No pin is left or can start, so the figures are exact; read before shut, so a panic leaves the shard serving.
+	var count int64
+	var dims *map[string]usagetypes.Dimensionality
+	var compression *map[string]bool
+	capture := func() {
 		if l.unloadCountHook != nil {
 			l.unloadCountHook()
 		}
 		// Not cancellable, like the teardown: a stopped policy must not leave the figures unknown.
 		captureCtx := context.WithoutCancel(ctx)
-		l.coldCount.Store(l.countBeforeTeardown(captureCtx, shard))
-		l.savedDims.Store(l.dimensionsBeforeTeardown(captureCtx, shard))
-		l.savedCompression.Store(compressionBeforeTeardown(shard))
+		count = l.countBeforeTeardown(captureCtx, shard)
+		dims = l.dimensionsBeforeTeardown(captureCtx, shard)
+		compression = compressionBeforeTeardown(shard)
+	}
+	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, capture, func() {
+		// Saved, and idleUnloaded published, before Tearing, from which readers take
+		// the shard as unloaded and status reads go to coldStatus.
+		l.savedManualReadOnly.Store(shard.manualReadOnly.Load())
+		l.coldCount.Store(count)
+		l.savedDims.Store(dims)
+		l.savedCompression.Store(compression)
 		l.idleUnloaded.Store(true)
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
@@ -257,8 +266,8 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	return unloaded
 }
 
-// countBeforeTeardown is the exact object count of a shard an unload just marked
-// shut, or -1 if it cannot be read. No pin is left or can start, so no write
+// countBeforeTeardown is the exact object count of a shard an unload is about to
+// mark shut, or -1 if it cannot be read. No pin is left or can start, so no write
 // changes it. A disk count after the teardown would miss the memtable it
 // flushes: that segment gets the sidecar a cold count reads only at its next load.
 func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) int64 {
@@ -272,7 +281,7 @@ func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) i
 }
 
 // dimensionsBeforeTeardown is each target vector's raw dimensionality of a shard
-// an unload just marked shut, read like countBeforeTeardown, or nil if one cannot
+// an unload is about to mark shut, read like countBeforeTeardown, or nil if one cannot
 // be read or the gauges are off, which the disk fallback covers once they are
 // back on. The figures are raw, so the observer applies the vector index config
 // current at each pass, as a reload would.
@@ -307,8 +316,8 @@ func compressesAtLoad(cfg schemaConfig.VectorIndexConfig) bool {
 	}
 }
 
-// compressionBeforeTeardown is, per target vector of a shard an unload just
-// marked shut, whether its index holds compressed data a load restores, which
+// compressionBeforeTeardown is, per target vector of a shard an unload is about
+// to mark shut, whether its index holds compressed data a load restores, which
 // excludes the BQ a load builds from the config of the moment.
 func compressionBeforeTeardown(shard *Shard) *map[string]bool {
 	configs := shard.index.GetVectorIndexConfigs()

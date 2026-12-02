@@ -435,7 +435,7 @@ func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
 			release()
 		}
 		ran := false
-		unloaded, err := s.tryShutdownIdle(testCtx(), func() bool { ran = true; return false }, nil)
+		unloaded, err := s.tryShutdownIdle(testCtx(), func() bool { ran = true; return false }, nil, nil)
 		require.NoError(t, err)
 		require.False(t, unloaded)
 		require.Equal(t, !pinned, ran, "the idle check runs only once the in-use check passed")

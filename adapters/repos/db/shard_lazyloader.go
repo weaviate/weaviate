@@ -93,7 +93,7 @@ type LazyLoadShard struct {
 	loadWaiters atomic.Int32
 	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
 	unloadMarkedHook func()
-	// unloadCountHook, set only by tests, runs inside TryUnload just before it counts the shut shard.
+	// unloadCountHook, set only by tests, runs inside TryUnload just before it counts the shard it is about to mark shut.
 	unloadCountHook func()
 	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
 	idleUnloaded atomic.Bool
@@ -1409,7 +1409,7 @@ func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
 		case unloadPhaseTearing:
 			return false, true
 		case unloadPhaseDeciding:
-			// TryUnload holds the mutex only for try-locks, atomics and counting the shut shard here.
+			// TryUnload holds the mutex only for try-locks, atomics and counting the shard here.
 			runtime.Gosched()
 			continue
 		default:
