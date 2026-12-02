@@ -1,0 +1,131 @@
+"""The intervals of the diagnosis of part 4 at 10M (heal/diag10m.sh): between
+two measures in the order of the clock, what the healing did a vector settled,
+a block and a working step, with the paging of the machine beside it.
+
+Usage: intervals.py diag.json [vm.tsv]
+
+A vector settled in an interval is one that stopped being recent in it:
+the change of (arrived - recent). The extremes scored are the distances by code
+and the exact ones of the crossings (work.codeDistances, work.exactDistances).
+A working step is a step that was not idle (cost.steps - cost.idleSteps). The
+gradual-or-jump reading is the pre-registered one: over the intervals that end
+with at most 100 recent vectors, the cost a vector settled against a straight
+line in the vectors arrived; a jump is an interval more than 25 % over the line
+whose next interval stays more than 25 % over it too."""
+import csv
+import json
+import sys
+
+
+def g(d, *keys, default=0.0):
+    for k in keys:
+        if not isinstance(d, dict) or k not in d or d[k] is None:
+            return default
+        d = d[k]
+    return d
+
+
+def main():
+    res = json.load(open(sys.argv[1]))
+    run = res["runs"][0]
+    cps = sorted(run["checkpoints"], key=lambda c: c["clockSeconds"])
+    vm = []
+    if len(sys.argv) > 2:
+        try:
+            with open(sys.argv[2]) as f:
+                vm = [r for r in csv.DictReader(f, delimiter="\t")]
+        except OSError:
+            vm = []
+
+    def vm_between(u0, u1):
+        rows = [r for r in vm if u0 <= float(r["unix"]) <= u1]
+        if len(rows) < 2:
+            return None
+        a, b = rows[0], rows[-1]
+        dt = float(b["unix"]) - float(a["unix"])
+        if dt <= 0:
+            return None
+        rate = {k: (float(b[k]) - float(a[k])) / dt for k in ("pageins", "pageouts", "swapins", "swapouts",
+                                                                 "compressions", "decompressions")}
+        rate["rssGB"] = max(float(r["rssKB"] or 0) for r in rows) / 1e6
+        rate["swap"] = max(float(r["swapUsed"].rstrip("M") or 0) for r in rows)
+        return rate
+
+    head = ("| label | reloj (s) | llegados | recientes al final | asentados | ms CPU / asentado | cruce | completar "
+            "| leer depósitos | votos | grafo | bloques / asentado | cargas / asentado | dist. código / asentado "
+            "| dist. exactas / asentado | entradas / asentado | extremos de los votos / asentado | pasos con trabajo | CPU / paso (ms) | bloques / paso "
+            "| reloj / paso (ms) | sistema / CPU de cruce | swapins+decomp./s | RSS GB |")
+    print(head)
+    print("|" + " --- |" * (head.count("|") - 1))
+    rows = []
+    # The start: nothing arrived, nothing spent.
+    prev = {k: 0.0 for k in ("clock", "arrived", "recent", "heal", "cross", "complete", "settle", "votes", "graph",
+                             "steps", "idle", "blocks", "loads", "code", "exact", "entered", "user", "system", "settled", "voteEnds")}
+    prev["unix"] = run.get("startUnix", 0)
+    for cp in cps:
+        cur = {
+            "label": cp["label"], "clock": cp["clockSeconds"], "arrived": cp["arrived"],
+            "recent": g(cp, "backlog", "recentVectors"), "unix": cp.get("unix", 0),
+            "heal": g(cp, "cost", "healCpuSeconds"), "cross": g(cp, "cost", "crossCpuSeconds"),
+            "complete": g(cp, "cost", "completeCpuSeconds"), "settle": g(cp, "cost", "settleReadsCpuSeconds"),
+            "votes": g(cp, "cost", "votesUsedCpuSeconds"), "graph": g(cp, "cost", "graphCpuSeconds"),
+            "steps": g(cp, "cost", "steps"), "idle": g(cp, "cost", "idleSteps"), "blocks": g(cp, "cost", "blocks"),
+            "loads": g(cp, "cost", "postingsLoaded"), "code": g(cp, "work", "codeDistances"),
+            "exact": g(cp, "work", "exactDistances"),
+            "voteEnds": g(cp, "work", "voteFirstHopOldLists") + g(cp, "work", "voteFirstHopRecentLists") + g(cp, "work", "voteSecondHopEntries"), "entered": g(cp, "work", "entriesEntered"),
+            "user": g(cp, "work", "crossCpuUserSeconds"), "system": g(cp, "work", "crossCpuSystemSeconds"),
+        }
+        cur["settled"] = cur["arrived"] - cur["recent"]
+        if True:
+            d = {k: cur[k] - prev[k] for k in ("clock", "arrived", "settled", "heal", "cross", "complete", "settle",
+                                                 "votes", "graph", "steps", "idle", "blocks", "loads", "code", "exact",
+                                                 "entered", "user", "system", "voteEnds")}
+            s = d["settled"]
+            work = d["steps"] - d["idle"]
+            v = vm_between(prev["unix"], cur["unix"]) if vm else None
+
+            def per(x):
+                return f"{x / s:.2f}" if s > 0 else "—"
+
+            row = dict(cur, d=d, work=work, vm=v)
+            rows.append(row)
+            print("| {} | {:.1f} | {:,} | {:,} | {:,} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:,} | {} | {} "
+                  "| {} | {} | {} | {} |".format(
+                      cur["label"], cur["clock"], cur["arrived"], int(cur["recent"]), int(s),
+                      f"{1e3 * d['heal'] / s:.3f}" if s > 0 else "—",
+                      f"{1e3 * d['cross'] / s:.3f}" if s > 0 else "—",
+                      f"{1e3 * d['complete'] / s:.3f}" if s > 0 else "—",
+                      f"{1e3 * d['settle'] / s:.3f}" if s > 0 else "—",
+                      f"{1e3 * d['votes'] / s:.3f}" if s > 0 else "—",
+                      f"{1e3 * d['graph'] / s:.3f}" if s > 0 else "—",
+                      per(d["blocks"]), per(d["loads"]), per(d["code"]), per(d["exact"]), per(d["entered"]), per(d["voteEnds"]),
+                      int(work), f"{1e3 * d['heal'] / work:.2f}" if work > 0 else "—",
+                      f"{d['blocks'] / work:.1f}" if work > 0 else "—",
+                      f"{1e3 * d['clock'] / work:.2f}" if work > 0 else "—",
+                      f"{d['system'] / (d['user'] + d['system']):.3f}" if d["user"] + d["system"] > 0 else "—",
+                      f"{v['swapins'] + v['decompressions']:.1f}" if v else "—",
+                      f"{v['rssGB']:.1f}" if v else "—").replace(",", " "))
+        prev = cur
+
+    # Gradual or jump, over the intervals that end with at most 100 recent.
+    pre = [r for r in rows if r["recent"] <= 100 and r["d"]["settled"] > 0]
+    if len(pre) >= 3:
+        xs = [r["arrived"] / 1e6 for r in pre]
+        ys = [1e3 * r["d"]["heal"] / r["d"]["settled"] for r in pre]
+        n = len(xs)
+        mx, my = sum(xs) / n, sum(ys) / n
+        sxx = sum((x - mx) ** 2 for x in xs)
+        b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx else 0.0
+        a = my - b * mx
+        over = [y / (a + b * x) - 1 for x, y in zip(xs, ys)]
+        jumps = [pre[i]["label"] for i in range(n - 1) if over[i] > 0.25 and over[i + 1] > 0.25]
+        print()
+        print(f"Without backlog ({n} intervals ending with at most 100 recent): cost a vector settled = "
+              f"{a:.3f} + {b:.3f} ms a million arrived; the most over the line {100 * max(over):+.1f} %, "
+              f"the most under {100 * min(over):+.1f} %; jumps by the rule: {', '.join(jumps) or 'none'}.")
+    else:
+        print()
+        print("Fewer than 3 intervals without backlog: no line.")
+
+
+main()

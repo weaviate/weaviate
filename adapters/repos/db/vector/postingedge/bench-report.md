@@ -8632,6 +8632,84 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - **Todo buscable y asentado entre los 140 y los 220 s,** con menos de 5 s entre los dos.
 - **La calidad, como con W = 8:** el freno no cambia el mecanismo, solo cuándo entra cada vector.
 
+#### Sanado por bloques, parte 4 a 10M: el tramo sin atraso medido con contadores, resultado (2 de diciembre, corrida de 06:43 a 08:54, escrito a las 08:55)
+
+**Condiciones:** cronometrada, con el Mac sin tocar (77 589 s sin uso al acabar). Pasó: 26 medidas, hasta el reloj 600 s, y volcó otra vez.
+
+**Por tramo, del arranque al vuelco** (`heal/diag10m/run/diag-intervals.md`; una de cada dos filas):
+
+| hasta | llegados | ms por vector asentado | cruce | votos | grafo | dist. código por vector | dist. exactas por vector | entradas por vector | extremos de votos por vector | bloques por vector | CPU por paso con trabajo (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t50:r2 | 0.19 M | 0.731 | 0.168 | 0.467 | 0.076 | 552 | 24.4 | 71.7 | 2 044 | 8.49 | 0.09 |
+| t100:r2 | 0.37 M | 0.752 | 0.262 | 0.389 | 0.077 | 1 475 | 33.8 | 75.8 | 2 300 | 9.06 | 0.09 |
+| t200:r2 | 0.75 M | 0.785 | 0.337 | 0.346 | 0.077 | 2 867 | 39.0 | 78.0 | 2 373 | 9.49 | 0.09 |
+| t200:r1 | 1.05 M | 0.827 | 0.402 | 0.323 | 0.078 | 4 274 | 42.0 | 79.3 | 2 407 | 9.76 | 0.09 |
+| t400:r2 | 1.50 M | 0.886 | 0.472 | 0.310 | 0.078 | 5 990 | 44.0 | 79.9 | 2 435 | 9.98 | 0.10 |
+| t350:r1 | 1.84 M | 0.939 | 0.533 | 0.301 | 0.080 | 7 474 | 45.3 | 80.5 | 2 446 | 10.12 | 0.10 |
+| t450:r1 | 2.36 M | 1.027 | 0.622 | 0.296 | 0.083 | 9 700 | 46.4 | 80.5 | 2 451 | 10.22 | 0.12 |
+| t550:r1 | 2.88 M | 1.128 | 0.712 | 0.304 | 0.084 | 11 587 | 47.2 | 80.7 | 2 633 | 10.33 | 0.15 |
+| t575:r1 | 3.02 M, con 33 717 recientes | 1.929 | 1.276 | 0.533 | 0.087 | 18 110 | 64.1 | 137.8 | 182 306 | 10.12 | 0.73 |
+| t600:r1 | 3.15 M, con 128 870 | 5.565 | 4.071 | 1.396 | 0.073 | 66 025 | 204.6 | 536.1 | 1 695 542 | 6.50 | 54.82 |
+
+- **Las columnas:**
+  - Las de ms son CPU de sanar por vector asentado y sus partes; completar y leer depósitos suman menos de 0.03 ms y no se muestran.
+  - Los extremos de los votos son los de todos los recuentos; la CPU de votos es la parte que va al reloj.
+  - Un paso con trabajo cruza de 1.0 a 1.4 bloques antes del vuelco, y su reloj es de 0.02 ms.
+- **Sube poco a poco, sin salto, por la regla pre-registrada.** En los 23 tramos que acaban con no más de 100 recientes, la recta es 0.688 más 0.147 ms por millón llegado, y ningún tramo se aparta más de +3.9 % ni de −2.7 %. Es la misma recta que dieron las líneas por minuto de la corrida cortada (0.676 más 0.147).
+- **Lo que sube es el cruce, y es algorítmico:**
+  - la CPU de cruce por vector se multiplica por 4.2, de 0.168 a 0.712 ms;
+  - las distancias por código por vector, por 21, de 552 a 11 587: un reciente se compara por código con todos los miembros de los postings de su bloque, y esos postings se llenan;
+  - los bloques por vector solo suben un 22 % (de 8.5 a 10.3), y las cargas un 17 %;
+  - por distancia, el cruce cuesta cada vez menos: de 304 a 61 ns.
+- **Los votos no suben, bajan:**
+  - de 0.467 a 0.304 ms por vector;
+  - sus extremos por vector se quedan entre 2 300 y 2 450 desde los 0.37 M;
+  - el coste de cada extremo baja de 230 a 123 ns (`heal/diag10m/paging.py`).
+- **El grafo de centroides se queda en 0.08 ms.**
+
+**Corrección de lo que dije a las 07:37:** los 300–350 ns por extremo «a 10M» eran de los primeros 100 000 llegados, en las pruebas en pequeño, con la memoria aún calentándose.
+- En régimen, desde 1 M llegados, son de 122 a 135 ns, frente a 64–85 a 1M: entre 1.5 y 2 veces, no entre 4 y 5.
+- Es la proporción del insert de hoy (seguir una arista, de 6.8 a 20.9 ns según el tamaño de las tablas), pero los votos pesan menos de lo que dije: un 27 % del coste a 2.88 M, no más de la mitad.
+
+**La paginación, separada** (enmienda 1):
+
+| tramo | páginas descomprimidas por segundo | sistema / CPU de cruce | cota de la paginación / CPU de sanar | ns por extremo de voto |
+| --- | --- | --- | --- | --- |
+| hasta 0.26 M | de 907 a 1 437 | de 6.0 a 6.9 % | de 6.7 a 12.3 % | de 182 a 230 |
+| de 0.26 a 1.05 M | de 155 a 925 | de 3.7 a 6.1 % | de 1.4 a 7.6 % | de 135 a 170 |
+| de 1.05 a 2.88 M | de 9 a 434 | de 3.0 a 4.5 % | de 0.1 a 3.3 % | de 122 a 133 |
+
+- **Por la regla pre-registrada** (menos de 100 páginas por segundo y menos de un 5 % de sistema), **la paginación no queda descartada en el primer millón,** y en el resto está en el borde: 9 de los 14 tramos desde 1.05 M con menos de 100 páginas, todos con menos de un 5 %.
+- **La cota** (páginas por 50 µs, de toda la máquina, entre la CPU de sanar del tramo):
+  - en el primer cuarto de millón, la paginación puede ser como mucho entre un 7 y un 12 % del coste;
+  - desde 1 M, como mucho un 3.3 %, y casi siempre menos de un 1 %.
+  - El tramo «t350:r2» se excluye: no asentó a nadie, y su cociente no tiene sentido.
+- **Las páginas puestas a cero y los fallos,** muestreados aparte desde las 08:15, ya en el tramo final y con atraso: 1 111 páginas a cero y 5 138 fallos por segundo, con 15 descompresiones. A unos 5 µs cada página, es un 0.1 % de la CPU.
+- **Lo que deja** (*mío*):
+  - lo que tener la simulación entera en memoria añade al coste a 10M queda acotado a como mucho un 12 % en el primer cuarto de millón, y a menos de un 3.3 % después;
+  - no es lo que hace subir el coste, que sube en el cruce cuando la paginación ya ha bajado;
+  - tampoco es lo que vuelca: el vuelco llega con 14 páginas por segundo.
+
+**El código de 768 bits, por la regla pre-registrada: no queda descartado.**
+- Las distancias exactas por vector crecen un 93 % en el tramo (de 24.4 a 47.2), más que el ±15 %.
+- **Lo que se ve además** (*mío*):
+  - casi todo ese crecimiento es del primer millón, mientras se llenan los depósitos;
+  - desde 1.05 M, las exactas suben un 12 %, las entradas un 2 %, los extremos de votos un 9 % y los bloques un 6 %, mientras las distancias por código se multiplican por 2.7;
+  - desde ahí, lo que sube es el tamaño, no una peor elección del código. Pero eso no es lo que la regla pedía, y lo digo aparte.
+
+**El tramo con atraso: confirma cuánto lo dispara el número de pendientes.**
+- **Con 33 717 recientes** (0.84 por posting), un 71 % más de coste por vector; con 128 870 (3.2 por posting), 4.9 veces.
+- **El cruce, por vector:** 5.7 veces más distancias por código y 6.6 veces más entradas.
+- **Los recuentos de los votos de todos los postings abiertos, por vector:** de 2 600 a 1.7 millones de extremos. Solo va al reloj la parte de los recuentos usados, 1.4 ms.
+- **Los pasos se llenan:** de 1.4 a 64 bloques, con 55 ms de CPU por paso.
+
+**B, por la enmienda 2:** entre 100 y 50 000 recientes solo hay un tramo, el de 33 717 (0.84 por posting), y queda a +71 %. Ningún tramo cae entre los 0.03 y los 0.84 por posting, así que la regla no lo afina, y **B se queda en 1/32: 1 259 a 10M y 129 a 1M.**
+
+**Veredicto del diagnóstico:**
+- sin atraso, el coste sube poco a poco con el tamaño, y lo sube el cruce, de forma algorítmica, con los miembros por posting;
+- los votos y la paginación pesan, pero no crecen, y la paginación solo al principio;
+- con atraso, lo dispara el número de pendientes, en el cruce y en los recuentos.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»

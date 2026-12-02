@@ -1,0 +1,87 @@
+"""The votes and the paging of the diagnosis run at 10M (bench-report.md,
+amendment 1 of "los votos con el segundo salto acotado"): by interval between
+two measures, the ns of CPU an endpoint of the votes (the CPU of every recount
+over every endpoint it read, and the part that goes to the clock over the
+endpoints of the recounts used), the system share of the CPU of crossing, the
+pages decompressed and swapped in a second (vm_stat, the whole machine), and
+the bound of what paging can add: those pages times 50 us of CPU each, over
+the CPU of healing of the interval.
+
+Usage: paging.py diag.json diag-vm.tsv [label]"""
+import csv
+import json
+import sys
+
+PAGE_CPU = 50e-6  # seconds of CPU a page, an upper bound (mine)
+
+
+def g(d, *keys):
+    for k in keys:
+        if not isinstance(d, dict) or d.get(k) is None:
+            return 0.0
+        d = d[k]
+    return d
+
+
+def main():
+    res = json.load(open(sys.argv[1]))
+    run = res["runs"][0]
+    cps = sorted(run["checkpoints"], key=lambda c: c["clockSeconds"])
+    with open(sys.argv[2]) as f:
+        vm = [r for r in csv.DictReader(f, delimiter="\t")]
+    label = sys.argv[3] if len(sys.argv) > 3 else run["run"]
+
+    def at(unix, key):
+        # The counter at the sample nearest to unix.
+        r = min(vm, key=lambda r: abs(float(r["unix"]) - unix))
+        return float(r[key]), float(r["unix"])
+
+    print(f"{label}: {run['run']}")
+    head = ("| medida | reloj (s) | llegados | recientes | ns por extremo (todos los recuentos) | ns por extremo usado (reloj) "
+            "| extremos por vector asentado | ms de votos por vector asentado | ms por vector asentado | sistema / CPU de cruce "
+            "| páginas descomprimidas / s | swapins / s | cota de la paginación / CPU de sanar | RSS GB |")
+    print(head)
+    print("|" + " --- |" * (head.count("|") - 1))
+    prev = {"unix": run.get("startUnix", cps[0].get("unix", 0)), "settled": 0, "heal": 0, "vall": 0, "vused": 0,
+            "ends": 0, "uends": 0, "user": 0, "system": 0}
+    worst = 0.0
+    for cp in cps:
+        w = cp.get("work") or {}
+        cur = {
+            "unix": cp.get("unix", 0), "settled": cp["arrived"] - g(cp, "backlog", "recentVectors"),
+            "heal": g(cp, "cost", "healCpuSeconds"), "vall": g(cp, "cost", "votesAllCpuSeconds"),
+            "vused": g(cp, "cost", "votesUsedCpuSeconds"),
+            "ends": g(w, "voteFirstHopOldLists") + g(w, "voteFirstHopRecentLists") + g(w, "voteSecondHopEntries"),
+            "uends": g(w, "voteUsedFirstHopOldLists") + g(w, "voteUsedFirstHopRecentLists") + g(w, "voteUsedSecondHopEntries"),
+            "user": g(w, "crossCpuUserSeconds"), "system": g(w, "crossCpuSystemSeconds"),
+        }
+        d = {k: cur[k] - prev[k] for k in cur}
+        s = d["settled"]
+        dec0, u0 = at(prev["unix"], "decompressions")
+        dec1, u1 = at(cur["unix"], "decompressions")
+        sw0, _ = at(prev["unix"], "swapins")
+        sw1, _ = at(cur["unix"], "swapins")
+        rss = max((float(r["rssKB"] or 0) for r in vm if prev["unix"] <= float(r["unix"]) <= cur["unix"]), default=0)
+        span = u1 - u0
+        dec_s = (dec1 - dec0) / span if span > 0 else 0
+        sw_s = (sw1 - sw0) / span if span > 0 else 0
+        wall = cur["unix"] - prev["unix"]
+        bound = (dec_s + sw_s) * wall * PAGE_CPU / d["heal"] if d["heal"] > 0 else 0
+        if g(cp, "backlog", "recentVectors") <= 100:
+            worst = max(worst, bound)
+        print("| {} | {:.1f} | {:,} | {:,} | {} | {} | {} | {} | {} | {} | {:.0f} | {:.0f} | {:.2%} | {:.1f} |".format(
+            cp["label"], cp["clockSeconds"], cp["arrived"], int(g(cp, "backlog", "recentVectors")),
+            f"{1e9 * d['vall'] / d['ends']:.0f}" if d["ends"] > 0 else "—",
+            f"{1e9 * d['vused'] / d['uends']:.0f}" if d["uends"] > 0 else "—",
+            f"{d['ends'] / s:.0f}" if s > 0 else "—",
+            f"{1e3 * d['vused'] / s:.3f}" if s > 0 else "—",
+            f"{1e3 * d['heal'] / s:.3f}" if s > 0 else "—",
+            f"{d['system'] / (d['user'] + d['system']):.3f}" if d["user"] + d["system"] > 0 else "—",
+            dec_s, sw_s, bound, rss / 1e6).replace(",", " "))
+        prev = cur
+    print()
+    print(f"The bound of paging over the CPU of healing, at most, in the intervals ending with at most 100 recent: {worst:.2%} "
+          f"(pages x {PAGE_CPU * 1e6:.0f} us, vm_stat of the whole machine).")
+
+
+main()
