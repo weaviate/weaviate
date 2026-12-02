@@ -314,11 +314,7 @@ func (p *Provider) batchUpdateVector(ctx context.Context, objects []*models.Obje
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
 		errs := make(map[int]error, 0)
 		for i, obj := range objects {
-			refObj, lookup, err := p.refVectorizerInput(ctx, obj, class, findObjectFn)
-			if err != nil {
-				errs[i] = fmt.Errorf("update reference vector: %w", err)
-				continue
-			}
+			refObj, lookup := p.refVectorizerInput(ctx, obj, class, findObjectFn)
 			vector, err := refVectorizer.VectorizeObject(ctx, refObj, cfg, lookup)
 			if err != nil {
 				errs[i] = fmt.Errorf("update reference vector: %w", err)
@@ -464,10 +460,7 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 		}
 	} else {
 		refVectorizer := found.(modulecapabilities.ReferenceVectorizer[[]float32])
-		refObj, lookup, err := p.refVectorizerInput(ctx, object, class, findObjectFn)
-		if err != nil {
-			return fmt.Errorf("update reference vector: %w", err)
-		}
+		refObj, lookup := p.refVectorizerInput(ctx, object, class, findObjectFn)
 		vector, err := refVectorizer.VectorizeObject(ctx, refObj, cfg, lookup)
 		if err != nil {
 			return fmt.Errorf("update reference vector: %w", err)
@@ -482,15 +475,21 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 // refVectorizerInput returns the object and lookup a reference vectorizer
 // reads. A beacon without a class can name an object in any collection its
 // property targets, and writing it authorizes only those collections, so the
-// returned object names the first of them that holds the object. Each lookup
-// uses the tenant its collection accepts.
+// returned object names the first of them that holds the object. A beacon whose
+// lookups failed stays without a class, and reading it returns the failure, so
+// only a property the vectorizer reads can fail it. Each lookup uses the tenant
+// its collection accepts.
 func (p *Provider) refVectorizerInput(ctx context.Context, obj *models.Object, class *models.Class,
 	findObjectFn modulecapabilities.FindObjectFn,
-) (*models.Object, modulecapabilities.FindObjectFn, error) {
+) (*models.Object, modulecapabilities.FindObjectFn) {
 	found := map[string]*search.Result{}
+	failed := map[strfmt.UUID]error{}
 	lookup := func(ctx context.Context, className string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, _ string,
 	) (*search.Result, error) {
+		if className == "" {
+			return nil, failed[id]
+		}
 		if res, ok := found[className+"/"+id.String()]; ok {
 			return res, nil
 		}
@@ -518,10 +517,15 @@ func (p *Provider) refVectorizerInput(ctx context.Context, obj *models.Object, c
 				scoped = append(scoped, ref)
 				continue
 			}
+			var lookupErr error
+			resolved := false
 			for _, target := range prop.DataType {
 				res, err := lookup(ctx, target, id, search.SelectProperties{}, additional.Properties{}, "")
 				if err != nil {
-					return nil, nil, err
+					if !errors.Is(err, enterrors.ErrTenantNotFound) && lookupErr == nil {
+						lookupErr = err
+					}
+					continue
 				}
 				if res == nil {
 					continue
@@ -531,7 +535,14 @@ func (p *Provider) refVectorizerInput(ctx context.Context, obj *models.Object, c
 				named.Class = strfmt.URI(target)
 				named.Beacon = strfmt.URI(crossref.NewLocalhost(target, id).String())
 				scoped = append(scoped, &named)
+				resolved = true
 				break
+			}
+			if !resolved && lookupErr != nil {
+				scoped = append(scoped, ref)
+				if failed[id] == nil {
+					failed[id] = lookupErr
+				}
 			}
 		}
 		if scopedProps == nil {
@@ -540,11 +551,13 @@ func (p *Provider) refVectorizerInput(ctx context.Context, obj *models.Object, c
 		scopedProps[prop.Name] = scoped
 	}
 	if scopedProps == nil {
-		return obj, lookup, nil
+		return obj, lookup
 	}
-	scopedObj := *obj
+	// Other vectorizers of obj set its vectors concurrently.
+	var scopedObj models.Object
+	p.lockGuard(func() { scopedObj = *obj })
 	scopedObj.Properties = scopedProps
-	return &scopedObj, lookup, nil
+	return &scopedObj, lookup
 }
 
 func classlessTarget(ref *models.SingleRef) (strfmt.UUID, bool) {
