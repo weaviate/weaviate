@@ -249,8 +249,7 @@ func NewPqMaxPool(defaultCap int) *PqMaxPool {
 	}
 }
 
-// NewPqMaxWithIdPool pools queues built with priorityqueue.NewMaxWithId, for
-// top-k heaps whose tie order must not depend on the scan order.
+// NewPqMaxWithIdPool pools queues built with priorityqueue.NewMaxWithId.
 func NewPqMaxWithIdPool(defaultCap int) *PqMaxPool {
 	return &PqMaxPool{
 		pool: &sync.Pool{

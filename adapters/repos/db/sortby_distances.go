@@ -41,13 +41,9 @@ func newDistancesSorter() *sortObjectsByDistance {
 	return &sortObjectsByDistance{}
 }
 
-// sort orders the hits of several shards by distance and keeps the input
-// order among equal distances. The caller lists the shards in a fixed order,
-// each in the order its index returned, so the merged list is a stable merge:
-// the cut for offset+limit extends the cut for offset, and a paged search
-// never repeats or skips a tied object. Re-sorting ties by any key the shard
-// did not use, such as the uuid, breaks that for the tie partner the shard
-// cut off at the smaller depth.
+// sort orders by distance and keeps the input order among ties. Each shard
+// already cut its hits in its own tie order; re-sorting ties by another key
+// makes a paged search repeat one tied object and skip another.
 func (s *sortObjectsByDistance) sort(objects []*storobj.Object, distances []float32) ([]*storobj.Object, []float32) {
 	sbd := &sortByDistances{objects, distances}
 	sort.Stable(sbd)

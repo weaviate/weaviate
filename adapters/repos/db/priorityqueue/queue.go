@@ -70,10 +70,7 @@ func NewMinWithIdAscending[T supportedValueType](capacity int) *Queue[T] {
 	}
 }
 
-// NewMaxWithId pops the largest distance first and breaks exact distance ties
-// by descending ID. A top-k heap built on it holds the k smallest (distance,
-// ID) pairs whatever the insertion order, and draining it from the back
-// yields them in ascending (distance, ID) order.
+// NewMaxWithId pops the largest distance first and breaks ties by descending ID.
 func NewMaxWithId[T supportedValueType](capacity int) *Queue[T] {
 	return &Queue[T]{
 		items: make([]Item[T], 0, capacity),

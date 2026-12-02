@@ -43,10 +43,7 @@ func newPools(maxConnectionsLayerZero int, initialVisitedListPoolSize int) *pool
 				return make([]priorityqueue.Item[uint64], 0, maxConnectionsLayerZero)
 			},
 		},
-		pqHeuristic: newPqMinWithIndexPool(maxConnectionsLayerZero),
-		// ties on distance are broken by id, so the top-k a search keeps and
-		// the order it returns them in do not depend on which goroutine or
-		// graph walk reached a tied node first
+		pqHeuristic:       newPqMinWithIndexPool(maxConnectionsLayerZero),
 		pqResults:         common.NewPqMaxWithIdPool(maxConnectionsLayerZero),
 		pqCandidates:      newPqMinPool(maxConnectionsLayerZero),
 		tempVectors:       common.NewTempVectorsPool(),

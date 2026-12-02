@@ -3347,10 +3347,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	eg.SetLimit(_NUMCPU*2 + 1)
 	m := &sync.Mutex{}
 
-	// every shard's hits go to a slot in sorted shard-name order, not in the
-	// order the searches finish, so the merge below orders equal distances the
-	// same way on every request and a paged search stays consistent. The
-	// executor runs one search per shard, so each slot is written once.
+	// one slot per shard in sorted name order, so ties merge the same way on
+	// every request
 	shardNames := slices.Sorted(slices.Values(readPlan.Shards()))
 	shardSlot := make(map[string]int, len(shardNames))
 	for slot, name := range shardNames {

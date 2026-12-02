@@ -786,8 +786,6 @@ func (index *flat) insertToHeap(heap *priorityqueue.Queue[any],
 		heap.Insert(id, distance)
 		return
 	}
-	// the heap keeps the smallest (distance, id) pairs, so a search for k
-	// hits is a prefix of a search for k+1 hits even among exact ties
 	top := heap.Top()
 	if top.Dist > distance || (top.Dist == distance && top.ID > id) {
 		heap.Pop()

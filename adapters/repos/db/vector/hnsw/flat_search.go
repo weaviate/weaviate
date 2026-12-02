@@ -169,9 +169,6 @@ func (h *hnsw) scoreCandidates(ctx context.Context, candidates []uint64, limit i
 ) (*priorityqueue.Queue[any], error) {
 	workers := concurrency.NumWorkers(ctx, len(candidates), h.flatSearchConcurrency)
 	aggregateMu := &sync.Mutex{}
-	// the heaps keep the limit smallest (distance, id) pairs, so the result
-	// does not depend on which worker finishes first and a search for limit
-	// hits is a prefix of a search for limit+1
 	results := priorityqueue.NewMaxWithId[any](limit)
 
 	eg := enterrors.NewErrorGroupWrapper(h.logger)
@@ -206,8 +203,6 @@ func (h *hnsw) scoreCandidates(ctx context.Context, candidates []uint64, limit i
 	return results, nil
 }
 
-// addResult keeps the limit smallest (distance, id) pairs in results, which
-// must order by (distance, id) as well.
 func addResult(results *priorityqueue.Queue[any], id uint64, dist float32, limit int) {
 	if results.Len() < limit {
 		results.Insert(id, dist)

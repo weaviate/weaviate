@@ -34,8 +34,6 @@ func (h *HFresh) flatSearch(ctx context.Context, queryVector []float32, k int,
 	allowList helpers.AllowList,
 ) ([]uint64, []float32, error) {
 	aggregateMu := &sync.Mutex{}
-	// the heaps keep the k smallest (distance, id) pairs, so a search for k
-	// hits is a prefix of a search for k+1 whatever the scan order
 	results := priorityqueue.NewMaxWithId[any](k)
 
 	beforeIter := time.Now()
@@ -154,8 +152,6 @@ func (h *HFresh) distToNode(ctx context.Context, node uint64, vecB []float32, sl
 	return h.distancer.distancer.SingleDist(vecA, vecB)
 }
 
-// addResult keeps the limit smallest (distance, id) pairs in results, which
-// must order by (distance, id) as well.
 func addResult(results *priorityqueue.Queue[any], id uint64, dist float32, limit int) {
 	if results.Len() < limit {
 		results.Insert(id, dist)
