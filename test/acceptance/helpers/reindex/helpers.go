@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/models"
@@ -618,6 +620,22 @@ func GetFirstShardName(t *testing.T, restURI, collection string) string {
 		}
 	}
 	return ""
+}
+
+// AwaitNoScanScratch exists because a backup that flushes a cancelled scan's scratch while it is deleted fails.
+func AwaitNoScanScratch(t *testing.T, node *docker.DockerContainer, collection string) {
+	t.Helper()
+	list := fmt.Sprintf("ls -d /data/%s/*/lsm/*.build 2>/dev/null; echo listed", strings.ToLower(collection))
+	require.EventuallyWithTf(t, func(c *assert.CollectT) {
+		_, out, err := node.Container().Exec(context.Background(), []string{"sh", "-c", list}, tcexec.Multiplexed())
+		if !assert.NoError(c, err) {
+			return
+		}
+		got, err := io.ReadAll(out)
+		if assert.NoError(c, err) {
+			assert.Equal(c, "listed", strings.TrimSpace(string(got)))
+		}
+	}, 2*time.Minute, 500*time.Millisecond, "scan scratch of %s left on %s", collection, node.Name())
 }
 
 // BoolPtr returns a pointer to its bool argument.

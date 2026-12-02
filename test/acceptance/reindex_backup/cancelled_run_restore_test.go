@@ -97,11 +97,15 @@ func TestCancelledRunSurvivesBackupRestore(t *testing.T) {
 	}, 2*time.Minute, 100*time.Millisecond, "the small tenant must switch")
 	require.Equal(t, "CANCELLED", reindexhelpers.CancelIndex(t, restURI, className, "text", "searchable").Status)
 	requireCounts("after the cancel")
+	reindexhelpers.AwaitNoScanScratch(t, compose.GetWeaviate(), className)
 
 	const backupID = "reindex-backup-cancelled-run"
 	_, err = helper.CreateBackup(t, helper.DefaultBackupConfig(), className, "filesystem", backupID)
 	require.NoError(t, err)
 	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithDeadline(2*time.Minute))
+	status, err := helper.CreateBackupStatus(t, "filesystem", backupID, "", "")
+	require.NoError(t, err)
+	require.Equal(t, "SUCCESS", *status.Payload.Status, status.Payload.Error)
 	helper.DeleteClass(t, className)
 	_, err = helper.RestoreBackup(t, helper.DefaultRestoreConfig(), className, "filesystem", backupID, nil, false)
 	require.NoError(t, err)

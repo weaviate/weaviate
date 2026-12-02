@@ -178,6 +178,9 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 
 	terminalStatus := awaitTaskTerminal(t, uri, wonTaskID, cancelTimeout)
 	t.Logf("cancelled task %s reached %s", wonTaskID, terminalStatus)
+	for nodeIdx := 1; nodeIdx <= 3; nodeIdx++ {
+		reindexhelpers.AwaitNoScanScratch(t, compose.GetWeaviateNode(nodeIdx), className)
+	}
 
 	// Backup must succeed. canCommit refuses while any in-flight tracker
 	// is present, so a green backup here proves the inflight registration
