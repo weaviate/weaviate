@@ -195,6 +195,68 @@ type growHealStats struct {
 	OfferTime time.Duration `json:"offerNs"`
 	ApplyTime time.Duration `json:"applyNs"`
 
+	// The work of the blocks by kind, for a diagnosis of the CPU a vector
+	// (heal1m/diag of the experiments), the blocks dropped too unless told:
+	// what a reader divides by the recent vectors settled. A block of the
+	// votes is of the kind of the centroids (a seed).
+	//
+	// The seeds picked, those whose votes ended without a block because the
+	// seed was retired (stale) or was not open any more (gone); the blocks
+	// dropped, by kind, and those of them dropped at their apply; the
+	// completions that found nobody badly covered, and those that waited in
+	// line again for their postings.
+	SeedPicks          int64 `json:"seedPicks"`
+	VoteStale          int64 `json:"voteStale"`
+	VoteGone           int64 `json:"voteGone"`
+	AbortedSeedBlocks  int64 `json:"abortedSeedBlocks"`
+	AbortedCompletions int64 `json:"abortedCompletions"`
+	AbortedAtApply     int64 `json:"abortedAtApply"`
+	CompleteNoneBad    int64 `json:"completeNoneBadlyCovered"`
+	CompleteRequeued   int64 `json:"completeRequeued"`
+	// The postings a block of a seed loaded and their members, and the
+	// members the completions loaded (their postings are CompleteLoads).
+	SeedPostingsLoaded    int64 `json:"seedPostingsLoaded"`
+	SeedMembersLoaded     int64 `json:"seedMembersLoaded"`
+	CompleteMembersLoaded int64 `json:"completeMembersLoaded"`
+	// Who ranked: the recent vectors of a block of a seed, those of them of
+	// the seed, those of the blocks applied, and the badly covered of a
+	// completion; the candidates they kept; and the estimators made for them
+	// and those kept from a crossing before (healConfig.keepEstimators).
+	SeedRanked        int64 `json:"seedRanked"`
+	SeedRankedOfSeed  int64 `json:"seedRankedOfSeed"`
+	SeedRankedApplied int64 `json:"seedRankedApplied"`
+	CompleteRanked    int64 `json:"completeRanked"`
+	Kept              int64 `json:"candidatesKept"`
+	EstimatorsMade    int64 `json:"estimatorsMade"`
+	EstimatorsReused  int64 `json:"estimatorsReused"`
+	// The distances by code of the completions (of CodeDistances), and the
+	// distances of two centroids the order of the votes took. The exact
+	// distances (ExactDistances) by where: the offers of a crossing, the
+	// flush of the deposits of a seed that settles, and the completions.
+	CompleteCodeDistances int64 `json:"completeCodeDistances"`
+	VoteCentroidDistances int64 `json:"voteCentroidDistances"`
+	OfferExact            int64 `json:"offerExactDistances"`
+	FlushExact            int64 `json:"flushExactDistances"`
+	CompleteExact         int64 `json:"completeExactDistances"`
+	// The reads of the store by kind: the rows of members (of the blocks and
+	// of the seeds of the votes) and of edges (RowsRead, apart), and the
+	// exact vectors (VectorsRead) by what for: to rank, for the offers, for
+	// the flush of the deposits, and to detect the badly covered.
+	MemberRowReads    growIO `json:"memberRowReads"`
+	EdgeRowReads      growIO `json:"edgeRowReads"`
+	VectorReadsRank   growIO `json:"vectorReadsToRank"`
+	VectorReadsOffer  growIO `json:"vectorReadsToOffer"`
+	VectorReadsFlush  growIO `json:"vectorReadsToFlush"`
+	VectorReadsDetect growIO `json:"vectorReadsToDetect"`
+	// EdgesWritten is the entries of the lists the blocks applied wrote
+	// (ListsWritten).
+	EdgesWritten int64 `json:"edgesWritten"`
+
+	// Workers is what the workers and the callers that cross blocks counted
+	// of themselves (grow_heal_timing.go): not of the blocks, and filled by
+	// Persistent.healStats.
+	Workers healWorkerStats `json:"workers"`
+
 	// The brake (grow_heal_brake.go): the callers that waited for it and how
 	// long in all, the blocks crossed by callers that waited with no worker
 	// to wait for, the vectors let in past B because nothing could heal, and
@@ -292,6 +354,36 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.RankTime += o.RankTime
 	s.OfferTime += o.OfferTime
 	s.ApplyTime += o.ApplyTime
+	s.SeedPicks += o.SeedPicks
+	s.VoteStale += o.VoteStale
+	s.VoteGone += o.VoteGone
+	s.AbortedSeedBlocks += o.AbortedSeedBlocks
+	s.AbortedCompletions += o.AbortedCompletions
+	s.AbortedAtApply += o.AbortedAtApply
+	s.CompleteNoneBad += o.CompleteNoneBad
+	s.CompleteRequeued += o.CompleteRequeued
+	s.SeedPostingsLoaded += o.SeedPostingsLoaded
+	s.SeedMembersLoaded += o.SeedMembersLoaded
+	s.CompleteMembersLoaded += o.CompleteMembersLoaded
+	s.SeedRanked += o.SeedRanked
+	s.SeedRankedOfSeed += o.SeedRankedOfSeed
+	s.SeedRankedApplied += o.SeedRankedApplied
+	s.CompleteRanked += o.CompleteRanked
+	s.Kept += o.Kept
+	s.EstimatorsMade += o.EstimatorsMade
+	s.EstimatorsReused += o.EstimatorsReused
+	s.CompleteCodeDistances += o.CompleteCodeDistances
+	s.VoteCentroidDistances += o.VoteCentroidDistances
+	s.OfferExact += o.OfferExact
+	s.FlushExact += o.FlushExact
+	s.CompleteExact += o.CompleteExact
+	s.MemberRowReads.add(int(o.MemberRowReads.N), int(o.MemberRowReads.Bytes))
+	s.EdgeRowReads.add(int(o.EdgeRowReads.N), int(o.EdgeRowReads.Bytes))
+	s.VectorReadsRank.add(int(o.VectorReadsRank.N), int(o.VectorReadsRank.Bytes))
+	s.VectorReadsOffer.add(int(o.VectorReadsOffer.N), int(o.VectorReadsOffer.Bytes))
+	s.VectorReadsFlush.add(int(o.VectorReadsFlush.N), int(o.VectorReadsFlush.Bytes))
+	s.VectorReadsDetect.add(int(o.VectorReadsDetect.N), int(o.VectorReadsDetect.Bytes))
+	s.EdgesWritten += o.EdgesWritten
 }
 
 // healRecord is what a query handed over: the postings its search loaded

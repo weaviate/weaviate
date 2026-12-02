@@ -149,17 +149,21 @@ func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
 // (compose). A seed whose last votes would choose a posting that is in a
 // block in flight waits, and the next one by the policy is looked at; with
 // loose, those are passed over instead. The caller holds what a search holds.
-func (h *growHeal) pickVotes(ctx context.Context) (*healBlock, error) {
+func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock, error) {
 	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
 		return nil, nil
 	}
 	clock := time.Now()
 	var stats growHealStats
+	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
+	timed.lap(healWaitPick)
 	defer func() {
 		h.pickMu.Unlock()
 		stats.PickTime = time.Since(clock)
+		timed.lap(healComputeHeld)
 		h.statsMu.Lock()
+		timed.lap(healWaitStats)
 		h.stats.add(&stats)
 		h.statsMu.Unlock()
 	}()
@@ -183,6 +187,7 @@ func (h *growHeal) pickVotes(ctx context.Context) (*healBlock, error) {
 		b.posts = append(b.posts, seed)
 		b.voting = true
 		h.busy[seed] = struct{}{}
+		stats.SeedPicks++
 		return b, nil
 	}
 	return nil, nil
@@ -231,10 +236,14 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	seed := b.posts[0]
 	if !b.voteStarted {
 		b.voteStarted = true
-		if err := g.fetchMembers(seed, &b.dp); err != nil {
+		b.clock.lap(healComputeHeld)
+		err = g.fetchMembers(seed, &b.dp)
+		b.clock.lap(healStoreRead)
+		if err != nil {
 			return false, err
 		}
 		b.stats.RowsRead.add(1, b.dp.bytes[diskBlockMembers])
+		b.stats.MemberRowReads.add(1, b.dp.bytes[diskBlockMembers])
 		b.voters = b.voters[:0]
 		for _, docID := range b.dp.docIDs {
 			if g.holds(docID) && h.state[docID]&healRecentBit != 0 {
@@ -261,6 +270,9 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		}
 	}
+	// The rows are timed together, with what little is done with each: a
+	// mark a hold, not one a row.
+	b.clock.lap(healComputeHeld)
 	for ; rows > 0 && b.voteRead < len(b.voteRows); rows-- {
 		q := b.voteRows[b.voteRead]
 		b.voteRead++
@@ -269,6 +281,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		}
 		row, ids, lists, err := g.readEdges(q)
 		if err != nil {
+			b.clock.lap(healStoreRead)
 			return false, err
 		}
 		b.stats.VoteRows.add(1, len(row))
@@ -278,6 +291,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		}
 	}
+	b.clock.lap(healStoreRead)
 	if b.voteRead < len(b.voteRows) {
 		return false, nil
 	}
@@ -319,7 +333,9 @@ func (b *healBlock) voteSeenHas(q uint32) bool {
 func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 	g := h.g
 	clock := time.Now()
+	b.clock.lap(healComputeHeld)
 	h.pickMu.Lock()
+	b.clock.lap(healWaitPick)
 	defer func() {
 		h.pickMu.Unlock()
 		b.stats.PickTime += time.Since(clock)
@@ -363,6 +379,7 @@ func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 				return errors.Wrapf(err, "the centroid of posting %d", q)
 			}
 			v.dist = healSquaredL2(centroid, other)
+			b.stats.VoteCentroidDistances++
 		}
 		votes = append(votes, v)
 	}

@@ -168,6 +168,10 @@ type Persistent struct {
 	// healedInLine the blocks crossed by callers that waited for its brake.
 	healWorkers  atomic.Int32
 	healedInLine atomic.Int64
+	// healRun is what the workers and the callers that cross blocks count of
+	// themselves, with the split of their wall time when it is on
+	// (grow_heal_timing.go).
+	healRun healRunCounts
 }
 
 const (
@@ -1547,11 +1551,24 @@ func (p *Persistent) PostStartup(ctx context.Context) {}
 // the logs of its buckets, the log of the centroid graph and its meta. It
 // does not wait for any of it to reach the disk.
 func (p *Persistent) Flush() error {
+	return p.flush(healFlushOther, nil)
+}
+
+// flush is Flush, counted by who called it, with the wait for writeMu and
+// the sync on the clock of a worker or a caller of the healing, if timed.
+func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
+	p.healRun.flushes[from].Add(1)
+	clock.lap(healComputeFree)
 	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	clock.lap(healWaitFlushMu)
+	defer func() {
+		p.writeMu.Unlock()
+		clock.lap(healFlushSync)
+	}()
 	if p.closed || p.failed != nil || !p.dirty {
 		return nil
 	}
+	p.healRun.syncs[from].Add(1)
 	if p.staging != nil {
 		if err := p.staging.WriteWAL(); err != nil {
 			return errors.Wrap(err, "write the log of the vectors kept aside")

@@ -224,6 +224,55 @@ type healBlock struct {
 	dp    diskPosting
 	raw   []byte
 	top   topK
+
+	// clock is the clock of whoever crosses the block, nil when the healing
+	// is not timed (grow_heal_timing.go), and readFor what the exact vectors
+	// readSome reads next are for (healReadFor).
+	clock   *healClock
+	readFor healReadFor
+}
+
+// healReadFor is what the exact vectors a block reads are for: its counts
+// of them by what for.
+type healReadFor uint8
+
+const (
+	// healReadToRank are the vectors of those that rank, read before they
+	// rank; healReadToOffer those read once they ranked, for the exact
+	// comparisons of the offers; healReadToFlush those of a seed that
+	// settles and of its deposits.
+	healReadToRank healReadFor = iota
+	healReadToOffer
+	healReadToFlush
+)
+
+// vectorReads returns the count of the exact vectors read for what readFor
+// tells.
+func (b *healBlock) vectorReads() *growIO {
+	switch b.readFor {
+	case healReadToOffer:
+		return &b.stats.VectorReadsOffer
+	case healReadToFlush:
+		return &b.stats.VectorReadsFlush
+	default:
+		return &b.stats.VectorReadsRank
+	}
+}
+
+// aborted counts the block as dropped, by its kind, and whether it was at
+// its apply.
+func (b *healBlock) aborted(atApply bool) {
+	b.stats.BlocksAborted++
+	switch b.kind {
+	case healByCentroid:
+		b.stats.AbortedSeedBlocks++
+	case healByCompletion:
+		b.stats.AbortedCompletions++
+	case healByQuery, healByOwn:
+	}
+	if atApply {
+		b.stats.AbortedAtApply++
+	}
 }
 
 // reset empties the block for another crossing.
@@ -264,6 +313,7 @@ func (b *healBlock) reset() {
 	b.task = nil
 	b.scanStart, b.scanPosts = b.scanStart[:0], b.scanPosts[:0]
 	b.stats = growHealStats{}
+	b.clock, b.readFor = nil, healReadToRank
 }
 
 // newBlock returns an empty block of the given kind, with what its crossing
@@ -438,17 +488,21 @@ func (h *growHeal) nextOf(ctx context.Context, p uint32, hp *healPosting, k int,
 // waits for a block in flight. The seed is the first open posting by the
 // policy, and its block the seed and the next postings it crosses with. The
 // caller holds what a search holds.
-func (h *growHeal) pick(ctx context.Context) (*healBlock, error) {
+func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, error) {
 	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
 		return nil, nil
 	}
 	clock := time.Now()
 	var stats growHealStats
+	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
+	timed.lap(healWaitPick)
 	defer func() {
 		h.pickMu.Unlock()
 		stats.PickTime = time.Since(clock)
+		timed.lap(healComputeHeld)
 		h.statsMu.Lock()
+		timed.lap(healWaitStats)
 		h.stats.add(&stats)
 		h.statsMu.Unlock()
 	}()
@@ -477,6 +531,7 @@ func (h *growHeal) pick(ctx context.Context) (*healBlock, error) {
 		for _, p := range b.posts {
 			h.busy[p] = struct{}{}
 		}
+		stats.SeedPicks++
 		return b, nil
 	}
 	return nil, nil
@@ -619,6 +674,7 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 	for ; postings > 0 && b.loaded < len(b.posts); postings-- {
 		j, p := b.loaded, b.posts[b.loaded]
 		dp.bytes = [3]int{}
+		b.clock.lap(healComputeHeld)
 		if err := g.fetchMembers(p, dp); err != nil {
 			return false, err
 		}
@@ -628,8 +684,19 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 		if err := g.joinLists(p, dp); err != nil {
 			return false, err
 		}
+		b.clock.lap(healStoreRead)
 		b.stats.PostingsLoaded++
 		b.stats.RowsRead.add(2, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
+		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+		b.stats.EdgeRowReads.add(1, dp.bytes[diskBlockEdges])
+		switch b.kind {
+		case healByCentroid:
+			b.stats.SeedPostingsLoaded++
+			b.stats.SeedMembersLoaded += int64(len(dp.docIDs))
+		case healByCompletion:
+			b.stats.CompleteMembersLoaded += int64(len(dp.docIDs))
+		case healByQuery, healByOwn:
+		}
 		b.codes = append(b.codes, dp.codes...)
 		for i, docID := range dp.docIDs {
 			state := h.state[docID]
@@ -729,8 +796,14 @@ func (b *healBlock) prepare() {
 				continue
 			case flag&healIsRecent != 0:
 				b.flag[place] |= healRanks
-				if !centroid {
+				switch {
+				case !centroid:
 					b.stats.DemandRecent++
+				case j == 0:
+					b.stats.SeedRanked++
+					b.stats.SeedRankedOfSeed++
+				default:
+					b.stats.SeedRanked++
 				}
 			case !centroid && state&healTriedBit == 0 && healBadly(len(b.list(place)), healHoles(state)):
 				b.flag[place] |= healRanks | healIsBad
@@ -752,7 +825,14 @@ func (b *healBlock) prepare() {
 func (b *healBlock) readSome(reads int) (done bool, err error) {
 	g := b.h.g
 	clock := time.Now()
-	defer func() { b.stats.LoadTime += time.Since(clock) }()
+	// The reads are timed whole, with what little it does next to them: a
+	// mark a hold, not one a vector.
+	b.clock.lap(healComputeHeld)
+	defer func() {
+		b.stats.LoadTime += time.Since(clock)
+		b.clock.lap(healStoreRead)
+	}()
+	counted := b.vectorReads()
 	for ; reads > 0 && b.vectorsRead < len(b.wantVectors); reads-- {
 		place := b.wantVectors[b.vectorsRead]
 		at := len(b.vectors)
@@ -763,6 +843,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		b.vecAt[place] = int32(at)
 		b.vectorsRead++
 		b.stats.VectorsRead.add(1, 4*b.dims)
+		counted.add(1, 4*b.dims)
 	}
 	for ; reads > 0 && b.listsRead < len(b.wantLists); reads-- {
 		place := b.wantLists[b.listsRead]
@@ -803,6 +884,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		b.extraAt[docID] = int32(at)
 		b.extrasRead++
 		b.stats.VectorsRead.add(1, 4*b.dims)
+		b.stats.VectorReadsFlush.add(1, 4*b.dims)
 	}
 	return b.vectorsRead == len(b.wantVectors) && b.listsRead == len(b.wantLists) && b.extrasRead == len(b.extraIDs), nil
 }
@@ -867,7 +949,13 @@ func (b *healBlock) scanPosting(ranker codeEstimator, la int32, t int) error {
 // go to. It reads nothing of the index.
 func (b *healBlock) rank() error {
 	clock := time.Now()
-	defer func() { b.stats.RankTime += time.Since(clock) }()
+	codeDistances := b.stats.CodeDistances
+	defer func() {
+		b.stats.RankTime += time.Since(clock)
+		if b.kind == healByCompletion {
+			b.stats.CompleteCodeDistances += b.stats.CodeDistances - codeDistances
+		}
+	}()
 	centroid := b.kind == healByCentroid
 	byCode := b.byCode()
 	keeps := b.h.cfg.keeps()
@@ -876,6 +964,7 @@ func (b *healBlock) rank() error {
 		j := int(b.post[la])
 		ranker := b.est[la]
 		if ranker == nil {
+			b.stats.EstimatorsMade++
 			var vector []float32
 			if b.kernel.vectors() {
 				vector = b.vector(la)
@@ -890,6 +979,8 @@ func (b *healBlock) rank() error {
 			} else {
 				ranker = b.kernel.ranker(b.scan, vector, b.code(la))
 			}
+		} else {
+			b.stats.EstimatorsReused++
 		}
 		b.top.reset(b.keep)
 		switch {
@@ -913,6 +1004,7 @@ func (b *healBlock) rank() error {
 				}
 			}
 		}
+		b.stats.Kept += int64(len(b.top.items))
 		for _, candidate := range b.top.items {
 			lb := int32(candidate.id)
 			b.kept = append(b.kept, lb)
@@ -1043,6 +1135,7 @@ func (b *healBlock) offerByCode() error {
 					return errors.Wrapf(err, "the distance from doc %d to doc %d", b.doc[lb], b.doc[la])
 				}
 				b.stats.ExactDistances++
+				b.stats.OfferExact++
 				filled := work.filled
 				if work.offerAt(b.doc[la], dc, dist, b.limit) {
 					b.stats.EnteredOld++
@@ -1156,6 +1249,7 @@ func (b *healBlock) flush() error {
 				return errors.Wrapf(err, "the distance from doc %d to doc %d", b.doc[place], u)
 			}
 			b.stats.ExactDistances++
+			b.stats.FlushExact++
 			list.offer(u, dist, b.limit)
 		}
 		edges := &healList{ids: list.ids[:0], dists: list.dists[:0]}
@@ -1218,6 +1312,7 @@ func (b *healBlock) offer() error {
 				return errors.Wrapf(err, "the distance from doc %d to doc %d", b.doc[la], b.doc[lb])
 			}
 			b.stats.ExactDistances++
+			b.stats.OfferExact++
 			same := b.post[lb] == j
 			b.give(la, lb, dist, same)
 			b.give(lb, la, dist, same)
@@ -1234,7 +1329,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	clock := time.Now()
 	defer func() { b.stats.ApplyTime += time.Since(clock) }()
 	if b.stale() || b.marked() {
-		b.stats.BlocksAborted++
+		b.aborted(true)
 		return false, nil
 	}
 	pending, rows, rowDists := g.stats.PendingLog, g.stats.RowWrites, g.stats.RowDists
@@ -1246,6 +1341,9 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	// because what waits is past its budget have the quota of one.
 	g.beginHold()
 	err = g.step(func() error { return h.write(b) })
+	// From the rows written once due (write) to the end of the step: its
+	// record in the journal and its writes handed to the store.
+	b.clock.lap(healWriteStore)
 	g.endHold()
 	if err != nil {
 		return false, err
@@ -1255,6 +1353,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	switch b.kind {
 	case healByCentroid:
 		b.stats.CentroidBlocks++
+		b.stats.SeedRankedApplied += int64(len(b.rankers))
 	case healByQuery:
 		b.stats.QueryBlocks++
 	case healByOwn:
@@ -1355,6 +1454,7 @@ func (h *growHeal) write(b *healBlock) error {
 			}
 			written = true
 			b.stats.ListsWritten.add(1, 1+8*len(list))
+			b.stats.EdgesWritten += int64(len(list))
 		}
 		if written {
 			g.listSeq[p] = g.seq
@@ -1403,6 +1503,7 @@ func (h *growHeal) write(b *healBlock) error {
 	if err != nil {
 		return err
 	}
+	b.clock.lap(healWriteRest)
 	return g.edgeStore.settle()
 }
 
@@ -1560,7 +1661,10 @@ func (h *growHeal) demanded(b *healBlock) error {
 // wait, where one that is healed is passed over, and what the block counted
 // is added to the counts.
 func (h *growHeal) done(b *healBlock) {
+	clock := b.clock
+	clock.lap(healComputeFree)
 	h.pickMu.Lock()
+	clock.lap(healWaitPick)
 	for _, p := range b.posts {
 		delete(h.busy, p)
 	}
@@ -1568,7 +1672,9 @@ func (h *growHeal) done(b *healBlock) {
 		h.line = append(h.line, b.own)
 	}
 	h.pickMu.Unlock()
+	clock.lap(healComputeFree)
 	h.statsMu.Lock()
+	clock.lap(healWaitStats)
 	h.stats.add(&b.stats)
 	h.statsMu.Unlock()
 	h.blocks.Put(b)
@@ -1587,15 +1693,15 @@ func healDirect(do func() error) error { return do() }
 // centroids, or a search of the worker's own where those are on: in turns,
 // each taking the place of the other when it has nothing. The caller holds
 // what a search holds.
-func (h *growHeal) pickAny(ctx context.Context) (*healBlock, error) {
-	if b := h.pickCompletion(); b != nil {
+func (h *growHeal) pickAny(ctx context.Context, clock *healClock) (*healBlock, error) {
+	if b := h.pickCompletion(clock); b != nil {
 		return b, nil
 	}
 	if b := h.pickRecord(); b != nil {
 		return b, nil
 	}
 	if !h.cfg.demandSearches {
-		return h.pickSeed(ctx)
+		return h.pickSeed(ctx, clock)
 	}
 	h.pickMu.Lock()
 	h.turn++
@@ -1605,9 +1711,9 @@ func (h *growHeal) pickAny(ctx context.Context) (*healBlock, error) {
 		if b, err := h.pickOwn(ctx); b != nil || err != nil {
 			return b, err
 		}
-		return h.pickSeed(ctx)
+		return h.pickSeed(ctx, clock)
 	}
-	if b, err := h.pickSeed(ctx); b != nil || err != nil {
+	if b, err := h.pickSeed(ctx, clock); b != nil || err != nil {
 		return b, err
 	}
 	return h.pickOwn(ctx)
@@ -1615,11 +1721,11 @@ func (h *growHeal) pickAny(ctx context.Context) (*healBlock, error) {
 
 // pickSeed returns the next block of a seed: of the votes in the form that
 // worked, of the centroids in the first one.
-func (h *growHeal) pickSeed(ctx context.Context) (*healBlock, error) {
+func (h *growHeal) pickSeed(ctx context.Context, clock *healClock) (*healBlock, error) {
 	if h.cfg.votes() {
-		return h.pickVotes(ctx)
+		return h.pickVotes(ctx, clock)
 	}
-	return h.pick(ctx)
+	return h.pick(ctx, clock)
 }
 
 // run takes one block from its pick to its apply, and tells whether there
@@ -1630,23 +1736,32 @@ func (h *growHeal) pickSeed(ctx context.Context) (*healBlock, error) {
 // one whose hold fails; a completion dropped so waits in line again, to be
 // found from the start.
 func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, err error) {
+	return h.runClocked(ctx, read, write, nil)
+}
+
+// runClocked is run, with what the block does between and within its holds
+// on the given clock (grow_heal_timing.go): nil measures nothing.
+func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *healClock) (worked bool, err error) {
 	var b *healBlock
 	err = read(func() (err error) {
-		b, err = h.pickAny(ctx)
+		b, err = h.pickAny(ctx, clock)
 		return err
 	})
 	if err != nil || b == nil {
 		return false, err
 	}
+	b.clock = clock
 	task, completed := b.task, false
 	defer func() {
 		if task != nil {
+			clock.lap(healComputeFree)
 			if completed {
 				h.completed(task)
 			} else {
 				// Not done, whatever stopped it: found again from the start.
 				h.requeueCompletion(task, false)
 			}
+			clock.lap(healWaitPick)
 		}
 		h.done(b)
 	}()
@@ -1680,7 +1795,12 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 			return false, err
 		}
 		if stale || b.gone || b.waited {
-			if b.waited {
+			switch {
+			case stale:
+				b.stats.VoteStale++
+			case b.gone:
+				b.stats.VoteGone++
+			default:
 				b.stats.VoteWaits++
 			}
 			return true, nil
@@ -1702,12 +1822,15 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 		}
 		if len(task.bad) == 0 {
 			// Nobody of it is badly covered.
+			b.stats.CompleteNoneBad++
 			completed = true
 			return true, nil
 		}
 		claimed := false
 		if err := read(func() error {
+			clock.lap(healComputeHeld)
 			h.pickMu.Lock()
+			clock.lap(healWaitPick)
 			defer h.pickMu.Unlock()
 			if claimed = !h.anyBusy(task.posts); claimed {
 				h.claimCompletion(b)
@@ -1718,7 +1841,10 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 		}
 		if !claimed {
 			// It waits in line, with what was found, for its postings.
+			b.stats.CompleteRequeued++
+			clock.lap(healComputeFree)
 			h.requeueCompletion(task, true)
+			clock.lap(healWaitPick)
 			task = nil
 			return true, nil
 		}
@@ -1746,11 +1872,13 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 			return true, nil
 		}
 		if err == nil {
+			b.readFor = healReadToRank
 			stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) })
 		}
 	}
 	if err == nil && !stale {
 		if err = b.rank(); err == nil {
+			b.readFor = healReadToOffer
 			stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) })
 		}
 	}
@@ -1758,13 +1886,14 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 	if err == nil && !stale && byCode {
 		// Which old lists take an offer by code, and their exact vectors.
 		b.decide()
+		b.readFor = healReadToOffer
 		stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) })
 	}
 	if err != nil {
 		return false, err
 	}
 	if stale {
-		b.stats.BlocksAborted++
+		b.aborted(false)
 		return true, nil
 	}
 	switch {
@@ -1788,6 +1917,7 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 			return true, nil
 		})
 		if err == nil && !stale && b.settling {
+			b.readFor = healReadToFlush
 			if stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) }); err == nil && !stale {
 				err = b.flush()
 			}
@@ -1796,7 +1926,7 @@ func (h *growHeal) run(ctx context.Context, read, write healHold) (worked bool, 
 			return false, err
 		}
 		if stale {
-			b.stats.BlocksAborted++
+			b.aborted(false)
 			return true, nil
 		}
 	}

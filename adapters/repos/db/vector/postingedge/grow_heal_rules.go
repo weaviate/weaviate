@@ -205,6 +205,11 @@ type healConfig struct {
 	// crosses one itself, healBrakeStall otherwise: for the tests too.
 	beforeApply func(ctx context.Context)
 	brakeStall  time.Duration
+	// timing has the workers, and the callers that cross blocks themselves,
+	// split their wall time by what they wait for and do
+	// (grow_heal_timing.go), for a diagnosis: off by default, when nothing
+	// is measured.
+	timing bool
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.

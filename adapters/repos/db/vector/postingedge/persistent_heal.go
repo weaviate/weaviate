@@ -61,26 +61,47 @@ var errHealStopped = errors.New("the index is not there to be healed")
 // that fails halfway stops the index, as that of an insert does. The caller
 // holds none of the locks of the index.
 func (p *Persistent) healStep(ctx context.Context) (bool, error) {
+	return p.healStepClocked(ctx, nil)
+}
+
+// healStepClocked is healStep, with the wall time of its holds and of what
+// runs between them on the given clock (grow_heal_timing.go): nil measures
+// nothing. What the step measured is the caller's to commit.
+func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (bool, error) {
+	clock.lap(healComputeFree)
 	p.mu.RLock()
+	clock.lap(healWaitRead)
 	g := p.g
 	on := !p.closed && p.failed == nil && g != nil && g.heal != nil
 	p.mu.RUnlock()
+	clock.lap(healComputeHeld)
 	if !on {
 		return false, nil
 	}
 	read := func(do func() error) error {
+		clock.lap(healComputeFree)
 		p.mu.RLock()
-		defer p.mu.RUnlock()
+		clock.lap(healWaitRead)
+		defer func() {
+			p.mu.RUnlock()
+			clock.lap(healComputeHeld)
+		}()
 		if p.closed || p.failed != nil || p.g != g {
 			return errHealStopped
 		}
 		return do()
 	}
 	write := func(do func() error) error {
+		clock.lap(healComputeFree)
 		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		clock.lap(healWaitWriteMu)
 		p.mu.Lock()
-		defer p.mu.Unlock()
+		clock.lap(healWaitWriteLock)
+		defer func() {
+			p.mu.Unlock()
+			p.writeMu.Unlock()
+			clock.lap(healWriteRest)
+		}()
 		if p.closed || p.failed != nil || p.g != g {
 			return errHealStopped
 		}
@@ -92,7 +113,8 @@ func (p *Persistent) healStep(ctx context.Context) (bool, error) {
 		p.dirty = true
 		return nil
 	}
-	worked, err := g.heal.run(ctx, read, write)
+	worked, err := g.heal.runClocked(ctx, read, write, clock)
+	clock.lap(healComputeFree)
 	if errors.Is(err, errHealStopped) {
 		return false, nil
 	}
@@ -103,8 +125,16 @@ func (p *Persistent) healStep(ctx context.Context) (bool, error) {
 // is one to cross, and tells how many: next to the workers, if there are
 // any. It hands what it wrote to the system as it goes, and when it ends.
 func (p *Persistent) healAll(ctx context.Context) (blocks int, err error) {
+	return p.healAllClocked(ctx, nil, healFlushOther)
+}
+
+// healAllClocked is healAll, on the given clock, and with its flushes counted
+// as from: a worker's. It commits what the clock measured step by step, a
+// step whose pick found nothing as idle.
+func (p *Persistent) healAllClocked(ctx context.Context, clock *healClock, from healFlushSource) (blocks int, err error) {
 	for ctx.Err() == nil {
-		worked, err := p.healStep(ctx)
+		worked, err := p.healStepClocked(ctx, clock)
+		p.stepped(worked, err, clock)
 		if err != nil {
 			return blocks, err
 		}
@@ -112,7 +142,9 @@ func (p *Persistent) healAll(ctx context.Context) (blocks int, err error) {
 			break
 		}
 		if blocks++; blocks%healFlushEvery == 0 {
-			if err := p.Flush(); err != nil {
+			err := p.flush(from, clock)
+			clock.commit()
+			if err != nil {
 				return blocks, err
 			}
 		}
@@ -122,7 +154,21 @@ func (p *Persistent) healAll(ctx context.Context) (blocks int, err error) {
 	}
 	// Whoever waited for the postings of these blocks may have one now.
 	p.wakeHeal()
-	return blocks, p.Flush()
+	err = p.flush(from, clock)
+	clock.commit()
+	return blocks, err
+}
+
+// stepped counts a step of the healing, and commits what the clock measured
+// of it: a step whose pick found nothing as idle, whole.
+func (p *Persistent) stepped(worked bool, err error, clock *healClock) {
+	if !worked && err == nil {
+		p.healRun.empty.Add(1)
+		clock.commitAs(healIdleEmpty)
+		return
+	}
+	p.healRun.steps.Add(1)
+	clock.commit()
 }
 
 // healOn tells whether there is anything for a worker to cross.
@@ -172,14 +218,25 @@ func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
 			defer p.healWorkers.Add(-1)
 			tick := time.NewTicker(healCheckEvery)
 			defer tick.Stop()
+			clock := p.healRun.timing.workerClock()
 			for {
 				select {
 				case <-ctx.Done():
+					clock.lap(healIdleWait)
+					clock.commit()
 					return
 				case <-p.healWake:
+					p.healRun.wakes.Add(1)
 				case <-tick.C:
+					p.healRun.ticks.Add(1)
 				}
-				if _, err := p.healAll(ctx); err != nil && ctx.Err() == nil {
+				clock.lap(healIdleWait)
+				clock.commit()
+				blocks, err := p.healAllClocked(ctx, clock, healFlushWorkers)
+				if blocks == 0 {
+					p.healRun.wokeEmpty.Add(1)
+				}
+				if err != nil && ctx.Err() == nil {
 					p.logger.WithFields(logrus.Fields{
 						"action": "postingedge_heal",
 						"id":     p.cfg.ID,
@@ -265,12 +322,26 @@ func (p *Persistent) admitHeal(ctx context.Context, n int) (admitted int, counte
 			}
 		}
 	}()
+	// clock measures the steps the caller crosses itself, when timed: the
+	// time it waits for the brake is BrakeWaitTime, not on it. The timing is
+	// set when the index opens, before anybody calls it.
+	clock := p.healRun.timing.callerClock()
+	// step crosses a block in line, on the clock.
+	step := func() (bool, error) {
+		clock.start()
+		worked, err := p.healStepClocked(ctx, clock)
+		p.stepped(worked, err, clock)
+		return worked, err
+	}
 	// crossed counts a block the caller crossed itself, and hands what the
 	// callers crossed to the system every so many, as healAll does.
 	crossed := func() error {
 		helped++
 		if p.healedInLine.Add(1)%healFlushEvery == 0 {
-			return p.Flush()
+			clock.start()
+			err := p.flush(healFlushCallers, clock)
+			clock.commit()
+			return err
 		}
 		return nil
 	}
@@ -309,7 +380,7 @@ func (p *Persistent) admitHeal(ctx context.Context, n int) (admitted int, counte
 		}
 		if p.healWorkers.Load() == 0 {
 			// Nobody heals in the background: the caller does, in line.
-			worked, err := p.healStep(ctx)
+			worked, err := step()
 			if err != nil {
 				return 0, false, err
 			}
@@ -347,7 +418,7 @@ func (p *Persistent) admitHeal(ctx context.Context, n int) (admitted int, counte
 				if h.progress.Load() == progress {
 					// No block applied in a whole stall: the caller crosses one,
 					// and a failure is told to it.
-					worked, err := p.healStep(ctx)
+					worked, err := step()
 					if err != nil {
 						return 0, false, err
 					}
@@ -421,5 +492,7 @@ func (p *Persistent) healStats() (growHealStats, bool) {
 	if p.g == nil || p.g.heal == nil {
 		return growHealStats{}, false
 	}
-	return p.g.heal.snapshot(), true
+	stats := p.g.heal.snapshot()
+	stats.Workers = p.healRun.snapshot()
+	return stats, true
 }

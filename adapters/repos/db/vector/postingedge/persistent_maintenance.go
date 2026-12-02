@@ -49,6 +49,15 @@ func (p *Persistent) startMaintenance() {
 	healers := 0
 	if p.cfg.blockHeal != nil {
 		healers = p.cfg.blockHeal.workers
+		if p.cfg.blockHeal.timing {
+			// Before any worker or caller crosses a block: the workers that
+			// start below are its wall.
+			if p.cfg.noMaintenance || p.cfg.noBackground {
+				p.healRun.timing = &healTiming{began: time.Now()}
+			} else {
+				p.healRun.timing = &healTiming{began: time.Now(), workers: healers}
+			}
+		}
 	}
 	p.healWake = make(chan struct{}, max(healers, 1))
 	if p.cfg.noMaintenance || p.cfg.noBackground {
@@ -202,7 +211,7 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	if atRest && p.healOn() {
 		// Whoever settles the index heals it too, in its own goroutine, next
 		// to the workers if there are any: what runs in the background is
-		// theirs.
+		// theirs. It is not timed.
 		blocks, err := p.healAll(ctx)
 		if err != nil {
 			return err

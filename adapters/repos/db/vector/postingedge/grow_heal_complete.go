@@ -114,11 +114,13 @@ func (h *growHeal) forgetCompleting(docID uint32) {
 // nil if none can be taken now: one that is not detected yet, which takes no
 // posting until it is, or one whose postings are all free, which are taken.
 // The caller holds what a search holds.
-func (h *growHeal) pickCompletion() *healBlock {
+func (h *growHeal) pickCompletion(clock *healClock) *healBlock {
 	if !h.cfg.completes() {
 		return nil
 	}
+	clock.lap(healComputeHeld)
 	h.pickMu.Lock()
+	clock.lap(healWaitPick)
 	defer h.pickMu.Unlock()
 	for i, c := range h.completions {
 		if c.detected && h.anyBusy(c.posts) {
@@ -208,11 +210,14 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 			continue
 		}
 		if c.vecs[at] == nil {
+			b.clock.lap(healComputeHeld)
 			_, vector, err := g.exact(uint64(docID), nil, nil)
+			b.clock.lap(healStoreRead)
 			if err != nil {
 				return false, err
 			}
 			b.stats.VectorsRead.add(1, 4*len(vector))
+			b.stats.VectorReadsDetect.add(1, 4*len(vector))
 			c.vecs[at] = vector
 		}
 		nearest, err := g.st.centroids.nearest(ctx, c.vecs[at], h.cfg.completeNearest)
@@ -275,6 +280,7 @@ func (b *healBlock) prepareCompletion() {
 		}
 		b.flag[la] |= healRanks
 		b.rankers = append(b.rankers, la)
+		b.stats.CompleteRanked++
 		for _, q := range c.missing[i] {
 			if j, found := placeOf[q]; found {
 				b.scanPosts = append(b.scanPosts, uint16(j))
@@ -314,6 +320,7 @@ func (b *healBlock) offerCompletion() error {
 				return errors.Wrapf(err, "the distance from doc %d to doc %d", b.doc[la], b.doc[lb])
 			}
 			b.stats.ExactDistances++
+			b.stats.CompleteExact++
 			for _, pair := range [2][2]int32{{la, lb}, {lb, la}} {
 				to, from := pair[0], pair[1]
 				work := b.work[to]
