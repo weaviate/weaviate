@@ -166,6 +166,13 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		return nil, objectInsertStatus{}, err
 	}
 
+	// Loaded before analysis, for the reason given in updateInvertedIndexLSM.
+	st := s.loadPropValueIndexState()
+	guess, err := s.mergedObjectForWrite(s.readObjectForWrite(bucket, idBytes), merge, class)
+	if err != nil {
+		guess = mergedObject{}
+	}
+
 	// wrapped in function to handle lock/unlock
 	if err := func() error {
 		s.asyncReplicationRWMux.RLock()
@@ -174,24 +181,21 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		lock.Lock()
 		defer lock.Unlock()
 
-		var err error
-		prevObj, err = fetchObject(bucket, idBytes)
+		prev, err := s.confirmObjectForWrite(bucket, idBytes, guess.prev)
 		if err != nil {
 			return errors.Wrap(err, "get bucket")
 		}
+		m := guess
+		if prev.obj != guess.prev.obj {
+			if m, err = s.mergedObjectForWrite(prev, merge, class); err != nil {
+				return err
+			}
+		}
 
+		prevObj, obj = m.prev.obj, m.next
 		if prevObj == nil {
 			return errObjectNotFound
 		}
-
-		obj, _, err = s.mergeObjectData(prevObj, merge)
-		if err != nil {
-			return errors.Wrap(err, "merge object data")
-		}
-
-		// A property-only merge carries the previous version's vectors forward;
-		// a dropped one must not be re-persisted into a new segment.
-		stripDroppedVectors(class, obj)
 
 		status, err = s.determineInsertStatus(prevObj, obj)
 		if err != nil {
@@ -220,18 +224,49 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return errors.Wrap(err, "object merge in hashtree")
 		}
 
+		if err := s.updateInvertedIndexLSM(st, obj, m.analysis, status, prevObj, m.prev.analysis); err != nil {
+			return errors.Wrap(err, "update inverted indices")
+		}
+
 		return nil
 	}(); err != nil {
 		return nil, objectInsertStatus{}, err
-	} else if status.skipUpsert {
-		return obj, status, nil
-	}
-
-	if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-		return nil, status, errors.Wrap(err, "update inverted indices")
 	}
 
 	return obj, status, nil
+}
+
+// mergedObject is a merge applied to a stored row, with the result analyzed.
+type mergedObject struct {
+	prev     storedObject
+	next     *storobj.Object
+	analysis objectAnalysis
+}
+
+// mergedObjectForWrite applies merge to prev. A missing prev yields no next
+// object; the caller reports it as not found.
+func (s *Shard) mergedObjectForWrite(prev storedObject, merge objects.MergeDocument,
+	class *models.Class,
+) (mergedObject, error) {
+	out := mergedObject{prev: prev}
+	if prev.obj == nil {
+		return out, nil
+	}
+
+	next, _, err := s.mergeObjectData(prev.obj, merge)
+	if err != nil {
+		return out, errors.Wrap(err, "merge object data")
+	}
+	// A property-only merge carries the previous version's vectors forward;
+	// a dropped one must not be re-persisted into a new segment.
+	stripDroppedVectors(class, next)
+
+	analysis, err := s.analyzeObjectForWrite(next)
+	if err != nil {
+		return out, errors.Wrap(err, "analyze next object")
+	}
+	out.next, out.analysis = next, analysis
+	return out, nil
 }
 
 // mutableMergeObjectLSM is a special version of mergeObjectInTx where no doc
@@ -255,6 +290,17 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 // the inverted index
 func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument,
 	idBytes []byte,
+) (mutableMergeResult, error) {
+	return s.mutableMergeObjectLSMThen(ctx, merge, idBytes, nil)
+}
+
+// mutableMergeObjectLSMThen is mutableMergeObjectLSM with apply run on the
+// result before the per-object lock is released. Inverted-index writes for
+// the result belong in apply: a concurrent write that changes the docID
+// removes the old docID from the indexes, and a write after the lock would
+// re-add it.
+func (s *Shard) mutableMergeObjectLSMThen(ctx context.Context, merge objects.MergeDocument,
+	idBytes []byte, apply func(mutableMergeResult) error,
 ) (mutableMergeResult, error) {
 	out := mutableMergeResult{}
 
@@ -324,8 +370,11 @@ func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDo
 		return out, fmt.Errorf("object merge in hashtree: %w", err)
 	}
 
-	// do not updated inverted index, since this requires delta analysis, which
-	// must be done by the caller!
+	if apply != nil {
+		if err := apply(out); err != nil {
+			return out, err
+		}
+	}
 
 	return out, nil
 }

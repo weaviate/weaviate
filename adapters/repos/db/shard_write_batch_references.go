@@ -95,7 +95,6 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 		return errs
 	}
 
-	invertedMerger := inverted.NewDeltaMerger()
 	propsByName, err := b.getSchemaPropsByName()
 	if err != nil {
 		for i := range errs {
@@ -129,49 +128,36 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 		}
 
 		mergeDoc := mergeDocFromBatchReference(ref)
-		res, err := b.shard.mutableMergeObjectLSM(ctx, mergeDoc, idBytes)
+		_, err = b.shard.mutableMergeObjectLSMThen(ctx, mergeDoc, idBytes, func(res mutableMergeResult) error {
+			// The merge above bumped the object past a live reindex watermark; mirror
+			// its co-located props so the backfill scan's skip stays lossless.
+			if err := b.mirrorColocatedPropsForReindex(res); err != nil {
+				return err
+			}
+
+			prop, ok := propsByName[ref.From.Property.String()]
+			if !ok {
+				return fmt.Errorf("property '%s' not found in schema", ref.From.Property)
+			}
+
+			// generally the batch ref is an append only change which does not alter
+			// the vector position. There is however one inverted index link that needs
+			// to be cleanup: the ref count
+			invertedMerger := inverted.NewDeltaMerger()
+			if err := b.analyzeInverted(invertedMerger, res, ref, prop); err != nil {
+				return err
+			}
+			if err := b.writeInverted(invertedMerger.Merge()); err != nil {
+				return errors.Wrap(err, "write inverted batch")
+			}
+			return nil
+		})
 		if err != nil {
 			errLock.Lock()
 			errs[i] = err
 			errLock.Unlock()
 			continue
 		}
-
-		// The merge above bumped the object past a live reindex watermark; mirror
-		// its co-located props so the backfill scan's skip stays lossless.
-		if err := b.mirrorColocatedPropsForReindex(res); err != nil {
-			func() {
-				errLock.Lock()
-				defer errLock.Unlock()
-				errs[i] = err
-			}()
-			continue
-		}
-
-		prop, ok := propsByName[ref.From.Property.String()]
-		if !ok {
-			errLock.Lock()
-			errs[i] = fmt.Errorf("property '%s' not found in schema", ref.From.Property)
-			errLock.Unlock()
-			continue
-		}
-
-		// generally the batch ref is an append only change which does not alter
-		// the vector position. There is however one inverted index link that needs
-		// to be cleanup: the ref count
-		if err := b.analyzeInverted(invertedMerger, res, ref, prop); err != nil {
-			errLock.Lock()
-			errs[i] = err
-			errLock.Unlock()
-			continue
-		}
-	}
-
-	if err := b.writeInverted(invertedMerger.Merge()); err != nil {
-		for i := range errs {
-			errs[i] = errors.Wrap(err, "write inverted batch")
-		}
-		return errs
 	}
 
 	return errs

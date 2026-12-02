@@ -12,6 +12,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -250,6 +251,10 @@ func fetchObject(bucket *lsmkv.Bucket, idBytes []byte) (*storobj.Object, error) 
 	if err != nil {
 		return nil, err
 	}
+	return decodeObject(bucket, objBytes)
+}
+
+func decodeObject(bucket *lsmkv.Bucket, objBytes []byte) (*storobj.Object, error) {
 	if len(objBytes) == 0 {
 		return nil, nil
 	}
@@ -317,15 +322,24 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	defer release()
 	var prevObj *storobj.Object
 
-	// First the object bucket is checked if an object with the same uuid is alreadypresent,
-	// to determine if it is insert or an update.
-	// Afterwards the bucket is updated. To avoid races, only one goroutine can do this at once.
+	// The object row, inverted index and dimensions are all updated under the
+	// per-object lock: a docID change removes the old docID from the indexes,
+	// and a concurrent writer of the same object must not re-add it afterwards.
+	// The expensive analysis runs before the lock; see readObjectForWrite.
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
 
 	// Wait outside the RLock: initHashtree arms the gate under the write lock, so parking under RLock would deadlock it.
 	if err := s.waitForMinimalHashTreeInitialization(ctx); err != nil {
 		return objectInsertStatus{}, err
 	}
+
+	// Loaded before analysis, for the reason given in updateInvertedIndexLSM.
+	st := s.loadPropValueIndexState()
+	next, err := s.analyzeObjectForWrite(obj)
+	if err != nil {
+		return status, errors.Wrap(err, "analyze next object")
+	}
+	speculativePrev := s.readObjectForWrite(bucket, idBytes)
 
 	// wrapped in function to handle lock/unlock
 	if err := func() error {
@@ -336,10 +350,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		defer lock.Unlock()
 
 		before = time.Now()
-		prevObj, err = fetchObject(bucket, idBytes)
+		prev, err := s.confirmObjectForWrite(bucket, idBytes, speculativePrev)
 		if err != nil {
 			return err
 		}
+		prevObj = prev.obj
 
 		if fromChangeLogReplay(ctx) {
 			lIsNewer, err := s.localIsNewer(bucket, idBytes, prevObj, obj.LastUpdateTimeUnix())
@@ -387,20 +402,84 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "object creation in hashtree")
 		}
 
+		before = time.Now()
+		if err := s.updateInvertedIndexLSM(st, obj, next, status, prevObj, prev.analysis); err != nil {
+			return errors.Wrap(err, "update inverted indices")
+		}
+		s.metrics.PutObjectUpdateInverted(before)
+
 		return nil
 	}(); err != nil {
 		return objectInsertStatus{}, err
-	} else if status.skipUpsert {
-		return status, nil
 	}
-
-	before = time.Now()
-	if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-		return objectInsertStatus{}, errors.Wrap(err, "update inverted indices")
-	}
-	s.metrics.PutObjectUpdateInverted(before)
 
 	return status, nil
+}
+
+// objectAnalysis is an object's inverted-index analysis.
+type objectAnalysis struct {
+	props    []inverted.Property
+	nilProps []inverted.NilProperty
+	nested   []inverted.NestedProperty
+}
+
+func (s *Shard) analyzeObjectForWrite(obj *storobj.Object) (objectAnalysis, error) {
+	if obj == nil {
+		return objectAnalysis{}, nil
+	}
+	props, nilProps, nested, err := s.AnalyzeObject(obj)
+	if err != nil {
+		return objectAnalysis{}, err
+	}
+	return objectAnalysis{props: props, nilProps: nilProps, nested: nested}, nil
+}
+
+// storedObject is a stored object row, decoded and analyzed.
+type storedObject struct {
+	raw      []byte
+	obj      *storobj.Object
+	analysis objectAnalysis
+}
+
+func (s *Shard) storedObjectFromRaw(bucket *lsmkv.Bucket, raw []byte) (storedObject, error) {
+	obj, err := decodeObject(bucket, raw)
+	if err != nil {
+		return storedObject{}, err
+	}
+	analysis, err := s.analyzeObjectForWrite(obj)
+	if err != nil {
+		return storedObject{}, fmt.Errorf("analyze previous object: %w", err)
+	}
+	return storedObject{raw: raw, obj: obj, analysis: analysis}, nil
+}
+
+// readObjectForWrite reads and analyzes the stored row without the per-object
+// lock, so the analysis stays out of the lock when nothing writes the object
+// concurrently. The result is only a guess that confirmObjectForWrite checks
+// under the lock; a failed read is redone there.
+func (s *Shard) readObjectForWrite(bucket *lsmkv.Bucket, idBytes []byte) storedObject {
+	raw, err := bucket.Get(idBytes)
+	if err != nil {
+		return storedObject{}
+	}
+	stored, err := s.storedObjectFromRaw(bucket, raw)
+	if err != nil {
+		return storedObject{}
+	}
+	return stored
+}
+
+// confirmObjectForWrite re-reads the row under the per-object lock and returns
+// the guess if the row is byte-identical, else decodes and analyzes it again.
+func (s *Shard) confirmObjectForWrite(bucket *lsmkv.Bucket, idBytes []byte, guess storedObject) (storedObject, error) {
+	raw, err := bucket.Get(idBytes)
+	if err != nil {
+		return storedObject{}, err
+	}
+	if bytes.Equal(raw, guess.raw) {
+		return guess, nil
+	}
+	return s.storedObjectFromRaw(bucket, raw)
 }
 
 func (s *Shard) mayUpsertObjectHashTree(object *storobj.Object, uuidBytes []byte, status objectInsertStatus) error {
@@ -573,29 +652,17 @@ func (s *Shard) upsertObjectDataLSM(bucket *lsmkv.Bucket, id []byte, data []byte
 	)
 }
 
-func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
-	status objectInsertStatus, prevObject *storobj.Object,
+// updateInvertedIndexLSM must run under the object's docIdLock. st must be
+// loaded before next and prev are analyzed: the swap publishes the overlay
+// before it disarms, so a disarmed snapshot means the analysis already sees
+// the overlay.
+func (s *Shard) updateInvertedIndexLSM(st *propValueIndexState, object *storobj.Object, next objectAnalysis,
+	status objectInsertStatus, prevObject *storobj.Object, prev objectAnalysis,
 ) error {
-	// One snapshot for the whole write, loaded before analysis: the swap
-	// publishes the overlay before it disarms, so a disarmed snapshot means
-	// the analysis below already sees the overlay.
-	st := s.loadPropValueIndexState()
+	props, nilprops, nestedProps := next.props, next.nilProps, next.nested
+	prevProps, prevNilprops, prevNestedProps := prev.props, prev.nilProps, prev.nested
 
-	props, nilprops, nestedProps, err := s.AnalyzeObject(object)
-	if err != nil {
-		return errors.Wrap(err, "analyze next object")
-	}
-
-	var prevProps []inverted.Property
-	var prevNilprops []inverted.NilProperty
-	var prevNestedProps []inverted.NestedProperty
-
-	if prevObject != nil {
-		prevProps, prevNilprops, prevNestedProps, err = s.AnalyzeObject(prevObject)
-		if err != nil {
-			return fmt.Errorf("analyze previous object: %w", err)
-		}
-	}
+	var err error
 	// if object updated (with or without docID changed)
 	if status.docIDChanged || status.docIDPreserved {
 		if err := s.subtractPropLengths(prevProps); err != nil {
