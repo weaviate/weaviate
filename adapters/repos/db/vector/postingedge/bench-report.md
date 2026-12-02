@@ -8930,6 +8930,41 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - que la cuenta de 10M haya acabado o se corte (se reanuda sola). La cadena espera mientras algún proceso use más de 1.5 núcleos;
   - 16 GiB libres antes de cada paso. Hay 17.
 
+**El prototipo, escrito y en verde** (10:46; `feat/posting-edge-heal`, en local, sin subir):
+- **Los commits:**
+  - `a6d3b0a7d5`, el código: `grow_heal_votes.go`, `grow_heal_complete.go`, `grow_heal_brake.go` y cambios en el bloque y en `persistent_heal.go`;
+  - `b7833f86b3`, los tests;
+  - `fdb1439b4a`, la nota de diseño.
+- **La configuración:** con el modo encendido, la configuración vacía es la forma que funcionó: votos con G = 16, umbral 0, completar 16/1, depósitos de 16, estimador guardado, el freno a 1/32 y 8 trabajadores.
+  - Las formas de antes siguen a un campo (`healFormCentroids` y la variante por demanda).
+  - El modo sigue apagado por defecto, y apagado es el insert de hoy: `TestPersistentHealIsOffByDefault` pasa.
+- **Tests:**
+  - el paquete entero pasa con `-race` (202 s), y `golangci-lint` y el linter de gorrutinas salen limpios;
+  - caída en los cuatro puntos del apply, con depósitos a medias, al asentar una semilla y con un completado en vuelo;
+  - borrados, limpieza, merge, split y llegada entre el cruce de un bloque de votos y su apply;
+  - el freno: el atraso nunca pasa de B con llamadores a la vez; los que esperan siguen; contexto que acaba; índice que se cierra o falla mientras esperan; llamadores que cruzan bloques ellos mismos sin trabajadores; la base en línea y los vectores apartados.
+- **Lo que hace distinto de la simulación,** marcado como suyo en la nota:
+  - **Los votos** se cuentan una vez por bloque que una semilla planea, no todos los postings abiertos en cada ronda.
+  - **Las parejas cercanas** usan los votos que esos postings tuvieron como semilla.
+  - **Los empates** van por rango en el grafo de centroides.
+  - **Los 16 postings más cercanos del completado** salen del grafo de centroides, no exactos.
+  - **El peor de una lista vieja** es el último, como en el insert de hoy.
+  - **Lo que vive solo en memoria:** depósitos, estimadores guardados (con su vector, unos 10 KB por reciente) y completados. Tras una caída, los recientes vuelven a empezar desde lo que hay en disco.
+  - **El freno:**
+    - cuenta los vectores ya dejados entrar y aún no llegados;
+    - deja entrar una ventana de hasta 4 llamadores a la vez;
+    - con trabajadores, los llamadores esperan y miran cada 100 ms; si en 5 s no se aplica ningún bloque, el que espera cruza uno él mismo, para no esperar nunca a unos trabajadores parados.
+- **Lo que quien lo escribió dejó dicho:** a tamaño de juguete, el umbral 0 nunca asentó un posting por sí solo. Cada bloque metía al menos una entrada, y los postings se asentaban al cruzar con todos. Cómo se porta a 1M es lo que mide la corrida.
+- **Un fallo de disciplina, contado por quien lo escribió:** una vez corrió unos 14 s de tests mientras el gate mostraba las pruebas en pequeño del arnés, que no son cronometradas. Ninguna medida cronometrada estaba en marcha.
+- **Sus defectos, cogidos por los tests nuevos antes de los commits:**
+  - una lista provisional se colaba en la leída del depósito cuando el primer cruce y el asentado caían en el mismo bloque;
+  - las listas leídas de una semilla que no ordena en su bloque de asentado no se escribían;
+  - el freno cedía con vectores de otros llamadores dejados entrar y aún no llegados.
+
+**La cadena de 1M, lanzada a las 10:46** (`heal1m/chain.sh`, bajo `caffeinate`), con el Mac libre por orden del usuario.
+- La cuenta de 10M a ef 160 se cortó a las 10:46 con 5 242 880 de 10 M; se reanuda sola.
+- Lo que llevaba de la cuenta: 108.2 cargas de media, p99.9 de 629 y máximo de 1 233, ninguna desbocada. 1 233 está por encima de dos tercios del tope (1 147), y se avisó al usuario; el tope no se cambia.
+
 **Qué espero** (*mío*):
 - **A 1M,** la simulación con el freno y W = 4 se asentó a los 167 s, y la de W = 8 sin freno, a los 148 s en la primera lectura.
 - **Pero el índice real tiene splits:** sus postings tienen siempre su tamaño de régimen, y el coste por vector será el de postings llenos desde el principio, de 0.75 a 0.97 ms frente a los 0.31 del arranque de la simulación (arriba).
