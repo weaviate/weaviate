@@ -1202,6 +1202,10 @@ func (m *Migrator) doInvertedReindex(ctx context.Context, taskNamesWithArgs map[
 	eg := enterrors.NewErrorGroupWrapper(m.logger)
 	eg.SetLimit(_NUMCPU)
 	for _, index := range m.db.indices {
+		indexTasks := reindexTasksFor(tasks, index.Config.ClassName.String())
+		if len(indexTasks) == 0 {
+			continue
+		}
 		index.forEachShardSkipRecovering(func(name string, shard ShardLike) error {
 			eg.Go(func() error {
 				// Pinned for the whole scan: a teardown waits for the pin instead of holding the wrapper's mutex the scan needs.
@@ -1212,7 +1216,7 @@ func (m *Migrator) doInvertedReindex(ctx context.Context, taskNamesWithArgs map[
 				}
 				defer release()
 				reindexer := NewShardInvertedReindexer(shard, m.logger)
-				for taskName, task := range tasks {
+				for taskName, task := range indexTasks {
 					reindexer.AddTask(task)
 					m.logInvertedReindexShard(shard).
 						WithField("task", taskName).
