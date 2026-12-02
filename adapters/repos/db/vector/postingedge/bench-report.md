@@ -9385,6 +9385,23 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - Bajan la CPU por vector un 12 % y suben los inserts un 17 %: B3 quita los cruces repetidos de las mitades de un split (de 54.9 a 50.7 cargas de posting por vector).
   - **El arreglo del merge no está:** su subagente no ha entregado. En estas corridas no hay borrados, así que no hay merges.
   - **El binario de la noche** se construyó con el arnés de las fotos. Su gancho de fotos queda apagado sin `PE_SNAPSHOT_AT`, así que esta corrida es comparable con f2.
+- **El brazo de 256 postings** (un subagente, `local/heal-arm256` `84ea15dc99`; informe `heal1m/diag/agent-report-arm256.md`):
+  - **Lo que hace:** quién está mal cubierto se decide como hoy (16/1). Cada uno pide al grafo de centroides sus 256 postings más cercanos, ordena por código sus miembros (menos los de su posting), se queda 64, los compara exactos y los ofrece a las dos listas como hoy.
+  - **No es el brazo que midió la simulación.**
+    - Las 63.67 cargas a 0.99 de la simulación eran de `batch=100`, en bloques de centroides con umbral 0.5.
+    - Esta forma (votos, umbral 0, la regla del lote para los mal cubiertos de 16/1) nunca se simuló.
+  - **Una decisión del subagente, que acepto** (*suya*): una compleción de esta forma necesita unos 257 postings a la vez y casi nunca los encuentra libres. Mientras espera, los reserva: ningún bloque nuevo de semilla los toma, y los reclama cuando acaban los que están en vuelo.
+  - **En la prueba de 30 000** (no decide): CPU +10 %, inserts −20 %, cargas a 0.99 iguales (14.30 frente a 14.13).
+- **Un defecto más, también en 16/1, arreglado** (test rojo `573513251d`, arreglo `3a9e435546`, en la rama de la noche):
+  - Si un vector sale del índice mientras la compleción de su posting está en vuelo, la compleción se vaciaba y el trabajador la soltaba. Los demás mal cubiertos de esa compleción no se completaban nunca.
+  - Además se leía `task.bad` sin cerrojo, en carrera con el escritor.
+- **Escalado, sin arreglo: la limpieza de borrados deja listas fuera de orden, también en la base** (test rojo `ac7188911c` en `local/heal-fix4`, `TestPersistentCleanupKeepsListsNearestFirst`).
+  - **El defecto:** la limpieza de vectores borrados (`grow_clean.go`) añade los sustitutos al final de una lista sin ordenarla. Las ofertas de aristas inversas del sanado (`healOld.offerAt`) y las del insert de hoy (`grow.go:2844`, `:2862`) toman la última entrada por la peor.
+  - **El efecto:** tras borrados se puede echar la arista equivocada, una pérdida de calidad silenciosa.
+  - **Medido en el test:** de las listas que tocó la limpieza, 68 de 495 quedan fuera de orden con el sanado y 50 de 502 en un índice que inserta con búsqueda.
+  - **Por qué no se arregla sin el usuario:** ordenar cambia el comportamiento de los borrados con que se midieron las rondas v6.x.
+  - **Las corridas de esta noche** no tienen borrados, así que no lo tocan.
+
 - **El orden en marcha** (*mío*):
   - El arreglo 2 (`pickMu` y caché de centroides) ya estaba escrito y probado. Se mide ahora, encima del 1, con el 1 como «antes».
   - Mientras, un subagente escribe las tandas encima de los dos. Se medirán con el 2 como «antes».
