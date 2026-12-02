@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
@@ -56,12 +57,11 @@ func breakObjectsBucket(t *testing.T, f *unloadFixture) func() {
 }
 
 func TestFailedReloadOfAnIdleUnloadedShardKeepsItsSavedFigures(t *testing.T) {
-	c := dimensionCategories()[5]
-	f := newIdleDimensionsFixture(t, false, true, true, c.class)
-	putVectors(t, f, idleDimsObjects, c.vectors)
+	f := newIdleDimensionsFixture(t, false, true, true, legacyVectorClass(func(c *enthnsw.UserConfig) { c.RQ.Enabled, c.RQ.Bits = true, 8 }))
+	putVectors(t, f, idleDimsObjects, standardDims.vectors)
 	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 	cold := readIdleFigures(t, f)
-	require.Equal(t, idleFigures{Local: idleDimsObjects, NodeCount: idleDimsObjects, Exported: idleDimsObjects, Compressed: true, Dims: c.want}, cold)
+	require.Equal(t, idleFigures{Local: idleDimsObjects, NodeCount: idleDimsObjects, Exported: idleDimsObjects, Compressed: true, Dims: standardDims.want}, cold)
 	restore := breakObjectsBucket(t, f)
 	_, _, err := f.lazy.loadIfCold(testCtx())
 	require.Error(t, err)
@@ -73,7 +73,7 @@ func TestFailedReloadOfAnIdleUnloadedShardKeepsItsSavedFigures(t *testing.T) {
 }
 
 func TestIdleUnloadSavesOrForgetsItsFigures(t *testing.T) {
-	c := dimensionCategories()[0]
+	c := standardDims
 	tests := []struct {
 		name string
 		run  func(t *testing.T, f *unloadFixture)

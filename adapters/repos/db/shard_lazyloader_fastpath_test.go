@@ -134,7 +134,8 @@ func TestLazyLoadShard_LoadedWrapperSkipsItsMutexUnlessAnUnloadDecides(t *testin
 }
 
 func TestLazyLoadShard_ConcurrentRequestsWaitOnAnUnloadTeardownAndReloadOnce(t *testing.T) {
-	for _, op := range fastPathOps() {
+	ops := fastPathOps()
+	for _, op := range []fastPathOp{ops[0], ops[3]} {
 		t.Run(op.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)

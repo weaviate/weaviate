@@ -29,10 +29,10 @@ func TestUnlicensedKeepsEveryShardLoaded(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	compose := start(ctx, t, newCompose(t, false, 1, "1s"))
+	compose := start(ctx, t, newCompose(t, false, "1s"))
 	node := compose.GetWeaviate()
 	cl := newClient(node.URI())
-	tenants := seedClass(ctx, t, cl, newLedger(), "UnlicensedParity", 30, 3, 1, nil)
+	tenants := seedClass(ctx, t, cl, newLedger(), "UnlicensedParity", 30, 3)
 
 	someUnloaded := func() bool {
 		shards, err := nodeShards(ctx, cl, "UnlicensedParity", node.Name())
@@ -58,22 +58,21 @@ func TestManyTenantsUnloadOnceIdle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	const class, large, tenantCount, singleCount, grpcTenants = "ManyTenants", "Large", 300, 40, 20
-	compose := start(ctx, t, newCompose(t, true, 1, idleTTL).
+	compose := start(ctx, t, newCompose(t, true, idleTTL).
 		WithWeaviateEnv("PROMETHEUS_MONITORING_GROUP", "true").
 		WithWeaviateEnv("TRACK_VECTOR_DIMENSIONS", "true").
 		WithWeaviateEnv("TRACK_VECTOR_DIMENSIONS_INTERVAL", "1s"))
 	node := compose.GetWeaviate()
 	cl := newClient(node.URI())
-	ceiling := append(overrides(idleTTL), []byte("idle_shard_collector_max_shard_objects: 50\n")...)
-	require.NoError(t, node.Container().CopyToContainer(ctx, ceiling, overridesPath, 0o644))
+	setOverrides(ctx, t, compose, append(overrides(idleTTL), []byte("idle_shard_collector_max_shard_objects: 50\n")...))
 	l := newLedger()
 	singles := make([]string, singleCount)
 	for i := range singles {
 		singles[i] = fmt.Sprintf("Single%02d", i)
-		seedClass(ctx, t, cl, l, singles[i], 0, 6, 1, nil)
+		seedClass(ctx, t, cl, l, singles[i], 0, 6)
 	}
-	seedClass(ctx, t, cl, l, large, 0, 60, 1, nil)
-	tenants := seedClass(ctx, t, cl, l, class, tenantCount, 3, 1, nil)
+	seedClass(ctx, t, cl, l, large, 0, 60)
+	tenants := seedClass(ctx, t, cl, l, class, tenantCount, 3)
 	var polls atomic.Int64
 	every(ctx, t, 200*time.Millisecond, func(ctx context.Context) error {
 		_, err := nodeShards(ctx, cl, class, node.Name())
@@ -109,7 +108,7 @@ func TestManyTenantsUnloadOnceIdle(t *testing.T) {
 	stopGauge := every(ctx, t, 250*time.Millisecond, grouped)
 
 	polls.Store(0)
-	eventuallyLoaded(ctx, t, compose, 1, 1, "idle shards unload although the verbose nodes API reads them continuously, the one above max_shard_objects stays")
+	eventuallyLoaded(ctx, t, compose, 1, "idle shards unload although the verbose nodes API reads them continuously, the one above max_shard_objects stays")
 	require.GreaterOrEqual(t, polls.Load(), int64(15), "the poll ran across the idle ttl")
 	r, err := singleShardReport(ctx, cl, large, node.Name())
 	require.NoError(t, err)
@@ -134,9 +133,9 @@ func TestManyTenantsUnloadOnceIdle(t *testing.T) {
 		verify(ctx, t, cl, l, single, []string{""}, true)
 	}
 	gaugeHolds("the grouped gauge after a reload equals the gauge before the unload")
-	eventuallyLoaded(ctx, t, compose, 1, 1, "idle shards unload after a full read")
-	setOverrides(ctx, t, compose, 1, idleTTL)
-	eventuallyLoaded(ctx, t, compose, 1, 0, "back at the default max_shard_objects the large collection unloads once idle")
+	eventuallyLoaded(ctx, t, compose, 1, "idle shards unload after a full read")
+	setOverrides(ctx, t, compose, overrides(idleTTL))
+	eventuallyLoaded(ctx, t, compose, 0, "back at the default max_shard_objects the large collection unloads once idle")
 }
 
 // TestKillsWhileUnloadingKeepAcknowledgedWrites is best effort on timing; db's TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites pins the crash points.
@@ -144,13 +143,13 @@ func TestKillsWhileUnloadingKeepAcknowledgedWrites(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	compose := start(ctx, t, newCompose(t, true, 1, idleTTL))
+	compose := start(ctx, t, newCompose(t, true, idleTTL))
 	node := compose.GetWeaviate()
 	var client atomic.Pointer[apiclient.Weaviate]
 	client.Store(newClient(node.URI()))
 	const class = "Kill"
 	l := newLedger()
-	tenants := seedClass(ctx, t, client.Load(), l, class, 40, 2, 1, nil)
+	tenants := seedClass(ctx, t, client.Load(), l, class, 40, 2)
 
 	var killing atomic.Bool
 	started := time.Now()
@@ -159,7 +158,7 @@ func TestKillsWhileUnloadingKeepAcknowledgedWrites(t *testing.T) {
 		stopWriters[i] = every(ctx, t, 200*time.Millisecond, func(ctx context.Context) error {
 			cl := client.Load()
 			tenant := tenants[(int(time.Since(started)/(3*time.Second))+rand.Intn(10))%len(tenants)]
-			if err := writeObjects(ctx, cl, l, class, tenant, 1, nil); err != nil && !killing.Load() && cl == client.Load() {
+			if err := writeObjects(ctx, cl, l, class, tenant, 1); err != nil && !killing.Load() && cl == client.Load() {
 				return err
 			}
 			return nil
@@ -187,6 +186,6 @@ func TestKillsWhileUnloadingKeepAcknowledgedWrites(t *testing.T) {
 	}
 
 	verify(ctx, t, client.Load(), l, class, tenants, false)
-	eventuallyLoaded(ctx, t, compose, 1, len(tenants), "the read-back loads every shard")
-	eventuallyLoaded(ctx, t, compose, 1, 0, "the restarted collector unloads startup-loaded and on-demand-loaded shards")
+	eventuallyLoaded(ctx, t, compose, len(tenants), "the read-back loads every shard")
+	eventuallyLoaded(ctx, t, compose, 0, "the restarted collector unloads startup-loaded and on-demand-loaded shards")
 }

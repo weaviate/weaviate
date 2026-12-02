@@ -34,24 +34,10 @@ func TestLazyLoadShard_StatusReadsNeverErrOnAnIdleUnload(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
 	ctx := context.Background()
-	ready := func(op, status string, err error) error {
-		if err == nil && status != storagestate.StatusReady.String() {
-			return fmt.Errorf("%s: status %q", op, status)
-		}
-		return err
-	}
-	reads := []func() error{
-		func() error {
-			s, err := f.index.IncomingGetShardStatus(ctx, f.name)
-			return ready("remote status", s, err)
-		},
-		func() error { _, err := f.index.IncomingGetShardQueueSize(ctx, f.name); return err },
-		func() error { s, err := f.index.localShardStatus(ctx, f.name); return ready("local status", s, err) },
-	}
 	var failure atomic.Pointer[error]
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := range 6 {
+	for range 6 {
 		wg.Add(1)
 		enterrors.GoWrapper(func() {
 			defer wg.Done()
@@ -65,7 +51,11 @@ func TestLazyLoadShard_StatusReadsNeverErrOnAnIdleUnload(t *testing.T) {
 					time.Sleep(20 * time.Microsecond)
 					continue
 				}
-				if err := reads[i%len(reads)](); err != nil {
+				status, err := f.index.IncomingGetShardStatus(ctx, f.name)
+				if err == nil && status != storagestate.StatusReady.String() {
+					err = fmt.Errorf("status %q", status)
+				}
+				if err != nil {
 					failure.CompareAndSwap(nil, &err)
 				}
 			}

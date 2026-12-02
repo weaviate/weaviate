@@ -66,12 +66,12 @@ func overrides(ttl string) []byte {
 	return []byte("idle_shard_collector_check_interval: 1s\nidle_shard_collector_idle_ttl: " + ttl + "\n")
 }
 
-func newCompose(t *testing.T, licensed bool, nodeCount int, ttl string) *docker.Compose {
+func newCompose(t *testing.T, licensed bool, ttl string) *docker.Compose {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime-overrides.yaml")
 	require.NoError(t, os.WriteFile(path, overrides(ttl), 0o644))
 	b := docker.New().
-		WithWeaviateCluster(nodeCount).
+		WithWeaviateCluster(1).
 		WithWeaviateExposeGRPCPort().
 		WithWeaviateEnv("RUNTIME_OVERRIDES_ENABLED", "true").
 		WithWeaviateEnv("RUNTIME_OVERRIDES_PATH", overridesPath).
@@ -112,12 +112,10 @@ func newClient(uri string) *apiclient.Weaviate {
 	return apiclient.New(httptransport.New(uri, "/v1", []string{"http"}), strfmt.Default)
 }
 
-// setOverrides rewrites the overrides file on every node; callers wait on the gauge for the reload.
-func setOverrides(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount int, ttl string) {
+// setOverrides rewrites the overrides file; callers wait on the gauge for the reload.
+func setOverrides(ctx context.Context, t *testing.T, compose *docker.DockerCompose, yaml []byte) {
 	t.Helper()
-	for i := 1; i <= nodeCount; i++ {
-		require.NoError(t, compose.GetWeaviateNode(i).Container().CopyToContainer(ctx, overrides(ttl), overridesPath, 0o644))
-	}
+	require.NoError(t, compose.GetWeaviate().Container().CopyToContainer(ctx, yaml, overridesPath, 0o644))
 }
 
 // metric sums every series of name whose line contains label; ok is false while no such series exists.
@@ -151,19 +149,17 @@ func metric(ctx context.Context, c *docker.DockerContainer, name, label string) 
 }
 
 // eventuallyLoaded waits until every node's loaded gauge has read want for gaugeStable.
-func eventuallyLoaded(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeCount, want int, msg string) {
+func eventuallyLoaded(ctx context.Context, t *testing.T, compose *docker.DockerCompose, want int, msg string) {
 	t.Helper()
 	var heldSince time.Time
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		for i := 1; i <= nodeCount; i++ {
-			n, published, err := metric(ctx, compose.GetWeaviateNode(i), metricLoaded, "")
-			held := err == nil && published && int(n) == want
-			if !held {
-				heldSince = time.Time{}
-			}
-			require.NoError(ct, err)
-			require.True(ct, held, "node %d has %v loaded shards (published %v), want %d", i, n, published, want)
+		n, published, err := metric(ctx, compose.GetWeaviate(), metricLoaded, "")
+		held := err == nil && published && int(n) == want
+		if !held {
+			heldSince = time.Time{}
 		}
+		require.NoError(ct, err)
+		require.True(ct, held, "%v loaded shards (published %v), want %d", n, published, want)
 		if heldSince.IsZero() {
 			heldSince = time.Now()
 		}
@@ -210,7 +206,7 @@ func singleShardReport(ctx context.Context, cl *apiclient.Weaviate, class, node 
 }
 
 // seedClass creates class, multi-tenant for tenantCount > 0 and single-shard otherwise, and writes perShard objects to each shard.
-func seedClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *ledger, class string, tenantCount, perShard int, rf int64, consistency *string) []string {
+func seedClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *ledger, class string, tenantCount, perShard int) []string {
 	t.Helper()
 	c := &models.Class{
 		Class:      class,
@@ -219,8 +215,7 @@ func seedClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *led
 			{Name: "owner", DataType: []string{"text"}},
 			{Name: "seq", DataType: []string{"int"}},
 		},
-		ReplicationConfig: &models.ReplicationConfig{Factor: rf, DeletionStrategy: models.ReplicationConfigDeletionStrategyDeleteOnConflict},
-		ShardingConfig:    map[string]any{"desiredCount": 1},
+		ShardingConfig: map[string]any{"desiredCount": 1},
 	}
 	tenants := []string{""}
 	if tenantCount > 0 {
@@ -243,7 +238,7 @@ func seedClass(ctx context.Context, t *testing.T, cl *apiclient.Weaviate, l *led
 		}
 	}
 	require.NoError(t, forEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
-		return writeObjects(ctx, cl, l, class, tenant, perShard, consistency)
+		return writeObjects(ctx, cl, l, class, tenant, perShard)
 	}))
 	return tenants
 }
@@ -287,14 +282,8 @@ func (l *ledger) ids(class, tenant string) []strfmt.UUID {
 	return slices.Clone(l.acked[class+"/"+tenant])
 }
 
-func (l *ledger) remove(class, tenant string, id strfmt.UUID) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.acked[class+"/"+tenant] = slices.DeleteFunc(l.acked[class+"/"+tenant], func(x strfmt.UUID) bool { return x == id })
-}
-
 // writeObjects batch-writes n objects and records them only once every one is acknowledged.
-func writeObjects(ctx context.Context, cl *apiclient.Weaviate, l *ledger, class, tenant string, n int, consistency *string) error {
+func writeObjects(ctx context.Context, cl *apiclient.Weaviate, l *ledger, class, tenant string, n int) error {
 	objs := make([]*models.Object, n)
 	ids := make([]strfmt.UUID, n)
 	for i := range objs {
@@ -306,9 +295,6 @@ func writeObjects(ctx context.Context, cl *apiclient.Weaviate, l *ledger, class,
 		objs[i] = &models.Object{Class: class, ID: ids[i], Tenant: tenant, Properties: map[string]any{"owner": tenant, "seq": i}, Vector: vec}
 	}
 	params := batch.NewBatchObjectsCreateParams().WithContext(ctx).WithBody(batch.BatchObjectsCreateBody{Objects: objs})
-	if consistency != nil {
-		params = params.WithConsistencyLevel(consistency)
-	}
 	resp, err := cl.Batch.BatchObjectsCreate(params, nil)
 	if err != nil {
 		return fmt.Errorf("batch write %s/%s: %w", class, tenant, err)
@@ -330,11 +316,8 @@ func tenantPtr(tenant string) *string {
 }
 
 // readObject fails unless the object exists and belongs to the shard it was written to.
-func readObject(ctx context.Context, cl *apiclient.Weaviate, class, tenant string, id strfmt.UUID, nodeName *string) error {
+func readObject(ctx context.Context, cl *apiclient.Weaviate, class, tenant string, id strfmt.UUID) error {
 	params := objects.NewObjectsClassGetParams().WithContext(ctx).WithClassName(class).WithID(id).WithTenant(tenantPtr(tenant))
-	if nodeName != nil {
-		params = params.WithNodeName(nodeName)
-	}
 	resp, err := cl.Objects.ObjectsClassGet(params, nil)
 	if err != nil {
 		return fmt.Errorf("read %s/%s/%s: %w", class, tenant, id, err)
@@ -417,10 +400,10 @@ func randomWorkload(ctx context.Context, cl *apiclient.Weaviate, l *ledger, clas
 				tenant := tenants[rand.Intn(len(tenants))]
 				ids := l.ids(class, tenant)
 				if rand.Intn(2) == 0 || len(ids) == 0 {
-					if err := writeObjects(gctx, cl, l, class, tenant, 1, nil); err != nil {
+					if err := writeObjects(gctx, cl, l, class, tenant, 1); err != nil {
 						return err
 					}
-				} else if err := readObject(gctx, cl, class, tenant, ids[rand.Intn(len(ids))], nil); err != nil {
+				} else if err := readObject(gctx, cl, class, tenant, ids[rand.Intn(len(ids))]); err != nil {
 					return err
 				}
 			}
