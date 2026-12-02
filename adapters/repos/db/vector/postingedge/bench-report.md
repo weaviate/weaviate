@@ -8902,6 +8902,34 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - al lado, sin cambiarlo, van las cargas del prototipo asentado a 0.95 y a 0.99 frente a la más alta y a la más baja de las dos.
   - **«Si no cabe»:** si el hueco no da para el segundo crecimiento de la base, la referencia son los seis crecimientos del 29 de noviembre, de 17.32 a 18.92 a 0.95 y de 68.25 a 79.49 a 0.99. Son de `next`, en la medida de las palancas, como ayer, y lo digo al lado.
 
+**El arnés, escrito y probado en pequeño** (10:21; `pe-work/scratch/heal1m/`, archivos sin versionar en cada árbol).
+- **Qué hay:**
+  - `TestHeal1MGrow` en los tres nuestros, con un gancho que solo existe en el árbol del prototipo (el sanado y su asentado);
+  - `TestHeal1MPoints`, la curva de después, y `TestHeal1MTruth`, la verdad de las queries durante la ingesta;
+  - `TestHFreshHeal1M` para HFresh;
+  - el lector `table.py` y la cadena `chain.sh`, sin correr: base dos veces, next, el prototipo y HFresh, con `HEAL1M_BASE_B=0` para saltarse el segundo crecimiento de la base.
+- **Lo que fijó quien lo escribió:**
+  - **Queries:** 50 por segundo desde una gorrutina, a horas fijas, las 1 000 primeras del dataset en bucle, desde los 10 000 vectores.
+  - **ef 21 en los nuestros:** el menor que da 0.95 en la base crecida a 1M con 8 llamadores, el 28 de noviembre.
+  - **searchProbe 145 con rescoreLimit 350 en HFresh:** su 0.95 en el índice construido en lote. Su barrido de después dirá el de esta sesión.
+  - **El recall durante la ingesta,** contra los 10 más cercanos entre los presentes al empezar cada query, por décimo.
+  - **La CPU del proceso,** hasta asentarse y hasta el último insert.
+  - **Los bytes escritos,** por el rusage del proceso, con `ioreg` de los discos y los contadores del índice al lado.
+- **Las pruebas en pequeño,** de 50 000 vectores: las cuatro funcionan, pero no miden nada, porque la cuenta de 10M ocupaba unos 7 núcleos.
+- **Lo que no es igual entre los cuatro, y se dirá con los números:**
+  - **Los vectores exactos:** HFresh los escribe antes del reloj; los nuestros, dentro del insert.
+  - **La forma de insertar:** HFresh, 8 escritores de uno en uno y sin `Flush`; los nuestros, lotes de 100 con un `Flush` por ronda.
+  - **La base de 10 000** de los nuestros, fuera del reloj.
+  - **El orden:** HFresh ahora inserta en nuestro orden barajado. Sus 7 289 por segundo y 198 s del 28 eran en el orden de las filas, así que no se comparan directamente.
+  - **El coste de las queries:** las de HFresh cuestan de 3 a 4 veces más, y esa CPU va en su CPU por vector.
+  - **Las cargas de HFresh** no se cuentan.
+  - **La curva de después:** la de HFresh se mide en el mismo proceso, y la nuestra en uno nuevo tras `Settle`.
+- **Estimación de pared:** unas 2 h con los dos crecimientos de la base, y 1 h 30 sin el segundo. Lo del prototipo no se sabe; la cadena lo corta a la hora.
+- **Antes de correrla:**
+  - el binario del prototipo;
+  - que la cuenta de 10M haya acabado o se corte (se reanuda sola). La cadena espera mientras algún proceso use más de 1.5 núcleos;
+  - 16 GiB libres antes de cada paso. Hay 17.
+
 **Qué espero** (*mío*):
 - **A 1M,** la simulación con el freno y W = 4 se asentó a los 167 s, y la de W = 8 sin freno, a los 148 s en la primera lectura.
 - **Pero el índice real tiene splits:** sus postings tienen siempre su tamaño de régimen, y el coste por vector será el de postings llenos desde el principio, de 0.75 a 0.97 ms frente a los 0.31 del arranque de la simulación (arriba).
