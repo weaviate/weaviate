@@ -9352,6 +9352,17 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - Cada medida sigue difiriendo de su «antes» en un solo arreglo.
   - **El gancho del arnés del binario del arreglo 2** lleva el interruptor del brazo de 256 (`PE_HEAL_COMPLETE`). Sin la variable hace lo de antes: lo doy por neutro.
 
+**Enmienda 5, por orden del usuario** (2 de diciembre a las 17:25): «Decisión sobre el merge (test rojo 2707a45d3e): arréglalo. Tras fundir p en T, encola los miembros que llegan de p como recientes, igual que una llegada: los bloques normales les rehacen las aristas en los dos sentidos. Coste acotado: solo en merges, y p es pequeño cuando se funde. Si así el test no pasa a verde, usa tu variante (volver a cruzar T) y dime su coste. Calidad: la cobertura descarta los splits y el hueco crece entre 300 000 y 1M (+5,8 % → +33,5 % a 0,99). Hipótesis: el alcance del sanado es fijo (bloques de 16 postings, completar con 16) mientras la búsqueda de la base crece con el índice (62 cargas a 1M). El brazo de 256 postings hay que medirlo a 1M, donde está el hueco, no solo a 300 000. Esta noche, en este orden: 1. 1M completa del prototipo con los arreglos que hayan pasado su corrida corta (di cuáles), contra el HFresh de esta sesión, conservando el índice. Mide la calidad a 0,95 y 0,99 y la cobertura por grupo y por décimo de llegada, en 300 000, 600 000 y 1M si el arnés lo permite. 2. Lo mismo con el brazo de 256 activado. 3. Reanudar la cuenta de 10M a ef 160. Si el arreglo 3 (códigos en RAM, búferes, mapas) no ha empezado, encárgalo ya a un subagente. Entra en la corrida de la noche solo si pasa su corrida corta a tiempo. Corte a las 9:30: lo que esté medido entonces va a la presentación.»
+- **Cómo lo leo** (*mío*):
+  - **«Pasar su corrida corta»** es la regla de la enmienda 1: baja la CPU por vector, o sube los inserts por segundo, más de un 10 % frente a su «antes», sin empeorar la calidad a 0.99 más allá del ruido.
+  - **Los defectos B1–B3 y el merge** son arreglos de corrección, no de rendimiento. Entran en la noche si su corrida corta no empeora la calidad ni la CPU más allá del ruido.
+  - **Calidad y cobertura a 300 000 y 600 000:** el arnés para las llegadas al cruzar esos números, espera a que no quede ningún reciente, hace `Flush` y clona el índice (APFS). Después sigue.
+    - Las pausas no cuentan en el reloj. Con el atraso en B se vacían en menos de un segundo.
+    - La curva y la cobertura de cada clon se miden al acabar la corrida.
+  - **La base** se crece en la misma noche, con las mismas paradas, para tener la cobertura a 600 000 y a 1M. **HFresh** corre en la misma sesión.
+  - **La cadena** espera los 15 minutos sin uso, va bajo `caffeinate` y lleva la marca.
+  - **A las 9:30** se para lo que corra. La cuenta de 10M se reanuda sola en el siguiente hueco.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;
