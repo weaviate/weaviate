@@ -343,12 +343,13 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		shard.deferredShutdownDone = func() { l.deregisterShard(shard) }
 	}
 
-	l.forgetColdFigures()
 	l.shard.Store(shard)
 	l.loadedOnce.Store(true)
 	if u != nil {
 		l.markLoaded(u, shard, !opts.noAccess)
 	}
+	// Only once published: a lock-free reader that finds the figures gone then finds the shard loaded.
+	l.forgetColdFigures()
 
 	return shard, true, nil
 }

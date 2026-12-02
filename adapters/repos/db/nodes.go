@@ -347,29 +347,11 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLike,
 	replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, objectCount int64) {
-	shard, release, loaded := i.nodeStatusShard(name, shard)
+	shard, release, cold := i.resolveNodeStatusShard(name, shard, replicationFactor, replicas)
 	defer release()
 
-	if !loaded {
-		afterColdRead(shard)
-		// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
-		var compressed bool
-		if lazy, ok := shard.(*LazyLoadShard); ok {
-			if count, ok := lazy.idleUnloadedCount(); ok {
-				objectCount = count
-			}
-			compressed = lazy.idleUnloadedCompressed()
-		}
-		return &models.NodeShardStatus{
-			Name:                 name,
-			Class:                i.Config.ClassName.String(),
-			ObjectCount:          objectCount,
-			VectorIndexingStatus: shard.GetStatus().String(),
-			Compressed:           compressed,
-			Loaded:               false,
-			ReplicationFactor:    replicationFactor,
-			NumberOfReplicas:     replicas,
-		}, objectCount
+	if cold != nil {
+		return cold, cold.ObjectCount
 	}
 
 	count, err := shard.ObjectCountAsync(ctx)
@@ -400,6 +382,48 @@ func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLik
 		ReplicationFactor:      replicationFactor,
 		NumberOfReplicas:       replicas,
 	}, count
+}
+
+// resolveNodeStatusShard is nodeStatusShard that reports a shard to report as unloaded in cold, and
+// resolves again when the shard loaded meanwhile, as a reload clears the saved figures once it publishes.
+func (i *Index) resolveNodeStatusShard(name string, shard ShardLike, replicationFactor, replicas int64,
+) (resolved ShardLike, release func(), cold *models.NodeShardStatus) {
+	for attempt := 1; ; attempt++ {
+		resolved, release, loaded := i.nodeStatusShard(name, shard)
+		if loaded {
+			return resolved, release, nil
+		}
+		status, stable := i.coldShardNodeStatus(name, resolved, replicationFactor, replicas)
+		if stable || attempt == shardResolveAttempts {
+			return resolved, release, status
+		}
+	}
+}
+
+// coldShardNodeStatus reports a shard nodeStatusShard resolved as unloaded; stable is false once it loaded since.
+func (i *Index) coldShardNodeStatus(name string, shard ShardLike, replicationFactor, replicas int64,
+) (status *models.NodeShardStatus, stable bool) {
+	afterColdRead(shard)
+	// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
+	var objectCount int64
+	var compressed bool
+	lazy, isLazy := shard.(*LazyLoadShard)
+	if isLazy {
+		if count, ok := lazy.idleUnloadedCount(); ok {
+			objectCount = count
+		}
+		compressed = lazy.idleUnloadedCompressed()
+	}
+	return &models.NodeShardStatus{
+		Name:                 name,
+		Class:                i.Config.ClassName.String(),
+		ObjectCount:          objectCount,
+		VectorIndexingStatus: shard.GetStatus().String(),
+		Compressed:           compressed,
+		Loaded:               false,
+		ReplicationFactor:    replicationFactor,
+		NumberOfReplicas:     replicas,
+	}, !isLazy || lazy.currentShard() == nil
 }
 
 // nodeStatusShard resolves the shard a status read works on. With unloading
