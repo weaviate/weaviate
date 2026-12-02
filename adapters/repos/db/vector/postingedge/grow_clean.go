@@ -30,11 +30,15 @@ import (
 //     the vector, by the distance between their two codes, that is held,
 //     outside the posting of the vector and not among its edges already. An
 //     edge without one is taken out. No search runs: the lists of those that
-//     leave are read once, and the codes are in memory. The substitutes go
-//     after the edges that are left, nearest first by that estimate. Their
-//     exact distances, which the index keeps for every edge, are computed
-//     from the two vectors: the one thing here the experiments did not do.
-//     The marked vectors lose their edges to those that leave too, with no
+//     leave are read once, and the codes are in memory. The exact distances
+//     of the substitutes, which the index keeps for every edge, are computed
+//     from the two vectors, and each substitute takes the place its exact
+//     distance gives it among the edges that are left, as an inverse edge
+//     does (growIndex.enterNeighbors): a list stays nearest first, which
+//     whoever offers it an edge later counts on, since the worst edge of a
+//     list is its last. The experiments did neither: they put the
+//     substitutes after the edges that were left, by the estimate. The
+//     marked vectors lose their edges to those that leave too, with no
 //     substitute.
 //  2. Every posting is written again without those that leave: once the first
 //     step is done no list leads to them, so a posting can lose its own
@@ -482,7 +486,7 @@ func (c *growClean) substitute() (bool, error) {
 				}
 				c.stats.VectorReads++
 				c.stats.ExactDistances++
-				kept, keptDists = append(kept, sub), append(keptDists, dist)
+				kept, keptDists = placeEdge(kept, keptDists, sub, dist)
 			}
 		}
 		lists[i] = kept
@@ -523,10 +527,23 @@ func (c *growClean) substitute() (bool, error) {
 	return true, nil
 }
 
+// placeEdge puts an edge, with its distance, into a list that is nearest
+// first, at the place its distance gives it: after every edge that is not
+// farther, as growIndex.enterNeighbors places an inverse edge. The list stays
+// nearest first.
+func placeEdge(edges []uint32, dists []float32, endpoint uint32, dist float32) ([]uint32, []float32) {
+	at := len(edges)
+	for at > 0 && dists[at-1] > dist {
+		at--
+	}
+	return slices.Insert(edges, at, endpoint), slices.Insert(dists, at, dist)
+}
+
 // substitutesFor returns a substitute for each edge of a vector of posting p
 // that leads to one that leaves, where there is one, nearest first by the
-// distance between two codes: of the list of the one that leaves, the
-// endpoint nearest the vector that is held and not marked, is not the vector,
+// distance between two codes (substitute then places each in the list by its
+// exact distance): of the list of the one that leaves, the endpoint nearest
+// the vector that is held and not marked, is not the vector,
 // is outside p, and is neither among the edges the vector keeps nor among
 // the substitutes it was just given. codes has the routing code of every
 // substitute, and without counts the edges left with none.
