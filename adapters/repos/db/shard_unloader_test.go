@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,4 +354,28 @@ func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing
 			})
 		}
 	}
+}
+
+func TestLazyLoadShard_PanicAfterTheShutMarkAnswersLikeAShutShard(t *testing.T) {
+	f := newUnloadFixture(t)
+	f.put(t)
+	var flights atomic.Int64
+	f.lazy.reloadFlightHook = func() { flights.Add(1) }
+	f.lazy.unloadMarkedHook = func() { panic("injected teardown panic") }
+	func() {
+		defer func() { require.NotNil(t, recover()) }()
+		f.lazy.TryUnload(testCtx(), UnloadRequest{})
+	}()
+	f.lazy.unloadMarkedHook = nil
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, release, err := f.index.GetShard(ctx, f.name)
+	release()
+	require.ErrorIs(t, err, errAlreadyShutdown)
+	_, release, err = f.index.getOrInitShard(ctx, f.name)
+	release()
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, flights.Load())
+	require.Zero(t, f.unloader.registry.Loaded())
 }
