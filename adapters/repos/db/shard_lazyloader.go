@@ -1178,13 +1178,13 @@ func (l *LazyLoadShard) preventShutdownWithoutAccess() (release func(), err erro
 
 // pin loads with context.Background(), so a cancelled caller cannot abort a load others wait on.
 func (l *LazyLoadShard) pin(opts loadOpts) (release func(), err error) {
-	_, release, err = l.pinLoaded(opts)
+	_, release, err = l.pinLoaded(context.Background(), opts)
 	return release, err
 }
 
-// pinLoaded is pin that also returns the shard it pinned.
-func (l *LazyLoadShard) pinLoaded(opts loadOpts) (*Shard, func(), error) {
-	shard, _, err := l.load(context.Background(), opts)
+// pinLoaded is pin that also returns the shard it pinned, loading it under ctx.
+func (l *LazyLoadShard) pinLoaded(ctx context.Context, opts loadOpts) (*Shard, func(), error) {
+	shard, _, err := l.load(ctx, opts)
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("LazyLoadShard::preventShutdown: %w", err)
 	}

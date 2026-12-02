@@ -560,7 +560,7 @@ func (p *ReindexProvider) processOneUnit(
 		p.failUnit(ctx, task, unitID, recorder, err.Error())
 		return
 	}
-	unpin, err := idx.pinForBackgroundScan(shard)
+	unpin, err := idx.pinForBackgroundScan(ctx, shard)
 	if errors.Is(err, errShutdownInProgress) || errors.Is(err, errDropInProgress) {
 		p.teardownHeldSampler().WithSampling(func(l logrus.FieldLogger) {
 			l.WithField("taskID", task.ID).WithField("unit", unitID).WithField("shard", shardName).
@@ -1338,7 +1338,7 @@ func (p *ReindexProvider) runPerUnitPhase(
 			}()
 			return
 		}
-		unpin, err := idx.pinForBackgroundScan(res.Shard)
+		unpin, err := idx.pinForBackgroundScan(ctx, res.Shard)
 		if err != nil {
 			func() {
 				aggMu.Lock()

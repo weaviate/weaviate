@@ -126,7 +126,7 @@ func (i *Index) pinForSweep(name string, mapped ShardLike, lazy *LazyLoadShard) 
 			return nil, func() {}, false, nil
 		}
 	}
-	shard, release, err := lazy.pinLoaded(loadOpts{noAccess: true})
+	shard, release, err := lazy.pinLoaded(context.Background(), loadOpts{noAccess: true})
 	if err != nil {
 		return nil, func() {}, false, err
 	}
