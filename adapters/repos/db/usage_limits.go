@@ -45,24 +45,38 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 	var total int64
 	for _, idx := range indices {
 		if err := idx.shards.Range(func(name string, shard ShardLike) error {
-			if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
-				total += count
-				return nil
-			}
-			if !shardIsLoaded(shard) {
-				afterColdRead(shard)
-				// Read again: an unload deciding above saved its count before the shard read as unloaded.
-				count, _ := idleUnloadedShardCount(idx, name, shard)
-				total += count
-				return nil
-			}
-			total += db.loadedShardObjectCount(ctx, idx, name, shard)
+			total += db.shardObjectCount(ctx, idx, name, shard)
 			return nil
 		}); err != nil {
 			return 0, err
 		}
 	}
 	return total, nil
+}
+
+// shardResolveAttempts bounds how often a lock-free read re-resolves a shard that reloads under it.
+const shardResolveAttempts = 3
+
+// shardObjectCount is the object count LocalObjectCount takes for shard, 0 for a cold shard whose count is unknown.
+func (db *DB) shardObjectCount(ctx context.Context, idx *Index, name string, shard ShardLike) int64 {
+	for range shardResolveAttempts {
+		if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+			return count
+		}
+		if shardIsLoaded(shard) {
+			return db.loadedShardObjectCount(ctx, idx, name, shard)
+		}
+		afterColdRead(shard)
+		// Read again: an unload deciding above saved its count before the shard read as unloaded.
+		if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+			return count
+		}
+		// Still unloaded, the count is unknown; loaded, a reload cleared it between the reads.
+		if !shardIsLoaded(shard) {
+			return 0
+		}
+	}
+	return db.loadedShardObjectCount(ctx, idx, name, shard)
 }
 
 // loadedShardObjectCount is the async object count of a shard LocalObjectCount read as loaded, 0 for one it skips.
