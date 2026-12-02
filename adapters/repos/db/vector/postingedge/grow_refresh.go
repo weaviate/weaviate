@@ -196,6 +196,7 @@ func (g *growIndex) planRefresh(ctx context.Context, plan *growPlan, docID uint6
 	if err != nil {
 		return errors.Wrapf(err, "search the neighbors of doc %d", docID)
 	}
+	plan.estimated = plan.searched.Rescored == 0
 	plan.selfMissing = true
 	if at := slices.Index(plan.neighbors, docID); at >= 0 {
 		plan.neighbors, plan.dists = slices.Delete(plan.neighbors, at, at+1), slices.Delete(plan.dists, at, at+1)
@@ -269,6 +270,11 @@ func (g *growIndex) applyRefreshWrites(plan *growPlan) error {
 		}
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, dist)
 	}
+	if plan.estimated {
+		// Nearest first by the exact distances, as the list of an insert
+		// (applyWrites).
+		g.sortOwn(edges, edgeDists)
+	}
 	old, err := g.listOf(p, docID)
 	if err != nil {
 		return err
@@ -310,7 +316,7 @@ func (g *growIndex) applyRefreshWrites(plan *growPlan) error {
 			g.stats.RoutingReads.add(1, read)
 		}
 	}
-	if err := g.enterNeighbors(docID, vector, code, p, neighbors, dists); err != nil {
+	if err := g.enterNeighbors(docID, vector, code, p, neighbors, dists, plan.estimated, edges, edgeDists); err != nil {
 		return err
 	}
 	if g.consolidated() {
