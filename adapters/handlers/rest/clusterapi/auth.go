@@ -30,10 +30,15 @@ func NewBasicAuthHandler(authConfig cluster.AuthConfig) auth {
 }
 
 func (h *basicAuthHandler) handleFunc(handler http.HandlerFunc) http.HandlerFunc {
-	if !h.basicAuth.VerifyEnabled() {
+	if !h.basicAuth.Enabled() {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		// send-only is a runtime setting, so it is checked on every request
+		if !h.basicAuth.VerifyEnabled() {
+			handler(w, r)
+			return
+		}
 		u, p, ok := r.BasicAuth()
 		if ok && u == h.basicAuth.Username && p == h.basicAuth.Password {
 			handler(w, r)

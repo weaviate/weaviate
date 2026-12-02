@@ -227,7 +227,8 @@ var clusterv1Regexp = regexp.MustCompile("/v1/cluster/*")
 // If the request match, it will route it to a dedicated http.Handler and skip the next middleware.
 // If the request doesn't match, it will continue to the next handler.
 // The dedicated http.Handler is wrapped with the provided auth. /v1/cluster/* endpoints check
-// basic auth when credentials are set in the cluster auth config and send-only mode is off.
+// basic auth when credentials are set in the cluster auth config and the runtime setting
+// cluster_basic_auth_send_only is off.
 func addClusterHandlerMiddleware(next http.Handler, appState *state.State, auth auth) http.Handler {
 	// Instantiate the router outside the returned lambda to avoid re-allocating everytime a new request comes in
 	raftRouter := raft.ClusterRouter(appState.SchemaManager.Handler)
