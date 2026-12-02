@@ -8539,6 +8539,45 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - a 1M, el instante de asentarse casi no cambia;
 - a 10M, H = 0 quita entre un 40 y un 60 % del coste por vector al principio del tramo.
 
+**Enmienda 1, por orden del usuario** (2 de diciembre a las 08:14, antes de compilar). Su texto:
+
+> Dos añadidos a lo pre-registrado:
+>
+> 1. Junto a H = 0 y H = 4, una variante que no cambia qué se cuenta: agrupar las consultas de los votos (mapa vector → posting y listas) y pedirlas por adelantado, como en el puntuado por lotes con prefetch que bajó de 147 a 49 ns por extremo. Como da las mismas listas, basta con comprobar que salen idénticas y medir los ns por extremo a 10M en el mismo tramo de 1M llegados.
+>
+> 2. Al leer la corrida de diagnóstico, separa en los ns por extremo lo que es fallo de caché de lo que es paginación o descompresión del compresor: CPU de sistema y páginas descomprimidas por tramo, frente al coste por voto. Si la paginación pesa, di cuánto del coste a 10M es un efecto de tener la simulación entera en memoria y no se daría en el índice real.
+
+**1. Los votos con las consultas pedidas por adelantado** (*mío* lo que el texto no fija).
+- **Igual que `score` de los postings** (`asm.PrefetchN`, unos pasos por delante).
+  - Para cada reciente se piden primero, de las entradas de su lista, el posting de cada una y su lista.
+  - Después, mientras se cuentan, se piden los postings de las entradas del segundo salto unas cuantas por delante.
+- **Cuenta lo mismo, en el mismo orden de desempate:** los votos de cada posting tienen que salir idénticos.
+- **Las palabras de corrida:** `zero:votes16:w8:recent:prefetch`, y en el modo por piezas, `pieces:votes16:prefetch`.
+- **Qué se mide:**
+  - **que salgan idénticas:** el modo por piezas, que es determinista, frente a `TestSimHeal` del binario de anoche, con las mismas listas y búsquedas;
+  - **los ns por extremo a 10M** en el tramo de los primeros 1 M llegados, como H = 0, frente a la corrida de diagnóstico a igual número de llegados.
+- **Los ns por extremo** (*mío*): la CPU de todos los recuentos del tramo entre todos los extremos que leyeron. Es la de `vote()` entera, no solo la parte que va al reloj.
+- **Qué espero** (*mío*): de los 300–350 ns por extremo a entre 100 y 150. No baja a lo de 1M (65–85), porque cada extremo encadena dos fallos: el posting del vector y su lista.
+
+**2. Separar la paginación de los fallos de caché, al leer la corrida de diagnóstico** (*mía* la cuenta).
+- **Por tramo:**
+  - las páginas descomprimidas y los swapins por segundo (`vm_stat`, de toda la máquina, no solo del proceso);
+  - la parte de sistema de la CPU de cruce, la única que la corrida separa en usuario y sistema;
+  - los ns por extremo de los votos y el coste por vector asentado.
+- **Una cota de lo que la paginación puede añadir:** las páginas descomprimidas más los swapins del tramo, por 50 µs de CPU cada una, entre la CPU de sanar del tramo.
+  - 50 µs es una cota alta (*mía*): descomprimir una página de 16 KB cuesta del orden de 10 µs.
+  - Como `vm_stat` cuenta las de toda la máquina, la cota es también por arriba para el proceso.
+- **La regla pre-registrada a las 06:37 se aplica como está:** menos de 100 páginas por segundo y menos de un 5 % de sistema. Esta cota va al lado, para decir cuánto del coste podría ser paginación.
+- **Si la cota queda por debajo de un 2 % del coste en todos los tramos sin atraso,** la paginación no infla el coste a 10M, y los ns por extremo son fallos de caché.
+- **Si no,** digo qué parte del coste a 10M puede ser efecto de tener la simulación entera en memoria y no se daría en el índice real.
+- **Al lado, el ns por extremo de la variante con prefetch** dice cuánto de lo que queda es latencia de memoria que se puede solapar.
+
+**El orden, después de la corrida de diagnóstico:**
+1. compilar, los tests y la comprobación por piezas de H = −1 y de la variante con prefetch, sin cronometrar;
+2. a 1M, H = 0 y H = 4;
+3. a 10M, el tramo de 1 M llegados con H = 0 y con prefetch;
+4. el freno.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
