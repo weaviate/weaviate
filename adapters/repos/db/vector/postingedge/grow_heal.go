@@ -470,8 +470,10 @@ type growHeal struct {
 	brake    *healBrake
 	progress atomic.Int64
 	// completions has the vectors of the postings settled that wait to be
-	// completed (grow_heal_complete.go), the oldest first. Whoever writes
-	// changes it, and whoever holds what a search holds with pickMu.
+	// completed (grow_heal_complete.go), the oldest first, and completing
+	// those in flight. Both are read and changed under pickMu only, the
+	// writer's reads too: a worker lets go of a completion with nothing of
+	// the index held (requeueCompletion, completed).
 	completions []*healCompletion
 	completing  map[*healCompletion]struct{}
 	// completionMarks has, with healConfig.markCompletions, the vectors the
@@ -1167,6 +1169,7 @@ func (h *growHeal) retired(p uint32) {
 }
 
 // dropPosting forgets what the healing keeps of a posting that is retired.
+// The caller writes alone.
 func (h *growHeal) dropPosting(p uint32) {
 	h.centroidMu.Lock()
 	if int(p) < len(h.centroidVecs) {
@@ -1176,10 +1179,24 @@ func (h *growHeal) dropPosting(p uint32) {
 	delete(h.postings, p)
 	delete(h.noticedIn, p)
 	delete(h.holedIn, p)
-	if len(h.postings) == 0 && len(h.completions) == 0 {
-		// Nobody has crossed with anybody, nor waits to be completed by what
-		// its posting crossed with: whose child a posting is does not matter
-		// any more.
+	h.forgetLineage()
+}
+
+// forgetLineage forgets whose child every posting is once nobody can ask for
+// it: no posting is open, and no completion waits or is in flight, to be
+// completed by what its posting crossed with. One in flight may go stale and
+// be found again from the start (requeueCompletion), with the lineage
+// (crossedIn): B1 of the code check of the diagnosis. The completions are
+// read under pickMu, as the workers change them with nothing of the index
+// held. The caller writes alone.
+func (h *growHeal) forgetLineage() {
+	if len(h.postings) > 0 {
+		return
+	}
+	h.pickMu.Lock()
+	completing := len(h.completions) > 0 || len(h.completing) > 0
+	h.pickMu.Unlock()
+	if !completing {
 		clear(h.parent)
 	}
 }
