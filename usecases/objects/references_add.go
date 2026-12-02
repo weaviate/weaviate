@@ -16,10 +16,6 @@ import (
 	"errors"
 	"fmt"
 
-	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
-
-	"github.com/weaviate/weaviate/usecases/auth/authorization"
-
 	"github.com/go-openapi/strfmt"
 
 	"github.com/weaviate/weaviate/entities/additional"
@@ -27,6 +23,8 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -181,7 +179,8 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	if shouldValidateMultiTenantRef(tenant, source, target) {
 		// MT validation uses targetRef (qualified); storage `target` is short.
 		_, err = validateReferenceMultiTenancy(ctx, principal,
-			m.schemaManager, m.vectorRepo, source, targetRef, tenant, fetchedClass)
+			m.schemaManager, m.authorizer, m.vectorRepo, source, targetRef, tenant,
+			tenant, fetchedClass)
 		if err != nil {
 			switch {
 			case errors.As(err, &autherrs.Forbidden{}):
