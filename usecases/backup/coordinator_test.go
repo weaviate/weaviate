@@ -1630,6 +1630,72 @@ func TestCoordinatedRestorePropagatesAttemptID(t *testing.T) {
 	}
 }
 
+func TestCoordinatorCleanupAbortsOutliveTheirCaller(t *testing.T) {
+	const backendName, backupID = "s3", "restore-cleanup-abort"
+	tests := []struct {
+		name        string
+		refuseN2    bool
+		failPutMeta bool
+		wantAborted []string
+	}{
+		{name: "a node refuses canCommit", refuseN2: true, wantAborted: []string{"N1"}},
+		{name: "initial metadata write fails after the caller ends", failPutMeta: true, wantAborted: []string{"N1", "N2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := []string{"N1", "N2"}
+			fc := newFakeCoordinator(newFakeNodeResolver(nodes))
+			c := fc.coordinator()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			n1Booked := make(chan struct{})
+			accept := &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
+			fc.client.On("CanCommit", mock.Anything, "N1", mock.Anything).Run(func(mock.Arguments) { close(n1Booked) }).Return(accept, nil)
+			if tc.refuseN2 {
+				fc.client.On("CanCommit", mock.Anything, "N2", mock.Anything).Run(func(mock.Arguments) { <-n1Booked }).Return(nil, errors.New("N2 busy"))
+			} else {
+				fc.client.On("CanCommit", mock.Anything, "N2", mock.Anything).Return(accept, nil)
+			}
+			var mu sync.Mutex
+			abortCtxErr := map[string]error{}
+			abortDeadline := map[string]bool{}
+			fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				actx := args.Get(0).(context.Context)
+				_, ok := actx.Deadline()
+				mu.Lock()
+				defer mu.Unlock()
+				abortCtxErr[args.String(1)] = actx.Err()
+				abortDeadline[args.String(1)] = ok
+			}).Return(nil)
+			fc.backend.On("HomeDir", mock.Anything, mock.Anything, backupID).Return("bucket/" + backupID)
+			fc.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+			fc.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Run(func(mock.Arguments) {
+				if tc.failPutMeta {
+					cancel()
+				}
+			}).Return(errors.New("put failed"))
+
+			desc := &backup.DistributedBackupDescriptor{
+				StartedAt: time.Now().UTC(), ID: backupID, Status: backup.Success,
+				Version: Version, ServerVersion: config.ServerVersion,
+				Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Class-A"}}, "N2": {Classes: []string{"Class-A"}}},
+			}
+			store := coordStore{objectStore{fc.backend, backupID, "", "", ""}}
+			req := newReq([]string{}, backendName, "")
+			require.Error(t, c.Restore(ctx, store, &req, desc, []backup.ClassDescriptor{{Name: "Class-A"}}, rolesAndUsersBlobs{}))
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, abortCtxErr, len(tc.wantAborted))
+			for _, node := range tc.wantAborted {
+				require.Contains(t, abortCtxErr, node)
+				require.NoError(t, abortCtxErr[node], "abort to %s was sent with a dead context", node)
+				require.True(t, abortDeadline[node], "abort to %s must be bounded", node)
+			}
+		})
+	}
+}
+
 type releaseFixture struct {
 	fc   *fakeCoordinator
 	c    *coordinator

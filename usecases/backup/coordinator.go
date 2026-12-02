@@ -1031,10 +1031,14 @@ func (c *coordinator) commitAll(ctx context.Context, req *StatusRequest, nodes m
 	return nFailures
 }
 
-// abortAll tells every node to abort transaction
+// abortAll tells every node to abort; each abort outlives a cancelled caller, bounded by timeoutRelease, so booked participants are freed.
 func (c *coordinator) abortAll(ctx context.Context, req *AbortRequest, nodes map[string]string) {
+	ctx = context.WithoutCancel(ctx)
 	for name, hostname := range nodes {
-		if err := c.client.Abort(ctx, hostname, req); err != nil {
+		nodeCtx, cancel := context.WithTimeout(ctx, c.timeoutRelease)
+		err := c.client.Abort(nodeCtx, hostname, req)
+		cancel()
+		if err != nil {
 			c.log.WithField("action", req.Method).
 				WithField("backup_id", req.ID).
 				WithField("node", name).Errorf("abort %v", err)
