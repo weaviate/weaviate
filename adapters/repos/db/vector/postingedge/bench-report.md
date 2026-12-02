@@ -9363,6 +9363,14 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **La cadena** espera los 15 minutos sin uso, va bajo `caffeinate` y lleva la marca.
   - **A las 9:30** se para lo que corra. La cuenta de 10M se reanuda sola en el siguiente hueco.
 
+**Enmienda 6, la noche, por orden del usuario** (2 de diciembre a las 18:00): «La cadena sale a las 21:30 como muy tarde. Lo que no haya pasado su corrida corta a esa hora se queda fuera, sin retrasarla. Mantén el orden: base, HFresh, prototipo con los arreglos y después el brazo de 256. Así, si algo falla, lo principal ya está medido. Si un paso falla, que la cadena lo registre y siga con el siguiente. Lo que vaya a la presentación tiene que estar medido y resumido a las 8:45. La cuenta de 10M puede seguir después; no entra en el deck.»
+- **Cómo lo leo** (*mío*):
+  - **Los pasos medidos van en un guion,** y la cuenta en otro, que se lanza al acabar el primero.
+  - **La espera sin uso** espera como mucho 15 minutos, y si no los ve, anota los segundos sin uso que hubo.
+  - **Un paso medido que siga corriendo a las 07:30 se corta,** para resumir antes de las 8:45.
+  - **La cuenta de 10M no se corta a las 9:30.**
+- **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
+
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
 - La simulación lo tiene todo en RAM:
   - postings, códigos y listas, sin store;
