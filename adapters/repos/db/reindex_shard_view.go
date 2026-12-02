@@ -663,7 +663,12 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 		// Only after the last prepend, which refuses a bucket that has it, so a relaunch in this process never scans again.
 		if b.indexType == indexTypeRangeable && s.index.Config.keepRangeableInMemory(prop) {
 			if err := b.bucket.RebuildRangeableSegmentInMemory(ctx); err != nil {
-				return fmt.Errorf("build %q: %w", b.name, err)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return fmt.Errorf("build %q: %w: %w", b.name, ctxErr, err)
+				}
+				// The data on disk is complete, so the build still switches and serves range reads from disk.
+				s.index.logger.WithField("action", "reindex_build").WithField("property", prop).WithField("bucket", b.name).
+					Errorf("rangeable in-memory rebuild failed, serving from disk: %v", err)
 			}
 		}
 		b.scanned.Store(true)

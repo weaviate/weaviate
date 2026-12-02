@@ -13,10 +13,12 @@ package db
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/usecases/memwatch"
 )
 
 const (
@@ -481,4 +484,65 @@ func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	c.requireReads("t1", genWordReads, "after the relaunch")
 	b := c.nodes[0].shard("t1").loadView().served[reindexBucketName(genNum, indexTypeRangeable, 0)]
 	require.True(t, b.RangeableServesFromMemory())
+}
+
+// pressuredAllocChecker refuses the rebuild's allocation, as memory pressure does, once released.
+type pressuredAllocChecker struct {
+	memwatch.AllocChecker
+	entered, release chan struct{}
+	once             *sync.Once
+}
+
+func (r pressuredAllocChecker) CheckAlloc(int64) error {
+	r.once.Do(func() { close(r.entered) })
+	<-r.release
+	return errors.New("memory pressure")
+}
+
+func TestReindexGeneration_RangeableInMemoryRebuildFails(t *testing.T) {
+	const logged = "rangeable in-memory rebuild failed, serving from disk"
+	for _, tc := range []struct {
+		name      string
+		cancelled bool
+	}{
+		{name: "a refused rebuild serves from disk"},
+		{name: "a cancelled rebuild fails the build", cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := pressuredAllocChecker{
+				AllocChecker: memwatch.NewDummyMonitor(),
+				entered:      make(chan struct{}), release: make(chan struct{}), once: &sync.Once{},
+			}
+			o := genDefaultOpts()
+			o.rangeableInMemory = true
+			c := newGenCluster(t, o, 1)
+			c.addTenants("t1")
+			c.write("t1", 5)
+			c.nodes[0].db.GetIndex(schema.ClassName(c.class)).allocChecker = checker
+			id, err := c.submit(ReindexTypeEnableRangeable, "")
+			require.NoError(t, err)
+			select {
+			case <-checker.entered:
+			case <-time.After(time.Minute):
+				t.Fatal("the build never rebuilt its in-memory structure")
+			}
+			n := c.nodes[0]
+			if tc.cancelled {
+				n.stop()
+			}
+			close(checker.release)
+
+			if tc.cancelled {
+				build := n.shard("t1").loadView().staged[0]
+				require.Never(t, func() bool { return build.scanned.Load() || n.hasError(logged) },
+					500*time.Millisecond, 10*time.Millisecond)
+				return
+			}
+			c.waitGone(id)
+			c.waitServed("t1", genNum, 1, indexTypeRangeable)
+			c.requireReads("t1", genWordReads, "served from disk")
+			require.False(t, n.shard("t1").loadView().served[reindexBucketName(genNum, indexTypeRangeable, 0)].RangeableServesFromMemory())
+			require.True(t, n.hasError(logged))
+		})
+	}
 }
