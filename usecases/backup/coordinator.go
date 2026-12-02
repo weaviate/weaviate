@@ -577,7 +577,8 @@ func (c *coordinator) attemptClasses(schema []backup.ClassDescriptor, req *Reque
 // finishAttempt writes the attempt's finished object, then drops this node's coordinating record; a failed write keeps the record for the janitor.
 func (c *coordinator) finishAttempt(ctx context.Context, store coordStore, coordTempDir string, req *Request, status backup.Status) {
 	logger := c.log.WithFields(logrus.Fields{"action": OpRestore, "backup_id": store.backupId, "attempt_id": req.AttemptID})
-	if err := store.putAttemptFinished(ctx, attemptFinishedRecord{
+	// The record must outlive a caller that already went away, as on a failed initial descriptor write.
+	if err := store.putAttemptFinished(context.WithoutCancel(ctx), attemptFinishedRecord{
 		AttemptID: req.AttemptID, Status: status, FinishedAt: time.Now().UTC(), Coordinator: c.schema.NodeName(),
 	}, req.Bucket, req.Path); err != nil {
 		logger.Errorf("coordinator: record restore attempt finished, the staging janitor retries: %v", err)

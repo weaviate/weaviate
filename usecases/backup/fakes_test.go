@@ -198,6 +198,9 @@ func (fb *fakeBackend) PutObject(ctx context.Context, backupID, key, overrideBuc
 	fb.Lock()
 	defer fb.Unlock()
 	if strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if fb.attemptPutErr != nil {
 			return fb.attemptPutErr
 		}

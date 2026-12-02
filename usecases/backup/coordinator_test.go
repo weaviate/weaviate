@@ -1953,6 +1953,7 @@ func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
 	tests := []struct {
 		name           string
 		recordBlocked  bool
+		cancelCaller   bool
 		initialPutErr  error
 		finishedPutErr error
 		wantStatus     backup.Status
@@ -1962,6 +1963,7 @@ func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
 		{name: "success", wantStatus: backup.Success},
 		{name: "finished object unwritable keeps the record", finishedPutErr: errors.New("denied"), wantRecord: true},
 		{name: "initial descriptor write fails", initialPutErr: ErrAny, wantStatus: backup.Failed, wantErr: true},
+		{name: "initial descriptor write fails after the caller ends", cancelCaller: true, initialPutErr: ErrAny, wantStatus: backup.Failed, wantErr: true},
 		{name: "record unwritable refuses to start", recordBlocked: true, wantErr: true},
 	}
 	for _, tc := range tests {
@@ -1970,6 +1972,8 @@ func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
 			sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 			fc := newFakeCoordinator(newFakeNodeResolver(nodes))
 			c := fc.coordinator()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			dataPath := t.TempDir()
 			tempDir := filepath.Join(dataPath, TempDirectory)
 			if tc.recordBlocked {
@@ -1992,6 +1996,9 @@ func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
 				if first.CompareAndSwap(false, true) {
 					_, err := os.Stat(coordinatingPath(tempDir, c.lastOp.get().AttemptID))
 					recordAtFirstPut.Store(err == nil)
+					if tc.cancelCaller {
+						cancel()
+					}
 				}
 			}).Return(tc.initialPutErr).Once()
 			fc.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Return(nil)
@@ -2003,7 +2010,7 @@ func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
 			}
 			store := coordStore{objectStore{fc.backend, backupID, "", "", ""}}
 			req := newReq([]string{}, backendName, "")
-			err := c.Restore(context.Background(), store, &req, desc, []backup.ClassDescriptor{{Name: "Class-A"}}, rolesAndUsersBlobs{})
+			err := c.Restore(ctx, store, &req, desc, []backup.ClassDescriptor{{Name: "Class-A"}}, rolesAndUsersBlobs{})
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
