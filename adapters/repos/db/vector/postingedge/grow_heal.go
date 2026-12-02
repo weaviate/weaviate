@@ -1148,8 +1148,10 @@ func (h *growHeal) marked(docID uint32) error {
 }
 
 // forget notes that a vector is being taken out of the index for good, while
-// it is still in its posting: the notices it held go, and its byte is
-// cleared, since its doc id is free to be given again. The nearest that the
+// it is still in its posting: the notices it held go, with it from the lists
+// of those the recent vectors noticed (healRecent.left), which their votes
+// read, and its byte is cleared, since its doc id is free to be given again
+// and is then another vector, which nobody noticed. The nearest that the
 // recent vectors keep in memory may name it: they are built again from the
 // lists on disk, which the cleanup left without it (healList.seq). The
 // deposits, which are only in memory, and the completions that wait, lose it
@@ -1174,6 +1176,10 @@ func (h *growHeal) forget(docID uint32) error {
 		if r.dep != nil {
 			// A copy: a block in flight may share the one kept.
 			r.dep = r.dep.without(docID)
+		}
+		if at := slices.Index(r.left, docID); at >= 0 {
+			// Its notice went with the others it held, above.
+			r.left = slices.Delete(r.left, at, at+1)
 		}
 	}
 	h.forgetCompleting(docID)
