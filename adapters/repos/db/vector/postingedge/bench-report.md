@@ -9486,6 +9486,8 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **El efecto:** `applyWrites` guarda las aristas en el orden de la estimación con distancias exactas, y `enterNeighbors` compara una estimación con distancias exactas guardadas. El refresco hace lo mismo.
   - **El arreglo posible:** ordenar las aristas propias por la distancia exacta, que no cuesta nada, y comparar la distancia exacta en `enterNeighbors` cuando la búsqueda no recalculó, lo que cuesta una lectura de vector por oferta.
   - **Toca el camino del insert de la base:** la decisión es del usuario.
+  - **Decisión del usuario** (21:15): «arréglalo en la misma rama local/cleanup-nearest-first, sin tocar la base congelada. 1. Ordena las aristas propias por la distancia exacta que ya guardan. 2. En enterNeighbors compara con la distancia exacta. Primero reutiliza la de la arista propia de q a n (es simétrica) y lee el vector solo cuando no esté. 3. Di cuántas lecturas por insert añade esto con rescoreLimit 0, y que con el recálculo por defecto no cambia nada. Verifícalo con el de la limpieza cuando acabe la noche.»
+    - Lo escribe el mismo subagente, sin compilar. Se verifica con el de la limpieza cuando acaben las corridas de la noche.
 - **Las tandas entran por la regla de la enmienda 4:** tras el arreglo 1, la espera de `p.mu` es del 31.0 % frente al 32.5 % de h1, lejos de la mitad (16.3 %). Tras el 2 sigue en el 23.2 %.
 
 **Lo que espero** (*mío*): ningún arreglo de estos acerca la CPU por vector a 2 veces la de la simulación.
