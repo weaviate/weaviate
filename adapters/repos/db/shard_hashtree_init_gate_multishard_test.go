@@ -215,7 +215,7 @@ func TestWritesToQueuedShardsFlowWhileAnotherShardScans(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = q.s.mutableMergeObjectLSM(ctx, objects.MergeDocument{Class: q.class, ID: u[0], UpdateTime: t1}, idBytes)
+				_, err = q.s.mutableMergeObjectLSMThen(ctx, objects.MergeDocument{Class: q.class, ID: u[0], UpdateTime: t1}, idBytes, nil)
 				return err
 			},
 			survivors: map[int]int64{0: t1},

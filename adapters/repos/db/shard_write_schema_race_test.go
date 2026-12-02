@@ -1,0 +1,274 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+//go:build integrationTest
+
+package db
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-openapi/strfmt"
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/storobj"
+	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/usecases/objects"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
+)
+
+const schemaRaceClass = "SchemaRace"
+
+func schemaRaceTextProp(name string) *models.Property {
+	return &models.Property{
+		Name: name, DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWord,
+		IndexFilterable: boolPtr(true), IndexSearchable: boolPtr(true),
+	}
+}
+
+// liveClassGetter serves a class that can be swapped atomically, as the
+// schema manager does, so a swap does not race with in-flight readers.
+type liveClassGetter struct {
+	schemaUC.SchemaGetter
+	class atomic.Pointer[models.Class]
+}
+
+func (g *liveClassGetter) ReadOnlyClass(string) *models.Class { return g.class.Load() }
+
+func newSchemaRaceShard(t *testing.T, ctx context.Context) (*Shard, *liveClassGetter) {
+	t.Helper()
+	class := &models.Class{
+		Class:               schemaRaceClass,
+		InvertedIndexConfig: invertedConfig(),
+		Properties:          []*models.Property{schemaRaceTextProp("text")},
+	}
+	live := &liveClassGetter{}
+	live.class.Store(class)
+	shardLike, _ := testShardWithSettings(t, ctx, class, enthnsw.UserConfig{Skip: true}, false, false, false,
+		func(i *Index) {
+			i.Config.TrackVectorDimensions = true
+			i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{}
+			live.SchemaGetter = i.getSchema
+			i.getSchema = live
+		})
+	t.Cleanup(func() { _ = shardLike.Shutdown(context.Background()) })
+	return concreteShard(t, shardLike), live
+}
+
+func schemaRaceAddProperty(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter, prop *models.Property) {
+	t.Helper()
+	next := *live.class.Load()
+	next.Properties = append(append([]*models.Property(nil), next.Properties...), prop)
+	live.class.Store(&next)
+	logger, _ := test.NewNullLogger()
+	eg := enterrors.NewErrorGroupWrapper(logger)
+	s.initPropertyBuckets(ctx, eg, false, prop)
+	require.NoError(t, eg.Wait())
+}
+
+func schemaRaceDropFilterable(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter, name string) {
+	t.Helper()
+	next := *live.class.Load()
+	next.Properties = nil
+	var updated *models.Property
+	for _, p := range live.class.Load().Properties {
+		cp := *p
+		if cp.Name == name {
+			cp.IndexFilterable = boolPtr(false)
+			updated = &cp
+		}
+		next.Properties = append(next.Properties, &cp)
+	}
+	require.NotNil(t, updated)
+	live.class.Store(&next)
+	logger, _ := test.NewNullLogger()
+	eg := enterrors.NewErrorGroupWrapper(logger)
+	var counts migrationSweepCounts
+	s.updatePropertyBuckets(ctx, eg, updated, &counts)
+	require.NoError(t, eg.Wait())
+}
+
+func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
+	vec := []float32{1, 0, 0, 0}
+
+	putText := func(text string, extra map[string]interface{}) func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+		return func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+			props := map[string]interface{}{"text": text}
+			for k, v := range extra {
+				props[k] = v
+			}
+			return s.PutObject(ctx, &storobj.Object{
+				MarshallerVersion: 1,
+				Object:            models.Object{ID: id, Class: schemaRaceClass, Properties: props},
+				Vector:            vec,
+			})
+		}
+	}
+	mergeProps := func(props map[string]interface{}) func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+		return func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+			return s.MergeObject(ctx, objects.MergeDocument{
+				Class:           schemaRaceClass,
+				ID:              id,
+				UpdateTime:      time.Now().UnixMilli(),
+				PrimitiveSchema: props,
+			})
+		}
+	}
+
+	extraProp := schemaRaceTextProp("extra")
+	addExtra := func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+		schemaRaceAddProperty(t, ctx, s, live, extraProp)
+	}
+	dropTextFilterable := func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+		schemaRaceDropFilterable(t, ctx, s, live, "text")
+	}
+
+	tests := []struct {
+		name     string
+		parkedIn string
+		seeded   bool
+		change   func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter)
+		write    func(ctx context.Context, s *Shard, id strfmt.UUID) error
+		verify   func(t *testing.T, s *Shard, docID uint64)
+	}{
+		{
+			name:     "put with a value for a property added while waiting",
+			parkedIn: "putObjectLSM",
+			change:   addExtra,
+			write:    putText("fresh", map[string]interface{}{"extra": "hello"}),
+			verify:   verifyAddedPropertyPostings(true),
+		},
+		{
+			name:     "put without a value for a property added while waiting",
+			parkedIn: "putObjectLSM",
+			change:   addExtra,
+			write:    putText("fresh", nil),
+			verify:   verifyAddedPropertyPostings(false),
+		},
+		{
+			name:     "put replacing an object with a property added while waiting",
+			parkedIn: "putObjectLSM",
+			seeded:   true,
+			change:   addExtra,
+			write:    putText("replaced", map[string]interface{}{"extra": "hello"}),
+			verify:   verifyAddedPropertyPostings(true),
+		},
+		{
+			name:     "merge with a value for a property added while waiting",
+			parkedIn: "mergeObjectInStorage",
+			seeded:   true,
+			change:   addExtra,
+			write:    mergeProps(map[string]interface{}{"extra": "hello"}),
+			verify:   verifyAddedPropertyPostings(true),
+		},
+		{
+			name:     "put of a new object while a filterable index is removed",
+			parkedIn: "putObjectLSM",
+			change:   dropTextFilterable,
+			write:    putText("fresh", nil),
+			verify:   verifyFilterableDropped,
+		},
+		{
+			name:     "put replacing an object while a filterable index is removed",
+			parkedIn: "putObjectLSM",
+			seeded:   true,
+			change:   dropTextFilterable,
+			write:    putText("replaced", nil),
+			verify:   verifyFilterableDropped,
+		},
+		{
+			name:     "merge while a filterable index is removed",
+			parkedIn: "mergeObjectInStorage",
+			seeded:   true,
+			change:   dropTextFilterable,
+			write:    mergeProps(map[string]interface{}{"text": "merged"}),
+			verify:   verifyFilterableDropped,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s, live := newSchemaRaceShard(t, ctx)
+
+			id := strfmt.UUID(uuid.NewString())
+			idBytes, err := uuid.MustParse(string(id)).MarshalBinary()
+			require.NoError(t, err)
+
+			if tt.seeded {
+				require.NoError(t, putSchemaRaceSeed(ctx, s, id, vec))
+			}
+
+			lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
+			lock.Lock()
+			locked := true
+			defer func() {
+				if locked {
+					lock.Unlock()
+				}
+			}()
+
+			logger, _ := test.NewNullLogger()
+			eg := enterrors.NewErrorGroupWrapper(logger)
+			eg.Go(func() error { return tt.write(ctx, s, id) })
+
+			require.Eventually(t, func() bool { return snapshotRaceParkedOn(tt.parkedIn) },
+				10*time.Second, time.Millisecond, "writer never parked on the object lock")
+
+			tt.change(t, ctx, s, live)
+
+			lock.Unlock()
+			locked = false
+			require.NoError(t, eg.Wait())
+
+			tt.verify(t, s, snapshotRaceStoredDocID(t, s, idBytes))
+		})
+	}
+}
+
+func putSchemaRaceSeed(ctx context.Context, s *Shard, id strfmt.UUID, vec []float32) error {
+	return s.PutObject(ctx, &storobj.Object{
+		MarshallerVersion: 1,
+		Object:            models.Object{ID: id, Class: schemaRaceClass, Properties: map[string]interface{}{"text": "seed"}},
+		Vector:            vec,
+	})
+}
+
+func verifyAddedPropertyPostings(withValue bool) func(t *testing.T, s *Shard, docID uint64) {
+	return func(t *testing.T, s *Shard, docID uint64) {
+		t.Helper()
+		if withValue {
+			assert.Contains(t, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLSM("extra")), docID,
+				"filterable posting of the added property")
+			assert.Contains(t, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLengthLSM("extra")), docID,
+				"property-length posting of the added property")
+			return
+		}
+		assert.Contains(t, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameNullLSM("extra")), docID,
+			"null-state posting of the added property")
+	}
+}
+
+func verifyFilterableDropped(t *testing.T, s *Shard, _ uint64) {
+	t.Helper()
+	assert.Nil(t, s.store.Bucket(helpers.BucketFromPropNameLSM("text")), "filterable bucket must be gone")
+}

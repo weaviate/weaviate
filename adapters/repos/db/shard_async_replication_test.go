@@ -1721,11 +1721,11 @@ func asyncWriteJourneys(names ...string) []asyncWriteJourney {
 				if err != nil {
 					return err
 				}
-				_, err = s.mutableMergeObjectLSM(context.Background(), objects.MergeDocument{
+				_, err = s.mutableMergeObjectLSMThen(context.Background(), objects.MergeDocument{
 					Class:      s.class.Class,
 					ID:         id,
 					UpdateTime: updateTime,
-				}, idBytes)
+				}, idBytes, nil)
 				return err
 			},
 		},

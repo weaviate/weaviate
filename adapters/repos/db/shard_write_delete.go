@@ -166,13 +166,12 @@ func (s *Shard) cleanupInvertedIndexOnDelete(previous []byte, docID uint64) erro
 		return err
 	}
 	defer release()
-	className, err := bucket.ClassName()
-	if err != nil {
-		return fmt.Errorf("getting bucket class name: %w", err)
-	}
-	previousObject, err := storobj.FromBinaryDisk(previous, className)
+	previousObject, err := decodeStoredObject(bucket, previous)
 	if err != nil {
 		return fmt.Errorf("unmarshal previous object: %w", err)
+	}
+	if previousObject == nil {
+		return fmt.Errorf("unmarshal previous object: empty row for doc id %d", docID)
 	}
 
 	// Before analysis, for the reason given in updateInvertedIndexLSM.
