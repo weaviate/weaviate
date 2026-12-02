@@ -488,6 +488,16 @@ type growHeal struct {
 	lineAt int
 	turn   uint64
 
+	// centroidVecs has the centroids decoded so far, by posting, and
+	// centroidMu guards it: the workers read it next to each other with
+	// pickMu released. A centroid never changes while its posting is live (a
+	// split gives new postings), so one is decoded once (centroidOf), from
+	// within a read hold, and dropPosting, with the index held for writing,
+	// forgets that of a retired posting. Its heap is that of a float32 vector
+	// a live posting at most.
+	centroidMu   sync.RWMutex
+	centroidVecs [][]float32
+
 	// records has what the queries handed over and no worker took yet, and
 	// wake, when set, tells whoever runs the workers that one came.
 	records    chan *healRecord
@@ -1158,6 +1168,11 @@ func (h *growHeal) retired(p uint32) {
 
 // dropPosting forgets what the healing keeps of a posting that is retired.
 func (h *growHeal) dropPosting(p uint32) {
+	h.centroidMu.Lock()
+	if int(p) < len(h.centroidVecs) {
+		h.centroidVecs[p] = nil
+	}
+	h.centroidMu.Unlock()
 	delete(h.postings, p)
 	delete(h.noticedIn, p)
 	delete(h.holedIn, p)
@@ -1167,6 +1182,31 @@ func (h *growHeal) dropPosting(p uint32) {
 		// any more.
 		clear(h.parent)
 	}
+}
+
+// centroidOf returns the centroid of live posting p, decoded the first time it
+// is asked for and kept (centroidVecs). The vector is shared: whoever gets it
+// does not change it. The caller holds what a search holds.
+func (h *growHeal) centroidOf(p uint32) ([]float32, error) {
+	h.centroidMu.RLock()
+	if int(p) < len(h.centroidVecs) {
+		if vec := h.centroidVecs[p]; vec != nil {
+			h.centroidMu.RUnlock()
+			return vec, nil
+		}
+	}
+	h.centroidMu.RUnlock()
+	vec, err := h.g.st.centroids.vector(p)
+	if err != nil {
+		return nil, err
+	}
+	h.centroidMu.Lock()
+	if int(p) >= len(h.centroidVecs) {
+		h.centroidVecs = append(h.centroidVecs, make([][]float32, int(p)+1-len(h.centroidVecs))...)
+	}
+	h.centroidVecs[p] = vec
+	h.centroidMu.Unlock()
+	return vec, nil
 }
 
 // postingsLive notes how many postings are live: B of the brake follows them.

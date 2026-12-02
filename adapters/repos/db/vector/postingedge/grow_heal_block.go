@@ -516,12 +516,13 @@ func (h *growHeal) nextOfAsking(ctx context.Context, p uint32, hp *healPosting, 
 // nearPostings asks the centroid graph for the limit nearest postings of
 // posting p. The caller holds what a search holds; pickMu or not.
 func (h *growHeal) nearPostings(ctx context.Context, p uint32, limit int) ([]uint64, error) {
-	g := h.g
-	centroid, err := g.st.centroids.vector(p)
+	centroid, err := h.centroidOf(p)
 	if err != nil {
 		return nil, errors.Wrapf(err, "the centroid of posting %d", p)
 	}
-	ids, err := g.st.centroids.nearest(ctx, centroid, limit)
+	// A copy: the graph may normalize its query in place, and the decoded
+	// centroid is shared (centroidOf).
+	ids, err := h.g.st.centroids.nearest(ctx, slices.Clone(centroid), limit)
 	if err != nil {
 		return nil, errors.Wrapf(err, "the nearest postings of %d", p)
 	}

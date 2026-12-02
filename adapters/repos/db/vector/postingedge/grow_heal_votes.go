@@ -397,13 +397,12 @@ const healComposeTries = 2 * healNearAsks
 // the votes for postings that are not among the seed's nearest are ordered.
 // The caller holds what a search holds, and not pickMu.
 func (h *growHeal) voteDistances(seed uint32, want []uint32, dists map[uint32]float32, stats *growHealStats) error {
-	g := h.g
-	centroid, err := g.st.centroids.vector(seed)
+	centroid, err := h.centroidOf(seed)
 	if err != nil {
 		return errors.Wrapf(err, "the centroid of posting %d", seed)
 	}
 	for _, q := range want {
-		other, err := g.st.centroids.vector(q)
+		other, err := h.centroidOf(q)
 		if err != nil {
 			return errors.Wrapf(err, "the centroid of posting %d", q)
 		}
