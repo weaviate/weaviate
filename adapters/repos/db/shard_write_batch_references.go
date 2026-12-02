@@ -150,6 +150,9 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 			if err := b.writeInverted(invertedMerger.Merge()); err != nil {
 				return errors.Wrap(err, "write inverted batch")
 			}
+			if err := b.writeRefNullAndLength(res, prop); err != nil {
+				return errors.Wrap(err, "write ref null state and length")
+			}
 			return nil
 		})
 		if err != nil {
@@ -271,32 +274,81 @@ func (b *referencesBatcher) writeInvertedAdditions(in []inverted.MergeProperty) 
 	return nil
 }
 
+// refsOf returns obj's references in propName, empty if the property is
+// unset. ok is false when obj has no property map at all.
+func refsOf(obj *storobj.Object, propName string) (refs models.MultipleRef, ok bool, err error) {
+	props := obj.Properties()
+	if props == nil {
+		return nil, false, nil
+	}
+
+	propMap, ok := props.(map[string]interface{})
+	if !ok {
+		return nil, false, nil
+	}
+
+	refProp, ok := propMap[propName]
+	if !ok {
+		return make(models.MultipleRef, 0), true, nil // explicitly mark as length zero
+	}
+	parsed, ok := refProp.(models.MultipleRef)
+	if !ok {
+		return nil, false, errors.Errorf("prop %s is present, but not a ref, got: %T", propName, refProp)
+	}
+	return parsed, true, nil
+}
+
+// writeRefNullAndLength moves the docID between the reference property's
+// null-state and length keys when the merge changed how many references it
+// holds. A put writes these from the full analysis; a batch reference only
+// analyzes the ref value and count.
+func (b *referencesBatcher) writeRefNullAndLength(res mutableMergeResult, prop *models.Property) error {
+	cfg := b.shard.index.invertedIndexConfig
+	if (!cfg.IndexNullState && !cfg.IndexPropertyLength) || !inverted.HasAnyInvertedIndex(prop) {
+		return nil
+	}
+
+	prevRefs, ok, err := refsOf(res.previous, prop.Name)
+	if err != nil || !ok {
+		return err
+	}
+	nextRefs, ok, err := refsOf(res.next, prop.Name)
+	if err != nil || !ok {
+		return err
+	}
+	prevLen, nextLen := len(prevRefs), len(nextRefs)
+	if prevLen == nextLen {
+		return nil
+	}
+
+	docID := res.status.docID
+	if cfg.IndexPropertyLength {
+		if err := b.shard.deleteFromPropertyLengthIndex(prop.Name, docID, prevLen); err != nil {
+			return err
+		}
+		if err := b.shard.addToPropertyLengthIndex(prop.Name, docID, nextLen); err != nil {
+			return err
+		}
+	}
+	if cfg.IndexNullState && (prevLen == 0) != (nextLen == 0) {
+		if err := b.shard.deleteFromPropertyNullIndex(prop.Name, docID, prevLen == 0); err != nil {
+			return err
+		}
+		if err := b.shard.addToPropertyNullIndex(prop.Name, docID, nextLen == 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *referencesBatcher) analyzeRef(obj *storobj.Object, ref objects.BatchReference, prop *models.Property) ([]inverted.Property, error) {
 	if prop == nil {
 		return nil, fmt.Errorf("analyzeRef: property %q not found in schema", ref.From.Property)
 	}
 
-	props := obj.Properties()
-	if props == nil {
-		return nil, nil
-	}
-
-	propMap, ok := props.(map[string]interface{})
-	if !ok {
-		return nil, nil
-	}
-
-	var refs models.MultipleRef
-	refProp, ok := propMap[ref.From.Property.String()]
-	if !ok {
-		refs = make(models.MultipleRef, 0) // explicitly mark as length zero
-	} else {
-		parsed, ok := refProp.(models.MultipleRef)
-		if !ok {
-			return nil, errors.Errorf("prop %s is present, but not a ref, got: %T",
-				ref.From.Property.String(), refProp)
-		}
-		refs = parsed
+	refs, ok, err := refsOf(obj, ref.From.Property.String())
+	if err != nil || !ok {
+		return nil, err
 	}
 
 	a := inverted.NewAnalyzer(nil, "")

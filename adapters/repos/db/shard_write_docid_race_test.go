@@ -606,13 +606,8 @@ func TestShardWriteDocIDRace(t *testing.T) {
 					{helpers.BucketFromPropNameNullLSM("text"), meta.nullText, true},
 					{helpers.BucketFromPropNameNullLSM("num"), meta.nullNum, true},
 					{helpers.BucketFromPropNameLengthLSM("text"), meta.lengthText, true},
-				}
-				if !tt.refs {
-					// Batch references do not maintain these two; pinned by
-					// TestShardBatchReferencesMaintainRefNullAndLength.
-					checks = append(checks,
-						metaCheck{helpers.BucketFromPropNameNullLSM("ref"), meta.nullRef, false},
-						metaCheck{helpers.BucketFromPropNameLengthLSM("ref"), meta.lengthRef, false})
+					{helpers.BucketFromPropNameNullLSM("ref"), meta.nullRef, true},
+					{helpers.BucketFromPropNameLengthLSM("ref"), meta.lengthRef, true},
 				}
 				for _, c := range checks {
 					if s.store.Bucket(c.bucket) == nil {
