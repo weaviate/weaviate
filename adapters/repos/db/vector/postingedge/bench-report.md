@@ -8760,6 +8760,13 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **El archivo:** `testdata/bench/block-healing/time/1m-brake/`.
 
+**Las tres comprobaciones por piezas** (de 09:08 a 09:18, sin cronometrar, sobre el clon de 100k): **las tres salen iguales.**
+- Las tres comparan con `TestSimHeal` del binario de anoche (`b017726609`, de antes del freno y del acotado). Las tres salen iguales en las 21 medidas de las 10 ráfagas, en listas y búsquedas.
+- **Los votos de hoy, H = −1, sin palabra:** `pieces:votes16` y `pieces:batch16`.
+- **El prefetch:** `pieces:votes16:prefetch` cuenta lo mismo.
+- **La variante con L mayor que cualquier bloque:** `pieces:votes16:oldest100000` y `pieces:batch16:oldest100000` son la regla de hoy.
+- **La salida** está en `1m-brake/pieces-checks.out.txt`.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»

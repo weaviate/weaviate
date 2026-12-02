@@ -1,0 +1,40 @@
+== 09:08:24 time-est.test pieces-heal-before.json: 0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+pieces-heal-before.json exit 0
+--- PASS: TestSimHeal (119.49s)
+PASS
+== 2026-12-02 09:10:24 time-brake.test pieces-hop.json: pieces:votes16,pieces:batch16 (idle 78563 s)
+pieces-hop.json exit 0
+    bench_sim_time_test.go:880: the 16 postings nearest to each of the 50000 vectors that arrive, found ahead in 220ms
+    bench_sim_time_test.go:880: the 256 postings nearest to each of the 50000 vectors that arrive, found ahead in 371ms
+--- PASS: TestSimTime (104.62s)
+PASS
+no hop word against TestSimHeal before the bound and the brake (it has to be the same):
+pieces:votes16 frente a 0:hoy:16:votes:complete=16/1:code16 de TestSimHeal: igual en las 21 medidas comunes (21 y 21), de b0 a b10, las 10 ráfagas: las listas y las búsquedas
+pieces:batch16 frente a 0.5:hoy:16:batch=100:code16 de TestSimHeal: igual en las 21 medidas comunes (21 y 21), de b0 a b10, las 10 ráfagas: las listas y las búsquedas
+== 09:12:09 pieces-hop done
+== 09:12:09 time-est.test pieces-prefetch-heal-before.json: 0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+pieces-prefetch-heal-before.json exit 0
+--- PASS: TestSimHeal (119.51s)
+PASS
+== 2026-12-02 09:14:08 time-brake.test pieces-prefetch.json: pieces:votes16:prefetch (idle 78788 s)
+pieces-prefetch.json exit 0
+    bench_sim_time_test.go:880: the 16 postings nearest to each of the 50000 vectors that arrive, found ahead in 214ms
+--- PASS: TestSimTime (49.52s)
+PASS
+the votes asking memory ahead against TestSimHeal before the bound and the brake (it has to be the same):
+pieces:votes16:prefetch frente a 0:hoy:16:votes:complete=16/1:code16 de TestSimHeal: igual en las 21 medidas comunes (21 y 21), de b0 a b10, las 10 ráfagas: las listas y las búsquedas
+== 09:14:58 pieces-prefetch done
+== 09:14:58 time-brake.test pieces-heal.json: 0.5:hoy:16:batch=100:code16,0:hoy:16:votes:complete=16/1:code16
+pieces-heal.json exit 0
+--- PASS: TestSimHeal (117.58s)
+PASS
+== 2026-12-02 09:16:56 time-brake.test pieces-time.json: pieces:votes16:oldest100000,pieces:batch16:oldest100000 (idle 78955 s)
+pieces-time.json exit 0
+    bench_sim_time_test.go:880: the 16 postings nearest to each of the 50000 vectors that arrive, found ahead in 211ms
+    bench_sim_time_test.go:880: the 256 postings nearest to each of the 50000 vectors that arrive, found ahead in 353ms
+--- PASS: TestSimTime (104.31s)
+PASS
+the variant with L above any block against TestSimHeal (it has to be the same):
+pieces:votes16:oldest100000 frente a 0:hoy:16:votes:complete=16/1:code16 de TestSimHeal: igual en las 21 medidas comunes (21 y 21), de b0 a b10, las 10 ráfagas: las listas y las búsquedas
+pieces:batch16:oldest100000 frente a 0.5:hoy:16:batch=100:code16 de TestSimHeal: igual en las 21 medidas comunes (21 y 21), de b0 a b10, las 10 ráfagas: las listas y las búsquedas
+== 09:18:40 pieces-oldest done
