@@ -46,17 +46,10 @@ import (
 
 const (
 	// healLoadStep is how many postings a block loads in one hold of the
-	// index (and how many rows of edges its votes read in one), and
-	// healReadStep how many exact vectors, or lists of distances, it reads in
-	// one. They are short on purpose: the apply of a block, and a batch of
-	// inserts, take the lock of the index for writing, and a writer waits for
-	// the holds of the readers in flight to end while every new reader waits
-	// for it (sync.RWMutex prefers the writer). With 4 postings and 256 reads
-	// a hold, the diagnosis of 2 December measured the workers waiting for
-	// the read lock 28.6 % of their wall, and the writers 350 us each for the
-	// holds to drain.
-	healLoadStep = 1
-	healReadStep = 16
+	// index, and healReadStep how many exact vectors, or lists of distances,
+	// it reads in one.
+	healLoadStep = 4
+	healReadStep = 256
 	// healPickTries is how many seeds a pick looks at when the ones before
 	// have to wait for a block in flight.
 	healPickTries = 8
