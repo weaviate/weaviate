@@ -295,6 +295,53 @@ func TestPersistentHealVotesForgetsTheVectorsThatLeave(t *testing.T) {
 	}
 }
 
+// A recent vector that has not entered a crossing keeps the vectors it left
+// a notice with (healRecent.left): its votes read them, and its first
+// crossing takes its notices back by them. When the cleanup takes one of
+// those out for good (growHeal.forget), the notices it held go, and so must
+// its doc id from those lists: given again, it is another vector, which the
+// recent vector never noticed, and whose posting its votes would count. Found
+// next to the merge fix of the block-healing investigation.
+func TestPersistentHealForgetsTheNoticedVectorsThatLeave(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const base, arrivals = 900, 60
+	const total = base + arrivals
+	f := newVotesFixture(t, total, base, healConfig{})
+	f.add(t, 0, total)
+	h := f.index.g.heal
+	// A recent vector, and an old one of another posting it noticed.
+	var recent uint32
+	var noticed uint32
+	found := false
+	for docID := uint32(base); docID < total && !found; docID++ {
+		r := h.recents[docID]
+		if r == nil || r.entered() {
+			continue
+		}
+		for _, u := range r.left {
+			if u < base && h.state[u] == 0 {
+				recent, noticed, found = docID, u, true
+				break
+			}
+		}
+	}
+	require.True(t, found, "a recent vector with a notice left with an old one")
+	require.NoError(t, f.index.Delete(uint64(noticed)))
+	require.NoError(t, f.index.clean(ctx))
+	require.False(t, f.index.ContainsDoc(uint64(noticed)), "doc %d was taken out", noticed)
+	r := h.recents[recent]
+	require.NotNil(t, r, "doc %d is still recent", recent)
+	require.False(t, r.entered())
+	assert.NotContains(t, r.left, noticed, "doc %d keeps doc %d, which left, among those it noticed", recent, noticed)
+
+	// The doc id is given again, to a vector next to another one.
+	require.NoError(t, f.index.AddBatch(ctx, []uint64{uint64(noticed)}, near(f.vectors[1], 1, 3)))
+	f.healChecked(t, "the doc id given again")
+	assert.NotContains(t, h.notices[noticed], recent)
+	f.healed(t, "healed")
+}
+
 // The form that worked heals next to everything else, with its defaults but
 // for the blocks, of 3: callers that add at once through the brake, deletes
 // with the cleanup they bring, and queries, with workers crossing blocks of
