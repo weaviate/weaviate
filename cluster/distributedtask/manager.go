@@ -110,9 +110,8 @@ func (m *Manager) markWithLock(namespace, taskID string) *taskChange {
 	return change
 }
 
-// UpdateTaskCopy brings c up to date in time proportional to the entries changed
-// since the last call. A copy other than the last one gets a full copy, so the
-// change log serves one consumer, the scheduler.
+// UpdateTaskCopy costs time proportional to the entries changed since the last call.
+// Any other copy gets a full copy, so the change log serves one consumer, the scheduler.
 func (m *Manager) UpdateTaskCopy(c *TaskCopy) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -562,14 +561,6 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		}
 	}
 
-	// Cluster-wide conflict check: if [ManagerParameters.ConflictDetectors]
-	// holds a [ConflictDetector] for this namespace, give it the chance to
-	// reject the new task based on the FSM-stored task list. This
-	// closes the multi-node parallel-submit race the REST handler's
-	// per-node submit lock cannot cover (#10675 family,
-	// parallel-migration bug). The detector must be a pure function
-	// of (newHeader, newPayload, existingTasks) — see the ConflictDetector
-	// godoc on the FSM-determinism contract.
 	header := m.headerFor(r.Namespace, r.Payload)
 	if cd, ok := m.conflictDetectors[r.Namespace]; ok && cd != nil {
 		if header == nil {
@@ -1082,7 +1073,7 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 	// can launch a freshly-claimed task without waiting for the next
 	// tick. Subsequent progress updates inside a unit do not change the
 	// Scheduler's view (the per-unit progress is consumed by REST
-	// /v1/tasks pollers, not by the scheduler loop), so skip the wake-up
+	// index-status reads, not by the scheduler loop), so skip the wake-up
 	// to avoid swamping the channel with no-op signals.
 	if wasPending {
 		m.notifySchedulerWithLock()

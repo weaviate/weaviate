@@ -35,9 +35,7 @@
 //
 // # Unit assignment
 //
-// A unit starts on the node its [UnitSpec].Node names. A unit submitted without one starts
-// unassigned: the [Scheduler] treats it as belonging to any node, and the first node to report
-// progress claims it, after which updates from other nodes are rejected.
+// A unit starts on the node its [UnitSpec].Node names. [Manager.UpdateUnitProgress] binds a unit submitted without a node.
 //
 // # Failure semantics
 //

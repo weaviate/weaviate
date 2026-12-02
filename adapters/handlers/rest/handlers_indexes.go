@@ -139,7 +139,7 @@ func (h *indexesHandlers) submitLock(collection, propertyName string) *sync.Mute
 // the class advance from the same log, so a class read taken after a task
 // read is never the older of the two. Swapping that order is the one edit
 // this cannot take. A task read that decides a mutation stays on the
-// leader-routed ListDistributedTasks, which this interface omits.
+// leader-routed ListDistributedTaskHeaders, which this interface omits.
 type localTaskLister interface {
 	LocalDistributedTasks() map[string][]*distributedtask.Task
 }

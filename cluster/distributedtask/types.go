@@ -133,8 +133,7 @@ type TaskHeader interface {
 	VisiblePayload(payload []byte) map[string]any
 }
 
-// HeaderDecoder is implemented by the detector whose checks read the header, so the two cannot be registered apart. DecodeHeader must be a pure function of the payload.
-// The Manager derives the header when a task copy enters memory (add, restore, receive). The reindex checks and readers read the header; drop-vector decodes the payload.
+// HeaderDecoder is embedded in every [ConflictDetector], so the two cannot be registered apart. DecodeHeader must be a pure function of the payload.
 type HeaderDecoder interface {
 	DecodeHeader(payload []byte) (TaskHeader, error)
 	// DecodeCollection reads only the header's collection, for a propose that needs nothing else.

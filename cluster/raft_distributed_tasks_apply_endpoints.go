@@ -74,8 +74,7 @@ func (s *Raft) AddDistributedTaskWithGroups(
 	return s.AddDistributedTaskWithGroupsBarrier(ctx, namespace, taskID, taskPayload, unitSpecs, false)
 }
 
-// AddDistributedTaskWithGroupsBarrier with needsPreparationBarrier routes AllUnitsTerminal to
-// PREPARING, and every node's PREP completion must ack before any node fires its swap.
+// AddDistributedTaskWithGroupsBarrier's needsPreparationBarrier makes every node ack its PREP before any node swaps.
 func (s *Raft) AddDistributedTaskWithGroupsBarrier(
 	ctx context.Context, namespace, taskID string,
 	taskPayload any, unitSpecs []distributedtask.UnitSpec, needsPreparationBarrier bool,

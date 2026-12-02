@@ -485,9 +485,6 @@ func (st *Store) SetDistributedTaskSchedulerNotifier(notifier distributedtask.Sc
 	st.distributedTasksManager.SetSchedulerNotifier(notifier)
 }
 
-// LocalDistributedTasks reads the task map this node has applied, with no
-// leader round-trip. [Raft.LocalDistributedTasks] exposes it to the
-// index-status read.
 func (st *Store) LocalDistributedTasks() map[string][]*distributedtask.Task {
 	return st.distributedTasksManager.LocalDistributedTasks()
 }

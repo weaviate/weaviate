@@ -740,7 +740,7 @@ func (p *ReindexProvider) processOneUnit(
 	// Compose per-task progress into a single per-unit envelope so the
 	// operator sees a monotonic 0→1 climb across N tasks instead of N
 	// independent 0→0.99 ramps that look like regressions on the same
-	// /v1/tasks field. weaviate/0-weaviate-issues#232 Finding 1.
+	// index-status progress.
 	totalTasks := len(tasks)
 	for idx, reindexTask := range tasks {
 		// Capture per-iteration; the closure may outlive this stack frame
@@ -994,8 +994,7 @@ func (p *ReindexProvider) failUnit(
 
 const recorderRetryMaxBackoff = time.Minute
 
-// recordOutcome retries a write until it lands, the FSM rejects it for good, or ctx ends. The worker
-// keeps its slot, because a recorder error comes from RAFT and would fail any other unit too.
+// recordOutcome keeps the worker's slot while it retries, because a RAFT recorder error would fail any other unit too.
 func (p *ReindexProvider) recordOutcome(ctx context.Context, logger logrus.FieldLogger, what string, write func() error) (recorded bool) {
 	for backoff := 200 * time.Millisecond; ; backoff = min(2*backoff, recorderRetryMaxBackoff) {
 		err := write()
@@ -1698,8 +1697,7 @@ func (p *ReindexProvider) OnTaskCompleted(task *distributedtask.Task) error {
 	// scheduler tick fires OnTaskCompleted).
 	ctx := p.serverCtx
 	if err := p.flipSemanticMigrationSchema(ctx, api.MigrationRun{Namespace: task.Namespace, ID: task.ID, Version: task.Version}, payload, logger); err != nil {
-		// The FSM refuses this flip once another node's flip has finalized the run.
-		// The schema then already shows the target, so the refusal counts as done.
+		// Another node's flip finalized the run when the schema already shows the target.
 		if ReindexRunLanded(p.schemaManager.ReadOnlyClass(payload.Collection), payload.MigrationType,
 			payload.TargetTokenization, payload.Properties) {
 			logger.Debugf("reindex provider: task-completion: schema flip refused, schema already at target: %v", err)

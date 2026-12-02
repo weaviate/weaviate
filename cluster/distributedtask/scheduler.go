@@ -173,10 +173,8 @@ type Scheduler struct {
 
 	stopCh chan struct{}
 
-	// wakeCh signals the run loop to fire a scheduling cycle
-	// instead of waiting for the next periodic tick. Sized 1 so concurrent
-	// callers coalesce. One pending wake-up covers any number, because
-	// UpdateTaskCopy hands the next tick every change logged since the last one.
+	// wakeCh holds at most one pending wake-up, which covers any number of Wake calls
+	// because UpdateTaskCopy hands the next tick every change logged since the last one.
 	wakeCh chan struct{}
 }
 
@@ -198,8 +196,7 @@ type SchedulerParams struct {
 	TickInterval     time.Duration
 }
 
-// minWakeSpacing folds a burst of wakes, one per apply, into one tick. It is short so
-// that nodes woken by the same apply act on it at nearly the same time.
+// minWakeSpacing folds a burst of wakes into one tick, short so nodes woken by one apply act together.
 const minWakeSpacing = 100 * time.Millisecond
 
 // retryFloor keeps work that fails or exits early from repeating on every woken tick.
@@ -988,7 +985,6 @@ func (s *Scheduler) runSwapPhase(
 	if afterAckState := s.perTaskStateLocked(desc); afterAckState != nil {
 		afterAckState.postCompletionAckEmitted = true
 	}
-	// Mirrors the FSM's ack record onto the copy so later phases see it before the next update brings the FSM's value.
 	if task.PostCompletionAcks == nil {
 		task.PostCompletionAcks = map[string]PostCompletionAck{}
 	}
@@ -1161,8 +1157,6 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		return
 	}
 
-	// Clear the fired mark so the next tick after retryFloor re-fires; a permanent error fails
-	// now, a transient one only once the retry budget is exhausted.
 	failMsg := func() string {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1188,8 +1182,6 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		return
 	}
 
-	// Fired mark stays cleared so a failed MarkDistributedTaskFailed call
-	// retries after retryFloor (idempotent at the FSM layer).
 	if s.taskFinalizer == nil {
 		return
 	}

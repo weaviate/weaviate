@@ -25,8 +25,7 @@ type AddClassRequest struct {
 type UpdateClassRequest struct {
 	Class *models.Class
 	State *sharding.State
-	// FieldsToUpdate names the ClassField* fields taken from Class, which stays complete
-	// for nodes without this field. Nil replaces the class.
+	// A nil FieldsToUpdate replaces the whole class. Class stays complete for nodes that predate this field.
 	FieldsToUpdate []string `json:",omitempty"`
 }
 
