@@ -21,12 +21,9 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/adapters/repos/db"
-	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/cron"
 	"github.com/weaviate/weaviate/usecases/license"
-	"github.com/weaviate/weaviate/usecases/memwatch"
-	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/wl/idleshardcollector"
 )
 
@@ -79,7 +76,7 @@ func TestIdleShardCollectorFor(t *testing.T) {
 			require.Equal(t, tc.wantBuilds, builds)
 			require.Equal(t, licensed, u != nil)
 			require.Equal(t, licensed, license.DeclaredInWL(u))
-			require.Equal(t, licensed, idleShardCollectorHooks(u) != nil)
+			require.Equal(t, licensed, idleShardCollectorHooks(tc.mode, &idleShardCollectorRef{}) != nil)
 			require.Empty(t, hook.AllEntries(), "no mode logs about the license")
 		})
 	}
@@ -89,29 +86,35 @@ func TestRuntimeOverridesReachTheIdleShardCollectorThroughTheHooks(t *testing.T)
 	logger, _ := logrustest.NewNullLogger()
 	cfg := config.Config{}
 	require.NoError(t, config.FromEnv(&cfg))
+	cfg.WeaviateLicense = true
 	require.NoError(t, cfg.IdleShardCollector.CheckInterval.SetValue(time.Hour))
-	u := idleshardcollector.New(idleshardcollector.Config{Logger: logger, Knobs: idleshardcollector.KnobsFrom(cfg.IdleShardCollector)})
-
-	nodes := cluster.NewMockNodeSelector(t)
-	nodes.EXPECT().LocalName().Return("node1").Maybe()
-	metrics := *monitoring.GetMetrics()
-	metrics.Registerer = monitoring.NoopRegisterer
-	repo, err := db.New(logger, "node1", db.Config{RootPath: t.TempDir(), MaxImportGoroutinesFactor: 1, ShardUnloader: u},
-		&db.FakeRemoteClient{}, nodes, &db.FakeRemoteNodeClient{}, &db.FakeReplicationClient{}, &metrics,
-		memwatch.NewDummyMonitor(), nodes, nil, nil, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
+	registered := config.BuildRegisteredRuntimeConfig(&cfg)
+	update := func(hooks map[string]func() error, yaml string) {
+		parsed, err := config.ParseRuntimeConfig([]byte(yaml))
+		require.NoError(t, err)
+		require.NoError(t, config.UpdateRuntimeConfig(logger, registered, parsed, nil, hooks))
+	}
 
 	crons, err := cron.NewCrons(t.Context(), logger, func() config.Config { return config.Config{} })
 	require.NoError(t, err)
-	appState := &state.State{Logger: logger, Crons: crons, DB: repo, ServerConfig: &config.WeaviateConfig{Config: cfg}}
-	hooks, err := runtimeConfigHooks(appState, t.Context())
+	ref := &idleShardCollectorRef{}
+	appState := &state.State{Logger: logger, Crons: crons, ServerConfig: &config.WeaviateConfig{Config: cfg}}
+	hooks, err := runtimeConfigHooks(appState, t.Context(), ref)
 	require.NoError(t, err)
-	require.Contains(t, hooks, idleShardCollectorHookKey)
+	require.Contains(t, hooks, idleShardCollectorHookKey, "registered while the DB and the collector do not exist yet, as at startup")
 
-	require.False(t, u.Collecting())
-	parsed, err := config.ParseRuntimeConfig([]byte("idle_shard_collector_idle_ttl: 10s\n"))
-	require.NoError(t, err)
-	require.NoError(t, config.UpdateRuntimeConfig(logger, config.BuildRegisteredRuntimeConfig(&cfg), parsed, nil, hooks))
-	require.True(t, u.Collecting(), "the hook applies the override without waiting the hour-long tick")
+	update(hooks, "idle_shard_collector_idle_ttl: 10s\n")
+	u := idleShardCollectorFor(idleShardCollectorModeFor(cfg), func() db.ShardUnloader {
+		return idleshardcollector.New(idleshardcollector.Config{Logger: logger, Knobs: idleshardcollector.KnobsFrom(cfg.IdleShardCollector)})
+	})
+	require.NotNil(t, u)
+	t.Cleanup(func() { require.NoError(t, u.Close(context.Background())) })
+	ref.set(u)
+	collector := u.(*idleshardcollector.Collector)
+	require.True(t, collector.Collecting(), "a change before the collector exists is read when it is built")
+
+	update(hooks, "idle_shard_collector_idle_ttl: 10s\nidle_shard_collector_paused: true\n")
+	require.False(t, collector.Collecting(), "the hook applies the override without waiting the hour-long tick")
+	update(hooks, "idle_shard_collector_idle_ttl: 10s\n")
+	require.True(t, collector.Collecting())
 }

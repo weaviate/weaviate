@@ -12,6 +12,8 @@
 package rest
 
 import (
+	"sync/atomic"
+
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -43,15 +45,29 @@ func idleShardCollectorFor(mode license.Mode, build func() db.ShardUnloader) db.
 // shardUnloaderRefresher is the licensed unloader's hook entry, named here so this file stays clear of wl/.
 type shardUnloaderRefresher interface{ RefreshConfig() }
 
+// idleShardCollectorRef hands the runtime-config hook, built before the DB, the collector built with the DB.
+type idleShardCollectorRef struct {
+	refresher atomic.Pointer[shardUnloaderRefresher]
+}
+
+// set publishes u to the hook; nil or an unloader without RefreshConfig leaves it a no-op.
+func (r *idleShardCollectorRef) set(u db.ShardUnloader) {
+	if refresher, ok := u.(shardUnloaderRefresher); ok {
+		r.refresher.Store(&refresher)
+	}
+}
+
 // idleShardCollectorHooks returns the runtime-config hook that applies changed
-// knobs at once; none without an unloader, so an unlicensed node logs nothing.
-func idleShardCollectorHooks(u db.ShardUnloader) map[string]func() error {
-	r, ok := u.(shardUnloaderRefresher)
-	if !ok {
+// knobs at once; none outside FeatureLicensed, so an unlicensed node logs nothing.
+// Before set, the hook does nothing: the collector reads the knobs when it is built.
+func idleShardCollectorHooks(mode license.Mode, ref *idleShardCollectorRef) map[string]func() error {
+	if mode != license.FeatureLicensed {
 		return nil
 	}
 	return map[string]func() error{idleShardCollectorHookKey: func() error {
-		r.RefreshConfig()
+		if refresher := ref.refresher.Load(); refresher != nil {
+			(*refresher).RefreshConfig()
+		}
 		return nil
 	}}
 }
