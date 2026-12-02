@@ -92,6 +92,10 @@ type WeaviateRuntimeConfig struct {
 
 	QueryAdmissionControlDisabled *runtime.DynamicValue[bool] `json:"query_admission_control_disabled" yaml:"query_admission_control_disabled"`
 
+	// ClusterBasicAuthSendOnly turns off basic auth checks on incoming cluster
+	// API requests. Outgoing requests still carry credentials.
+	ClusterBasicAuthSendOnly *runtime.DynamicValue[bool] `json:"cluster_basic_auth_send_only" yaml:"cluster_basic_auth_send_only"`
+
 	ObjectsTTLDeleteSchedule      *runtime.DynamicValue[string]        `json:"objects_ttl_delete_schedule" yaml:"objects_ttl_delete_schedule"`
 	ObjectsTTLBatchSize           *runtime.DynamicValue[int]           `json:"objects_ttl_batch_size" yaml:"objects_ttl_batch_size"`
 	ObjectsTTLPauseEveryNoBatches *runtime.DynamicValue[int]           `json:"objects_ttl_pause_every_no_batches" yaml:"objects_ttl_pause_every_no_batches"`
@@ -459,6 +463,7 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.LazyPropertyLengthsEnabled = cfg.LazyPropertyLengthsEnabled
 	registered.BM25FilterTombMergeGateRatio = cfg.BM25FilterTombMergeGateRatio
 	registered.QueryAdmissionControlDisabled = cfg.QueryAdmissionControlDisabled
+	registered.ClusterBasicAuthSendOnly = cfg.Cluster.AuthConfig.BasicAuth.SendOnly
 	registered.DefaultQuantization = cfg.DefaultQuantization
 	registered.DefaultVectorIndexType = cfg.DefaultVectorIndexType
 	registered.DefaultShardingCount = cfg.DefaultShardingCount
