@@ -1,0 +1,28 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+// Package raftauth authenticates both Raft ports with a three-pass mutual
+// handshake (ISO/IEC 9798-4 with HMAC-SHA256). It enforces, on every
+// connection, the auth level the cluster agreed on through Raft.
+//
+// The handshake is three messages. The dialler opens the connection and the
+// acceptor receives it:
+//
+//   - M1, dialler to acceptor: the magic "WRA1", the id of the dialler's
+//     primary key, and a random nonce rA. It proves nothing.
+//   - M2, acceptor to dialler: the magic "WRA2", a random nonce rB, the
+//     acceptor's working level, and a tag. The tag proves the acceptor holds
+//     the secret.
+//   - M3, dialler to acceptor: a tag. It proves the dialler holds the secret.
+//
+// Each tag is an HMAC over both nonces, the level, the port and the sender's
+// role (see key.proof). The secret itself is never sent.
+package raftauth
