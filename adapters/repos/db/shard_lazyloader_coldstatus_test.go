@@ -15,14 +15,17 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/entities/additional"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/entities/tenantactivity"
 	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
@@ -323,6 +326,52 @@ func reloadOnColdRead(t *testing.T, f *unloadFixture) func() {
 	return func() {
 		f.lazy.coldReadHook = nil
 		forceLoad(t, f)
+	}
+}
+
+func TestIdleUnloadKeepsTheTenantActivityCounters(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter tenantactivity.UsageFilter
+		act    func(t *testing.T, f *unloadFixture, read func())
+		moved  bool
+	}{
+		{name: "an unload is no activity", filter: tenantactivity.UsageFilterAll, act: func(t *testing.T, f *unloadFixture, _ func()) {}},
+		{name: "a read that reloads is read activity", filter: tenantactivity.UsageFilterOnlyReads, act: func(t *testing.T, f *unloadFixture, read func()) { read() }, moved: true},
+		{name: "a write that reloads is write activity", filter: tenantactivity.UsageFilterOnlyWrites, act: func(t *testing.T, f *unloadFixture, _ func()) { f.put(t) }, moved: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newColdStatusFixture(t, true, true)
+			id := f.put(t)
+			class := f.index.Config.ClassName.String()
+			read := func() {
+				shard, release, err := f.index.GetShard(testCtx(), f.name)
+				require.NoError(t, err)
+				defer release()
+				_, err = shard.ObjectByID(testCtx(), id, nil, additional.Properties{})
+				require.NoError(t, err)
+			}
+			for range 5 {
+				read()
+			}
+			o := newNodeWideMetricsObserver(f.index.db)
+			o.observeActivity()
+			before := o.Usage(tt.filter)[class][f.name]
+			require.False(t, before.IsZero())
+
+			time.Sleep(20 * time.Millisecond)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			tt.act(t, f, read)
+			o.observeActivity()
+
+			after := o.Usage(tt.filter)[class][f.name]
+			if tt.moved {
+				require.True(t, after.After(before))
+				return
+			}
+			require.Equal(t, before, after)
+		})
 	}
 }
 
