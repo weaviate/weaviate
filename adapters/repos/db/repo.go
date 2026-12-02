@@ -127,8 +127,7 @@ type DB struct {
 	reindexLookupsMu  sync.RWMutex
 	reindexTaskStates ReindexTaskStateSource
 
-	reindexTasks    ReindexTaskReader
-	backupPrechecks backupPrechecks
+	reindexTasks ReindexTaskReader
 
 	reindexRefresh *reindexRefresh
 
