@@ -9662,6 +9662,21 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 - Lo paré a las 23:47:46, antes de que empezara b4 (23:48:46).
 - La verificación del merge queda para cuando el Mac esté libre.
 
+**El arreglo del merge, entregado** (un subagente, `feat/posting-edge-heal`, en local; informe `heal1m/diag/agent-report-merge.md`):
+- **`5abeb9f681`, el arreglo por la orden del usuario:** tras un merge, cada miembro viejo que llega de p vuelve a ser reciente, como una llegada, pero conserva su lista. T queda abierto y cambiado, y cruza desde su lado; quien había cruzado con T se los encuentra ahí, como a cualquier llegada.
+- **El test rojo `2707a45d3e` no pasó a verde con él, y no podía:** pedía que el posting 1 y la compleción en espera dejaran de contar T como cruzado. Eso es el mecanismo de la variante (volver a cruzar T), no el resultado.
+  - **El subagente lo reescribió** para el estado que deja la reencola (*suya*). Al lado puso un test del resultado a través del índice, `TestPersistentHealMergeMeetsWhoCrossedTheReceivingPosting`, en 6 recorridos: directo, por el linaje de los splits, asentado con una compleción esperando, asentado sin nada esperando, tras reiniciar, y bloques de 2.
+  - En cada uno, r acaba con m entre sus aristas, m con r, y m no pierde ninguna arista salvo por una más cercana.
+  - Con la reencola pasan los 6. Sin ella fallan 5; el de reiniciar pasa igual, porque un reinicio olvida todos los cruces.
+  - **No es lo que dijo la orden:** «si así el test no pasa a verde, usa tu variante». La variante no se escribió. Lo decide el usuario.
+- **Coste,** en un índice de juguete con un 40 % borrado (`TestPersistentHealMergesCost`, con `-race`, no es una medida):
+  - 86 miembros vueltos recientes por merge;
+  - 2 bloques de semilla por merge, sin compleciones;
+  - **pasan por encima del freno:** el umbral del merge es 177 miembros con el split a 360, así que un merge puede volver recientes 176 de golpe.
+- **Un defecto más, encontrado al lado, con test rojo y arreglo:** `a0ed510210` y `484b96cebe`. La limpieza, al sacar un vector para siempre (`growHeal.forget`), dejaba su doc id en la lista de vectores avisados de los recientes (`healRecent.left`). Con el doc id reutilizado, los votos contaban el posting de otro vector.
+- **Verificado:** en `5abeb9f681`, los tests del sanado y el paquete con `-race`, `golangci-lint` y el linter de gorrutinas, limpios. En `484b96cebe`, solo los tests del sanado.
+- **Pendiente en `484b96cebe`:** el paquete con `-race` y los dos linters. Van en cola (`pe-work/scratch/merge-verify/run.sh`), detrás de la verificación de la limpieza y fuera de las corridas cronometradas.
+
 **Archivado** en `testdata/bench/block-healing/heal1m/night-1202/`: los cuatro `result.json` y registros, las fotos (resultados, curvas y cobertura), las tres comparaciones de cobertura, `fixmetrics.txt`, `table.txt`, la cadena, los ficheros de entorno y los lectores.
 
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
