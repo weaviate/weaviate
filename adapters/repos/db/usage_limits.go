@@ -50,6 +50,7 @@ func (db *DB) LocalObjectCount(ctx context.Context, namespace string) (int64, er
 				return nil
 			}
 			if !shardIsLoaded(shard) {
+				afterColdRead(shard)
 				// Read again: an unload deciding above saved its count before the shard read as unloaded.
 				count, _ := idleUnloadedShardCount(idx, name, shard)
 				total += count

@@ -111,6 +111,8 @@ type LazyLoadShard struct {
 	reloadFlightHook func()
 	// reloadDoneHook, set only by tests, runs once a flight is cleared, before its waiters wake.
 	reloadDoneHook func()
+	// coldReadHook, set only by tests, runs once a lock-free count or status read resolved the shard as unloaded.
+	coldReadHook func()
 }
 
 // reloadFlight is one background reload; err is set before done closes.
@@ -575,6 +577,13 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes
 		return nil, false
 	}
 	return *saved, true
+}
+
+// afterColdRead runs shard's coldReadHook, if any.
+func afterColdRead(shard ShardLike) {
+	if l, ok := shard.(*LazyLoadShard); ok && l.coldReadHook != nil {
+		l.coldReadHook()
+	}
 }
 
 // markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.

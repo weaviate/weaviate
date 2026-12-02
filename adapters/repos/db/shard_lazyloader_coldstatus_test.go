@@ -280,6 +280,13 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			forceLoad(t, f)
 			require.Equal(t, cold, readStatusSurfaces(t, f))
 		}},
+		{name: "a count that read the shard unloaded with no saved count counts it once reloaded", run: func(t *testing.T, f *unloadFixture, cold statusSurfaces) {
+			f.lazy.coldCount.Store(-1)
+			f.lazy.coldReadHook = reloadOnColdRead(t, f)
+			local, err := f.index.db.LocalObjectCount(testCtx(), "")
+			require.NoError(t, err)
+			require.Equal(t, cold.Local, local)
+		}},
 		{name: "a later load forgets the saved status", run: func(t *testing.T, f *unloadFixture, _ statusSurfaces) {
 			forceLoad(t, f)
 			setManualStatus(storagestate.StatusReady)(t, f)
@@ -305,6 +312,13 @@ func TestIdleUnloadedShardReportsTheSavedStatusAcrossAReload(t *testing.T) {
 			require.Equal(t, storagestate.StatusReadOnly, cold.Status)
 			tt.run(t, f, cold)
 		})
+	}
+}
+
+func reloadOnColdRead(t *testing.T, f *unloadFixture) func() {
+	return func() {
+		f.lazy.coldReadHook = nil
+		forceLoad(t, f)
 	}
 }
 
