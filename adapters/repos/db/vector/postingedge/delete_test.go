@@ -95,6 +95,12 @@ type deleteIndex struct {
 	rebuilt     []bool
 	substitutes map[uint64][]uint32
 	sub, trial  substituteStats
+	// placed has the substitution put every substitute at the place its exact
+	// distance gives it among the edges a vector keeps, as the cleanup of the
+	// index on disk does (growClean.substitute), and not at the end of its
+	// list, as the experiments of v6.2 measured: what the twin of that index
+	// sets.
+	placed bool
 }
 
 // newDeleteIndex gives a streaming index the mark of the deletes. Deleted
