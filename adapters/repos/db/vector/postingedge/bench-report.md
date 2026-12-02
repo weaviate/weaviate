@@ -9367,6 +9367,24 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
     - los trabajadores esperan trabajo el 28–30 % de su pared, con los llamadores parados en el freno el 92 % del tiempo;
     - con el atraso en B hay unos 39 recientes a la vez a 300 000. Cada semilla cruza sus bloques uno detrás de otro, y las semillas con postings en común no van a la vez;
     - el freno no se toca, por orden del usuario.
+- **Los arreglos de corrección** (fc, de 19:22 a 19:35; rama `local/heal-night`, `7504013088`: los arreglos 1 y 2, más B1–B3, el arreglo de la compleción vaciada en vuelo y el brazo de 256, que aquí va apagado), frente al arreglo 2:
+
+  | medida | arreglo 2 (f2) | corrección (fc) |
+  | --- | --- | --- |
+  | CPU por vector, último décimo (ms) | 12.62 | **11.12 (−11.9 %)** |
+  | núcleos, último décimo | 5.27 | 5.20 |
+  | inserts por segundo | 297.9 | **347.6 (+16.7 %)** |
+  | espera de `p.mu` | 23.2 % | 23.6 % |
+  | llamadores esperando al freno | 91.6 % | 91.1 % |
+  | cargas de posting por vector / recientes por bloque de semilla | 54.91 / 1.43 | **50.67** / 1.43 |
+  | cargas a 0.95 / 0.99 | 13.36 / 42.39 | 12.63 / 43.64 (+2.9 %) |
+  | recall de arista: todos / último 10 % | 0.714 / 0.746 (h1) | 0.712 / 0.728 |
+
+  - **Pasan, y entran en la noche.**
+    - No empeoran la calidad más allá del ruido.
+    - Bajan la CPU por vector un 12 % y suben los inserts un 17 %: B3 quita los cruces repetidos de las mitades de un split (de 54.9 a 50.7 cargas de posting por vector).
+  - **El arreglo del merge no está:** su subagente no ha entregado. En estas corridas no hay borrados, así que no hay merges.
+  - **El binario de la noche** se construyó con el arnés de las fotos. Su gancho de fotos queda apagado sin `PE_SNAPSHOT_AT`, así que esta corrida es comparable con f2.
 - **El orden en marcha** (*mío*):
   - El arreglo 2 (`pickMu` y caché de centroides) ya estaba escrito y probado. Se mide ahora, encima del 1, con el 1 como «antes».
   - Mientras, un subagente escribe las tandas encima de los dos. Se medirán con el 2 como «antes».
