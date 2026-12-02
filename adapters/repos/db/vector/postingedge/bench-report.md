@@ -8578,6 +8578,60 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 3. a 10M, el tramo de 1 M llegados con H = 0 y con prefetch;
 4. el freno.
 
+#### Sanado por bloques: el freno a 1M con W = 4, el caso que se hunde (pre-registro, 2 de diciembre a las 08:36, por orden del usuario; antes de compilar)
+
+**La orden del usuario:** «Cambio de plan: hacia las 09:30 vuelvo al Mac, y desde entonces nada cronometrado puede correr. Usa esta hora para lo que más decide: 1. Al acabar la corrida de diagnóstico, compila solo lo necesario para el freno y lanza su prueba en pequeño a 1M. Las comprobaciones por piezas de H y del prefetch, después. 2. Luego, part 4 a 1M con el freno y W = 4, que reproduce el hundimiento. Pre-regístralo antes: pasa si no se hunde (el atraso se queda en el tope y el coste por vector sanado no sube más de un 25 % sobre el de sin atraso) y si se asienta con la misma calidad que las dos tiradas con W = 8. Al lado, sin que decida: cuándo está todo buscable y cuándo se asienta, frente a los 198 s de HFresh y a W = 8. 3. Si no cabe entero antes de las 09:30, no lo lances: déjalo listo para el siguiente hueco sin uso. Después, lo que no esté cronometrado puede correr mientras uso el Mac: comprobaciones por piezas, tests, la lectura del diagnóstico. A 10M solo vamos con algo probado antes a 1M.»
+
+**Cambia el orden de arriba:** primero va esta corrida, y antes de ella solo compilar y su prueba en pequeño. Las comprobaciones por piezas, H = 0 y H = 4, y el prefetch van después.
+
+**Qué se corre.**
+- **`zero:votes16:w4:recent:brake32` a 1M:** la corrida con W = 4 y el estimador guardado de las 16:49 de ayer (la que se hundió: un 99.7 % pendiente al acabar las llegadas), con el freno.
+- **B = ⌈4 107 / 32⌉ = 129.**
+- **Medidas** en cada décimo de los vectores entrados, y en los instantes de 1M (136, 198, 272, 396, 544 y 792 s). Acaba al asentarse o en el último instante.
+- **Con W = 4 las dos lecturas del reloj coinciden:** (6 + 4) / 10 = 1, sin factor.
+- **El binario** es `heal/time-brake.test`, de `local/diag-insert`. Lleva también el acotado de los votos y el prefetch, apagados: sin sus palabras, los votos son los de hoy, byte a byte (lo comprueban los tests).
+- **La prueba en pequeño:** la misma invocación con 49 500 llegados, que deja escrita además la caché de los postings más cercanos de las llegadas a 1M.
+- **Cronometrada,** con la marca, 15 minutos sin uso y `caffeinate`, y sin repetirse si se toca el Mac (`TIME_NO_AGAIN`): una corrida tocada se da como tocada.
+
+**Cuándo se lanza** (*mío*): solo si puede acabar entera antes de las 09:30.
+- Calculo unos 20 minutos: las corridas de 1M con W = 8 tardaron de 16 a 17, y aquí se suman diez medidas y W = 4.
+- Si a las 09:10 no ha empezado, no empieza, y queda lista para el siguiente hueco sin uso.
+
+**Pasa si se cumple todo lo siguiente** (*mío* cómo leo cada parte).
+1. **El atraso se queda en el tope:** nunca pasa de 129 recientes. El código lo impone y los tests lo comprueban; la corrida lo dice en cada medida.
+2. **No se hunde:** en ningún décimo de los entrados el coste por vector asentado pasa de 1.25 veces el de sin atraso al mismo tamaño.
+   - **El de sin atraso** es la media de las dos tiradas con W = 8, minuto a minuto mientras su atraso no pasaba de 1:
+
+     | llegados | ms por vector asentado |
+     | --- | --- |
+     | 0 a 0.13 M | 0.314 |
+     | 0.13 a 0.26 M | 0.346 |
+     | 0.26 a 0.37 M | 0.400 |
+     | 0.37 a 0.48 M | 0.453 |
+     | 0.48 a 0.57 M | 0.510 |
+     | 0.57 a 0.66 M | 0.553 |
+     | 0.66 a 0.74 M | 0.600 |
+     | 0.74 a 0.82 M | 0.644 |
+     | 0.82 a 0.885 M | 0.692 |
+
+   - **Más allá de 0.885 M** se prolonga la pendiente de los tres últimos tramos, 0.6 ms por millón, hasta los 0.75 ms del último décimo.
+   - **Se compara en el punto medio de cada décimo.**
+   - **Lo que dice la tabla:** a 1M, sin atraso, el coste por vector ya se duplica con el tamaño, de 0.31 a 0.69 ms. Es (a), también a 1M.
+3. **Se asienta con la misma calidad que las dos tiradas con W = 8:** las cargas al asentarse a no más de un 1 % sobre 19.469 a 0.95, y a no más de un 3 % sobre 77.76 a 0.99. Es la regla del acotado de los votos.
+   - Si llega al último instante sin asentarse, no pasa.
+
+**Al lado, sin que decida:**
+- cuándo está todo buscable (entra el último) y cuándo se asienta, frente a los 198 s de HFresh y a W = 8, que se asentó a los 148 s (192 en la segunda lectura);
+- el ritmo de sanado por décimo, en vectores asentados por segundo de reloj;
+- la cola por décimo;
+- la fracción del reloj con el freno puesto.
+
+**Qué espero** (*mío*):
+- **Pasa.** Con 129 recientes como mucho (0.03 por posting), cada bloque cruza uno o dos, y el coste queda en el de sin atraso.
+- **El freno entra pronto.** W = 4 da unos 4 / 0.5 ms = 8 000 vectores por segundo de media frente a 9 058 que llegan, y menos según se llena.
+- **Todo buscable y asentado entre los 140 y los 220 s,** con menos de 5 s entre los dos.
+- **La calidad, como con W = 8:** el freno no cambia el mecanismo, solo cuándo entra cada vector.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
