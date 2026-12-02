@@ -30,6 +30,9 @@ func healWorkCounted(t *testing.T, s growHealStats) {
 	assert.Equal(t, s.VectorsRead.N, byWhat, "exact vectors read")
 	byWhat = s.VectorReadsRank.Bytes + s.VectorReadsOffer.Bytes + s.VectorReadsFlush.Bytes + s.VectorReadsDetect.Bytes
 	assert.Equal(t, s.VectorsRead.Bytes, byWhat, "bytes of the exact vectors read")
+	assert.LessOrEqual(t, s.VectorReadsDetect.N, s.CompleteVectorReads.N, "the completions read what they detect with")
+	assert.LessOrEqual(t, s.CompleteVectorReads.N, s.VectorsRead.N)
+	assert.LessOrEqual(t, s.CompleteDistReads.N, s.DistsRead.N)
 	assert.Equal(t, s.ExactDistances, s.OfferExact+s.FlushExact+s.CompleteExact, "exact distances")
 	assert.Equal(t, s.BlocksAborted, s.AbortedSeedBlocks+s.AbortedCompletions, "blocks dropped")
 	assert.LessOrEqual(t, s.AbortedAtApply, s.BlocksAborted)
@@ -84,6 +87,7 @@ func TestPersistentHealTimingSplitsTheWorkers(t *testing.T) {
 				"member rows": stats.MemberRowReads.N, "edge rows": stats.EdgeRowReads.N,
 				"vectors read to rank": stats.VectorReadsRank.N, "vectors read to flush": stats.VectorReadsFlush.N,
 				"flushed exactly": stats.FlushExact, "edges written": stats.EdgesWritten, "rows of the votes": stats.VoteRows.N,
+				"lists taken": stats.ListsTaken,
 			} {
 				assert.Positive(t, n, name)
 			}
@@ -148,8 +152,8 @@ func TestPersistentHealTimingSplitsTheCallers(t *testing.T) {
 	assert.Zero(t, tm.WorkerWall)
 	assert.Zero(t, tm.ByWorkers.Total)
 	for _, bucket := range []string{
-		"waitReadLock", "waitWriteMu", "waitWriteLock", "storeRead", "computeHeld",
-		"computeFree", "writeStore", "writeRest",
+		"waitReadLock", "waitWriteMu", "waitWriteLock", "storeRows", "storeVoteRows", "storeVectors", "storeDists",
+		"computeHeld", "computeFree", "writeStore", "writeRest",
 	} {
 		assert.Positive(t, tm.ByCallers.Ns[bucket], bucket)
 		assert.Positive(t, tm.ByCallers.N[bucket], bucket)

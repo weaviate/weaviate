@@ -212,12 +212,13 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 		if c.vecs[at] == nil {
 			b.clock.lap(healComputeHeld)
 			_, vector, err := g.exact(uint64(docID), nil, nil)
-			b.clock.lap(healStoreRead)
+			b.clock.lap(healStoreVectors)
 			if err != nil {
 				return false, err
 			}
 			b.stats.VectorsRead.add(1, 4*len(vector))
 			b.stats.VectorReadsDetect.add(1, 4*len(vector))
+			b.stats.CompleteVectorReads.add(1, 4*len(vector))
 			c.vecs[at] = vector
 		}
 		nearest, err := g.st.centroids.nearest(ctx, c.vecs[at], h.cfg.completeNearest)

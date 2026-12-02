@@ -238,7 +238,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		b.voteStarted = true
 		b.clock.lap(healComputeHeld)
 		err = g.fetchMembers(seed, &b.dp)
-		b.clock.lap(healStoreRead)
+		b.clock.lap(healStoreRows)
 		if err != nil {
 			return false, err
 		}
@@ -281,7 +281,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		}
 		row, ids, lists, err := g.readEdges(q)
 		if err != nil {
-			b.clock.lap(healStoreRead)
+			b.clock.lap(healStoreVoteRows)
 			return false, err
 		}
 		b.stats.VoteRows.add(1, len(row))
@@ -291,7 +291,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		}
 	}
-	b.clock.lap(healStoreRead)
+	b.clock.lap(healStoreVoteRows)
 	if b.voteRead < len(b.voteRows) {
 		return false, nil
 	}

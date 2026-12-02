@@ -58,12 +58,16 @@ const (
 	healWaitFlushMu
 	healWaitPick
 	healWaitStats
-	// healStoreRead is the time inside the reads of the store, within the
-	// holds that read: the rows of members and of edges of a posting and
-	// their join, the exact vectors and the distances of the lists
-	// (readSome, whole), the rows the votes read, and the exact vectors a
-	// completion reads.
-	healStoreRead
+	// The time inside the reads of the store, within the holds that read, by
+	// what is read: the rows of members and of edges of a posting and their
+	// join (and the row of members of the seed of the votes); the rows of
+	// edges the votes read; the exact vectors, from their file (readSome, and
+	// a completion that detects); and the distances of the lists (readSome).
+	// readSome is marked once a kind, not once a vector.
+	healStoreRows
+	healStoreVoteRows
+	healStoreVectors
+	healStoreDists
 	// healComputeHeld is the rest of the holds that read: the picks, the
 	// copies of what is loaded, the count of the votes, the centroid graph.
 	// healComputeFree is what runs with no lock of the index held: rank,
@@ -89,7 +93,8 @@ const (
 var healBucketNames = [healBuckets]string{
 	"idleWait", "idleEmptyStep",
 	"waitReadLock", "waitWriteMu", "waitWriteLock", "waitFlushWriteMu", "waitPickMu", "waitStatsMu",
-	"storeRead", "computeHeld", "computeFree", "writeStore", "writeRest", "flushSync",
+	"storeRows", "storeVoteRows", "storeVectors", "storeDists",
+	"computeHeld", "computeFree", "writeStore", "writeRest", "flushSync",
 }
 
 // healTimes is the wall time of the workers, or of the callers, by bucket, in

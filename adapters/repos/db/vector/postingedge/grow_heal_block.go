@@ -684,7 +684,7 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 		if err := g.joinLists(p, dp); err != nil {
 			return false, err
 		}
-		b.clock.lap(healStoreRead)
+		b.clock.lap(healStoreRows)
 		b.stats.PostingsLoaded++
 		b.stats.RowsRead.add(2, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
 		b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
@@ -825,14 +825,16 @@ func (b *healBlock) prepare() {
 func (b *healBlock) readSome(reads int) (done bool, err error) {
 	g := b.h.g
 	clock := time.Now()
-	// The reads are timed whole, with what little it does next to them: a
-	// mark a hold, not one a vector.
+	// The reads are timed by kind, with what little it does next to them: a
+	// mark a kind, not one a vector. The exact vectors outside the block are
+	// the last mark, on the way out.
 	b.clock.lap(healComputeHeld)
 	defer func() {
 		b.stats.LoadTime += time.Since(clock)
-		b.clock.lap(healStoreRead)
+		b.clock.lap(healStoreVectors)
 	}()
 	counted := b.vectorReads()
+	completion := b.kind == healByCompletion
 	for ; reads > 0 && b.vectorsRead < len(b.wantVectors); reads-- {
 		place := b.wantVectors[b.vectorsRead]
 		at := len(b.vectors)
@@ -844,7 +846,11 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		b.vectorsRead++
 		b.stats.VectorsRead.add(1, 4*b.dims)
 		counted.add(1, 4*b.dims)
+		if completion {
+			b.stats.CompleteVectorReads.add(1, 4*b.dims)
+		}
 	}
+	b.clock.lap(healStoreVectors)
 	for ; reads > 0 && b.listsRead < len(b.wantLists); reads-- {
 		place := b.wantLists[b.listsRead]
 		list := b.list(place)
@@ -855,8 +861,12 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		if len(dists) != len(list) {
 			return false, errors.Errorf("doc %d has %d edges and %d distances", b.doc[place], len(list), len(dists))
 		}
+		b.stats.ListsTaken++
 		if read > 0 {
 			b.stats.DistsRead.add(1, read)
+			if completion {
+				b.stats.CompleteDistReads.add(1, read)
+			}
 		}
 		room := max(b.limit, len(list))
 		holes := healHoles(b.state[place])
@@ -874,6 +884,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		b.work[place] = work
 		b.listsRead++
 	}
+	b.clock.lap(healStoreDists)
 	for ; reads > 0 && b.extrasRead < len(b.extraIDs); reads-- {
 		docID := b.extraIDs[b.extrasRead]
 		at := len(b.vectors)

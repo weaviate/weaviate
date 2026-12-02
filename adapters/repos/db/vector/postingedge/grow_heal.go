@@ -248,6 +248,13 @@ type growHealStats struct {
 	VectorReadsOffer  growIO `json:"vectorReadsToOffer"`
 	VectorReadsFlush  growIO `json:"vectorReadsToFlush"`
 	VectorReadsDetect growIO `json:"vectorReadsToDetect"`
+	// What of the exact vectors and of the distances of the lists
+	// (VectorsRead, DistsRead) the completions read, those to detect too;
+	// and the lists the blocks took with their distances to offer to, read
+	// from the store (DistsRead) or found waiting in memory.
+	CompleteVectorReads growIO `json:"completeVectorReads"`
+	CompleteDistReads   growIO `json:"completeDistReads"`
+	ListsTaken          int64  `json:"listsTaken"`
 	// EdgesWritten is the entries of the lists the blocks applied wrote
 	// (ListsWritten).
 	EdgesWritten int64 `json:"edgesWritten"`
@@ -383,6 +390,9 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.VectorReadsOffer.add(int(o.VectorReadsOffer.N), int(o.VectorReadsOffer.Bytes))
 	s.VectorReadsFlush.add(int(o.VectorReadsFlush.N), int(o.VectorReadsFlush.Bytes))
 	s.VectorReadsDetect.add(int(o.VectorReadsDetect.N), int(o.VectorReadsDetect.Bytes))
+	s.CompleteVectorReads.add(int(o.CompleteVectorReads.N), int(o.CompleteVectorReads.Bytes))
+	s.CompleteDistReads.add(int(o.CompleteDistReads.N), int(o.CompleteDistReads.Bytes))
+	s.ListsTaken += o.ListsTaken
 	s.EdgesWritten += o.EdgesWritten
 }
 
