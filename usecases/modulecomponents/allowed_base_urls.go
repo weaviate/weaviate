@@ -17,6 +17,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 // AllowedBaseURLsEnv holds comma-separated origins (scheme://host[:port]) that
@@ -63,12 +65,13 @@ func withoutDefaultPort(origin string) string {
 // single DNS label. The name becomes the request host
 // (<resourceName>.openai.azure.com), so "attacker.example/x?" would move the
 // request, and the Azure key, to attacker.example. A single label stays under
-// openai.azure.com, a domain the provider owns.
+// openai.azure.com, a domain the provider owns. The OpenAI URL builders also
+// call it on every request, which covers a name stored before this check.
 func ValidateAzureResourceName(resourceName string) error {
 	if resourceName == "" || dnsLabelPattern.MatchString(resourceName) {
 		return nil
 	}
-	return fmt.Errorf("resourceName %q is not a valid Azure resource name", resourceName)
+	return enterrors.NewErrModulePrecondition(fmt.Errorf("resourceName %q is not a valid Azure resource name", resourceName))
 }
 
 // ValidateAWSRegion rejects an AWS region that is not a single DNS label. The

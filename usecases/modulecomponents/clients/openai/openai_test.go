@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -671,5 +672,36 @@ func TestOpenAIApiErrorDecode(t *testing.T) {
 				t.Errorf("got code %q, expected %q", got.Code.String(), tt.expected)
 			}
 		})
+	}
+}
+
+func TestBuildUrlAzureResourceName(t *testing.T) {
+	tests := []struct {
+		name         string
+		resourceName string
+		wantErr      bool
+	}{
+		{name: "resource name", resourceName: "corp"},
+		{name: "digits and hyphens", resourceName: "my-resource-01"},
+		{name: "fragment", resourceName: "attacker.example#", wantErr: true},
+		{name: "path", resourceName: "attacker.example/", wantErr: true},
+		{name: "query", resourceName: "attacker.example?", wantErr: true},
+		{name: "address with a port and a path", resourceName: "10.0.0.5:8443/x#", wantErr: true},
+	}
+	for _, tt := range tests {
+		// The Azure host comes from the resource name for both base URLs.
+		for _, baseURL := range []string{"", "https://api.openai.com"} {
+			t.Run(tt.name+" baseURL="+baseURL, func(t *testing.T) {
+				endpoint, err := buildUrl(baseURL, tt.resourceName, "d", "2022-12-01", "", true)
+				if tt.wantErr {
+					assert.ErrorContains(t, err, "is not a valid Azure resource name")
+					return
+				}
+				require.NoError(t, err)
+				u, err := url.Parse(endpoint)
+				require.NoError(t, err)
+				assert.Equal(t, tt.resourceName+".openai.azure.com", u.Host)
+			})
+		}
 	}
 }

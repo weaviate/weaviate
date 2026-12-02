@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
@@ -225,5 +226,96 @@ func TestVectorizeServerKeyHost(t *testing.T) {
 			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 			assert.Equal(t, tt.wantAzureKey, got[0].Header.Get("api-key"))
 		})
+	}
+}
+
+func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
+	server := credentialtest.NewServer(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
+
+	for _, resourceName := range []string{"attacker.example#", "attacker.example/", "attacker.example?", "10.0.0.5:8443/x#"} {
+		tests := []struct {
+			name     string
+			settings Settings
+			headers  map[string]string
+		}{
+			{
+				name:     "class resourceName",
+				settings: Settings{IsAzure: true, ResourceName: resourceName, DeploymentID: "d"},
+			},
+			{
+				name:     "resourceName header with a request key",
+				settings: Settings{IsAzure: true, ResourceName: "corp", DeploymentID: "d"},
+				headers:  map[string]string{"X-Azure-Resource-Name": resourceName, "X-Azure-Api-Key": "caller-key"},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name+" "+resourceName, func(t *testing.T) {
+				before := len(server.Requests())
+				c := New("server-openai-key", "", "server-azure-key", "", 0, nullLogger())
+				c.httpClient = server.ClientForAnyHost()
+				settings := tt.settings
+				settings.Model, settings.Type = "ada", "text"
+
+				_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"}, settings)
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "is not a valid Azure resource name")
+				var precondition enterrors.ErrModulePrecondition
+				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
+				assert.Empty(t, server.Requests()[before:], "no request may leave Weaviate")
+			})
+		}
+	}
+}
+
+// With an Azure gateway base URL such as https://gw.example/team-a, a
+// deployment ID of ../team-b would reach another team's path with the server's
+// Azure key.
+func TestDeploymentIDThatIsNotOnePathSegmentSendsNoRequest(t *testing.T) {
+	server := credentialtest.NewServer(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+	gateway := server.URL + "/team-a"
+
+	for _, deploymentID := range []string{"gpt-4.1-mini", "../../../team-b/x", "%2e%2e/%2e%2e/%2e%2e/team-b/x", "..", "..;/team-b", "d?x"} {
+		valid := deploymentID == "gpt-4.1-mini"
+		tests := []struct {
+			name     string
+			settings Settings
+			headers  map[string]string
+		}{
+			{
+				name:     "class deploymentId",
+				settings: Settings{IsAzure: true, BaseURL: gateway, DeploymentID: deploymentID},
+			},
+			{
+				name:     "deployment header",
+				settings: Settings{IsAzure: true, BaseURL: gateway, DeploymentID: "d"},
+				headers:  map[string]string{"X-Azure-Deployment-Id": deploymentID},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name+" "+deploymentID, func(t *testing.T) {
+				before := len(server.Requests())
+				c := New("server-openai-key", "", "server-azure-key", "", 0, nullLogger())
+				c.httpClient = server.ClientForAnyHost()
+				settings := tt.settings
+				settings.Model, settings.Type, settings.ApiVersion = "ada", "text", "v"
+
+				_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"}, settings)
+
+				got := server.Requests()[before:]
+				if valid {
+					require.NoError(t, err)
+					require.Len(t, got, 1)
+					assert.Equal(t, "/team-a/openai/deployments/"+deploymentID+"/embeddings", got[0].URL.Path)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "deploymentId must be letters, digits, hyphens, underscores, periods or tildes")
+				var precondition enterrors.ErrModulePrecondition
+				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
+				assert.Empty(t, got, "no request may leave Weaviate")
+			})
+		}
 	}
 }
