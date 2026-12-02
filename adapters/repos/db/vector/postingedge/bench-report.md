@@ -8410,6 +8410,17 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - nada de la cola se puede buscar;
   - con L mayor que los recientes de cualquier bloque, la variante es la regla de hoy.
 
+**Enmienda 1, antes de compilar** (2 de diciembre a las 06:00; el código está escrito en `7882948a6b`, sin compilar: la marca de la corrida cortada sigue puesta). Lo que el código hace donde el texto de arriba no basta, *mío* todo:
+- **Tras asentar una parte de la semilla, se la marca como cambiada al acabar la ronda, no en el acto.** La forma completa a los mal cubiertos (`complete=16/1`) mirando con qué postings se cruzó cada uno; si la marca se borrara antes, todos los de un asentamiento parcial parecerían sin cubrir y se completarían contra sus 16 postings más cercanos.
+- **Dos casos de la variante que el texto no fijaba:**
+  - un bloque suyo sin entradas que no cruzó ningún reciente de la semilla no asienta a nadie ni la marca;
+  - una semilla que se queda sin vecinos asienta todos sus recientes, como hoy, también los que no cruzó.
+- **Los recientes que un bloque no elige** no ordenan nada en él, pero reciben ofertas en su depósito por código, como «se les ofrece» dice arriba.
+- **La segunda lectura móvil** (lenta hasta que entra el último) solo va en las corridas con freno. Sin freno, la variante incluida, todo entra cuando toca, y es la de siempre.
+- **La guarda** falla un paso que no hace ningún bloque, no asienta a nadie, no deja entrar a nadie **y no mueve el reloj.** Sin lo último, fallarían pasos legítimos cuya única CPU es la búsqueda en el grafo de centroides de las últimas llegadas.
+- **En las corridas con freno o variante no hay una medida aparte al acabar las llegadas:** la del décimo 100 % es ese instante.
+- **La igualdad con la regla de hoy** se prueba en el modo por piezas, que es determinista: `pieces:votes16:oldest100000` y `pieces:batch16:oldest100000` tienen que dar las mismas listas y búsquedas que sin variante.
+
 #### HFresh a 10M en la sesión de v4.0: lo que tardó en construirse, y por qué no vale junto a nuestro crecimiento (a petición del usuario, 27 de noviembre)
 
 **HFresh indexó los 10M de wiki-dpr en 79 minutos: 48 de inserts con 10 escritores y 31 de su trabajo de fondo. Son 2 112 vectores por segundo con el fondo incluido. No es comparable con nuestro crecimiento, y hay que medirlo en el mismo arnés.**
