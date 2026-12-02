@@ -8817,6 +8817,90 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
   - **las corridas,** en huecos sin uso, cronometradas y una a una: el freno con W = 8 (la orden del usuario), una tercera tirada de W = 8 sin freno y otra del freno con W = 4, las tres con esta medida.
   - **Lo que diría que la hipótesis se cumple:** que el freno con W = 4 quede por debajo de W = 8 sin freno en los tres primeros décimos, por más que la diferencia entre las dos tiradas de W = 8 en esos décimos, y que en los tres últimos la diferencia sea menor.
 
+#### Cambio de rumbo: se dejan las simulaciones; dónde queda cada cosa (2 de diciembre, escrito a las 09:38, por orden del usuario)
+
+**La orden del usuario:** «Cambio de rumbo: dejamos las simulaciones y pasamos al índice real. No lances nada de simulación de lo que tienes en cola (el freno a 1M con W = 8, la medida por décimo, cualquier corrida de 10M). Si algo está corriendo y no acaba en minutos, córtalo. Deja escrito en el informe dónde queda cada cosa.»
+
+**No había nada de simulación corriendo** a las 09:35, así que no se cortó nada. La cuenta de 10M a ef 160, que no es simulación ni está cronometrada, se reanudó a las 09:36, como permite la orden.
+
+| qué | dónde queda |
+| --- | --- |
+| parte 4 a 10M con el estimador | cortada a las 05:32; no cumple el criterio (arriba) |
+| corrida de diagnóstico del tramo sin atraso a 10M | hecha y leída (arriba) |
+| freno a 1M con W = 4 | hecho: no se hunde, pero no pasa la regla escrita (arriba) |
+| freno a 1M con W = 8 | su prueba en pequeño pasó (09:28 a 09:30); **no se corre** |
+| freno a 10M y variante (L = 16) a 1M y 10M | pre-registrados; el código está y pasa sus tests y la comprobación por piezas; **no se corren** |
+| votos con el segundo salto acotado (H = 0, H = 4) y con prefetch | pre-registrados; el código está y pasa sus tests y la comprobación por piezas; **no se corren**. Quedan como palancas para el prototipo |
+| recall de arista por décimo de llegada | pre-registrado; su código quedó a medias, compilado y con sus tests en verde (`a0d90c3095`), sin prueba en pequeño ni lint; **no se corre** |
+| parte 3 (ritmos sostenidos) | aplazada desde ayer; **no se corre** |
+| la tabla de la mañana (`table4.py` con 1M, W = 4 y 10M) | no se hizo como tabla: los veredictos están escritos arriba, y las filas siguen en sus JSON |
+
+- **El código de la simulación** está en la rama local `local/diag-insert` (`a0d90c3095`), en `pe-work/scratch/diag/src`, sin subir. Los binarios son `heal/time-brake.test` y `heal/time-est.test`, y los scripts `heal/time-brake.sh`, `heal/diag10m.sh` y `heal/time10m.sh`.
+- **Archivados aquí:** `testdata/bench/block-healing/time/10m-est/` y `time/1m-brake/`, con su parche de código.
+
+#### El sanado por bloques en el índice real: el prototipo y su medida (pre-registro, 2 de diciembre, escrito a las 09:38, por orden del usuario; antes de escribir su código)
+
+**La orden del usuario:** «Criterio para el prototipo, sin afinarlo más: - Decide: asentado en la calidad de hoy en no más de 1,5 veces lo que tarda HFresh en vaciar sus colas. - Deseable, sin que decida: que la ingesta vaya al ritmo de HFresh y que en su último insert ya busquemos mejor. 1. Prototipo en feat/posting-edge-heal con la forma que funcionó: llegada sin búsqueda con avisos, votos (i) con umbral 0, completar a los mal cubiertos, cruce por código con exactos solo al asentarse, estimador guardado, y el freno (los inserts esperan cuando el atraso pasa del tope). El prefetch y el acotado de los votos quedan anotados como palancas para después. Apagado por defecto y con el insert de hoy disponible. Tests: el paquete, una caída a mitad de un bloque, y borrados y splits con el sanado en marcha. 2. En cuanto compile y pase los tests: el arnés por un shard a 1M, junto a la base, next y HFresh. Mide inserts por segundo, tiempo hasta asentarse, recall y latencia durante y después, CPU y bytes escritos por vector, y p99 de las queries durante la ingesta. Después, 10M. 3. Mientras escribes el prototipo, la máquina puede seguir con la cuenta de 10M a ef 160, que no está cronometrada.»
+
+**De dónde parte.**
+- `feat/posting-edge-heal` (`248f9b6721`) ya tiene el modo de sanado por bloques sobre el índice real, escrito el 30 de noviembre sobre `feat/posting-edge-next` (`b50c8362af`), apagado por defecto (`block-healing-design.md`):
+  - la llegada sin búsqueda, con lista provisional y avisos, y el bit de reciente en `heal.u8`, por el diario;
+  - los bloques de los centroides con su regla de parada por entradas;
+  - la variante por demanda;
+  - el cruce con estimador y comparación exacta;
+  - la caída en los puntos del apply;
+  - los bloques que se tiran al haber un borrado, la limpieza o un split.
+- **Le faltan las piezas de la forma que funcionó,** que solo están en la simulación (`local/diag-insert`): los votos (i), el umbral 0, completar a los mal cubiertos, el cruce por código con depósito, el estimador guardado y el freno.
+- **No lleva los 6 commits de m2 posteriores a next:** el tope de las búsquedas desbocadas, la lista de vectores lejanos con su pasada en segundo plano, y el arreglo de la carrera. Se fusiona `feat/posting-edge-integration-m2` (`771c5546e0`) antes de escribir (*mío*), para que las búsquedas sean las de la base.
+
+**Qué se escribe** (cada pieza como la simulación la midió; *mío* lo que la orden no fija):
+- **La forma (i) por votos:** el bloque de una semilla es ella y los 15 postings por los que más votan sus recientes, con primer y segundo salto, sin cruzar desde que cambió, rellenados con los más cercanos por centroide. Las parejas cercanas entre los demás, por sus propios votos. G = 16.
+- **Umbral 0:** un posting se asienta tras un bloque suyo que no mete ninguna entrada.
+- **Completar a los mal cubiertos** (`complete=16/1`): al asentarse un posting, cada reciente con alguno de sus 16 postings más cercanos sin cruzar con el suyo se cruza con ellos.
+- **El cruce por código:**
+  - lo que se ofrece a un reciente va a su depósito de 16 por distancia de código, y se lee exacto al asentarse;
+  - lo que se ofrece a un viejo se decide por código, y se lee exacto si entra.
+- **El estimador de un reciente se guarda** desde su primer cruce hasta que se asienta.
+- **El freno:**
+  - cuando los recientes llegan al tope, los inserts esperan hasta que bajen de él;
+  - el tope es ⌈postings vivos / 32⌉, que se recalcula al cambiar el número de postings con los splits (*mío*: la regla de la simulación, sobre un índice que crece).
+- **Trabajadores:** 8 por defecto, configurables.
+- **Apagado por defecto,** y con el insert de hoy en el mismo binario.
+- **Palancas anotadas para después, sin escribir:** el prefetch de los votos y el acotado del segundo salto.
+- **Tests:**
+  - el paquete entero;
+  - una caída a mitad de un bloque, en cada punto del apply y con el depósito lleno a medias;
+  - borrados y splits con el sanado en marcha, con los votos y el depósito;
+  - el freno, que el atraso no pasa del tope;
+  - con el modo apagado, el insert de hoy byte a byte.
+
+**Qué se mide, en cuanto compile y pasen los tests** (cronometrado, de uno en uno, en huecos sin uso, con la prueba en pequeño antes).
+- **Un shard a 1M:** dbpedia, 990 000 vectores de 1 536 dimensiones, con 8 llamadores en lotes de 100, como el arnés de la noche.
+- **Los cuatro:**
+  - la base, m2 `771c5546e0`, con el insert de hoy;
+  - next, `b50c8362af`, con sus palancas;
+  - el prototipo, con el sanado y el freno;
+  - HFresh, en su arnés de inserts con 8 escritores.
+- **Las medidas:**
+  - inserts por segundo, hasta el último insert;
+  - **el tiempo hasta asentarse:** en el prototipo, hasta que no queda ningún reciente; en la base y next, hasta su último `Flush`; en HFresh, hasta que vacía sus colas;
+  - **recall y latencia durante la ingesta:** queries en paralelo, a ritmo fijo y con el ef de 0.95 del índice de hoy, con su p50 y su p99, y el recall frente a los vectores presentes en cada décimo;
+  - **recall y latencia después:** la curva de ef, como `TestNightPoints`;
+  - **la CPU del proceso por vector**, de la ingesta más el asentado;
+  - **los bytes escritos por vector:** los del diario, las filas y los buckets por los contadores del índice, y los del disco si el arnés los da.
+- **Después, 10M,** con lo mismo.
+
+**El criterio** (el texto del usuario; *mío* cómo se lee).
+- **Decide:** el prototipo asentado en la calidad de hoy en no más de 1.5 veces lo que tarda HFresh en vaciar sus colas, en la misma sesión.
+  - **«La calidad de hoy»** es la de la base de la misma sesión, crecida por inserts: cargas a 0.95 a no más de un 5 % sobre las suyas, y a 0.99 a no más de un 10 %. Es como se leyó el criterio del 1 de diciembre.
+  - **Como referencia, HFresh vaciaba sus colas en 198 s a 1M** (28 de noviembre), lo que daría 297 s. Cuenta el de esta sesión.
+- **Deseable, sin que decida:** inserts por segundo al ritmo de HFresh, y en el instante de su último insert, menos cargas a 0.95 que HFresh con el mismo recall.
+
+**Qué espero** (*mío*):
+- **A 1M,** la simulación con el freno y W = 4 se asentó a los 167 s, y la de W = 8 sin freno, a los 148 s en la primera lectura.
+- **Pero el índice real tiene splits:** sus postings tienen siempre su tamaño de régimen, y el coste por vector será el de postings llenos desde el principio, de 0.75 a 0.97 ms frente a los 0.31 del arranque de la simulación (arriba).
+- **Lo que calculo:** con W = 8 y el freno, la simulación con postings llenos da unos 120 s. Con lo que el índice real añade (diario, cerrojos, disco), entre 0.8 y 1.5 veces lo de HFresh a 1M. No me atrevo con 10M.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
