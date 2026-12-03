@@ -10532,7 +10532,7 @@ Las filas de votos y la de miembros de la semilla se leen dentro de la primera t
   - el binario de los cerrojos se construyó antes del arreglo, igual que el de `d1m`: entre los dos solo cambian los cerrojos, como se pre-registró;
   - el de la palanca lleva además el arreglo, que solo quita de `flush` un filtro de 16 elementos como mucho. Lo diré al compararlas.
 
-**La palanca a 1M, frente a b): no cumple. La espera pasa de la lectura de `p.mu` a `writeMu`, y el asentado sube un 4.3 %** (3 de diciembre, corrida de 13:01:50 a 13:30:10, escrito a las 13:32):
+**La palanca a 1M, frente a b): no cumple. La espera pasa de la lectura de `p.mu` a `writeMu`, y el asentado sube un 4.3 %** (3 de diciembre, corrida de 13:01:50 a 13:30:10, escrito a las 13:31):
 
 | 1M | palanca (`PE_HEAL_HOLDS=2`) | b) cerrojos |
 |---|---:|---:|
