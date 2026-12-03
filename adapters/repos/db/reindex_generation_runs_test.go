@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -148,7 +149,12 @@ func TestReindexGenerationRuns_PartialRun(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, gen, c.generation(next))
 				require.Nil(t, c.task(id))
-				require.False(t, hasUnitOn(c.task(next), "t1"))
+				for _, u := range c.task(next).Units {
+					if u.Shard == "t1" {
+						require.Equal(t, distributedtask.UnitStatusCompleted, u.Status, "t1 was switched before the takeover")
+					}
+				}
+				require.True(t, hasUnitOn(c.task(next), "t1"))
 				require.True(t, hasUnitOn(c.task(next), "t2"))
 				c.waitGone(next)
 				c.waitServed("t2", genProp, gen, indexTypeFilterable, indexTypeSearchable)
@@ -340,10 +346,24 @@ func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	require.False(t, c.folderExists(n, "t1", plain), "the reload added the property again")
 }
 
-func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
+// A taken-over switched tenant gets completed units, so the run still waits for its replicas to serve it.
+func TestReindexGenerationRuns_TakeoverOfSwitchedTenants(t *testing.T) {
 	field := models.PropertyTokenizationField
 	singleTenant := genDefaultOpts()
 	singleTenant.singleTenantShards = 1
+	// Only node2's ack is held: a held entry blocks the proposing scheduler, and node1's must stay free to end the run.
+	postAck := api.ApplyRequest_TYPE_DISTRIBUTED_TASK_RECORD_POST_COMPLETION_ACK
+	fromNode2 := func(raw []byte) bool {
+		var r api.RecordDistributedTaskPostCompletionAckRequest
+		return json.Unmarshal(raw, &r) == nil && r.NodeId == "node2"
+	}
+	staysSwapping := func(t *testing.T, c *genCluster, next string) {
+		require.Never(t, func() bool {
+			task := c.task(next)
+			return task == nil || task.Status != distributedtask.TaskStatusSwapping
+		}, 500*time.Millisecond, 10*time.Millisecond, "the run ended before node2 acked")
+		c.awaitHeld(postAck, fromNode2, 1)
+	}
 	for _, tc := range []struct {
 		name            string
 		opts            genClassOpts
@@ -352,7 +372,7 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 		first, resubmit []string
 		end             func(t *testing.T, c *genCluster, id string)
 		want            distributedtask.TaskStatus
-		then            func(t *testing.T, c *genCluster, next string)
+		then            func(t *testing.T, c *genCluster, next string, releaseAck func())
 	}{
 		{
 			name: "full run failed before its flip, the takeover flips", opts: singleTenant,
@@ -362,7 +382,9 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 				require.NoError(t, c.fail(id))
 				c.waitStatus(id, distributedtask.TaskStatusFailed)
 			},
-			then: func(t *testing.T, c *genCluster, next string) {
+			then: func(t *testing.T, c *genCluster, next string, releaseAck func()) {
+				staysSwapping(t, c, next)
+				releaseAck()
 				c.waitGone(next)
 				require.Equal(t, map[string]map[string]uint64{genProp: {indexTypeFilterable: 1, indexTypeSearchable: 1}},
 					c.nodes[0].sr.ClassLive(c.class))
@@ -377,8 +399,18 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 				c.waitSwitched(id, "t1")
 				require.NoError(t, c.cancel(id))
 			},
-			then: func(t *testing.T, c *genCluster, next string) {
-				require.True(t, hasUnitOn(c.task(next), "t2"))
+			then: func(t *testing.T, c *genCluster, next string, releaseAck func()) {
+				task := c.task(next)
+				require.True(t, hasUnitOn(task, "t1"))
+				require.True(t, hasUnitOn(task, "t2"))
+				for _, u := range task.Units {
+					if u.Shard == "t1" {
+						require.Equal(t, distributedtask.UnitStatusCompleted, u.Status, "t1 was switched before the takeover")
+					}
+				}
+				c.waitStatus(next, distributedtask.TaskStatusSwapping)
+				staysSwapping(t, c, next)
+				releaseAck()
 				c.waitStatus(next, distributedtask.TaskStatusFinished)
 				require.True(t, c.task(next).GroupSwapDecided("t1"))
 				c.waitServed("t1", genProp, 1, indexTypeSearchable)
@@ -387,7 +419,7 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newGenCluster(t, tc.opts, 1)
+			c := newGenCluster(t, tc.opts, 2)
 			shard := "t1"
 			if len(c.shards) > 0 {
 				shard = c.shards[0]
@@ -402,12 +434,13 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 			require.NoError(t, err)
 			tc.end(t, c, id)
 			holdT2()
+			releaseAck := c.hold(postAck, fromNode2)
 			next, err := c.submit(tc.mt, tc.tok, tc.resubmit...)
 			require.NoError(t, err)
 			require.Equal(t, uint64(1), c.generation(next))
 			require.Equal(t, tc.want, c.task(next).Status)
 			holdFlip()
-			tc.then(t, c, next)
+			tc.then(t, c, next, releaseAck)
 		})
 	}
 }

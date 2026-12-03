@@ -631,9 +631,13 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		}
 		newTask.Units = make(map[string]*Unit, len(specs))
 		for _, spec := range specs {
-			newTask.Units[spec.ID] = &Unit{
-				ID: spec.ID, GroupID: spec.GroupID, Shard: spec.Shard, NodeID: spec.Node, Status: UnitStatusPending,
+			u := &Unit{ID: spec.ID, GroupID: spec.GroupID, Shard: spec.Shard, NodeID: spec.Node, Status: UnitStatusPending}
+			// A switched group has nothing to build; its unit only makes the node's ack, and so the flip, wait for it.
+			if _, switched := newTask.SwapDecidedGroups[spec.GroupID]; switched {
+				u.markTerminal(UnitStatusCompleted, newTask.StartedAt)
+				u.Progress = 1
 			}
+			newTask.Units[spec.ID] = u
 		}
 	} else {
 		return fmt.Errorf("task %s/%s must have at least one unit", r.Namespace, r.Id)
@@ -644,9 +648,10 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		delete(m.tasks[kept.Namespace], kept.ID)
 		m.markWithLock(kept.Namespace, kept.ID).addedOrRemoved = true
 		m.notifyStateWithLock(kept, m.reachedGroupsWithLock(kept))
-		if len(newTask.Units) == 0 {
-			// Nothing is left to build: a full run (born-switched tenants) still owes its flip, a scoped one is done.
-			if rules.BornSwitched(newTask) {
+		if newTask.AllUnitsTerminal() {
+			// Nothing is left to build: units of switched tenants still wait for their replicas, and a full
+			// run (born-switched tenants) still owes its flip; a scoped run with neither is done.
+			if len(newTask.Units) > 0 || rules.BornSwitched(newTask) {
 				newTask.Status = TaskStatusSwapping
 			} else {
 				newTask.markTerminal(TaskStatusFinished, newTask.StartedAt)

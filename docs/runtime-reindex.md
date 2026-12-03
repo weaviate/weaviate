@@ -488,8 +488,10 @@ Key types & contracts:
     class's live state or any task on the same properties records. A run
     **takes over** the newest failed or cancelled run on the same
     properties and target that still has switched tenants: it inherits
-    that run's generation and switched tenants, builds no unit for them,
-    and the old task is deleted. A finished run is never taken over. A
+    that run's generation and switched tenants, and the old task is
+    deleted. A switched tenant needs no build: a `HOT` one gets its units
+    already completed, so the last step still waits until its replicas
+    serve the run, and one that is not `HOT` gets none. A finished run is never taken over. A
     run takes over only if its tenants cover the old run's: a full run
     covers any run, a tenant-scoped run never covers a full one, and two
     scoped runs compare as sets. Otherwise the old run would be deleted
@@ -505,7 +507,7 @@ Key types & contracts:
     their stored order, unit ID `shard__node`. The order never follows a
     map, so every replica stores the same task. A named tenant that does
     not exist is refused (`ErrTaskTenantsMissing`, 400), as is any shard
-    in scope that is not `HOT` (`ErrTaskTenantsNotHot`, 400, count
+    in scope that is neither `HOT` nor switched (`ErrTaskTenantsNotHot`, 400, count
     first) and a collection with no shards (`ErrTaskHasNoUnits`, 400).
     A collection deleted meanwhile answers `ErrTaskCollectionGone`
     (409). Because the apply reads the sharding state at its own log
@@ -572,7 +574,7 @@ once per task that became terminal, before the lock is released
 - Any other ended run is compacted in place: its units become a summary
   (`UnitSummary`: group count and counts per unit status),
   and its switched tenants stay. `Task.GroupTotal` counts switched groups
-  without units (born, taken over) and answers from the summary once
+  without units (born, or taken over while not `HOT`) and answers from the summary once
   compacted.
 
 Runs without a generation are left as they are. Deleting a tenant removes
@@ -1208,10 +1210,11 @@ a way out. The exits, in the order to try them:
    left, and finishes the migration. The old task is deleted. The
    resubmit must cover the old run's tenants: the same tenants or more
    for a scoped run, all tenants for a full one. When
-   nothing is left to build, the apply finishes the takeover itself: a
-   full run goes straight to `SWAPPING` and its flip lands as usual; a
-   tenant-scoped run is marked `FINISHED` with the submit time as its end
-   time and is compacted at once.
+   nothing is left to build, the run goes straight to `SWAPPING` and ends
+   once the replicas of its switched tenants serve it (a full run's flip
+   lands as usual). A tenant-scoped run with no unit at all, because
+   every tenant it switched is not `HOT`, is marked `FINISHED` with the
+   submit time as its end time and is compacted at once.
 2. **Then the new target.** Once the migration reads `ready`, a run of
    another target is admitted. A different target, or a resubmit that
    does not cover the old run's tenants, submitted *before* that is

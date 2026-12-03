@@ -72,6 +72,7 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 		wantGen      uint64
 		wantSwitched []string
 		wantGone     []string
+		wantStatus   distributedtask.TaskStatus // empty: STARTED
 	}{
 		{
 			name:     "an ended task's generation beats a lower live one",
@@ -112,12 +113,33 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 			wantErr:  distributedtask.ErrTaskTenantsNotHot,
 		},
 		{
-			name:         "a run whose every tenant the taken-over run switched has no units",
+			name:         "a run whose every tenant the taken-over run switched waits for its swap",
 			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, titleTo(word, 2), "t1", "t2")},
 			submit:       titleTo(word, 0),
 			wantGen:      2,
 			wantSwitched: []string{"t1", "t2"},
 			wantGone:     []string{"old"},
+			wantStatus:   distributedtask.TaskStatusSwapping,
+		},
+		{
+			name:         "a full run whose every tenant was switched and is COLD still owes its flip",
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, titleTo(word, 2), "t1", "t2")},
+			cold:         []string{"t1", "t2"},
+			submit:       titleTo(word, 0),
+			wantGen:      2,
+			wantSwitched: []string{"t1", "t2"},
+			wantGone:     []string{"old"},
+			wantStatus:   distributedtask.TaskStatusSwapping,
+		},
+		{
+			name:         "a scoped run whose every tenant was switched and is COLD is done",
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, scoped(titleTo(word, 2), "t1"), "t1")},
+			cold:         []string{"t1"},
+			submit:       scoped(titleTo(word, 0), "t1"),
+			wantGen:      2,
+			wantSwitched: []string{"t1"},
+			wantGone:     []string{"old"},
+			wantStatus:   distributedtask.TaskStatusFinished,
 		},
 		{
 			name:     "a scoped resubmit of a full partial run is refused",
@@ -260,9 +282,23 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 				require.Contains(t, added.SwapDecidedGroups, g)
 			}
 			for _, u := range added.Units {
-				require.NotContains(t, tc.wantSwitched, u.GroupID, "a switched tenant gets no unit")
+				require.NotContains(t, tc.cold, u.GroupID)
+				if slices.Contains(tc.wantSwitched, u.GroupID) {
+					require.Equal(t, distributedtask.UnitStatusCompleted, u.Status, "a switched tenant's unit is done")
+					require.Equal(t, float32(1), u.Progress)
+				} else {
+					require.Equal(t, distributedtask.UnitStatusPending, u.Status)
+				}
 			}
-			require.Len(t, added.Units, 2-len(tc.wantSwitched))
+			scope := tc.submit.Tenants
+			if len(scope) == 0 {
+				scope = []string{"t1", "t2"}
+			}
+			require.Len(t, added.Units, len(slices.DeleteFunc(slices.Clone(scope), func(s string) bool { return slices.Contains(tc.cold, s) })))
+			if tc.wantStatus == "" {
+				tc.wantStatus = distributedtask.TaskStatusStarted
+			}
+			require.Equal(t, tc.wantStatus, added.Status)
 
 			want := append(before, "new")
 			for _, gone := range tc.wantGone {
