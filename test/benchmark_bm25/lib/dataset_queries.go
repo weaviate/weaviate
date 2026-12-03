@@ -40,11 +40,7 @@ func ParseQueries(ds Dataset, limit int) (Queries, error) {
 
 	q := Queries{}
 	obj := map[string]interface{}{}
-	for scanner.Scan() {
-		if limit > 0 && len(q) >= limit {
-			break
-		}
-
+	for (limit <= 0 || len(q) < limit) && scanner.Scan() {
 		if err := json.Unmarshal(scanner.Bytes(), &obj); err != nil {
 			return nil, err
 		}
