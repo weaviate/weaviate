@@ -32,7 +32,12 @@ import (
 //
 // A change cannot get past that. Every write to the row of members or to the
 // row of edges of a posting counts itself in rowSeq, with the index held for
-// writing, in the step that writes (rowWritten). The plan reads the count
+// writing, in the step that writes (rowWritten); the apply of a block of the
+// healing, which writes next to the holds, counts its writes with the
+// postings it writes locked from before its step to after the store has its
+// writes, and a hold reads the count of a posting another block may write
+// with the posting locked too, when it plans and when it uses
+// (grow_heal_locks.go): its own postings no other block writes. The plan reads the count
 // under the lock, the read comes after the plan's hold, and the use reads the
 // count again under the lock, after the read: a write the read could have
 // seen, or seen half of, ran between the two holds, and its count is seen by
@@ -97,7 +102,11 @@ func (b *healBlock) planNext() {
 	case b.voting:
 		for i := b.voteRead; i < len(b.voteRows) && i < b.voteRead+healLoadStep; i++ {
 			if q := b.voteRows[i]; int(q) < len(g.retired) && !g.retired[q] {
+				// The count of a posting another block may be applying, read
+				// with the posting locked, as its use reads it (voteRow).
+				h.stripes.rlockPosting(q)
 				b.plan(q, healPreRow)
+				h.stripes.runlockPosting(q)
 			}
 		}
 	default:
@@ -252,9 +261,9 @@ func (b *healBlock) plannedFor(p uint32) bool {
 // voteTake takes, of the row of edges of posting q the block read with no
 // lock held, with what waits in memory over it, the lists of the old vectors
 // its votes want: those readEdges gives of them. The caller holds what a
-// search holds.
+// search holds, and q locked (voteRow).
 func (b *healBlock) voteTake(q uint32, row *growBlock) {
-	pend := b.h.g.pending[q]
+	pend := b.h.g.pendingOf(q)
 	for i, id := range row.ids {
 		if !b.voteIsWanted(id) {
 			continue

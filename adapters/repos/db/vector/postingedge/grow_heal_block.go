@@ -597,6 +597,9 @@ func (h *growHeal) askNear(ctx context.Context, ask healNearQuery, stats *growHe
 	stats.GraphQueries++
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
+	// The open postings, under the lock of the healing (grow_heal_locks.go).
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if h.postings[ask.p] == ask.hp && ask.hp.nearSeq == ask.nearSeq {
 		ask.hp.setNear(ids, ask.limit)
 	}

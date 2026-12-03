@@ -457,7 +457,8 @@ func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
 
 // rowWritten counts a write to the row of members or to the row of edges of
 // posting p (growIndex.rowSeq). Every write to either calls it, in the step
-// that writes. The caller writes alone.
+// that writes. The caller writes alone; next to the searches, the apply of a
+// block of the healing, with p locked, and the count already has room for p.
 func (g *growIndex) rowWritten(p uint32) {
 	if int(p) >= len(g.rowSeq) {
 		g.rowSeq = append(g.rowSeq, make([]uint64, int(p)+1-len(g.rowSeq))...)

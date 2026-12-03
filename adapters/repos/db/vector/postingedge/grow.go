@@ -502,7 +502,11 @@ type growIndex struct {
 	// of the healing that read the rows of a posting with no lock of the index
 	// held uses them only if the count is still the one it noted before the
 	// read (grow_heal_prefetch.go). Whoever writes a row writes alone, and
-	// whoever reads the count holds what a search holds.
+	// whoever reads the count holds what a search holds; next to the apply of
+	// a block of the healing, which counts its writes with the lock of the
+	// index held for reading only, the count of a posting it may write is
+	// read with the posting locked (grow_heal_locks.go). It has room for
+	// every posting from the opening on, which that apply never grows.
 	rowSeq []uint64
 	// memberSeq counts, by posting, the writes to its row of members alone
 	// (membersWritten), each of which counts in rowSeq too: the members the
@@ -1533,6 +1537,11 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	g.haloAdded, g.haloWholeSeq = make([]uint32, meta.Postings), make([]uint64, meta.Postings)
 	g.listSeq = make([]uint64, meta.Postings)
+	// The counts of the writes to the rows have room for every posting there
+	// is: the apply of a block of the healing counts its writes next to the
+	// readers, and must not grow them (rowWritten). Only a split adds
+	// postings, with the index held for writing.
+	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.
 	g.sinceMerge = live
