@@ -10230,6 +10230,42 @@ No la lancé. Preparar el guardián (`heal1m/diag/d1m-locks.sh`: no empieza pasa
 
 **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-locks/` (informe, perfiles, resultado, puntos, el registro del teclado, el guion y el lector del resumen).
 
+#### La calidad de los cerrojos: repetición y control con una sola franja (pre-registro, 3 de diciembre, escrito a las 12:18, antes de lanzar, por orden del usuario)
+
+**La orden** (después de la presentación): «Sigue con las pruebas, una corrida cronometrada cada vez y todas a 1M con `DIAG_POINTS=1`.» Los pasos, en orden:
+1. La calidad de los cerrojos, con un control y una repetición.
+2. Si la bajada es efecto de la concurrencia, arreglarla con su test rojo antes de seguir.
+3. La palanca de las 21 tomas, encima de los cerrojos.
+4. Las rondas de borrados v6.x, con y sin el arreglo de la limpieza.
+5. En paralelo y sin cronometrar, llevar el arreglo de la compleción a `feat/posting-edge-heal`.
+
+«La regla de corte ya decidió que el sanado no baja de 1 000 s con esto. Estas corridas son para entender la calidad y cerrar las palancas medidas, no para perseguir el tiempo.»
+
+**Las dos corridas.** Las dos usan la invocación de `d1m-locks`: `run300k.sh`, `DIAG_N=0`, perfiles, `sample(1)` a los 1 500 s, el marcador y `DIAG_POINTS=1`.
+- **b) Repetición:** el mismo binario de los cerrojos, `postingedge-locks.test` de `bb5121c49b`, sin tocar. Va primero porque su binario ya está (*mío*).
+- **a) Control con una sola franja:** el mismo código con un interruptor de prueba, `PE_HEAL_STRIPES`.
+  - Con 1, todas las franjas son una: un lector de cualquier posting espera a cualquier apply, como con el apply exclusivo, y el resto queda igual.
+  - Se construye sobre `bb5121c49b`, sin el arreglo del volcado. Sin el interruptor, el binario se comporta como el de b).
+  - Se compila después de b), con una prueba en pequeño de la invocación, y se lanza a continuación.
+- **Sin los 15 minutos de inactividad:** el usuario dejó la Mac libre y pidió anotar como ruido si la usa. El guion anota cada 30 s cuánto llevan quietos el teclado y el ratón.
+
+**La referencia de calidad es la noche** (`night/heal`, el mismo árbol sin cerrojos): cargas a 0.95 de 20.31, a 0.99 de 90.47, y recall a ef 160 de 0.9877. La primera corrida de los cerrojos dio 19.38, 105.17 y 0.9860.
+
+**Cómo leo las dos corridas** (*mío*). La banda de ruido es la pre-registrada para los cerrojos: recall a ef 160 dentro de ±0.0010 de la noche (de 0.9867 a 0.9887) y cargas a 0.95 dentro de ±2 % (de 19.90 a 20.72). Una corrida «vuelve a la calidad de la noche» si queda dentro de las dos.
+- **b) vuelve a la calidad de la noche:** la primera fue ruido. Se sigue con la palanca.
+- **b) repite la bajada y a) no:** es efecto de la concurrencia. Se arregla con su test rojo antes de seguir.
+- **b) y a) bajan las dos:** no es la concurrencia de las lecturas; es otra cosa del binario de los cerrojos, o ruido de las tiradas. Se lo digo al usuario antes de seguir.
+- **b) dentro y a) fuera:** ruido en las dos direcciones. Se dice, y se sigue.
+- **Repetir la bajada** es quedar por debajo de 0.9867 de recall a ef 160.
+
+Las cargas a 0.99 se dan siempre, pero no deciden: en la base saltan de 65.53 a 76.54 entre crecimientos del mismo código.
+
+**Mientras corren, sin compilar:**
+- la cuenta de las actualizaciones perdidas: aristas u ofertas que un apply escribe sobre una lista que otro cambió después de que el primero la leyera, incluidas las pendientes fuera del bloque;
+- si la validación por `listSeq` se hace bajo las franjas, en el mismo apply que escribe.
+
+Es lectura de código. Si hace falta un contador, se escribe y se compila entre corridas.
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
