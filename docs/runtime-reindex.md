@@ -139,8 +139,9 @@ body. Idempotent: `202` + `Status: CANCELLED` (with `taskId`) when a
 already decided (§6.3) keep it, every other tenant stops and drops its
 build. `202` + `Status: NO_OP` (no `taskId`) when nothing matches
 (already finished, never submitted, or already cancelled). `409` for a
-`SWAPPING` task (every tenant is already decided and the task is
-finishing) and for a status this build does not recognize. See §11.
+`SWAPPING` task (every tenant is already decided; this last step waits
+until every node that owns part of the run serves the new index, and
+can't be cancelled) and for a status this build does not recognize. See §11.
 Never `404` for "nothing to cancel".
 
 Query parameters (PUT and rebuild):
@@ -326,10 +327,18 @@ surfaces** — keep the distinction in mind reading top-to-bottom:
     unit of a group acks the group (`RecordPreparationCompleteAck`); once
     every owner acked success the group's switch is **decided** and the
     group joins the task's switched set (`Task.SwapDecidedGroups`). §6.3.
-  - `SWAPPING`: every group is decided. A full run now flips the class
-    (below); a tenant-scoped run has nothing to flip.
-  - `FINISHED`: the flip landed (full run) or every group is decided
-    (scoped run).
+  - `SWAPPING`: every group is decided. This last step waits until
+    every node that owns part of the run serves the new index: each
+    such node holds its post-completion ack (`RecordPostCompletionAck`)
+    until its published views serve the run's generation for every
+    shard it has a unit on (`OnGroupCompleted`). Once every such node
+    acked, a full run flips the class (below); a tenant-scoped run has
+    nothing to flip. The wait has no timeout and can't be cancelled, so
+    a node that is down, or keeps failing to refresh a shard's view,
+    holds the run until it recovers. Without the wait, a lagging
+    replica could answer from its old index after the flip.
+  - `FINISHED`: the flip landed (full run) or every node acked (scoped
+    run).
 
   All nine migration types take this path, `repair-*` and
   `rebuild-searchable` included: they build a new generation and switch
@@ -422,8 +431,10 @@ What goes through RAFT (cluster-wide commits):
   `Success=bool`.
 - The transition `PREPARING → SWAPPING` — committed inside
   `RecordPreparationCompleteAck`'s apply once every group is decided.
-- `RecordPostCompletionAck` — a no-op for tasks with the preparation
-  barrier, kept so old logs replay.
+- `RecordPostCompletionAck` — one per node with units, in `SWAPPING`,
+  once that node's views serve the run; `SWAPPING → FINISHED` waits for
+  all of them. For a barrier task, an ack outside `SWAPPING` or without
+  success is dropped (failures travel on the preparation acks).
 - `TYPE_REINDEX_FLIP` — the class-level flip of a full run.
 - The transition `SWAPPING → FINISHED` — committed by
   `MarkTaskFinalized` once this node's `OnTaskCompleted` succeeded.
@@ -518,8 +529,9 @@ Key types & contracts:
   - `IndexOff` computes the live generation that turns an index off
     (§6.5).
 - **`Scheduler`** — per-node loop. Polls Manager for current task list,
-  starts/stops local work via Provider, fires `OnGroupCompleted` (a no-op
-  for reindex), `OnTaskCompleted` (the flip) and submits
+  starts/stops local work via Provider, fires `OnGroupCompleted` (for
+  reindex, it holds the node's post-completion ack until the node's
+  views serve the run), `OnTaskCompleted` (the flip) and submits
   `MarkTaskFinalized` when the local callback succeeds.
 - **`Provider` / `UnitAwareProvider`** — the extension point.
   `ReindexProvider` implements it.
@@ -544,8 +556,9 @@ Key types & contracts:
   acks each group it owns a unit of; the group's switch is decided once
   every owner acked success, and PREPARING → SWAPPING is gated on every
   group being decided. A failed ack flips the task to `FAILED`.
-  `RecordPostCompletionAck` is a no-op for barrier tasks (old logs
-  replay it).
+  `RecordPostCompletionAck` then gates the last step: `SWAPPING →
+  FINISHED` waits until every node with units acked that it serves the
+  run (see `SWAPPING` in §3).
 - **Permanent-rejection sentinels** —
   `ErrTaskNotRunning`/`ErrTaskDoesNotExist`/`ErrUnitAlreadyTerminal`/
   `ErrUnitWrongNode`/`ErrTaskNotInFinalizingState`, plus the submit
@@ -770,8 +783,10 @@ build proposes no such update; its own flip is `TYPE_REINDEX_FLIP`.
   `COMPLETED`. A completion that cannot be reported is logged through a
   sampler; an interrupted unit logs nothing and is started again by the
   next task relaunch.
-- `OnGroupCompleted` does nothing: each unit reported done only once its
-  build was durable.
+- `OnGroupCompleted`, in `SWAPPING`, returns `ErrGroupNotYetServed`
+  until this node's views serve the run's generation for each shard it
+  has a unit on, which holds the node's post-completion ack and so the
+  flip. The scheduler checks again on the next tick or refresh.
 - `OnTaskCompleted` → `completeGenerationRun`: for a full run in
   `SWAPPING`, one `TYPE_REINDEX_FLIP` per property through the wired
   `ReindexFlipper`.
@@ -1342,7 +1357,8 @@ fail on the missing bucket.
    meanings.
 2. If that task is `SWAPPING`, or in a status this build does not
    recognize (§4.2), return 409 and stop. A `SWAPPING` task has decided
-   every tenant and ends once the flip lands; for an unrecognized status
+   every tenant, and its last step waits until every node that owns part
+   of the run serves the new index; for an unrecognized status
    this build cannot tell what has happened, and the mutation-refusal
    guards agree (`MutationRemedy`). Every other in-flight status cancels
    (`TaskStatus.IsCancellable`): tenants whose switch is decided (§6.3)
@@ -1508,7 +1524,8 @@ gone serves what the class names (the accepted limitation above).
 
 - **Old logs and snapshots.** v1.39.x `UPDATE_PROPERTY` flips replay
   unchanged; DTM entries replay with the end rules; a barrier
-  post-completion ack is a no-op; `swapsOwed` in an old snapshot is
+  post-completion ack counts only in `SWAPPING` and only on success;
+  `swapsOwed` in an old snapshot is
   ignored.
 - **A task entry without unit specs** is applied only by this version or
   later. During a rolling upgrade a node of an earlier release rejects it.

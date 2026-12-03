@@ -297,8 +297,8 @@ func (r *reindexRefresh) warn(coll string, sh *Shard, err error) {
 	r.mu.Unlock()
 	r.db.logger.WithField("action", "reindex_refresh").WithField("collection", coll).WithField("shard", sh.name).
 		WithField("more_pending", max(more, 0)).WithField("waiting_tasks", sh.view.wait.waitingTasks()).
-		Warnf("cannot make shard %q serve what the cluster state says, retrying; restart the node if this persists "+
-			"(a swapping task waits for this node and cannot be cancelled): %v", sh.name, err)
+		Warnf("shard %q cannot open or drop the index folders the cluster state names, so it keeps serving its "+
+			"current ones and retries: %v", sh.name, err)
 }
 
 type retryHeap []*retryEntry

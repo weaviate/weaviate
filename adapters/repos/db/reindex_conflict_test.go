@@ -940,7 +940,7 @@ func TestMutationRefusals_NameACancelOnlyWhereTheAPIAcceptsOne(t *testing.T) {
 	}{
 		{status: distributedtask.TaskStatusStarted, wantCancelAdvice: true},
 		{status: distributedtask.TaskStatusPreparing, wantCancelAdvice: true},
-		{status: distributedtask.TaskStatusSwapping, wantReason: "ends once its flip lands, so wait for it"},
+		{status: distributedtask.TaskStatusSwapping, wantReason: "waits until every node that owns part of the run serves the new index"},
 		{
 			status:     unknownFutureStatus,
 			wantReason: "cannot classify that status",

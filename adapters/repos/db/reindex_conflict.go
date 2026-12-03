@@ -197,7 +197,8 @@ func MutationRemedy(status distributedtask.TaskStatus, whenCancellable string) s
 		return whenCancellable
 	}
 	if status == distributedtask.TaskStatusSwapping {
-		return "the task is SWAPPING and ends once its flip lands, so wait for it; if the flip keeps failing, the task fails and a resubmit of the same target finishes it"
+		return "the task is SWAPPING, so wait for it: its last step waits until every node that owns part of the run " +
+			"serves the new index, and cannot be stopped; a node that is down or cannot refresh its shard holds it"
 	}
 	return "this build cannot classify that status, so a cancel via the reindex REST API is " +
 		"refused on every node — the task has to reach a terminal state on the nodes that do " +

@@ -1174,7 +1174,8 @@ func (m *Manager) CancelTask(a *api.ApplyRequest) error {
 
 	if task.Status == TaskStatusSwapping {
 		return wrapPermanent(ErrNothingLeftToCancel,
-			fmt.Sprintf("task %s/%s/%d is SWAPPING and ends once its flip lands", r.Namespace, r.Id, task.Version))
+			fmt.Sprintf("task %s/%s/%d is SWAPPING: its last step waits until every node that owns part of the run "+
+				"serves the new index, and cannot be cancelled", r.Namespace, r.Id, task.Version))
 	}
 	// Follower apply errors are discarded, so two binaries disagreeing on
 	// what may be cancelled would diverge here silently.

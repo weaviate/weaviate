@@ -834,7 +834,10 @@ func TestCancelPreflight_WireResponsePerStatus(t *testing.T) {
 			http.StatusConflict, "cannot classify that status",
 		},
 		{"PREPARING", distributedtask.TaskStatusPreparing, payload.Properties, 0, ""},
-		{"SWAPPING", distributedtask.TaskStatusSwapping, payload.Properties, http.StatusConflict, "can no longer be cancelled"},
+		{
+			"SWAPPING", distributedtask.TaskStatusSwapping, payload.Properties, http.StatusConflict,
+			"can no longer be cancelled: its last step waits until every node that owns part of the run serves the new index",
+		},
 		// The three terminal rows never reach the refusal logic: they
 		// are filtered out as cancel targets, so what they pin is that a
 		// finished task is a NO_OP rather than a 409.

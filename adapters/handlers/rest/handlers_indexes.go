@@ -386,10 +386,11 @@ func (h *indexesHandlers) cancelTooLateResponder(target *distributedtask.Task, c
 		"index_type":  indexType,
 		"taskID":      target.ID,
 		"principal":   principalUsername(principal),
-	}).Info("cancel: the task is SWAPPING and ends once its flip lands; refusing")
+	}).Info("cancel: the task is SWAPPING and cannot be cancelled; refusing")
 	return jsonResponder(http.StatusConflict, errorResponse(principal,
 		fmt.Sprintf("reindex task %q on %s.%s has reached %s and can no longer be cancelled: "+
-			"it ends once its flip lands; if the flip keeps failing, the task fails and a resubmit of the same target finishes it. Nothing was cancelled",
+			"its last step waits until every node that owns part of the run serves the new index, "+
+			"so a node that is down or cannot refresh its shard holds it. Nothing was cancelled",
 			target.ID, collection, propertyName, distributedtask.TaskStatusSwapping)))
 }
 

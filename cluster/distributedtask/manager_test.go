@@ -2612,7 +2612,7 @@ func TestManager_CancelTask_AcceptsOnlyTheCancellableStatuses(t *testing.T) {
 		{TaskStatusStarted, true, ""},
 		{unknownFutureStatus, false, "no longer running"},
 		{TaskStatusPreparing, true, ""},
-		{TaskStatusSwapping, false, "ends once its flip lands"},
+		{TaskStatusSwapping, false, "waits until every node that owns part of the run serves the new index"},
 		{TaskStatusFinished, false, "no longer running"},
 		{TaskStatusFailed, false, "no longer running"},
 		{TaskStatusCancelled, false, "no longer running"},
