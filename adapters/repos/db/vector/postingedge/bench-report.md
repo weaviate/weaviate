@@ -10321,6 +10321,24 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
   - **La validación por `listSeq`:** se hace en el mismo apply que escribe, pero antes de tomar las franjas. Desde la comprobación hasta la escritura, el apply tiene `writeMu` y `p.mu` en lectura, y todo escritor de listas toma `writeMu` o `p.mu` en exclusiva. Ningún escritor toma solo franjas: las franjas solo apartan a los lectores. Por eso entre la comprobación y la escritura no entra nada.
 - **Antes de lanzarlo,** la caché de Go borrada a las 12:56:01: quedan 20 GiB.
 
+**Enmienda 3, por orden del usuario** (3 de diciembre, escrita a las 13:05): «b) cierra la duda de calidad: fue ruido. Para el control a) ya, anotándolo en el informe como enmienda (ya no decide nada), y lanza la palanca de las 21 tomas frente a b).»
+- **El control a) se paró a las 13:01:29,** a los 5 minutos, con el 7.6 % de la ingesta hecho. No da ningún dato: su crecimiento salió con 143, y su índice y el marcador se quitaron.
+- **La palanca se lanzó a las 13:01:50** (`d1m-holds`).
+  - Binario `postingedge-holds.test`, de `466cc6ef46`, con `PE_HEAL_HOLDS=2`, la misma invocación y `DIAG_POINTS=1`.
+  - Se compara contra b) (`d1m-locks-r2`), no contra la primera de los cerrojos. La regla pre-registrada de la palanca no cambia.
+  - Su binario lleva además el arreglo del volcado, que b) no lleva.
+
+**Enmienda 4: el paso 4 cambia de prueba, por orden del usuario** (escrita a las 13:05): «el arreglo está en la limpieza persistente y las rondas v6.x corren sobre el gemelo en memoria. Antes de gastar 3 horas, dime qué prueba produjo el −0,0011 de recall tras 10 rondas de borrados del 3 % en el índice integrado, cuánto dura, y prepárala con y sin el arreglo de la limpieza. Esa es la que corre después de la palanca. Las rondas del gemelo solo si sobra tiempo.»
+- **La prueba es la verificación a 1M de la limpieza en el índice integrado**, del 21 de noviembre (`c8f81552fe`).
+  - `TestIntegrationScale` en su modo de churn (`44c359677f`): una base de 760 000 hecha en lote; diez rondas que borran el 3 % e insertan otros tantos, cada una con su pasada de limpieza; y la medida contra un lote de los vivos.
+  - El −0.0011 es la peor diferencia de recall a igual ef: a ef 10, 0.9217 frente a 0.9228. Las cargas, +3.1 % a 0.95 y −3.2 % a 0.99.
+- **Duró 8 665 s, unas 2 h 24 min,** con otras corridas en la máquina: la base, 8 min; el lote de referencia, 22 min.
+- **Pasa por el código persistente** (`grow_clean.go`), donde está el arreglo.
+  - El arnés está en la base congelada (`771c5546e0`) y en `local/cleanup-nearest-first` (`2b4c23468e`).
+  - «Sin» es la congelada tal cual y «con» es la rama del arreglo, cada una construida desde un árbol nuevo, sin tocar ninguna de las dos ramas.
+- **Lo prepara un subagente:** la invocación exacta del 21, los dos binarios, una prueba en pequeño de cada uno, el guion con su marcador y el registro del teclado, si el lote de referencia se puede compartir entre las dos, y cuánto dura cada una en una máquina libre. El pre-registro de su lectura va antes de lanzarla.
+- **Las rondas del gemelo,** pre-registradas abajo, solo si sobra tiempo.
+
 #### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 12:57, antes de lanzarlas)
 
 **Qué ejercen las rondas** (lectura de un subagente, con `file:line` en su informe; en `pe-work/scratch/delrerun-runs/`):
