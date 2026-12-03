@@ -10266,7 +10266,7 @@ Las cargas a 0.99 se dan siempre, pero no deciden: en la base saltan de 65.53 a 
 
 Es lectura de código. Si hace falta un contador, se escribe y se compila entre corridas.
 
-**Enmienda 1: la banda de recall, medida con los tres crecimientos de la base** (3 de diciembre, escrita a las 12:39, por orden del usuario, con b) aún corriendo y sin haber mirado ningún dato suyo):
+**Enmienda 1: la banda de recall, medida con los tres crecimientos de la base** (3 de diciembre, escrita a las 12:38, por orden del usuario, con b) aún corriendo y sin haber mirado ningún dato suyo):
 
 | base, 1M | recall a ef 160 | cargas a 0.95 |
 |---|---:|---:|
