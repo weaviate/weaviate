@@ -199,6 +199,7 @@ type Handler struct {
 	backupper  *backupper
 	restorer   *restorer
 	backends   BackupBackendProvider
+	janitor    *restoreStagingJanitor
 }
 
 func NewHandler(
@@ -210,6 +211,7 @@ func NewHandler(
 	backends BackupBackendProvider,
 	rbacSourcer RBACSnapshotter,
 	dynUserSourcer dynUserSnapshotter,
+	prover appliedIndexProver,
 ) *Handler {
 	node := schema.NodeName()
 	m := &Handler{
@@ -224,6 +226,11 @@ func NewHandler(
 			sourcer, backends, schema.NamespacesEnabled(),
 		),
 	}
+	m.restorer.prover = prover
+	m.restorer.coordAttempt = &coordinatorAttempt{}
+	m.janitor = newRestoreStagingJanitor(logger, backends, prover, m.restorer.inFlightAttempt,
+		m.restorer.coordAttempt, &m.restorer.stagingMu, cfg.RestoreStagingJanitorInterval)
+	m.janitor.node = node
 	return m
 }
 
@@ -371,9 +378,19 @@ func (m *Handler) OnAbort(ctx context.Context, req *AbortRequest) error {
 	}
 }
 
-// Shutdown stops the restore staging release worker and waits for it.
+// Shutdown stops the restore staging release worker and the staging janitor and waits for both.
 func (m *Handler) Shutdown(ctx context.Context) error {
-	return m.restorer.releaser.shutdown(ctx)
+	return errors.Join(m.restorer.releaser.shutdown(ctx), m.janitor.shutdown(ctx))
+}
+
+// SetRestoreCoordinatorAttempt tells this node's staging proofs which restore attempt its own coordinator runs.
+func (m *Handler) SetRestoreCoordinatorAttempt(fn func() string) {
+	m.restorer.coordAttempt.set(fn)
+}
+
+// StartRestoreStagingJanitor reclaims orphaned restore staging under dataPath now and periodically; call it once the schema store is ready.
+func (m *Handler) StartRestoreStagingJanitor(dataPath string) {
+	m.janitor.startOn(dataPath)
 }
 
 func (m *Handler) OnStatus(ctx context.Context, req *StatusRequest) *StatusResponse {

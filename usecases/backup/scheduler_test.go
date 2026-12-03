@@ -5294,3 +5294,45 @@ func TestCancelRestoreAbortsDescriptorParticipants(t *testing.T) {
 		})
 	}
 }
+
+// TestCancelRestorePublishesCanceledDespiteUnresponsiveNode pins that a participant that never answers the abort neither hangs the cancel nor skips the final CANCELED write.
+func TestCancelRestorePublishesCanceledDespiteUnresponsiveNode(t *testing.T) {
+	const backendName, backupID = "s3", "abc"
+	fs := newFakeScheduler(newFakeNodeResolver([]string{"node1", "node2"}))
+	ds := backup.DistributedBackupDescriptor{
+		Status: backup.Transferring, ID: backupID,
+		Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: []string{"Class1"}}, "node2": {Classes: []string{"Class1"}}},
+	}
+	raw, err := json.Marshal(ds)
+	require.NoError(t, err)
+	var mu sync.Mutex
+	var written []backup.Status
+	fs.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(raw, nil)
+	fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
+	fs.selector.On("ListClasses", mock.Anything).Return([]string{"Class1"})
+	fs.selector.On("Shards", mock.Anything, "Class1").Return([]string{"node1", "node2"}, nil)
+	unblocked := make(chan error, 1)
+	fs.client.On("Abort", mock.Anything, "node1", mock.Anything).Run(func(args mock.Arguments) {
+		ctx := args.Get(0).(context.Context)
+		<-ctx.Done()
+		unblocked <- ctx.Err()
+	}).Return(context.DeadlineExceeded).Once()
+	fs.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	fs.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Run(func(args mock.Arguments) {
+		var d backup.DistributedBackupDescriptor
+		require.NoError(t, json.Unmarshal(args.Get(3).([]byte), &d))
+		mu.Lock()
+		defer mu.Unlock()
+		written = append(written, d.Status)
+	}).Return(nil)
+	s := fs.scheduler()
+	s.restorer.timeoutRelease = time.Millisecond
+
+	var cancelErr error
+	awaitDone(t, func() { cancelErr = s.CancelRestore(context.Background(), nil, backendName, backupID, "", "") }, "CancelRestore blocked on an unresponsive participant")
+	require.NoError(t, cancelErr)
+	require.ErrorIs(t, <-unblocked, context.DeadlineExceeded)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []backup.Status{backup.Cancelling, backup.Cancelled}, written)
+}

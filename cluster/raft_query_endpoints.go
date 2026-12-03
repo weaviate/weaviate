@@ -338,6 +338,20 @@ func (s *Raft) QueryClassVersions(classes ...string) (map[string]uint64, error) 
 	return resp.Classes, nil
 }
 
+// AppliedIndexBarrier returns the leader's applied index after a barrier; once WaitForUpdate reaches it,
+// every entry that will ever commit at or below it has applied locally. Any error means no proof.
+func (s *Raft) AppliedIndexBarrier(ctx context.Context) (uint64, error) {
+	resp, err := s.Query(ctx, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_APPLIED_INDEX_BARRIER})
+	if err != nil {
+		return 0, fmt.Errorf("failed to execute query: %w", err)
+	}
+	var out cmd.QueryAppliedIndexBarrierResponse
+	if err := json.Unmarshal(resp.Payload, &out); err != nil {
+		return 0, fmt.Errorf("failed to unmarshal query result: %w", err)
+	}
+	return out.Index, nil
+}
+
 // Query receives a QueryRequest and ensure it is executed on the leader and returns the related QueryResponse
 // If any error happens it returns it
 func (s *Raft) Query(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {

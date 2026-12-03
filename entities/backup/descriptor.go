@@ -70,6 +70,8 @@ type DistributedBackupDescriptor struct {
 	BuiltInRoleAssignments []byte `json:"builtInRoleAssignments,omitempty"`
 	// AttemptID names the restore attempt that owns a restore descriptor; participants' staging markers carry it.
 	AttemptID string `json:"attemptId,omitempty"`
+	// FinishedAttemptID is set only by the attempt's own coordinator on its final write, once it submits no more RESTORE_CLASS entries.
+	FinishedAttemptID string `json:"finishedAttemptId,omitempty"`
 }
 
 // Len returns how many nodes exist in d

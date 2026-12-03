@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1311,7 +1312,7 @@ func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
 			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
 			fw := newFileWriter(nil, nodeStore{
 				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
-			}, logrus.New())
+			}, logrus.New()).withStagingProof(newStagingProof(&fakeProver{}, nil, nil))
 			desc := &backup.ClassDescriptor{Name: tc.descName, Shards: tc.shards}
 
 			require.NoError(t, fw.Write(context.Background(), desc, tc.materialized, "", "", backup.CompressionNone))
@@ -1390,6 +1391,323 @@ func TestFileWriter_WriteTempFilesJoinsExtractorsBeforeReturning(t *testing.T) {
 			case <-time.After(testHangGuard):
 				t.Fatal("writeTempFiles never returned")
 			}
+		})
+	}
+}
+
+// TestFileWriter_Write_KeepsStagingOfPendingAttempt pins that a new attempt resets foreign staging only after proving no committed RESTORE_CLASS needs it.
+func TestFileWriter_Write_KeepsStagingOfPendingAttempt(t *testing.T) {
+	staged := []*backup.ShardDescriptor{{Name: "s1", Node: "n1"}}
+	errBarrier := errors.New("no leader")
+	tests := []struct {
+		name        string
+		shards      []*backup.ShardDescriptor
+		noDir       bool
+		marker      string
+		noProver    bool
+		barrierErr  error
+		waitErr     error
+		applyA1     bool
+		wantProofs  int
+		wantErr     bool
+		wantAdopted bool
+	}{
+		{name: "pending a1 applies during the proof, no local shard", marker: "a1", applyA1: true, wantProofs: 1, wantAdopted: true},
+		{name: "pending a1 applies during the proof, class staged", shards: staged, marker: "a1", applyA1: true, wantProofs: 1, wantAdopted: true},
+		{name: "barrier error keeps a1 staging, no local shard", marker: "a1", barrierErr: errBarrier, wantProofs: 1, wantErr: true},
+		{name: "barrier error keeps a1 staging, class staged", shards: staged, marker: "a1", barrierErr: errBarrier, wantProofs: 1, wantErr: true},
+		{name: "wait error keeps a1 staging", shards: staged, marker: "a1", waitErr: context.DeadlineExceeded, wantProofs: 1, wantErr: true},
+		{name: "no prover keeps a1 staging", shards: staged, marker: "a1", noProver: true, wantErr: true},
+		{name: "never committed a1 is reset, no local shard", marker: "a1", wantProofs: 1},
+		{name: "never committed a1 is reset, class staged", shards: staged, marker: "a1", wantProofs: 1},
+		{name: "unmarked dir is reset after the proof", shards: staged, wantProofs: 1},
+		{name: "own marker needs no proof", shards: staged, marker: "a2", barrierErr: errBarrier},
+		{name: "own marker needs no proof, no local shard", marker: "a2", barrierErr: errBarrier},
+		{name: "missing dir needs no proof", shards: staged, noDir: true, barrierErr: errBarrier},
+		{name: "missing dir needs no proof, no local shard", noDir: true, barrierErr: errBarrier},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			pending := filepath.Join(tempDir, TempDirectory, "Movies")
+			seg := filepath.Join(pending, "movies", "s1", "seg.db")
+			if !tc.noDir {
+				require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+				require.NoError(t, os.WriteFile(seg, []byte("pending"), 0o644))
+				if tc.marker != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(pending, stagingMarkerFile), []byte(tc.marker), 0o644))
+				}
+			}
+
+			prover := &fakeProver{index: 7, barrierErr: tc.barrierErr}
+			prover.onWait = func() error {
+				if tc.applyA1 {
+					return RestoreClassDir(tempDir)("Movies")
+				}
+				return tc.waitErr
+			}
+			var proof *stagingProof
+			if !tc.noProver {
+				proof = newStagingProof(prover, nil, nil)
+			}
+
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			served := tarOfEntries(t, "movies/s1/other.db")
+			mockBackend.EXPECT().
+				Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					defer w.Close()
+					return io.Copy(w, bytes.NewReader(served))
+				}).Maybe()
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{}).withStagingProof(proof)
+			desc := &backup.ClassDescriptor{Name: "Movies", Shards: tc.shards, Chunks: map[int32][]string{0: {"s1"}}}
+			err := fw.Write(context.Background(), desc, "Movies", "", "", backup.CompressionNone)
+
+			require.Equal(t, tc.wantProofs, prover.barrierCalls())
+			if tc.wantErr {
+				require.ErrorContains(t, err, pending)
+				got, rerr := os.ReadFile(seg)
+				require.NoError(t, rerr, "a1 staging must be kept")
+				require.Equal(t, "pending", string(got))
+				marker, rerr := os.ReadFile(filepath.Join(pending, stagingMarkerFile))
+				require.NoError(t, rerr)
+				require.Equal(t, tc.marker, string(marker))
+				return
+			}
+			require.NoError(t, err)
+
+			adopted, rerr := os.ReadFile(filepath.Join(tempDir, "movies", "s1", "seg.db"))
+			if tc.wantAdopted {
+				require.NoError(t, rerr, "the applied RESTORE_CLASS of attempt a1 lost its staged data")
+				require.Equal(t, "pending", string(adopted))
+			} else {
+				require.ErrorIs(t, rerr, os.ErrNotExist)
+			}
+
+			if tc.shards == nil {
+				_, serr := os.Lstat(pending)
+				require.ErrorIs(t, serr, os.ErrNotExist)
+				return
+			}
+			marker, rerr := os.ReadFile(filepath.Join(pending, stagingMarkerFile))
+			require.NoError(t, rerr)
+			require.Equal(t, "a2", string(marker))
+			require.FileExists(t, filepath.Join(pending, "movies", "s1", "other.db"))
+			require.NoFileExists(t, seg)
+		})
+	}
+}
+
+// TestFileWriter_Write_LegacyAttemptAlwaysProves pins that a request without an attempt id never treats an existing dir as its own.
+func TestFileWriter_Write_LegacyAttemptAlwaysProves(t *testing.T) {
+	tempDir := t.TempDir()
+	dir := filepath.Join(tempDir, TempDirectory, "Movies")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), nil, 0o644))
+	prover := &fakeProver{barrierErr: errors.New("no leader")}
+	mockBackend := modulecapabilities.NewMockBackupBackend(t)
+	mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+	fw := newFileWriter(nil, nodeStore{
+		objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+	}, logrus.New()).withStagingProof(newStagingProof(prover, nil, nil))
+
+	require.ErrorContains(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: "Movies"}, "Movies", "", "", backup.CompressionNone), dir)
+	require.Equal(t, 1, prover.barrierCalls())
+	require.DirExists(t, dir)
+}
+
+// TestFileWriter_Write_ProvesPerForeignDir pins a fresh barrier for every class holding foreign staging.
+func TestFileWriter_Write_ProvesPerForeignDir(t *testing.T) {
+	tempDir := t.TempDir()
+	classes := []string{"Movies", "Books", "Songs"}
+	for _, cls := range classes {
+		dir := filepath.Join(tempDir, TempDirectory, cls)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte("a1"), 0o644))
+	}
+	prover := &fakeProver{index: 3}
+	proof := newStagingProof(prover, nil, nil)
+	mockBackend := modulecapabilities.NewMockBackupBackend(t)
+	mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+	for _, cls := range classes {
+		fw := newFileWriter(nil, nodeStore{
+			objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+		}, logrus.New()).withAttemptID("a2").withStagingProof(proof)
+		require.NoError(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: cls}, cls, "", "", backup.CompressionNone))
+		require.NoDirExists(t, filepath.Join(tempDir, TempDirectory, cls))
+	}
+	require.Equal(t, 3, prover.barrierCalls())
+	require.Equal(t, []uint64{3, 3, 3}, prover.waits)
+}
+
+// TestFileWriter_Write_BarrierAfterEachFinishedCheck pins that a dir whose entry commits after an earlier dir's barrier is applied before its reset.
+func TestFileWriter_Write_BarrierAfterEachFinishedCheck(t *testing.T) {
+	tests := []struct {
+		name          string
+		first, second string
+	}{
+		{name: "second attempt finished after the first barrier", first: "a1", second: "a3"},
+		{name: "barrier-only first dir, second attempt finished after its barrier", first: "", second: "a3"},
+		{name: "second dir barrier-only, its entry committed after the first barrier", first: "a1", second: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			stagingRoot := filepath.Join(tempDir, TempDirectory)
+			for cls, marker := range map[string]string{"Books": tc.first, "Movies": tc.second} {
+				seg := filepath.Join(stagingRoot, cls, strings.ToLower(cls), "s1", "seg.db")
+				require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+				require.NoError(t, os.WriteFile(seg, []byte(cls), 0o644))
+				if marker != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(stagingRoot, cls, stagingMarkerFile), []byte(marker), 0o644))
+					require.NoError(t, writeAttemptSidecar(stagingRoot, marker, attemptSidecar{BackupID: "b0", Backend: "s3"}))
+				}
+			}
+			prover := &fakeProver{index: 5}
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			finishedAfterBarrier := func(id string) {
+				raw, err := json.Marshal(&attemptFinishedRecord{AttemptID: id, Status: backup.Success})
+				require.NoError(t, err)
+				mockBackend.EXPECT().GetObject(mock.Anything, "b0", restoreAttemptKey(id), "", "").RunAndReturn(
+					func(context.Context, string, string, string, string) ([]byte, error) {
+						if id == tc.second && prover.barrierCalls() == 0 {
+							return nil, backup.NewErrNotFound(errors.New("not finished yet"))
+						}
+						return raw, nil
+					}).Maybe()
+			}
+			finishedAfterBarrier("a1")
+			finishedAfterBarrier("a3")
+			var waits atomic.Int32
+			prover.onWait = func() error {
+				if waits.Add(1) == 2 {
+					return RestoreClassDir(tempDir)("Movies")
+				}
+				return nil
+			}
+			proof := newStagingProof(prover, &fakeBackupBackendProvider{backend: mockBackend}, nil).withFinishWait(0, 0)
+			for _, cls := range []string{"Books", "Movies"} {
+				fw := newFileWriter(nil, nodeStore{
+					objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+				}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{}).withStagingProof(proof)
+				require.NoError(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: cls}, cls, "", "", backup.CompressionNone))
+				require.NoDirExists(t, filepath.Join(stagingRoot, cls))
+			}
+
+			got, err := os.ReadFile(filepath.Join(tempDir, "movies", "s1", "seg.db"))
+			require.NoError(t, err, "the RESTORE_CLASS of Movies lost its staged data")
+			require.Equal(t, "Movies", string(got))
+			require.Equal(t, 2, prover.barrierCalls())
+		})
+	}
+}
+
+// TestFileWriter_Write_BarrierFollowsFinishedCheck pins that a barrier taken before the finished check never covers the dir.
+func TestFileWriter_Write_BarrierFollowsFinishedCheck(t *testing.T) {
+	tempDir := t.TempDir()
+	stagingRoot := filepath.Join(tempDir, TempDirectory)
+	seg := filepath.Join(stagingRoot, "Movies", "movies", "s1", "seg.db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+	require.NoError(t, os.WriteFile(seg, []byte("pending"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(stagingRoot, "Movies", stagingMarkerFile), []byte("a1"), 0o644))
+	require.NoError(t, writeAttemptSidecar(stagingRoot, "a1", attemptSidecar{BackupID: "b0", Backend: "s3"}))
+	raw, err := json.Marshal(&attemptFinishedRecord{AttemptID: "a1", Status: backup.Success})
+	require.NoError(t, err)
+	race := &commitRace{}
+	mockBackend := modulecapabilities.NewMockBackupBackend(t)
+	mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+	mockBackend.EXPECT().GetObject(mock.Anything, "b0", restoreAttemptKey("a1"), "", "").RunAndReturn(
+		func(context.Context, string, string, string, string) ([]byte, error) { return race.finishedObject(raw) }).Maybe()
+	prover := &fakeProver{onBarrier: race.barrier}
+	prover.onWaitIdx = func(idx uint64) error {
+		if idx < 2 {
+			return nil
+		}
+		return RestoreClassDir(tempDir)("Movies")
+	}
+	proof := newStagingProof(prover, &fakeBackupBackendProvider{backend: mockBackend}, nil).withFinishWait(0, 0)
+	write := func() error {
+		fw := newFileWriter(nil, nodeStore{
+			objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+		}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{}).withStagingProof(proof)
+		return fw.Write(context.Background(), &backup.ClassDescriptor{Name: "Movies"}, "Movies", "", "", backup.CompressionNone)
+	}
+
+	require.ErrorContains(t, write(), "has not been finished")
+	require.NoError(t, write())
+
+	got, err := os.ReadFile(filepath.Join(tempDir, "movies", "s1", "seg.db"))
+	require.NoError(t, err, "the RESTORE_CLASS of Movies lost its staged data")
+	require.Equal(t, "pending", string(got))
+}
+
+// TestFileWriter_Write_KeepsDirChangedAfterProofCheck pins the marker re-check under stagingMu.
+func TestFileWriter_Write_KeepsDirChangedAfterProofCheck(t *testing.T) {
+	staged := []*backup.ShardDescriptor{{Name: "s1", Node: "n1"}}
+	tests := []struct {
+		name    string
+		shards  []*backup.ShardDescriptor
+		noDir   bool
+		foreign bool
+		swapTo  string
+	}{
+		{name: "own marker swapped, no local shard"},
+		{name: "own marker swapped, class staged", shards: staged},
+		{name: "dir appeared, no local shard", noDir: true},
+		{name: "dir appeared, class staged", shards: staged, noDir: true},
+		{name: "proven foreign marker swapped, no local shard", foreign: true},
+		{name: "proven foreign marker swapped, class staged", shards: staged, foreign: true},
+		{name: "unmarked dir appeared, no local shard", noDir: true, swapTo: "none"},
+		{name: "unmarked dir appeared, class staged", shards: staged, noDir: true, swapTo: "none"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			dir := filepath.Join(tempDir, TempDirectory, "Movies")
+			marker := "a2"
+			if tc.foreign {
+				marker = "a1"
+			}
+			if !tc.noDir {
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte(marker), 0o644))
+			}
+			prover := &fakeProver{}
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{}).withStagingProof(newStagingProof(prover, nil, nil))
+			mockBackend.EXPECT().
+				Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					return 0, errors.Join(errors.New("staging must not be read"), w.Close())
+				}).Maybe()
+			fw.afterProof = func() {
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "keep"), []byte("x"), 0o644))
+				if tc.swapTo != "none" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte("a9"), 0o644))
+				}
+			}
+			desc := &backup.ClassDescriptor{Name: "Movies", Shards: tc.shards, Chunks: map[int32][]string{0: {"s1"}}}
+
+			require.ErrorContains(t, fw.Write(context.Background(), desc, "Movies", "", "", backup.CompressionNone), dir)
+			require.FileExists(t, filepath.Join(dir, "keep"))
+			if tc.swapTo != "none" {
+				got, err := os.ReadFile(filepath.Join(dir, stagingMarkerFile))
+				require.NoError(t, err)
+				require.Equal(t, "a9", string(got))
+			}
+			wantProofs := 0
+			if tc.foreign {
+				wantProofs = 1
+			}
+			require.Equal(t, wantProofs, prover.barrierCalls())
 		})
 	}
 }
@@ -2366,6 +2684,195 @@ func TestValidateBaseChunkKeys(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestFileWriter_Write_RequiresForeignAttemptFinished pins that foreign staging with a sidecar is reset only after its own coordinator finished that attempt.
+func TestFileWriter_Write_RequiresForeignAttemptFinished(t *testing.T) {
+	staged := []*backup.ShardDescriptor{{Name: "s1", Node: "n1"}}
+	tests := []struct {
+		name           string
+		shards         []*backup.ShardDescriptor
+		noSidecar      bool
+		finished       *attemptFinishedRecord
+		readErr        error
+		providerErr    error
+		noBackends     bool
+		corruptSidecar bool
+		record         string
+		coord          func() string
+		wantErr        []string
+		wantProofs     int
+	}{
+		{name: "finished attempt is reset", finished: &attemptFinishedRecord{AttemptID: "a1", Status: backup.Success}, wantProofs: 1},
+		{name: "finished attempt is reset, class staged", shards: staged, finished: &attemptFinishedRecord{AttemptID: "a1", Status: backup.Failed}, wantProofs: 1},
+		{name: "unfinished attempt keeps staging", wantErr: []string{`backup "b0"`, `"a1"`, "has not been finished by its coordinator", "remove the dir if that restore is no longer running"}},
+		{name: "unfinished attempt keeps staging, class staged", shards: staged, wantErr: []string{"remove the dir"}},
+		{name: "finished object of another attempt keeps staging", finished: &attemptFinishedRecord{AttemptID: "a9", Status: backup.Success}, wantErr: []string{"remove the dir"}},
+		{name: "backend read error keeps staging", readErr: errors.New("timeout"), wantErr: []string{"timeout"}},
+		{name: "backend disabled keeps staging", providerErr: errors.New("no module"), wantErr: []string{"no module"}},
+		{name: "no backends to check keeps staging", noBackends: true, wantErr: []string{"no backup backend"}},
+		{name: "no sidecar falls back to the barrier", noSidecar: true, wantProofs: 1},
+		{name: "unreadable sidecar keeps staging", noSidecar: true, corruptSidecar: true, wantErr: []string{"read sidecar"}},
+		{name: "coordinated here by a process that is gone", record: "gone", readErr: errors.New("must not be read"), wantProofs: 1},
+		{name: "coordinated here by a process that is gone, no backends", record: "gone", noBackends: true, wantProofs: 1},
+		{name: "coordinated here and still running", record: "this", coord: func() string { return "a1" }, wantErr: []string{"has not been finished"}},
+		{name: "coordinated here, coordinator moved on", record: "this", coord: func() string { return "" }, readErr: errors.New("must not be read"), wantProofs: 1},
+		{name: "coordinated here, coordinator not wired", record: "this", wantErr: []string{"has not been finished"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			stagingRoot := filepath.Join(tempDir, TempDirectory)
+			dir := filepath.Join(stagingRoot, "Movies")
+			seg := filepath.Join(dir, "movies", "s1", "seg.db")
+			require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+			require.NoError(t, os.WriteFile(seg, []byte("pending"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte("a1"), 0o644))
+			if !tc.noSidecar {
+				require.NoError(t, writeAttemptSidecar(stagingRoot, "a1", attemptSidecar{BackupID: "b0", Backend: "s3", Bucket: "bkt", Path: "pfx"}))
+			}
+			if tc.corruptSidecar {
+				require.NoError(t, os.MkdirAll(filepath.Join(stagingRoot, stagingSidecarDir), 0o755))
+				require.NoError(t, os.WriteFile(sidecarPath(stagingRoot, "a1"), []byte("{"), 0o644))
+			}
+
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			var raw []byte
+			readErr := tc.readErr
+			if tc.finished != nil {
+				var err error
+				raw, err = json.Marshal(tc.finished)
+				require.NoError(t, err)
+			} else if readErr == nil {
+				readErr = backup.NewErrNotFound(errors.New("no finished record"))
+			}
+			mockBackend.EXPECT().GetObject(mock.Anything, "b0", restoreAttemptKey("a1"), "bkt", "pfx").Return(raw, readErr).Maybe()
+			switch tc.record {
+			case "gone":
+				require.NoError(t, writeCoordinatingRecord(stagingRoot, "a1", coordinatingRecord{BackupID: "b0", Process: "an-earlier-process"}))
+			case "this":
+				require.NoError(t, writeCoordinatingRecord(stagingRoot, "a1", coordinatingRecord{BackupID: "b0", Process: processIncarnation}))
+			default:
+			}
+			coord := &coordinatorAttempt{}
+			if tc.coord != nil {
+				coord.set(tc.coord)
+			}
+			served := tarOfEntries(t, "movies/s1/other.db")
+			mockBackend.EXPECT().
+				Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					defer w.Close()
+					return io.Copy(w, bytes.NewReader(served))
+				}).Maybe()
+			var backends BackupBackendProvider = &fakeBackupBackendProvider{backend: mockBackend, err: tc.providerErr}
+			if tc.noBackends {
+				backends = nil
+			}
+			prover := &fakeProver{}
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New()).withAttemptID("a2").withStagingLock(&sync.Mutex{}).withStagingProof(newStagingProof(prover, backends, coord).withFinishWait(0, 0))
+			desc := &backup.ClassDescriptor{Name: "Movies", Shards: tc.shards, Chunks: map[int32][]string{0: {"s1"}}}
+
+			err := fw.Write(context.Background(), desc, "Movies", "", "", backup.CompressionNone)
+
+			require.Equal(t, tc.wantProofs, prover.barrierCalls())
+			if len(tc.wantErr) > 0 {
+				require.ErrorContains(t, err, dir)
+				for _, want := range tc.wantErr {
+					require.ErrorContains(t, err, want)
+				}
+				require.FileExists(t, seg)
+				marker, rerr := os.ReadFile(filepath.Join(dir, stagingMarkerFile))
+				require.NoError(t, rerr)
+				require.Equal(t, "a1", string(marker))
+				return
+			}
+			require.NoError(t, err)
+			require.NoFileExists(t, seg)
+		})
+	}
+}
+
+// TestFileWriter_Write_ChecksForeignAttemptOncePerAttempt pins one backend read per foreign attempt however many of its dirs an attempt resets.
+func TestFileWriter_Write_ChecksForeignAttemptOncePerAttempt(t *testing.T) {
+	tempDir := t.TempDir()
+	stagingRoot := filepath.Join(tempDir, TempDirectory)
+	classes := []string{"Movies", "Books"}
+	for _, cls := range classes {
+		dir := filepath.Join(stagingRoot, cls)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte("a1"), 0o644))
+	}
+	require.NoError(t, writeAttemptSidecar(stagingRoot, "a1", attemptSidecar{BackupID: "b0", Backend: "s3"}))
+	raw, err := json.Marshal(&attemptFinishedRecord{AttemptID: "a1", Status: backup.Success})
+	require.NoError(t, err)
+	mockBackend := modulecapabilities.NewMockBackupBackend(t)
+	mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+	mockBackend.EXPECT().GetObject(mock.Anything, "b0", restoreAttemptKey("a1"), "", "").Return(raw, nil).Once()
+	proof := newStagingProof(&fakeProver{}, &fakeBackupBackendProvider{backend: mockBackend}, nil)
+	for _, cls := range classes {
+		fw := newFileWriter(nil, nodeStore{
+			objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+		}, logrus.New()).withAttemptID("a2").withStagingProof(proof)
+		require.NoError(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: cls}, cls, "", "", backup.CompressionNone))
+		require.NoDirExists(t, filepath.Join(stagingRoot, cls))
+	}
+}
+
+// TestStagingProof_AwaitsForeignAttemptFinished pins that a new attempt waits, bounded, for an earlier attempt's finished object.
+func TestStagingProof_AwaitsForeignAttemptFinished(t *testing.T) {
+	tests := []struct {
+		name        string
+		finishAfter int
+		wait        time.Duration
+		cancelCtx   bool
+		wantErr     string
+	}{
+		{name: "finished on first read", finishAfter: 0, wait: time.Minute},
+		{name: "finished after two polls", finishAfter: 2, wait: time.Minute},
+		{name: "never finished within the wait", finishAfter: -1, wait: 50 * time.Millisecond, wantErr: "after waiting"},
+		{name: "ctx ends while waiting", finishAfter: -1, wait: time.Minute, cancelCtx: true, wantErr: context.Canceled.Error()},
+		{name: "no wait reads once", finishAfter: 1, wait: 0, wantErr: "has not been finished"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			stagingRoot := filepath.Join(tempDir, TempDirectory)
+			require.NoError(t, writeAttemptSidecar(stagingRoot, "a1", attemptSidecar{BackupID: "b0", Backend: "s3"}))
+			raw, err := json.Marshal(&attemptFinishedRecord{AttemptID: "a1", Status: backup.Failed})
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var reads atomic.Int32
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().GetObject(mock.Anything, "b0", restoreAttemptKey("a1"), "", "").RunAndReturn(
+				func(context.Context, string, string, string, string) ([]byte, error) {
+					n := int(reads.Add(1)) - 1
+					if tc.finishAfter >= 0 && n >= tc.finishAfter {
+						return raw, nil
+					}
+					if tc.cancelCtx {
+						cancel()
+					}
+					return nil, backup.NewErrNotFound(errors.New("missing"))
+				})
+			proof := newStagingProof(&fakeProver{}, &fakeBackupBackendProvider{backend: mockBackend}, nil).withFinishWait(tc.wait, time.Millisecond)
+
+			start := time.Now()
+			err = proof.proveAttemptFinished(ctx, stagingRoot, "a1")
+
+			require.Less(t, time.Since(start), 30*time.Second)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, tc.finishAfter+1, reads.Load())
 		})
 	}
 }

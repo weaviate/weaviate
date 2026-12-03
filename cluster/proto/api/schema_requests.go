@@ -212,6 +212,11 @@ type QueryClassVersionsResponse struct {
 	Classes map[string]uint64
 }
 
+// QueryAppliedIndexBarrierResponse is the leader's last applied FSM command index, read after a raft barrier.
+type QueryAppliedIndexBarrierResponse struct {
+	Index uint64
+}
+
 type QueryResolveAliasRequest struct {
 	Alias string
 }

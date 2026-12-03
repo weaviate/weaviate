@@ -887,6 +887,9 @@ const DefaultBackupChunkTargetSize = 10 * 1024 * 1024 // 10MB
 // DefaultBackupSplitFileSize is the default size for splitting large files during backup
 const DefaultBackupSplitFileSize = 50 * 1024 * 1024 * 1024 // 50GB
 
+// DefaultBackupRestoreStagingJanitorInterval is how often orphaned restore staging is checked for reclamation.
+const DefaultBackupRestoreStagingJanitorInterval = time.Hour
+
 // DefaultBackupMaxIndividualFiles is the default number of files per shard targeted to get their own chunk
 const DefaultBackupMaxIndividualFiles = 100
 
@@ -909,6 +912,10 @@ type Backup struct {
 	// least-privilege credentials that can write but lack DeleteObject.
 	// Env: BACKUP_SKIP_ACCESS_CHECK.
 	SkipAccessCheck bool `json:"skip_access_check" yaml:"skip_access_check"`
+
+	// RestoreStagingJanitorInterval is how often the restore staging janitor runs after its boot run.
+	// Env: BACKUP_RESTORE_STAGING_JANITOR_INTERVAL.
+	RestoreStagingJanitorInterval time.Duration `json:"restore_staging_janitor_interval" yaml:"restore_staging_janitor_interval"`
 }
 
 const (

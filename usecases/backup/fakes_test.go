@@ -15,10 +15,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/stretchr/testify/mock"
 
@@ -110,6 +115,35 @@ type fakeBackend struct {
 	files    map[string][]byte
 	chunks   map[string][]byte
 	doneChan chan bool
+	// attempts holds restore attempt finished objects by backup id and key, outside the mock.
+	attempts       map[string][]byte
+	attemptPutErr  error
+	attemptGetErr  error
+	attemptPutHook func()
+}
+
+func (fb *fakeBackend) finishedAttempt(backupID, attemptID string) (attemptFinishedRecord, bool) {
+	fb.RLock()
+	defer fb.RUnlock()
+	var rec attemptFinishedRecord
+	raw, ok := fb.attempts[backupID+"/"+restoreAttemptKey(attemptID)]
+	if !ok {
+		return rec, false
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return rec, false
+	}
+	return rec, true
+}
+
+func (fb *fakeBackend) setFinishedAttempt(backupID string, rec attemptFinishedRecord) {
+	fb.Lock()
+	defer fb.Unlock()
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		panic(err)
+	}
+	fb.attempts[backupID+"/"+restoreAttemptKey(rec.AttemptID)] = raw
 }
 
 func (fb *fakeBackend) getMetaStatus() (backup.Status, string) {
@@ -129,6 +163,7 @@ func newFakeBackend() *fakeBackend {
 		doneChan: make(chan bool),
 		files:    map[string][]byte{},
 		chunks:   chunks,
+		attempts: map[string][]byte{},
 	}
 }
 
@@ -157,8 +192,21 @@ func (fb *fakeBackend) PutFile(ctx context.Context, backupID, key, srcPath, over
 }
 
 func (fb *fakeBackend) PutObject(ctx context.Context, backupID, key, overrideBucket, overridePath string, bytes []byte) error {
+	if fb.attemptPutHook != nil && strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		fb.attemptPutHook()
+	}
 	fb.Lock()
 	defer fb.Unlock()
+	if strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if fb.attemptPutErr != nil {
+			return fb.attemptPutErr
+		}
+		fb.attempts[backupID+"/"+key] = bytes
+		return nil
+	}
 	args := fb.Called(ctx, backupID, key, bytes)
 	if args.Error(0) != nil {
 		// A write that fails leaves the previous object in place, which is the
@@ -188,6 +236,16 @@ func (fb *fakeBackend) GetObject(ctx context.Context, backupID, key, overrideBuc
 	// current status (e.g., to check for cancellation) without requiring explicit mock
 	// expectations for each read. Falls back to mock expectations for tests that
 	// explicitly set them (like status check tests).
+	if strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		if fb.attemptGetErr != nil {
+			return nil, fb.attemptGetErr
+		}
+		raw, ok := fb.attempts[backupID+"/"+key]
+		if !ok {
+			return nil, backup.NewErrNotFound(fmt.Errorf("no %s", key))
+		}
+		return raw, nil
+	}
 	if key == GlobalRestoreFile && fb.glMeta.ID != "" {
 		bytes, err := json.Marshal(fb.glMeta)
 		if err != nil {
@@ -213,6 +271,9 @@ func (fb *fakeBackend) Initialize(ctx context.Context, backupID, overrideBucket,
 func (fb *fakeBackend) SourceDataPath() string {
 	fb.RLock()
 	defer fb.RUnlock()
+	if !slices.ContainsFunc(fb.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "SourceDataPath" }) {
+		return ""
+	}
 	args := fb.Called()
 	return args.String(0)
 }
@@ -255,4 +316,65 @@ func (fb *fakeBackend) Write(ctx context.Context, backupID, key, overrideBucket,
 	fb.files[backupID+"/"+key] = buf.Bytes()
 
 	return n, err
+}
+
+// fakeProver records proof calls; onWait runs inside WaitForUpdate, like a local FSM catching up.
+type fakeProver struct {
+	mu         sync.Mutex
+	index      uint64
+	barrierErr error
+	onWait     func() error
+	onBarrier  func() uint64 // replaces index when set
+	onWaitIdx  func(idx uint64) error
+	barriers   int
+	waits      []uint64
+}
+
+func (p *fakeProver) AppliedIndexBarrier(context.Context) (uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.barriers++
+	if p.onBarrier != nil {
+		return p.onBarrier(), p.barrierErr
+	}
+	return p.index, p.barrierErr
+}
+
+func (p *fakeProver) WaitForUpdate(_ context.Context, idx uint64) error {
+	p.mu.Lock()
+	p.waits = append(p.waits, idx)
+	onWait, onWaitIdx := p.onWait, p.onWaitIdx
+	p.mu.Unlock()
+	if onWaitIdx != nil {
+		return onWaitIdx(idx)
+	}
+	if onWait != nil {
+		return onWait()
+	}
+	return nil
+}
+
+// commitRace models an entry committing at index 2, and its attempt's finished object appearing, right after the first proof call returns.
+type commitRace struct {
+	committed atomic.Bool
+}
+
+func (c *commitRace) barrier() uint64 {
+	if c.committed.Swap(true) {
+		return 2
+	}
+	return 1
+}
+
+func (c *commitRace) finishedObject(raw []byte) ([]byte, error) {
+	if !c.committed.Swap(true) {
+		return nil, backup.NewErrNotFound(errors.New("not finished yet"))
+	}
+	return raw, nil
+}
+
+func (p *fakeProver) barrierCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.barriers
 }

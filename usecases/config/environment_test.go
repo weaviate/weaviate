@@ -626,6 +626,34 @@ func TestEnvironmentSkipAccessCheck(t *testing.T) {
 	})
 }
 
+func TestEnvironmentBackupRestoreStagingJanitorInterval(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected time.Duration
+		wantErr  bool
+	}{
+		{name: "unset uses the default", expected: DefaultBackupRestoreStagingJanitorInterval},
+		{name: "set", value: "30s", expected: 30 * time.Second},
+		{name: "zero is rejected", value: "0s", wantErr: true},
+		{name: "negative is rejected", value: "-1m", wantErr: true},
+		{name: "garbage is rejected", value: "soon", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_RESTORE_STAGING_JANITOR_INTERVAL", tc.value)
+			conf := Config{}
+			err := FromEnv(&conf)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "BACKUP_RESTORE_STAGING_JANITOR_INTERVAL")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, conf.Backup.RestoreStagingJanitorInterval)
+		})
+	}
+}
+
 func TestEnvironmentBackupGCS(t *testing.T) {
 	tests := []struct {
 		name     string

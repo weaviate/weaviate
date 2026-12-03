@@ -117,6 +117,11 @@ func NewScheduler(
 	return m
 }
 
+// RestoreCoordinatorAttempt returns the restore attempt this node coordinates, or "".
+func (s *Scheduler) RestoreCoordinatorAttempt() string {
+	return s.restorer.lastOp.get().AttemptID
+}
+
 func (s *Scheduler) CleanupUnfinishedBackups(ctx context.Context) {
 	for _, backend := range s.backends.EnabledBackupBackends() {
 		backups, err := backend.AllBackups(ctx)

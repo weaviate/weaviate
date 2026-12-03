@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -39,8 +38,14 @@ type restorer struct {
 	backends          BackupBackendProvider
 	namespacesEnabled bool
 	shardSyncChan
-	stagingMu sync.Mutex // serializes staging resets with release-worker removals
-	releaser  *stagingReleaser
+	stagingMu    sync.Mutex // serializes staging resets with release-worker removals
+	releaser     *stagingReleaser
+	prover       appliedIndexProver
+	coordAttempt *coordinatorAttempt // this process's coordinator attempt, for local proof that a foreign attempt's coordinator is gone
+	finishWait   time.Duration       // bounds the wait for an earlier attempt's coordinator to record it finished
+	finishPoll   time.Duration
+
+	afterTombstone func(tomb string) // test hook after releasing stagingMu, before removing a tombstone
 
 	// TODO: keeping status in memory after restore has been done
 	// is not a proper solution for communicating status to the user.
@@ -59,6 +64,8 @@ func newRestorer(node string, logger logrus.FieldLogger,
 		backends:          backends,
 		namespacesEnabled: namespacesEnabled,
 		shardSyncChan:     shardSyncChan{coordChan: make(chan interface{}, 5)},
+		finishWait:        foreignAttemptFinishWait,
+		finishPoll:        foreignAttemptFinishPoll,
 	}
 	r.releaser = newStagingReleaser(logger, &r.stagingMu, r.inFlightAttempt)
 	return r
@@ -75,6 +82,7 @@ func (r *restorer) inFlightAttempt() string {
 type stagedDirs struct {
 	mu        sync.Mutex
 	attemptID string
+	proof     *stagingProof // shared by the attempt's classes so each foreign attempt is checked once
 	dirs      []string
 }
 
@@ -117,7 +125,7 @@ func (r *restorer) restore(
 	}
 	r.waitingForCoordinatorToCommit.Store(true) // is set to false by wait()
 
-	staged := &stagedDirs{attemptID: req.AttemptID}
+	staged := &stagedDirs{attemptID: req.AttemptID, proof: newStagingProof(r.prover, r.backends, r.coordAttempt).withFinishWait(r.finishWait, r.finishPoll)}
 	f := func() {
 		var err error
 		status := Status{
@@ -161,6 +169,11 @@ func (r *restorer) restore(
 		overrideBucket := req.Bucket
 		overridePath := req.Path
 
+		if err = r.writeSidecar(req, store); err != nil {
+			r.logger.WithField("action", "restore").WithField("backup_id", req.ID).Error(err)
+			return
+		}
+
 		err = r.restoreAll(ctx, desc, req.CPUPercentage, store, overrideBucket, overridePath, !r.namespacesEnabled, staged)
 		logFields := logrus.Fields{"action": "restore", "backup_id": req.ID}
 		if err != nil {
@@ -174,24 +187,48 @@ func (r *restorer) restore(
 	return ret, nil
 }
 
+// writeSidecar records, before any staging, where the attempt's finished object lives; the proofs need it to reclaim the staging.
+func (r *restorer) writeSidecar(req *Request, store nodeStore) error {
+	if req.AttemptID == "" {
+		return nil
+	}
+	if !validAttemptID(req.AttemptID) {
+		r.logger.WithField("backup_id", req.ID).Warnf("restore attempt id %q is not a safe file name; its staging is never reclaimed by the janitor", req.AttemptID)
+		return nil
+	}
+	tempDir := filepath.Join(store.SourceDataPath(), TempDirectory)
+	if err := writeAttemptSidecar(tempDir, req.AttemptID, attemptSidecar{
+		BackupID: req.ID, Backend: req.Backend, Bucket: req.Bucket, Path: req.Path, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("record restore attempt %s: %w", req.AttemptID, err)
+	}
+	return nil
+}
+
 // removeStaged removes a failed attempt's staging dirs, which a later RAFT-applied RestoreClassDir would otherwise adopt; dirs now marked by another attempt are kept.
 func (r *restorer) removeStaged(backupID string, staged *stagedDirs) {
 	logger := r.logger.WithField("backup_id", backupID)
 	for _, dir := range staged.list() {
-		r.removeOwnStaging(dir, staged.attemptID, logger)
+		tomb := r.tombstoneStaged(dir, staged.attemptID, logger)
+		if tomb != "" && r.afterTombstone != nil {
+			r.afterTombstone(tomb)
+		}
+		removeTombstone(tomb, logger)
 	}
 }
 
-func (r *restorer) removeOwnStaging(dir, attemptID string, logger logrus.FieldLogger) {
+func (r *restorer) tombstoneStaged(dir, attemptID string, logger logrus.FieldLogger) string {
 	r.stagingMu.Lock()
 	defer r.stagingMu.Unlock()
 	if attemptID != "" && !stagingMarkerMatches(dir, attemptID) {
 		logger.Warnf("keep restore staging dir %s: owned by another attempt", dir)
-		return
+		return ""
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	tomb, err := tombstoneStaging(dir)
+	if err != nil {
 		logger.Warnf("remove restore staging dir %s: %v", dir, err)
 	}
+	return tomb
 }
 
 // restoreAll restores classes in temporary directories on the filesystem.
@@ -261,7 +298,8 @@ func (r *restorer) restoreOne(ctx context.Context,
 		WithPoolPercentage(cpuPercentage).
 		withStagedRecorder(staged.record).
 		withAttemptID(staged.attemptID).
-		withStagingLock(&r.stagingMu)
+		withStagingLock(&r.stagingMu).
+		withStagingProof(staged.proof)
 
 	// Local staging dir uses the post-strip name so the RAFT-applied
 	// RestoreClassDir (sees the stripped class.Class) finds the files.

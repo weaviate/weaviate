@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -313,6 +315,7 @@ func (c *coordinator) Restore(
 	}
 	c.descriptor = desc.ResetStatus()
 	c.descriptor.AttemptID = req.AttemptID // the attempt that participants stamp into their staging markers
+	c.descriptor.FinishedAttemptID = ""
 
 	// Time canCommit phase (initiates file staging on all nodes)
 	canCommitStart := time.Now()
@@ -330,8 +333,23 @@ func (c *coordinator) Restore(
 	overrideBucket := req.Bucket
 	overridePath := req.Path
 
+	// Before any staging can be committed: after a crash the janitor finishes the attempt from this record.
+	coordTempDir := ""
+	if dataPath := store.SourceDataPath(); dataPath != "" {
+		coordTempDir = filepath.Join(dataPath, TempDirectory)
+		if err := writeCoordinatingRecord(coordTempDir, req.AttemptID, coordinatingRecord{
+			BackupID: desc.ID, Backend: req.Backend, Bucket: overrideBucket, Path: overridePath,
+			StartedAt: time.Now().UTC(), Process: processIncarnation,
+		}); err != nil {
+			c.lastOp.reset()
+			c.abortAll(ctx, &AbortRequest{Method: OpRestore, ID: desc.ID, Backend: req.Backend, AttemptID: req.AttemptID}, nodes)
+			return fmt.Errorf("record coordinated restore attempt: %w", err)
+		}
+	}
+
 	// initial put so restore status is immediately available
 	if err := store.PutMeta(ctx, GlobalRestoreFile, c.descriptor, overrideBucket, overridePath); err != nil {
+		c.finishAttempt(ctx, store, coordTempDir, req, backup.Failed)
 		c.lastOp.reset()
 		req := &AbortRequest{Method: OpRestore, ID: desc.ID, Backend: req.Backend, AttemptID: req.AttemptID}
 		c.abortAll(ctx, req, nodes)
@@ -378,8 +396,14 @@ func (c *coordinator) Restore(
 		// and wrote CANCELLED status to storage while we were in commit phase.
 		if checkStorageCancelled() {
 			c.log.WithField("backup_id", desc.ID).Info("restore cancelled (detected from storage after commit)")
-			// Don't write to storage - CancelRestore already wrote the CANCELLED status
 			release(c.attemptClasses(schema, req))
+			// Rewrite CANCELED with the finished mark, which CancelRestore can never set.
+			c.descriptor.CompletedAt = time.Now().UTC()
+			c.descriptor.FinishedAttemptID = req.AttemptID
+			if err := store.PutMeta(ctx, GlobalRestoreFile, c.descriptor, overrideBucket, overridePath); err != nil {
+				c.log.WithField("backup_id", desc.ID).Errorf("coordinator: put_meta: %v", err)
+			}
+			c.finishAttempt(ctx, store, coordTempDir, req, backup.Cancelled)
 			return
 		}
 
@@ -419,6 +443,8 @@ func (c *coordinator) Restore(
 			}
 		}
 		release(unsubmitted)
+		// Before the outcome is visible, so a retry that sees it finds the attempt finished.
+		c.finishAttempt(ctx, store, coordTempDir, req, c.descriptor.Status)
 		c.publishStatus()
 
 		// Note: No need to check for cancellation after schema apply.
@@ -426,6 +452,8 @@ func (c *coordinator) Restore(
 		// so CANCELLED cannot be written to storage during schema apply.
 
 		logFields := logrus.Fields{"action": OpRestore, "backup_id": desc.ID}
+		// restoreClasses has returned, so this attempt submits nothing more; the janitor waits for this mark.
+		c.descriptor.FinishedAttemptID = req.AttemptID
 		if err := store.PutMeta(ctx, GlobalRestoreFile, c.descriptor, overrideBucket, overridePath); err != nil {
 			c.log.WithFields(logFields).Errorf("coordinator: put_meta: %v", err)
 		}
@@ -544,6 +572,24 @@ func (c *coordinator) attemptClasses(schema []backup.ClassDescriptor, req *Reque
 	}
 	slices.Sort(names)
 	return names
+}
+
+// finishAttempt writes the attempt's finished object, then drops this node's coordinating record; a failed write keeps the record for the janitor.
+func (c *coordinator) finishAttempt(ctx context.Context, store coordStore, coordTempDir string, req *Request, status backup.Status) {
+	logger := c.log.WithFields(logrus.Fields{"action": OpRestore, "backup_id": store.backupId, "attempt_id": req.AttemptID})
+	// The record must outlive a caller that already went away, as on a failed initial descriptor write.
+	if err := store.putAttemptFinished(context.WithoutCancel(ctx), attemptFinishedRecord{
+		AttemptID: req.AttemptID, Status: status, FinishedAt: time.Now().UTC(), Coordinator: c.schema.NodeName(),
+	}, req.Bucket, req.Path); err != nil {
+		logger.Errorf("coordinator: record restore attempt finished, the staging janitor retries: %v", err)
+		return
+	}
+	if coordTempDir == "" {
+		return
+	}
+	if err := os.Remove(coordinatingPath(coordTempDir, req.AttemptID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logger.Warnf("coordinator: remove coordinating record: %v", err)
+	}
 }
 
 // isUnknownOpErr reports an older participant refusing the operation; over HTTP only the message survives.
@@ -1031,18 +1077,25 @@ func (c *coordinator) commitAll(ctx context.Context, req *StatusRequest, nodes m
 	return nFailures
 }
 
-// abortAll tells every node to abort; each abort outlives a cancelled caller, bounded by timeoutRelease, so booked participants are freed.
+// abortAll aborts the nodes in parallel, each bounded by timeoutRelease and outliving a cancelled caller, so an unresponsive node never stalls the others and booked participants are freed.
 func (c *coordinator) abortAll(ctx context.Context, req *AbortRequest, nodes map[string]string) {
 	ctx = context.WithoutCancel(ctx)
+	eg := enterrors.NewErrorGroupWrapper(c.log)
+	eg.SetLimit(_MaxNumberConns)
 	for name, hostname := range nodes {
-		nodeCtx, cancel := context.WithTimeout(ctx, c.timeoutRelease)
-		err := c.client.Abort(nodeCtx, hostname, req)
-		cancel()
-		if err != nil {
-			c.log.WithField("action", req.Method).
-				WithField("backup_id", req.ID).
-				WithField("node", name).Errorf("abort %v", err)
-		}
+		eg.Go(func() error {
+			nodeCtx, cancel := context.WithTimeout(ctx, c.timeoutRelease)
+			defer cancel()
+			if err := c.client.Abort(nodeCtx, hostname, req); err != nil {
+				c.log.WithField("action", req.Method).
+					WithField("backup_id", req.ID).
+					WithField("node", name).Errorf("abort %v", err)
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		c.log.WithField("action", req.Method).WithField("backup_id", req.ID).Errorf("abort: %v", err)
 	}
 }
 

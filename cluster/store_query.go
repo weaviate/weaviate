@@ -187,6 +187,11 @@ func (st *Store) Query(req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
 		if err != nil {
 			return &cmd.QueryResponse{}, fmt.Errorf("could not get replication operation state: %w", err)
 		}
+	case cmd.QueryRequest_TYPE_GET_APPLIED_INDEX_BARRIER:
+		payload, err = st.queryAppliedIndexBarrier()
+		if err != nil {
+			return &cmd.QueryResponse{}, fmt.Errorf("could not get applied index barrier: %w", err)
+		}
 	default:
 		// No case above handles this type, as when the query started on a newer node. The error
 		// wraps ErrUnknownCommand so callers can tell it apart from a leader fault.
@@ -198,4 +203,20 @@ func (st *Store) Query(req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
 		return &cmd.QueryResponse{}, fmt.Errorf("%w type %s: %s", types.ErrUnknownCommand, req.Type, msg)
 	}
 	return &cmd.QueryResponse{Payload: payload}, nil
+}
+
+// queryAppliedIndexBarrier returns lastAppliedIndex after a leader barrier; raft.AppliedIndex counts non-FSM entries no follower's lastAppliedIndex ever meets.
+func (st *Store) queryAppliedIndexBarrier() ([]byte, error) {
+	rn := st.raft.Load()
+	if rn == nil {
+		return nil, types.ErrNotOpen
+	}
+	if err := rn.Barrier(st.cfg.ConsistencyWaitTimeout).Error(); err != nil {
+		return nil, fmt.Errorf("barrier: %w", err)
+	}
+	payload, err := json.Marshal(cmd.QueryAppliedIndexBarrierResponse{Index: st.lastAppliedIndex.Load()})
+	if err != nil {
+		return nil, fmt.Errorf("marshal response: %w", err)
+	}
+	return payload, nil
 }
