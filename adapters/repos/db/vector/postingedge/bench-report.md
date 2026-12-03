@@ -4,6 +4,93 @@
 **Dataset:** dbpedia-openai-1000k-angular (990 000 × 1536d, cosine, GT exacto top-100), el de las sims de `findings.md`
 **Máquina:** Apple M1 Max (8P+2E), 64 GB, Go 1.27, GOMAXPROCS=10, escritorio en uso ligero en el v1 y el v1.1, en reposo y de noche en el v1.2
 
+## Cierre del trabajo de indexado: el sanado por bloques en el índice real (3 de diciembre, escrito a las 17:37, solo con datos medidos)
+
+Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta Mac, con 8 llamadores en lotes de 100. Cada una sale de su sección de abajo.
+
+**De dónde partimos y dónde quedamos, a 1M:**
+
+| | HFresh | la base de hoy | el prototipo al empezar (2 dic., tarde) | el prototipo al acabar (cerrojos, 3 dic.) |
+|---|---:|---:|---:|---:|
+| asentado, s | 215.1 | 1 513.8 | 3 837 | 1 612 |
+| veces HFresh | 1.00 | 7.04 | 17.5 (contra el HFresh de su sesión) | 7.49 |
+| inserts por segundo | 7 170 | 647 | 255 | 608 |
+| CPU por vector, ms | 1.63 | 9.93 | 14.19 | 9.08 |
+| recall a ef 160 | | 0.9893 | | 0.9868 |
+| cargas a 0.95 / 0.99 | | 18.59 / 76.54 | | 20.28 / 87.05 |
+
+- **El criterio pre-registrado no se cumple.** Pedía asentarse en no más de 1.5 veces HFresh (322.7 s), y nos asentamos a 5.0 veces ese límite. La regla de corte del usuario (asentado por debajo de 1 000 s) tampoco se cumple.
+- **Frente a la base:** se asienta un 6.5 % más tarde, inserta un 6 % menos y gasta un 8.6 % menos de CPU por vector.
+  - Calidad: −0.0025 de recall a ef 160, y +9.1 % y +13.7 % de cargas a 0.95 y a 0.99.
+  - La calidad es de una sola tirada: la base, entre crecimientos del mismo binario, va de 65.53 a 76.54 cargas a 0.99 y de 0.9893 a 0.9907 de recall a ef 160.
+- **Frente a HFresh:** se asienta 7.5 veces más tarde, inserta 11.8 veces menos y gasta 5.6 veces más CPU por vector.
+- **Desde el principio:** el asentado baja un 58 %, los inserts suben 2.4 veces y la CPU por vector baja un 36 %.
+
+**Los arreglos que entraron, con lo que midió cada uno:**
+
+| arreglo | medido contra | CPU por vector | inserts por segundo | otro |
+|---|---|---:|---:|---|
+| 1. lecturas del store fuera del cerrojo (`4004365d84`) | sin arreglos, 300 000 | 14.09 → 12.12 ms (−14.0 %) | 228 → 244 (+7.2 %) | |
+| 2. `pickMu` y caché de centroides (`25f3657d69`) | el 1, 300 000 | 12.12 → 12.62 ms (+4.1 %) | 244 → 298 (+22.1 %) | espera de `pickMu` de 9.2 a 2.1 % |
+| arreglos de corrección (B1–B3 y la compleción) | el 2, 300 000 | 12.62 → 11.12 ms (−11.9 %) | 298 → 348 (+16.7 %) | |
+| 3. CPU en un paquete: miembros en RAM, búferes y tablas densas (`f1e2b46efe`) | la corrección, 300 000 | 11.12 → 8.26 ms (−25.7 %) | 348 → 390 (+12.1 %) | |
+| todos los anteriores, a 1M (la noche) | la tarde, 1M | 14.19 → 8.23 ms (−42 %) | 255 → 477 (+87 %) | asentado de 3 837 a 2 054 s (−46 %) |
+| cerrojos por posting (`bb5121c49b`) | el diagnóstico de hoy, 1M | 8.30 → 9.08 ms (+9.4 %) | 475 → 608 (+28 %) | asentado de 2 065 a 1 612 s (−22 %); espera de la lectura de `p.mu` de 38.5 a 15.9 % |
+| arreglo de la limpieza (sustitutos en su sitio) | 21 de noviembre, churn 1M | | | peor recall −0.0011 igual; cargas +2.4 % y −3.8 % frente a +3.1 % y −3.2 % |
+
+**Las palancas descartadas, con su número:**
+
+| palanca | medido contra | resultado |
+|---|---|---|
+| tandas de applies, ventana de 2 ms | el arreglo 2, 300 000 | inserts −16.7 %, CPU +4.7 % |
+| tandas, sin ventana | el arreglo 2, 300 000 | inserts +2.0 %, CPU +1.0 %: no llega a la regla |
+| tope del freno a B×4 | el arreglo 3, 300 000 | cargas de posting por vector −5.6 %; CPU por vector del último décimo 8.26 → 8.11 ms (−1.8 %) y de toda la corrida +13.2 %; inserts −5.0 %; el atraso se queda en el tope nuevo |
+| tope del freno a B×8 | el arreglo 3, 300 000 | cargas por vector −13.0 %; CPU por vector del último décimo 8.77 ms (+6.2 %) y de toda la corrida +11.6 %; inserts −5.6 % |
+| completar con 256 postings | el prototipo, 1M | asentado 8 657 s (4.2 veces); 113 inserts por segundo; 0.99 a +4.5 % frente a la base, la única que entra en calidad |
+| leer el índice en 1–2 tomas por bloque (`PE_HEAL_HOLDS=2`) | los cerrojos, 1M | tomas −74 %, pero asentado +4.3 %, inserts −4.1 % y CPU −5.2 %: la espera pasa de `p.mu` a `writeMu` |
+| trozos de lectura más cortos (`129953b19d`) | | no se midió: el usuario reordenó los arreglos |
+| el apply exclusivo de los inserts | | no empezado, por orden del usuario. Es el 18.5 % del retraso contendido a 1M |
+
+**Los defectos encontrados, cada uno con su test rojo y su arreglo:**
+
+| defecto | rojo → arreglo |
+|---|---|
+| B1: el linaje de los splits se olvidaba con una compleción en vuelo, y una carrera de datos en `dropPosting` | `a3749754b9` → `976ac74589` |
+| B2: una oferta decidida por código empeoraba una lista vieja llena | `a589515dbc` → `242a32b7e0` |
+| B3: las mitades de un split volvían a cruzar lo ya cruzado | `b03f137070` → `7bae88d105` |
+| una compleción vaciada en vuelo por un vector que sale se perdía | `573513251d` → `3a9e435546` (`e882630291` en `feat/posting-edge-heal`) |
+| un merge dejaba los miembros movidos sin cruzar con quien había cruzado el posting que los recibe | `2707a45d3e` → `5abeb9f681` (reencolarlos) |
+| un doc id reutilizado heredaba los avisos del que salió | `a0ed510210` → `484b96cebe` |
+| la limpieza dejaba listas fuera de orden, también en la base | `ac7188911c` / `f36bae27d3` → `1501158f5a` |
+| con `rescoreLimit` 0, los inserts también; el arreglo no añade lecturas | `95848e254e` → `2b4c23468e` |
+| el freno contaba como pasada de B una llegada admitida antes de un merge | `60cb8fa385` → `1e9a0994f8` |
+| los reencolados por un merge podían quedarse sin turno con la ingesta llena | `6a4c5b7d93` → `95b857ee6e` |
+| con los cerrojos, una búsqueda podía devolver resultados de un apply que falló a medias | `d39c5d1e26` → `c28e0ce1bf` |
+| `flush` leía el mapa de postings sin cerrojo: una carrera de datos desde `a6d3b0a7d5` | `150700ff8c` → `f56b142a64` |
+| los vectores apartados mientras se construye la base entraban a uno por segundo: 2 200 en 23 min | `d2b7a5646c` → `246c4f8b86` (`b08bc5a119` → `31bc08e488` en `feat/posting-edge-heal`) |
+| `DeleteShard` dejaba colgada la serie `vector_index_background_operations_count`, también de HFresh y en `main` | `0c89ab7b6f` → `1b925fb31b`; en `main` como `c154366904` → `a43365c671`, rama `fix/monitoring-delete-shard-background-ops-count`, subida y sin PR |
+| una consulta lejana de todo carga casi todo el índice, porque el error del código de ruta es más ancho que la banda de distancias | `248f9b6721`, escalado; el tope de 600 + 7 × ef lo acota |
+| el comentario de `cappedCodec` decía que la estimación truncada no tiene sesgo; por consulta llega a −0.018 | comentario corregido en `433dd7fb4c`, rama aparte |
+
+**Lo que haría falta para ganar de verdad** (*mío*, con aritmética sobre lo medido):
+- **La CPU por vector manda.** Con 9.08 ms por vector, los 990 000 vectores son 8 990 s de CPU.
+  - Ni con los 10 núcleos de esta Mac al 100 % se bajaría de unos 900 s, 2.8 veces el límite de 322.7 s.
+  - Para entrar en el límite con la máquina entera haría falta no pasar de unos 3.3 ms por vector (−64 %).
+  - Con los 5.5 núcleos que se ocupan hoy, de unos 1.8 ms (−80 %). HFresh gasta 1.63 ms.
+- **Dónde está la CPU** (diagnóstico a 1M), por vector asentado: 53.9 postings cargados, 13 059 miembros cargados por las semillas, 14 073 distancias por código, 1 019 entradas del segundo salto de los votos y 43.6 distancias exactas.
+  - A 300 000, cada bloque cargaba 5.3 veces los miembros, y hacía 4.9 veces las comparaciones por código, que la simulación.
+  - **Ganar exige tocar unas 5 veces menos miembros por vector,** no repartir mejor el mismo trabajo: bloques más pequeños, o un orden que no compare con todos los miembros del bloque.
+- **Las esperas quedan en el 33 % del tiempo de los trabajadores:** `writeMu` el 9.1 % y la lectura de `p.mu` el 15.9 %.
+  - Lo siguiente sería el apply exclusivo de los inserts (18.5 % del retraso contendido), que no se empezó.
+  - Con el arreglo de las esperas solas no basta: la cuenta de la CPU de arriba ya pone el suelo en unos 900 s.
+- **La calidad necesita varias tiradas** antes de decidir nada: una sola no separa un efecto de 0.0025 de recall del ruido entre crecimientos.
+
+**Lo que queda listo para usar:**
+- `feat/posting-edge-heal-consolidated` (`b0bcb6344c`), subida para el barrido de Rodrigo frente a HFresh:
+  - el sanado encendido por defecto, con la métrica `vector_index_pending_background_operations{operation="heal"}`;
+  - verificada con una importación de 100 000 por el servidor.
+- `fix/monitoring-delete-shard-background-ops-count` sobre `main` (`a43365c671`), subida y sin PR.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
