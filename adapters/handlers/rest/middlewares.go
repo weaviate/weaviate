@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -118,11 +119,13 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 			AllowedOrigins:     strings.Split(appState.ServerConfig.Config.CORS.AllowOrigin, ","),
 		}).Handler
 		handler = handleCORS(handler)
+		handler = verifyHost(handler, appState)
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = makeAddLogging(appState.Logger)(handler)
 		if appState.ServerConfig.Config.Monitoring.Enabled {
 			handler = makeAddMonitoring(appState.Metrics)(handler)
 		}
+		// NOTE(dyma): cors.Handler has OPTIONS handling built in, can we remove this here?
 		handler = addPreflight(handler, appState.ServerConfig.Config.CORS)
 		handler = addLiveAndReadyness(appState, handler)
 		handler = addHandleRoot(handler)
@@ -155,6 +158,28 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 
 		return handler
 	}
+}
+
+// verityHost checks that the Host header matches the server's host,
+// or one of the allowed hosts. Requests with invalid Host are rejected
+// with HTTP 400.
+func verifyHost(next http.Handler, appState *state.State) http.Handler {
+	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
+	allowHosts := strings.Split(",", appState.ServerConfig.Config.AllowHosts)
+	serverHostname := appState.ServerConfig.Hostname
+	serverHost, _, _ := net.SplitHostPort(serverHostname)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowAll && r.Host != serverHostname && r.Host != serverHost {
+			for _, h := range allowHosts {
+				if r.Host == h {
+					break
+				}
+			}
+			http.Error(w, "invalid host", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // staticRoute is used to convert routes in our main http server into static routes
