@@ -1830,7 +1830,7 @@ func parseRAFTConfig(hostname string) (Raft, error) {
 func (c *Config) parseCORSConfig() error {
 	if v := os.Getenv("CORS_ALLOW_ORIGIN"); v != "" {
 		c.CORS.AllowOrigin = v
-	} else {
+	} else if !c.Authentication.AnonymousAccess.Enabled {
 		c.CORS.AllowOrigin = DefaultCORSAllowOrigin
 	}
 
