@@ -892,10 +892,15 @@ type fileWriter struct {
 	destDir        string
 	movedFiles     []string // files successfully moved to destination folder
 	GoPoolSize     int
-	stagedRecorder func(string) // notified before a class staging dir is (re)created
-	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
-	stagingMu      *sync.Mutex  // serializes staging resets with the release worker's marker check and removal
-	beforeJoin     func()       // test hook before writeTempFiles waits for its extractors
+	stagedRecorder func(string)  // notified before a class staging dir is (re)created
+	attemptID      string        // stamped into the staging marker so cleanup never removes a sibling attempt's dir
+	stagingMu      *sync.Mutex   // serializes staging resets with the release worker's marker check and removal
+	proof          *stagingProof // proves a foreign or unmarked staging dir dead before a reset removes it
+	provenDir      bool          // this class's dir was proven dead
+	provenMarker   string        // marker of the dir the proof covered
+	afterProof     func()        // test hook between the dead proof and taking stagingMu
+	afterTombstone func(string)  // test hook after releasing stagingMu, before removing the tombstone
+	beforeJoin     func()        // test hook before writeTempFiles waits for its extractors
 	logger         logrus.FieldLogger
 }
 
@@ -934,6 +939,11 @@ func (fw *fileWriter) withStagingLock(mu *sync.Mutex) *fileWriter {
 	return fw
 }
 
+func (fw *fileWriter) withStagingProof(p *stagingProof) *fileWriter {
+	fw.proof = p
+	return fw
+}
+
 // stagingMarkerMatches reports whether dir's marker names attemptID; missing or foreign means another attempt owns the dir now.
 func stagingMarkerMatches(dir, attemptID string) bool {
 	raw, err := os.ReadFile(path.Join(dir, stagingMarkerFile))
@@ -946,6 +956,12 @@ func stagingMarkerMatches(dir, attemptID string) bool {
 // keys keep desc.Name — object-storage paths are immutable from upload.
 func (fw *fileWriter) Write(ctx context.Context, desc *backup.ClassDescriptor, materializedName, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
 	classTempDir := path.Join(fw.tempDir, materializedName)
+	if err := fw.proveStagingDead(ctx, classTempDir); err != nil {
+		return err
+	}
+	if fw.afterProof != nil {
+		fw.afterProof()
+	}
 	if len(desc.Shards) == 0 { // nothing to copy, but a stale dir would be adopted by this class's RESTORE_CLASS
 		return fw.reset(classTempDir)
 	}
@@ -983,35 +999,99 @@ func (fw *fileWriter) lockStaging() func() {
 	return fw.stagingMu.Unlock
 }
 
-// reset removes the class staging dir.
-func (fw *fileWriter) reset(classTempDir string) error {
-	defer fw.lockStaging()()
-	if err := os.RemoveAll(classTempDir); err != nil {
-		return fmt.Errorf("remove %s: %w", classTempDir, err)
+// needsDeadProof reports whether classTempDir exists without this attempt's marker; a committed RESTORE_CLASS not yet applied here may need it.
+func (fw *fileWriter) needsDeadProof(classTempDir string) bool {
+	if _, err := os.Lstat(classTempDir); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return fw.attemptID == "" || !stagingMarkerMatches(classTempDir, fw.attemptID)
+}
+
+// proveStagingDead runs outside stagingMu so no lock holder ever waits on the FSM apply or the backend.
+func (fw *fileWriter) proveStagingDead(ctx context.Context, classTempDir string) error {
+	if !fw.needsDeadProof(classTempDir) {
+		return nil
+	}
+	marker := readStagingMarker(classTempDir)
+	if err := fw.proof.proveAttemptFinished(ctx, fw.tempDir, marker); err != nil {
+		return fmt.Errorf("keep restore staging dir %s: %w", classTempDir, err)
+	}
+	if err := fw.proof.prove(ctx); err != nil {
+		return fmt.Errorf("keep restore staging dir %s, a committed restore may still need it: %w", classTempDir, err)
+	}
+	fw.provenDir, fw.provenMarker = true, marker
+	return nil
+}
+
+// recheckStagingDead must run under stagingMu: a dir that changed since the proof check is kept.
+func (fw *fileWriter) recheckStagingDead(classTempDir string) error {
+	if fw.needsDeadProof(classTempDir) && (!fw.provenDir || readStagingMarker(classTempDir) != fw.provenMarker) {
+		return fmt.Errorf("keep restore staging dir %s: it changed while checking whether a committed restore needs it", classTempDir)
 	}
 	return nil
 }
 
+// readStagingMarker returns dir's marker, or "" when it has none.
+func readStagingMarker(dir string) string {
+	raw, err := os.ReadFile(path.Join(dir, stagingMarkerFile))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// reset removes the class staging dir.
+func (fw *fileWriter) reset(classTempDir string) error {
+	tomb, err := fw.resetLocked(classTempDir)
+	fw.removeTombstone(tomb)
+	return err
+}
+
+func (fw *fileWriter) resetLocked(classTempDir string) (string, error) {
+	defer fw.lockStaging()()
+	if err := fw.recheckStagingDead(classTempDir); err != nil {
+		return "", err
+	}
+	return tombstoneStaging(classTempDir)
+}
+
+func (fw *fileWriter) removeTombstone(tomb string) {
+	if tomb != "" && fw.afterTombstone != nil {
+		fw.afterTombstone(tomb)
+	}
+	removeTombstone(tomb, fw.logger)
+}
+
 // prepare resets the class staging directory and stamps it with the attempt's marker.
 func (fw *fileWriter) prepare(classTempDir string) error {
+	tomb, err := fw.prepareLocked(classTempDir)
+	fw.removeTombstone(tomb)
+	return err
+}
+
+func (fw *fileWriter) prepareLocked(classTempDir string) (string, error) {
 	defer fw.lockStaging()()
 	// Record before mutating disk so a partially-staged dir is still cleaned on failure.
+	if err := fw.recheckStagingDead(classTempDir); err != nil {
+		return "", err
+	}
 	if fw.stagedRecorder != nil {
 		fw.stagedRecorder(classTempDir)
 	}
-	if err := os.RemoveAll(classTempDir); err != nil {
-		return fmt.Errorf("remove %s: %w", classTempDir, err)
+	tomb, err := tombstoneStaging(classTempDir)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(classTempDir, os.ModePerm); err != nil {
-		return fmt.Errorf("create temp class folder %s: %w", classTempDir, err)
+		return tomb, fmt.Errorf("create temp class folder %s: %w", classTempDir, err)
 	}
 	if fw.attemptID != "" {
 		marker := path.Join(classTempDir, stagingMarkerFile)
 		if err := os.WriteFile(marker, []byte(fw.attemptID), 0o644); err != nil {
-			return fmt.Errorf("write staging marker %s: %w", marker, err)
+			return tomb, fmt.Errorf("write staging marker %s: %w", marker, err)
 		}
 	}
-	return nil
+	return tomb, nil
 }
 
 func isStagedIndexDir(e os.DirEntry, want string) bool {
@@ -1040,7 +1120,11 @@ func validateStagedClassDir(classTempDir, indexDir, attemptID string) error {
 		return nil
 	}
 	err = fmt.Errorf("staging dir %s holds foreign entries %q: only directory %q is allowed", classTempDir, foreign, indexDir)
-	if rerr := os.RemoveAll(classTempDir); rerr != nil {
+	tomb, rerr := tombstoneStaging(classTempDir)
+	if rerr == nil && tomb != "" {
+		rerr = os.RemoveAll(tomb)
+	}
+	if rerr != nil {
 		err = errors.Join(err, fmt.Errorf("remove %s: %w", classTempDir, rerr))
 	}
 	return err

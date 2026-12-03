@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -28,6 +29,11 @@ import (
 )
 
 const (
+	// stagingSidecarDir is reserved under TempDirectory and never a class name.
+	stagingSidecarDir = ".attempts"
+	// stagingTombstonePrefix is reserved under TempDirectory and never a class name: staging renamed to it is removed outside stagingMu.
+	stagingTombstonePrefix = ".removing-"
+
 	releaseQueueSize    = 64
 	releasePollInterval = 100 * time.Millisecond
 )
@@ -55,6 +61,7 @@ type stagingReleaser struct {
 	done         chan struct{}
 	pollInterval time.Duration
 
+	afterTombstone func(tomb string)      // test hook after releasing stagingMu, before removing the tombstone
 	onInFlightWait func(attemptID string) // test hook each time a job waits for its attempt to leave the slot
 }
 
@@ -153,17 +160,72 @@ func (s *stagingReleaser) waitUntilNotInFlight(attemptID string) bool {
 
 func (s *stagingReleaser) remove(job releaseJob, dir string) {
 	logger := s.logger.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": job.backupID, "attempt_id": job.attemptID, "path": dir})
+	tomb, ok := s.tombstone(job, dir, logger)
+	if !ok {
+		return
+	}
+	if s.afterTombstone != nil {
+		s.afterTombstone(tomb)
+	}
+	removeTombstone(tomb, logger)
+	logger.Infof("removed released restore staging dir %s", dir)
+}
+
+func (s *stagingReleaser) tombstone(job releaseJob, dir string, logger logrus.FieldLogger) (string, bool) {
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
 	if !stagingMarkerMatches(dir, job.attemptID) {
 		logger.Debugf("keep restore staging dir %s: not staged by the released attempt", dir)
-		return
+		return "", false
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	tomb, err := tombstoneStaging(dir)
+	if err != nil {
 		logger.Warnf("remove released restore staging dir %s: %v", dir, err)
+		return "", false
+	}
+	return tomb, true
+}
+
+// tombstoneStaging runs under stagingMu: renaming dir within its parent leaves no partly removed, adoptable class dir on a crash.
+func tombstoneStaging(dir string) (string, error) {
+	tomb := filepath.Join(filepath.Dir(dir), stagingTombstonePrefix+uuid.NewString())
+	if err := os.Rename(dir, tomb); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("move %s to %s: %w", dir, tomb, err)
+	}
+	return tomb, nil
+}
+
+// removeTombstone runs outside stagingMu; a leftover is removed on a later start.
+func removeTombstone(tomb string, logger logrus.FieldLogger) {
+	if tomb == "" {
 		return
 	}
-	logger.Infof("removed released restore staging dir %s", dir)
+	if err := os.RemoveAll(tomb); err != nil {
+		logger.WithField("tombstone", tomb).Warnf("remove restore staging tombstone %s, retried later: %v", tomb, err)
+	}
+}
+
+func isStagingTombstone(name string) bool {
+	return strings.HasPrefix(name, stagingTombstonePrefix)
+}
+
+// removeStagingTombstones removes the tombstones a crash left under tempDir; RestoreClassDir never adopts one, so this is safe before log replay.
+func removeStagingTombstones(tempDir string, logger logrus.FieldLogger) {
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logger.WithField("path", tempDir).Warnf("list restore staging dir %s: %v", tempDir, err)
+		}
+		return
+	}
+	for _, e := range entries {
+		if isStagingTombstone(e.Name()) {
+			removeTombstone(filepath.Join(tempDir, e.Name()), logger)
+		}
+	}
 }
 
 func (s *stagingReleaser) logKept(job releaseJob, reason string) {
@@ -173,7 +235,8 @@ func (s *stagingReleaser) logKept(job releaseJob, reason string) {
 
 // validReleaseClass rejects wire class names that could address anything but one class staging dir.
 func validReleaseClass(name string) bool {
-	return filepath.IsLocal(name) && !strings.ContainsAny(name, `/\`) && name != "."
+	return filepath.IsLocal(name) && !strings.ContainsAny(name, `/\`) && name != "." && name != stagingSidecarDir && name != coordinatingDir &&
+		!isStagingTombstone(name)
 }
 
 // releaseStaging queues removal of the classes a coordinator released; older coordinators never send any.

@@ -1210,3 +1210,33 @@ func TestNewErrRestoreClassNotSubmitted(t *testing.T) {
 	require.ErrorIs(t, err, cause)
 	require.NoError(t, NewErrRestoreClassNotSubmitted(nil))
 }
+
+// TestDistributedBackupDescriptor_FinishedAttemptIDJSON pins the finishedAttemptId wire name, its omission when empty and its absence from older writers.
+func TestDistributedBackupDescriptor_FinishedAttemptIDJSON(t *testing.T) {
+	tests := []struct {
+		name     string
+		finished string
+		wantKey  bool
+	}{
+		{name: "set", finished: "a1", wantKey: true},
+		{name: "empty"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(DistributedBackupDescriptor{ID: "b1", AttemptID: "a1", FinishedAttemptID: tc.finished})
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &fields))
+			_, has := fields["finishedAttemptId"]
+			require.Equal(t, tc.wantKey, has)
+
+			var got DistributedBackupDescriptor
+			require.NoError(t, json.Unmarshal(raw, &got))
+			require.Equal(t, tc.finished, got.FinishedAttemptID)
+			require.Equal(t, "a1", got.AttemptID)
+		})
+	}
+	var old DistributedBackupDescriptor
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"b1","attemptId":"a1","status":"CANCELED"}`), &old))
+	require.Empty(t, old.FinishedAttemptID)
+}

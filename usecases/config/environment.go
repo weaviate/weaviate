@@ -832,6 +832,12 @@ func FromEnv(config *Config) error {
 		config.Backup.SkipAccessCheck = true
 	}
 
+	if err := parsePositiveDuration("BACKUP_RESTORE_STAGING_JANITOR_INTERVAL",
+		func(val time.Duration) { config.Backup.RestoreStagingJanitorInterval = val },
+		DefaultBackupRestoreStagingJanitorInterval); err != nil {
+		return err
+	}
+
 	if v := os.Getenv("QUERY_DEFAULTS_LIMIT_GRAPHQL"); v != "" {
 		asInt, err := strconv.Atoi(v)
 		if err != nil {

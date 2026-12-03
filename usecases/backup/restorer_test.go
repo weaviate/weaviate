@@ -553,7 +553,7 @@ func twoClassDesc(t *testing.T, cls string) backup.ClassDescriptor {
 }
 
 // runTwoClassParticipantRestore stages twoClassGood, then fails (or, with abort, cancels) the read of twoClassBad.
-func runTwoClassParticipantRestore(t *testing.T, dataPath string, abort bool, attemptID string, setup ...func(*fakeBackend)) Status {
+func runTwoClassParticipantRestore(t *testing.T, dataPath string, abort bool, attemptID string, prover appliedIndexProver, setup ...func(*fakeBackend)) Status {
 	t.Helper()
 	ctx := context.Background()
 	nodeHome := twoClassBackupID + "/" + nodeName
@@ -584,6 +584,7 @@ func runTwoClassParticipantRestore(t *testing.T, dataPath string, abort bool, at
 		f(backend)
 	}
 	m := createManager(&fakeSourcer{}, nil, backend, nil)
+	m.restorer.prover = prover
 
 	req := Request{Method: OpRestore, ID: twoClassBackupID, Backend: twoClassBackend, Classes: []string{twoClassGood, twoClassBad}, Duration: time.Hour, AttemptID: attemptID}
 	require.Empty(t, m.OnCanCommit(ctx, &req).Err)
@@ -613,7 +614,7 @@ func TestParticipantRestoreLeavesNoStagingOnFailure(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dataPath := t.TempDir()
-			st := runTwoClassParticipantRestore(t, dataPath, tc.abort, tc.attemptID)
+			st := runTwoClassParticipantRestore(t, dataPath, tc.abort, tc.attemptID, nil)
 			require.NotEqual(t, backup.Success, st.Status)
 			for _, cls := range []string{twoClassGood, twoClassBad} {
 				_, err := os.Lstat(filepath.Join(dataPath, TempDirectory, cls))
@@ -621,6 +622,24 @@ func TestParticipantRestoreLeavesNoStagingOnFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestParticipantRestoreProvesForeignStagingWithHandlerProver pins that a participant attempt proves foreign staging dead with the handler's prover.
+func TestParticipantRestoreProvesForeignStagingWithHandlerProver(t *testing.T) {
+	dataPath := t.TempDir()
+	foreign := filepath.Join(dataPath, TempDirectory, twoClassGood)
+	require.NoError(t, os.MkdirAll(foreign, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(foreign, stagingMarkerFile), []byte("a0"), 0o644))
+	prover := &fakeProver{barrierErr: errors.New("no leader")}
+
+	st := runTwoClassParticipantRestore(t, dataPath, false, "a1", prover)
+
+	require.Equal(t, backup.Failed, st.Status)
+	require.Contains(t, st.Err, foreign)
+	require.Equal(t, 1, prover.barrierCalls())
+	marker, err := os.ReadFile(filepath.Join(foreign, stagingMarkerFile))
+	require.NoError(t, err)
+	require.Equal(t, "a0", string(marker))
 }
 
 func TestRestorerRemoveStagedKeepsOtherAttempts(t *testing.T) {
@@ -689,6 +708,7 @@ func TestHandlerReleasesOnlyItsAttemptsStaging(t *testing.T) {
 		{name: "release without attempt", class: "Movies", dir: ".backup.tmp/Movies", marker: ""},
 		{name: "parent escape", class: "../victim", dir: "victim", marker: "a1", attemptID: "a1"},
 		{name: "nested path", class: "Movies/movies", dir: ".backup.tmp/Movies/movies", marker: "a1", attemptID: "a1"},
+		{name: "sidecar dir", class: stagingSidecarDir, dir: ".backup.tmp/" + stagingSidecarDir, marker: "a1", attemptID: "a1"},
 		{name: "temp dir itself", class: ".", dir: ".backup.tmp", marker: "a1", attemptID: "a1"},
 	}
 	for _, tc := range tests {
@@ -873,10 +893,105 @@ func TestValidReleaseClass(t *testing.T) {
 		{name: "a/b"},
 		{name: `a\b`},
 		{name: "/abs"},
+		{name: stagingSidecarDir},
+		{name: coordinatingDir},
+		{name: stagingTombstonePrefix + "6f1c"},
+		{name: stagingTombstonePrefix},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, validReleaseClass(tc.name))
+		})
+	}
+}
+
+// TestParticipantRestoreWritesAttemptSidecar pins the sidecar a participant writes before staging.
+func TestParticipantRestoreWritesAttemptSidecar(t *testing.T) {
+	tests := []struct {
+		name        string
+		attemptID   string
+		blockWrite  bool
+		wantSidecar bool
+	}{
+		{name: "attempt", attemptID: "a1", wantSidecar: true},
+		{name: "no attempt"},
+		{name: "unsafe attempt id", attemptID: "../a1"},
+		{name: "sidecar write fails before staging", attemptID: "a1", blockWrite: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			sidecars := filepath.Join(dataPath, TempDirectory, stagingSidecarDir)
+			if tc.blockWrite {
+				require.NoError(t, os.MkdirAll(filepath.Dir(sidecars), 0o755))
+				require.NoError(t, os.WriteFile(sidecars, nil, 0o644))
+			}
+
+			st := runTwoClassParticipantRestore(t, dataPath, false, tc.attemptID, nil)
+
+			require.Equal(t, backup.Failed, st.Status)
+			if tc.blockWrite {
+				require.Contains(t, st.Err, "record restore attempt a1")
+				require.NoDirExists(t, filepath.Join(dataPath, TempDirectory, twoClassGood))
+				return
+			}
+			if !tc.wantSidecar {
+				require.NoDirExists(t, sidecars)
+				return
+			}
+			sc, err := readAttemptSidecar(filepath.Join(dataPath, TempDirectory), tc.attemptID)
+			require.NoError(t, err)
+			require.Equal(t, twoClassBackupID, sc.BackupID)
+			require.Equal(t, twoClassBackend, sc.Backend)
+			require.False(t, sc.CreatedAt.IsZero())
+		})
+	}
+}
+
+// TestParticipantRestoreKeepsStagingOfLiveAttempt pins that a new attempt keeps staging of an attempt its coordinator has not finished.
+func TestParticipantRestoreKeepsStagingOfLiveAttempt(t *testing.T) {
+	tests := []struct {
+		name      string
+		live      backup.DistributedBackupDescriptor
+		finished  bool
+		wantKept  bool
+		wantInErr []string
+	}{
+		{name: "still finalizing", live: backup.DistributedBackupDescriptor{ID: "b0", AttemptID: "a0", Status: backup.Finalizing}, wantKept: true, wantInErr: []string{`backup "b0"`, "has not been finished", "remove the dir"}},
+		{name: "canceled while finalizing", live: backup.DistributedBackupDescriptor{ID: "b0", AttemptID: "a0", Status: backup.Cancelled, FinishedAttemptID: "a0"}, wantKept: true, wantInErr: []string{"has not been finished"}},
+		{name: "finished by its coordinator", live: backup.DistributedBackupDescriptor{ID: "b0", AttemptID: "a0", Status: backup.Failed}, finished: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			tempDir := filepath.Join(dataPath, TempDirectory)
+			live := filepath.Join(tempDir, twoClassGood)
+			seg := filepath.Join(live, strings.ToLower(twoClassGood), "Shard1", "seg.db")
+			require.NoError(t, os.MkdirAll(filepath.Dir(seg), 0o755))
+			require.NoError(t, os.WriteFile(seg, []byte("live"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(live, stagingMarkerFile), []byte("a0"), 0o644))
+			require.NoError(t, writeAttemptSidecar(tempDir, "a0", attemptSidecar{BackupID: "b0", Backend: twoClassBackend}))
+
+			st := runTwoClassParticipantRestore(t, dataPath, false, "a1", &fakeProver{}, func(fb *fakeBackend) {
+				fb.glMeta = tc.live
+				if tc.finished {
+					fb.setFinishedAttempt("b0", attemptFinishedRecord{AttemptID: "a0", Status: backup.Failed})
+				}
+			})
+			require.NotEqual(t, backup.Success, st.Status)
+
+			if !tc.wantKept {
+				require.NoFileExists(t, seg)
+				return
+			}
+			require.Contains(t, st.Err, live)
+			for _, want := range tc.wantInErr {
+				require.Contains(t, st.Err, want)
+			}
+			require.NoError(t, RestoreClassDir(dataPath)(twoClassGood))
+			got, err := os.ReadFile(filepath.Join(dataPath, strings.ToLower(twoClassGood), "Shard1", "seg.db"))
+			require.NoError(t, err, "attempt a0 is not finished, yet a1 wiped the staging its RESTORE_CLASS adopts")
+			require.Equal(t, "live", string(got))
 		})
 	}
 }

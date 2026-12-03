@@ -566,7 +566,8 @@ func createManagerWithSnapshotters(sourcer Sourcer, schema schemaManger, backend
 	logger, _ := test.NewNullLogger()
 	rbac := &fakeRbacBackupWrapper{}
 	dynUser := &fakeDynUserBackupWrapper{}
-	h := NewHandler(logger, config.Backup{}, mocks.NewMockAuthorizer(), schema, sourcer, backends, rbac, dynUser)
+	h := NewHandler(logger, config.Backup{}, mocks.NewMockAuthorizer(), schema, sourcer, backends, rbac, dynUser, nil)
+	h.restorer.finishWait = 0
 	return h, rbac, dynUser
 }
 

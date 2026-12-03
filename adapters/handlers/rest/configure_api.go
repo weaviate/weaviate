@@ -821,7 +821,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		rbacSourcer = appState.RBAC
 	}
 	backupManager := backup.NewHandler(appState.Logger, appState.ServerConfig.Config.Backup, appState.Authorizer,
-		schemaManager, repo, appState.Modules, rbacSourcer, appState.APIKey.Dynamic)
+		schemaManager, repo, appState.Modules, rbacSourcer, appState.APIKey.Dynamic, appState.ClusterService.Raft)
 	appState.BackupManager = backupManager
 
 	// Create export participant early so the cluster API server can register it
@@ -945,6 +945,14 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		appState.ClusterService.IsLeader,
 		appState.Logger,
 	)
+
+	enterrors.GoWrapper(func() {
+		if err := metaStoreReady.waitForMetaStore(); err != nil {
+			appState.Logger.WithField("action", "startup").Errorf("restore staging janitor skipped: %v", err)
+			return
+		}
+		backupManager.StartRestoreStagingJanitor(dataPath)
+	}, appState.Logger)
 
 	enterrors.GoWrapper(func() {
 		l := appState.Logger.WithField("action", "startup")
@@ -1387,6 +1395,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		appState.License, appState.Metrics, appState.Logger)
 	setupClassificationHandlers(api, classifier, appState.ServerConfig.Config.Namespaces.Enabled, appState.Metrics, appState.Logger)
 	backupScheduler := startBackupScheduler(appState)
+	appState.BackupManager.SetRestoreCoordinatorAttempt(backupScheduler.RestoreCoordinatorAttempt)
 	setupBackupHandlers(api, backupScheduler, appState.ServerConfig.Config.Authorization.Rbac, appState.Metrics, appState.Logger)
 	exportScheduler := startExportScheduler(appState)
 	setupExportHandlers(api, exportScheduler, appState.Metrics, appState.Logger)
