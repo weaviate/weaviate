@@ -13,6 +13,7 @@ package v1
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	vectorIndex "github.com/weaviate/weaviate/entities/vectorindex/common"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/byteops"
 	additional2 "github.com/weaviate/weaviate/usecases/modulecomponents/additional"
@@ -448,6 +450,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 			if mmr.Balance < 0 || mmr.Balance > 1 {
 				return dto.GetParams{}, errors.New("MMR balance must be between 0 and 1")
 			}
+			// the negated form also rejects NaN
+			if !(mmr.MinDistance >= 0) || math.IsInf(float64(mmr.MinDistance), 1) {
+				return dto.GetParams{}, errors.New("MMR min distance must be a finite number of at least 0")
+			}
 		}
 		selectionTargets := targetVectors
 		if len(selectionTargets) == 0 {
@@ -456,6 +462,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 		for _, tv := range selectionTargets {
 			if isTargetVectorMultiVector(class, tv) {
 				return dto.GetParams{}, fmt.Errorf("MMR selection is not supported with multi-vector indexes (target vector %q)", tv)
+			}
+			// dot distances are negated products, so no fixed threshold separates near results
+			if mmr := out.Selection.MMR; mmr != nil && mmr.MinDistance > 0 && targetVectorDistance(class, tv) == vectorIndex.DistanceDot {
+				return dto.GetParams{}, fmt.Errorf("MMR min distance is not supported with the dot distance (target vector %q)", tv)
 			}
 		}
 	}
@@ -1527,6 +1537,9 @@ func parseSelection(sel *pb.Selection) *searchparams.Selection {
 		if mmr.Balance != nil {
 			out.MMR.Balance = *mmr.Balance
 		}
+		if mmr.MinDistance != nil {
+			out.MMR.MinDistance = *mmr.MinDistance
+		}
 		return out
 	}
 	return nil
@@ -1611,6 +1624,17 @@ func extractVector(vector *pb.Vectors) (models.Vector, error) {
 		}
 	}
 	return nil, fmt.Errorf("cannot extract vector: empty vectors")
+}
+
+func targetVectorDistance(class *models.Class, targetVector string) string {
+	indexConfig := class.VectorIndexConfig
+	if targetVector != "" {
+		indexConfig = class.VectorConfig[targetVector].VectorIndexConfig
+	}
+	if vc, ok := indexConfig.(schemaConfig.VectorIndexConfig); ok {
+		return vc.DistanceName()
+	}
+	return ""
 }
 
 func isTargetVectorMultiVector(class *models.Class, targetVector string) bool {

@@ -14,6 +14,7 @@ package selection
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +68,7 @@ func makeVecForID(vecs map[uint64][]float32) func(ctx context.Context, id uint64
 func mmrSelect(provider distancer.Provider, vecs map[uint64][]float32, ids []uint64, queryDistances []float32, k int, lambda float32) ([]uint64, []float32, error) {
 	distFn := provider.SingleDist
 	vecForID := makeVecForID(vecs)
-	return newMMRSelector(distFn, vecForID, k, lambda).Select(context.Background(), ids, queryDistances)
+	return newMMRSelector(distFn, vecForID, k, lambda, 0).Select(context.Background(), ids, queryDistances)
 }
 
 func TestMMR_EmptyInput(t *testing.T) {
@@ -236,7 +237,7 @@ func TestMMR_VecLoadError(t *testing.T) {
 		return nil, fmt.Errorf("disk read error for id %d", id)
 	}
 
-	sel := newMMRSelector(provider.SingleDist, failVecForID, 1, 0.5)
+	sel := newMMRSelector(provider.SingleDist, failVecForID, 1, 0.5, 0)
 	_, _, err := sel.Select(context.Background(), []uint64{1}, []float32{0.1})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "disk read error")
@@ -284,4 +285,108 @@ func TestMMR_LambdaZeroVsOne(t *testing.T) {
 	// With pure diversity, second pick should be 3 (farthest from 1), not 2.
 	assert.Equal(t, uint64(1), idsDiversity[0])
 	assert.Equal(t, uint64(3), idsDiversity[1])
+}
+
+func TestNew_MMRMinDistanceValidation(t *testing.T) {
+	provider := distancer.NewL2SquaredProvider()
+
+	tests := []struct {
+		name        string
+		minDistance float32
+		wantErr     bool
+	}{
+		{"negative", -0.1, true},
+		{"NaN", float32(math.NaN()), true},
+		{"infinite", float32(math.Inf(1)), true},
+		{"zero disables it", 0, false},
+		{"positive", 0.5, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sel := &searchparams.Selection{MMR: &searchparams.SelectionMMR{Limit: 5, MinDistance: tt.minDistance}}
+			s, err := New(sel, provider.SingleDist, makeVecForID(nil), 5)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, s)
+			} else {
+				require.NoError(t, err)
+				assert.NotNil(t, s)
+			}
+		})
+	}
+}
+
+func TestMMR_MinDistance(t *testing.T) {
+	l2 := distancer.NewL2SquaredProvider()
+	// Squared L2: 1-2 and 2-3 are 0.01 apart, 1-3 is 0.04, 4-5 is 0.01, the
+	// three groups {1,2,3}, {4,5} and {6} are at least 23 apart.
+	vecs := map[uint64][]float32{
+		1: {0, 0},
+		2: {0.1, 0},
+		3: {0.2, 0},
+		4: {5, 0},
+		5: {5.1, 0},
+		6: {10, 0},
+		7: {12, 0},
+	}
+	all := []uint64{1, 2, 3, 4, 5, 6}
+	// ids are listed in relevance order
+	queryDists := func(ids []uint64) []float32 {
+		out := make([]float32, len(ids))
+		for i := range ids {
+			out[i] = float32(i+1) / 10
+		}
+		return out
+	}
+
+	tests := []struct {
+		name        string
+		provider    distancer.Provider
+		ids         []uint64
+		k           int
+		lambda      float32
+		minDistance float32
+		want        []uint64
+	}{
+		{"zero keeps every candidate", l2, all, 6, 1, 0, []uint64{1, 2, 3, 4, 5, 6}},
+		{"relevance order with near results skipped", l2, all, 6, 1, 0.05, []uint64{1, 4, 6}},
+		{"page is filled from deeper candidates", l2, all, 3, 1, 0.05, []uint64{1, 4, 6}},
+		{"k below the number of distinct candidates", l2, all, 2, 1, 0.05, []uint64{1, 4}},
+		{"only the selected set counts, not dropped candidates", l2, all, 6, 1, 0.02, []uint64{1, 3, 4, 6}},
+		{"two groups cannot fill three slots", l2, []uint64{1, 2, 4, 5}, 3, 0, 0.05, []uint64{1, 5}},
+		{"pure diversity still honors the threshold", l2, all, 6, 0, 0.05, []uint64{1, 6, 4}},
+		{"distance equal to the threshold is kept", l2, []uint64{6, 7}, 2, 1, 4, []uint64{6, 7}},
+		{"distance just below the threshold is dropped", l2, []uint64{6, 7}, 2, 1, 4.5, []uint64{6}},
+		{"threshold above every distance keeps only the first", l2, all, 6, 0.5, 1000, []uint64{1}},
+		{"zero does not drop negative dot distances", distancer.NewDotProductProvider(), []uint64{4, 5, 6}, 3, 1, 0, []uint64{4, 5, 6}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dists := queryDists(tt.ids)
+			sel := newMMRSelector(tt.provider.SingleDist, makeVecForID(vecs), tt.k, tt.lambda, tt.minDistance)
+			got, gotDists, err := sel.Select(context.Background(), tt.ids, dists)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			require.Len(t, gotDists, len(got))
+
+			if tt.minDistance > 0 {
+				for i := range got {
+					for j := i + 1; j < len(got); j++ {
+						d, err := tt.provider.SingleDist(vecs[got[i]], vecs[got[j]])
+						require.NoError(t, err)
+						assert.GreaterOrEqual(t, d, tt.minDistance, "ids %d and %d", got[i], got[j])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMMR_MinDistanceVectorlessExcluded(t *testing.T) {
+	provider := distancer.NewL2SquaredProvider()
+	vecs := map[uint64][]float32{1: {0, 0}, 2: nil, 3: {0.1, 0}, 4: {5, 0}}
+	sel := newMMRSelector(provider.SingleDist, makeVecForID(vecs), 4, 1, 0.05)
+	got, _, err := sel.Select(context.Background(), []uint64{1, 2, 3, 4}, []float32{0.1, 0.2, 0.3, 0.4})
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{1, 4}, got)
 }
