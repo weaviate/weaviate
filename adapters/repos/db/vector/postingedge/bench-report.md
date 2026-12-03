@@ -8045,6 +8045,41 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 
 **Archivo:** `testdata/bench/runaway/heavy28/` (informe en inglés, tablas, scripts y los tres tests del arnés). Los datos grandes (vecinos exactos y cuotas de los 10M) quedan en `pe-work/runaway/heavy28/`.
 
+**Decisiones del usuario** (3 de diciembre, poco antes de las 08:35):
+- **El tope para 100M se queda como está.**
+- **El comentario de `postings.go:267`, corregido en una rama aparte** que sale de la congelada sin tocarla: `fix/postingedge-capped-bias-comment`, `433dd7fb4c`, en local. Dice que la estimación truncada no tiene sesgo en media sobre las consultas, pero sí por consulta: con 512 de 768 dimensiones, una desviación de 0.0057 por consulta, hasta −0.018.
+
+#### Quitar el sesgo de ruta por consulta en la fase de 100M (pre-registro, 3 de diciembre, escrito a las 08:50, por orden del usuario, antes de escribir el código)
+
+**La orden:** «Pre-registra para la fase de 100M quitar el sesgo de ruta por consulta, medido sobre el conjunto completo de consultas: cargas y recall, no solo en las 28.»
+
+**Qué se cambia.** La regla de parada compara la estimación por código de ruta de un posting sin cargar con la ef-ésima estimación por código de escaneo. Antes de comparar, a la de ruta se le resta el sesgo de esa consulta. La consulta se estima con dos brazos (*míos*):
+- **A, analítico:** por la cuota de energía de la consulta centrada y rotada en las dimensiones que se quedan. La consulta ya se rota para el código, así que cuesta una suma por consulta.
+- **B, empírico:** la diferencia media entre las estimaciones de ruta y de escaneo sobre los miembros del posting de entrada, que tienen los dos códigos. Cuesta un posting de estimaciones por consulta.
+- **La referencia es el código de hoy.** El tope de 600 + 7 × ef sigue igual en los tres.
+
+**Qué se mide, sobre el conjunto completo, no sobre las 28:**
+- **Las búsquedas de los inserts:** cada vector del índice como consulta, a ef 160. Las cargas: media, p99, p99.9, p99.99 y máximo; y cuántas pasan de dos tercios del tope y del tope.
+- **Las queries del conjunto, todas:**
+  - recall@10 a ef fijo (21, 64 y 160);
+  - el ef y las cargas para llegar a 0.95 y a 0.99;
+  - las cargas medias y su p99.
+- **El recall de las búsquedas de los inserts** contra sus vecinos exactos, sobre una muestra uniforme de 10 000 (*mío*). La fuerza bruta sobre todas no cabe a 100M.
+
+**Dónde.** Primero a 10M, sobre un clon del índice crecido, donde ya está la cuenta de hoy; así se ve antes de 100M si funciona. Después en la fase de 100M. Sin cronometrar: son cuentas de cargas y de recall, no de tiempo.
+
+**Lo que espero** (*mío*):
+- la cola de cargas a ef 160 baja entre 2 y 4 veces; el subagente estimó 3.7 veces para las 28, a cambio de unos 0.02 de recall@10 en ellas;
+- la media apenas cambia, porque el sesgo medio es casi nulo;
+- el recall del conjunto completo cambia menos de 0.002 a ef fijo.
+
+**Regla** (*mía*). Un brazo vale si cumple las tres:
+- el p99.9 y el máximo de cargas a ef 160 bajan al menos a la mitad;
+- la media de cargas no sube;
+- el recall@10 del conjunto completo a ef fijo no baja más de 0.002, y las cargas a 0.95 y a 0.99 no suben.
+
+Si valen los dos, se queda el más barato. Si no vale ninguno, se dice por qué, y el tope sigue siendo la única guarda.
+
 #### Las 3 desbocadas de la cuenta de 10M a ef 24: se encuentran a sí mismas con el tope, no están en la lista, y quedan a 0.34–0.43 del umbral; el umbral no necesita revisión (1 de diciembre a las 16:25, por orden del usuario)
 
 **El encargo** (del usuario, a las 16:20). Decir de las 3 desbocadas:
