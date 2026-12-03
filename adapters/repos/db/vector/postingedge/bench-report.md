@@ -10187,7 +10187,7 @@ No la lancé. Preparar el guardián (`heal1m/diag/d1m-locks.sh`: no empieza pasa
 - **Antes,** la caché de Go borrada, a las 10:00:36: quedaron 22 GiB libres.
 - **Lanzada a las 10:00:48** (`heal1m/diag/d1m-locks2.sh`), con el binario `postingedge-locks.test` (`bb5121c49b`, de antes del arreglo del volcado, igual que el de `d1m`).
 
-#### Los cerrojos por posting a 1M: el asentado baja un 20 %, de 2 065 a 1 643 s, y la espera de la lectura de `p.mu`, de 38.5 % a 16.1 %. No cumplen la regla de calidad pre-registrada, ni la de corte del usuario (3 de diciembre, corrida de 10:00:48 a 10:28:54, escrito a las 10:31)
+#### Los cerrojos por posting a 1M: el asentado baja un 20 %, de 2 065 a 1 643 s, y la espera de la lectura de `p.mu`, de 38.5 % a 16.1 %. No cumplen la regla de calidad pre-registrada, ni la de corte del usuario (3 de diciembre, corrida de 10:00:48 a 10:28:54, escrito a las 10:29)
 
 | 1M, prototipo | cerrojos | diagnóstico de hoy (`d1m`) |
 |---|---:|---:|
