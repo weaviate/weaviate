@@ -17,6 +17,8 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/test/helper"
@@ -107,6 +109,81 @@ func TestCentroid(t *testing.T) {
 		assert.Equal(t, article.ID, res.ID)
 		expectedVec := []float32{3, 5, 7}
 		assert.EqualValues(t, expectedVec, res.Vector)
+	})
+
+	t.Run("create object and PATCH references", func(t *testing.T) {
+		article := articles.NewArticle().
+			WithTitle("Popularity of the Nissan RB26DETT")
+		helper.CreateObject(t, article.Object())
+		defer helper.DeleteObject(t, article.Object())
+
+		res := helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.Nil(t, res.Vector)
+
+		article.WithReferences(
+			&models.SingleRef{Beacon: newBeacon(para1.Class, para1.ID)},
+			&models.SingleRef{Beacon: newBeacon(para2.Class, para2.ID)},
+		)
+		require.NoError(t, helper.PatchObjectCL(t, article.Object(), types.ConsistencyLevelOne))
+
+		res = helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, []float32{3, 5, 7}, res.Vector)
+	})
+
+	t.Run("create object with reference and PATCH another", func(t *testing.T) {
+		article := articles.NewArticle().
+			WithTitle("Popularity of the Nissan RB26DETT").
+			WithReferences(&models.SingleRef{Beacon: newBeacon(para1.Class, para1.ID)})
+		helper.CreateObject(t, article.Object())
+		defer helper.DeleteObject(t, article.Object())
+
+		res := helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, para1.Vector, res.Vector)
+
+		patch := &models.Object{
+			ID: article.ID, Class: article.Class,
+			Properties: map[string]interface{}{
+				"hasParagraphs": []interface{}{
+					map[string]interface{}{"beacon": string(newBeacon(para2.Class, para2.ID))},
+				},
+			},
+		}
+		require.NoError(t, helper.PatchObjectCL(t, patch, types.ConsistencyLevelOne))
+
+		res = helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, []float32{3, 5, 7}, res.Vector)
+	})
+
+	t.Run("create object and replace references", func(t *testing.T) {
+		ref1 := &models.SingleRef{Beacon: newBeacon(para1.Class, para1.ID)}
+		ref2 := &models.SingleRef{Beacon: newBeacon(para2.Class, para2.ID)}
+
+		article := articles.NewArticle().
+			WithTitle("Popularity of the Nissan RB26DETT").
+			WithReferences(ref1)
+		helper.CreateObject(t, article.Object())
+		defer helper.DeleteObject(t, article.Object())
+
+		res := helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, para1.Vector, res.Vector)
+
+		_, err := helper.ReplaceReferencesReturn(t, []*models.SingleRef{ref1, ref2},
+			article.ID, article.Class, "hasParagraphs", "", nil)
+		require.NoError(t, err)
+		res = helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, []float32{3, 5, 7}, res.Vector)
+
+		_, err = helper.ReplaceReferencesReturn(t, []*models.SingleRef{ref2},
+			article.ID, article.Class, "hasParagraphs", "", nil)
+		require.NoError(t, err)
+		res = helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.EqualValues(t, para2.Vector, res.Vector)
+
+		_, err = helper.ReplaceReferencesReturn(t, []*models.SingleRef{},
+			article.ID, article.Class, "hasParagraphs", "", nil)
+		require.NoError(t, err)
+		res = helper.AssertGetObject(t, article.Class, article.ID, "vector")
+		assert.Empty(t, res.Vector)
 	})
 
 	t.Run("create object with references, remove references", func(t *testing.T) {
