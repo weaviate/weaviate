@@ -68,42 +68,47 @@ func (p *Provider) ValidateVectorizer(moduleName string) error {
 	return nil
 }
 
-func (p *Provider) UsingRef2Vec(className string) bool {
-	class, err := p.getClass(className)
-	if err != nil {
-		return false
+// RefVectorTargets returns the vectors of class that are computed from its
+// references; "" stands for the legacy vector.
+func (p *Provider) RefVectorTargets(class *models.Class) []string {
+	var targets []string
+	if modelsext.ClassHasLegacyVectorIndex(class) && p.implementsReferenceVectorizer(p.GetByName(class.Vectorizer)) {
+		targets = append(targets, "")
 	}
-
-	if cfg, ok := class.ModuleConfig.(map[string]any); ok {
-		for modName := range cfg {
-			if p.implementsReferenceVectorizer(p.GetByName(modName)) {
-				return true
-			}
-		}
-	}
-
-	for _, vectorConfig := range class.VectorConfig {
+	for name, vectorConfig := range class.VectorConfig {
 		if p.isRef2VecNamedVector(vectorConfig) {
-			return true
+			targets = append(targets, name)
 		}
 	}
-
-	return false
+	return targets
 }
 
-// UpdateRefVector is UpdateVector for an object whose references changed.
-// Named reference vectors are recomputed from scratch, so one left without
+// UpdateRefVector recomputes the RefVectorTargets of object from its current
+// references and leaves its other vectors untouched. A target left without
 // references is removed instead of keeping its previous value.
 func (p *Provider) UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class,
 	findObjectFn modulecapabilities.FindObjectFn,
 	logger logrus.FieldLogger,
 ) error {
-	for name, vectorConfig := range class.VectorConfig {
-		if p.isRef2VecNamedVector(vectorConfig) {
-			delete(object.Vectors, name)
+	targets := p.RefVectorTargets(class)
+	if len(targets) == 0 {
+		return nil
+	}
+	modConfigs, err := p.getModuleConfigs(class)
+	if err != nil {
+		return err
+	}
+	for _, targetVector := range targets {
+		if targetVector == "" {
+			object.Vector = nil
+		} else {
+			delete(object.Vectors, targetVector)
+		}
+		if err := p.vectorize(ctx, object, class, findObjectFn, targetVector, modConfigs[targetVector]); err != nil {
+			return fmt.Errorf("vectorize target vector %s: %w", targetVector, err)
 		}
 	}
-	return p.UpdateVector(ctx, object, class, findObjectFn, logger)
+	return nil
 }
 
 func (p *Provider) isRef2VecNamedVector(vectorConfig models.VectorConfig) bool {

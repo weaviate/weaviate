@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-openapi/strfmt"
 
@@ -42,6 +43,12 @@ type MergeDocument struct {
 	UpdateTime           int64                       `json:"updateTime"`
 	AdditionalProperties models.AdditionalProperties `json:"additionalProperties"`
 	PropertiesToDelete   []string                    `json:"propertiesToDelete"`
+	// VectorsToUpdate, when set, limits a merge to these named vectors: each is
+	// set from Vectors, or removed when Vectors lacks it, and every other named
+	// vector keeps its stored value. Vectors still carries the whole map, so a
+	// node that predates this field replaces all named vectors with it; when
+	// that map is empty, such a node keeps the stored vectors instead.
+	VectorsToUpdate []string `json:"vectorsToUpdate,omitempty"`
 }
 
 func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
@@ -179,8 +186,11 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 	// that don't trigger re-vectorization. The replica-side code in
 	// shard_write_merge.go preserves existing vectors when Vector
 	// is nil and len(Vectors) == 0
+	// VectorsToUpdate names only the vectors this patch changed, so it does not
+	// write back vectors it read that a concurrent write has since replaced.
 	var mergeVector []float32
 	var mergeVectors models.Vectors
+	var vectorsToUpdate []string
 
 	if !common.VectorsEqual(prevObj.Vector, objWithVec.Vector) {
 		mergeVector = objWithVec.Vector
@@ -188,6 +198,7 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 
 	if !namedVectorsEqual(prevObj.Vectors, objWithVec.Vectors) {
 		mergeVectors = objWithVec.Vectors
+		vectorsToUpdate = changedVectorNames(prevObj.Vectors, objWithVec.Vectors)
 	}
 
 	mergeDoc := MergeDocument{
@@ -197,6 +208,7 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 		References:         refs,
 		Vector:             mergeVector,
 		Vectors:            mergeVectors,
+		VectorsToUpdate:    vectorsToUpdate,
 		UpdateTime:         m.timeSource.Now(),
 		PropertiesToDelete: propertiesToDelete,
 	}
@@ -213,7 +225,43 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 		return &Error{"repo.merge", StatusInternalServerError, err}
 	}
 
+	// A reference vector computed from this patch's read may be stale by now.
+	if m.patchChangedRefVector(class, mergeVector != nil, vectorsToUpdate) {
+		if err := m.updateRefVector(ctx, cls, id, tenant, class, maxSchemaVersion); err != nil {
+			return &Error{"update ref vector", StatusInternalServerError, err}
+		}
+	}
+
 	return nil
+}
+
+func (m *Manager) patchChangedRefVector(class *models.Class, legacyChanged bool, namedChanged []string) bool {
+	if !legacyChanged && len(namedChanged) == 0 {
+		return false
+	}
+	for _, targetVector := range m.modulesProvider.RefVectorTargets(class) {
+		if targetVector == "" && legacyChanged || slices.Contains(namedChanged, targetVector) {
+			return true
+		}
+	}
+	return false
+}
+
+// changedVectorNames returns the names whose vector differs between prev and
+// next, including names present in only one of them.
+func changedVectorNames(prev, next models.Vectors) []string {
+	var names []string
+	for name, nextVec := range next {
+		if prevVec, ok := prev[name]; !ok || !vectorEqual(prevVec, nextVec) {
+			names = append(names, name)
+		}
+	}
+	for name := range prev {
+		if _, ok := next[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func (m *Manager) validateInputs(updates *models.Object) error {

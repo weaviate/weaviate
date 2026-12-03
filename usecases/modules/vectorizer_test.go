@@ -79,134 +79,74 @@ func TestProvider_ValidateVectorizer(t *testing.T) {
 	})
 }
 
-func TestProvider_UsingRef2Vec(t *testing.T) {
+func TestProvider_RefVectorTargets(t *testing.T) {
 	logger, _ := test.NewNullLogger()
-	t.Run("with ReferenceVectorizer", func(t *testing.T) {
-		modName := "some-module"
-		className := "SomeClass"
-		mod := newDummyModule(modName, modulecapabilities.Ref2Vec)
-		sch := schema.Schema{Objects: &models.Schema{
-			Classes: []*models.Class{{
-				Class: className,
-				ModuleConfig: map[string]interface{}{
-					modName: struct{}{},
-				},
-			}},
-		}}
-		p := NewProvider(logger, config.Config{})
-		p.SetSchemaGetter(&fakeSchemaGetter{sch})
-		p.Register(mod)
-		assert.True(t, p.UsingRef2Vec(className))
-	})
-
-	t.Run("with Vectorizer", func(t *testing.T) {
-		modName := "some-module"
-		className := "SomeClass"
-		mod := newDummyModule(modName, modulecapabilities.Text2Vec)
-		sch := schema.Schema{Objects: &models.Schema{
-			Classes: []*models.Class{{
-				Class: className,
-				ModuleConfig: map[string]interface{}{
-					modName: struct{}{},
-				},
-			}},
-		}}
-		p := NewProvider(logger, config.Config{})
-		p.SetSchemaGetter(&fakeSchemaGetter{sch})
-		p.Register(mod)
-		assert.False(t, p.UsingRef2Vec(className))
-	})
-
-	t.Run("with nonexistent class", func(t *testing.T) {
-		className := "SomeClass"
-		mod := newDummyModule("", "")
-
-		p := NewProvider(logger, config.Config{})
-		p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{}})
-		p.Register(mod)
-		assert.False(t, p.UsingRef2Vec(className))
-	})
-
-	t.Run("with empty class module config", func(t *testing.T) {
-		modName := "some-module"
-		className := "SomeClass"
-		mod := newDummyModule(modName, modulecapabilities.Text2Vec)
-		sch := schema.Schema{Objects: &models.Schema{
-			Classes: []*models.Class{{
-				Class: className,
-			}},
-		}}
-		p := NewProvider(logger, config.Config{})
-		p.SetSchemaGetter(&fakeSchemaGetter{sch})
-		p.Register(mod)
-		assert.False(t, p.UsingRef2Vec(className))
-	})
-
-	t.Run("with unregistered module", func(t *testing.T) {
-		modName := "some-module"
-		className := "SomeClass"
-		sch := schema.Schema{Objects: &models.Schema{
-			Classes: []*models.Class{{
-				Class: className,
-				ModuleConfig: map[string]interface{}{
-					modName: struct{}{},
-				},
-			}},
-		}}
-		p := NewProvider(logger, config.Config{})
-		p.SetSchemaGetter(&fakeSchemaGetter{sch})
-		assert.False(t, p.UsingRef2Vec(className))
-	})
-
-	t.Run("with named vectors", func(t *testing.T) {
-		tests := []struct {
-			name         string
-			vectorConfig map[string]models.VectorConfig
-			expected     bool
-		}{
-			{
-				name:         "ref2vec named vector",
-				vectorConfig: map[string]models.VectorConfig{"centroid": moduleVectorEntry("ref2vec", false)},
-				expected:     true,
-			},
-			{
-				name: "ref2vec next to text2vec named vector",
-				vectorConfig: map[string]models.VectorConfig{
-					"text":     moduleVectorEntry("text2vec", false),
-					"centroid": moduleVectorEntry("ref2vec", false),
-				},
-				expected: true,
-			},
-			{
-				name:         "text2vec named vector only",
-				vectorConfig: map[string]models.VectorConfig{"text": moduleVectorEntry("text2vec", false)},
-				expected:     false,
-			},
-			{
-				name:         "dropped ref2vec named vector",
-				vectorConfig: map[string]models.VectorConfig{"centroid": moduleVectorEntry("ref2vec", true)},
-				expected:     false,
-			},
-			{
-				name:         "unregistered named vector module",
-				vectorConfig: map[string]models.VectorConfig{"centroid": moduleVectorEntry("unknown", false)},
-				expected:     false,
-			},
+	legacy := func(vectorizer string) *models.Class {
+		return &models.Class{
+			Class:             "SomeClass",
+			Vectorizer:        vectorizer,
+			VectorIndexConfig: hnsw.UserConfig{},
+			ModuleConfig:      map[string]interface{}{vectorizer: map[string]interface{}{}},
 		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				className := "SomeClass"
-				sch := schema.Schema{Objects: &models.Schema{
-					Classes: []*models.Class{{Class: className, VectorConfig: tt.vectorConfig}},
-				}}
-				p := NewProvider(logger, config.Config{})
-				p.SetSchemaGetter(&fakeSchemaGetter{sch})
-				p.Register(newDummyModule("ref2vec", modulecapabilities.Ref2Vec))
-				p.Register(newDummyModule("text2vec", modulecapabilities.Text2Vec))
-				assert.Equal(t, tt.expected, p.UsingRef2Vec(className))
-			})
-		}
-	})
+	}
+	named := func(vectorConfig map[string]models.VectorConfig) *models.Class {
+		return &models.Class{Class: "SomeClass", VectorConfig: vectorConfig}
+	}
+
+	tests := []struct {
+		name     string
+		class    *models.Class
+		expected []string
+	}{
+		{name: "legacy ref2vec", class: legacy("ref2vec"), expected: []string{""}},
+		{name: "legacy text2vec", class: legacy("text2vec"), expected: nil},
+		{name: "legacy unregistered module", class: legacy("unknown"), expected: nil},
+		{name: "no vectorizer", class: &models.Class{Class: "SomeClass"}, expected: nil},
+		{
+			name:     "ref2vec named vector",
+			class:    named(map[string]models.VectorConfig{"centroid": moduleVectorEntry("ref2vec", false)}),
+			expected: []string{"centroid"},
+		},
+		{
+			name: "ref2vec next to text2vec named vector",
+			class: named(map[string]models.VectorConfig{
+				"text":     moduleVectorEntry("text2vec", false),
+				"centroid": moduleVectorEntry("ref2vec", false),
+			}),
+			expected: []string{"centroid"},
+		},
+		{
+			name: "two ref2vec named vectors",
+			class: named(map[string]models.VectorConfig{
+				"a": moduleVectorEntry("ref2vec", false),
+				"b": moduleVectorEntry("ref2vec", false),
+			}),
+			expected: []string{"a", "b"},
+		},
+		{
+			name:     "text2vec named vector only",
+			class:    named(map[string]models.VectorConfig{"text": moduleVectorEntry("text2vec", false)}),
+			expected: nil,
+		},
+		{
+			name:     "dropped ref2vec named vector",
+			class:    named(map[string]models.VectorConfig{"centroid": moduleVectorEntry("ref2vec", true)}),
+			expected: nil,
+		},
+		{
+			name:     "unregistered named vector module",
+			class:    named(map[string]models.VectorConfig{"centroid": moduleVectorEntry("unknown", false)}),
+			expected: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProvider(logger, config.Config{})
+			p.Register(newDummyModule("ref2vec", modulecapabilities.Ref2Vec))
+			p.Register(newDummyModule("text2vec", modulecapabilities.Text2Vec))
+			assert.ElementsMatch(t, tt.expected, p.RefVectorTargets(tt.class))
+		})
+	}
 }
 
 func TestProvider_UpdateRefVector(t *testing.T) {
@@ -217,45 +157,70 @@ func TestProvider_UpdateRefVector(t *testing.T) {
 		return &search.Result{Vector: []float32{2, 4, 6}}, nil
 	}
 	ref := crossref.New("localhost", "Paragraph", strfmt.UUID(uuid.NewString())).SingleRef()
+	centroidConfig := map[string]interface{}{modcentroid.Name: map[string]interface{}{
+		"referenceProperties": []interface{}{"hasParagraphs"},
+		"method":              "mean",
+	}}
+	namedClass := &models.Class{
+		Class:             "Article",
+		Vectorizer:        config.VectorizerModuleNone,
+		VectorIndexConfig: hnsw.UserConfig{},
+		VectorConfig: map[string]models.VectorConfig{
+			"centroid": {Vectorizer: centroidConfig, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+			"text":     {Vectorizer: map[string]interface{}{"text2vec": map[string]interface{}{}}, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+		},
+	}
+	legacyClass := &models.Class{
+		Class:             "Article",
+		Vectorizer:        modcentroid.Name,
+		VectorIndexConfig: hnsw.UserConfig{},
+		ModuleConfig:      centroidConfig,
+	}
 
 	tests := []struct {
-		name             string
-		refs             models.MultipleRef
-		expectedCentroid models.Vector
+		name            string
+		class           *models.Class
+		refs            models.MultipleRef
+		expectedVector  models.C11yVector
+		expectedVectors models.Vectors
 	}{
-		{name: "references left", refs: models.MultipleRef{ref}, expectedCentroid: []float32{2, 4, 6}},
-		{name: "no references left", refs: models.MultipleRef{}, expectedCentroid: nil},
+		{
+			name: "named, references left", class: namedClass, refs: models.MultipleRef{ref},
+			expectedVector:  models.C11yVector{7, 7, 7},
+			expectedVectors: models.Vectors{"centroid": []float32{2, 4, 6}, "text": []float32{8, 8, 8}},
+		},
+		{
+			name: "named, no references left", class: namedClass, refs: models.MultipleRef{},
+			expectedVector:  models.C11yVector{7, 7, 7},
+			expectedVectors: models.Vectors{"text": []float32{8, 8, 8}},
+		},
+		{
+			name: "legacy, references left", class: legacyClass, refs: models.MultipleRef{ref},
+			expectedVector:  models.C11yVector{2, 4, 6},
+			expectedVectors: models.Vectors{"centroid": []float32{9, 9, 9}, "text": []float32{8, 8, 8}},
+		},
+		{
+			name: "legacy, no references left", class: legacyClass, refs: models.MultipleRef{},
+			expectedVector:  nil,
+			expectedVectors: models.Vectors{"centroid": []float32{9, 9, 9}, "text": []float32{8, 8, 8}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			class := &models.Class{
-				Class:             "Article",
-				Vectorizer:        config.VectorizerModuleNone,
-				VectorIndexConfig: hnsw.UserConfig{},
-				VectorConfig: map[string]models.VectorConfig{
-					"centroid": {
-						Vectorizer: map[string]interface{}{modcentroid.Name: map[string]interface{}{
-							"referenceProperties": []interface{}{"hasParagraphs"},
-							"method":              "mean",
-						}},
-						VectorIndexType:   "hnsw",
-						VectorIndexConfig: hnsw.UserConfig{},
-					},
-				},
-			}
 			p := NewProvider(logger, config.Config{})
 			p.Register(modcentroid.New())
-			p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}})
+			p.Register(newDummyModule("text2vec", modulecapabilities.Text2Vec))
+			p.SetSchemaGetter(&fakeSchemaGetter{schema.Schema{Objects: &models.Schema{Classes: []*models.Class{tt.class}}}})
 
 			obj := &models.Object{
-				Class:      class.Class,
-				Properties: map[string]interface{}{"hasParagraphs": tt.refs},
+				Class:      tt.class.Class,
+				Properties: map[string]interface{}{"hasParagraphs": tt.refs, "title": "changed"},
 				Vector:     []float32{7, 7, 7},
-				Vectors:    models.Vectors{"centroid": []float32{9, 9, 9}},
+				Vectors:    models.Vectors{"centroid": []float32{9, 9, 9}, "text": []float32{8, 8, 8}},
 			}
-			require.NoError(t, p.UpdateRefVector(context.Background(), obj, class, findObject, logger))
-			assert.Equal(t, tt.expectedCentroid, obj.Vectors["centroid"])
-			assert.Equal(t, models.C11yVector{7, 7, 7}, obj.Vector)
+			require.NoError(t, p.UpdateRefVector(context.Background(), obj, tt.class, findObject, logger))
+			assert.Equal(t, tt.expectedVector, obj.Vector)
+			assert.Equal(t, tt.expectedVectors, obj.Vectors)
 		})
 	}
 }

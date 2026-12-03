@@ -176,7 +176,7 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 	beacon := strfmt.URI("weaviate://localhost/" + string(refID))
 
 	t.Run("namespaced principal: qualified ops, short on storage", func(t *testing.T) {
-		m, _, repo, mp, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
+		m, _, repo, _, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
 		repo.On("Exists", "customer1:Animal", refID).Return(true, nil).Once()
 		repo.On("Exists", "customer1:Zoo", id).Return(true, nil).Once()
 		repo.On("AddReference",
@@ -188,7 +188,6 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 				return target != nil && target.Class == "Animal" && target.TargetID == refID
 			}),
 		).Return(nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		principal := &models.Principal{Username: "u", Namespace: "customer1"}
 		input := &AddReferenceInput{
@@ -224,7 +223,7 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 		// Admin addresses both source and target by their qualified storage
 		// names (WS4 contract: admins use qualified). Our job is to make sure
 		// the *stored beacon* still ends up short on disk for portability.
-		m, _, repo, mp, _ := newNSManagers(t, zooAnimalNSSchema(true), true)
+		m, _, repo, _, _ := newNSManagers(t, zooAnimalNSSchema(true), true)
 		repo.On("Exists", "customer1:Animal", refID).Return(true, nil).Once()
 		repo.On("Exists", "customer1:Zoo", id).Return(true, nil).Once()
 		repo.On("AddReference",
@@ -233,7 +232,6 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 				return target.Class == "Animal" && target.TargetID == refID
 			}),
 		).Return(nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		admin := &models.Principal{Username: "admin"}
 		input := &AddReferenceInput{
@@ -249,14 +247,13 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 	})
 
 	t.Run("global principal on non-namespace cluster leaves class unchanged", func(t *testing.T) {
-		m, _, repo, mp, authz := newNSManagers(t, zooAnimalNSSchema(false), false)
+		m, _, repo, _, authz := newNSManagers(t, zooAnimalNSSchema(false), false)
 		repo.On("Exists", "Animal", refID).Return(true, nil).Once()
 		repo.On("Exists", "Zoo", id).Return(true, nil).Once()
 		repo.On("AddReference",
 			mock.MatchedBy(func(s *crossref.RefSource) bool { return string(s.Class) == "Zoo" }),
 			mock.MatchedBy(func(target *crossref.Ref) bool { return target.Class == "Animal" }),
 		).Return(nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		input := &AddReferenceInput{
 			Class: "Zoo", ID: id, Property: "hasAnimals",
@@ -331,11 +328,10 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 		}
 		for _, op := range ops {
 			t.Run(op.name, func(t *testing.T) {
-				m, _, repo, mp, authz := newNSManagers(t, multiTargetNSSchema(false), false)
+				m, _, repo, _, authz := newNSManagers(t, multiTargetNSSchema(false), false)
 				authz.Deny(authorization.ShardsData("", "")...)
 				repo.On("Exists", "Alpha", refID).Return(false, nil).Once()
 				repo.On("Exists", "Beta", refID).Return(true, nil).Once()
-				mp.On("UsingRef2Vec", mock.Anything).Return(false)
 				op.arrange(repo)
 
 				require.Nil(t, op.call(m))
@@ -410,7 +406,7 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 		// qualify the in-memory class to customer1:Animal (driving authz +
 		// existence to the right shard) while the *stored* beacon stays
 		// SHORT for namespace portability.
-		m, _, repo, mp, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
+		m, _, repo, _, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
 		repo.On("Exists", "customer1:Animal", refID).Return(true, nil).Once()
 		repo.On("Exists", "customer1:Zoo", id).Return(true, nil).Once()
 		repo.On("AddReference",
@@ -420,7 +416,6 @@ func Test_References_NamespaceResolution_Add(t *testing.T) {
 				return target.Class == "Animal" && target.TargetID == refID
 			}),
 		).Return(nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		input := &AddReferenceInput{
 			Class: "customer1:Zoo", ID: id, Property: "hasAnimals",
@@ -564,7 +559,7 @@ func Test_References_NamespaceResolution_Update(t *testing.T) {
 	t.Run("NS: admin short target qualifies into source namespace (Matrix A row 4)", func(t *testing.T) {
 		// Item 4 lock-in (PUT side): admin happy path with short target.
 		// QRT must qualify in-memory; stored beacon stays short.
-		m, _, repo, mp, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
+		m, _, repo, _, authz := newNSManagers(t, zooAnimalNSSchema(true), true)
 		repo.On("Object", "customer1:Zoo", id, mock.Anything, mock.Anything, mock.Anything).
 			Return(&search.Result{
 				ClassName: "customer1:Zoo",
@@ -572,7 +567,6 @@ func Test_References_NamespaceResolution_Update(t *testing.T) {
 			}, nil).Once()
 		repo.On("Exists", "customer1:Animal", refID).Return(true, nil).Once()
 		repo.On("PutObject", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		refs := models.MultipleRef{&models.SingleRef{
 			Beacon: strfmt.URI("weaviate://localhost/Animal/" + string(refID)),
@@ -686,13 +680,12 @@ func Test_References_NamespaceResolution_Delete(t *testing.T) {
 		// passes through. PutObject is expected because the source object
 		// has no matching ref to delete (returns ok=false but the call
 		// still doesn't error — assertion is that no 400 came back).
-		m, _, repo, mp, _ := newNSManagers(t, zooAnimalNSSchema(true), true)
+		m, _, repo, _, _ := newNSManagers(t, zooAnimalNSSchema(true), true)
 		repo.On("Object", "customer1:Zoo", id, mock.Anything, mock.Anything, mock.Anything).
 			Return(&search.Result{
 				ClassName: "customer1:Zoo",
 				Schema:    map[string]interface{}{"name": "z"},
 			}, nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		principal := &models.Principal{Username: "u", Namespace: "customer1"}
 		input := &DeleteReferenceInput{
@@ -721,13 +714,12 @@ func Test_References_NamespaceResolution_Delete(t *testing.T) {
 		// classless stored beacon — no wildcard, no need for the gate.
 		// Pin that the existing behavior survives: the call passes the gate
 		// and reaches removeReference (which finds no match, returns nil).
-		m, _, repo, mp, _ := newNSManagers(t, multiTargetNSSchema(false), false)
+		m, _, repo, _, _ := newNSManagers(t, multiTargetNSSchema(false), false)
 		repo.On("Object", "Source", id, mock.Anything, mock.Anything, mock.Anything).
 			Return(&search.Result{
 				ClassName: "Source",
 				Schema:    map[string]interface{}{"name": "src"},
 			}, nil).Once()
-		mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		input := &DeleteReferenceInput{
 			Class: "Source", ID: id, Property: "hasOther",
