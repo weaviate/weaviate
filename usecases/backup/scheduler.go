@@ -521,7 +521,7 @@ func (s *Scheduler) BackupStatus(ctx context.Context, principal *models.Principa
 		return nil, err
 	}
 
-	req := &StatusRequest{OpCreate, backupID, backend, store.bucket, store.path, ""}
+	req := &StatusRequest{Method: OpCreate, ID: backupID, Backend: backend, Bucket: store.bucket, Path: store.path}
 	st, err := s.backupper.OnStatus(ctx, store, req)
 	if err != nil {
 		if errors.Is(err, errMetaNotFound) {
@@ -548,7 +548,7 @@ func (s *Scheduler) RestorationStatus(ctx context.Context, principal *models.Pri
 		GlobalRestoreFile, GlobalBackupFile); err != nil {
 		return nil, err
 	}
-	req := &StatusRequest{OpRestore, backupID, backend, overrideBucket, overridePath, ""}
+	req := &StatusRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}
 	st, err := s.restorer.OnStatus(ctx, store, req)
 	if err != nil {
 		if errors.Is(err, errMetaNotFound) {
@@ -703,8 +703,28 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	if err != nil {
 		return err
 	}
+	// The restore's participants may hold classes the current schema does not place on them.
+	if meta != nil {
+		for name := range meta.Nodes {
+			mapped := meta.ToMappedNodeName(name)
+			if _, ok := nodes[mapped]; ok {
+				continue
+			}
+			host, found := s.restorer.nodeResolver.NodeHostname(mapped)
+			if !found {
+				s.logger.WithField("action", "cancel_restore").WithField("backup_id", backupID).
+					Warnf("cannot resolve hostname of restore participant %q", mapped)
+				continue
+			}
+			nodes[mapped] = host
+		}
+	}
+	attemptID := ""
+	if meta != nil {
+		attemptID = meta.AttemptID
+	}
 	s.restorer.abortAll(ctx,
-		&AbortRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}, nodes)
+		&AbortRequest{Method: OpRestore, ID: backupID, AttemptID: attemptID, Backend: backend, Bucket: overrideBucket, Path: overridePath}, nodes)
 
 	// Update coordinator's lastOp status to prevent stale reads from OnStatus()
 	s.restorer.lastOp.set(backup.Cancelled)

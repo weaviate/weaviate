@@ -88,6 +88,9 @@ type Request struct {
 	RestoreOverwriteAlias bool
 
 	BaseBackupID string
+
+	// AttemptID distinguishes coordinator attempts sharing a backup ID; older nodes ignore it.
+	AttemptID string `json:"attemptId,omitempty"`
 }
 
 // CanCommitErrorKind is a coarse, JSON-stable classification of a remote
@@ -140,6 +143,12 @@ type StatusRequest struct {
 	Path string
 
 	BaseBackupID string
+
+	// AttemptID gates which coordinator attempt an abort may cancel; empty means legacy ID-only matching.
+	AttemptID string `json:"attemptId,omitempty"`
+
+	// ReleaseClasses on an abort names the attempt's staged classes the coordinator never submitted.
+	ReleaseClasses []string `json:"releaseClasses,omitempty"`
 }
 
 type StatusResponse struct {

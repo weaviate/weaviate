@@ -391,3 +391,11 @@ func (f *fakeSchemaManagerWithAlias) ResolveAlias(alias string) string {
 	}
 	return ""
 }
+
+func (f *fakeSchemaManager) GetNamespaces(names ...string) ([]command.Namespace, error) {
+	args := f.Called(names)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]command.Namespace), args.Error(1)
+}

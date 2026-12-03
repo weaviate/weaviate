@@ -13,8 +13,10 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -49,9 +51,9 @@ func Test_CoordinatedBackup(t *testing.T) {
 			Compression: Compression{Level: GzipDefaultCompression, CPUPercentage: DefaultCPUPercentage},
 		}
 		cresp        = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: 1}
-		sReq         = &StatusRequest{OpCreate, backupID, backendName, "", "", ""}
+		sReq         = &StatusRequest{OpCreate, backupID, backendName, "", "", "", "", nil}
 		sresp        = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
-		abortReq     = &AbortRequest{OpCreate, backupID, backendName, "", "", ""}
+		abortReq     = &AbortRequest{OpCreate, backupID, backendName, "", "", "", "", nil}
 		nodeResolver = newFakeNodeResolver(nodes)
 	)
 
@@ -423,9 +425,11 @@ func TestCoordinatedRestore(t *testing.T) {
 			},
 		}
 		cresp    = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
-		sReq     = &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+		sReq     = &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 		sresp    = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
-		abortReq = &AbortRequest{OpRestore, backupID, backendName, "", "", ""}
+		abortReq = mock.MatchedBy(func(r *AbortRequest) bool {
+			return r.Method == OpRestore && r.ID == backupID && r.Backend == backendName && r.AttemptID != ""
+		})
 	)
 
 	t.Run("Success", func(t *testing.T) {
@@ -561,7 +565,7 @@ func TestCoordinatedRestoreWithNodeMapping(t *testing.T) {
 			},
 		}
 		cresp = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
-		sReq  = &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+		sReq  = &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 		sresp = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
 	)
 
@@ -1189,7 +1193,7 @@ func newRestoreRolesAndUsersFixture(t *testing.T, ctx context.Context, blobs rol
 		any     = mock.Anything
 		nodes   = []string{"N1", "N2"}
 		classes = []string{"Class-A"}
-		sReq    = &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+		sReq    = &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 		cresp   = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
 		sresp   = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
 	)
@@ -1307,7 +1311,7 @@ func TestRestoreRolesAndUsersGatedOnStagingNotClasses(t *testing.T) {
 		var (
 			any   = mock.Anything
 			nodes = []string{"N1"}
-			sReq  = &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+			sReq  = &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 			cresp = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
 		)
 
@@ -1406,19 +1410,38 @@ func TestCoordinatorCommitPollsQuicklyAtFirst(t *testing.T) {
 }
 
 type abortRecorder struct {
-	mu    sync.Mutex
-	nodes map[string]bool
+	mu       sync.Mutex
+	nodes    map[string]bool
+	released map[string][]string
+	attempts map[string]string
+	onAbort  func()
+	// releaseOnRestore is set when a release rode on an OpRestore abort.
+	releaseOnRestore bool
 }
 
 func (r *abortRecorder) record(args mock.Arguments) {
 	req := args.Get(2).(*AbortRequest)
+	if args.Get(0).(context.Context).Err() != nil {
+		return
+	}
+	if r.onAbort != nil {
+		r.onAbort()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.nodes == nil {
 		r.nodes = map[string]bool{}
+		r.released = map[string][]string{}
+		r.attempts = map[string]string{}
 	}
-	if req.Method == OpRestore {
-		r.nodes[args.String(1)+"/"+req.ID] = true
+	if req.Method == OpRestore && len(req.ReleaseClasses) > 0 {
+		r.releaseOnRestore = true
+	}
+	if req.Method == OpRestore || req.Method == OpReleaseStaging {
+		key := args.String(1) + "/" + req.ID
+		r.nodes[key] = true
+		r.released[key] = append(r.released[key], req.ReleaseClasses...)
+		r.attempts[key] = req.AttemptID
 	}
 }
 
@@ -1428,9 +1451,16 @@ func (r *abortRecorder) aborted(node, id string) bool {
 	return r.nodes[node+"/"+id]
 }
 
-func awaitSlotFreed(t *testing.T, c *coordinator) {
-	t.Helper()
-	require.Eventually(t, func() bool { return c.lastOp.get().ID == "" }, testHangGuard, time.Millisecond, "restore did not finish")
+func (r *abortRecorder) releasedClasses(node, id string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.released[node+"/"+id])
+}
+
+func (r *abortRecorder) attemptID(node, id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.attempts[node+"/"+id]
 }
 
 func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
@@ -1450,6 +1480,7 @@ func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
 		onN1Status  func(c *coordinator, fb *fakeBackend)
 		wantStatus  backup.Status
 		wantAborted []string
+		wantNoAbort []string
 	}{
 		{
 			name:        "one participant failed",
@@ -1482,10 +1513,21 @@ func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
 			wantAborted: nodes,
 		},
 		{
-			name:        "class restore failed after staging",
+			name:        "class restore failed ambiguously after staging",
 			n1:          success,
 			n2:          success,
 			setup:       func(fc *fakeCoordinator) { fc.schema.errRestoreClass = ErrAny },
+			onN1Status:  func(*coordinator, *fakeBackend) {},
+			wantStatus:  backup.Failed,
+			wantNoAbort: nodes,
+		},
+		{
+			name: "class restore refused before submission",
+			n1:   success,
+			n2:   success,
+			setup: func(fc *fakeCoordinator) {
+				fc.schema.errRestoreClass = fmt.Errorf("%w: exists", backup.ErrRestoreClassNotSubmitted)
+			},
 			onN1Status:  func(*coordinator, *fakeBackend) {},
 			wantStatus:  backup.Failed,
 			wantAborted: nodes,
@@ -1494,7 +1536,7 @@ func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+			sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 			fc := newFakeCoordinator(newFakeNodeResolver(nodes))
 			if tc.setup != nil {
 				tc.setup(fc)
@@ -1527,7 +1569,239 @@ func TestCoordinatedRestoreAbortsParticipantsWhenNotFinalized(t *testing.T) {
 
 			for _, node := range tc.wantAborted {
 				assert.True(t, rec.aborted(node, backupID), "participant %s must be told to abort restore %s", node, backupID)
+				assert.Equal(t, []string{"Class-A"}, rec.releasedClasses(node, backupID))
+				assert.Equal(t, req.AttemptID, rec.attemptID(node, backupID))
+			}
+			rec.mu.Lock()
+			assert.False(t, rec.releaseOnRestore, "a release must never ride on an OpRestore abort")
+			rec.mu.Unlock()
+			for _, node := range tc.wantNoAbort {
+				assert.False(t, rec.aborted(node, backupID), "participant %s must keep staging of a possibly submitted class", node)
 			}
 		})
 	}
+}
+
+func TestCoordinatedRestorePropagatesAttemptID(t *testing.T) {
+	const (
+		backendName = "s3"
+		backupID    = "restore-attempt-id"
+	)
+	nodes := []string{"N1", "N2"}
+	sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
+	fc := newFakeCoordinator(newFakeNodeResolver(nodes))
+	c := fc.coordinator()
+	var mu sync.Mutex
+	sent := map[string]string{}
+	fc.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent[args.String(1)] = args.Get(2).(*Request).AttemptID
+	}).Return(&CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}, nil)
+	fc.client.On("Commit", mock.Anything, mock.Anything, sReq).Return(nil)
+	fc.client.On("Status", mock.Anything, mock.Anything, sReq).Return(&StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}, nil)
+	fc.backend.On("HomeDir", mock.Anything, mock.Anything, backupID).Return("bucket/" + backupID)
+	fc.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+	var putAttempts []string
+	fc.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Run(func(args mock.Arguments) {
+		var d backup.DistributedBackupDescriptor
+		require.NoError(t, json.Unmarshal(args.Get(3).([]byte), &d))
+		putAttempts = append(putAttempts, d.AttemptID)
+	}).Return(nil)
+
+	desc := &backup.DistributedBackupDescriptor{
+		StartedAt: time.Now().UTC(), ID: backupID, Status: backup.Success,
+		Version: Version, ServerVersion: config.ServerVersion,
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Class-A"}}, "N2": {Classes: []string{"Class-A"}}},
+	}
+	store := coordStore{objectStore{fc.backend, backupID, "", "", ""}}
+	req := newReq([]string{}, backendName, "")
+	require.NoError(t, c.Restore(context.Background(), store, &req, desc, []backup.ClassDescriptor{{Name: "Class-A"}}, rolesAndUsersBlobs{}))
+	awaitSlotFreed(t, c)
+
+	require.Equal(t, backup.Success, c.descriptor.Status)
+	require.NotEmpty(t, req.AttemptID)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]string{"N1": req.AttemptID, "N2": req.AttemptID}, sent)
+	require.NotEmpty(t, putAttempts)
+	for _, got := range putAttempts {
+		assert.Equal(t, req.AttemptID, got)
+	}
+}
+
+type releaseFixture struct {
+	fc   *fakeCoordinator
+	c    *coordinator
+	rec  *abortRecorder
+	req  Request
+	desc *backup.DistributedBackupDescriptor
+}
+
+func newReleaseFixture(t *testing.T, backupID string, classes []string, setup func(fc *fakeCoordinator)) *releaseFixture {
+	t.Helper()
+	const backendName = "s3"
+	nodes := []string{"N1", "N2"}
+	sReq := &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
+	fc := newFakeCoordinator(newFakeNodeResolver(nodes))
+	if setup != nil {
+		setup(fc)
+	}
+	f := &releaseFixture{fc: fc, c: fc.coordinator(), rec: &abortRecorder{}}
+	fc.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).Return(&CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}, nil)
+	fc.client.On("Commit", mock.Anything, mock.Anything, sReq).Return(nil)
+	fc.client.On("Status", mock.Anything, mock.Anything, sReq).Return(&StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}, nil)
+	fc.backend.On("HomeDir", mock.Anything, mock.Anything, backupID).Return("bucket/" + backupID)
+	fc.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+	fc.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Return(nil)
+	f.desc = &backup.DistributedBackupDescriptor{
+		StartedAt: time.Now().UTC(), ID: backupID, Status: backup.Success,
+		Version: Version, ServerVersion: config.ServerVersion,
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: classes}, "N2": {Classes: classes}},
+	}
+	f.req = newReq([]string{}, backendName, "")
+	return f
+}
+
+func (f *releaseFixture) restore(t *testing.T, classes []string) {
+	t.Helper()
+	schema := make([]backup.ClassDescriptor, len(classes))
+	for i, cls := range classes {
+		schema[i] = backup.ClassDescriptor{Name: cls}
+	}
+	store := coordStore{objectStore{f.fc.backend, f.desc.ID, "", "", ""}}
+	require.NoError(t, f.c.Restore(context.Background(), store, &f.req, f.desc, schema, rolesAndUsersBlobs{}))
+	awaitSlotFreed(t, f.c)
+}
+
+func awaitSlotFreed(t *testing.T, c *coordinator) {
+	t.Helper()
+	require.Eventually(t, func() bool { return c.lastOp.get().ID == "" }, testHangGuard, time.Millisecond, "restore did not finish")
+}
+
+type perClassSchema struct {
+	fakeSchemaManger
+	errs map[string]error
+}
+
+func (f *perClassSchema) RestoreClass(_ context.Context, d *backup.ClassDescriptor, _ map[string]string, _ bool, _ bool) error {
+	return f.errs[d.Name]
+}
+
+func TestCoordinatorReleasesOnlyUnsubmittedClasses(t *testing.T) {
+	notSubmitted := fmt.Errorf("%w: exists", backup.ErrRestoreClassNotSubmitted)
+	tests := []struct {
+		name         string
+		errs         map[string]error
+		namespaced   bool
+		classes      []string
+		wantReleased []string
+	}{
+		{name: "all submitted", classes: []string{"A", "B"}},
+		{name: "ambiguous error keeps staging", classes: []string{"A", "B"}, errs: map[string]error{"B": ErrAny}},
+		{name: "refused class released alone", classes: []string{"A", "B"}, errs: map[string]error{"B": notSubmitted}, wantReleased: []string{"B"}},
+		{name: "refused and ambiguous", classes: []string{"A", "B", "C"}, errs: map[string]error{"A": notSubmitted, "C": ErrAny}, wantReleased: []string{"A"}},
+		{name: "released under its staged name", classes: []string{"ns1:A"}, errs: map[string]error{"ns1:A": notSubmitted}, wantReleased: []string{"A"}},
+		{name: "namespaced cluster keeps qualified name", classes: []string{"ns1:A"}, namespaced: true, errs: map[string]error{"ns1:A": notSubmitted}, wantReleased: []string{"ns1:A"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReleaseFixture(t, "release-per-class", tc.classes, nil)
+			sm := &perClassSchema{errs: tc.errs}
+			sm.namespacesEnabled = tc.namespaced
+			f.c.schema = sm
+			f.fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(f.rec.record).Return(nil)
+
+			f.restore(t, tc.classes)
+
+			for _, node := range []string{"N1", "N2"} {
+				if tc.wantReleased == nil {
+					assert.False(t, f.rec.aborted(node, f.desc.ID))
+					continue
+				}
+				assert.Equal(t, tc.wantReleased, f.rec.releasedClasses(node, f.desc.ID))
+			}
+		})
+	}
+}
+
+func TestCoordinatorRestoreClassesReleasesClassesNotReached(t *testing.T) {
+	f := newReleaseFixture(t, "release-ctx", nil, nil)
+	f.c.descriptor = f.desc.ResetStatus()
+	f.c.descriptor.Status = backup.Finalizing
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := &Request{Classes: []string{"A", "C"}}
+
+	got := f.c.restoreClasses(ctx, []backup.ClassDescriptor{{Name: "A"}, {Name: "B"}, {Name: "C"}}, req)
+
+	assert.Equal(t, []string{"A", "C"}, got)
+	assert.Equal(t, backup.Failed, f.c.descriptor.Status)
+}
+
+func TestCoordinatorReleaseLandsBeforeSlotIsFreed(t *testing.T) {
+	notSubmitted := fmt.Errorf("%w: exists", backup.ErrRestoreClassNotSubmitted)
+	f := newReleaseFixture(t, "release-order", []string{"A"}, func(fc *fakeCoordinator) { fc.schema.errRestoreClass = notSubmitted })
+	var mu sync.Mutex
+	var seen []backup.Status
+	f.rec.onAbort = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, f.c.lastOp.get().Status)
+	}
+	f.fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(f.rec.record).Return(nil)
+
+	f.restore(t, []string{"A"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []backup.Status{backup.Finalizing, backup.Finalizing}, seen)
+}
+
+// TestCoordinatorReleaseStopsOnUnknownOp pins that a participant refusing the release op is not reported as keeping staging.
+func TestCoordinatorReleaseStopsOnUnknownOp(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantFailed bool
+	}{
+		{name: "older participant over http", err: errors.New("unexpected status code 500 (abort: unknown backup operation: release-staging\n)")},
+		{name: "older participant in process", err: fmt.Errorf("%w: release-staging", errUnknownOp)},
+		{name: "unreachable participant", err: errors.New("connection refused"), wantFailed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := newFakeCoordinator(newFakeNodeResolver([]string{"N1"}))
+			c := fc.coordinator()
+			fc.client.On("Abort", mock.Anything, "N1", mock.Anything).Return(tc.err)
+
+			failed := c.sendRelease(newReleaseRequest("b1", "s3", "", "", "a1", []string{"Movies"}), map[string]string{"N1": "N1"})
+
+			if tc.wantFailed {
+				require.Equal(t, map[string]string{"N1": "N1"}, failed)
+			} else {
+				require.Empty(t, failed)
+			}
+		})
+	}
+}
+
+// TestCoordinatorReleaseToUnresponsiveNodeFreesSlot pins that a release to a node that never answers frees the restore slot and publishes the status within the release bound.
+func TestCoordinatorReleaseToUnresponsiveNodeFreesSlot(t *testing.T) {
+	unblocked := make(chan error, 1)
+	f := newReleaseFixture(t, "release-unresponsive", []string{"Class-A"}, func(fc *fakeCoordinator) {
+		fc.schema.errRestoreClass = fmt.Errorf("%w: exists", backup.ErrRestoreClassNotSubmitted)
+		fc.client.On("Abort", mock.Anything, "N1", mock.Anything).Run(func(args mock.Arguments) {
+			ctx := args.Get(0).(context.Context)
+			<-ctx.Done()
+			unblocked <- ctx.Err()
+		}).Return(context.DeadlineExceeded).Once()
+		fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	})
+	f.c.timeoutRelease = time.Millisecond
+
+	f.restore(t, []string{"Class-A"})
+
+	require.ErrorIs(t, <-unblocked, context.DeadlineExceeded)
+	require.Equal(t, backup.Failed, f.c.descriptor.Status)
 }

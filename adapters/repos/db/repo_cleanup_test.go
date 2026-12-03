@@ -71,3 +71,20 @@ func TestStartupCleanupIsNoOpOnMissingRootPath(t *testing.T) {
 	logger, _ := logrusTest.NewNullLogger()
 	require.NoError(t, cleanupRootPathOnStartup(root, logger))
 }
+
+// TestStartupCleanupKeepsRestoreStaging pins that startup cleanup never removes restore staging, which a pending RESTORE_CLASS may still adopt.
+func TestStartupCleanupKeepsRestoreStaging(t *testing.T) {
+	root := t.TempDir()
+	kept := []string{
+		filepath.Join(root, ".backup.tmp", "Movies", "movies", "s1", "lsm", "segment-y.db"),
+	}
+	for _, p := range kept {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o644))
+	}
+	logger, _ := logrusTest.NewNullLogger()
+	require.NoError(t, cleanupRootPathOnStartup(root, logger))
+	for _, p := range kept {
+		require.FileExists(t, p)
+	}
+}

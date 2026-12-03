@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1380,7 +1381,7 @@ func TestSchedulerCreateBackup(t *testing.T) {
 			Backend: backendName,
 		}
 		cresp = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: 1}
-		sReq  = &StatusRequest{OpCreate, backupID, backendName, "", "", ""}
+		sReq  = &StatusRequest{OpCreate, backupID, backendName, "", "", "", "", nil}
 		sresp = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 
@@ -1549,7 +1550,7 @@ func TestSchedulerRestoration(t *testing.T) {
 		keyNodeA    = backupID + "/" + nodeA
 		keyNodeB    = backupID + "/" + nodeB
 		cResp       = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: 1}
-		sReq        = &StatusRequest{OpRestore, backupID, backendName, "", "", ""}
+		sReq        = &StatusRequest{OpRestore, backupID, backendName, "", "", "", "", nil}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
 	)
 	meta := backup.DistributedBackupDescriptor{
@@ -3344,6 +3345,52 @@ func TestCancellingRestore(t *testing.T) {
 		fakeScheduler.backend.AssertExpectations(t)
 	})
 
+	t.Run("CancellingSendsTheAttemptID", func(t *testing.T) {
+		tests := []struct {
+			name      string
+			attemptID string
+		}{
+			{name: "attempt recorded", attemptID: "a1"},
+			{name: "descriptor of an older coordinator"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				fakeScheduler := newFakeScheduler(newFakeNodeResolver([]string{"node1"}))
+				ds := backup.DistributedBackupDescriptor{
+					Status:    backup.Transferring,
+					ID:        backupID,
+					AttemptID: tc.attemptID,
+					Nodes:     map[string]*backup.NodeDescriptor{"node1": {Classes: []string{"Class1"}}},
+				}
+				b, err := json.Marshal(ds)
+				require.NoError(t, err)
+				fakeScheduler.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(b, nil)
+				fakeScheduler.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
+				fakeScheduler.selector.On("ListClasses", ctx).Return([]string{"Class1"})
+				fakeScheduler.selector.On("Shards", ctx, "Class1").Return([]string{"node1"}, nil)
+				var mu sync.Mutex
+				var aborts []*AbortRequest
+				fakeScheduler.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+					mu.Lock()
+					defer mu.Unlock()
+					aborts = append(aborts, args.Get(2).(*AbortRequest))
+				}).Return(nil)
+				fakeScheduler.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Return(nil)
+
+				require.NoError(t, fakeScheduler.scheduler().CancelRestore(ctx, nil, backendName, backupID, "", ""))
+
+				mu.Lock()
+				defer mu.Unlock()
+				require.NotEmpty(t, aborts)
+				for _, req := range aborts {
+					require.Equal(t, OpRestore, req.Method)
+					require.Equal(t, backupID, req.ID)
+					require.Equal(t, tc.attemptID, req.AttemptID)
+				}
+			})
+		}
+	})
+
 	t.Run("CancellingAlreadyInCancellingState", func(t *testing.T) {
 		// When status is already CANCELLING, another coordinator is handling it - return early
 		fakeScheduler := newFakeScheduler(nil)
@@ -3767,7 +3814,7 @@ func TestSchedulerCreateBackupRecordsUsers(t *testing.T) {
 		ctx         = context.Background()
 		path        = "dst/path"
 		cresp       = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: 1}
-		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", ""}
+		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", "", "", nil}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 
@@ -3884,7 +3931,7 @@ func TestSchedulerCreateBackupRecordsRoles(t *testing.T) {
 		ctx         = context.Background()
 		path        = "dst/path"
 		cresp       = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: 1}
-		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", ""}
+		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", "", "", nil}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 

@@ -15,9 +15,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,8 @@ type restorer struct {
 	backends          BackupBackendProvider
 	namespacesEnabled bool
 	shardSyncChan
+	stagingMu sync.Mutex // serializes staging resets with release-worker removals
+	releaser  *stagingReleaser
 
 	// TODO: keeping status in memory after restore has been done
 	// is not a proper solution for communicating status to the user.
@@ -48,7 +52,7 @@ type restorer struct {
 func newRestorer(node string, logger logrus.FieldLogger,
 	sourcer Sourcer, backends BackupBackendProvider, namespacesEnabled bool,
 ) *restorer {
-	return &restorer{
+	r := &restorer{
 		node:              node,
 		logger:            logger,
 		sourcer:           sourcer,
@@ -56,6 +60,34 @@ func newRestorer(node string, logger logrus.FieldLogger,
 		namespacesEnabled: namespacesEnabled,
 		shardSyncChan:     shardSyncChan{coordChan: make(chan interface{}, 5)},
 	}
+	r.releaser = newStagingReleaser(logger, &r.stagingMu, r.inFlightAttempt)
+	return r
+}
+
+func (r *restorer) inFlightAttempt() string {
+	if st := r.lastOp.get(); st.ID != "" {
+		return st.AttemptID
+	}
+	return ""
+}
+
+// stagedDirs records the staging dirs one restore attempt created; the paths are class-scoped, so cleanup additionally checks the on-disk marker before removing.
+type stagedDirs struct {
+	mu        sync.Mutex
+	attemptID string
+	dirs      []string
+}
+
+func (s *stagedDirs) record(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirs = append(s.dirs, dir)
+}
+
+func (s *stagedDirs) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.dirs)
 }
 
 func (r *restorer) restore(
@@ -79,12 +111,13 @@ func (r *restorer) restore(
 	}
 
 	// make sure there is no active restore
-	if prevID := r.lastOp.renew(req.ID, destPath, req.Bucket, req.Path); prevID != "" {
+	if prevID := r.lastOp.renew(req.ID, req.AttemptID, destPath, req.Bucket, req.Path); prevID != "" {
 		err := fmt.Errorf("restore %s already in progress", prevID)
 		return ret, err
 	}
 	r.waitingForCoordinatorToCommit.Store(true) // is set to false by wait()
 
+	staged := &stagedDirs{attemptID: req.AttemptID}
 	f := func() {
 		var err error
 		status := Status{
@@ -107,6 +140,7 @@ func (r *restorer) restore(
 					status.Status = backup.Failed
 					monitoring.GetBackgroundProcessMetrics().Failed(monitoring.ProcessRestore)
 				}
+				r.removeStaged(req.ID, staged)
 			}
 			r.restoreStatusMap.Store(basePath(req.Backend, req.ID), status)
 			r.lastOp.reset()
@@ -127,7 +161,7 @@ func (r *restorer) restore(
 		overrideBucket := req.Bucket
 		overridePath := req.Path
 
-		err = r.restoreAll(ctx, desc, req.CPUPercentage, store, overrideBucket, overridePath, !r.namespacesEnabled)
+		err = r.restoreAll(ctx, desc, req.CPUPercentage, store, overrideBucket, overridePath, !r.namespacesEnabled, staged)
 		logFields := logrus.Fields{"action": "restore", "backup_id": req.ID}
 		if err != nil {
 			r.logger.WithFields(logFields).Error(err)
@@ -140,6 +174,26 @@ func (r *restorer) restore(
 	return ret, nil
 }
 
+// removeStaged removes a failed attempt's staging dirs, which a later RAFT-applied RestoreClassDir would otherwise adopt; dirs now marked by another attempt are kept.
+func (r *restorer) removeStaged(backupID string, staged *stagedDirs) {
+	logger := r.logger.WithField("backup_id", backupID)
+	for _, dir := range staged.list() {
+		r.removeOwnStaging(dir, staged.attemptID, logger)
+	}
+}
+
+func (r *restorer) removeOwnStaging(dir, attemptID string, logger logrus.FieldLogger) {
+	r.stagingMu.Lock()
+	defer r.stagingMu.Unlock()
+	if attemptID != "" && !stagingMarkerMatches(dir, attemptID) {
+		logger.Warnf("keep restore staging dir %s: owned by another attempt", dir)
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		logger.Warnf("remove restore staging dir %s: %v", dir, err)
+	}
+}
+
 // restoreAll restores classes in temporary directories on the filesystem.
 // The final backup restoration is orchestrated by the raft store. Roles and
 // dynamic users are not restored here: the coordinator applies them
@@ -147,7 +201,7 @@ func (r *restorer) restore(
 func (r *restorer) restoreAll(ctx context.Context,
 	desc *backup.BackupDescriptor, cpuPercentage int,
 	store nodeStore, overrideBucket, overridePath string,
-	stripNamespaces bool,
+	stripNamespaces bool, staged *stagedDirs,
 ) error {
 	compressionType := desc.GetCompressionType()
 	r.lastOp.set(backup.Transferring)
@@ -164,7 +218,7 @@ func (r *restorer) restoreAll(ctx context.Context,
 			r.lastOp.set(backup.Cancelled)
 			return fmt.Errorf("restore cancelled: %w", err)
 		}
-		if err := r.restoreOne(ctx, &cdesc, compressionType, cpuPercentage, store, overrideBucket, overridePath, stripNamespaces); err != nil {
+		if err := r.restoreOne(ctx, &cdesc, compressionType, cpuPercentage, store, overrideBucket, overridePath, stripNamespaces, staged); err != nil {
 			if errors.Is(err, context.Canceled) {
 				r.lastOp.set(backup.Cancelled)
 				return fmt.Errorf("restore cancelled: %w", err)
@@ -191,7 +245,7 @@ func (r *restorer) restoreOne(ctx context.Context,
 	desc *backup.ClassDescriptor, compressionType backup.CompressionType,
 	cpuPercentage int, store nodeStore,
 	overrideBucket, overridePath string,
-	stripNamespaces bool,
+	stripNamespaces bool, staged *stagedDirs,
 ) (err error) {
 	classLabel := desc.Name
 	if monitoring.GetMetrics().Group {
@@ -204,7 +258,10 @@ func (r *restorer) restoreOne(ctx context.Context,
 	}
 
 	fw := newFileWriter(r.sourcer, store, r.logger).
-		WithPoolPercentage(cpuPercentage)
+		WithPoolPercentage(cpuPercentage).
+		withStagedRecorder(staged.record).
+		withAttemptID(staged.attemptID).
+		withStagingLock(&r.stagingMu)
 
 	// Local staging dir uses the post-strip name so the RAFT-applied
 	// RestoreClassDir (sees the stripped class.Class) finds the files.

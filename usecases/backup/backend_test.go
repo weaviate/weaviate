@@ -1105,9 +1105,13 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 		materialized string
 		entries      []string
 		baseEntries  []string
+		attemptID    string
 		wantErr      string
 		wantStaged   string
 	}{
+		{name: "marker stamped", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
+		{name: "archive marker overwrites own", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
+		{name: "archive marker without attempt", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
 		{name: "only index dir", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
 		{name: "root file", descName: "Movies", materialized: "Movies", entries: []string{"classifications.db"}, wantErr: "classifications.db"},
 		{name: "other class dir", descName: "Movies", materialized: "Movies", entries: []string{"otherclass/x"}, wantErr: "otherclass"},
@@ -1146,7 +1150,7 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 
 			fw := newFileWriter(nil, nodeStore{
 				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
-			}, logrus.New())
+			}, logrus.New()).withAttemptID(tc.attemptID)
 			desc := &backup.ClassDescriptor{
 				Name:   tc.descName,
 				Shards: []*backup.ShardDescriptor{shard},
@@ -1163,6 +1167,13 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.FileExists(t, filepath.Join(classTempDir, tc.wantStaged))
+			marker, err := os.ReadFile(filepath.Join(classTempDir, stagingMarkerFile))
+			if tc.attemptID == "" {
+				require.True(t, os.IsNotExist(err), "no marker without an attempt, got %v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.attemptID, string(marker))
 		})
 	}
 }
@@ -1443,6 +1454,7 @@ func (e *incrementalTestEnv) restore(backupID string, desc *backup.ClassDescript
 	}
 
 	classTempDir := filepath.Join(fw.tempDir, e.className)
+	require.NoError(e.t, fw.prepare(classTempDir))
 	err := fw.writeTempFiles(context.Background(), classTempDir, "", "", desc, backup.CompressionNone)
 	require.NoError(e.t, err)
 	return classTempDir
@@ -2150,7 +2162,7 @@ func TestUploaderSnapshotSkip(t *testing.T) {
 			logger := logrus.New()
 			logger.Out = io.Discard
 			bp := &backupper{logger: logger}
-			require.Empty(t, bp.lastOp.renew(backupID, "bucket/backups/"+backupID, "", ""))
+			require.Empty(t, bp.lastOp.renew(backupID, "", "bucket/backups/"+backupID, "", ""))
 
 			rbac, users := &countingSnapshotter{}, &countingSnapshotter{}
 			store := nodeStore{objectStore{backend: backend, backupId: backupID}}

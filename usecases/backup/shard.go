@@ -36,6 +36,7 @@ type reqState struct {
 	// only as long as the slot; a poll arriving after that is answered from
 	// backupStat.rememberedFailure.
 	Err            string
+	AttemptID      string
 	Path           string
 	OverrideBucket string
 	OverridePath   string
@@ -67,13 +68,14 @@ func (s *backupStat) get() reqState {
 
 // renew state if and only it is not in use
 // it returns "" in case of success and current id in case of failure
-func (s *backupStat) renew(id string, path string, overrideBucket, overridePath string) string {
+func (s *backupStat) renew(id, attemptID, path, overrideBucket, overridePath string) string {
 	s.Lock()
 	defer s.Unlock()
 	if s.reqState.ID != "" {
 		return s.reqState.ID
 	}
 	s.reqState.ID = id
+	s.reqState.AttemptID = attemptID
 	s.reqState.Path = path
 	s.reqState.OverrideBucket = overrideBucket
 	s.reqState.OverridePath = overridePath
@@ -91,6 +93,7 @@ func (s *backupStat) renew(id string, path string, overrideBucket, overridePath 
 func (s *backupStat) reset() {
 	s.Lock()
 	s.reqState.ID = ""
+	s.reqState.AttemptID = ""
 	s.reqState.Path = ""
 	s.reqState.Status = ""
 	s.reqState.Err = ""

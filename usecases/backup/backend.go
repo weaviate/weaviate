@@ -57,6 +57,9 @@ const (
 	GlobalBackupFile  = "backup_config.json"
 	GlobalRestoreFile = "restore_config.json"
 	TempDirectory     = ".backup.tmp"
+
+	// stagingMarkerFile names the attempt that owns a class staging dir; the path itself is class-scoped and shared across attempts.
+	stagingMarkerFile = ".attempt"
 )
 
 // numCPU sizes worker pools. GOMAXPROCS (not NumCPU) may reflect the cgroup CPU
@@ -883,13 +886,16 @@ func (h *int64MinHeap) Pop() interface{} {
 
 // fileWriter downloads files from object store and writes files to the destination folder destDir
 type fileWriter struct {
-	sourcer    Sourcer
-	backend    nodeStore
-	tempDir    string
-	destDir    string
-	movedFiles []string // files successfully moved to destination folder
-	GoPoolSize int
-	logger     logrus.FieldLogger
+	sourcer        Sourcer
+	backend        nodeStore
+	tempDir        string
+	destDir        string
+	movedFiles     []string // files successfully moved to destination folder
+	GoPoolSize     int
+	stagedRecorder func(string) // notified before a class staging dir is (re)created
+	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
+	stagingMu      *sync.Mutex  // serializes staging resets with the release worker's marker check and removal
+	logger         logrus.FieldLogger
 }
 
 func newFileWriter(sourcer Sourcer, backend nodeStore,
@@ -912,16 +918,40 @@ func (fw *fileWriter) WithPoolPercentage(p int) *fileWriter {
 	return fw
 }
 
+func (fw *fileWriter) withStagedRecorder(f func(string)) *fileWriter {
+	fw.stagedRecorder = f
+	return fw
+}
+
+func (fw *fileWriter) withAttemptID(id string) *fileWriter {
+	fw.attemptID = id
+	return fw
+}
+
+func (fw *fileWriter) withStagingLock(mu *sync.Mutex) *fileWriter {
+	fw.stagingMu = mu
+	return fw
+}
+
+// stagingMarkerMatches reports whether dir's marker names attemptID; missing or foreign means another attempt owns the dir now.
+func stagingMarkerMatches(dir, attemptID string) bool {
+	raw, err := os.ReadFile(path.Join(dir, stagingMarkerFile))
+	return err == nil && string(raw) == attemptID
+}
+
 // Write downloads files into the staging directory. materializedName keys the
 // staging dir; it differs from desc.Name only under namespace-graduation
 // restore, where it must match the RAFT-applied RestoreClassDir lookup. Chunk
 // keys keep desc.Name — object-storage paths are immutable from upload.
 func (fw *fileWriter) Write(ctx context.Context, desc *backup.ClassDescriptor, materializedName, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
-	if len(desc.Shards) == 0 { // nothing to copy
-		return nil
-	}
 	classTempDir := path.Join(fw.tempDir, materializedName)
+	if len(desc.Shards) == 0 { // nothing to copy, but a stale dir would be adopted by this class's RESTORE_CLASS
+		return fw.reset(classTempDir)
+	}
 
+	if err := fw.prepare(classTempDir); err != nil {
+		return err
+	}
 	if err := fw.writeTempFiles(ctx, classTempDir, overrideBucket, overridePath, desc, compressionType); err != nil {
 		return fmt.Errorf("get files: %w", err)
 	}
@@ -937,10 +967,49 @@ func (fw *fileWriter) Write(ctx context.Context, desc *backup.ClassDescriptor, m
 
 	}
 
-	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName)); err != nil {
+	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName), fw.attemptID); err != nil {
 		return fmt.Errorf("validate staged files: %w", err)
 	}
 
+	return nil
+}
+
+func (fw *fileWriter) lockStaging() func() {
+	if fw.stagingMu == nil {
+		return func() {}
+	}
+	fw.stagingMu.Lock()
+	return fw.stagingMu.Unlock
+}
+
+// reset removes the class staging dir.
+func (fw *fileWriter) reset(classTempDir string) error {
+	defer fw.lockStaging()()
+	if err := os.RemoveAll(classTempDir); err != nil {
+		return fmt.Errorf("remove %s: %w", classTempDir, err)
+	}
+	return nil
+}
+
+// prepare resets the class staging directory and stamps it with the attempt's marker.
+func (fw *fileWriter) prepare(classTempDir string) error {
+	defer fw.lockStaging()()
+	// Record before mutating disk so a partially-staged dir is still cleaned on failure.
+	if fw.stagedRecorder != nil {
+		fw.stagedRecorder(classTempDir)
+	}
+	if err := os.RemoveAll(classTempDir); err != nil {
+		return fmt.Errorf("remove %s: %w", classTempDir, err)
+	}
+	if err := os.MkdirAll(classTempDir, os.ModePerm); err != nil {
+		return fmt.Errorf("create temp class folder %s: %w", classTempDir, err)
+	}
+	if fw.attemptID != "" {
+		marker := path.Join(classTempDir, stagingMarkerFile)
+		if err := os.WriteFile(marker, []byte(fw.attemptID), 0o644); err != nil {
+			return fmt.Errorf("write staging marker %s: %w", marker, err)
+		}
+	}
 	return nil
 }
 
@@ -948,15 +1017,21 @@ func isStagedIndexDir(e os.DirEntry, want string) bool {
 	return e.Name() == want && e.Type().IsDir() // Type() does not follow symlinks
 }
 
-// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory.
-func validateStagedClassDir(classTempDir, indexDir string) error {
+func isStagingMarker(e os.DirEntry) bool {
+	return e.Name() == stagingMarkerFile && e.Type().IsRegular()
+}
+
+// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and this attempt's staging marker.
+func validateStagedClassDir(classTempDir, indexDir, attemptID string) error {
 	entries, err := os.ReadDir(classTempDir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", classTempDir, err)
 	}
 	var foreign []string
 	for _, e := range entries {
-		if !isStagedIndexDir(e, indexDir) {
+		// An archive entry named like the marker could overwrite it.
+		ownMarker := attemptID != "" && isStagingMarker(e) && stagingMarkerMatches(classTempDir, attemptID)
+		if !isStagedIndexDir(e, indexDir) && !ownMarker {
 			foreign = append(foreign, e.Name())
 		}
 	}
@@ -970,16 +1045,8 @@ func validateStagedClassDir(classTempDir, indexDir string) error {
 	return err
 }
 
-// writeTempFiles writes class files into a temporary directory
-// temporary directory path = d.tempDir/className
-// Function makes sure that created files will be removed in case of an error
+// writeTempFiles downloads class files into the prepared dir d.tempDir/className; the restorer removes it on failure.
 func (fw *fileWriter) writeTempFiles(ctx context.Context, classTempDir, overrideBucket, overridePath string, desc *backup.ClassDescriptor, compressionType backup.CompressionType) (err error) {
-	if err := os.RemoveAll(classTempDir); err != nil {
-		return fmt.Errorf("remove %s: %w", classTempDir, err)
-	}
-	if err := os.MkdirAll(classTempDir, os.ModePerm); err != nil {
-		return fmt.Errorf("create temp class folder %s: %w", classTempDir, err)
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -1131,6 +1198,9 @@ func RestoreClassDir(dataPath string) func(class string) error {
 		var errs []error
 		var refused []string
 		for _, e := range files {
+			if isStagingMarker(e) {
+				continue
+			}
 			if !isStagedIndexDir(e, indexDir) {
 				refused = append(refused, e.Name())
 				continue
