@@ -10029,6 +10029,53 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 
 **Cuándo.** Hoy no da tiempo: la corrida de la noche dura unos 35 minutos de ingesta más el asentado. El código se escribe y se compila y prueba hoy. La medida espera a que el usuario diga que la Mac está libre.
 
+**Enmienda 1: la auditoría del apply y lo que cambia del diseño** (3 de diciembre, escrita a las 07:48, con el código escrito y antes de compilarlo). Un subagente auditó todo lo que el apply cambia en memoria y quién lo lee en paralelo, y escribió el código sin compilar: rama local `local/posting-locks` (`0a86c62bc5` el código, `bd0d910b00` los tests), auditoría en `pe-work/scratch/locks/audit.md`.
+
+**El diseño funciona como está pre-registrado, con cuatro cambios.** Ninguno toca el formato del diario ni su registro.
+1. **El diario, lo principal.**
+   - Hoy los lectores miran si hay un paso en curso (`active()`, que lee `depth`) y entonces consultan lo que ese paso ya escribió (`replaced`, `rows`, `chunks`): en `Get`, `SetList`, `SetRawList`, `readFile` y `exactCentroid`.
+   - Nunca veían un paso a medias, porque el paso tenía `p.mu` en exclusiva. Con el apply en compartido, un lector leería esos mapas mientras el escritor los llena: un acceso concurrente a un mapa, que en Go mata el proceso.
+   - **Arreglo:** una marca nueva (`readBack`) que solo ponen los pasos con `p.mu` en exclusiva, y que los lectores miran en vez de `depth`. Un paso compartido no llena esos mapas; solo prepara sus entradas.
+   - El apply del sanado nunca relee en el mismo paso lo que escribió.
+2. **Las filas que se escriben por pasarse del presupuesto de lo pendiente** son de postings de fuera del bloque, cuyos cerrojos el apply no tiene.
+   - En compartido, el apply escribe solo las filas de su bloque. Las que se pasan del presupuesto se escriben después, en un tramo exclusivo aparte, con la misma cuota.
+   - A 1M con 128 MB no ocurre; a 10M sí.
+   - Esas filas dejan de contar en las filas del bloque.
+3. **El fallo del índice (`p.failed`) se escribe con `p.mu` en exclusiva:** el apply suelta lo compartido y toma lo exclusivo para anotarlo.
+   - En ese hueco, un lector puede ver la memoria de un apply que falló. El índice se para justo después.
+4. **La secuencia de escrituras del índice (`g.seq`)** la leen los planes de las llegadas y las elecciones mientras el apply la mueve: pasa a ser atómica.
+
+**Cerrojos nuevos:**
+- las franjas de los postings;
+- un cerrojo del estado del sanado (`growHeal.mu`): postings abiertos, recientes, avisos, bytes;
+- uno del mapa de filas pendientes (`pendingMu`), que comparten todos los postings.
+
+**Orden:** `writeMu`, `p.mu`, las franjas, `pickMu`, `growHeal.mu`, y después `pendingMu`, las estadísticas y el freno.
+
+**Lo que se aparta del texto pre-registrado:**
+- **Las franjas se toman en orden creciente de franja, no de posting.** Con el módulo los dos órdenes difieren, y solo el de las franjas evita el bloqueo mutuo.
+- **El apply toma las franjas de todos los postings de su bloque,** no solo de los que escribe: un superconjunto más simple. Su coste es que esperan también los lectores de un posting del bloque cuyas listas no cambiaron.
+- **Las lecturas de un bloque toman franjas aunque no les haría falta,** como se pre-registró: un bloque solo lee sus propios postings, que ningún otro apply escribe.
+- **Dos partes nuevas en el reparto del tiempo:** esperar las franjas y esperar el cerrojo del sanado.
+  - `waitWriteLock` pasa a ser la espera de `p.mu` compartido del escritor, más la exclusiva del tramo del presupuesto: deja de ser comparable con la noche.
+  - `waitReadLock` sigue siendo comparable.
+
+**Tests escritos, sin correr todavía:**
+- **`TestPersistentHealAppliesNextToTheReaders`, el rojo.** Lectores que buscan y leen las listas de cada posting mientras 4 trabajadores aplican. Comprueba:
+  - listas y distancias del mismo largo;
+  - ninguna arista repetida;
+  - ninguna arista hacia un vector que el índice no tiene;
+  - ninguna arista dentro de su propio posting.
+
+  Debe fallar con las franjas anuladas y pasar con ellas.
+- **`TestPersistentHealApplyLocksItsPostingsAlone`.** Con el apply de un bloque retenido:
+  - otro bloque disjunto cruza hasta su propio apply;
+  - una lectura de un posting libre pasa, y una del bloque retenido espera.
+
+  Con el apply exclusivo de antes falla.
+
+**Lo siguiente:** compilar, enseñar el rojo con las franjas anuladas, el paquete con `-race` y los dos linters. Lo hace el subagente; no es cronometrado. La medida sigue esperando a que la Mac esté libre.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
