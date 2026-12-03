@@ -354,6 +354,7 @@ func (pm *PrometheusMetrics) DeleteShard(className, shardName string) error {
 	pm.VectorIndexPostingSize.DeletePartialMatch(labels)
 	pm.VectorIndexPendingBackgroundOperations.DeletePartialMatch(labels)
 	pm.VectorIndexBackgroundOperationsDurations.DeletePartialMatch(labels)
+	pm.VectorIndexBackgroundOperationsCount.DeletePartialMatch(labels)
 	pm.VectorIndexStoreOperationsDurations.DeletePartialMatch(labels)
 	pm.VectorIndexSize.DeletePartialMatch(labels)
 	pm.StartupProgress.DeletePartialMatch(labels)
