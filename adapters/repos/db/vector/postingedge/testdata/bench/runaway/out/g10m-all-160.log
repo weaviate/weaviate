@@ -1,0 +1,22 @@
+=== RUN   TestRunawaySearches
+=== RUN   TestRunawaySearches
+=== RUN   TestRunawaySearches
+    bench_runaway_test.go:216: vectors ef 160: resumed at 0 of 10000000
+    bench_runaway_test.go:348: vectors ef 160: 1048576 of 10000000 searched: mean 99.95 loads, p99.9 617, max 1209, 4008 over 500, 138 over 8×mean; recall 0.0000 (34m16s)
+    bench_runaway_test.go:348: vectors ef 160: 2097152 of 10000000 searched: mean 104.72 loads, p99.9 625, max 1209, 8459 over 500, 213 over 8×mean; recall 0.0000 (1h12m51s)
+    bench_runaway_test.go:348: vectors ef 160: 3145728 of 10000000 searched: mean 106.93 loads, p99.9 629, max 1233, 13159 over 500, 258 over 8×mean; recall 0.0000 (1h53m29s)
+    bench_runaway_test.go:348: vectors ef 160: 4194304 of 10000000 searched: mean 107.67 loads, p99.9 629, max 1233, 17612 over 500, 311 over 8×mean; recall 0.0000 (2h32m46s)
+=== RUN   TestRunawaySearches
+    bench_runaway_test.go:216: vectors ef 160: resumed at 4194304 of 10000000
+    bench_runaway_test.go:348: vectors ef 160: 5242880 of 10000000 searched: mean 108.21 loads, p99.9 629, max 1233, 22327 over 500, 379 over 8×mean; recall 0.0000 (50m24s)
+=== RUN   TestRunawaySearches
+    bench_runaway_test.go:216: vectors ef 160: resumed at 5242880 of 10000000
+=== RUN   TestRunawaySearches
+    bench_runaway_test.go:216: vectors ef 160: resumed at 5242880 of 10000000
+    bench_runaway_test.go:348: vectors ef 160: 6291456 of 10000000 searched: mean 108.19 loads, p99.9 629, max 1233, 26318 over 500, 442 over 8×mean; recall 0.0000 (40m17s)
+    bench_runaway_test.go:348: vectors ef 160: 7340032 of 10000000 searched: mean 108.16 loads, p99.9 625, max 1709, 30412 over 500, 515 over 8×mean; recall 0.0000 (1h19m27s)
+    bench_runaway_test.go:348: vectors ef 160: 8388608 of 10000000 searched: mean 108.28 loads, p99.9 625, max 1709, 34241 over 500, 579 over 8×mean; recall 0.0000 (1h59m58s)
+    bench_runaway_test.go:348: vectors ef 160: 9437184 of 10000000 searched: mean 108.38 loads, p99.9 621, max 1709, 38157 over 500, 646 over 8×mean; recall 0.0000 (2h39m43s)
+    bench_runaway_test.go:348: vectors ef 160: 10000000 of 10000000 searched: mean 108.40 loads, p99.9 621, max 1709, 40177 over 500, 675 over 8×mean; recall 0.0000 (3h1m4s)
+--- PASS: TestRunawaySearches (10869.26s)
+PASS

@@ -7977,6 +7977,36 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **Las cuatro ramas, en verde con sus cabezas** (`pe-work/reach/*-tests4.out`): el paquete con `-race`, `db` con `-run PostingEdge`, el lint y el de goroutines. Subidas a las 15:46.
 - **Lo demás de aquella corrida de backup:** el lint salió con código 3 porque corrían tres a la vez («parallel golangci-lint is running»), no por el código. Ahora se pasan uno tras otro.
 
+#### La cuenta de 10M a ef 160, entera: ninguna búsqueda desbocada; la normal más pesada carga 1 709, a 11 del tope de 1 720; las 28 que pasan de dos tercios del tope no son vectores lejanos. Riesgo para 100M (3 de diciembre, cuenta acabada a las 03:30, escrito a las 07:10)
+
+**Qué es.** La cuenta de la búsqueda de cada vector del índice de 10M crecido (`/Volumes/v40bench/runaway/g10m/index`, un clon) a ef 160, la de un insert, sin tope (`PE_NO_LIMIT=1`), con `runaway/night-10m.sh`. No es cronometrada. Se cortó y se reanudó por las corridas de la noche, y acabó a las 03:30:45.
+
+**Resultado** (las cargas de posting de cada una de las 10 000 000 búsquedas):
+- **media 108.40;** p50 85, p90 221, p99 421, p99.9 621, p99.99 833, p99.999 1 037;
+- **ninguna desbocada** (más de 20 veces la media, 2 168);
+- **la normal más pesada carga 1 709,** a 11 cargas del tope de 600 + 7 × 160 = 1 720;
+- **pasan de dos tercios del tope (1 147): 28;**
+- **pasan del 85 % del tope (1 462): 2,** la de 1 709 (fila 6468069) y la de 1 525 (fila 9854986, una de las 3 desbocadas de ef 24);
+- **ninguna llega a 1 720.**
+
+**Las 28 no son vectores lejanos** (06:42:11–06:42:29, `TestReachRunaways` sobre el mismo clon, sin cronometrar, con el código de la lista de lejanos):
+- la lista de lejanos de 10M está vacía: mediana 0.1122 a su centroide, umbral 0.3365;
+- las 28 quedan a entre 1.05 y 1.36 veces la mediana: ninguna cerca del umbral de 3 veces;
+- buscada con el tope, cada una carga lo mismo que en la cuenta, se encuentra a sí misma y carga su posting.
+
+**Riesgo** (por orden del usuario de esta mañana, que pide no cambiar el tope ahora):
+- a 10M la normal más pesada queda a un 0.6 % del tope;
+- a 100M la cola crece, y el tope cortaría búsquedas normales: las de los inserts pesados, que entonces perderían recall sin aviso;
+- antes de 100M hay que mirar qué tienen en común las 28 y revisar el tope.
+
+**Pendiente, sin cronometrar y cuando haya hueco** (la orden): qué tienen en común las 28:
+- duplicados o casi duplicados;
+- postings recién partidos;
+- empates de distancia;
+- lo que salga.
+
+**Archivo:** `testdata/bench/runaway/out/g10m-all-160.{json,log}` y `reach/g10m-ef160-over1147-far.log`. El fichero crudo de cargas por búsqueda (160 MB) queda en `pe-work/runaway/out-night/`.
+
 #### Las 3 desbocadas de la cuenta de 10M a ef 24: se encuentran a sí mismas con el tope, no están en la lista, y quedan a 0.34–0.43 del umbral; el umbral no necesita revisión (1 de diciembre a las 16:25, por orden del usuario)
 
 **El encargo** (del usuario, a las 16:20). Decir de las 3 desbocadas:
