@@ -44,7 +44,7 @@ func TestTracker(t *testing.T) {
 			var tracker Tracker
 			entered := make(chan struct{}, tt.inFlight)
 			release := make(chan struct{})
-			handler := tracker.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := tracker.handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				entered <- struct{}{}
 				<-release
 				w.WriteHeader(http.StatusOK)

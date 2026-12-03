@@ -40,7 +40,7 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 	// Allowed in every shape: Content-Type/Authorization are present in all the
 	// configured values above, and X-Grpc-Web is always appended by corsOptions.
 	requestHeaderCases := []string{
-		"authorization", // the header the bug silently dropped
+		"authorization",
 		"content-type",
 		// grpc-web protocol + Weaviate client headers an unmodified browser
 		// client sends; appended by corsOptions, not part of CORS_ALLOW_HEADERS.
