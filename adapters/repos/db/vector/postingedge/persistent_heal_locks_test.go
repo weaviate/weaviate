@@ -14,6 +14,7 @@ package postingedge
 import (
 	"context"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -327,4 +328,200 @@ func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 	f.covered(t, "both applied")
 	f.healChecked(t, "both applied")
 	f.healed(t, "healed")
+}
+
+// A write of the healing that fails halfway next to the searches stops the
+// index before anybody reads what it left. A worker is held with the postings
+// of its block locked, and its step then fails to append its record to the
+// journal, once it has changed the lists of those postings in memory. A search
+// from the centroid of each posting of the block, and the plan of an arrival
+// that goes to its seed, wait meanwhile on those postings, and are told the
+// index stopped once they get them: no search returns a result read from what
+// the failed write left, and the arrival is not in the index. The step writes
+// the row of edges of a posting again, or, with every row written before the
+// block, changes the lists of its postings in memory only. The lock of the
+// index the write held for reading let them all in; with nothing else, only
+// the write's own failure, recorded once it let go of its postings, would
+// have stopped the index, after they read what it left.
+func TestPersistentHealFailedApplyStopsItsReaders(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		rowsFirst bool
+	}{
+		{name: "a row written again in the step"},
+		{name: "lists changed in memory only", rowsFirst: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			failedApplyStopsItsReaders(t, test.rowsFirst)
+		})
+	}
+}
+
+// failedApplyStopsItsReaders is TestPersistentHealFailedApplyStopsItsReaders,
+// with the row of every posting written before the block if rowsFirst.
+func failedApplyStopsItsReaders(t *testing.T, rowsFirst bool) {
+	ctx := persistentCtx()
+	const total = brakeBase + 160
+	var first atomic.Bool
+	held := make(chan []uint32, 1)
+	release := make(chan struct{})
+	heal := healConfig{form: healFormCentroids, blockPostings: 2, loose: true}
+	heal.holdingPostings = func(posts []uint32) {
+		if first.CompareAndSwap(false, true) {
+			held <- slices.Clone(posts)
+			<-release
+		}
+	}
+	f := newHealFixture(t, total+1, heal, func(cfg *PersistentConfig) { cfg.BaseSize = brakeBase })
+	f.add(t, 0, total)
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	defer let()
+
+	p, g, h := f.index, f.index.g, f.index.g.heal
+	if rowsFirst {
+		// Nothing of any posting waits: no row is due in the step.
+		p.writeMu.Lock()
+		p.mu.Lock()
+		err := g.step(g.flushPending)
+		p.mu.Unlock()
+		p.writeMu.Unlock()
+		require.NoError(t, err)
+	}
+
+	// The seed the worker will take, and its centroid, which the arrival goes
+	// to first.
+	p.mu.RLock()
+	h.pickMu.Lock()
+	h.mu.RLock()
+	seed, hp := h.bestSeed(nil)
+	h.mu.RUnlock()
+	h.pickMu.Unlock()
+	require.NotNil(t, hp, "a seed")
+	query, err := g.centroidOf(seed)
+	p.mu.RUnlock()
+	require.NoError(t, err)
+
+	// The arrival counts as searching before the worker takes the index, and
+	// plans once the worker holds its postings.
+	joined := make(chan struct{})
+	plan := make(chan struct{})
+	var joinedOnce atomic.Bool
+	p.batches.joined = func() {
+		if joinedOnce.CompareAndSwap(false, true) {
+			close(joined)
+			<-plan
+		}
+	}
+	added := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		added <- p.AddBatch(ctx, []uint64{total}, [][]float32{query})
+	}, testLogger())
+	select {
+	case <-joined:
+	case err := <-added:
+		require.FailNow(t, "the arrival ended before it searched", "%v", err)
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the arrival counts as searching")
+	}
+
+	type stepped struct {
+		worked bool
+		err    error
+	}
+	steps := make(chan stepped, 1)
+	enterrors.GoWrapper(func() {
+		worked, err := p.healStep(ctx)
+		steps <- stepped{worked: worked, err: err}
+	}, testLogger())
+	var posts []uint32
+	select {
+	case posts = <-held:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the worker locks the postings of its block")
+	}
+	require.Contains(t, posts, seed, "the worker took the seed")
+
+	// The step will fail where a write fails: its record does not reach the
+	// journal.
+	journal := g.journal.file
+	readOnly, err := os.Open(journal.Name())
+	require.NoError(t, err)
+	g.journal.file = readOnly
+	defer func() {
+		// The worker first, which holds writeMu while it is held.
+		let()
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.g != nil {
+			p.g.journal.file = journal
+		}
+		require.NoError(t, readOnly.Close())
+	}()
+
+	// A search from the centroid of every posting of the block, which loads
+	// that posting first.
+	type searched struct {
+		posting uint32
+		ids     []uint64
+		err     error
+	}
+	searches := make(chan searched, len(posts))
+	for _, q := range posts {
+		p.mu.RLock()
+		from, err := g.centroidOf(q)
+		p.mu.RUnlock()
+		require.NoError(t, err)
+		enterrors.GoWrapper(func() {
+			ids, _, err := p.SearchByVector(ctx, from, 10, nil)
+			searches <- searched{posting: q, ids: ids, err: err}
+		}, testLogger())
+	}
+	close(plan)
+	select {
+	case s := <-searches:
+		require.FailNow(t, "a search read a posting of the block while the block was applied", "%+v", s)
+	case err := <-added:
+		require.FailNow(t, "an arrival planned on the seed while its block was applied", "%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	let()
+	select {
+	case s := <-steps:
+		require.Error(t, s.err, "the step of the block fails")
+		require.ErrorContains(t, s.err, "append to the journal")
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the worker did not end")
+	}
+	got := make([]searched, 0, len(posts))
+	for range posts {
+		select {
+		case s := <-searches:
+			got = append(got, s)
+		case <-time.After(time.Minute):
+			require.FailNow(t, "a search did not end")
+		}
+	}
+	for _, s := range got {
+		t.Logf("the search held on posting %d returned %d results, error: %v", s.posting, len(s.ids), s.err)
+	}
+	for _, s := range got {
+		require.ErrorContains(t, s.err, "failed halfway", "the search held on posting %d returned %v", s.posting, s.ids)
+		require.Empty(t, s.ids)
+	}
+	select {
+	case err := <-added:
+		require.ErrorContains(t, err, "failed halfway")
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the arrival did not end")
+	}
+	require.False(t, p.ContainsDoc(total), "the arrival is not in the index")
+	_, _, err = p.SearchByVector(ctx, query, 10, nil)
+	require.ErrorContains(t, err, "failed halfway", "the index stopped")
 }
