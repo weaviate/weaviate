@@ -10308,6 +10308,13 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 
 **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-locks-r2/`.
 
+**Paso 5, hecho: el arreglo de la compleción, en `feat/posting-edge-heal`** (3 de diciembre, subagente, sin cronometrar; compiló solo con la Mac libre de medidas; escrito a las 12:53).
+- **Faltaba allí.** Se portaron el rojo `573513251d` como `0bbb8f1c2d` y el arreglo `3a9e435546` como `e882630291`, los dos de `local/heal-arm256`. Entraron sin cambios.
+- **No se portó la versión de la rama de la noche** (`979275a9ce`), porque además mueve la precarga del arreglo 1, que esta rama no tiene.
+- **El rojo falla 6 de 6:** «doc 903 was found badly covered, doc 901 left the completion in flight, and doc 903 was never completed». Con el arreglo pasa 3 de 3.
+- **El paquete pasa con `-race`** (251.8 s), y los dos linters salen limpios.
+- **Lo propio de esta rama sigue igual:** el reencolado del merge, el arreglo del olvido, la cuenta del freno pasada de B y el arreglo del volcado.
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
