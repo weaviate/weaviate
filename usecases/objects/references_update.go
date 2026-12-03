@@ -110,7 +110,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		return &Error{"bad inputs", StatusBadRequest, err}
 	}
 
-	previouslyAuthorized := map[string]struct{}{}
+	previouslyAuthorized := map[classAndShard]struct{}{}
 	for i := range input.Refs {
 		if parsedTargetRefs[i].Class == "" {
 			toClass, toBeacon, replace, err := m.autodetectToClass(class, input.Property, parsedTargetRefs[i])
@@ -149,7 +149,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 		// only check authZ once per class/tenant combination
 		for _, targetClass := range targetClasses {
-			checkName := targetClass + "#" + targetTenant
+			checkName := classAndShard{Class: targetClass, Shard: targetTenant}
 			if _, ok := previouslyAuthorized[checkName]; ok {
 				continue
 			}

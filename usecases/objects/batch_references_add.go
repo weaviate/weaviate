@@ -34,6 +34,13 @@ import (
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
+// classAndShard is a comparable (collection, tenant) key. Both parts are
+// client-controlled, so a joined string key would be ambiguous.
+type classAndShard struct {
+	Class string
+	Shard string
+}
+
 // AddReferences Class Instances in batch to the connected DB
 func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Principal,
 	refs []*models.BatchReference, repl *additional.ReplicationProperties,
@@ -60,18 +67,14 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	uniqueClass := map[string]struct{}{}
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
 	for idx := range batchReferences {
 		if batchReferences[idx].Err != nil {
 			continue
 		}
 		class := batchReferences[idx].From.Class.String()
 		uniqueClass[class] = struct{}{}
-		uniqueClassShard[class+"#"+batchReferences[idx].Tenant] = classAndShard{Class: class, Shard: batchReferences[idx].Tenant}
+		uniqueClassShard[classAndShard{Class: class, Shard: batchReferences[idx].Tenant}] = struct{}{}
 	}
 
 	allClasses := make([]string, 0, len(uniqueClass))
@@ -92,7 +95,7 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	var pathsData []string
-	for _, val := range uniqueClassShard {
+	for val := range uniqueClassShard {
 		pathsData = append(pathsData, authorization.ShardsData(val.Class, val.Shard)...)
 	}
 
@@ -113,11 +116,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		return nil, err
 	}
 
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
 	qualifiedTargets := make([]string, len(refs))
 	authorizedTargetTenants := make([]string, len(refs))
 	// A ref whose target skips the multi-tenancy check below would otherwise leave
@@ -161,7 +160,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 				continue
 			}
 			for _, targetClass := range targetClasses {
-				uniqueClassShard[targetClass+"#"] = classAndShard{Class: targetClass}
+				uniqueClassShard[classAndShard{Class: targetClass}] = struct{}{}
 			}
 			continue
 		}
@@ -181,11 +180,11 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 			}
 		}
 		authorizedTargetTenants[i] = targetTenant
-		uniqueClassShard[qualifiedTarget+"#"+targetTenant] = classAndShard{Class: qualifiedTarget, Shard: targetTenant}
+		uniqueClassShard[classAndShard{Class: qualifiedTarget, Shard: targetTenant}] = struct{}{}
 	}
 
 	shardsDataPaths := make([]string, 0, len(uniqueClassShard))
-	for _, val := range uniqueClassShard {
+	for val := range uniqueClassShard {
 		shardsDataPaths = append(shardsDataPaths, authorization.ShardsData(val.Class, val.Shard)...)
 	}
 
