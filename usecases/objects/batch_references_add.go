@@ -134,6 +134,10 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 	for _, vc := range fetchedClasses {
 		schemaVersion = max(schemaVersion, vc.Version)
 	}
+	// Wait once before the rows read their objects, as object batches do.
+	if err := b.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
+	}
 	for i, ref := range refs {
 		if ref.Err != nil {
 			continue
