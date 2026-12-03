@@ -412,6 +412,7 @@ func Test_ReferenceUpdate(t *testing.T) {
 			}
 
 			if tc.Stage >= 3 {
+				m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(false)
 				m.repo.On("PutObject", mock.Anything, mock.Anything).Return(tc.ErrPutRefs).Once()
 			}
 
@@ -431,6 +432,105 @@ func Test_ReferenceUpdate(t *testing.T) {
 
 			}
 			m.repo.AssertExpectations(t)
+		})
+	}
+}
+
+func Test_ReferenceUpdate_Ref2Vec(t *testing.T) {
+	t.Parallel()
+
+	var (
+		parentID = strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4")
+		ref1ID   = strfmt.UUID("494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea")
+		ref2ID   = strfmt.UUID("7a1e2fa0-fb3a-4a7a-9b6f-1d2a4a1e5c11")
+		beacon1  = strfmt.URI("weaviate://localhost/Paragraph/" + ref1ID)
+		beacon2  = strfmt.URI("weaviate://localhost/Paragraph/" + ref2ID)
+		prevVec  = []float32{1, 1, 1}
+		computed = []float32{2, 4, 6}
+		errVec   = errors.New("vectorize failed")
+	)
+
+	tests := []struct {
+		name        string
+		ref2vec     bool
+		errVector   error
+		tenant      string
+		wantPuts    int
+		wantVector  []float32
+		wantErrCode int
+	}{
+		{name: "ref2vec class stores the computed vector", ref2vec: true, wantPuts: 1, wantVector: computed},
+		{name: "ref2vec class with tenant", ref2vec: true, tenant: "tenantA", wantPuts: 1, wantVector: computed},
+		{name: "other class keeps the previous vector", ref2vec: false, wantPuts: 1, wantVector: prevVec},
+		{
+			name: "vector computation fails, nothing is written", ref2vec: true, errVector: errVec,
+			wantPuts: 0, wantErrCode: StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			m := newFakeGetManager(articleSchemaForTest())
+			parent := &search.Result{
+				ID:        parentID,
+				ClassName: "Article",
+				Schema: map[string]interface{}{
+					"hasParagraphs": models.MultipleRef{{Beacon: beacon1}},
+				},
+				Vector: prevVec,
+			}
+
+			m.repo.On("Exists", "Paragraph", ref1ID).Return(true, nil)
+			m.repo.On("Exists", "Paragraph", ref2ID).Return(true, nil)
+			m.repo.On("Object", "Article", parentID, mock.Anything, mock.Anything, tc.tenant).Return(parent, nil)
+			m.modulesProvider.On("UsingRef2Vec", "Article").Return(tc.ref2vec)
+
+			var handed models.MultipleRef
+			if tc.ref2vec {
+				m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).
+					Run(func(args mock.Arguments) {
+						obj := args.Get(0).(*models.Object)
+						handed, _ = obj.Properties.(map[string]interface{})["hasParagraphs"].(models.MultipleRef)
+					}).Return(computed, tc.errVector)
+			}
+
+			var putVec []float32
+			m.repo.On("PutObject", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				putVec, _ = args.Get(1).([]float32)
+			}).Return(nil).Maybe()
+
+			err := m.UpdateObjectReferences(ctx, nil, &PutReferenceInput{
+				Class:    "Article",
+				ID:       parentID,
+				Property: "hasParagraphs",
+				Refs:     models.MultipleRef{{Beacon: beacon1}, {Beacon: beacon2}},
+			}, nil, tc.tenant)
+
+			if tc.wantErrCode != 0 {
+				require.NotNil(t, err)
+				assert.Equal(t, tc.wantErrCode, err.Code)
+				assert.ErrorIs(t, err, tc.errVector)
+			} else {
+				require.Nil(t, err)
+			}
+
+			require.Len(t, m.repo.CapturedPuts, tc.wantPuts)
+			if tc.wantPuts == 1 {
+				assert.Equal(t, tc.wantVector, putVec)
+			}
+			m.repo.AssertNumberOfCalls(t, "Object", 1)
+
+			if tc.ref2vec {
+				require.Len(t, handed, 2, "provider must see the new reference list")
+				assert.Equal(t, beacon1, handed[0].Beacon)
+				assert.Equal(t, beacon2, handed[1].Beacon)
+				m.modulesProvider.AssertNumberOfCalls(t, "UpdateVector", 1)
+			} else {
+				m.modulesProvider.AssertNotCalled(t, "UpdateVector", mock.Anything, mock.Anything)
+			}
 		})
 	}
 }
