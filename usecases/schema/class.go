@@ -304,18 +304,16 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
 	}
-	missing := got.MissingHomeNodes(h.membership.StorageCandidates())
-	present := slices.DeleteFunc(slices.Clone(got.HomeNodes), func(node string) bool {
-		return slices.Contains(missing, node)
-	})
-	if int64(len(present)) < factor {
+	candidates := h.membership.StorageCandidates()
+	placed := got.PlacementNodes(candidates, int(factor))
+	missing := got.MissingHomeNodes(candidates)
+	if int64(len(placed)) < factor {
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
 			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
 				"replication factor %d; placement resumes when the others rejoin, or an administrator must "+
 				"replace them in its home_nodes",
-			len(present), len(got.HomeNodes), factor))
+			len(placed), len(got.HomeNodes), factor))
 	}
-	placed := present[:factor]
 	if !slices.Equal(placed, got.HomeNodes[:factor]) {
 		logger.WithField("home_nodes", missing).Warnf(
 			"placing shards on the other home nodes: %d home node(s) of the namespace are not storage candidates",
