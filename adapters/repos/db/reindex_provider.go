@@ -994,7 +994,8 @@ func (p *ReindexProvider) failUnit(
 
 const recorderRetryMaxBackoff = time.Minute
 
-// recordOutcome keeps the worker's slot while it retries, because a RAFT recorder error would fail any other unit too.
+// recordOutcome retries write until it lands (true), the FSM rejects it for good, or ctx ends (false).
+// The worker keeps its slot meanwhile, because a recorder error comes from RAFT and would fail any other unit too.
 func (p *ReindexProvider) recordOutcome(ctx context.Context, logger logrus.FieldLogger, what string, write func() error) (recorded bool) {
 	for backoff := 200 * time.Millisecond; ; backoff = min(2*backoff, recorderRetryMaxBackoff) {
 		err := write()
@@ -1697,7 +1698,7 @@ func (p *ReindexProvider) OnTaskCompleted(task *distributedtask.Task) error {
 	// scheduler tick fires OnTaskCompleted).
 	ctx := p.serverCtx
 	if err := p.flipSemanticMigrationSchema(ctx, api.MigrationRun{Namespace: task.Namespace, ID: task.ID, Version: task.Version}, payload, logger); err != nil {
-		// Another node's flip finalized the run when the schema already shows the target.
+		// A flip error counts as done once the schema shows the target, because another node's flip or this node's own landed the run.
 		if ReindexRunLanded(p.schemaManager.ReadOnlyClass(payload.Collection), payload.MigrationType,
 			payload.TargetTokenization, payload.Properties) {
 			logger.Debugf("reindex provider: task-completion: schema flip refused, schema already at target: %v", err)

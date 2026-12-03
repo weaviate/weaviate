@@ -1069,7 +1069,6 @@ func dumpAllContainerLogs(ctx context.Context, t *testing.T, compose *docker.Doc
 	}
 }
 
-// findTask retrieves a specific task by ID from the REST API.
 func completedUnits(task *models.DistributedTask) int64 {
 	if task.UnitSummary == nil {
 		return 0
@@ -1077,6 +1076,7 @@ func completedUnits(task *models.DistributedTask) int64 {
 	return task.UnitSummary.Counts["COMPLETED"]
 }
 
+// findTask retrieves a specific task by ID from the REST API.
 func findTask(t *testing.T, restURI, taskID string) *models.DistributedTask {
 	t.Helper()
 

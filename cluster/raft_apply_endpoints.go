@@ -51,7 +51,8 @@ func (s *Raft) UpdateClass(ctx context.Context, cls *models.Class, _ *sharding.S
 	return s.updateClass(ctx, cls, append([]string{field}, more...))
 }
 
-// Only the REST update and drop-vector replace the class. Drop-vector's class comes from a local read, so it can revert newer fields.
+// Only the REST update and drop-vector's marker and finalizer replace the class. The finalizer
+// builds its class from a local read, so it can revert fields changed since that read.
 func (s *Raft) ReplaceClass(ctx context.Context, cls *models.Class, _ *sharding.State) (uint64, error) {
 	return s.updateClass(ctx, cls, nil)
 }

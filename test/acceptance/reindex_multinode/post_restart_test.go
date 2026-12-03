@@ -87,9 +87,9 @@ func TestMultiNode_PostRestartMigration_NoStallPlateau(t *testing.T) {
 		`{"tokenization":"word"}`)
 	t.Logf("submitted post-restart task: %s", taskID)
 
-	// Track the longest stretch of time the task spent at a
-	// non-terminal fractional progress without making forward
-	// movement. If the task's max-progress doesn't change for
+	// Track the longest stretch of time the task's unit totals per
+	// status stayed unchanged while the task was not terminal. If the
+	// totals don't change for
 	// `plateauBudget`, the plateau-persists regression has hit;
 	// fail the test BEFORE the outer Eventually's overall budget
 	// runs out so the error message points at the right cause.

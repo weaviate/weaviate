@@ -35,7 +35,8 @@
 //
 // # Unit assignment
 //
-// A unit starts on the node its [UnitSpec].Node names. [Manager.UpdateUnitProgress] binds a unit submitted without a node.
+// A unit starts on the node its [UnitSpec].Node names. One submitted without a node runs on every
+// node until the first node to report its progress or completion claims it.
 //
 // # Failure semantics
 //

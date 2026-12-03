@@ -110,8 +110,8 @@ func (m *Manager) markWithLock(namespace, taskID string) *taskChange {
 	return change
 }
 
-// UpdateTaskCopy costs time proportional to the entries changed since the last call.
-// Any other copy gets a full copy, so the change log serves one consumer, the scheduler.
+// UpdateTaskCopy brings c up to date, in time proportional to the changes since the last call when c is the copy
+// that call updated. Any other copy gets a full copy, so the change log serves one consumer, the scheduler.
 func (m *Manager) UpdateTaskCopy(c *TaskCopy) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -146,7 +146,7 @@ func (m *Manager) UpdateTaskCopy(c *TaskCopy) error {
 	return nil
 }
 
-// changedGroupsOf needs no group for a removed unit, because forgetGroups marks the group of each unit it removes.
+// changedGroupsOf needs no group for a removed unit, because the apply that calls forgetGroups marks the removed units' groups.
 func changedGroupsOf(changed *changedGroups, src *Task, change *taskChange) {
 	if change.taskLevel {
 		changed.all = true
@@ -1336,7 +1336,7 @@ type listTaskHeadersResponse struct {
 	Tasks map[string][]taskHeaderEntry `json:"tasks"`
 }
 
-// ListTaskHeadersPayload answers the header query, whose size follows the tasks and groups, not the units.
+// ListTaskHeadersPayload answers the header query with each task minus its units, plus its group names and unit summary.
 func (m *Manager) ListTaskHeadersPayload() ([]byte, error) {
 	response := listTaskHeadersResponse{Tasks: map[string][]taskHeaderEntry{}}
 	func() {

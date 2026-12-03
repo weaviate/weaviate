@@ -783,8 +783,8 @@ run on the property is `SWAPPING`. Class-wide
 **`ReindexProvider`** ([`reindex_provider.go`](../adapters/repos/db/reindex_provider.go))
 — the DTM `UnitAwareProvider` implementation. Lifecycle hooks:
 
-- `StartTask` → per-node bootstrap. Unmarshals the payload, identifies
-  this node's local units, hands them to `processUnits`. Bounded
+- `StartTask` → per-node bootstrap. Reads the payload decoded at apply (`ReindexHeaderOf`), picks
+  this node's units from `task.Units` by `NodeID`, hands them to `processUnits`. Bounded
   concurrency via `ConcurrencyLimiter`.
 - `processOneUnit` → per-(unit, shard) bootstrap. Constructs the
   strategy instance(s) at the submission's task version, writes the
