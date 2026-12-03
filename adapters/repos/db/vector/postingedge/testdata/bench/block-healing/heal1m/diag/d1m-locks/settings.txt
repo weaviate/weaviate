@@ -1,0 +1,11 @@
+label d1m-locks
+vectors 0
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/postingedge-locks.test
+blockprofilerate 100000
+mutexprofilefraction 10
+heal workers default
+heal holds unset
+points 1
+iostat disk disk0
+index /Volumes/v40bench/heal1m/diag-d1m-locks
+sample 1500 20

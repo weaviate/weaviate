@@ -1,0 +1,10 @@
+built 2026-12-03 08:26:44 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/locksnight4
+bb5121c49b postingedge: the per-posting locks over what the night tree adds to the healing
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  9b47f4265e5bce7fda76d1de0465fdaa bench_heal1m_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  9b4567e57ace1f91f92f358759262f26 bench_heal1m_heal_test.go

@@ -1,0 +1,13 @@
+built 2026-12-03 08:26:44 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/locksnight4
+bb5121c49b postingedge: the per-posting locks over what the night tree adds to the healing
+== 2026-12-03 10:00:48 d1m-locks: grow with the queries, n=0, timed healing, profiles 1
+time 3095, test 3100
+10:25:48 sample of 3100 for 20 s
+== 2026-12-03 10:28:15 d1m-locks grow exit 0
+== 2026-12-03 10:28:22 d1m-locks: points
+== 2026-12-03 10:28:41 d1m-locks points exit 0
+    bench_heal1m_test.go:1761: recall 0.95: ef 22, recall 0.9501, 19.38 loads a query, p50 1.80 ms, p99 11.85
+    bench_heal1m_test.go:1761: recall 0.99: ef 285, recall 0.9900, 105.17 loads a query, p50 8.88 ms, p99 46.43
+--- PASS: TestHeal1MPoints (18.76s)
+PASS
+index: 7.04 GB

@@ -1,0 +1,19 @@
+| 1M | cerrojos | diagnóstico de hoy |
+|---|---:|---:|
+| asentado, s | 1643 | 2065 |
+|   veces el límite de 322.7 s | 5.09 | 6.40 |
+| inserts/s | 596.5 | 474.6 |
+| CPU por vector, ms | 9.29 | 8.30 |
+| núcleos | 5.54 | 3.94 |
+| espera de p.mu | 16.1 % | 42.3 % |
+|   de ella, la lectura | 16.1 % | 38.5 % |
+| espera por franjas | 0.2 % | 0.0 % |
+| espera del cerrojo del sanado | 1.6 % | 0.0 % |
+
+| calidad | cerrojos | noche (el diagnóstico no la mide) |
+|---|---:|---:|
+| cargas a 0.95 | 19.38 | 20.31 |
+| cargas a 0.99 | 105.17 | 90.47 |
+| recall a ef 160 | 0.9860 | 0.9877 |
+
+Regla de corte (asentado < 1 000 s): no se cumple, 1643 s.

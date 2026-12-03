@@ -10187,6 +10187,49 @@ No la lancé. Preparar el guardián (`heal1m/diag/d1m-locks.sh`: no empieza pasa
 - **Antes,** la caché de Go borrada, a las 10:00:36: quedaron 22 GiB libres.
 - **Lanzada a las 10:00:48** (`heal1m/diag/d1m-locks2.sh`), con el binario `postingedge-locks.test` (`bb5121c49b`, de antes del arreglo del volcado, igual que el de `d1m`).
 
+#### Los cerrojos por posting a 1M: el asentado baja un 20 %, de 2 065 a 1 643 s, y la espera de la lectura de `p.mu`, de 38.5 % a 16.1 %. No cumplen la regla de calidad pre-registrada, ni la de corte del usuario (3 de diciembre, corrida de 10:00:48 a 10:28:54, escrito a las 10:31)
+
+| 1M, prototipo | cerrojos | diagnóstico de hoy (`d1m`) |
+|---|---:|---:|
+| asentado, s | 1 643 | 2 065 |
+| veces el límite de 322.7 s | 5.09 | 6.40 |
+| inserts por segundo | 596.5 | 474.6 |
+| CPU por vector, ms | 9.29 | 8.30 |
+| núcleos | 5.54 | 3.94 |
+| espera de `p.mu` (lectura más escritura) | 16.1 % | 42.3 % |
+| de ella, la lectura | 16.1 % | 38.5 % |
+| espera por franjas (`waitPostingLocks`) | 0.2 % | — |
+| espera del cerrojo del sanado (`waitHealMu`) | 1.6 % | — |
+| espera de `writeMu` | 9.1 % | 8.2 % |
+| calcular con la lectura tomada | 20.0 % | 14.4 % |
+| todas las esperas de cerrojo | 33.2 % | 53.1 % |
+
+| calidad (paso de puntos) | cerrojos | noche (`night/heal`; `d1m` no la mide) |
+|---|---:|---:|
+| cargas a 0.95 | 19.38 (ef 22) | 20.31 |
+| cargas a 0.99 | 105.17 (ef 285) | 90.47 |
+| recall a ef 160 | 0.9860 | 0.9877 |
+
+**Contra lo pre-registrado:**
+- **El tiempo cumple:**
+  - el asentado baja un 20.4 %, y la regla pedía un 15 %;
+  - los inserts por segundo suben un 25.7 %, dentro de lo esperado (del 20 al 50 %);
+  - la espera de la lectura baja a 16.1 %; esperaba menos de 15 %, así que queda justo por encima.
+- **La calidad no cumple:**
+  - el recall a ef 160 baja 0.0017, y la regla admitía ±0.0010;
+  - las cargas a 0.95 bajan un 4.6 %: mejor, pero fuera de los ±2 %.
+  - Las cargas a 0.99 suben un 16.2 %. Son las que más saltan entre crecimientos del mismo código: en la base, de 65.53 a 76.54.
+  - Es una sola tirada de cada uno. El algoritmo no cambia, pero el orden en que se aplican los bloques sí.
+- **Por la regla como está escrita, el cambio no vale:** el tiempo baja lo pedido, pero la calidad no queda dentro del ruido pre-registrado.
+- **La CPU por vector sube un 11.9 %** con 1.6 núcleos más ocupados: hay más trabajo en paralelo, y no todo es útil.
+- **La regla de corte del usuario (asentado por debajo de 1 000 s) no se cumple:** 1 643 s.
+
+**Ruido:**
+- el teclado o el ratón se usaron en el arranque (a las 10:00:48, 37 s antes) y al final: a las 10:27:53 y a las 10:28:24, en los últimos 22 s del crecimiento y durante el paso de puntos. Una de 56 muestras de 30 s cae dentro del crecimiento.
+- Las queries durante la ingesta: p99 de 11.18 ms en el último décimo, frente a 9.51 en `d1m`.
+
+**Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-locks/` (informe, perfiles, resultado, puntos, el registro del teclado, el guion y el lector del resumen).
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
