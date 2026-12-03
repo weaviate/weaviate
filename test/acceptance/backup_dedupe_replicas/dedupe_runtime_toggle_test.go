@@ -43,42 +43,44 @@ func writeDedupeRuntimeOverride(ctx context.Context, t *testing.T, container tes
 	require.Equal(t, 0, exitCode)
 }
 
-// awaitDedupeGate retries dedupe creates with fresh IDs until the gate answers wantOn; returns the accepted backup's ID.
-func awaitDedupeGate(t *testing.T, className, idPrefix string, wantOn bool) string {
+// probeDedupeGate sends one dedupe create and reports whether the gate let it through; a busy refusal counts, since the slot is taken after the gate.
+func probeDedupeGate(t *testing.T, className, backupID string) bool {
+	t.Helper()
+	_, err := helper.CreateBackup(t, dedupeBackupConfig(), className, "filesystem", backupID)
+	if err == nil {
+		helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithDeadline(time.Minute))
+		return true
+	}
+	var uerr *backups.BackupsCreateUnprocessableEntity
+	require.True(t, errors.As(err, &uerr), "want 422 or success, got %T: %v", err, err)
+	msg := errorMessages(uerr.Payload)
+	if strings.Contains(msg, "already in progress") {
+		return true
+	}
+	require.Contains(t, msg, dedupeRuntimeKey, "422 for another reason: %s", msg)
+	return false
+}
+
+// awaitDedupeGate probes until the gate reflects a reloaded runtime override.
+func awaitDedupeGate(t *testing.T, className, idPrefix string, wantOn bool) {
 	t.Helper()
 	deadline := time.Now().Add(time.Minute)
 	for attempt := 0; time.Now().Before(deadline); attempt++ {
-		backupID := fmt.Sprintf("%s-%d", idPrefix, attempt)
-		_, err := helper.CreateBackup(t, dedupeBackupConfig(), className, "filesystem", backupID)
-		if err == nil {
-			helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithDeadline(time.Minute))
-			if wantOn {
-				return backupID
-			}
-			continue
-		}
-		var uerr *backups.BackupsCreateUnprocessableEntity
-		require.True(t, errors.As(err, &uerr), "want 422 or success, got %T: %v", err, err)
-		msg := errorMessages(uerr.Payload)
-		require.Contains(t, msg, dedupeRuntimeKey, "422 for another reason: %s", msg)
-		if !wantOn {
-			return ""
+		if probeDedupeGate(t, className, fmt.Sprintf("%s-%d", idPrefix, attempt)) == wantOn {
+			return
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	t.Fatalf("dedupe gate never turned on=%v", wantOn)
-	return ""
 }
 
-// TestBackupDedupeRuntimeToggle proves backup_dedupe_enabled flips the dedupe gate without a restart and never gates restores.
-func TestBackupDedupeRuntimeToggle(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().
+// startRuntimeToggleNode starts one licensed node that reloads runtime overrides every second; envFlag "" leaves BACKUP_DEDUPE_ENABLED unset.
+func startRuntimeToggleNode(ctx context.Context, t *testing.T, envFlag string) (*docker.DockerCompose, testcontainers.Container) {
+	t.Helper()
+	builder := docker.New().
 		WithBackendFilesystem().
 		WithWeaviate().
 		WithWeaviateLicense().
-		WithWeaviateEnv("BACKUP_DEDUPE_ENABLED", "true").
 		WithWeaviateEnv("RUNTIME_OVERRIDES_ENABLED", "true").
 		WithWeaviateEnv("RUNTIME_OVERRIDES_PATH", dedupeRuntimeOverridePath).
 		WithWeaviateEnv("RUNTIME_OVERRIDES_LOAD_INTERVAL", "1s").
@@ -86,16 +88,45 @@ func TestBackupDedupeRuntimeToggle(t *testing.T) {
 			Reader:            strings.NewReader(""),
 			ContainerFilePath: dedupeRuntimeOverridePath,
 			FileMode:          0o644,
-		}).
-		Start(ctx)
+		})
+	if envFlag != "" {
+		builder = builder.WithWeaviateEnv("BACKUP_DEDUPE_ENABLED", envFlag)
+	}
+	compose, err := builder.Start(ctx)
 	require.NoError(t, err)
+	return compose, compose.GetWeaviateNode(1).Container()
+}
+
+// TestBackupDedupeRuntimeEnableFromDisabledStartup proves a licensed node started with the flag off can run a dedupe backup once the override turns it on.
+func TestBackupDedupeRuntimeEnableFromDisabledStartup(t *testing.T) {
+	ctx := context.Background()
+	compose, container := startRuntimeToggleNode(ctx, t, "")
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
+	helper.SetupClient(compose.GetWeaviate().URI())
+	defer helper.ResetClient()
+
+	const className = "RuntimeEnableArticles"
+	helper.CreateClass(t, &models.Class{Class: className, Vectorizer: "none"})
+	defer helper.DeleteClass(t, className)
+
+	require.False(t, probeDedupeGate(t, className, "startup-off"))
+
+	writeDedupeRuntimeOverride(ctx, t, container, dedupeRuntimeKey+": true")
+	awaitDedupeGate(t, className, "runtime-on", true)
+}
+
+// TestBackupDedupeRuntimeToggle proves backup_dedupe_enabled flips the dedupe gate without a restart and never gates restores.
+func TestBackupDedupeRuntimeToggle(t *testing.T) {
+	ctx := context.Background()
+	compose, container := startRuntimeToggleNode(ctx, t, "true")
 	defer func() {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
 
 	helper.SetupClient(compose.GetWeaviate().URI())
 	defer helper.ResetClient()
-	container := compose.GetWeaviateNode(1).Container()
 
 	const className = "RuntimeToggleArticles"
 	helper.CreateClass(t, &models.Class{
@@ -115,9 +146,11 @@ func TestBackupDedupeRuntimeToggle(t *testing.T) {
 		}))
 	}
 
-	var envOnBackup string
+	const envOnBackup = "env-on"
 	t.Run("env value applies with no override", func(t *testing.T) {
-		envOnBackup = awaitDedupeGate(t, className, "env-on", true)
+		_, err := helper.CreateBackup(t, dedupeBackupConfig(), className, "filesystem", envOnBackup)
+		require.NoError(t, err)
+		helper.ExpectBackupEventuallyCreated(t, envOnBackup, "filesystem", nil, helper.WithDeadline(time.Minute))
 	})
 
 	t.Run("override turns it off", func(t *testing.T) {
@@ -126,7 +159,6 @@ func TestBackupDedupeRuntimeToggle(t *testing.T) {
 	})
 
 	t.Run("restore is not gated while off", func(t *testing.T) {
-		require.NotEmpty(t, envOnBackup)
 		helper.DeleteClass(t, className)
 		_, err := helper.RestoreBackup(t, helper.DefaultRestoreConfig(), className, "filesystem", envOnBackup, nil, false)
 		require.NoError(t, err)
