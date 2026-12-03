@@ -1294,6 +1294,7 @@ type taskHeaderEntry struct {
 }
 
 type UnitSummary struct {
+	// Groups gives the reindex status (added later in this stack) the tenant total of a copy without units.
 	Groups int                `json:"groups"`
 	Counts map[UnitStatus]int `json:"counts"`
 }

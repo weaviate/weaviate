@@ -30,9 +30,6 @@ type DistributedTaskUnitSummary struct {
 
 	// The number of units per unit status.
 	Counts map[string]int64 `json:"counts,omitempty"`
-
-	// The number of unit groups (tenants) the task has.
-	Groups int64 `json:"groups,omitempty"`
 }
 
 // Validate validates this distributed task unit summary

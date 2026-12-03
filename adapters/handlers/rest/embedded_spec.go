@@ -9281,10 +9281,6 @@ func init() {
           "additionalProperties": {
             "type": "integer"
           }
-        },
-        "groups": {
-          "description": "The number of unit groups (tenants) the task has.",
-          "type": "integer"
         }
       }
     },
@@ -22194,10 +22190,6 @@ func init() {
           "additionalProperties": {
             "type": "integer"
           }
-        },
-        "groups": {
-          "description": "The number of unit groups (tenants) the task has.",
-          "type": "integer"
         }
       }
     },

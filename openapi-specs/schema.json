@@ -2864,10 +2864,6 @@
       "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "groups": {
-          "description": "The number of unit groups (tenants) the task has.",
-          "type": "integer"
-        },
         "counts": {
           "description": "The number of units per unit status.",
           "type": "object",

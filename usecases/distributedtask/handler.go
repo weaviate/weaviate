@@ -188,7 +188,7 @@ func mapSummary(s *distributedtask.UnitSummary) *models.DistributedTaskUnitSumma
 	for status, n := range s.Counts {
 		counts[string(status)] = int64(n)
 	}
-	return &models.DistributedTaskUnitSummary{Groups: int64(s.Groups), Counts: counts}
+	return &models.DistributedTaskUnitSummary{Counts: counts}
 }
 
 // optionalDateTime nils out a zero time so the JSON response omits it — a

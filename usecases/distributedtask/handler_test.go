@@ -105,7 +105,7 @@ func TestHandler_ListTasks(t *testing.T) {
 				StartedAt: strfmt.DateTime(anHourGo),
 				Payload:   map[string]interface{}{},
 				UnitSummary: &models.DistributedTaskUnitSummary{
-					Groups: 1, Counts: map[string]int64{"PENDING": 1, "IN_PROGRESS": 1, "COMPLETED": 1, "FAILED": 0},
+					Counts: map[string]int64{"PENDING": 1, "IN_PROGRESS": 1, "COMPLETED": 1, "FAILED": 0},
 				},
 			},
 			wantJSON: `"unitSummary":{"counts":{`,
