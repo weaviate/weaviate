@@ -34,6 +34,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("databricksToken", 0, nullLogger())
 		ctxWithValue := context.WithValue(context.Background(),
@@ -55,6 +56,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("databricksToken", 0, nullLogger())
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Databricks-Endpoint", []string{server.URL})
@@ -75,6 +77,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("databricksToken", 0, nullLogger())
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Databricks-Endpoint", []string{server.URL})
@@ -90,6 +93,7 @@ func TestClient(t *testing.T) {
 	t.Run("when Databricks token is passed using X-Databricks-Token header", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
@@ -114,6 +118,7 @@ func TestClient(t *testing.T) {
 	t.Run("when Databricks token is empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
@@ -130,6 +135,7 @@ func TestClient(t *testing.T) {
 	t.Run("when X-Databricks-Token header is passed but empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
@@ -189,6 +195,7 @@ func TestClient(t *testing.T) {
 		userAgent := "weaviate+spark_connector"
 		server := httptest.NewServer(&fakeHandler{t: t, userAgent: userAgent})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),

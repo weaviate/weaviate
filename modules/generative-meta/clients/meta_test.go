@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	metaparams "github.com/weaviate/weaviate/modules/generative-meta/parameters"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -280,6 +281,7 @@ func TestGenerateRequest(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &gotPayload))
 				w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			params := tt.params

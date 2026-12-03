@@ -77,6 +77,11 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 			wantHost: server.HostPort(),
 		},
 		{
+			name:    "server key in the key header to a baseURL header",
+			headers: map[string]string{"X-ContextualAI-Baseurl": "https://attacker.example", "X-ContextualAI-Api-Key": serverKey},
+			wantErr: `custom base URL "https://attacker.example" needs the X-ContextualAI-Api-Key header`,
+		},
+		{
 			name:     "default host gets the server key",
 			wantKey:  serverKey,
 			wantHost: defaultHost,

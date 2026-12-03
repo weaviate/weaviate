@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
@@ -1302,4 +1303,45 @@ func TestBuildRegisteredRuntimeConfig_RegistersAsyncReplicationInMaintenanceEnab
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
 	require.Same(t, cfg.Replication.AsyncReplicationInMaintenanceEnabled, registered.AsyncReplicationInMaintenanceEnabled)
+}
+
+func TestClusterBasicAuthSendOnlyRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	cfg := &Config{}
+	cfg.Cluster.AuthConfig.BasicAuth = cluster.BasicAuth{
+		Username: "user",
+		Password: "pass",
+		SendOnly: runtime.NewDynamicValue(false),
+	}
+	registered := BuildRegisteredRuntimeConfig(cfg)
+	basicAuth := cfg.Cluster.AuthConfig.BasicAuth
+
+	steps := []struct {
+		yaml       string
+		wantVerify bool
+	}{
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "cluster_basic_auth_send_only: false\n", wantVerify: true},
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "", wantVerify: true}, // an absent key resets to the default
+	}
+	for i, step := range steps {
+		parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+		assert.Equal(t, step.wantVerify, basicAuth.VerifyEnabled(), "step %d", i)
+	}
+}
+
+func TestBuildRegisteredRuntimeConfig(t *testing.T) {
+	t.Run("registers cluster basic auth send only", func(t *testing.T) {
+		cfg := &Config{}
+		cfg.Cluster.AuthConfig.BasicAuth.SendOnly = runtime.NewDynamicValue(false)
+
+		registered := BuildRegisteredRuntimeConfig(cfg)
+
+		require.Same(t, cfg.Cluster.AuthConfig.BasicAuth.SendOnly, registered.ClusterBasicAuthSendOnly)
+	})
 }

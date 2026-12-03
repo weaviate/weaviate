@@ -100,6 +100,10 @@ func (v *databricks) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 	if err != nil {
 		return nil, errors.Wrapf(err, "Databricks Token")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Databricks-Token", oaiUrl,
+		[]string{v.databricksToken}); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey))
 	req.Header.Add("Content-Type", "application/json")
 	if userAgent := modulecomponents.GetValueFromContext(ctx, "X-Databricks-User-Agent"); userAgent != "" {

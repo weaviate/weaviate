@@ -34,6 +34,7 @@ func TestClient(t *testing.T) {
 	t.Run("when embedding text and image", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 
 		expected := &modulecomponents.VectorizationCLIPResult[[]float32]{
@@ -53,6 +54,7 @@ func TestClient(t *testing.T) {
 		handler := &fakeHandler{t: t}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 
 		_, err := c.VectorizeQuery(context.Background(), []string{"a query"},
@@ -68,6 +70,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
@@ -83,6 +86,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the server returns an error", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t, serverError: "api_key_invalid"})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 
 		_, err := c.Vectorize(context.Background(), []string{"text"}, nil,
@@ -97,6 +101,7 @@ func TestClient(t *testing.T) {
 		handler := &fakeHandler{t: t}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 		ctx := context.WithValue(context.Background(),
 			"X-Twelvelabs-Api-Key", []string{"header-key"})
@@ -113,6 +118,7 @@ func TestClient(t *testing.T) {
 		handler := &fakeHandler{t: t}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 		ctx := context.WithValue(context.Background(),
 			"X-Twelvelabs-Baseurl", []string{server.URL})
@@ -129,6 +135,7 @@ func TestClient(t *testing.T) {
 	t.Run("when no API key is configured", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("", 0, nullLogger())
 
 		_, err := c.Vectorize(context.Background(), []string{"text"}, nil,

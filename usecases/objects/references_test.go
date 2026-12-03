@@ -736,6 +736,104 @@ func Test_ReferenceAdd_Ref2Vec_DroppedNamedVector(t *testing.T) {
 	assert.NotContains(t, stored.Vectors, "dropped")
 }
 
+// A mid-drop named vector is still returned by the read, but the shard rejects
+// any write carrying it, so the read-modify-write paths must leave it out.
+func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
+	t.Parallel()
+
+	parentID := strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4")
+	refID := strfmt.UUID("494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea")
+	beacon := strfmt.URI("weaviate://localhost/Paragraph/" + refID)
+
+	tests := []struct {
+		name          string
+		replace       bool
+		ref2vec       bool
+		droppedVector models.Vector
+		wantPuts      int
+	}{
+		{name: "delete, dropped vector", droppedVector: []float32{4, 5, 6}, wantPuts: 1},
+		{name: "delete, dropped multi-vector", droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 1},
+		{name: "delete with ref2vec, dropped vector", ref2vec: true, droppedVector: []float32{4, 5, 6}, wantPuts: 2},
+		{name: "delete with ref2vec, dropped multi-vector", ref2vec: true, droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 2},
+		{name: "replace, dropped vector", replace: true, droppedVector: []float32{4, 5, 6}, wantPuts: 1},
+		{name: "replace, dropped multi-vector", replace: true, droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			keptVectorizer := map[string]interface{}{"none": map[string]interface{}{}}
+			if tc.ref2vec {
+				keptVectorizer = map[string]interface{}{"ref2vec-centroid": map[string]interface{}{
+					"referenceProperties": []string{"hasParagraphs"},
+				}}
+			}
+			sch := articleSchemaForTest()
+			article := sch.Objects.Classes[1]
+			article.Vectorizer = ""
+			article.ModuleConfig = nil
+			article.VectorIndexConfig = nil
+			article.VectorConfig = map[string]models.VectorConfig{
+				"kept":      {Vectorizer: keptVectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+				"keptMulti": {Vectorizer: map[string]interface{}{"none": map[string]interface{}{}}, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+				"dropped":   {Vectorizer: map[string]interface{}{"none": map[string]interface{}{}}, VectorIndexType: "none"},
+			}
+			m := newFakeGetManager(sch)
+
+			storedVectors := models.Vectors{
+				"kept":      []float32{1, 2, 3},
+				"keptMulti": [][]float32{{1, 2}, {3, 4}},
+				"dropped":   tc.droppedVector,
+			}
+			parent := &search.Result{
+				ID:        parentID,
+				ClassName: "Article",
+				Schema: map[string]interface{}{
+					"hasParagraphs": models.MultipleRef{{Beacon: beacon}},
+				},
+				Vectors: storedVectors,
+			}
+
+			m.repo.On("Exists", "Paragraph", refID).Return(true, nil)
+			m.repo.On("Object", "Article", parentID, mock.Anything, mock.Anything, "").Return(parent, nil)
+			m.repo.On("PutObject", mock.Anything, mock.Anything).Return(nil)
+			m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(tc.ref2vec)
+			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(nil, nil)
+
+			var err *Error
+			if tc.replace {
+				err = m.UpdateObjectReferences(ctx, nil, &PutReferenceInput{
+					Class:    "Article",
+					ID:       parentID,
+					Property: "hasParagraphs",
+					Refs:     models.MultipleRef{{Beacon: beacon}},
+				}, nil, "")
+			} else {
+				err = m.DeleteObjectReference(ctx, nil, &DeleteReferenceInput{
+					Class:     "Article",
+					ID:        parentID,
+					Property:  "hasParagraphs",
+					Reference: models.SingleRef{Beacon: beacon},
+				}, nil, "")
+			}
+			require.Nil(t, err)
+
+			require.Len(t, m.repo.CapturedPuts, tc.wantPuts)
+			for _, put := range m.repo.CapturedPuts {
+				assert.NotContains(t, put.vectors, "dropped")
+				assert.NotContains(t, put.multiVectors, "dropped")
+				assert.NotContains(t, put.object.Vectors, "dropped")
+				assert.Equal(t, []float32{1, 2, 3}, put.vectors["kept"])
+				assert.Equal(t, [][]float32{{1, 2}, {3, 4}}, put.multiVectors["keptMulti"])
+			}
+			assert.Equal(t, tc.droppedVector, storedVectors["dropped"], "the read result must not be mutated")
+		})
+	}
+}
+
 func Test_ReferenceDelete_Ref2Vec(t *testing.T) {
 	t.Parallel()
 
@@ -978,6 +1076,47 @@ func TestValidateRefTargetExistenceProbesEveryTarget(t *testing.T) {
 			default:
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestFindObjectForLooksUpClasslessBeaconsInPropertyTargets(t *testing.T) {
+	id := strfmt.UUID("a0b1c2d3-1e0d-42ae-bd52-ee09cb5f31cc")
+	source := &models.Class{Class: "Article", Properties: []*models.Property{
+		{Name: "hasRef", DataType: []string{"Alpha", "Beta"}},
+		{Name: "hasSecret", DataType: []string{"Secret"}},
+	}}
+
+	tests := []struct {
+		name     string
+		property string
+		held     []string // collections holding id, in the order an id lookup returns them
+		expected string
+	}{
+		{name: "held by a property target", property: "hasRef", held: []string{"Secret", "Beta"}, expected: "Beta"},
+		{name: "held only outside the property targets", property: "hasRef", held: []string{"Secret"}},
+		{name: "held by the other property's target", property: "hasSecret", held: []string{"Beta", "Secret"}, expected: "Secret"},
+		{name: "unknown property", property: "missing", held: []string{"Beta"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeObjectFinder{}
+			var results search.Results
+			for _, class := range tt.held {
+				results = append(results, search.Result{ClassName: class, ID: id})
+			}
+			repo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", "").Return(results, nil).Once()
+
+			res, err := findObjectFor(repo, source)(context.Background(), "", tt.property, id,
+				search.SelectProperties{}, additional.Properties{}, "")
+			require.NoError(t, err)
+			if tt.expected == "" {
+				require.Nil(t, res)
+			} else {
+				require.NotNil(t, res)
+				require.Equal(t, tt.expected, res.ClassName)
+			}
+			repo.AssertExpectations(t)
 		})
 	}
 }

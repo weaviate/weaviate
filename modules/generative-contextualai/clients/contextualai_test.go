@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 const (
@@ -81,6 +82,7 @@ func TestGenerateAllResults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := createTestServer(t, tt.statusCode, tt.timeout, tt.response)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			timeout := getTestTimeout(tt.timeout)
@@ -153,6 +155,7 @@ func TestGenerateSingleResult(t *testing.T) {
 			Response: "Generated response",
 		})
 	}))
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	defer server.Close()
 
 	c := New(testAPIKey, 30*time.Second, nullLogger())
@@ -237,6 +240,7 @@ func TestAPIErrorHandling(t *testing.T) {
 				w.WriteHeader(tt.statusCode)
 				json.NewEncoder(w).Encode(tt.responseBody)
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New(testAPIKey, 30*time.Second, nullLogger())
