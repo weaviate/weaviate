@@ -105,7 +105,7 @@ func TestDeleteObject_MissingObjectOnUnreplicatedClass(t *testing.T) {
 	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
 
 	require.ErrorAs(t, err, &ErrNotFound{})
-	repo.AssertNotCalled(t, "DeleteObject", cls, id, mock.Anything)
+	repo.AssertNumberOfCalls(t, "DeleteObject", 0)
 	repo.AssertExpectations(t)
 }
 
@@ -145,7 +145,7 @@ func TestDeleteObject_UnreplicatedExistenceCheckError(t *testing.T) {
 			err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
 
 			require.ErrorAs(t, err, tt.wantErrAs)
-			repo.AssertNotCalled(t, "DeleteObject", cls, id, mock.Anything)
+			repo.AssertNumberOfCalls(t, "DeleteObject", 0)
 			repo.AssertExpectations(t)
 		})
 	}

@@ -97,7 +97,7 @@ func (m *Manager) DeleteObject(ctx context.Context,
 			return NewErrInternal("check object existence: %w", err)
 		}
 		if !exists {
-			return NewErrNotFound("object objects/%s/%s could not be found", className, id)
+			return NewErrNotFound("object %s/%s could not be found", className, id)
 		}
 	}
 
