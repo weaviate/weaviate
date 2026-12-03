@@ -10150,7 +10150,7 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
   - Lo porta el subagente, con una auditoría añadida para lo que ese árbol tiene de más: tablas de miembros, búferes, centroides guardados y precarga.
   - Después: el rojo, el paquete con `-race`, los linters y una prueba en pequeño de la invocación exacta.
 
-**El hueco de `p.failed`, arreglado, y el binario de la medida, listo** (3 de diciembre, de 08:10 a 08:30, subagente; escrito a las 08:33).
+**El hueco de `p.failed`, arreglado, y el binario de la medida, listo** (3 de diciembre, de 08:10 a 08:30, subagente; escrito a las 08:32).
 - **El rojo** (`TestPersistentHealFailedApplyStopsItsReaders`), 3 de 3. Con un apply retenido y su paso fallando al escribir el diario:
   - si el apply solo cambió listas en memoria, las dos búsquedas que esperaban sus franjas devolvieron 10 resultados y ningún error;
   - si reescribía una fila, fallaron con «no tiene lista de aristas» en vez de con el error de índice parado.
