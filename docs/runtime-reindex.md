@@ -490,10 +490,15 @@ Key types & contracts:
     properties and target that still has switched tenants: it inherits
     that run's generation and switched tenants, builds no unit for them,
     and the old task is deleted. A finished run is never taken over. A
-    run of another target is refused with `ErrTaskPartlyMigrated` (409)
-    while a failed or cancelled run on the same properties still has
-    switched tenants, because waiting for it or cancelling it cannot
-    help. Only payloads marked `ViewServed` are shaped, so a log written
+    run takes over only if its tenants cover the old run's: a full run
+    covers any run, a tenant-scoped run never covers a full one, and two
+    scoped runs compare as sets. Otherwise the old run would be deleted
+    while a tenant it failed on is never rebuilt and no longer reported.
+    A run of another target, or one that does not cover the old run's
+    tenants, is refused with `ErrTaskPartlyMigrated` (409) while a failed
+    or cancelled run on the same properties still has switched tenants,
+    because waiting for it or cancelling it cannot help. Only payloads
+    marked `ViewServed` are shaped, so a log written
     by v1.39.x replays unchanged.
   - `Units` builds the run's units from the collection's sharding state
     at the entry's log index: shards sorted by name, then replicas in
@@ -1200,16 +1205,18 @@ a way out. The exits, in the order to try them:
 
 1. **Resubmit the same target (takeover).** The new run takes over the
    partial run's generation and switched tenants, builds only what is
-   left, and finishes the migration. The old task is deleted. When
+   left, and finishes the migration. The old task is deleted. The
+   resubmit must cover the old run's tenants: the same tenants or more
+   for a scoped run, all tenants for a full one. When
    nothing is left to build, the apply finishes the takeover itself: a
    full run goes straight to `SWAPPING` and its flip lands as usual; a
    tenant-scoped run is marked `FINISHED` with the submit time as its end
    time and is compacted at once.
 2. **Then the new target.** Once the migration reads `ready`, a run of
-   another target is admitted. A different target submitted *before* that
-   is refused with `409` ("a failed or cancelled run of another target on
-   this property still has switched tenants; resubmit that target and let
-   it finish first").
+   another target is admitted. A different target, or a resubmit that
+   does not cover the old run's tenants, submitted *before* that is
+   refused with `409`; the message names the command that finishes the
+   old run.
 3. **Turn the index off** (for an enable run, or any run whose index type
    you can drop). `DELETE .../index/{indexType}` is admitted while the
    run stands when it turns off an index type that run builds: it raises

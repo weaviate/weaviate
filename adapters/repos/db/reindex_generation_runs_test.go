@@ -205,6 +205,39 @@ func TestReindexGenerationRuns_PartialRun(t *testing.T) {
 	}
 }
 
+// A run scoped to t3 never rebuilds t2, so taking the failed run over would hide t2's failure.
+func TestReindexGenerationRuns_ScopedResubmitOverPartialRun(t *testing.T) {
+	c := newGenCluster(t, genDefaultOpts(), 1)
+	c.addTenants("t1", "t2", "t3")
+	for _, tn := range []string{"t1", "t2", "t3"} {
+		c.write(tn, 3)
+	}
+	releaseT2, releaseT3 := c.holdUnitsOf("t2__"), c.holdUnitsOf("t3__")
+	id, err := c.submit(ReindexTypeRebuildSearchable, "")
+	require.NoError(t, err)
+	c.waitSwitched(id, "t1")
+	require.NoError(t, c.failUnitOf(id, "t2"))
+	c.waitStatus(id, distributedtask.TaskStatusFailed)
+	releaseT2()
+	releaseT3()
+
+	_, err = c.submit(ReindexTypeRebuildSearchable, "", "t3")
+	require.ErrorIs(t, err, distributedtask.ErrTaskPartlyMigrated)
+	require.NotNil(t, c.task(id))
+	tasks, err := c.leader().dtm.ListDistributedTasks(c.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, ReindexPartialRun(ReindexRuns(tasks[ReindexNamespace]), c.class, genProp, []string{indexTypeSearchable}))
+
+	full, err := c.submit(ReindexTypeRebuildSearchable, "")
+	require.NoError(t, err)
+	require.Nil(t, c.task(id))
+	require.Equal(t, c.generation(full), uint64(1))
+	c.waitGone(full)
+	for _, tn := range []string{"t1", "t2", "t3"} {
+		c.waitServed(tn, genProp, 1, indexTypeSearchable)
+	}
+}
+
 func TestReindexGenerationRuns_FlipWaitsForEveryView(t *testing.T) {
 	c := newGenCluster(t, genClassOpts{searchable: true, tokenization: models.PropertyTokenizationWord}, 2)
 	c.addTenants("t1")
@@ -337,18 +370,19 @@ func TestReindexGenerationRuns_EmptyTakeover(t *testing.T) {
 			},
 		},
 		{
-			name: "scoped run cancelled with its tenant switched, the takeover is done", opts: genDefaultOpts(),
-			mt: ReindexTypeRebuildSearchable, first: []string{"t1", "t2"}, resubmit: []string{"t1"},
-			want: distributedtask.TaskStatusFinished,
+			name: "scoped run cancelled with a tenant switched, the takeover builds the rest", opts: genDefaultOpts(),
+			mt: ReindexTypeRebuildSearchable, first: []string{"t1", "t2"}, resubmit: []string{"t1", "t2"},
+			want: distributedtask.TaskStatusStarted,
 			end: func(t *testing.T, c *genCluster, id string) {
 				c.waitSwitched(id, "t1")
 				require.NoError(t, c.cancel(id))
 			},
 			then: func(t *testing.T, c *genCluster, next string) {
-				task := c.task(next)
-				require.Nil(t, task.Units)
-				require.True(t, task.GroupSwapDecided("t1"))
+				require.True(t, hasUnitOn(c.task(next), "t2"))
+				c.waitStatus(next, distributedtask.TaskStatusFinished)
+				require.True(t, c.task(next).GroupSwapDecided("t1"))
 				c.waitServed("t1", genProp, 1, indexTypeSearchable)
+				c.waitServed("t2", genProp, 1, indexTypeSearchable)
 			},
 		},
 	} {

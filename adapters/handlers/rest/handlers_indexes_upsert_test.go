@@ -676,7 +676,7 @@ func TestResolveRebuildPlan(t *testing.T) {
 			class := classWith(tc.blockmax, tc.prop)
 			class.Class = "C"
 			h := &indexesHandlers{}
-			plan, err := h.resolveRebuildPlan(class, tc.prop, tc.indexType, tc.tasks, true)
+			plan, err := h.resolveRebuildPlan(class, tc.prop, tc.indexType, nil, tc.tasks, true)
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
@@ -938,10 +938,10 @@ func TestUpsertRefusedOnPartlyMigratedIndex(t *testing.T) {
 }
 
 func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
-	partial := func(props []string, mt db.ReindexMigrationType, tok, bucket string) *distributedtask.Task {
+	partial := func(props []string, mt db.ReindexMigrationType, tok, bucket string, tenants ...string) *distributedtask.Task {
 		task := buildTask(t, "P", distributedtask.TaskStatusCancelled, db.ReindexTaskPayload{
 			Collection: "C", Properties: props, MigrationType: mt, TargetTokenization: tok, BucketStrategy: bucket,
-			ViewServed: true, Generation: 1,
+			Tenants: tenants, ViewServed: true, Generation: 1,
 		}, map[string]*distributedtask.Unit{"a": {ID: "a", GroupID: "a"}, "b": {ID: "b", GroupID: "b"}})
 		task.SwapDecidedGroups = map[string]time.Time{"a": {}}
 		return task
@@ -952,6 +952,7 @@ func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 		partial *distributedtask.Task
 		plan    upsertPlan // empty: a rebuild of rebuild's index type
 		rebuild string
+		tenants []string
 		refused bool
 	}{
 		{name: "the resubmit", partial: partial([]string{"t"}, db.ReindexTypeChangeTokenization, "field", "inverted"), plan: retokenize},
@@ -968,17 +969,37 @@ func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 			name:    "a partial run over another property set",
 			partial: partial([]string{"t", "u"}, db.ReindexTypeChangeTokenizationFilterable, "field", ""), rebuild: "filterable",
 		},
+		{
+			name: "a scoped rebuild over a full partial run", refused: true, tenants: []string{"a", "b"},
+			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", ""), rebuild: "filterable",
+		},
+		{
+			name: "a scoped rebuild that does not cover the partial run's tenants", refused: true, tenants: []string{"a"},
+			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a", "b"), rebuild: "filterable",
+		},
+		{
+			name: "a scoped rebuild that covers the partial run's tenants", tenants: []string{"b", "a"},
+			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a"), rebuild: "filterable",
+		},
+		{
+			name:    "a full rebuild over a scoped partial run",
+			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a"), rebuild: "filterable",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			existing := []*distributedtask.Task{tc.partial}
 			var restRefused bool
 			payload := db.ReindexTaskPayload{
 				Collection: "C", Properties: []string{"t"}, MigrationType: tc.plan.migrationType,
-				TargetTokenization: tc.plan.targetTok, BucketStrategy: tc.plan.bucketStrategy, ViewServed: true,
+				TargetTokenization: tc.plan.targetTok, BucketStrategy: tc.plan.bucketStrategy, Tenants: tc.tenants, ViewServed: true,
 			}
 			if tc.rebuild != "" {
 				payload.MigrationType = rebuildTypes[tc.rebuild]
-				restRefused = refusePartlyMigratedRebuild("C", "t", payload.MigrationType, existing, true) != nil
+				err := refusePartlyMigratedRebuild("C", "t", payload.MigrationType, tc.tenants, existing, true)
+				if restRefused = err != nil; restRefused {
+					h, _ := db.ReindexHeaderOf(tc.partial)
+					require.ErrorContains(t, err, "finish the migration with "+db.ReindexResubmitCommand(&h.ReindexTaskPayload, "t"))
+				}
 			} else {
 				restRefused = refuseOtherThanPartialRun("C", "t", tc.plan.targetTok, tc.plan, existing, true) != ""
 			}
@@ -1025,7 +1046,7 @@ func TestDropAndReAddAfterALandedRun(t *testing.T) {
 			require.NoError(t, db.ReindexDetector{}.CheckPropertyUpdate("C", "p", "", tasks), "the drop")
 			tc.drop(p)
 			require.NoError(t, db.ReindexDetector{}.CheckPropertyUpdate("C", "p", "", tasks), "a change after the drop")
-			_, err := (&indexesHandlers{}).resolveRebuildPlan(class, p, "filterable", tasks, true)
+			_, err := (&indexesHandlers{}).resolveRebuildPlan(class, p, "filterable", nil, tasks, true)
 			require.NotErrorIs(t, err, errRebuildPropertyPartlyMigrated)
 			plan, err := resolveUpsertPlan(class, "C", p, tc.idx, tc.readd, tasks, true)
 			require.NoError(t, err)

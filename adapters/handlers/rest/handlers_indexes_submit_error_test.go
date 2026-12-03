@@ -72,8 +72,9 @@ func TestMapSubmitTaskError(t *testing.T) {
 		{"no shards", distributedtask.NewHasNoUnitsError("C"), true, http.StatusBadRequest, "collection has no shards"},
 		{"collection gone", distributedtask.NewCollectionGoneError("C"), true, http.StatusConflict, `collection "C" was deleted while the reindex was submitted`},
 		{
-			"another target partly migrated", distributedtask.NewTaskPartlyMigratedError("C"), true, http.StatusConflict,
-			"a failed or cancelled run of another target on this property still has switched tenants; resubmit that target and let it finish first",
+			"partly migrated by an uncovered run", distributedtask.NewTaskPartlyMigratedError("C"), true, http.StatusConflict,
+			"a failed or cancelled run on this property still has switched tenants, and this request does not cover " +
+				"its target and tenants; resubmit that run and let it finish first",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

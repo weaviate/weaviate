@@ -170,7 +170,7 @@ func (h *indexesHandlers) rebuildIndex(params schema.SchemaObjectsIndexRebuildPa
 		return resp
 	}
 
-	plan, err := h.resolveRebuildPlan(class, prop, indexType, reindexTasks, h.mayReadTenants(ctx, principal, collection))
+	plan, err := h.resolveRebuildPlan(class, prop, indexType, params.Tenants, reindexTasks, h.mayReadTenants(ctx, principal, collection))
 	if errors.Is(err, errRebuildPropertyPartlyMigrated) {
 		return jsonResponder(http.StatusConflict, errorResponse(principal, err.Error()))
 	}
@@ -597,9 +597,9 @@ var errRebuildPropertyPartlyMigrated = errors.New("cannot rebuild an index of a 
 // resolveRebuildPlan validates the rebuild preconditions for the internal
 // index-type token and returns the repair/rebuild migration to submit.
 func (h *indexesHandlers) resolveRebuildPlan(class *models.Class, prop *models.Property, indexType string,
-	reindexTasks []*distributedtask.Task, tenantCounts bool,
+	tenants []string, reindexTasks []*distributedtask.Task, tenantCounts bool,
 ) (upsertPlan, error) {
-	if err := refusePartlyMigratedRebuild(class.Class, prop.Name, rebuildTypes[indexType], reindexTasks, tenantCounts); err != nil {
+	if err := refusePartlyMigratedRebuild(class.Class, prop.Name, rebuildTypes[indexType], tenants, reindexTasks, tenantCounts); err != nil {
 		return upsertPlan{}, err
 	}
 	switch indexType {
@@ -641,10 +641,10 @@ var rebuildTypes = map[string]db.ReindexMigrationType{
 	"rangeable":  db.ReindexTypeRepairRangeable,
 }
 
-func refusePartlyMigratedRebuild(collection, propName string, mt db.ReindexMigrationType, reindexTasks []*distributedtask.Task,
-	tenantCounts bool,
+func refusePartlyMigratedRebuild(collection, propName string, mt db.ReindexMigrationType, tenants []string,
+	reindexTasks []*distributedtask.Task, tenantCounts bool,
 ) error {
-	payload := db.ReindexTaskPayload{MigrationType: mt, Collection: collection, Properties: []string{propName}}
+	payload := db.ReindexTaskPayload{MigrationType: mt, Collection: collection, Properties: []string{propName}, Tenants: tenants}
 	if msg := db.ReindexAdmissionConflict(payload, reindexTasks, tenantCounts); msg != "" {
 		return fmt.Errorf("%w: %s", errRebuildPropertyPartlyMigrated, msg)
 	}
@@ -791,8 +791,8 @@ func (h *indexesHandlers) mapSubmitTaskError(ctx context.Context, principal *mod
 	}
 	if errors.Is(err, distributedtask.ErrTaskPartlyMigrated) {
 		return jsonResponder(http.StatusConflict, errorResponse(principal,
-			"a failed or cancelled run of another target on this property still has switched tenants; "+
-				"resubmit that target and let it finish first"))
+			"a failed or cancelled run on this property still has switched tenants, and this request does not cover "+
+				"its target and tenants; resubmit that run and let it finish first"))
 	}
 	if errors.Is(err, distributedtask.ErrTaskBlockedByReplicaMovement) {
 		return jsonResponder(http.StatusConflict, errorResponse(principal,

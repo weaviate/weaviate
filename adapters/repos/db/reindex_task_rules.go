@@ -64,8 +64,31 @@ type admission struct {
 	kept, conflict   *distributedtask.Task
 }
 
+// A run may take over a partial run only if it covers that run's whole scope: the taken-over
+// run is deleted, so a tenant it failed on but the new run never rebuilds would be reported nowhere.
 func reindexAdmission(h ReindexTaskHeader, existing []*distributedtask.Task) admission {
 	var a admission
+	var scope map[string]struct{}
+	covers := func(tenants []string) bool {
+		if len(h.Tenants) == 0 {
+			return true
+		}
+		if len(tenants) == 0 {
+			return false
+		}
+		if scope == nil {
+			scope = make(map[string]struct{}, len(h.Tenants))
+			for _, t := range h.Tenants {
+				scope[t] = struct{}{}
+			}
+		}
+		for _, t := range tenants {
+			if _, ok := scope[t]; !ok {
+				return false
+			}
+		}
+		return true
+	}
 	for _, other := range existing {
 		oh, ok := ReindexHeaderOf(other)
 		if !ok || oh.Generation == 0 || !sameReindexProperties(oh, h) {
@@ -74,7 +97,7 @@ func reindexAdmission(h ReindexTaskHeader, existing []*distributedtask.Task) adm
 		a.highest = max(a.highest, oh.Generation)
 		switch {
 		case !ReindexLeftPartial(other):
-		case !sameReindexTarget(oh.ReindexTaskPayload, h.ReindexTaskPayload):
+		case !sameReindexTarget(oh.ReindexTaskPayload, h.ReindexTaskPayload) || !covers(oh.Tenants):
 			if a.conflict == nil || other.Version > a.conflict.Version {
 				a.conflict = other
 			}

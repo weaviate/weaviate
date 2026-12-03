@@ -55,6 +55,10 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 		p.Tenants = []string{"t1"}
 		return p
 	}
+	scoped := func(p ReindexTaskPayload, tenants ...string) ReindexTaskPayload {
+		p.Tenants = tenants
+		return p
+	}
 
 	for _, tc := range []struct {
 		name     string
@@ -113,6 +117,34 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 			submit:       titleTo(word, 0),
 			wantGen:      2,
 			wantSwitched: []string{"t1", "t2"},
+			wantGone:     []string{"old"},
+		},
+		{
+			name:     "a scoped resubmit of a full partial run is refused",
+			existing: []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, titleTo(word, 2), "t1")},
+			submit:   scoped(titleTo(word, 0), "t1", "t2"),
+			wantErr:  distributedtask.ErrTaskPartlyMigrated,
+		},
+		{
+			name:     "a scoped resubmit that does not cover the partial run's tenants is refused",
+			existing: []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusFailed, scoped(titleTo(word, 2), "t1", "t2"), "t1")},
+			submit:   scoped(titleTo(word, 0), "t1"),
+			wantErr:  distributedtask.ErrTaskPartlyMigrated,
+		},
+		{
+			name:         "a scoped resubmit that covers the partial run's tenants takes it over",
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusFailed, scoped(titleTo(word, 2), "t1"), "t1")},
+			submit:       scoped(titleTo(word, 0), "t1", "t2"),
+			wantGen:      2,
+			wantSwitched: []string{"t1"},
+			wantGone:     []string{"old"},
+		},
+		{
+			name:         "a full resubmit of a scoped partial run takes it over",
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, scoped(titleTo(word, 2), "t1"), "t1")},
+			submit:       titleTo(word, 0),
+			wantGen:      2,
+			wantSwitched: []string{"t1"},
 			wantGone:     []string{"old"},
 		},
 		{
