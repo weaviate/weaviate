@@ -10029,7 +10029,7 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 
 **Cuándo.** Hoy no da tiempo: la corrida de la noche dura unos 35 minutos de ingesta más el asentado. El código se escribe y se compila y prueba hoy. La medida espera a que el usuario diga que la Mac está libre.
 
-**Enmienda 1: la auditoría del apply y lo que cambia del diseño** (3 de diciembre, escrita a las 07:48, con el código escrito y antes de compilarlo). Un subagente auditó todo lo que el apply cambia en memoria y quién lo lee en paralelo, y escribió el código sin compilar: rama local `local/posting-locks` (`0a86c62bc5` el código, `bd0d910b00` los tests), auditoría en `pe-work/scratch/locks/audit.md`.
+**Enmienda 1: la auditoría del apply y lo que cambia del diseño** (3 de diciembre, escrita a las 07:47, con el código escrito y antes de compilarlo). Un subagente auditó todo lo que el apply cambia en memoria y quién lo lee en paralelo, y escribió el código sin compilar: rama local `local/posting-locks` (`0a86c62bc5` el código, `bd0d910b00` los tests), auditoría en `pe-work/scratch/locks/audit.md`.
 
 **El diseño funciona como está pre-registrado, con cuatro cambios.** Ninguno toca el formato del diario ni su registro.
 1. **El diario, lo principal.**
