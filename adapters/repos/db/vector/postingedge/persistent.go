@@ -294,6 +294,10 @@ type PersistentConfig struct {
 	// without it, which it says in the log. The refresh of the edges stays
 	// off with it.
 	BlockHeal bool
+	// HealWorkers is how many goroutines of the index heal by blocks with
+	// BlockHeal: DefaultHealWorkers when 0. The server sets it from
+	// POSTINGEDGE_HEAL_WORKERS.
+	HealWorkers int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -446,7 +450,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	// its defaults; a config the tests set themselves stays theirs.
 	healByDefault := cfg.BlockHeal && cfg.blockHeal == nil
 	if healByDefault {
-		cfg.blockHeal = &healConfig{}
+		if cfg.HealWorkers < 0 {
+			return nil, errors.Errorf("invalid config: %d workers of the healing", cfg.HealWorkers)
+		}
+		cfg.blockHeal = &healConfig{workers: cfg.HealWorkers}
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, errors.Wrap(err, "invalid config")

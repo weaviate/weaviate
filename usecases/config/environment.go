@@ -46,6 +46,7 @@ const (
 	DefaultRaftDir                      = "raft"
 	DefaultHNSWAcornFilterRatio         = 0.4
 	DefaultPostingEdgeBlockHeal         = true // POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks
+	DefaultPostingEdgeHealWorkers       = 8    // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
 	DefaultBM25FilterTombMergeGateRatio = 1.0
 
 	DefaultRuntimeOverridesLoadInterval = 2 * time.Minute
@@ -700,6 +701,14 @@ func FromEnv(config *Config) error {
 		"POSTINGEDGE_BLOCK_HEAL",
 		func(val bool) { config.PostingEdgeBlockHeal = val },
 		DefaultPostingEdgeBlockHeal,
+	); err != nil {
+		return err
+	}
+
+	if err := parsePositiveInt(
+		"POSTINGEDGE_HEAL_WORKERS",
+		func(val int) { config.PostingEdgeHealWorkers = val },
+		DefaultPostingEdgeHealWorkers,
 	); err != nil {
 		return err
 	}

@@ -411,7 +411,8 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			PrometheusMetrics:  s.promMetrics,
 			// The healing by blocks, on unless the node turns it off; the
 			// index says in the log that it heals, and how.
-			BlockHeal: s.index.Config.PostingEdgeBlockHeal,
+			BlockHeal:   s.index.Config.PostingEdgeBlockHeal,
+			HealWorkers: s.index.Config.PostingEdgeHealWorkers,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

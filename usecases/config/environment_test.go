@@ -1806,6 +1806,43 @@ func TestEnvironmentHNSWAcornFilterRatio(t *testing.T) {
 	}
 }
 
+// A posting-edge index heals with 8 goroutines unless POSTINGEDGE_HEAL_WORKERS
+// says how many; zero, a negative number or anything that is not a number is
+// refused.
+func TestEnvironmentPostingEdgeHealWorkers(t *testing.T) {
+	factors := []struct {
+		name        string
+		value       []string
+		expected    int
+		expectedErr bool
+	}{
+		{"not given", []string{}, 8, false},
+		{"empty", []string{""}, 8, false},
+		{"one", []string{"1"}, 1, false},
+		{"four", []string{"4"}, 4, false},
+		{"thirty-two", []string{"32"}, 32, false},
+		{"zero", []string{"0"}, 0, true},
+		{"negative", []string{"-2"}, 0, true},
+		{"not a number", []string{"eight"}, 0, true},
+	}
+	for _, tt := range factors {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("POSTINGEDGE_HEAL_WORKERS", tt.value[0])
+			}
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.ErrorContains(t, err, "POSTINGEDGE_HEAL_WORKERS")
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expected, conf.PostingEdgeHealWorkers)
+			}
+		})
+	}
+}
+
 // The posting-edge indexes heal by blocks unless POSTINGEDGE_BLOCK_HEAL turns
 // it off; a value that is neither on nor off is refused, not taken for
 // either.

@@ -12,6 +12,8 @@
 package postingedge
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/entities/cyclemanager"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -475,4 +479,64 @@ func TestPersistentHealWatchWithNoHealing(t *testing.T) {
 			assert.Equal(t, float64(persistentBase+40), inserted)
 		})
 	}
+}
+
+// The index a shard opens with BlockHeal heals with as many workers as
+// HealWorkers says (POSTINGEDGE_HEAL_WORKERS through the server), the default
+// when 0, and says how many in its line: they all run, and heal what the
+// callers add to the end. A negative number is refused.
+func TestPersistentHealWorkersAsGiven(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 120
+	for _, tt := range []struct {
+		name    string
+		given   int
+		workers int
+	}{
+		{name: "the default", given: 0, workers: DefaultHealWorkers},
+		{name: "one", given: 1, workers: 1},
+		{name: "three", given: 3, workers: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			class := "HealWorkers" + strings.ReplaceAll(tt.name, " ", "")
+			watched, hook := watchedBy(t, class)
+			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
+				watched(cfg)
+				cfg.BlockHeal = true
+				cfg.HealWorkers = tt.given
+			})
+
+			on := healLines(hook, "postingedge_block_heal")
+			require.Len(t, on, 1)
+			assert.Equal(t, tt.workers, on[0].Data["workers"], "the line says how many workers heal")
+			require.Eventually(t, func() bool { return int(f.index.healWorkers.Load()) == tt.workers },
+				time.Minute, time.Millisecond, "every worker runs")
+
+			f.add(t, 0, total)
+			require.Eventually(t, func() bool {
+				pending, _, _ := healSeries(class)
+				return pending == 0 && !f.index.healOn()
+			}, 2*time.Minute, time.Millisecond, "the workers heal it all")
+			stats, healing := f.index.healStats()
+			require.True(t, healing)
+			assert.Zero(t, stats.RecentVectors)
+			assert.Equal(t, tt.workers, int(f.index.healWorkers.Load()))
+		})
+	}
+
+	t.Run("a negative number", func(t *testing.T) {
+		t.Parallel()
+		f := newPersistentFixtureWith(t, persistentBase, func(cfg *PersistentConfig) { cfg.BlockHeal = true })
+		f.close(t)
+		cfg := f.cfg
+		cfg.HealWorkers = -1
+		lsmDir := filepath.Join(f.root, "lsm")
+		store, err := lsmkv.New(lsmDir, f.root, testLogger(), nil, nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop())
+		require.NoError(t, err)
+		defer func() { require.NoError(t, store.Shutdown(context.Background())) }()
+		_, err = Open(cfg, f.uc, store)
+		require.ErrorContains(t, err, "workers of the healing")
+	})
 }
