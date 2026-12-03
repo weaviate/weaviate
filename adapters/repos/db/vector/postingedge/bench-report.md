@@ -10282,7 +10282,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Repetir la bajada** pasa a ser quedar por debajo de 0.9863 de recall a ef 160.
 - La primera corrida de los cerrojos (0.9860) queda fuera también con la banda nueva, por 0.0003.
 
-**b), la repetición: vuelve a la calidad de la noche, y la primera corrida fue ruido** (3 de diciembre, corrida de 12:18:04 a 12:45:28, escrito a las 12:47):
+**b), la repetición: vuelve a la calidad de la noche, y la primera corrida fue ruido** (3 de diciembre, corrida de 12:18:04 a 12:45:28, escrito a las 12:46):
 
 | 1M | cerrojos, b) | cerrojos, primera | noche (sin cerrojos) | `d1m` |
 |---|---:|---:|---:|---:|
