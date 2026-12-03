@@ -1,0 +1,60 @@
+=== RUN   TestHeal1MGrow
+    bench_heal1m_test.go:1426: the base: 10000 vectors in 43 postings, built in 1.019s; the timed inserts and the queries start
+    bench_heal1m_test.go:1441: 20:46:19 23600 of 990000 in (2.4 %): 219 inserts a second | 4 recent to heal | 41.0 GB free
+    bench_heal1m_test.go:1441: 20:47:22 36400 of 990000 in (3.7 %): 203 inserts a second | 5 recent to heal | 40.9 GB free
+    bench_heal1m_test.go:1441: 20:48:23 53200 of 990000 in (5.4 %): 276 inserts a second | 7 recent to heal | 40.8 GB free
+    bench_heal1m_test.go:1441: 20:49:24 72400 of 990000 in (7.3 %): 312 inserts a second | 10 recent to heal | 40.8 GB free
+    bench_heal1m_test.go:1441: 20:50:25 94800 of 990000 in (9.6 %): 368 inserts a second | 13 recent to heal | 40.6 GB free
+    bench_heal1m_test.go:1441: 20:51:26 118000 of 990000 in (11.9 %): 380 inserts a second | 16 recent to heal | 40.4 GB free
+    bench_heal1m_test.go:1441: 20:52:28 143600 of 990000 in (14.5 %): 417 inserts a second | 18 recent to heal | 40.2 GB free
+    bench_heal1m_test.go:1441: 20:53:28 170000 of 990000 in (17.2 %): 440 inserts a second | 21 recent to heal | 39.9 GB free
+    bench_heal1m_test.go:1441: 20:54:28 198800 of 990000 in (20.1 %): 478 inserts a second | 26 recent to heal | 39.7 GB free
+    bench_heal1m_test.go:1441: 20:55:29 229200 of 990000 in (23.2 %): 497 inserts a second | 30 recent to heal | 39.5 GB free
+    bench_heal1m_test.go:1441: 20:56:30 260400 of 990000 in (26.3 %): 509 inserts a second | 33 recent to heal | 39.2 GB free
+    bench_heal1m_test.go:1441: 20:57:32 291600 of 990000 in (29.5 %): 509 inserts a second | 37 recent to heal | 39.0 GB free
+    bench_heal1m_test.go:1360: snapshot at 300000: /Volumes/v40bench/heal1m/night-heal-snap300000, paused 0.2 s (to settle 0.1 s, 21 recent at the barrier, 52 blocks; flushes and clone 0.1 s, 1 flushes, the clone 0.03 s), 0.21 s of CPU in the pause, 38.9 GB free
+    bench_heal1m_test.go:1441: 20:58:32 323200 of 990000 in (32.6 %): 525 inserts a second | 39 recent to heal | 38.6 GB free
+    bench_heal1m_test.go:1441: 20:59:33 356800 of 990000 in (36.0 %): 549 inserts a second | 46 recent to heal | 38.4 GB free
+    bench_heal1m_test.go:1441: 21:00:34 389600 of 990000 in (39.4 %): 542 inserts a second | 51 recent to heal | 38.1 GB free
+    bench_heal1m_test.go:1441: 21:01:35 422400 of 990000 in (42.7 %): 533 inserts a second | 53 recent to heal | 37.8 GB free
+    bench_heal1m_test.go:1441: 21:02:36 454400 of 990000 in (45.9 %): 525 inserts a second | 56 recent to heal | 37.6 GB free
+    bench_heal1m_test.go:1441: 21:03:38 486400 of 990000 in (49.1 %): 521 inserts a second | 63 recent to heal | 37.3 GB free
+    bench_heal1m_test.go:1441: 21:04:39 519200 of 990000 in (52.4 %): 537 inserts a second | 68 recent to heal | 37.1 GB free
+    bench_heal1m_test.go:1441: 21:05:39 552800 of 990000 in (55.8 %): 552 inserts a second | 72 recent to heal | 36.8 GB free
+    bench_heal1m_test.go:1441: 21:06:40 584800 of 990000 in (59.1 %): 533 inserts a second | 73 recent to heal | 36.5 GB free
+    bench_heal1m_test.go:1360: snapshot at 600000: /Volumes/v40bench/heal1m/night-heal-snap600000, paused 0.2 s (to settle 0.1 s, 65 recent at the barrier, 153 blocks; flushes and clone 0.1 s, 1 flushes, the clone 0.03 s), 0.52 s of CPU in the pause, 36.4 GB free
+    bench_heal1m_test.go:1441: 21:07:40 616800 of 990000 in (62.3 %): 532 inserts a second | 78 recent to heal | 36.1 GB free
+    bench_heal1m_test.go:1441: 21:08:41 646400 of 990000 in (65.3 %): 486 inserts a second | 81 recent to heal | 32.2 GB free
+    bench_heal1m_test.go:1441: 21:09:42 679200 of 990000 in (68.6 %): 538 inserts a second | 86 recent to heal | 31.8 GB free
+    bench_heal1m_test.go:1441: 21:10:42 711200 of 990000 in (71.8 %): 531 inserts a second | 90 recent to heal | 31.6 GB free
+    bench_heal1m_test.go:1441: 21:11:43 744000 of 990000 in (75.2 %): 537 inserts a second | 97 recent to heal | 31.3 GB free
+    bench_heal1m_test.go:1441: 21:12:44 776000 of 990000 in (78.4 %): 530 inserts a second | 101 recent to heal | 31.0 GB free
+    bench_heal1m_test.go:1441: 21:13:45 808800 of 990000 in (81.7 %): 537 inserts a second | 106 recent to heal | 30.6 GB free
+    bench_heal1m_test.go:1441: 21:14:45 841600 of 990000 in (85.0 %): 540 inserts a second | 110 recent to heal | 30.6 GB free
+    bench_heal1m_test.go:1441: 21:15:46 873600 of 990000 in (88.2 %): 527 inserts a second | 114 recent to heal | 30.3 GB free
+    bench_heal1m_test.go:1441: 21:16:47 904800 of 990000 in (91.4 %): 515 inserts a second | 119 recent to heal | 30.0 GB free
+    bench_heal1m_test.go:1441: 21:17:48 936800 of 990000 in (94.6 %): 521 inserts a second | 119 recent to heal | 29.9 GB free
+    bench_heal1m_test.go:1441: 21:18:48 968000 of 990000 in (97.8 %): 518 inserts a second | 126 recent to heal | 29.7 GB free
+    bench_heal1m_test.go:1465: last insert: 980000 vectors after the base in 2053.8 s, 477 a second
+    bench_heal1m_test.go:1468: the 2 snapshots paused the ingest 0.4 s in all, out of every clock (2054.2 s with them in)
+    bench_heal1m_test.go:1538: settled (no recent vector left (healStats)) 2054.0 s after the start, 0.2 s after the last insert | 8.23 ms of CPU a vector | 38310 B written a vector by the process, 43962 by the system | 102673 queries during, 29 instants skipped
+    bench_heal1m_heal_test.go:113: heal work a recent vector settled (980000 settled, 980000 arrived): blocks applied 3.804 (seed 3.222, completions 0.581), dropped 0.000 (146 at their apply), seeds picked 8.200, vote waits 4.977 | postings loaded 53.89 (seeds 51.55), members 13610 | ranked 5.18 (of the seed 3.34), kept 165.9, estimators made 1.000 and kept 4.184 | code distances 14041 (completions 426), vote entries 133 + 1016 | exact distances 43.6 (offers 8.6, flush 16.0, completions 19.0)
+    bench_heal1m_heal_test.go:113: heal store a recent vector settled: reads of member rows 1.00 (53114 B), edge rows 53.89 (582614 B), exact vectors 44.57 (to rank 1.00, offer 27.59, flush 15.99, detect 0.00; by completions 19.01), distance rows 129.25 (4979 B; by completions 16.42), vote rows 49.59 (515456 B) | writes of lists 8.97 (684 B, 84.4 edges), marks 2.00, pending log 684 B, rows 1760 B, journal 5520 B
+    bench_heal1m_heal_test.go:113: heal workers: 2572839 wakes, 10431 ticks, 2170071 of them with nothing to cross | 9047002 steps, 2583270 that found nothing | flushes by the workers 490819 (341365 synced), by the callers 0 (0), others 1328 (1322) | brake: 942189 waits, 14407.5 s, 0 blocks crossed by callers
+    bench_heal1m_heal_test.go:113: heal split of the workers, 8 × 2055.6 s = 16444.9 s: 16444.6 s split, 0.4 s not (0.0 %) | idleWait 1661.5 s 10.1 % | idleEmptyStep 116.8 s 0.7 % | waitReadLock 6268.3 s 38.1 % | waitWriteMu 1292.3 s 7.9 % | waitWriteLock 621.8 s 3.8 % | waitFlushWriteMu 186.1 s 1.1 % | waitPickMu 226.7 s 1.4 % | waitStatsMu 1.6 s 0.0 % | storeRows 0.4 s 0.0 % | storeVoteRows 0.2 s 0.0 % | storeVectors 186.8 s 1.1 % | storeDists 488.1 s 3.0 % | computeHeld 2393.6 s 14.6 % | computeFree 514.7 s 3.1 % | writeStore 124.3 s 0.8 % | writeRest 220.3 s 1.3 % | flushSync 190.1 s 1.2 % | storeRowsFree 991.3 s 6.0 % | storeVoteRowsFree 959.6 s 5.8 %
+    bench_heal1m_heal_test.go:113: heal split of the callers that crossed blocks, 0.0 s, shares of it | idleWait 0.0 s | idleEmptyStep 0.0 s | waitReadLock 0.0 s | waitWriteMu 0.0 s | waitWriteLock 0.0 s | waitFlushWriteMu 0.0 s | waitPickMu 0.0 s | waitStatsMu 0.0 s | storeRows 0.0 s | storeVoteRows 0.0 s | storeVectors 0.0 s | storeDists 0.0 s | computeHeld 0.0 s | computeFree 0.0 s | writeStore 0.0 s | writeRest 0.0 s | flushSync 0.0 s | storeRowsFree 0.0 s | storeVoteRowsFree 0.0 s
+    bench_heal1m_test.go:1566: the completion found 582830 vectors badly covered and completed 582830: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/heal/heal-marks.json
+    bench_heal1m_test.go:1591: during 0-10%   :  16082 queries, recall 0.9822 (1807 hits on vectors in flight), p50 1.26 ms, p99 5.08, 12.4 loads
+    bench_heal1m_test.go:1591: during 10-20%  :  11379 queries, recall 0.9721 (315 hits on vectors in flight), p50 1.35 ms, p99 6.86, 14.6 loads
+    bench_heal1m_test.go:1591: during 20-30%  :   9812 queries, recall 0.9645 (161 hits on vectors in flight), p50 1.36 ms, p99 7.38, 15.7 loads
+    bench_heal1m_test.go:1591: during 30-40%  :   9175 queries, recall 0.9590 (80 hits on vectors in flight), p50 1.38 ms, p99 7.46, 16.5 loads
+    bench_heal1m_test.go:1591: during 40-50%  :   9469 queries, recall 0.9553 (84 hits on vectors in flight), p50 1.44 ms, p99 8.35, 16.9 loads
+    bench_heal1m_test.go:1591: during 50-60%  :   9123 queries, recall 0.9533 (62 hits on vectors in flight), p50 1.43 ms, p99 7.89, 17.4 loads
+    bench_heal1m_test.go:1591: during 60-70%  :   9533 queries, recall 0.9501 (47 hits on vectors in flight), p50 1.46 ms, p99 8.95, 17.8 loads
+    bench_heal1m_test.go:1591: during 70-80%  :   9253 queries, recall 0.9488 (51 hits on vectors in flight), p50 1.48 ms, p99 8.60, 18.2 loads
+    bench_heal1m_test.go:1591: during 80-90%  :   9330 queries, recall 0.9480 (33 hits on vectors in flight), p50 1.48 ms, p99 8.52, 18.5 loads
+    bench_heal1m_test.go:1591: during 90-100% :   9507 queries, recall 0.9474 (45 hits on vectors in flight), p50 1.51 ms, p99 9.27, 18.6 loads
+    bench_heal1m_test.go:1591: during settling:     10 queries, recall 0.9400 (0 hits on vectors in flight), p50 1.29 ms, p99 8.32, 14.2 loads
+    bench_heal1m_test.go:1594: done: 6.9 GB on disk
+--- PASS: TestHeal1MGrow (2056.57s)
+PASS

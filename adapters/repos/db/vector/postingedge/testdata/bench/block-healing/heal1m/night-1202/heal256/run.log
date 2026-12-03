@@ -1,0 +1,19 @@
+built 2026-12-02 19:54:11 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healnight4
+2786717896 postingedge: B2's block test gives its hand-made block the depOwn of fix 3's fast path
+== 2026-12-02 21:20:27 heal heal256: grow with the queries, n=990000, snapshots at 300000,600000
+== 2026-12-02 23:44:58 heal256 grow exit 0
+index: 6.89 GB
+== 2026-12-02 23:44:58 heal256 300000: points
+== 2026-12-02 23:45:06 heal256 300000 points exit 0
+== 2026-12-02 23:45:06 heal256 300000: coverage
+== 2026-12-02 23:45:07 heal256 300000 coverage exit 0
+== 2026-12-02 23:45:07 heal256 600000: points
+== 2026-12-02 23:45:17 heal256 600000 points exit 0
+== 2026-12-02 23:45:17 heal256 600000: coverage
+== 2026-12-02 23:45:19 heal256 600000 coverage exit 0
+== 2026-12-02 23:45:19 heal256 990000: points
+== 2026-12-02 23:45:36 heal256 990000 points exit 0
+== 2026-12-02 23:45:36 heal256 990000: coverage
+== 2026-12-02 23:45:37 heal256 990000 coverage exit 0
+kept: 6.89 GB
+== 2026-12-02 23:45:37 heal256 done, exit 0; the snapshots and the clones removed, the index kept in /Volumes/v40bench/heal1m/night-heal256

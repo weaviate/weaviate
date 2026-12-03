@@ -1,0 +1,56 @@
+=== RUN   TestHFreshHeal1M
+2026/12/02 20:36:29 pprof listening at http://127.0.0.1:6060/debug/pprof/
+    bench_heal1m_test.go:659: read 990000 of 990000 rows in 2s
+    bench_heal1m_test.go:708: objects: 990000 vectors written in 15s. The timed inserts start: 8 writers, 9 background workers, the queries at searchProbe 145 and rescoreLimit 350
+time="2026-12-02T20:36:46+01:00" level=warning msg="hfresh posting sizes configured" action=hfresh_configure component=HFresh id=hfresh maxPostingSize=227 maxPostingSizeKB=48 minPostingSize=75 singlePostingMax=0
+    bench_heal1m_test.go:839: 20:37:16 260195 of 990000 in | 136109 waiting in the queues | 34.1 GB free
+    bench_heal1m_test.go:839: 20:37:46 477518 of 990000 in | 294874 waiting in the queues | 33.2 GB free
+    bench_heal1m_test.go:839: 20:38:16 677313 of 990000 in | 464200 waiting in the queues | 32.3 GB free
+    bench_heal1m_test.go:839: 20:38:46 873866 of 990000 in | 640438 waiting in the queues | 31.3 GB free
+    bench_heal1m_test.go:857: last insert: 990000 vectors in 138.1 s, 7170 a second
+    bench_heal1m_test.go:888: settled (the background queues empty (waitForMaintenance)) 215.1 s after the start, 77.1 s after the last insert | 1.63 ms of CPU a vector | 15719 B written a vector by the process, 16851 by the system | 9865 queries during, 838 instants skipped
+    bench_heal1m_test.go:896: during 0-10%   :    435 queries, recall 0.9926 (6 hits on vectors in flight), p50 8.70 ms, p99 23.09
+    bench_heal1m_test.go:896: during 10-20%  :    608 queries, recall 0.9877 (0 hits on vectors in flight), p50 11.96 ms, p99 27.95
+    bench_heal1m_test.go:896: during 20-30%  :    635 queries, recall 0.9780 (0 hits on vectors in flight), p50 13.56 ms, p99 34.76
+    bench_heal1m_test.go:896: during 30-40%  :    662 queries, recall 0.9767 (1 hits on vectors in flight), p50 14.50 ms, p99 36.53
+    bench_heal1m_test.go:896: during 40-50%  :    657 queries, recall 0.9693 (2 hits on vectors in flight), p50 17.02 ms, p99 41.02
+    bench_heal1m_test.go:896: during 50-60%  :    683 queries, recall 0.9647 (0 hits on vectors in flight), p50 18.24 ms, p99 41.29
+    bench_heal1m_test.go:896: during 60-70%  :    657 queries, recall 0.9623 (1 hits on vectors in flight), p50 19.68 ms, p99 46.99
+    bench_heal1m_test.go:896: during 70-80%  :    623 queries, recall 0.9613 (1 hits on vectors in flight), p50 21.63 ms, p99 49.73
+    bench_heal1m_test.go:896: during 80-90%  :    582 queries, recall 0.9577 (2 hits on vectors in flight), p50 23.80 ms, p99 61.13
+    bench_heal1m_test.go:896: during 90-100% :    556 queries, recall 0.9545 (0 hits on vectors in flight), p50 25.21 ms, p99 51.39
+    bench_heal1m_test.go:896: during settling:   3767 queries, recall 0.9550 (0 hits on vectors in flight), p50 18.14 ms, p99 33.23
+    bench_heal1m_test.go:1010: searchProbe 10, rescoreLimit 350: recall 0.8116 (0.8116 against the truth, 0.8116 against the dataset), p50 2.84 ms, p99 4.82
+    bench_heal1m_test.go:1010: searchProbe 20, rescoreLimit 350: recall 0.8633 (0.8633 against the truth, 0.8633 against the dataset), p50 4.52 ms, p99 6.39
+    bench_heal1m_test.go:1010: searchProbe 40, rescoreLimit 350: recall 0.9048 (0.9048 against the truth, 0.9048 against the dataset), p50 8.15 ms, p99 9.89
+    bench_heal1m_test.go:1010: searchProbe 80, rescoreLimit 350: recall 0.9331 (0.9331 against the truth, 0.9331 against the dataset), p50 15.66 ms, p99 19.22
+    bench_heal1m_test.go:1010: searchProbe 160, rescoreLimit 350: recall 0.9579 (0.9579 against the truth, 0.9579 against the dataset), p50 30.61 ms, p99 38.67
+    bench_heal1m_test.go:1010: searchProbe 120, rescoreLimit 350: recall 0.9472 (0.9472 against the truth, 0.9472 against the dataset), p50 22.93 ms, p99 29.67
+    bench_heal1m_test.go:1010: searchProbe 140, rescoreLimit 350: recall 0.9534 (0.9534 against the truth, 0.9534 against the dataset), p50 27.01 ms, p99 37.70
+    bench_heal1m_test.go:1010: searchProbe 130, rescoreLimit 350: recall 0.9505 (0.9505 against the truth, 0.9505 against the dataset), p50 24.71 ms, p99 30.94
+    bench_heal1m_test.go:1010: searchProbe 125, rescoreLimit 350: recall 0.9487 (0.9487 against the truth, 0.9487 against the dataset), p50 23.77 ms, p99 29.32
+    bench_heal1m_test.go:1010: searchProbe 127, rescoreLimit 350: recall 0.9494 (0.9494 against the truth, 0.9494 against the dataset), p50 24.08 ms, p99 30.43
+    bench_heal1m_test.go:1010: searchProbe 128, rescoreLimit 350: recall 0.9498 (0.9498 against the truth, 0.9498 against the dataset), p50 24.63 ms, p99 31.21
+    bench_heal1m_test.go:1010: searchProbe 129, rescoreLimit 350: recall 0.9500 (0.9500 against the truth, 0.9500 against the dataset), p50 24.34 ms, p99 29.58
+    bench_heal1m_test.go:1039: recall 0.95: searchProbe 129, recall 0.9500, p50 24.34 ms, p99 29.58
+    bench_heal1m_test.go:1010: searchProbe 10, rescoreLimit 350: recall 0.8116 (0.8116 against the truth, 0.8116 against the dataset), p50 2.55 ms, p99 3.19
+    bench_heal1m_test.go:1010: searchProbe 20, rescoreLimit 350: recall 0.8633 (0.8633 against the truth, 0.8633 against the dataset), p50 4.56 ms, p99 7.18
+    bench_heal1m_test.go:1010: searchProbe 40, rescoreLimit 350: recall 0.9048 (0.9048 against the truth, 0.9048 against the dataset), p50 8.14 ms, p99 12.62
+    bench_heal1m_test.go:1010: searchProbe 80, rescoreLimit 350: recall 0.9331 (0.9331 against the truth, 0.9331 against the dataset), p50 15.36 ms, p99 20.34
+    bench_heal1m_test.go:1010: searchProbe 160, rescoreLimit 350: recall 0.9579 (0.9579 against the truth, 0.9579 against the dataset), p50 30.19 ms, p99 36.57
+    bench_heal1m_test.go:1010: searchProbe 320, rescoreLimit 350: recall 0.9755 (0.9755 against the truth, 0.9755 against the dataset), p50 59.76 ms, p99 71.26
+    bench_heal1m_test.go:1010: searchProbe 640, rescoreLimit 350: recall 0.9860 (0.9860 against the truth, 0.9860 against the dataset), p50 118.03 ms, p99 139.08
+    bench_heal1m_test.go:1010: searchProbe 1280, rescoreLimit 350: recall 0.9923 (0.9923 against the truth, 0.9923 against the dataset), p50 230.15 ms, p99 269.09
+    bench_heal1m_test.go:1010: searchProbe 960, rescoreLimit 350: recall 0.9904 (0.9904 against the truth, 0.9904 against the dataset), p50 168.90 ms, p99 197.95
+    bench_heal1m_test.go:1010: searchProbe 800, rescoreLimit 350: recall 0.9886 (0.9886 against the truth, 0.9886 against the dataset), p50 141.14 ms, p99 165.71
+    bench_heal1m_test.go:1010: searchProbe 880, rescoreLimit 350: recall 0.9896 (0.9896 against the truth, 0.9896 against the dataset), p50 153.47 ms, p99 176.76
+    bench_heal1m_test.go:1010: searchProbe 920, rescoreLimit 350: recall 0.9900 (0.9900 against the truth, 0.9900 against the dataset), p50 156.27 ms, p99 178.90
+    bench_heal1m_test.go:1010: searchProbe 900, rescoreLimit 350: recall 0.9896 (0.9896 against the truth, 0.9896 against the dataset), p50 152.50 ms, p99 173.74
+    bench_heal1m_test.go:1010: searchProbe 910, rescoreLimit 350: recall 0.9899 (0.9899 against the truth, 0.9899 against the dataset), p50 150.67 ms, p99 177.78
+    bench_heal1m_test.go:1010: searchProbe 915, rescoreLimit 350: recall 0.9900 (0.9900 against the truth, 0.9900 against the dataset), p50 150.38 ms, p99 170.42
+    bench_heal1m_test.go:1010: searchProbe 912, rescoreLimit 350: recall 0.9899 (0.9899 against the truth, 0.9899 against the dataset), p50 147.24 ms, p99 167.65
+    bench_heal1m_test.go:1010: searchProbe 913, rescoreLimit 350: recall 0.9899 (0.9899 against the truth, 0.9899 against the dataset), p50 145.51 ms, p99 174.05
+    bench_heal1m_test.go:1010: searchProbe 914, rescoreLimit 350: recall 0.9900 (0.9900 against the truth, 0.9900 against the dataset), p50 143.29 ms, p99 172.32
+    bench_heal1m_test.go:1039: recall 0.99: searchProbe 914, recall 0.9900, p50 143.29 ms, p99 172.32
+--- PASS: TestHFreshHeal1M (525.23s)
+PASS

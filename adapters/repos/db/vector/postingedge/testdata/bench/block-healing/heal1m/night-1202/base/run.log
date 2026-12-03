@@ -1,0 +1,19 @@
+built 2026-12-02 19:02:20 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src
+771c5546e0 postingedge: the end of the pass that makes the list of far vectors again takes the lock of the writes too: it marks the index for the next flush, which reads the mark under that lock, and the two were a data race; a test that flushes next to the pass, red with -race without it
+== 2026-12-02 20:10:19 base base: grow with the queries, n=990000, snapshots at 300000,600000
+== 2026-12-02 20:35:43 base grow exit 0
+index: 6.94 GB
+== 2026-12-02 20:35:43 base 300000: points
+== 2026-12-02 20:35:52 base 300000 points exit 0
+== 2026-12-02 20:35:52 base 300000: coverage
+== 2026-12-02 20:35:53 base 300000 coverage exit 0
+== 2026-12-02 20:35:53 base 600000: points
+== 2026-12-02 20:36:06 base 600000 points exit 0
+== 2026-12-02 20:36:06 base 600000: coverage
+== 2026-12-02 20:36:08 base 600000 coverage exit 0
+== 2026-12-02 20:36:08 base 990000: points
+== 2026-12-02 20:36:27 base 990000 points exit 0
+== 2026-12-02 20:36:27 base 990000: coverage
+== 2026-12-02 20:36:29 base 990000 coverage exit 0
+kept: 6.93 GB
+== 2026-12-02 20:36:29 base done, exit 0; the snapshots and the clones removed, the index kept in /Volumes/v40bench/heal1m/night-base

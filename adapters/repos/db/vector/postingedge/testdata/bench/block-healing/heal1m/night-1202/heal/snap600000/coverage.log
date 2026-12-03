@@ -1,0 +1,24 @@
+=== RUN   TestHeal1MCoverage
+time="2026-12-02T21:20:05+01:00" level=error msg="write-ahead-log ended abruptly, some elements may not have been recovered: read commit checksum: EOF" action=lsm_recover_from_active_wal_corruption path=/Volumes/v40bench/heal1m/night-heal-snap600000-cov/lsm/vectors_compressed_postingedge_centroids_main/segment-1796242024837082000.wal
+    bench_heal1m_coverage_test.go:220: all                             10000 vectors,   9470 measured: recall 0.7099, of other postings 0.8057 (9470), reach 0.8218, 8.56 edges, 550 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: last 10 %                        1005 vectors,    969 measured: recall 0.7284, of other postings 0.8014 (969), reach 0.8627, 9.18 edges, 36 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: past the base                    9830 vectors,   9314 measured: recall 0.7101, of other postings 0.8058 (9314), reach 0.8243, 8.59 edges, 536 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: split after arrival              6859 vectors,   6477 measured: recall 0.6979, of other postings 0.8004 (6477), reach 0.7966, 8.22 edges, 413 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: moved or merged after arrival       0 vectors,      0 measured: recall 0.0000, of other postings 0.0000 (0), reach 0.0000, 0.00 edges, 0 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: in its arrival posting           3141 vectors,   2993 measured: recall 0.7360, of other postings 0.8171 (2993), reach 0.8765, 9.31 edges, 137 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: found badly covered              5651 vectors,   5305 measured: recall 0.6934, of other postings 0.7883 (5305), reach 0.8270, 8.42 edges, 398 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: completed                        5651 vectors,   5305 measured: recall 0.6934, of other postings 0.7883 (5305), reach 0.8270, 8.42 edges, 398 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: far                                41 vectors,     41 measured: recall 0.1074, of other postings 0.1168 (41), reach 0.1296, 15.44 edges, 0 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 1                          1000 vectors,    923 measured: recall 0.6712, of other postings 0.7918 (923), reach 0.7231, 7.40 edges, 77 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 2                          1012 vectors,    942 measured: recall 0.6964, of other postings 0.8053 (942), reach 0.7714, 8.11 edges, 72 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 3                           984 vectors,    935 measured: recall 0.6947, of other postings 0.8141 (935), reach 0.7949, 8.31 edges, 48 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 4                          1022 vectors,    963 measured: recall 0.6964, of other postings 0.7964 (963), reach 0.8119, 8.32 edges, 68 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 5                           967 vectors,    917 measured: recall 0.7290, of other postings 0.8182 (917), reach 0.8318, 8.74 edges, 44 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 6                          1007 vectors,    955 measured: recall 0.7049, of other postings 0.8066 (955), reach 0.8430, 8.67 edges, 61 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 7                           981 vectors,    935 measured: recall 0.7230, of other postings 0.8104 (935), reach 0.8450, 9.05 edges, 46 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 8                           975 vectors,    931 measured: recall 0.7325, of other postings 0.8125 (931), reach 0.8628, 8.86 edges, 48 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 9                          1047 vectors,   1000 measured: recall 0.7219, of other postings 0.8012 (1000), reach 0.8665, 8.99 edges, 50 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 10                         1005 vectors,    969 measured: recall 0.7284, of other postings 0.8014 (969), reach 0.8627, 9.18 edges, 36 with none, 0 absent
+    bench_heal1m_coverage_test.go:224: night-heal-600000 (heal): 10039 vectors scored, 41 far listed (0 not scored), splits 2436, merges 0, 0 recent left, in 1.129s: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/heal/snap600000/coverage.json
+--- PASS: TestHeal1MCoverage (1.27s)
+PASS

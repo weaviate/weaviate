@@ -1,0 +1,23 @@
+=== RUN   TestHeal1MCoverage
+    bench_heal1m_coverage_test.go:220: all                             10000 vectors,   9512 measured: recall 0.7064, of other postings 0.7984 (9512), reach 0.8117, 8.88 edges, 494 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: last 10 %                         990 vectors,    958 measured: recall 0.7293, of other postings 0.7917 (958), reach 0.8550, 9.54 edges, 38 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: past the base                    9920 vectors,   9438 measured: recall 0.7063, of other postings 0.7982 (9438), reach 0.8129, 8.89 edges, 490 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: split after arrival              7013 vectors,   6644 measured: recall 0.6909, of other postings 0.7907 (6644), reach 0.7874, 8.50 edges, 381 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: moved or merged after arrival       0 vectors,      0 measured: recall 0.0000, of other postings 0.0000 (0), reach 0.0000, 0.00 edges, 0 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: in its arrival posting           2987 vectors,   2868 measured: recall 0.7423, of other postings 0.8161 (2868), reach 0.8678, 9.77 edges, 113 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: found badly covered              5907 vectors,   5594 measured: recall 0.6889, of other postings 0.7837 (5594), reach 0.8114, 8.82 edges, 371 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: completed                        5907 vectors,   5594 measured: recall 0.6889, of other postings 0.7837 (5594), reach 0.8114, 8.82 edges, 371 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: far                                63 vectors,     63 measured: recall 0.1280, of other postings 0.1341 (63), reach 0.1954, 15.16 edges, 0 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 1                           976 vectors,    899 measured: recall 0.6799, of other postings 0.7920 (899), reach 0.7084, 7.87 edges, 62 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 2                          1024 vectors,    959 measured: recall 0.6835, of other postings 0.7893 (959), reach 0.7656, 8.15 edges, 69 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 3                           996 vectors,    944 measured: recall 0.6844, of other postings 0.7831 (944), reach 0.7716, 8.49 edges, 59 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 4                           964 vectors,    910 measured: recall 0.6901, of other postings 0.8028 (910), reach 0.8055, 8.76 edges, 48 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 5                          1058 vectors,   1012 measured: recall 0.7067, of other postings 0.8078 (1012), reach 0.8243, 8.84 edges, 56 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 6                          1022 vectors,    982 measured: recall 0.7140, of other postings 0.8103 (982), reach 0.8280, 9.20 edges, 39 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 7                           940 vectors,    898 measured: recall 0.7104, of other postings 0.7912 (898), reach 0.8437, 9.16 edges, 47 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 8                          1031 vectors,    995 measured: recall 0.7334, of other postings 0.8127 (995), reach 0.8540, 9.42 edges, 43 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 9                           999 vectors,    955 measured: recall 0.7286, of other postings 0.8008 (955), reach 0.8527, 9.36 edges, 33 with none, 0 absent
+    bench_heal1m_coverage_test.go:220: tenth 10                          990 vectors,    958 measured: recall 0.7293, of other postings 0.7917 (958), reach 0.8550, 9.54 edges, 38 with none, 0 absent
+    bench_heal1m_coverage_test.go:224: night-heal-990000 (heal): 10064 vectors scored, 63 far listed (0 not scored), splits 4062, merges 0, 0 recent left, in 1.795s: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/heal1m/diag/night/heal/coverage.json
+--- PASS: TestHeal1MCoverage (1.80s)
+PASS
