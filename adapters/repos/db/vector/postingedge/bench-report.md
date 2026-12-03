@@ -10393,6 +10393,7 @@ Queda fuera la palanca de las 21 tomas, y el brazo de 256 va apagado.
   - **Los vectores apartados mientras se construye la base entraban a uno por segundo:** el vaciado esperaba sitio en el freno sin despertar a los trabajadores.
     - En la primera prueba de integración, 2 200 apartados tardaron 23 minutos; el rojo, 40 en 39.99 s. Arreglado, 40 en 2.97 s.
     - Está también en `feat/posting-edge-heal` (rojo `b08bc5a119`, 40 en 37.98 s; arreglo `31bc08e488`, de 2.5 a 3.0 s, 3 de 3). Las corridas de 1M no lo tocaban porque añaden la base primero.
+    - Verificado allí: el paquete con `-race` (216.0 s) y los dos linters, con un retoque de formato (`fed4179554`). En local, sin subir.
 - **El sanado encendido por defecto, y la métrica.**
 
 **Cómo se enciende y se comprueba:**
