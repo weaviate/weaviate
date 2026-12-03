@@ -10375,7 +10375,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
 - **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
 
-**Enmienda 2: el churn corre con trabajo al lado** (3 de diciembre, escrita a las 15:14).
+**Enmienda 2: el churn corre con trabajo al lado** (3 de diciembre, escrita a las 15:12).
 - **Primer lanzamiento:** a las 13:35:24.
   - A las 13:48, por orden del usuario («prioridad nueva: la rama de Rodrigo… si el churn ya corre, páralo»), lo paré con su señal. Llevaba dos rondas. Su índice se borró, el marcador se quitó y la salida quedó en `churnfix/with-stopped-1348/`.
 - **Corrección del usuario a las 15:11:** «no pares el churn. Mide recall y cargas, no tiempos, así que puedes preparar la rama de Rodrigo a la vez: escribir, compilar, tests y la importación de 100 000 a través del servidor. Anota en el informe que el churn corrió con trabajo al lado. Lo único que no puede coincidir con otro trabajo es una medida de tiempo.»
