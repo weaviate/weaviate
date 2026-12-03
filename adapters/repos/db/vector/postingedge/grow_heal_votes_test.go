@@ -222,3 +222,54 @@ func TestHealBrakeCount(t *testing.T) {
 	_, _, stopped = b.take(1)
 	require.True(t, stopped)
 }
+
+// A merge makes recent again the members that came old (growHeal.merged)
+// with no wait: the cleanup that merges runs with the locks the workers, and
+// the callers that help, need to heal the backlog (the user's order of 3
+// December). They count in the backlog at once, past B if they are more, and
+// nobody is let in until it is under B again. A vector let in before the
+// merge, with room, that arrives after it is no arrival past B: what is past
+// B is what the merge brought.
+func TestHealBrakeArrivalLetInBeforeAMerge(t *testing.T) {
+	t.Parallel()
+	b := newHealBrake(4, 10, 1) // B = 3, one recent vector
+	taken, _, _ := b.take(1)
+	require.Equal(t, 1, taken)
+
+	// A merge makes five members recent again: six recent vectors, and one
+	// let in.
+	b.requeued(6)
+	taken, changed, _ := b.take(1)
+	require.Zero(t, taken, "nobody is let in past B")
+	require.NotNil(t, changed)
+
+	// The one let in before arrives.
+	b.arrived(true, 7)
+	s := b.snapshot()
+	assert.Zero(t, s.over, "the vector let in before the merge came with room")
+	assert.Equal(t, 7, s.mostSeen)
+	assert.Zero(t, s.admitted)
+
+	// The backlog falls: nobody is let in until it is under B.
+	for recent := 6; recent >= 3; recent-- {
+		b.healed(recent)
+		taken, _, _ = b.take(1)
+		require.Zero(t, taken, "%d recent vectors, B is 3", recent)
+	}
+	b.healed(2)
+	taken, _, _ = b.take(2)
+	require.Equal(t, 1, taken, "under B: room for one")
+	b.arrived(true, 3)
+	assert.Zero(t, b.snapshot().over)
+
+	// What a merge brought past B is not room for later arrivals: B shrinks
+	// under one let in, which arrives past it, and is counted.
+	taken, _, _ = b.take(1)
+	require.Zero(t, taken)
+	b.healed(2)
+	taken, _, _ = b.take(1)
+	require.Equal(t, 1, taken)
+	b.postings(4) // B = 1
+	b.arrived(true, 3)
+	assert.EqualValues(t, 1, b.snapshot().over, "an arrival past B with no merge")
+}
