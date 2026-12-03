@@ -242,7 +242,9 @@ type healConfig struct {
 	// onSettle, when set, is called with every posting that is settled: the
 	// postings it crossed with since it last changed, the blocks it was the
 	// seed of since it opened, and the recent vectors that became old with
-	// it. now is the clock, for the tests.
+	// it. It is called with the lock of the healing held for writing
+	// (growHeal.mu), and calls nothing of the index. now is the clock, for
+	// the tests.
 	onSettle func(posting uint32, pairs, blocks, recent int)
 	now      func() time.Time
 	// onComplete, when set, is called for every vector a block of a
@@ -258,6 +260,11 @@ type healConfig struct {
 	// crosses one itself, healBrakeStall otherwise: for the tests too.
 	beforeApply func(ctx context.Context)
 	brakeStall  time.Duration
+	// holdingPostings, when set, is called by the apply of a block that runs
+	// next to the searches once the postings of the block are locked, before
+	// anything is written (grow_heal_locks.go), with those postings: for the
+	// tests, which hold a worker there.
+	holdingPostings func(posts []uint32)
 	// timing has the workers, and the callers that cross blocks themselves,
 	// split their wall time by what they wait for and do
 	// (grow_heal_timing.go), for a diagnosis: off by default, when nothing

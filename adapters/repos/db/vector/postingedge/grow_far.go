@@ -331,7 +331,7 @@ func (g *growIndex) exactCentroid(p uint32) ([]float32, error) {
 	at := int64(p) * size
 	raw := make([]byte, size)
 	found := false
-	if j := g.journal; j.active() {
+	if j := g.journal; j.readable() {
 		// A split writes the centroids of its halves in one write: the
 		// chunk that holds this one may begin before it.
 		for offset, written := range j.chunks[growTargetCentroids] {

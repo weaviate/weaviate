@@ -61,8 +61,11 @@ import (
 // have on disk, and the crossings from nothing.
 //
 // Whoever changes anything here writes alone, as for every write of the
-// index; whoever reads holds what a search holds. What the workers share
-// while they only read is under pickMu.
+// index; whoever reads holds what a search holds. The apply of a block is the
+// one write that runs next to the readers (grow_heal_locks.go): it changes
+// what is kept here with mu held for writing, and whoever reads it next to
+// such an apply holds mu for reading. What the workers share while they only
+// read is under pickMu.
 
 const (
 	// growHealFile holds, for every doc id, its byte of the healing.
@@ -471,6 +474,12 @@ type healArrival struct {
 type growHeal struct {
 	g   *growIndex
 	cfg healConfig
+	// mu is for what the healing keeps in memory, the bytes and the maps
+	// below, against the apply of a block, which changes them next to the
+	// searches and to the reads of the other workers (grow_heal_locks.go).
+	// stripes are the locks of the postings that apply writes.
+	mu      sync.RWMutex
+	stripes healStripes
 	// file holds the byte of every doc id, and state has them in memory.
 	file  *os.File
 	state []uint8
@@ -784,8 +793,11 @@ func (h *growHeal) dropNotices(recent uint32, r *healRecent) {
 // the posting the search visits read them from there: a notice is followed as
 // one more edge of the noticed vector. What the index holds of the edges of
 // the posting, which is what the writes read, stays as it was fetched. The
-// caller holds what a search holds.
+// caller holds what a search holds; the notices are read, and copied, under
+// the lock of the healing.
 func (h *growHeal) withNotices(p uint32, dp *diskPosting) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if h.noticedIn[p] == 0 {
 		return
 	}
@@ -816,7 +828,8 @@ func (h *growHeal) withNotices(p uint32, dp *diskPosting) {
 // its companions, the nearest by the routing codes the index keeps in memory
 // are the list, with the distance the code tells. No exact vector is read and
 // no other posting is loaded. It writes nothing, as every plan: the caller
-// holds what a search holds.
+// holds what a search holds, and the posting is read locked, as a search
+// reads it (readPosting).
 func (h *growHeal) provisional(plan *growPlan) error {
 	g := h.g
 	st := g.st
@@ -825,13 +838,7 @@ func (h *growHeal) provisional(plan *growPlan) error {
 	defer h.arrivals.Put(sc)
 	dp := &sc.dp
 	dp.bytes = [3]int{}
-	if err := g.fetchMembers(p, dp); err != nil {
-		return err
-	}
-	if err := g.fetchLists(p, dp); err != nil {
-		return err
-	}
-	if err := g.joinLists(p, dp); err != nil {
+	if err := h.readPosting(p, dp, nil); err != nil {
 		return err
 	}
 	plan.arrival, plan.arrivalRows = p, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges]
@@ -1366,13 +1373,15 @@ func (h *growHeal) close() error {
 }
 
 // snapshot returns the counts of the healing, with what waits now. The caller
-// holds what a search holds.
+// holds what a search holds; what waits is read under the lock of the
+// healing.
 func (h *growHeal) snapshot() growHealStats {
 	h.statsMu.Lock()
 	stats := h.stats
 	h.statsMu.Unlock()
 	stats.NoticedLoads, stats.NoticeEdges = h.noticedLoads.Load(), h.noticeEdges.Load()
 	stats.RecordsQueued, stats.RecordsDropped = h.recordsQueued.Load(), h.recordsDropped.Load()
+	h.mu.RLock()
 	stats.RecentVectors, stats.OpenPostings = len(h.recents), len(h.postings)
 	oldest := int64(0)
 	for _, r := range h.recents {
@@ -1395,6 +1404,7 @@ func (h *growHeal) snapshot() growHealStats {
 	for _, n := range h.holedIn {
 		stats.HoledLists += n
 	}
+	h.mu.RUnlock()
 	stats.RecordsWaiting = len(h.records)
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
 	h.pickMu.Lock()

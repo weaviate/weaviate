@@ -14,6 +14,7 @@ package postingedge
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 )
@@ -91,9 +92,10 @@ type growCleanStats struct {
 }
 
 // wrote counts a write of the index that is not that of a plan: a step of a
-// pass that rewrites a posting.
+// pass that rewrites a posting, or the apply of a block of the healing, which
+// runs next to whoever reads the count (seqNow): it moves atomically.
 func (g *growIndex) wrote() {
-	g.seq++
+	atomic.AddUint64(&g.seq, 1)
 	g.sinceMerge++
 }
 
@@ -106,7 +108,9 @@ func (g *growIndex) cleanDue() bool {
 // readEdges returns the lists of edges of the members of posting p as the
 // index holds them now: those of its row with what waits in memory over
 // them, in the order of the row and then that of the members that came
-// since. old is the row as the store holds it, nil if there is none.
+// since. old is the row as the store holds it, nil if there is none. Next to
+// the apply of a block of the healing, the caller holds the posting locked
+// (grow_heal_locks.go).
 func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uint32, err error) {
 	if old, err = g.getRow(p); err != nil {
 		return nil, nil, nil, errors.Wrapf(err, "read the row of edges of posting %d", p)
@@ -117,7 +121,7 @@ func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uin
 			return nil, nil, nil, errors.Wrapf(err, "posting %d", p)
 		}
 	}
-	pend := g.pending[p]
+	pend := g.pendingOf(p)
 	ids, lists = make([]uint64, 0, len(row.ids)), make([][]uint32, 0, len(row.ids))
 	inRow := make(map[uint64]struct{}, len(row.ids))
 	for i, id := range row.ids {

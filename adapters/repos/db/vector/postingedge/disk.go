@@ -376,6 +376,9 @@ type diskRound struct {
 	// lets be in flight at once (concurrency.NumWorkers). A query without a
 	// budget gets them all at once, and so does a fetch that does not look.
 	inFlight int
+	// stripes are the locks of the postings of the round, where the index
+	// grows and heals by blocks (growIndex.fetch).
+	stripes []uint32
 }
 
 func resized[T any](buf []T, n int) []T {

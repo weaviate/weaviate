@@ -439,6 +439,18 @@ type growIndex struct {
 	pending        map[uint32]*growPending
 	pendingMembers int64
 	pendingBytes   int64
+	// pendingMu is for the entries of pending, where the index heals by
+	// blocks: the apply of a block adds and takes them next to the searches
+	// (pendingOf, grow_heal_locks.go). What an entry holds is read with its
+	// posting locked.
+	pendingMu sync.RWMutex
+	// sharedWrite tells that the write that runs holds the lock of the index
+	// for reading only, next to the searches: the apply of a block of the
+	// healing, which locks the postings it writes (Persistent.healStepClocked,
+	// growHeal.apply). Its step keeps nothing to be read back
+	// (growJournal.readBack), and it writes no row because what waits is past
+	// its budget (capOwed). Only the writer reads it.
+	sharedWrite bool
 	// budgetRows is how many rows a hold of the index writes at most because
 	// what waits is past its budget (growOpen.budgetRows), 0 for no limit.
 	// budgetHeld tells that the write that runs is of such a hold (beginHold),
@@ -574,7 +586,9 @@ type growIndex struct {
 	// (growPlan.seq): the search of an insert can run while other inserts
 	// write, and what they wrote since is not what it kept. applying is the
 	// count of the plan that is being applied, and reread the postings its
-	// writes have read again.
+	// writes have read again. The apply of a block of the healing moves seq
+	// next to the plans and the picks that read it (sharedWrite): it adds to
+	// it atomically (wrote), and they load it so (seqNow).
 	seq        uint64
 	listSeq    []uint64
 	removedSeq uint64
@@ -1927,8 +1941,20 @@ func (g *growIndex) fetchCounting(round *diskRound, picks []scored) error {
 }
 
 // fetch reads the two rows of every posting given, all at once, and leaves
-// each posting ready to be visited.
+// each posting ready to be visited. Where the index heals by blocks the
+// postings are locked for reading from their reads to their join: the apply
+// of a block writes their rows, and what waits of them, next to the searches
+// (grow_heal_locks.go).
 func (g *growIndex) fetch(round *diskRound, picks []scored) error {
+	if h := g.heal; h != nil {
+		round.stripes = round.stripes[:0]
+		for _, pick := range picks {
+			round.stripes = append(round.stripes, uint32(pick.id))
+		}
+		round.stripes = healStripesOf(round.stripes)
+		h.stripes.rlock(round.stripes)
+		defer h.stripes.runlock(round.stripes)
+	}
 	if cap(round.postings) < len(picks) {
 		round.postings = append(round.postings[:cap(round.postings)], make([]diskPosting, len(picks)-cap(round.postings))...)
 	}
@@ -2403,7 +2429,7 @@ func (g *growIndex) insert(ctx context.Context, docID uint64, vector []float32) 
 // at once as long as no insert is being applied.
 func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vector []float32) error {
 	st := g.st
-	plan.docID, plan.vector, plan.seq = docID, vector, g.seq
+	plan.docID, plan.vector, plan.seq = docID, vector, g.seqNow()
 	plan.kept = plan.kept[:0]
 	clear(plan.keptAt)
 	clear(plan.captured)
@@ -2426,7 +2452,7 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	plan.assignTime = time.Since(clock)
 	// The halo of its posting, which its search reads where the index has no
 	// codes in memory.
-	plan.haloOf, plan.haloKept, plan.wantHalo, plan.haloSeq = uint32(entry[0]), false, g.noCodes, g.seq
+	plan.haloOf, plan.haloKept, plan.wantHalo, plan.haloSeq = uint32(entry[0]), false, g.noCodes, g.seqNow()
 	if g.heal != nil {
 		// It comes without a search: its provisional list is read from its
 		// posting alone, and its edges are healed afterwards.
@@ -2646,6 +2672,11 @@ func (g *growIndex) begin(plan *growPlan) {
 	g.applying = plan.seq
 	g.reread = g.reread[:0]
 }
+
+// seqNow returns the count of the writes of the index, read atomically: the
+// apply of a block of the healing moves it next to whoever reads it here
+// (growIndex.seq, wrote).
+func (g *growIndex) seqNow() uint64 { return atomic.LoadUint64(&g.seq) }
 
 // outdated tells whether a vector left the index since the plan searched: its
 // doc id may have been given again, to another vector, and what the plan

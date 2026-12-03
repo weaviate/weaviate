@@ -255,6 +255,9 @@ type healBlock struct {
 	pre         []healPre
 	preN        int
 	withMembers bool
+	// stripes are the locks of its postings, which its apply holds next to
+	// the searches (grow_heal_locks.go).
+	stripes []uint32
 
 	// clock is the clock of whoever crosses the block, nil when the healing
 	// is not timed (grow_heal_timing.go), and readFor what the exact vectors
@@ -370,7 +373,7 @@ func (h *growHeal) newBlock(kind healKind) *healBlock {
 	b.h = h
 	b.reset()
 	b.kind = kind
-	b.seq, b.removed = g.seq, g.removedSeq
+	b.seq, b.removed = g.seqNow(), g.removedSeq
 	b.scan, b.provider, b.kernel = scanCodec(g.st), g.provider, h.cfg.kernel
 	b.words, b.dims, b.limit = g.meta.ScanCodeWords, g.meta.Dims, g.meta.Neighbors
 	b.withMembers = g.meta.RowsWithMembers
@@ -427,7 +430,9 @@ func (b *healBlock) wantList(place int32) {
 // bestSeed returns the open posting that is the seed of the next block by
 // the policy, among those that are not taken (in no block in flight, nor
 // held for a completion that waits for it) and not among the given ones, and
-// what is kept of it: nil if there is none. The caller holds pickMu.
+// what is kept of it: nil if there is none. The caller holds pickMu, and the
+// lock of the healing for reading: the apply of a block changes the open
+// postings next to it.
 func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 	var (
 		best   uint32
@@ -476,7 +481,8 @@ func (h *growHeal) crossedIn(crossed []uint32, q uint32) bool {
 // tells that one of them is taken (growHeal.taken); with loose those are
 // passed over instead. The nearest of a posting are kept with it, and asked
 // of the graph again, twice as many, when they run out, or when one of them
-// was retired since. The caller holds what a search holds, and pickMu.
+// was retired since. The caller holds what a search holds, pickMu, and the
+// lock of the healing for reading.
 func (h *growHeal) nextOf(ctx context.Context, p uint32, hp *healPosting, k int, exclude []uint32,
 	stats *growHealStats,
 ) (next []uint32, taken bool, err error) {
@@ -601,9 +607,10 @@ func (h *growHeal) askNear(ctx context.Context, ask healNearQuery, stats *growHe
 // nil if no open posting can be the seed of one now: there is none, or each
 // waits for a block in flight. The seed is the first open posting by the
 // policy, and its block the seed and the next postings it crosses with. The
-// caller holds what a search holds.
+// caller holds what a search holds; the pick holds pickMu, and the lock of
+// the healing for reading.
 func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, error) {
-	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
+	if h.cfg.noCentroidBlocks || !h.anyOpen() {
 		return nil, nil
 	}
 	clock := time.Now()
@@ -611,7 +618,10 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
 	timed.lap(healWaitPick)
+	h.mu.RLock()
+	timed.lap(healWaitHealMu)
 	defer func() {
+		h.mu.RUnlock()
 		h.pickMu.Unlock()
 		stats.PickTime = time.Since(clock)
 		timed.lap(healComputeHeld)
@@ -655,8 +665,8 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 // crossed with the seed; with itself, in the first block it is in since its
 // last change, if it has recent vectors; and with another that is not the
 // seed only when one of the two is open and the other is among the next
-// postings it would cross with. The caller holds what a search holds, and
-// pickMu.
+// postings it would cross with. The caller holds what a search holds, pickMu,
+// and the lock of the healing for reading.
 func (h *growHeal) pairsOf(ctx context.Context, b *healBlock, stats *growHealStats) error {
 	n := len(b.posts)
 	k := h.cfg.blockPostings - 1
@@ -781,7 +791,11 @@ func (b *healBlock) fromDisk(p uint32, docID uint64, list []uint32) (*healList, 
 // every member a copy of what the crossing reads of it. The rows of a posting
 // the block read with no lock held are taken if they are still those of the
 // index (prefetched), with what waits in memory over them; the others are
-// read here. The caller holds what a search holds.
+// read here, all of them with the posting locked (loadRows). The caller holds
+// what a search holds. What the healing keeps of a recent member is looked up
+// under its lock: the block's postings are its own, and only its apply writes
+// them and what the healing keeps of their members, but the apply of another
+// block changes the map that holds it.
 func (b *healBlock) loadSome(postings int) (done bool, err error) {
 	h := b.h
 	g := h.g
@@ -790,34 +804,9 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 	for ; postings > 0 && b.loaded < len(b.posts); postings-- {
 		j, p := b.loaded, b.posts[b.loaded]
 		b.clock.lap(healComputeHeld)
-		dp := &b.dp
-		// Its members, kept in memory if the healing keeps them as the row is
-		// (grow_heal_kept.go), read with no lock held, or read here.
-		pre := b.prefetched(p, healPreMembers|healPreRow)
-		if pre != nil {
-			dp = &pre.dp
-		} else {
-			dp.bytes = [3]int{}
-		}
-		codes, membersRead, err := b.membersOf(p, dp, pre)
+		dp, codes, membersRead, err := b.loadRows(p)
 		if err != nil {
 			return false, err
-		}
-		if pre != nil {
-			// Read with no lock held: what waits in memory goes over its row
-			// of edges, as the rest of the hold.
-			if err := g.mergeRow(p, dp); err != nil {
-				return false, err
-			}
-		} else {
-			b.clock.lap(healComputeHeld)
-			if err := g.fetchLists(p, dp); err != nil {
-				return false, err
-			}
-			if err := g.joinLists(p, dp); err != nil {
-				return false, err
-			}
-			b.clock.lap(healStoreRows)
 		}
 		b.stats.PostingsLoaded++
 		rows := 1
@@ -853,7 +842,7 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 				flag = healIsGone
 			} else if state&healRecentBit != 0 {
 				flag = healIsRecent
-				r := h.recents[uint32(docID)]
+				r := h.recentOf(uint32(docID), b.clock)
 				if r != nil {
 					est, kept = r.est, r.vec
 				}
@@ -919,6 +908,49 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 	return b.loaded == len(b.posts), nil
 }
 
+// loadRows reads the rows of posting p of the block, its members and its
+// edges with what waits of them in memory, with the posting locked for
+// reading (grow_heal_locks.go): those read with no lock held if they are
+// still those of the index (prefetched), the members the healing keeps
+// (membersOf), or read here. It returns where they are, the codes of the
+// members, and whether the row of members was read. The caller holds what a
+// search holds, and no stripe.
+func (b *healBlock) loadRows(p uint32) (dp *diskPosting, codes []uint64, membersRead bool, err error) {
+	g := b.h.g
+	b.h.stripes.rlockPosting(p)
+	defer b.h.stripes.runlockPosting(p)
+	b.clock.lap(healWaitStripes)
+	dp = &b.dp
+	// Its members, kept in memory if the healing keeps them as the row is
+	// (grow_heal_kept.go), read with no lock held, or read here.
+	pre := b.prefetched(p, healPreMembers|healPreRow)
+	if pre != nil {
+		dp = &pre.dp
+	} else {
+		dp.bytes = [3]int{}
+	}
+	if codes, membersRead, err = b.membersOf(p, dp, pre); err != nil {
+		return nil, nil, false, err
+	}
+	if pre != nil {
+		// Read with no lock held: what waits in memory goes over its row of
+		// edges, as the rest of the hold.
+		if err := g.mergeRow(p, dp); err != nil {
+			return nil, nil, false, err
+		}
+		return dp, codes, membersRead, nil
+	}
+	b.clock.lap(healComputeHeld)
+	if err := g.fetchLists(p, dp); err != nil {
+		return nil, nil, false, err
+	}
+	if err := g.joinLists(p, dp); err != nil {
+		return nil, nil, false, err
+	}
+	b.clock.lap(healStoreRows)
+	return dp, codes, membersRead, nil
+}
+
 // prepare tells who ranks in the block, once it is loaded, and asks for the
 // exact vectors the kernel ranks from. In a block of the centroids, the
 // recent vectors of every posting that is crossed with another or with
@@ -967,7 +999,8 @@ func (b *healBlock) prepare() {
 
 // readSome reads up to the given number of the exact vectors, and of the
 // lists with their distances, that the crossing asked for and are not read
-// yet, and tells whether all are. The caller holds what a search holds.
+// yet, and tells whether all are. The caller holds what a search holds; the
+// distances of a list are read with its posting locked (growHeal.distsOf).
 func (b *healBlock) readSome(reads int) (done bool, err error) {
 	g := b.h.g
 	clock := time.Now()
@@ -1326,8 +1359,13 @@ func (b *healBlock) offerByCode() error {
 // settles tells whether the seed of a block of a seed settles by it, as the
 // apply would find it: unchanged since the block was picked, and by the stop
 // rule, or with as many postings crossed as a seed may, or with nobody left
-// to cross with (exhausted). The caller holds what a search holds.
+// to cross with (exhausted). The caller holds what a search holds; the seed
+// is looked up under the lock of the healing.
 func (h *growHeal) settles(b *healBlock) bool {
+	b.clock.lap(healComputeHeld)
+	h.mu.RLock()
+	b.clock.lap(healWaitHealMu)
+	defer h.mu.RUnlock()
 	seed := h.postings[b.posts[0]]
 	if seed == nil || seed.change != b.change[0] {
 		return false
@@ -1498,7 +1536,10 @@ func (b *healBlock) offer() error {
 
 // apply writes what a block changed, in one step of the index, and notes
 // what it did. A block the index changed under is dropped instead, and
-// applied tells which. The caller writes alone.
+// applied tells which. The caller writes alone. Next to the searches
+// (sharedWrite) the postings of the block are locked for writing from here to
+// the end of the step, its writes handed to the store: whoever reads one of
+// them waits for that, and nobody else does (grow_heal_locks.go).
 func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	g := h.g
 	clock := time.Now()
@@ -1507,13 +1548,24 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		b.aborted(true)
 		return false, nil
 	}
+	if g.sharedWrite {
+		b.clock.lap(healWriteRest)
+		b.stripes = healStripesOf(append(b.stripes[:0], b.posts...))
+		h.stripes.lock(b.stripes)
+		b.clock.lap(healWaitStripes)
+		defer h.stripes.unlock(b.stripes)
+		if hook := h.cfg.holdingPostings; hook != nil {
+			hook(b.posts)
+		}
+	}
 	pending, rows, rowDists := g.stats.PendingLog, g.stats.RowWrites, g.stats.RowDists
 	var records, journaled int64
 	if g.journal != nil {
 		records, journaled = g.journal.records, g.journal.bytes
 	}
 	// A hold of the index, as that of a batch of inserts: the rows it writes
-	// because what waits is past its budget have the quota of one.
+	// because what waits is past its budget have the quota of one. Next to the
+	// searches it writes none, and the hold writes them after it (capOwed).
 	g.beginHold()
 	err = g.step(func() error { return h.write(b) })
 	// From the rows written once due (write) to the end of the step: its
@@ -1545,8 +1597,30 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	return true, nil
 }
 
-// write is apply, inside its step: the lists that changed, the bytes of the
-// healing that changed, and what the healing keeps in memory.
+// write is apply, inside its step: what writeHeld writes and changes, with
+// the lock of the healing held for writing, and then, with it let go, the
+// completion of a seed that settled, in line (pickMu comes before the lock
+// of the healing: grow_heal_locks.go), and the rows of edges that are due.
+func (h *growHeal) write(b *healBlock) error {
+	b.clock.lap(healWriteRest)
+	completion, err := func() (*healCompletion, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		b.clock.lap(healWaitHealMu)
+		return h.writeHeld(b)
+	}()
+	if err != nil {
+		return err
+	}
+	h.queueCompletion(completion)
+	b.clock.lap(healWriteRest)
+	return h.g.edgeStore.settle()
+}
+
+// writeHeld is write, with the lock of the healing held: the lists that
+// changed, the bytes of the healing that changed, and what the healing keeps
+// in memory. It returns the completion of the seed that settles, nil if none
+// does.
 //
 // A block of a seed first notes what it crossed, and decides whether its seed
 // settles: crossing by code, the lists of the recent vectors of a seed that
@@ -1554,7 +1628,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 // with the others. The list of a recent vector that enters its first
 // crossing by code is written empty: its provisional list and its notices go,
 // and its deposit takes their place until it settles (simHeal.enter).
-func (h *growHeal) write(b *healBlock) error {
+func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 	g := h.g
 	side := g.st.side
 	g.wrote()
@@ -1625,7 +1699,7 @@ func (h *growHeal) write(b *healBlock) error {
 				continue
 			}
 			if err := g.edgeStore.replace(p, uint64(b.doc[place]), held, list, dists); err != nil {
-				return err
+				return nil, err
 			}
 			written = true
 			b.stats.ListsWritten.add(1, 1+8*len(list))
@@ -1660,26 +1734,25 @@ func (h *growHeal) write(b *healBlock) error {
 			if work := b.work[place]; work != nil && work.filled > 0 {
 				state := h.state[docID]
 				if err := h.set(docID, state&(healRecentBit|healTriedBit)|uint8(work.holes)<<healHolesShift); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 	}
-	var err error
+	var (
+		completion *healCompletion
+		err        error
+	)
 	switch b.kind {
 	case healByCentroid:
 		if settle {
-			err = h.settleSeed(b)
+			completion, err = h.settleSeed(b)
 		}
 	case healByCompletion:
 	default:
 		err = h.demanded(b)
 	}
-	if err != nil {
-		return err
-	}
-	b.clock.lap(healWriteRest)
-	return g.edgeStore.settle()
+	return completion, err
 }
 
 // cross notes that the posting crossed with posting q, at the change it has.
@@ -1749,8 +1822,10 @@ func (h *growHeal) settleDecision(b *healBlock) bool {
 // code, its list is its edges and has no hole (simHealHolesEdges of the
 // simulation: the capacity of a list is the edges it has when it settles).
 // Where the vectors of a posting that settles are completed, they wait for
-// it, with the exact vector and the estimator each kept, or the block read.
-func (h *growHeal) settleSeed(b *healBlock) error {
+// it, with the exact vector and the estimator each kept, or the block read:
+// it returns their completion, nil for none, for whoever writes to queue it
+// (write).
+func (h *growHeal) settleSeed(b *healBlock) (*healCompletion, error) {
 	seed := h.unchanged(b, 0)
 	p, pairs, blocks := b.posts[0], len(seed.crossed), seed.blocks
 	capped := len(seed.crossed) >= h.cfg.maxPairs
@@ -1785,11 +1860,11 @@ func (h *growHeal) settleSeed(b *healBlock) error {
 			docs, vecs, ests = append(docs, docID), append(vecs, vector), append(ests, est)
 		}
 		if err := h.heal(docID, holes); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	delete(h.postings, p)
-	h.settledForCompletion(p, crossed, docs, vecs, ests)
+	completion := h.completionOf(p, crossed, docs, vecs, ests)
 	b.stats.Settled++
 	b.stats.SettledVectors += int64(recent)
 	b.stats.SettledPairs += int64(pairs)
@@ -1801,7 +1876,7 @@ func (h *growHeal) settleSeed(b *healBlock) error {
 	if h.cfg.onSettle != nil {
 		h.cfg.onSettle(p, pairs, blocks, recent)
 	}
-	return nil
+	return completion, nil
 }
 
 // demanded notes what a block a search chose did to those that ranked in it:

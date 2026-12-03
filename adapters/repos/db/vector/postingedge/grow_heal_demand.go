@@ -72,11 +72,14 @@ func (h *growHeal) record(loaded []uint32) {
 // postings taken: those of them that are live and in no block in flight. Nil
 // if none of them holds a recent vector, nor an old one with holes that no
 // crossing tried in vain: there is nobody to heal in it that the index knows
-// of without reading a row. The caller holds what a search holds.
+// of without reading a row. The caller holds what a search holds; blockOf
+// holds pickMu, and the lock of the healing for reading.
 func (h *growHeal) blockOf(kind healKind, posts []uint32, own uint32, hasOwn bool) *healBlock {
 	g := h.g
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	b := h.newBlock(kind)
 	wanted := false
 	for _, p := range posts {
@@ -140,10 +143,12 @@ func (h *growHeal) pickRecord() *healBlock {
 // that waits longest and whose posting is in no block in flight, and tells
 // whether there was one. Those that are healed are passed over for good, and
 // those whose posting is taken go to the end. The caller holds what a search
-// holds.
+// holds; the bytes are read under the lock of the healing.
 func (h *growHeal) nextInLine() (uint32, bool) {
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	postingOf := h.g.st.side.postingOf
 	var (
 		later []uint32
@@ -185,7 +190,13 @@ func (h *growHeal) requeue(docID uint32) {
 // free to be crossed. The caller holds what a search holds, for as long as a
 // query holds it.
 func (h *growHeal) pickOwn(ctx context.Context) (*healBlock, error) {
-	if !h.cfg.demandSearches || len(h.recents) == 0 {
+	if !h.cfg.demandSearches {
+		return nil, nil
+	}
+	h.mu.RLock()
+	none := len(h.recents) == 0
+	h.mu.RUnlock()
+	if none {
 		return nil, nil
 	}
 	docID, found := h.nextInLine()

@@ -102,10 +102,27 @@ type healCompletion struct {
 // completed: the given ones, of posting p, which had crossed with crossed.
 // The caller writes alone.
 func (h *growHeal) settledForCompletion(p uint32, crossed []uint32, docs []uint32, vecs [][]float32, ests []codeEstimator) {
+	h.queueCompletion(h.completionOf(p, crossed, docs, vecs, ests))
+}
+
+// completionOf returns the completion of the given vectors of posting p,
+// which settled having crossed with crossed: nil where the index does not
+// complete them, or there are none.
+func (h *growHeal) completionOf(p uint32, crossed []uint32, docs []uint32, vecs [][]float32, ests []codeEstimator,
+) *healCompletion {
 	if !h.cfg.completes() || len(docs) == 0 {
+		return nil
+	}
+	return &healCompletion{p: p, crossed: slices.Clone(crossed), docs: docs, vecs: vecs, ests: ests}
+}
+
+// queueCompletion puts a completion last in the line of those that wait,
+// under pickMu: nil is none. The caller writes alone, and does not hold the
+// lock of the healing (grow_heal_locks.go).
+func (h *growHeal) queueCompletion(c *healCompletion) {
+	if c == nil {
 		return
 	}
-	c := &healCompletion{p: p, crossed: slices.Clone(crossed), docs: docs, vecs: vecs, ests: ests}
 	h.pickMu.Lock()
 	h.completions = append(h.completions, c)
 	h.pickMu.Unlock()
@@ -174,7 +191,7 @@ func (h *growHeal) claimCompletion(b *healBlock) {
 	b.posts = append(b.posts[:0], b.task.posts...)
 	b.change = resized(b.change, len(b.posts))
 	clear(b.change)
-	b.seq, b.removed = g.seq, g.removedSeq
+	b.seq, b.removed = g.seqNow(), g.removedSeq
 	for _, p := range b.posts {
 		h.busy[p] = struct{}{}
 	}
@@ -298,7 +315,8 @@ func healReach(nearest []uint64, own uint32, live func(q uint32) bool, into []ui
 // that are not checked yet, and tells whether all are: its exact vector,
 // kept or read, the nearest postings the centroid graph gives it, and those
 // missing; with the rule of the batch, for one that is badly covered, its
-// reach too. The caller holds what a search holds.
+// reach too. The caller holds what a search holds; the byte of a vector, which
+// may be in a block being applied, is read under the lock of the healing.
 func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err error) {
 	h := b.h
 	g := h.g
@@ -311,7 +329,7 @@ func (b *healBlock) detectSome(ctx context.Context, vectors int) (done bool, err
 		at := c.checked
 		c.checked++
 		docID := c.docs[at]
-		if !g.holds(uint64(docID)) || h.state[docID]&healRecentBit != 0 {
+		if !g.holds(uint64(docID)) || h.stateOf(uint64(docID), b.clock)&healRecentBit != 0 {
 			// It was marked deleted, or the doc id is another vector's, which
 			// arrived since.
 			continue

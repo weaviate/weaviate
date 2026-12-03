@@ -532,16 +532,19 @@ func (b *healBlock) newOld(list []uint32, dists []float32, room, holes int) *hea
 
 // distsOf is growIndex.distsOf, with the distances read from their bucket
 // decoded into a buffer of the block with the fast path: whoever gets them
-// copies them before the next read.
+// copies them before the next read. They are read with the posting locked
+// (grow_heal_locks.go). The caller holds what a search holds, and no stripe.
 func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
 	g := b.h.g
+	b.h.stripes.rlockPosting(p)
+	defer b.h.stripes.runlockPosting(p)
 	if b.h.cfg.noFastPath {
 		return g.distsOf(p, docID)
 	}
 	if _, rows := g.edgeStore.(growRows); !rows {
 		return g.distsOf(p, docID)
 	}
-	if pend := g.pending[p]; pend != nil {
+	if pend := g.pendingOf(p); pend != nil {
 		if waiting, found := pend.dists[docID]; found {
 			return waiting, 0, nil
 		}

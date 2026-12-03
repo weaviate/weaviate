@@ -129,7 +129,8 @@ func healPickVoted(voted []healVote, want int, skip func(q uint32) bool, into []
 
 // voteList is the list of a vector as the votes read it, if the healing
 // keeps it in memory: that of a recent vector, nil for an old one. The
-// caller holds what a search holds.
+// caller holds what a search holds, and the lock of the healing for reading
+// for as long as it reads the list.
 func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
 	r := h.recents[v]
 	switch {
@@ -148,10 +149,11 @@ func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
 // votes are counted (healBlock.voteSome) and the block is made of them
 // (compose). A seed whose last votes would choose a posting that is taken (in
 // a block in flight, or held for a completion that waits for it) waits, and
-// the next one by the policy is looked at; with
-// loose, those are passed over instead. The caller holds what a search holds.
+// the next one by the policy is looked at; with loose, those are passed over
+// instead. The caller holds what a search holds; the pick holds pickMu, and
+// the lock of the healing for reading.
 func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock, error) {
-	if h.cfg.noCentroidBlocks || len(h.postings) == 0 {
+	if h.cfg.noCentroidBlocks || !h.anyOpen() {
 		return nil, nil
 	}
 	clock := time.Now()
@@ -159,7 +161,10 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
 	timed.lap(healWaitPick)
+	h.mu.RLock()
+	timed.lap(healWaitHealMu)
 	defer func() {
+		h.mu.RUnlock()
 		h.pickMu.Unlock()
 		stats.PickTime = time.Since(clock)
 		timed.lap(healComputeHeld)
@@ -197,7 +202,7 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 // votedSkip is what the choice of the postings of a seed by its votes leaves
 // out: the seed, a posting that is retired or that the seed has crossed with
 // since it last changed, and with busy one that is taken (taken). The caller
-// holds what a search holds, and pickMu.
+// holds what a search holds, pickMu, and the lock of the healing for reading.
 func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32) bool {
 	g := h.g
 	return func(q uint32) bool {
@@ -228,7 +233,9 @@ func (h *growHeal) anyBusy(posts []uint32) bool {
 // waits in memory over it; the others are read here. Where the rows are read
 // with no lock held, the hold that reads the members of the seed reads no row
 // of edges: it does not know which before. The caller holds what a search
-// holds.
+// holds. What the healing keeps is read under its lock, and a row of the first
+// hop, of a posting another block may be applying, with the posting locked
+// (voteRow, grow_heal_locks.go).
 func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	h := b.h
 	g := h.g
@@ -270,6 +277,8 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
 			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 		}
+		h.mu.RLock()
+		b.clock.lap(healWaitHealMu)
 		b.voters = b.voters[:0]
 		for _, docID := range docIDs {
 			if g.holds(docID) && h.state[docID]&healRecentBit != 0 {
@@ -296,6 +305,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 				}
 			}
 		}
+		h.mu.RUnlock()
 		if h.cfg.prefetches() && len(b.voteRows) > 0 {
 			// The rows of edges are read with nothing held before the next
 			// hold, which this one plans.
@@ -304,7 +314,8 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	}
 	// A row read here is timed with what little is done with it, and one
 	// read with no lock held, taken with what waits over it, as the rest of
-	// the hold: a mark a row.
+	// the hold: a mark a row, and one for the wait for the lock of its
+	// posting.
 	b.clock.lap(healComputeHeld)
 	for ; rows > 0 && b.voteRead < len(b.voteRows); rows-- {
 		q := b.voteRows[b.voteRead]
@@ -312,37 +323,13 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		if int(q) >= len(g.retired) || g.retired[q] {
 			continue
 		}
-		if pre := b.prefetched(q, healPreRow); pre != nil {
-			b.stats.VoteRows.add(1, pre.dp.bytes[diskBlockEdges])
-			b.voteTake(q, &pre.dp.row)
-			b.clock.lap(healComputeHeld)
-			continue
-		}
-		if !h.cfg.noFastPath {
-			// Decoded into the block, as a row read with no lock held is.
-			block, err := g.getRow(q)
-			if err == nil {
-				b.dp.block = block
-				err = b.dp.decodeRow(q)
-			}
-			b.clock.lap(healStoreVoteRows)
-			if err != nil {
-				return false, errors.Wrapf(err, "read the row of edges of posting %d", q)
-			}
-			b.stats.VoteRows.add(1, len(block))
-			b.voteTake(q, &b.dp.row)
-			continue
-		}
-		row, ids, lists, err := g.readEdges(q)
-		b.clock.lap(healStoreVoteRows)
+		b.clock.lap(healComputeHeld)
+		h.stripes.rlockPosting(q)
+		b.clock.lap(healWaitStripes)
+		err := b.voteRow(q)
+		h.stripes.runlockPosting(q)
 		if err != nil {
 			return false, err
-		}
-		b.stats.VoteRows.add(1, len(row))
-		for i, docID := range ids {
-			if _, wanted := b.voteWanted[uint32(docID)]; wanted {
-				b.voteWanted[uint32(docID)] = lists[i]
-			}
 		}
 	}
 	if b.voteRead < len(b.voteRows) {
@@ -357,6 +344,8 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		return b.voteListOf(v)
 	}
 	var first, second int
+	h.mu.RLock()
+	b.clock.lap(healWaitHealMu)
 	if h.cfg.noFastPath {
 		clear(b.voteCounts)
 		b.voteTouched, first, second = healCountVotes(seed, b.voters,
@@ -367,10 +356,54 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	} else {
 		first, second = b.countVotes(seed, listOf)
 	}
+	h.mu.RUnlock()
 	b.stats.VoteRecounts++
 	b.stats.VoteFirstHop += int64(first)
 	b.stats.VoteSecondHop += int64(second)
 	return true, nil
+}
+
+// voteRow takes, of the row of edges of posting q with what waits in memory
+// over it, the lists of the old vectors the votes of the block want: as read
+// with no lock held, if that is still the row of the index (prefetched), or
+// read here. The caller holds what a search holds, and q locked for reading:
+// the apply of another block may write it (grow_heal_locks.go).
+func (b *healBlock) voteRow(q uint32) error {
+	h := b.h
+	g := h.g
+	if pre := b.prefetched(q, healPreRow); pre != nil {
+		b.stats.VoteRows.add(1, pre.dp.bytes[diskBlockEdges])
+		b.voteTake(q, &pre.dp.row)
+		b.clock.lap(healComputeHeld)
+		return nil
+	}
+	if !h.cfg.noFastPath {
+		// Decoded into the block, as a row read with no lock held is.
+		block, err := g.getRow(q)
+		if err == nil {
+			b.dp.block = block
+			err = b.dp.decodeRow(q)
+		}
+		b.clock.lap(healStoreVoteRows)
+		if err != nil {
+			return errors.Wrapf(err, "read the row of edges of posting %d", q)
+		}
+		b.stats.VoteRows.add(1, len(block))
+		b.voteTake(q, &b.dp.row)
+		return nil
+	}
+	row, ids, lists, err := g.readEdges(q)
+	b.clock.lap(healStoreVoteRows)
+	if err != nil {
+		return err
+	}
+	b.stats.VoteRows.add(1, len(row))
+	for i, docID := range ids {
+		if _, wanted := b.voteWanted[uint32(docID)]; wanted {
+			b.voteWanted[uint32(docID)] = lists[i]
+		}
+	}
+	return nil
 }
 
 // compose makes the block of a seed of its votes, once they are counted: the
@@ -382,11 +415,12 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 // its block (waited); one that is not open any more is let go (gone). The
 // caller holds what a search holds.
 //
-// pickMu is held only to decide (composeLocked): what takes long, the
-// questions to the centroid graph and the centroids decoded to order the
-// votes, is done with it released, between tries, and the block is made again
-// with the answers. After healComposeTries tries the graph is asked with it
-// held, as before, so that a block is always made.
+// pickMu is held only to decide (composeLocked), with the lock of the healing
+// for reading: what takes long, the questions to the centroid graph and the
+// centroids decoded to order the votes, is done with them released, between
+// tries, and the block is made again with the answers. After
+// healComposeTries tries the graph is asked with them held, as before, so
+// that a block is always made.
 func (h *growHeal) compose(ctx context.Context, b *healBlock) error {
 	clock := time.Now()
 	defer func() { b.stats.PickTime += time.Since(clock) }()
@@ -464,7 +498,12 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	b.clock.lap(healComputeHeld)
 	h.pickMu.Lock()
 	b.clock.lap(healWaitPick)
-	defer h.pickMu.Unlock()
+	h.mu.RLock()
+	b.clock.lap(healWaitHealMu)
+	defer func() {
+		h.mu.RUnlock()
+		h.pickMu.Unlock()
+	}()
 	b.posts = b.posts[:1]
 	seed := b.posts[0]
 	hp := h.postings[seed]
@@ -546,7 +585,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	}
 
 	b.posts = append(b.posts[:1], picks...)
-	b.seq, b.removed = g.seq, g.removedSeq
+	b.seq, b.removed = g.seqNow(), g.removedSeq
 	n := len(b.posts)
 	b.cross = resized(b.cross, n)
 	clear(b.cross)

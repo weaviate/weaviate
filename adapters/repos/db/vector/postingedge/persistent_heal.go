@@ -57,9 +57,10 @@ var errHealStopped = errors.New("the index is not there to be healed")
 
 // healStep crosses one block, from its pick to its apply, and tells whether
 // there was one. It holds the index as a search does while the block reads
-// it, a piece at a time, and as the one writer while it is applied; a write
-// that fails halfway stops the index, as that of an insert does. The caller
-// holds none of the locks of the index.
+// it, a piece at a time, and as the one writer while it is applied, next to
+// the searches: with writeMu, and mu for reading, the postings of the block
+// locked (grow_heal_locks.go). A write that fails halfway stops the index, as
+// that of an insert does. The caller holds none of the locks of the index.
 func (p *Persistent) healStep(ctx context.Context) (bool, error) {
 	return p.healStepClocked(ctx, nil)
 }
@@ -91,23 +92,54 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 		}
 		return do()
 	}
+	// write applies the block as the one writer, with writeMu, and with mu
+	// held for reading only: next to the searches, the arrivals that plan and
+	// the reads of the other workers (growIndex.sharedWrite). The block locks
+	// the postings it writes, and only whoever reads those waits for it.
+	// What waits past its budget is written after it, in a hold of its own
+	// with mu held for writing (growIndex.capOwed): nobody else writes
+	// meanwhile, this is the one writer.
 	write := func(do func() error) error {
 		clock.lap(healComputeFree)
 		p.writeMu.Lock()
 		clock.lap(healWaitWriteMu)
-		p.mu.Lock()
-		clock.lap(healWaitWriteLock)
 		defer func() {
-			p.mu.Unlock()
 			p.writeMu.Unlock()
 			clock.lap(healWriteRest)
 		}()
-		if p.closed || p.failed != nil || p.g != g {
-			return errHealStopped
+		stopped := false
+		err := func() error {
+			p.mu.RLock()
+			clock.lap(healWaitWriteLock)
+			defer p.mu.RUnlock()
+			if stopped = p.closed || p.failed != nil || p.g != g; stopped {
+				return errHealStopped
+			}
+			g.sharedWrite = true
+			defer func() { g.sharedWrite = false }()
+			return do()
+		}()
+		if stopped {
+			return err
 		}
-		if err := do(); err != nil {
-			// What the index has in memory is not what is on disk.
-			p.failed = err
+		if err == nil && g.capOwed() {
+			clock.lap(healWriteRest)
+			p.mu.Lock()
+			clock.lap(healWaitWriteLock)
+			err = g.capHold()
+			clock.lap(healWriteStore)
+			p.mu.Unlock()
+		}
+		if err != nil {
+			// What the index has in memory is not what is on disk. It stops
+			// with mu held for writing, for whoever reads under mu to see it
+			// (usable); a read that came in between saw the memory of the
+			// write that failed.
+			p.mu.Lock()
+			if p.failed == nil {
+				p.failed = err
+			}
+			p.mu.Unlock()
 			return err
 		}
 		p.dirty = true
@@ -184,8 +216,10 @@ func (p *Persistent) healOn() bool {
 // handed over; a completion that waits; or a block in flight. The caller
 // holds what a search holds, or is the writer.
 func (h *growHeal) due() bool {
-	if (!h.cfg.noCentroidBlocks && len(h.postings) > 0) || (h.cfg.demandSearches && len(h.recents) > 0) ||
-		len(h.records) > 0 {
+	h.mu.RLock()
+	open := (!h.cfg.noCentroidBlocks && len(h.postings) > 0) || (h.cfg.demandSearches && len(h.recents) > 0)
+	h.mu.RUnlock()
+	if open || len(h.records) > 0 {
 		return true
 	}
 	// What waits to be completed, and a block in flight: whoever settles the
