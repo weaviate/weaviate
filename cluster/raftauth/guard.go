@@ -50,10 +50,11 @@ var (
 	portRPC = port{channel: channelRPC, peek: magicLen}
 )
 
-// Guard holds the raft auth keys and levels and enforces the working level on
+// Guard holds the raft auth key and levels and enforces the working level on
 // every connection of both Raft ports.
 type Guard struct {
-	keys     []key
+	// key is nil when no secret is set.
+	key      *key
 	maxLevel uint32
 	agreed   atomic.Uint32
 	rand     io.Reader
@@ -73,21 +74,20 @@ type Guard struct {
 	beforeTrack func()
 }
 
-// NewGuard returns a Guard holding the non-empty secrets, primary first, with
-// maxLevel capping the working level. It registers its metrics on reg only
-// when a secret is set, so a node with no secret exposes no raft auth metric.
-// Every method is safe to call on a guard with no secret.
-func NewGuard(primary, secondary string, maxLevel uint32, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
+// NewGuard returns a Guard holding secret, with maxLevel capping the working
+// level. An empty secret means no secret is set. It registers its metrics on
+// reg only when a secret is set, so a node with no secret exposes no raft auth
+// metric. Every method is safe to call on a guard with no secret.
+func NewGuard(secret string, maxLevel uint32, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
 		maxLevel: maxLevel,
 		rand:     rand.Reader,
 		logger:   logger,
 		conns:    map[*trackedConn]struct{}{},
 	}
-	for _, s := range []string{primary, secondary} {
-		if s != "" {
-			g.keys = append(g.keys, newKey(s))
-		}
+	if secret != "" {
+		k := newKey(secret)
+		g.key = &k
 	}
 	if !g.Enabled() {
 		reg = nil
@@ -119,9 +119,9 @@ func (g *Guard) Seed(level uint32) {
 	}
 }
 
-// Enabled reports whether at least one secret is set.
+// Enabled reports whether a secret is set.
 func (g *Guard) Enabled() bool {
-	return len(g.keys) > 0
+	return g.key != nil
 }
 
 // Agreed returns the level the cluster agreed on through Raft. It only rises.

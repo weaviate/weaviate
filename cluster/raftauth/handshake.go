@@ -116,10 +116,10 @@ func (g *Guard) initiate(ctx context.Context, conn net.Conn, channel string) (ui
 	if err != nil {
 		return 0, err
 	}
-	named := g.keys[0]
+	k := g.key
 	m1 := make([]byte, 0, m1Len)
 	m1 = append(m1, magicM1...)
-	m1 = append(m1, named.id[:]...)
+	m1 = append(m1, k.id[:]...)
 	m1 = append(m1, rA...)
 	if _, err := conn.Write(m1); err != nil {
 		return 0, fmt.Errorf("raft auth: send handshake: %w", err)
@@ -142,17 +142,13 @@ func (g *Guard) initiate(ctx context.Context, conn net.Conn, channel string) (ui
 		return 0, errReflectedNonce
 	}
 
-	// g.keys starts with the primary, which is the key M1 named.
-	for _, k := range g.keys {
-		if !hmac.Equal(tag, k.proof(channel, roleResponder, rA, rB, level)) {
-			continue
-		}
-		if _, err := conn.Write(k.proof(channel, roleInitiator, rA, rB, level)); err != nil {
-			return 0, fmt.Errorf("raft auth: send handshake proof: %w", err)
-		}
-		return uint32(level), nil
+	if !hmac.Equal(tag, k.proof(channel, roleResponder, rA, rB, level)) {
+		return 0, errBadProof
 	}
-	return 0, errBadProof
+	if _, err := conn.Write(k.proof(channel, roleInitiator, rA, rB, level)); err != nil {
+		return 0, fmt.Errorf("raft auth: send handshake proof: %w", err)
+	}
+	return uint32(level), nil
 }
 
 // respond runs the acceptor side of the handshake on conn. head holds the
@@ -175,16 +171,9 @@ func (g *Guard) respond(conn net.Conn, channel string, head []byte) error {
 	if _, err := io.ReadFull(conn, m1[n:]); err != nil {
 		return fmt.Errorf("raft auth: read handshake: %w", err)
 	}
-	keyID := m1[magicLen : magicLen+keyIDLen]
 	rA := m1[magicLen+keyIDLen:]
 
-	k := g.keys[0]
-	for _, c := range g.keys {
-		if bytes.Equal(c.id[:], keyID) {
-			k = c
-			break
-		}
-	}
+	k := g.key
 	rB, err := g.nonce()
 	if err != nil {
 		return err

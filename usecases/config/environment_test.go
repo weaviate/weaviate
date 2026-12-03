@@ -3353,8 +3353,7 @@ func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
 
 func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 	const (
-		primary   = "primary-raft-auth-secret-0123456789"
-		secondary = "secondary-raft-auth-secret-0123456789"
+		secret = "valid-raft-auth-secret-0123456789"
 		// short is one byte under the 32-byte minimum.
 		short = "short-raft-auth-secret-01234567"
 	)
@@ -3369,29 +3368,14 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 			want: Raft{AuthMaxLevel: 2},
 		},
 		{
-			name: "primary only",
-			env:  map[string]string{"RAFT_AUTH_SECRET": primary},
-			want: Raft{AuthSecret: primary, AuthMaxLevel: 2},
+			name: "secret only",
+			env:  map[string]string{"RAFT_AUTH_SECRET": secret},
+			want: Raft{AuthSecret: secret, AuthMaxLevel: 2},
 		},
 		{
-			name: "primary and secondary",
-			env:  map[string]string{"RAFT_AUTH_SECRET": primary, "RAFT_AUTH_SECRET_SECONDARY": secondary},
-			want: Raft{AuthSecret: primary, AuthSecretSecondary: secondary, AuthMaxLevel: 2},
-		},
-		{
-			name:    "secondary alone is an error",
-			env:     map[string]string{"RAFT_AUTH_SECRET_SECONDARY": secondary},
-			wantErr: "RAFT_AUTH_SECRET_SECONDARY is set but RAFT_AUTH_SECRET is not",
-		},
-		{
-			name:    "a short primary is an error",
+			name:    "a short secret is an error",
 			env:     map[string]string{"RAFT_AUTH_SECRET": short},
 			wantErr: "RAFT_AUTH_SECRET must be at least 32 bytes long",
-		},
-		{
-			name:    "a short secondary is an error",
-			env:     map[string]string{"RAFT_AUTH_SECRET": primary, "RAFT_AUTH_SECRET_SECONDARY": short},
-			wantErr: "RAFT_AUTH_SECRET_SECONDARY must be at least 32 bytes long",
 		},
 		{
 			name: "a 32-byte secret is accepted",
@@ -3432,7 +3416,7 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Clear these so the runner's environment cannot leak into a
 			// case. The parser treats an empty value as unset.
-			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_SECRET_SECONDARY", "RAFT_AUTH_MAX_LEVEL"} {
+			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_MAX_LEVEL"} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tc.env {
@@ -3445,7 +3429,6 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.want.AuthSecret, cfg.AuthSecret)
-			require.Equal(t, tc.want.AuthSecretSecondary, cfg.AuthSecretSecondary)
 			require.Equal(t, tc.want.AuthMaxLevel, cfg.AuthMaxLevel)
 		})
 	}

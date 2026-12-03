@@ -237,7 +237,7 @@ func TestStoreOpenLogStore(t *testing.T) {
 		// A dialler that sends the handshake is served, so the refusal above
 		// comes from the level, not from a dead transport.
 		logger, _ := logrustest.NewNullLogger()
-		g := raftauth.NewGuard(testRaftAuthSecret, "", 2, prometheus.NewPedanticRegistry(), logger)
+		g := raftauth.NewGuard(testRaftAuthSecret, 2, prometheus.NewPedanticRegistry(), logger)
 		g.Seed(2)
 		trans, err := raftauth.NewTransport(g, "127.0.0.1:0", nil, nil, 2, time.Second, logger)
 		require.NoError(t, err)
@@ -502,15 +502,14 @@ func TestRaftAuthStatus(t *testing.T) {
 
 func TestNewFSMRaftAuthGuard(t *testing.T) {
 	const (
-		primary   = "primary-raft-auth-secret-0123456789abcdef"
-		secondary = "secondary-raft-auth-secret-0123456789abcdef"
-		unrelated = "unrelated-raft-auth-secret-0123456789abcdef"
+		storeSecret = "store-raft-auth-secret-0123456789abcdef"
+		unrelated   = "unrelated-raft-auth-secret-0123456789abcdef"
 	)
-	ms, _ := newRaftAuthStore(t, primary, 2, func(c *Config) { c.RaftAuthSecretSecondary = secondary })
+	ms, _ := newRaftAuthStore(t, storeSecret, 2)
 	st := ms.store
 	st.authGuard.Seed(2)
 	peerGuard := func(secret string) *raftauth.Guard {
-		g := raftauth.NewGuard(secret, "", 2, prometheus.NewPedanticRegistry(), ms.logger)
+		g := raftauth.NewGuard(secret, 2, prometheus.NewPedanticRegistry(), ms.logger)
 		g.Seed(2)
 		return g
 	}
@@ -521,29 +520,18 @@ func TestNewFSMRaftAuthGuard(t *testing.T) {
 		return err
 	}
 
-	t.Run("the store's RPC server accepts a peer holding only the secondary secret and refuses an unrelated one", func(t *testing.T) {
+	t.Run("the store's RPC server accepts a peer holding the store's secret and refuses an unrelated one", func(t *testing.T) {
 		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
 		rpcServer := rpc.NewServer(st, nil, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger)
 		require.NoError(t, rpcServer.Open())
 		t.Cleanup(rpcServer.Close)
 
-		require.NoError(t, probe(peerGuard(secondary), rpcAddr))
+		require.NoError(t, probe(peerGuard(storeSecret), rpcAddr))
 		require.Error(t, probe(peerGuard(unrelated), rpcAddr))
 	})
 
-	t.Run("the store's guard proves a peer that holds only the secondary secret", func(t *testing.T) {
-		peer, _ := newRaftAuthStore(t, secondary, 2)
-		peer.store.authGuard.Seed(2)
-		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
-		rpcServer := rpc.NewServer(peer.store, nil, rpcAddr, 1<<20, false, nil, peer.store.authGuard, peer.logger)
-		require.NoError(t, rpcServer.Open())
-		t.Cleanup(rpcServer.Close)
-
-		require.NoError(t, probe(st.authGuard, rpcAddr))
-	})
-
-	t.Run("the store names its primary secret when it dials", func(t *testing.T) {
-		require.Equal(t, dialledKeyID(t, peerGuard(primary)), dialledKeyID(t, st.authGuard))
+	t.Run("the store names its secret when it dials", func(t *testing.T) {
+		require.Equal(t, dialledKeyID(t, peerGuard(storeSecret)), dialledKeyID(t, st.authGuard))
 	})
 }
 

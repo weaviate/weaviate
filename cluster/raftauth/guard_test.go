@@ -39,7 +39,7 @@ func TestGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, _ := logrustest.NewNullLogger()
-			g := NewGuard(s1, "", tc.maxLevel, prometheus.NewPedanticRegistry(), logger)
+			g := NewGuard(s1, tc.maxLevel, prometheus.NewPedanticRegistry(), logger)
 			require.Equal(t, [2]float64{0, 0}, levelGauges(g), "after NewGuard")
 			g.Seed(tc.seed)
 			require.Equal(t, tc.seeded, levelGauges(g), "after Seed")
@@ -129,7 +129,7 @@ func TestGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, hook := logrustest.NewNullLogger()
 			logger.SetLevel(logrus.DebugLevel)
-			g := NewGuard(s1, "", 2, prometheus.NewPedanticRegistry(), logger)
+			g := NewGuard(s1, 2, prometheus.NewPedanticRegistry(), logger)
 			g.Seed(tc.level)
 			hook.Reset()
 
@@ -153,7 +153,7 @@ func TestGuard(t *testing.T) {
 	t.Run("the failure counter and level gauge have their exported names and labels", func(t *testing.T) {
 		reg := prometheus.NewPedanticRegistry()
 		logger, _ := logrustest.NewNullLogger()
-		g := NewGuard(s1, "", 2, reg, logger)
+		g := NewGuard(s1, 2, reg, logger)
 		g.Seed(2)
 		_, accErr := pipe(func(c net.Conn) error { _, err := c.Write([]byte{0}); return err }, acceptWith(g, portTCP))
 		require.ErrorIs(t, accErr, errLegacyRefused)
@@ -172,7 +172,7 @@ weaviate_raft_auth_level{kind="working"} 2
 	t.Run("a guard with no secret registers no metric and every method is safe to call", func(t *testing.T) {
 		reg := prometheus.NewPedanticRegistry()
 		logger, _ := logrustest.NewNullLogger()
-		g := NewGuard("", "", 2, reg, logger)
+		g := NewGuard("", 2, reg, logger)
 
 		require.False(t, g.Enabled())
 		g.Seed(1)

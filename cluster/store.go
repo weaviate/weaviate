@@ -175,10 +175,9 @@ type Config struct {
 	// WARNING: This should be run on *actual* one node cluster only.
 	ForceOneNodeRecovery bool
 
-	// RaftAuthSecret and RaftAuthSecretSecondary authenticate connections on
-	// both Raft ports. With neither set, raft auth is off.
-	RaftAuthSecret          string
-	RaftAuthSecretSecondary string
+	// RaftAuthSecret authenticates connections on both Raft ports. When it is
+	// empty, raft auth is off.
+	RaftAuthSecret string
 	// RaftAuthMaxLevel caps the raft auth level this node works at.
 	RaftAuthMaxLevel uint32
 
@@ -529,7 +528,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
-		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthSecretSecondary, cfg.RaftAuthMaxLevel, reg, cfg.Logger),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthMaxLevel, reg, cfg.Logger),
 	}
 }
 

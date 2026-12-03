@@ -410,7 +410,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 	const secret = "rpc-test-raft-auth-secret-0123456789"
 	logger, _ := logrustest.NewNullLogger()
 	newGuard := func() *raftauth.Guard {
-		g := raftauth.NewGuard(secret, "", 2, prometheus.NewPedanticRegistry(), logger)
+		g := raftauth.NewGuard(secret, 2, prometheus.NewPedanticRegistry(), logger)
 		g.Seed(2)
 		return g
 	}

@@ -708,7 +708,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		EnableOneNodeRecovery:       appState.ServerConfig.Config.Raft.EnableOneNodeRecovery,
 		ForceOneNodeRecovery:        appState.ServerConfig.Config.Raft.ForceOneNodeRecovery,
 		RaftAuthSecret:              appState.ServerConfig.Config.Raft.AuthSecret,
-		RaftAuthSecretSecondary:     appState.ServerConfig.Config.Raft.AuthSecretSecondary,
 		RaftAuthMaxLevel:            appState.ServerConfig.Config.Raft.AuthMaxLevel,
 		SelfRecoveryEnabled:         appState.ServerConfig.Config.Replication.SelfRecoveryEnabled,
 		WipedJoinerBarrierTimeout:   appState.ServerConfig.Config.Replication.SelfRecoveryBarrierTimeout,

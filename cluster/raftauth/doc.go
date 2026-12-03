@@ -16,8 +16,10 @@
 // The handshake is three messages. The dialler opens the connection and the
 // acceptor receives it:
 //
-//   - M1, dialler to acceptor: the magic "WRA1", the id of the dialler's
-//     primary key, and a random nonce rA. It proves nothing.
+//   - M1, dialler to acceptor: the magic "WRA1", the id of the dialler's key,
+//     and a random nonce rA. It proves nothing. The acceptor does not read the
+//     id. The id is sent so that a later version can accept more than one
+//     secret without changing M1's layout.
 //   - M2, acceptor to dialler: the magic "WRA2", a random nonce rB, the
 //     acceptor's working level, and a tag. The tag proves the acceptor holds
 //     the secret.

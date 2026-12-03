@@ -35,7 +35,6 @@ import (
 const (
 	s1 = "first-raft-auth-secret-0123456789abcdef"
 	s2 = "second-raft-auth-secret-0123456789abcdef"
-	s3 = "third-raft-auth-secret-0123456789abcdef"
 )
 
 func TestHandshake(t *testing.T) {
@@ -74,61 +73,13 @@ func TestHandshake(t *testing.T) {
 		require.Equal(t, 1.0, failures(acceptor, portTCP, reasonBadProof))
 	})
 
-	for _, tc := range []struct {
-		name  string
-		pairs [][2][]string // dialler secrets, acceptor secrets
-		ok    bool
-	}{
-		{
-			name:  "rotation pass 1 works: a dialler holding {S2, S1} against an acceptor holding {S1}, and the reverse",
-			pairs: [][2][]string{{{s2, s1}, {s1}}, {{s1}, {s2, s1}}},
-			ok:    true,
-		},
-		{
-			name:  "rotation pass 2 works: a dialler holding {S2} against an acceptor holding {S2, S1}, and the reverse",
-			pairs: [][2][]string{{{s2}, {s2, s1}}, {{s2, s1}, {s2}}},
-			ok:    true,
-		},
-		{
-			name:  "a dialler holding {S2} against an acceptor whose primary is S1 and secondary S2 succeeds",
-			pairs: [][2][]string{{{s2}, {s1, s2}}},
-			ok:    true,
-		},
-		{
-			// S1 is the only dialler key the acceptor holds, so this fails if
-			// M1 names S2.
-			name:  "a dialler holding {S1, S2} against an acceptor whose primary is S3 and secondary S1 succeeds",
-			pairs: [][2][]string{{{s1, s2}, {s3, s1}}},
-			ok:    true,
-		},
-		{
-			// M1 names S3, which the acceptor lacks. So the acceptor must sign
-			// with its primary S1, the only key both ends hold.
-			name:  "a dialler holding {S3, S1} against an acceptor whose primary is S1 and secondary S2 succeeds",
-			pairs: [][2][]string{{{s3, s1}, {s1, s2}}},
-			ok:    true,
-		},
-		{
-			name:  "a dialler holding {S2} against an acceptor holding only {S1} fails",
-			pairs: [][2][]string{{{s2}, {s1}}},
-			ok:    false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, p := range tc.pairs {
-				dialer := newTestGuard(t, 2, 0, p[0]...)
-				acceptor := newTestGuard(t, 2, 1, p[1]...)
-				dialErr, accErr := pipe(dialWith(dialer, channelTCP, nil), acceptWith(acceptor, portTCP))
-				if tc.ok {
-					require.NoError(t, dialErr, "dialler %d keys, acceptor %d keys", len(p[0]), len(p[1]))
-					require.NoError(t, accErr)
-				} else {
-					require.ErrorIs(t, dialErr, errBadProof)
-					require.Error(t, accErr)
-				}
-			}
-		})
-	}
+	t.Run("a dialler holding {S2} against an acceptor holding only {S1} fails", func(t *testing.T) {
+		dialer := newTestGuard(t, 2, 0, s2)
+		acceptor := newTestGuard(t, 2, 1, s1)
+		dialErr, accErr := pipe(dialWith(dialer, channelTCP, nil), acceptWith(acceptor, portTCP))
+		require.ErrorIs(t, dialErr, errBadProof)
+		require.Error(t, accErr)
+	})
 
 	t.Run("an unknown magic such as WRA9 is rejected and counted as an unknown version", func(t *testing.T) {
 		for _, p := range []port{portTCP, portRPC} {
@@ -140,22 +91,6 @@ func TestHandshake(t *testing.T) {
 			require.ErrorIs(t, accErr, errUnknownVersion, p.channel)
 			require.Equal(t, 1.0, failures(acceptor, p, reasonUnknownVersion), p.channel)
 		}
-	})
-
-	t.Run("an acceptor holding two keys refuses an M3 signed with the key it did not sign M2 with", func(t *testing.T) {
-		acceptor := newTestGuard(t, 2, 0, s1, s2)
-		rA := bytes.Repeat([]byte{7}, nonceLen)
-		_, accErr := pipe(func(c net.Conn) error {
-			// M1 names S2, so the acceptor signs M2 with S2; M3 is signed with S1.
-			c.Write(m1For(newKey(s2), rA))
-			m2 := make([]byte, m2Len)
-			if _, err := io.ReadFull(c, m2); err != nil {
-				return err
-			}
-			_, err := c.Write(newKey(s1).proof(channelTCP, roleInitiator, rA, m2[magicLen:magicLen+nonceLen], m2[magicLen+nonceLen]))
-			return err
-		}, acceptWith(acceptor, portTCP))
-		require.ErrorIs(t, accErr, errBadProof)
 	})
 
 	t.Run("an M2 replayed as M3 fails", func(t *testing.T) {
@@ -323,22 +258,31 @@ func TestHandshake(t *testing.T) {
 		}
 	})
 
-	t.Run("a dialler holding two keys names its primary in M1", func(t *testing.T) {
-		keyID := func(secret string) []byte {
-			m := hmac.New(sha256.New, []byte(secret))
-			m.Write([]byte("weaviate-raft-auth-key-id"))
-			return m.Sum(nil)[:8]
-		}
+	t.Run("an acceptor completes the handshake when M1 names a key id that is not its own", func(t *testing.T) {
+		k := newKey(s1)
+		other := newKey(s2)
+		require.NotEqual(t, k.id, other.id)
+		rA := bytes.Repeat([]byte{7}, nonceLen)
 
-		var m1 []byte
-		_, accErr := pipe(dialWith(newTestGuard(t, 2, 0, s2, s1), channelTCP, nil), func(c net.Conn) error {
-			m1 = make([]byte, 44)
-			_, err := io.ReadFull(c, m1)
-			return err
-		})
-		require.NoError(t, accErr)
-		require.Equal(t, keyID(s2), m1[4:12])
-		require.NotEqual(t, keyID(s1), m1[4:12])
+		for _, p := range []port{portTCP, portRPC} {
+			dialErr, accErr := pipe(func(c net.Conn) error {
+				if _, err := c.Write(m1For(other, rA)); err != nil {
+					return err
+				}
+				m2 := make([]byte, m2Len)
+				if _, err := io.ReadFull(c, m2); err != nil {
+					return err
+				}
+				rB, level := m2[magicLen:magicLen+nonceLen], m2[magicLen+nonceLen]
+				if !bytes.Equal(m2[magicLen+nonceLen+1:], k.proof(p.channel, roleResponder, rA, rB, level)) {
+					return fmt.Errorf("M2 %x", m2)
+				}
+				_, err := c.Write(k.proof(p.channel, roleInitiator, rA, rB, level))
+				return err
+			}, acceptWith(newTestGuard(t, 2, 0, s1), p))
+			require.NoError(t, dialErr, p.channel)
+			require.NoError(t, accErr, p.channel)
+		}
 	})
 
 	t.Run("the nonces on the wire are the bytes read from the guard's random source", func(t *testing.T) {
@@ -415,7 +359,7 @@ func TestHandshake(t *testing.T) {
 		}{
 			{
 				name: "dialler holds no secret",
-				dial: dialWith(newTestGuard(t, 2, 0), channelTCP, nil),
+				dial: dialWith(newTestGuard(t, 2, 0, ""), channelTCP, nil),
 				acc:  discard,
 				want: errNoSecret,
 			},
@@ -502,7 +446,7 @@ func TestHandshake(t *testing.T) {
 			{
 				name:         "acceptor holds no secret",
 				dial:         dialWith(newTestGuard(t, 2, 0, s1), channelTCP, nil),
-				acc:          acceptWith(newTestGuard(t, 2, 0), portTCP),
+				acc:          acceptWith(newTestGuard(t, 2, 0, ""), portTCP),
 				fromAcceptor: true,
 				want:         errNoSecret,
 			},
@@ -606,17 +550,10 @@ func TestHandshake(t *testing.T) {
 	})
 }
 
-func newTestGuard(t *testing.T, maxLevel, level uint32, secrets ...string) *Guard {
+func newTestGuard(t *testing.T, maxLevel, level uint32, secret string) *Guard {
 	t.Helper()
-	var primary, secondary string
-	if len(secrets) > 0 {
-		primary = secrets[0]
-	}
-	if len(secrets) > 1 {
-		secondary = secrets[1]
-	}
 	logger, _ := logrustest.NewNullLogger()
-	g := NewGuard(primary, secondary, maxLevel, prometheus.NewPedanticRegistry(), logger)
+	g := NewGuard(secret, maxLevel, prometheus.NewPedanticRegistry(), logger)
 	g.Seed(level)
 	return g
 }

@@ -1824,17 +1824,8 @@ const minRaftAuthSecretLen = 32
 
 func parseRaftAuthConfig(cfg *Raft) error {
 	cfg.AuthSecret = os.Getenv("RAFT_AUTH_SECRET")
-	cfg.AuthSecretSecondary = os.Getenv("RAFT_AUTH_SECRET_SECONDARY")
-	if cfg.AuthSecretSecondary != "" && cfg.AuthSecret == "" {
-		return fmt.Errorf("RAFT_AUTH_SECRET_SECONDARY is set but RAFT_AUTH_SECRET is not")
-	}
-	for name, secret := range map[string]string{
-		"RAFT_AUTH_SECRET":           cfg.AuthSecret,
-		"RAFT_AUTH_SECRET_SECONDARY": cfg.AuthSecretSecondary,
-	} {
-		if secret != "" && len(secret) < minRaftAuthSecretLen {
-			return fmt.Errorf("%s must be at least %d bytes long", name, minRaftAuthSecretLen)
-		}
+	if cfg.AuthSecret != "" && len(cfg.AuthSecret) < minRaftAuthSecretLen {
+		return fmt.Errorf("RAFT_AUTH_SECRET must be at least %d bytes long", minRaftAuthSecretLen)
 	}
 
 	cfg.AuthMaxLevel = 2
