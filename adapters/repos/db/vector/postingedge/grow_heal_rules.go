@@ -308,6 +308,11 @@ type healConfig struct {
 	// against its row, which is read for it: for the tests too.
 	noFastPath bool
 	verifyKept bool
+
+	// watch is told of the recent vectors that settle, and of what may end
+	// what waits (persistent_heal_watch.go): the Persistent index that heals
+	// sets it, and nil tells nothing.
+	watch *healWatch
 }
 
 // votes tells whether the postings of a block of a seed are chosen by votes.

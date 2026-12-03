@@ -36,6 +36,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
 // Persistent is the index as a shard runs it: the index that grows on disk
@@ -152,6 +153,9 @@ type Persistent struct {
 	// writeMu reads and writes them.
 	refreshing *growRefresh
 	cleaning   *growClean
+	// cleanActive tells, with no lock, whether cleaning is set: what the
+	// watch of the healing reads (healPending).
+	cleanActive atomic.Bool
 	// plans has the plans of the inserts, which every caller takes for the
 	// vectors it is adding and gives back.
 	plans sync.Pool
@@ -172,6 +176,9 @@ type Persistent struct {
 	// themselves, with the split of their wall time when it is on
 	// (grow_heal_timing.go).
 	healRun healRunCounts
+	// watch publishes what the index counts, and tells of the moments its
+	// healing settles (persistent_heal_watch.go).
+	watch *healWatch
 }
 
 const (
@@ -277,6 +284,16 @@ type PersistentConfig struct {
 	TombstoneCallbacks cyclemanager.CycleCallbackGroup
 	CommitLogCallbacks cyclemanager.CycleCallbackGroup
 	CommitLogThreshold int64
+	// PrometheusMetrics, when set, has the index publish what it counts in
+	// the families and with the labels HFresh publishes its own
+	// (persistent_heal_watch.go). Nil publishes nothing.
+	PrometheusMetrics *monitoring.PrometheusMetrics
+	// BlockHeal has the index heal by blocks (blockHeal), with the defaults
+	// of the form that worked: the zero healConfig through its validate. An
+	// index with no codes in memory (rq.cacheMode none) cannot, and opens
+	// without it, which it says in the log. The refresh of the edges stays
+	// off with it.
+	BlockHeal bool
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -351,11 +368,12 @@ type PersistentConfig struct {
 	// blockHeal, when set, has the index heal by blocks (grow_heal.go,
 	// block-healing-design.md): a vector comes in without a search for its
 	// edges, with a provisional list read from its posting alone, and workers
-	// in the background build the edges afterwards, by blocks of postings. It
-	// is off, nil, by default, and only the tests and the experiments set it:
-	// its zero value is the form that worked in the simulation with its
-	// defaults (healFormVotes), the brake on the arrivals with it. It is
-	// refused with rq.cacheMode none, with listEdges and with refreshEdges.
+	// in the background build the edges afterwards, by blocks of postings.
+	// BlockHeal sets it, to its zero value, which is the form that worked in
+	// the simulation with its defaults (healFormVotes), the brake on the
+	// arrivals with it; the tests and the experiments set it themselves. It
+	// is refused with rq.cacheMode none, with listEdges and with
+	// refreshEdges.
 	blockHeal *healConfig
 }
 
@@ -424,6 +442,12 @@ func (c *PersistentConfig) validate() error {
 // Open opens the index of the given id under the root path, with its buckets
 // in the given store: the one that was there, or an empty one.
 func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persistent, err error) {
+	// The healing a shard asks for with BlockHeal is the form that worked, with
+	// its defaults; a config the tests set themselves stays theirs.
+	healByDefault := cfg.BlockHeal && cfg.blockHeal == nil
+	if healByDefault {
+		cfg.blockHeal = &healConfig{}
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, errors.Wrap(err, "invalid config")
 	}
@@ -438,8 +462,20 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.New("invalid config: an index with no codes in memory is not written with a value per list of edges")
 	}
 	if noCodes && cfg.blockHeal != nil {
-		return nil, errors.Wrap(ErrNotSupported, "invalid config: healing by blocks with rq.cacheMode none: a vector that "+
-			"arrives is ranked by the routing codes in memory")
+		if !healByDefault {
+			return nil, errors.Wrap(ErrNotSupported, "invalid config: healing by blocks with rq.cacheMode none: a vector "+
+				"that arrives is ranked by the routing codes in memory")
+		}
+		// A shard opens the index all the same: it builds the edges of every
+		// insert in line, as it does without the healing.
+		cfg.blockHeal = nil
+		cfg.Logger.WithFields(logrus.Fields{
+			"action": "postingedge_block_heal",
+			"class":  cfg.ClassName,
+			"shard":  cfg.ShardName,
+			"id":     cfg.ID,
+		}).Info("the posting-edge index does not heal by blocks: with rq.cacheMode none it keeps no codes in " +
+			"memory, which a vector that arrives is ranked by; every insert builds its edges in line")
 	}
 	p := &Persistent{
 		cfg: cfg,
@@ -457,6 +493,11 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	}
 	p.plans.New = func() any { return newGrowPlan() }
 	p.batches.init()
+	// What the index tells of itself, the healing by blocks with it.
+	p.watch = newHealWatch(&p.cfg)
+	if p.cfg.blockHeal != nil {
+		p.cfg.blockHeal.watch = p.watch
+	}
 	ctx := context.Background()
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return nil, errors.Wrap(err, "create the directory of the index")
@@ -501,6 +542,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	default:
 		return nil, errors.Wrap(statErr, "look for the meta of the index")
 	}
+	p.logHealOn()
 	p.startMaintenance()
 	return p, nil
 }
@@ -802,6 +844,7 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 			if err := p.add(ctx, ids[i], normalized, admitted); err != nil {
 				return errors.Wrapf(err, "add vector of id %d", ids[i])
 			}
+			p.watch.inserted(1)
 			if err := p.payInLine(ctx, ids[i]); err != nil {
 				return err
 			}
@@ -860,40 +903,41 @@ func (p *Persistent) admit(ids []uint64, vectors [][]float32) (based bool, err e
 	return true, nil
 }
 
-// write applies the writes of an insert whose search is done. They are not
+// write applies the writes of an insert whose search is done, and tells
+// whether the vector went in: a doc id given since is left out. They are not
 // left halfway because whoever asked stopped waiting. The caller holds
 // writeMu, and mu for writing: the applier of a batch, once for all of it.
-func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) error {
+func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
 	ctx = context.WithoutCancel(ctx)
 	if err := p.usable(); err != nil {
-		return err
+		return false, err
 	}
 	if p.placed(plan.docID) {
 		// Another caller gave the doc id since this one was let in: the
 		// later one is left out, as a replay or a conflict.
 		p.leaveOutPlaced(plan.docID, plan.vector)
-		return nil
+		return false, nil
 	}
 	if err := g.insertable(plan.docID, plan.vector); err != nil {
-		return err
+		return false, err
 	}
 	if g.outdated(plan) {
 		// A vector left the index since the search: it runs again, with
 		// nobody else in.
 		if err := g.plan(ctx, plan, plan.docID, plan.vector); err != nil {
-			return err
+			return false, err
 		}
 	} else if err := g.refresh(ctx, plan); err != nil {
 		// The posting the search chose was split since.
-		return err
+		return false, err
 	}
 	if err := g.apply(ctx, plan); err != nil {
 		p.failed = err
-		return err
+		return false, err
 	}
 	p.dirty = true
 	p.lastInsert.Store(p.cfg.now().UnixNano())
-	return nil
+	return true, nil
 }
 
 // payInLine has an insert pay its share of the passes that are on: of the
@@ -1049,6 +1093,8 @@ func (p *Persistent) stage(ctx context.Context, id uint64, vector []float32) err
 	if !due {
 		return nil
 	}
+	// The base is due: what is kept aside is what it is built of.
+	p.watch.poke()
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		// Nothing runs in the background: the base is built here, by
 		// whoever brought the vector that completes it.
@@ -1243,6 +1289,8 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		"postings":  p.g.meta.Postings,
 		"leftAside": len(p.staged),
 	}).Info("built the first postings of the index")
+	// What is kept aside now is what the index takes in next.
+	p.watch.poke()
 	return nil
 }
 
@@ -1669,6 +1717,8 @@ func (p *Persistent) teardown(ctx context.Context) error {
 	}
 	p.stopBrake()
 	p.closed = true
+	// Nothing of a closed index is pending.
+	p.watch.close()
 	var first error
 	keep := func(err error) {
 		if first == nil {

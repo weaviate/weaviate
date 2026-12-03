@@ -221,6 +221,7 @@ func (p *Persistent) drainStep(ctx context.Context, admitted bool) (bool, error)
 	}
 	delete(p.staged, id)
 	p.dirty = true
+	p.watch.poke()
 	_ = p.baseHook("a vector kept aside is in the index")
 	if len(p.staged) > 0 {
 		return true, nil

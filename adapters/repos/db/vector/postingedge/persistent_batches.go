@@ -78,6 +78,9 @@ type batchEntry struct {
 	plan *growPlan
 	err  error
 	done bool
+	// inserted tells that its write put the vector in: one whose doc id was
+	// given since is left out (Persistent.write).
+	inserted bool
 }
 
 func (b *insertBatches) init() {
@@ -127,8 +130,12 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		}
 	}
 	b.mu.Unlock()
-	unused := 0
+	unused, inserted := 0, 0
 	for _, e := range entries {
+		if e.err == nil && e.inserted {
+			// In, with the step of its batch.
+			inserted++
+		}
 		if e.plan.admitted {
 			// Let in, and left out or failed: it did not arrive.
 			e.plan.admitted = false
@@ -140,6 +147,7 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		}
 	}
 	p.releaseHeal(unused)
+	p.watch.inserted(inserted)
 	return err
 }
 
@@ -283,7 +291,7 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 		err := g.step(func() error {
 			for ; at < len(batch) && !owes && (chunk <= 0 || at-from < chunk); at++ {
 				e := batch[at]
-				e.err = p.write(applyCtx, g, e.plan)
+				e.inserted, e.err = p.write(applyCtx, g, e.plan)
 				if p.failed != nil {
 					return p.failed
 				}

@@ -106,6 +106,17 @@ func (p *Persistent) startMaintenance() {
 		}
 		p.wakeHeal()
 	}
+	if p.watch.heals {
+		// The watch of the healing (persistent_heal_watch.go) ends with the
+		// rest, and is waited for last.
+		watched := p.startWatch(ctx)
+		stop := p.stopMaintenance
+		p.stopMaintenance = func() {
+			stop()
+			watched()
+		}
+		p.watch.poke()
+	}
 	// Whatever was due when the index was last open.
 	p.wakeMaintenance()
 }

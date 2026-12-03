@@ -2012,6 +2012,8 @@ func (h *growHeal) done(b *healBlock) {
 	h.stats.add(&b.stats)
 	h.statsMu.Unlock()
 	h.putBlock(b)
+	// Its postings are free: what waits may have ended with it.
+	h.cfg.watch.poke()
 }
 
 // healHold runs what a block does with the index, with the index held as

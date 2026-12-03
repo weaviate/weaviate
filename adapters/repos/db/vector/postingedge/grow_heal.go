@@ -353,6 +353,10 @@ type growHealStats struct {
 	Deposits           int `json:"deposits"`
 	KeptEstimators     int `json:"keptEstimators"`
 	CompletionsWaiting int `json:"completionsWaiting"`
+	// The completions a worker took and has not ended, and the postings the
+	// blocks in flight hold: what is crossed now.
+	CompletionsInFlight int `json:"completionsInFlight"`
+	BusyPostings        int `json:"busyPostings"`
 	// ReservedPostings is, in the batch form of the completion, the postings
 	// held now for completions that wait for them.
 	ReservedPostings int `json:"reservedPostings"`
@@ -1093,6 +1097,8 @@ func (h *growHeal) came(p, docID uint32, edges []uint32, admitted bool) error {
 	if h.brake != nil {
 		h.brake.arrived(admitted, len(h.recents))
 	}
+	// One more recent vector: the pending gauge rises with it.
+	h.cfg.watch.poke()
 	return nil
 }
 
@@ -1125,7 +1131,11 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 		h.statsMu.Unlock()
 	}
 	h.dropNotices(docID, r)
-	delete(h.recents, docID)
+	if r != nil {
+		// One recent vector less: it settled, or left as it was.
+		delete(h.recents, docID)
+		h.cfg.watch.settledOne()
+	}
 	if h.brake != nil {
 		h.brake.healed(len(h.recents))
 	}
@@ -1562,6 +1572,7 @@ func (h *growHeal) snapshot() growHealStats {
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
 	h.pickMu.Lock()
 	stats.CompletionsWaiting, stats.ReservedPostings = len(h.completions), len(h.reserved)
+	stats.CompletionsInFlight, stats.BusyPostings = len(h.completing), len(h.busy)
 	h.pickMu.Unlock()
 	if oldest != 0 {
 		stats.OldestRecent = time.Duration(h.cfg.now().UnixNano() - oldest)

@@ -201,6 +201,7 @@ func (h *growHeal) claimCompletion(b *healBlock) {
 // not done. found tells whether what was detected of it still holds: then,
 // in the batch form, it waits for its postings holding them (reserve).
 func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
+	defer h.cfg.watch.poke()
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)
@@ -220,6 +221,7 @@ func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
 
 // completed lets go of a completion that is done.
 func (h *growHeal) completed(c *healCompletion) {
+	defer h.cfg.watch.poke()
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)

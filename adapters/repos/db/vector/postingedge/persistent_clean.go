@@ -63,6 +63,7 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 			p.mu.RUnlock()
 			return false, err
 		}
+		p.cleanActive.Store(true)
 	}
 	pass := p.cleaning
 	done := false
@@ -92,6 +93,8 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 		return true, nil
 	}
 	p.cleaning = nil
+	p.cleanActive.Store(false)
+	p.watch.poke()
 	p.cleans.Add(1)
 	p.mu.RLock()
 	removed, live := g.cleaned.Removed, g.meta.Live

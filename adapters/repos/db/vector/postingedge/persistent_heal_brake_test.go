@@ -505,4 +505,3 @@ func TestPersistentHealKeptAsideComeInAtThePaceOfTheWorkers(t *testing.T) {
 		"the vectors kept aside come in at the pace the workers heal them, not at one a look of theirs")
 	f.healChecked(t, "settled")
 }
-
