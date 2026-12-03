@@ -10096,6 +10096,62 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 - **Para que la comparación valga, primero hay que llevar los cerrojos al árbol de la noche:** fundir `local/heal-night4` en `feat/posting-edge-heal`, con el arreglo de la compleción, y los cerrojos encima. Es trabajo de código, no cronometrado, y la decisión es del usuario, que dejó lo de la compleción para después de la presentación.
 - **Hoy no se mide.**
 
+**Enmienda 2** (3 de diciembre, escrita a las 08:10, por orden del usuario de las 08:02, antes de construir el binario de la medida):
+- **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
+- **El hueco de `p.failed`.**
+  - Cuando un apply falla, suelta la lectura de `p.mu` y sus franjas, y solo después toma `p.mu` en exclusiva para anotar el fallo.
+  - En ese hueco, una búsqueda puede ver un apply a medias: si esperaba una franja de ese apply, la toma, lee lo que quedó a medias y devuelve resultados.
+  - **No puedo confirmar que el índice se pare antes de devolver resultados nuevos: hoy no lo hace.** Por la regla de CLAUDE.md, el subagente escribe el test rojo y el arreglo.
+  - El arreglo: una marca atómica del fallo, puesta mientras el apply aún tiene sus franjas. Quien lee la mira después de tomar una franja y antes de devolver.
+- **La medida, por orden del usuario: contra el diagnóstico de hoy,** con su misma invocación. Esto sustituye a la corrida de la noche que pre-registré.
+  - `run300k.sh`, `DIAG_N=0`, perfiles y `sample(1)` a los 1 500 s.
+  - Más un paso nuevo, `DIAG_POINTS=1`: los puntos de calidad de la noche (`TestHeal1MPoints`) sobre el índice final, antes de borrarlo. Probado a 30 000 a las 08:06: sale con 0 y deja la calidad en `result.json`.
+  - El tiempo, la CPU y el reparto se comparan contra `d1m`. La calidad (cargas a 0.95 y 0.99, y recall a ef 160 del mismo barrido) se compara contra `night/heal`, que tiene el mismo paso; `d1m` no lo tiene.
+  - La regla de lectura es la misma.
+- **El binario de la medida se construye sobre el árbol de la noche** (`local/heal-night4`, `2786717896`), con los cerrojos encima y sin los commits del merge, que solo actúan con borrados. Así lo único que cambia frente a `d1m` son los cerrojos.
+  - Lo porta el subagente, con una auditoría añadida para lo que ese árbol tiene de más: tablas de miembros, búferes, centroides guardados y precarga.
+  - Después: el rojo, el paquete con `-race`, los linters y una prueba en pequeño de la invocación exacta.
+
+#### La palanca siguiente: tomar la lectura de `p.mu` una o dos veces por bloque en vez de 21 (pre-registro, 3 de diciembre, escrito a las 08:10, por orden del usuario de las 08:02, antes de escribir el código; se mide después de los cerrojos)
+
+**De dónde sale** (el diagnóstico de hoy, `d1m`):
+- los trabajadores tomaron la lectura de `p.mu` 80 184 108 veces para 3 725 771 bloques aplicados: **21.5 tomas por bloque**;
+- esperaron 79.3 µs de media cada vez: el 38.5 % de su tiempo de pared.
+
+Cada toma puede quedar detrás de un escritor que espera, por la preferencia del escritor del `RWMutex` de Go.
+
+**La palanca** (*mía* en el mecanismo):
+- Las lecturas de un bloque se hacen en una o dos tomas en lugar de una por pieza: votos, composición, carga de postings, lectura de filas y vectores, y la detección de una compleción.
+- Es un interruptor del prototipo, `PE_HEAL_HOLDS`:
+  - **1:** una toma desde la elección hasta acabar de leer;
+  - **2:** una toma hasta el bloque compuesto con sus primeros postings cargados, y otra para el resto de la lectura;
+  - **0:** como hoy.
+- **Lo que se mide es 2** (*mío*): deja que la precarga de filas que el arreglo 1 sacó del cerrojo siga haciéndose entre las dos tomas. Con 1, esas lecturas del store (el 11.8 % del tiempo) entrarían en la toma y la alargarían.
+- El código va sobre el binario de los cerrojos.
+
+**El riesgo:**
+- con los cerrojos, el apply de los bloques ya no necesita `p.mu` en exclusiva; una toma larga solo hace esperar a los escritores exclusivos: el apply de los inserts, las particiones y la limpieza;
+- mientras uno de esos espera, las búsquedas y las tomas de los demás trabajadores esperan detrás;
+- el p99 de las queries durante la ingesta puede subir.
+
+**Lo que espero** (*mío*):
+- la espera de la lectura de `p.mu`, sobre la corrida de los cerrojos, baja a la mitad o menos;
+- los inserts por segundo suben entre un 10 % y un 30 % sobre esa corrida;
+- el p99 de las queries durante la ingesta puede subir.
+
+**La medida:** la misma invocación que la de los cerrojos (diagnóstico con puntos), justo después de ella y contra ella.
+
+**Regla de lectura** (*mía*): vale si se cumplen las tres:
+- el asentado baja un 10 % o más frente a la corrida de los cerrojos;
+- la calidad queda dentro del ruido: cargas a 0.95 dentro de ±2 % y recall a ef 160 dentro de ±0.0010;
+- el p99 de las queries durante la ingesta sube un 25 % como mucho.
+
+Si no, se dice qué bajó y qué no.
+
+**Después** iría el apply exclusivo de los inserts, con el 18.5 % del retraso contendido. No se pre-registra aquí.
+
+**Cuándo.** Las dos corridas, una detrás de otra, cuando el usuario diga que la Mac está libre: unos 40 minutos cada una. Los binarios quedan construidos y probados antes, para lanzarlas sin esperar.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
