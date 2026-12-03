@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/client/backups"
 	"github.com/weaviate/weaviate/client/cluster"
+	"github.com/weaviate/weaviate/client/distributed_tasks"
 	"github.com/weaviate/weaviate/client/export"
 	clns "github.com/weaviate/weaviate/client/namespaces"
 	"github.com/weaviate/weaviate/client/nodes"
@@ -379,6 +380,21 @@ func TestNamespaces_CustomRoleCannotReachOperatorDomains(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, resp.Payload)
 		assert.NotEmpty(t, resp.Payload.Statistics)
+	})
+
+	t.Run("tasks list: namespaced role denied despite read_cluster, root allowed", func(t *testing.T) {
+		// GET /v1/tasks answers 403 only from ListTasks' read_cluster check. The
+		// delegated role grants read_cluster, so this 403 is namespaceAwareMatcher
+		// denying a namespaced caller.
+		_, err := helper.Client(t).DistributedTasks.DistributedTasksGet(
+			distributed_tasks.NewDistributedTasksGetParams(), helper.CreateAuth(u1Key))
+		require.Error(t, err)
+		var forbidden *distributed_tasks.DistributedTasksGetForbidden
+		require.True(t, errors.As(err, &forbidden), "expected DistributedTasksGetForbidden, got %T: %v", err, err)
+
+		_, err = helper.Client(t).DistributedTasks.DistributedTasksGet(
+			distributed_tasks.NewDistributedTasksGetParams(), helper.CreateAuth(adminKey))
+		require.NoError(t, err)
 	})
 
 	t.Run("create namespace: namespaced role denied despite manage_namespaces, root allowed", func(t *testing.T) {

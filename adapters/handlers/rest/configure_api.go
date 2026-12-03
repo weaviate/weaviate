@@ -37,6 +37,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	openapierrors "github.com/go-openapi/errors"
 	"github.com/go-openapi/runtime"
+	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag"
 	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
 	"github.com/jonboulle/clockwork"
@@ -78,6 +79,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/replication/copier"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/usage"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	entconfig "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -87,6 +89,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/replication"
 	entschema "github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/search"
 	vectorIndex "github.com/weaviate/weaviate/entities/vectorindex"
 	grpcconn "github.com/weaviate/weaviate/grpc/conn"
 	modstgazure "github.com/weaviate/weaviate/modules/backup-azure"
@@ -215,6 +218,9 @@ type vectorRepo interface {
 	objects.BatchVectorRepo
 	traverser.VectorSearcher
 	classification.VectorRepo
+	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
+		additional additional.Properties, tenant, namespace string,
+		check func(class string) (bool, error)) (search.Results, error)
 	SetSchemaGetter(schema.SchemaGetter)
 	WaitForStartup(ctx context.Context) error
 	Shutdown(ctx context.Context) error
@@ -1072,7 +1078,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		if err := enforceNamespaceStartupInvariants(
 			appState.ServerConfig.Config.Namespaces.Enabled,
 			appState.ServerConfig.Config.Persistence.LSMSkipWriteClassNameEnabled,
-			appState.ServerConfig.Config.Replication.MaximumFactor,
 			classNames,
 			appState.ClusterService.NamespaceCount(),
 			roleNames,
@@ -1116,10 +1121,13 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	providers := map[string]distributedtask.Provider{}
 
 	if entconfig.Enabled(os.Getenv("SHARD_NOOP_PROVIDER_ENABLED")) {
-		shardNoopProvider := distributedtask.NewShardNoopProvider(
+		shardNoopProvider, err := distributedtask.NewShardNoopProvider(
 			appState.Cluster.LocalName(), appState.Logger, repo,
 			appState.ServerConfig.Config.Persistence.DataPath,
 		)
+		if err != nil {
+			appState.Logger.WithField("action", "startup").Fatalf("shard-noop provider: %v", err)
+		}
 		providers[distributedtask.ShardNoopProviderNamespace] = shardNoopProvider
 		setupShardNoopDebugHandler(appState, shardNoopProvider)
 	}
@@ -1277,7 +1285,7 @@ func initReindexAndDistributedTasks(
 // A class name is considered namespace-qualified iff it contains
 // entschema.NamespaceSeparator (":"), which is forbidden in plain class names
 // by ClassNameRegexCore and locked by TestValidateClassName_RejectsNamespaceSeparator.
-func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnabled bool, maxReplicationFactor int, classNames []string, nsCount int, roleNames []string, groupingSubjects []string, staticAPIKeyUsers []string) error {
+func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnabled bool, classNames []string, nsCount int, roleNames []string, groupingSubjects []string, staticAPIKeyUsers []string) error {
 	var nonNamespacedCount, namespacedCount int
 	var nonNamespacedExample, namespacedExample string
 	for _, name := range classNames {
@@ -1297,12 +1305,6 @@ func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnable
 	switch {
 	case enabled && !lsmSkipWriteClassNameEnabled:
 		return fmt.Errorf("internal invariant violated: NAMESPACES_ENABLED=true but LSMSkipWriteClassNameEnabled=false; env-var wiring in usecases/config/environment.go is broken")
-	case enabled && maxReplicationFactor != 1:
-		// The leader does not yet check a namespaced class's factor or a
-		// tenant's nodes against its own home_nodes, so above factor 1 a node
-		// that lags a home_nodes or factor change can propose placements those
-		// home_nodes no longer allow.
-		return fmt.Errorf("NAMESPACES_ENABLED=true requires REPLICATION_MAXIMUM_FACTOR=1; got %d", maxReplicationFactor)
 	case enabled && nonNamespacedCount > 0:
 		return fmt.Errorf("NAMESPACES_ENABLED=true but cluster has %d non-namespaced collection(s) (e.g. %q); namespaces can only be enabled on newly bootstrapped clusters or on clusters whose collections are all already namespace-qualified", nonNamespacedCount, nonNamespacedExample)
 	case !enabled && nsCount > 0:
