@@ -2024,6 +2024,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An internal server error occurred while checking restore status. Check the ErrorResponse for details.",
             "schema": {
@@ -15434,6 +15440,12 @@ func init() {
           },
           "404": {
             "description": "No restore of this backup was started at this backend, bucket and path.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }

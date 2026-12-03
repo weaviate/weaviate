@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/moduletools"
 )
 
 func TestBackend_StoreBackup(t *testing.T) {
@@ -60,7 +61,42 @@ func TestBackend_StoreBackup(t *testing.T) {
 	})
 }
 
+func TestInitAllowedPaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		want    []string
+		wantErr bool
+	}{
+		{name: "empty allows only the backups path"},
+		{name: "spaces and trailing comma are cleaned", env: " /mnt/a , /mnt/b/../c/ ,", want: []string{"/mnt/a", "/mnt/c"}},
+		{name: "relative entry fails", env: "/mnt/a,mnt/b", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(backupsPathName, t.TempDir())
+			t.Setenv(allowedPathsName, tt.env)
+			params := moduletools.NewMockModuleInitParams(t)
+			params.EXPECT().GetLogger().Return(logrus.New())
+			params.EXPECT().GetDataPath().Return(t.TempDir())
+
+			m := New()
+			err := m.Init(context.Background(), params)
+			if tt.wantErr {
+				require.ErrorContains(t, err, allowedPathsName)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, m.allowedPaths)
+		})
+	}
+}
+
 func TestResolvePath(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(t.TempDir(), "allowed")
+	outside := t.TempDir()
+
 	tests := []struct {
 		name         string
 		backupsPath  string
@@ -68,39 +104,36 @@ func TestResolvePath(t *testing.T) {
 		wantPath     string
 		wantErr      string
 	}{
-		{
-			name:        "uses config path when no override",
-			backupsPath: "/var/backups",
-			wantPath:    "/var/backups",
-		},
-		{
-			name:         "override replaces config path",
-			backupsPath:  "/var/backups",
-			overridePath: "/tmp/exports",
-			wantPath:     "/tmp/exports",
-		},
-		{
-			name:    "empty config path without override returns error",
-			wantErr: "backup path must not be empty",
-		},
-		{
-			name:         "empty config path with override succeeds",
-			overridePath: "/tmp/exports",
-			wantPath:     "/tmp/exports",
-		},
+		{name: "empty override uses the root", backupsPath: root, wantPath: root},
+		{name: "relative override stays inside the root", backupsPath: root, overridePath: "a/b", wantPath: filepath.Join(root, "a", "b")},
+		{name: "relative override whose name starts with dots", backupsPath: root, overridePath: "..nightly", wantPath: filepath.Join(root, "..nightly")},
+		{name: "relative override escapes the root", backupsPath: root, overridePath: "../x", wantErr: `"../x"`},
+		{name: "relative override escapes through a subdir", backupsPath: root, overridePath: "a/../../x", wantErr: `"a/../../x"`},
+		{name: "absolute override equal to the root", backupsPath: root, overridePath: root, wantPath: root},
+		{name: "absolute override under the root", backupsPath: root, overridePath: root + "/a/./b", wantPath: filepath.Join(root, "a", "b")},
+		{name: "absolute override dot-dot out of the root", backupsPath: root, overridePath: root + "/../x", wantErr: "/../x"},
+		{name: "absolute override under an allowed root", backupsPath: root, overridePath: allowed + "/a", wantPath: filepath.Join(allowed, "a")},
+		{name: "absolute override sharing a prefix with an allowed root", backupsPath: root, overridePath: allowed + "-x", wantErr: allowed + "-x"},
+		{name: "absolute override outside every root", backupsPath: root, overridePath: outside, wantErr: outside},
+		{name: "export backend trusts the override", overridePath: outside, wantPath: outside},
+		{name: "export backend without override fails", wantErr: "backup path must not be empty"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := &Module{backupsPath: tt.backupsPath}
+			m := &Module{backupsPath: tt.backupsPath, allowedPaths: []string{allowed}}
 			p, err := m.resolvePath(tt.overridePath)
 			if tt.wantErr != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tt.wantErr)
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, tt.wantPath, p)
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.backupsPath != "" {
+					assert.True(t, errors.As(err, &backup.ErrUnprocessable{}), "want 422, got %v", err)
+					assert.Equal(t, filepath.Join(tt.overridePath, "id"), m.HomeDir("id", "", tt.overridePath))
+				}
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, p)
+			assert.Equal(t, filepath.Join(tt.wantPath, "id"), m.HomeDir("id", "", tt.overridePath))
 		})
 	}
 }

@@ -1331,6 +1331,14 @@ func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
 		{name: "the descriptors are mid-write", backup: []byte("{"), restore: []byte("{")},
 		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
 	}
+	warned := func(hook *test.Hook) bool {
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, ErrAny.Error()) {
+				return true
+			}
+		}
+		return false
+	}
 
 	for _, op := range ops {
 		for _, st := range states {
@@ -1354,15 +1362,41 @@ func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
 
 				require.ErrorAs(t, err, &authzerrors.Forbidden{})
 				require.EqualError(t, err, op.want)
-				var warned bool
-				for _, e := range hook.AllEntries() {
-					if e.Level == logrus.WarnLevel && strings.Contains(e.Message, ErrAny.Error()) {
-						warned = true
-					}
-				}
-				require.Equal(t, st.wantWarn, warned)
+				require.Equal(t, st.wantWarn, warned(hook))
 			})
 		}
+	}
+
+	// Restore filters out the collections it may not restore, so it is denied only
+	// on a read failure or when nothing is left; both must read alike.
+	onlySalaries := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Salaries"}}},
+	})
+	for _, tc := range []struct {
+		name     string
+		desc     []byte
+		readErr  error
+		wantWarn bool
+	}{
+		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
+		{name: "the backup includes only Salaries", desc: onlySalaries},
+	} {
+		t.Run("Restore without include/"+tc.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			logger, hook := test.NewNullLogger()
+			fs.log = logger
+			fs.auth.(*mocks.FakeAuthorizer).Deny(append(authorization.Backups(), authorization.Backups("Salaries")...)...)
+			fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst").Maybe()
+			fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(tc.desc, tc.readErr)
+			fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, ErrAny).Maybe()
+
+			_, err := fs.scheduler().Restore(ctx, bob, &BackupRequest{ID: id, Backend: backendName}, false)
+
+			require.ErrorAs(t, err, &authzerrors.Forbidden{})
+			require.EqualError(t, err, backupsForbidden(bob, authorization.CREATE).Error()+": "+
+				`backup "nightly" was not found at this location or includes collections you may not manage`)
+			require.Equal(t, tc.wantWarn, warned(hook))
+		})
 	}
 }
 
