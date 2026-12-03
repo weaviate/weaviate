@@ -10282,6 +10282,32 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Repetir la bajada** pasa a ser quedar por debajo de 0.9863 de recall a ef 160.
 - La primera corrida de los cerrojos (0.9860) queda fuera también con la banda nueva, por 0.0003.
 
+**b), la repetición: vuelve a la calidad de la noche, y la primera corrida fue ruido** (3 de diciembre, corrida de 12:18:04 a 12:45:28, escrito a las 12:47):
+
+| 1M | cerrojos, b) | cerrojos, primera | noche (sin cerrojos) | `d1m` |
+|---|---:|---:|---:|---:|
+| asentado, s | 1 612 | 1 643 | 2 054 | 2 065 |
+| veces el límite de 322.7 s | 5.00 | 5.09 | | 6.40 |
+| inserts por segundo | 607.8 | 596.5 | 477.2 | 474.6 |
+| CPU por vector, ms | 9.08 | 9.29 | 8.23 | 8.30 |
+| núcleos | 5.52 | 5.54 | 3.93 | 3.94 |
+| espera de `p.mu` | 15.9 % | 16.1 % | | 42.3 % |
+| espera por franjas | 0.2 % | 0.2 % | | — |
+| espera del cerrojo del sanado | 1.7 % | 1.6 % | | — |
+| **recall a ef 160** | **0.9868** | 0.9860 | 0.9877 | |
+| **cargas a 0.95** | **20.28** | 19.38 | 20.31 | |
+| cargas a 0.99 | 87.05 | 105.17 | 90.47 | |
+
+- **Dentro de las dos bandas:** el recall a ef 160 (0.9868, banda de 0.9863 a 0.9891) y las cargas a 0.95 (20.28, banda de 19.90 a 20.72).
+- **Por la regla pre-registrada, la bajada de la primera corrida fue ruido.** Las cargas a 0.99 saltan de 105.17 a 87.05 entre las dos corridas del mismo binario, que es el ruido de las tiradas que ya conocíamos.
+- **El tiempo se repite:** asentado 1 612 s, contra 1 643 en la primera (−1.9 %). Los dos quedan un 20 % por debajo de `d1m`.
+- **Las queries durante la ingesta:** p99 de 10.25 ms en el último décimo, frente a 11.18 en la primera y 9.51 en `d1m`.
+- **Ruido:** nadie tocó el teclado ni el ratón (ninguna de las muestras de 30 s).
+- **La regla de corte del usuario** (asentado por debajo de 1 000 s) no se cumple: 1 612 s.
+- **El control a)** se corre igualmente, porque estaba en la orden. Ya no decide la calidad: dice qué cuesta en tiempo y en calidad poner en serie a los lectores con los applies.
+
+**Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-locks-r2/`.
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
