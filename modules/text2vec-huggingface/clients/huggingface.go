@@ -19,6 +19,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/weaviate/weaviate/entities/moduletools"
@@ -33,6 +37,12 @@ import (
 const (
 	DefaultOrigin = "https://router.huggingface.co/hf-inference/models"
 	DefaultPath   = "pipeline/feature-extraction"
+)
+
+var (
+	huggingFaceHosts = []string{"huggingface.co", "router.huggingface.co", "api-inference.huggingface.co"}
+	// A dedicated Inference Endpoint, such as abc123.us-east-1.aws.endpoints.huggingface.cloud.
+	inferenceEndpointHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+endpoints\.huggingface\.cloud$`)
 )
 
 // there are no explicit rate limits: https://huggingface.co/docs/inference-providers/providers/hf-inference#feature-extraction
@@ -127,7 +137,7 @@ func (v *vectorizer) vectorize(ctx context.Context, url string,
 	}
 	apiKey, _ := v.getApiKey(ctx)
 	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Huggingface-Api-Key", url,
-		[]string{v.apiKey}, DefaultOrigin); err != nil {
+		[]string{v.apiKey}, serverKeyHosts(url)...); err != nil {
 		return nil, err
 	}
 	if apiKey != "" {
@@ -294,3 +304,17 @@ func (v *vectorizer) getURL(config ent.VectorizationConfig) string {
 func (v *vectorizer) HasTokenLimit() bool { return false }
 
 func (v *vectorizer) ReturnsRateLimit() bool { return false }
+
+// serverKeyHosts returns the hosts the server's key may reach without a listing. That is the default, plus requestURL
+// when it is a Hugging Face host or Inference Endpoint over https on the default port.
+func serverKeyHosts(requestURL string) []string {
+	parsed, err := url.Parse(requestURL)
+	if err != nil || parsed.Scheme != "https" || (parsed.Port() != "" && parsed.Port() != "443") {
+		return []string{DefaultOrigin}
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if slices.Contains(huggingFaceHosts, host) || inferenceEndpointHost.MatchString(host) {
+		return []string{DefaultOrigin, requestURL}
+	}
+	return []string{DefaultOrigin}
+}
