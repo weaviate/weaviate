@@ -19,7 +19,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
 	"strings"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
 
+	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -49,7 +49,7 @@ func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (
 	handler := withQueryDeadline(transcoder)
 	handler = tracker.handler(handler)
 	handler = cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(handler)
-	handler = verifyHost(handler, state)
+	handler = internal.VerifyHost(handler, state)
 	return handler, nil
 }
 
@@ -98,28 +98,6 @@ func corsOptions(cfg config.CORS) cors.Options {
 		// browsers reject. Matches the REST handler's posture.
 		AllowCredentials: false,
 	}
-}
-
-// verityHost checks that the Host header matches the server's host,
-// or one of the allowed hosts. Requests with invalid Host are rejected
-// with HTTP 400.
-func verifyHost(next http.Handler, appState *state.State) http.Handler {
-	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
-	allowHosts := strings.Split(",", appState.ServerConfig.Config.AllowHosts)
-	serverHostname := appState.ServerConfig.Hostname
-	serverHost, _, _ := net.SplitHostPort(serverHostname)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowAll && r.Host != serverHostname && r.Host != serverHost {
-			for _, h := range allowHosts {
-				if r.Host == h {
-					break
-				}
-			}
-			http.Error(w, "invalid host", http.StatusBadRequest)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func msgBufferLimit(maxMsgSize int) uint32 {

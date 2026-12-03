@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/rs/cors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
 	restsearch "github.com/weaviate/weaviate/adapters/handlers/rest/search"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -119,7 +119,7 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 			AllowedOrigins:     strings.Split(appState.ServerConfig.Config.CORS.AllowOrigin, ","),
 		}).Handler
 		handler = handleCORS(handler)
-		handler = verifyHost(handler, appState)
+		handler = internal.VerifyHost(handler, appState)
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = makeAddLogging(appState.Logger)(handler)
 		if appState.ServerConfig.Config.Monitoring.Enabled {
@@ -158,28 +158,6 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 
 		return handler
 	}
-}
-
-// verityHost checks that the Host header matches the server's host,
-// or one of the allowed hosts. Requests with invalid Host are rejected
-// with HTTP 400.
-func verifyHost(next http.Handler, appState *state.State) http.Handler {
-	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
-	allowHosts := strings.Split(",", appState.ServerConfig.Config.AllowHosts)
-	serverHostname := appState.ServerConfig.Hostname
-	serverHost, _, _ := net.SplitHostPort(serverHostname)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowAll && r.Host != serverHostname && r.Host != serverHost {
-			for _, h := range allowHosts {
-				if r.Host == h {
-					break
-				}
-			}
-			http.Error(w, "invalid host", http.StatusBadRequest)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // staticRoute is used to convert routes in our main http server into static routes
