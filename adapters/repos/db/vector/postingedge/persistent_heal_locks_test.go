@@ -217,7 +217,13 @@ func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 	release := make(chan struct{})
 	applying := make(chan struct{}, 8)
 	heal := healConfig{form: healFormCentroids, blockPostings: 2, loose: true}
-	heal.beforeApply = func(context.Context) { applying <- struct{}{} }
+	heal.beforeApply = func(context.Context) {
+		// The blocks after the first two, which nobody waits for, go by.
+		select {
+		case applying <- struct{}{}:
+		default:
+		}
+	}
 	heal.holdingPostings = func(posts []uint32) {
 		if first.CompareAndSwap(false, true) {
 			held <- slices.Clone(posts)
