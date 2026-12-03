@@ -10076,6 +10076,26 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 
 **Lo siguiente:** compilar, enseñar el rojo con las franjas anuladas, el paquete con `-race` y los dos linters. Lo hace el subagente; no es cronometrado. La medida sigue esperando a que la Mac esté libre.
 
+**Compilado y probado** (3 de diciembre, de 07:50 a 07:58; escrito a las 08:05). Rama local `local/posting-locks`: `0a86c62bc5`, `bd0d910b00` y `f0905121d0`, este último el arreglo de un test que se colgaba.
+- **El código compiló a la primera,** con `go vet` y `gofumpt` limpios. Lo único que hubo que arreglar fue un test: su gancho mandaba por un canal de 8 huecos y se colgaba al sanar el resto.
+- **El rojo muerde.** Con las franjas anuladas, `TestPersistentHealAppliesNextToTheReaders` falla en los dos casos en 1.1 s:
+  - **con `-race`:** «doc 1039, miembro del posting 6, no tiene lista de aristas: ni en su fila ni esperando», que es justo la ventana a medio escribir. Además, 95 informes de carrera del detector.
+  - **sin `-race`, 3 de 3:** `fatal error: concurrent map read and map write`.
+  - **Quiénes leían mal:** los planes de las llegadas, los lectores del test y las búsquedas. Ninguna lectura de un bloque, como decía la auditoría.
+  - **Con el apply exclusivo de antes,** el test de los bloques disjuntos falla a los 60 s.
+- **Con las franjas:**
+  - los dos tests nuevos pasan con `-race` (23 y 72 bloques aplicados junto a 124 149 y 145 553 listas leídas enteras);
+  - el paquete entero pasa con `-race` en 172.6 s, sin ninguna carrera;
+  - `golangci-lint` y el linter de goroutines, limpios.
+- **Ningún cambio de diseño más allá de la enmienda 1.**
+- Registros en `pe-work/scratch/locks/logs/`.
+
+**La medida no se puede hacer contra la noche sobre esta rama** (*mío*, visto al preparar el binario a las 08:00):
+- `local/posting-locks` sale de `feat/posting-edge-heal`. Esa rama no tiene los 19 commits del árbol de la noche (`local/heal-night4`): los arreglos 1 a 3 del diagnóstico, entre ellos los miembros en RAM, y el de la compleción. Tiene, en cambio, los de B1–B3 en sus versiones originales, y los del merge.
+- Medida así, la corrida compararía los cerrojos contra otro prototipo, el de la tarde del 2, no contra `night/heal`.
+- **Para que la comparación valga, primero hay que llevar los cerrojos al árbol de la noche:** fundir `local/heal-night4` en `feat/posting-edge-heal`, con el arreglo de la compleción, y los cerrojos encima. Es trabajo de código, no cronometrado, y la decisión es del usuario, que dejó lo de la compleción para después de la presentación.
+- **Hoy no se mide.**
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
