@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/generative"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -40,13 +41,13 @@ func buildUrlFn(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, api
 		host := baseURL
 		if host == "" || host == "https://api.openai.com" {
 			if err := modulecomponents.ValidateAzureResourceName(resourceName); err != nil {
-				return "", err
+				return "", enterrors.NewErrModulePrecondition(err)
 			}
 			// Fall back to old assumption
 			host = "https://" + resourceName + ".openai.azure.com"
 		}
 		if err := modulecomponents.ValidateAzureDeploymentID(deploymentID); err != nil {
-			return "", err
+			return "", enterrors.NewErrModulePrecondition(err)
 		}
 		path := "openai/deployments/" + deploymentID + "/chat/completions"
 		queryParam := fmt.Sprintf("api-version=%s", apiVersion)

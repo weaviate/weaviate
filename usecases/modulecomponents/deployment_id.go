@@ -14,25 +14,29 @@ package modulecomponents
 import (
 	"fmt"
 	"regexp"
-
-	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"strings"
 )
 
-// The URL characters that no parser or gateway treats as a delimiter or an
-// escape (RFC 3986 "unreserved").
-var unreservedPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]*$`)
+var deploymentIDPartPattern = regexp.MustCompile(`^[A-Za-z0-9._~:@-]+$`)
 
-// ValidateAzureDeploymentID returns an ErrModulePrecondition unless
-// deploymentID is one URL path segment. The Azure OpenAI path is
-// <baseURL>/openai/deployments/<deploymentID>/..., and a base URL can be a
-// gateway that serves several teams under different paths. A "..", a "/" or
-// an encoded form of either would take the request, and the server's Azure
-// key, out of the gateway path the collection set. An empty ID passes: the
-// module settings decide whether one is required.
+// ValidateAzureDeploymentID rejects a deployment ID that could move the
+// request, and the server's Azure key, out of the path its base URL sets. The
+// Azure OpenAI path is <baseURL>/openai/deployments/<deploymentID>/..., and a
+// base URL can be a gateway that serves several teams under different paths.
+// Gateways such as LiteLLM accept model names with "/" there ("azure/gpt-4o"),
+// so the ID may hold several "/"-separated parts. Each part must be non-empty,
+// not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":",
+// "@". That leaves out "%", "\" and ";", which some servers turn into a ".."
+// part, and "?" and "#", which end the path. An empty ID passes: the module
+// settings decide whether one is required.
 func ValidateAzureDeploymentID(deploymentID string) error {
-	if !unreservedPattern.MatchString(deploymentID) || deploymentID == "." || deploymentID == ".." {
-		return enterrors.NewErrModulePrecondition(fmt.Errorf(
-			`deploymentId must be letters, digits, hyphens, underscores, periods or tildes, and not "." or "..", got %q`, deploymentID))
+	if deploymentID == "" {
+		return nil
+	}
+	for part := range strings.SplitSeq(deploymentID, "/") {
+		if part == "." || part == ".." || !deploymentIDPartPattern.MatchString(part) {
+			return fmt.Errorf(`deploymentId %q is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`, deploymentID)
+		}
 	}
 	return nil
 }

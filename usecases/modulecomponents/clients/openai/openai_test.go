@@ -704,4 +704,9 @@ func TestBuildUrlAzureResourceName(t *testing.T) {
 			})
 		}
 	}
+	t.Run("custom baseURL leaves the resource name out of the host", func(t *testing.T) {
+		endpoint, err := buildUrl("https://gw.example", "attacker.example/", "d", "2022-12-01", "", true)
+		require.NoError(t, err)
+		assert.Equal(t, "https://gw.example/openai/deployments/d/embeddings?api-version=2022-12-01", endpoint)
+	})
 }
