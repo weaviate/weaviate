@@ -197,6 +197,7 @@ import (
 	"github.com/weaviate/weaviate/wl/backupdedupe"
 	wldbusers "github.com/weaviate/weaviate/wl/dbusers"
 	wldbusershandlers "github.com/weaviate/weaviate/wl/dbusers/handlers"
+	"github.com/weaviate/weaviate/wl/idleshardcollector"
 	wlnshandlers "github.com/weaviate/weaviate/wl/namespaces/handlers"
 	"github.com/weaviate/weaviate/wl/namespaces/suspendsweep"
 	"github.com/weaviate/weaviate/wl/rebalance"
@@ -258,7 +259,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	// use build.Version instead.
 	config.ServerVersion = build.Version
 
-	appState := startupRoutine(ctx, serverShutdownCtx, options)
+	collectorRef := &idleShardCollectorRef{}
+	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef)
 
 	// Initialize OpenTelemetry tracing
 	if err := opentelemetry.Init(appState.Logger); err != nil {
@@ -506,6 +508,14 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		restReplicationClient,
 		appState.ServerConfig.Config.Replication.ReplicationGRPCEnabled.Get,
 	)
+	shardUnloader := idleShardCollectorFor(idleShardCollectorModeFor(appState.ServerConfig.Config), func() db.ShardUnloader {
+		return idleshardcollector.New(idleshardcollector.Config{
+			Logger:     appState.Logger,
+			Registerer: metricsRegisterer,
+			Knobs:      idleshardcollector.KnobsFrom(appState.ServerConfig.Config.IdleShardCollector),
+		})
+	})
+	collectorRef.set(shardUnloader)
 	repo, err := db.New(appState.Logger, appState.Cluster.LocalName(), db.Config{
 		ServerVersion:                       config.ServerVersion,
 		GitHash:                             build.Revision,
@@ -602,6 +612,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		AsyncIndexingEnabled:          appState.ServerConfig.Config.AsyncIndexingEnabled,
 		OperationalMode:               appState.ServerConfig.Config.OperationalMode,
 		DisableDimensionMetrics:       appState.ServerConfig.Config.DisableDimensionMetrics,
+		ShardUnloader:                 shardUnloader,
 	}, remoteIndexClient, appState.Cluster, remoteNodesClient, replicationClient, appState.Metrics, appState.MemWatch, nil, nil, nil, appState.NamespacesController) // TODO client
 	if err != nil {
 		appState.Logger.
@@ -1808,7 +1819,7 @@ func startExportScheduler(appState *state.State) *exportusecase.Scheduler {
 }
 
 // TODO: Split up and don't write into global variables. Instead return an appState
-func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup) *state.State {
+func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef) *state.State {
 	appState := &state.State{}
 
 	logger := logger()
@@ -1925,7 +1936,7 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	}
 
 	// Initialize runtime config hooks and start runtime config background process
-	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager)
+	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef)
 
 	return appState
 }
@@ -2899,7 +2910,7 @@ func mergeRuntimeHooks(dst, src map[string]func() error) error {
 // runtimeConfigHooks builds every hook the runtime config manager fires. The
 // cron jobs' hooks merge in last, so the guard in mergeRuntimeHooks sees every
 // key registered by hand ahead of them.
-func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context) (map[string]func() error, error) {
+func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef) (map[string]func() error, error) {
 	hooks := make(map[string]func() error)
 	if appState.ServerConfig.Config.Authentication.OIDC.Enabled {
 		hooks["OIDC"] = appState.OIDC.Init
@@ -2942,6 +2953,10 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 	hooks["DefaultVectorIndexType"] = restrictionHook
 	hooks["DefaultQuantization"] = restrictionHook
 
+	// The hooks are built before the DB exists, so registration follows the license mode, not appState.DB.
+	if err := mergeRuntimeHooks(hooks, idleShardCollectorHooks(idleShardCollectorModeFor(appState.ServerConfig.Config), collectorRef)); err != nil {
+		return nil, err
+	}
 	if err := mergeRuntimeHooks(hooks, appState.Crons.RuntimeConfigHooks()); err != nil {
 		return nil, err
 	}
@@ -2950,7 +2965,7 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 }
 
 // postInitRuntimeOverrides registers hooks and starts runtime config background process
-func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig]) {
+func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef) {
 	if appState.ServerConfig.Config.RuntimeOverrides.Enabled && cm != nil {
 		// register any additional runtime configs
 		if appState.Modules.UsageEnabled() {
@@ -2968,7 +2983,7 @@ func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.C
 				registered.UsageVerifyPermissions = appState.ServerConfig.Config.Usage.VerifyPermissions
 			})
 		}
-		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx)
+		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef)
 		if err != nil {
 			appState.Logger.WithField("action", "startup").
 				Fatalf("cannot register cron runtime config hooks: %v", err)
