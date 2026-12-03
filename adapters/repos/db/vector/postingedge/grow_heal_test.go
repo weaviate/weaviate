@@ -65,7 +65,7 @@ func (g *growIndex) checkHeal() error {
 		return err
 	}
 	postingOf := g.st.side.postingOf
-	recent, holed := map[uint32]int{}, map[uint32]int{}
+	recent, kept, holed := map[uint32]int{}, map[uint32]int{}, map[uint32]int{}
 	recents, waiting := 0, 0
 	for docID, b := range h.state {
 		onDisk := uint8(0)
@@ -94,6 +94,9 @@ func (g *growIndex) checkHeal() error {
 				return errors.Errorf("doc %d keeps its list %t, and its byte %#x", docID, r.keeps, b)
 			}
 			recent[postingOf[docID]]++
+			if r.keeps {
+				kept[postingOf[docID]]++
+			}
 			recents++
 		case healWaits(b):
 			holed[postingOf[docID]]++
@@ -112,6 +115,10 @@ func (g *growIndex) checkHeal() error {
 		}
 		if hp.recent <= 0 || hp.recent != recent[p] {
 			return errors.Errorf("posting %d is open with %d recent vectors, and holds %d", p, hp.recent, recent[p])
+		}
+		if hp.kept != kept[p] {
+			return errors.Errorf("posting %d is open with %d vectors a merge made recent again, and holds %d", p, hp.kept,
+				kept[p])
 		}
 		if !slices.IsSorted(hp.crossed) {
 			return errors.Errorf("the postings posting %d crossed with are not in order: %v", p, hp.crossed)

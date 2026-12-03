@@ -669,6 +669,9 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		if b&healRecentBit != 0 {
 			hp := h.open(p)
 			hp.recent++
+			if b&healKeptBit != 0 {
+				hp.kept++
+			}
 			hp.oldest = now
 			h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change, keeps: b&healKeptBit != 0}
 			h.line = append(h.line, uint32(docID))
@@ -1131,6 +1134,9 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 	}
 	p := h.g.st.side.postingOf[docID]
 	if hp := h.postings[p]; hp != nil {
+		if r != nil && r.keeps {
+			hp.kept--
+		}
 		if hp.recent--; hp.recent <= 0 {
 			delete(h.postings, p)
 		}
@@ -1220,6 +1226,18 @@ func (h *growHeal) count(members []uint64) (recent int, oldest int64, noticed, h
 	return recent, oldest, noticed, holed
 }
 
+// keptIn tells how many of the given members are recent vectors a merge made
+// recent again, by their bytes.
+func (h *growHeal) keptIn(members []uint64) int {
+	kept := 0
+	for _, docID := range members {
+		if b := h.state[docID]; b&healRecentBit != 0 && b&healKeptBit != 0 {
+			kept++
+		}
+	}
+	return kept
+}
+
 // split notes that posting p was split into the two postings from first on,
 // whose members are the given ones: each half is open with the recent
 // vectors it got, has crossed with what its parent crossed that is true of
@@ -1238,6 +1256,7 @@ func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
 		if recent > 0 {
 			hp := h.open(child)
 			hp.recent, hp.oldest = recent, oldest
+			hp.kept = h.keptIn(halves[c])
 			h.inherit(hp, parent, halves[c])
 		}
 		if noticed > 0 {
@@ -1387,6 +1406,7 @@ func (h *growHeal) mergedIn(target uint32, moved []uint64, now int64) int {
 	}
 	hp := h.open(target)
 	hp.recent += recent
+	hp.kept += h.keptIn(moved)
 	h.changed(hp)
 	requeued := 0
 	for _, docID := range moved {

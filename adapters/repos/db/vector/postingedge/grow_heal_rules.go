@@ -707,6 +707,10 @@ func (d *healDeposit) drop(id uint32) bool {
 // that holds recent vectors.
 type healPosting struct {
 	recent int
+	// kept is how many of its recent vectors a merge made recent again
+	// (healRecent.keeps): the seeds take first an open posting that has one
+	// (growHeal.seedBefore).
+	kept int
 	// change tells its last change apart from every other of any posting: a
 	// block that loaded it before does not note what it crossed.
 	change uint64

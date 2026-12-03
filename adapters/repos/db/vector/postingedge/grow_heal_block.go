@@ -449,11 +449,25 @@ func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 		if h.taken(p) {
 			continue
 		}
-		if bestHP == nil || h.cfg.seed.before(p, hp, best, bestHP) {
+		if bestHP == nil || h.seedBefore(p, hp, best, bestHP) {
 			best, bestHP = p, hp
 		}
 	}
 	return best, bestHP
+}
+
+// seedBefore tells whether open posting p goes before open posting q as the
+// seed of a block: one that holds vectors a merge made recent again goes
+// first, and then the policy. Those vectors came into the backlog with no
+// wait, ahead of every arrival the brake holds; with the ingest at B, a
+// posting with one of them and few other recent vectors would otherwise wait
+// behind the postings the arrivals keep filling (the user's order of 3
+// December: they go first, and then the new arrivals).
+func (h *growHeal) seedBefore(p uint32, a *healPosting, q uint32, b *healPosting) bool {
+	if (a.kept > 0) != (b.kept > 0) {
+		return a.kept > 0
+	}
+	return h.cfg.seed.before(p, a, q, b)
 }
 
 // crossedWith tells whether an open posting has crossed with posting q since
