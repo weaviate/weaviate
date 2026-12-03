@@ -10352,6 +10352,29 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
   - **Mejor de lo esperado** (recall por encima de −0.0011 y cargas por debajo de las del 21) cuenta como confirmación. Con una sola tirada no lo atribuyo al arreglo.
 - **El registro del teclado** se anota como ruido, sin cortar la corrida.
 
+**Enmienda 1 a este pre-registro, y corrección de la enmienda 4** (3 de diciembre, escrita a las 13:34, antes de lanzarlo; lo encontró el subagente que preparó los binarios):
+- **La enmienda 4 decía mal que el arnés está en `771c5546e0` y en `2b4c23468e`: no está en ninguna de las dos.** `ba2686caf2` (26 de noviembre) sacó de `m2` todo el arnés `postingedgebench`.
+  - Se pone encima como capa externa (`-overlay`): los 33 ficheros del arnés de `feat/posting-edge-integration` en `35a9a30b2d`, la fusión de `771c5546e0`.
+  - Son idénticos byte a byte en los dos brazos, y `bench_integration_test.go` es el mismo que el archivado del 21.
+- **La invocación exacta del 21,** recuperada de la transcripción de aquella sesión (su guion se perdió):
+  - `-bench.queries 5000`, `-bench.integrationbase 760000`, `-bench.integrationchurn 10`, `-bench.integrationchurnshare 0.03` y `-bench.integrationefs 10,20,40,80,160,320`;
+  - un escritor, `GOMAXPROCS` 10.
+  - Se usa tal cual.
+- **El brazo con el arreglo no difiere del código del 21 solo en el arreglo:** hay 26 commits más entre aquel código (`cfc9eb8e75`) y la congelada. Entre ellos:
+  - los centroides en RQ8 sin recálculo;
+  - la regla automática del límite de recálculo;
+  - los lejanos puntuados en cada búsqueda;
+  - el tope de 600 + 7 × ef;
+  - las tandas y lecturas de los inserts;
+  - el diario y el presupuesto de 128 MB de lo pendiente.
+- **Por eso el recall y las cargas absolutos no se comparan con los del 21;** solo las diferencias contra el lote de referencia de cada corrida, que compensan en parte.
+  - **Si confirma,** confirma que el código de hoy con el arreglo cumple como el del 21.
+  - **Si se sale claramente,** no se puede atribuir al arreglo sin el brazo sin él. Por eso, y como pide el usuario, ese caso lleva a correr el brazo sin el arreglo.
+- **El segundo arreglo** (la comparación exacta en `enterNeighbors`) no actúa en esta corrida: los inserts recalculan con el límite automático. Sus contadores dieron 0 en la prueba en pequeño. Lo único que cambia de comportamiento es colocar los sustitutos por su distancia exacta.
+- **Prueba en pequeño del brazo con el arreglo** (22 800 de base, 10 rondas, 30 000 vectores): sale con 0 en 40 s y pasan todas las etapas.
+- **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
+- **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
+
 #### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 12:57, antes de lanzarlas)
 
 **Qué ejercen las rondas** (lectura de un subagente, con `file:line` en su informe; en `pe-work/scratch/delrerun-runs/`):
