@@ -1212,21 +1212,60 @@ func TestEnvironmentMaxConcurrentGetRequests(t *testing.T) {
 
 func TestEnvironmentCORS_Origin(t *testing.T) {
 	factors := []struct {
-		name        string
-		value       []string
-		expected    string
-		expectedErr bool
+		name           string
+		authentication Authentication
+		allowOrigin    []string
+		expected       string
+		expectedErr    bool
 	}{
-		{"Valid", []string{"http://foo.com"}, "http://foo.com", false},
-		{"not given", []string{}, DefaultCORSAllowOrigin, false},
+		{
+			name:        "provided in env",
+			allowOrigin: []string{"http://foo.com"},
+			expected:    "http://foo.com",
+			expectedErr: false,
+		},
+		{
+			name: "provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{"http://foo.com"},
+			expected:    "http://foo.com",
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env",
+			authentication: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled:     true,
+					AllowedKeys: []string{"xxx"},
+				},
+			},
+			allowOrigin: []string{},
+			expected:    DefaultCORSAllowOrigin,
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{},
+			expected:    "",
+			expectedErr: false,
+		},
 	}
 	for _, tt := range factors {
 		t.Run(tt.name, func(t *testing.T) {
 			os.Clearenv()
-			if len(tt.value) == 1 {
-				os.Setenv("CORS_ALLOW_ORIGIN", tt.value[0])
+			if len(tt.allowOrigin) > 0 {
+				os.Setenv("CORS_ALLOW_ORIGIN", tt.allowOrigin[0])
 			}
-			conf := Config{}
+			conf := Config{Authentication: tt.authentication}
 			err := FromEnv(&conf)
 
 			if tt.expectedErr {
