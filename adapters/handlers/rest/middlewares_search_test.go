@@ -42,6 +42,7 @@ func searchTestAppState(mode string) *state.State {
 		ServerConfig: &config.WeaviateConfig{
 			Config: config.Config{
 				OperationalMode: configRuntime.NewDynamicValue(mode),
+				AllowHosts:      "*",
 			},
 		},
 		Logger: logger,
@@ -359,7 +360,8 @@ func TestGlobalChainOperationalMode(t *testing.T) {
 
 	serve := func(h http.Handler, method, target string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(`{}`)))
+		req := httptest.NewRequest(method, target, strings.NewReader(`{}`))
+		h.ServeHTTP(rec, req)
 		return rec
 	}
 
