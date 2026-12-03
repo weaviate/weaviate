@@ -9828,6 +9828,34 @@ Solo lectura sobre el índice de 10M, en un hueco sin nada cronometrado. «Si al
 
 **El lector `fixmetrics.py` fallaba con una corrida que cruza la medianoche:** ponía las líneas de después de las 00:00 en el día anterior. Arreglado: la tabla de fc4 sale idéntica a antes (mismo md5).
 
+#### El diagnóstico del prototipo a 1M, con el binario de la noche (pre-registro, 3 de diciembre, escrito a las 07:03, antes de lanzarlo, por orden del usuario)
+
+**La orden del usuario** (06:57): «Lanza ya el diagnóstico a 1M con el binario de la noche (unos 40 minutos).» Toda medida cronometrada tiene que acabar antes de las 9:30.
+
+**Qué corre.** El diagnóstico del 2 de diciembre a 300 000, entero a 1M:
+- `heal1m/diag/run300k.sh d1m` con `DIAG_N=0`, el millón de dbpedia en el orden de la noche;
+- el binario del prototipo de la noche, `postingedge-nightc4.test`, de `healnight4`;
+- 8 llamadores en lotes de 100, las queries a ef 21 durante la ingesta, y el tiempo de pared de los trabajadores repartido (`PE_HEAL_TIMING=1`);
+- sin paso de puntos;
+- los perfiles de CPU, de bloqueo (tasa de 100 000 ns) y de mutex (fracción 10), y `sample(1)` de 20 s a los 1 500 s (*mío*: cae en la segunda mitad de la ingesta, donde la espera de `p.mu` es la que crece);
+- con el marcador de sesión cronometrada.
+
+El guion admite ahora `DIAG_BIN` y `DIAG_TREE` para elegir el binario y su árbol. Sin ellos hace lo de antes.
+
+**La prueba en pequeño**, la misma invocación a 30 000 vectores (06:52–06:54), pasa:
+- sale con 0;
+- 208.6 inserts por segundo, asentado a los 96.0 s;
+- el informe se lee entero.
+
+**Lo que leo** (*mío*), contra el diagnóstico a 300 000 (`p1`) y contra la noche (`night/heal`):
+- **El reparto del tiempo de pared de los trabajadores:** ¿sigue la espera de `p.mu` en torno al 42 % de la noche?
+- **Las 10 primeras líneas de CPU y las 10 primeras de bloqueo y de mutex:** dónde se toma y dónde se espera `p.mu` a 1M frente a 300 000.
+- **La CPU por vector y los núcleos ocupados.**
+
+No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la noche, sin perfiles, sigue siendo la de referencia.
+
+**Duración estimada:** unos 40 minutos. Si a las 9:15 sigue corriendo, la corto (*mío*).
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
