@@ -74,11 +74,38 @@ func (m *Manager) DeleteObject(ctx context.Context,
 	// GetCachedClassNoAuth matches className exactly, so a case variant stops here before
 	// vectorRepo matches it case-insensitively. Unless COLLECTION_RETRIEVAL_STRATEGY is LocalOnly,
 	// GetCachedClassNoAuth also finds a class not yet applied locally, which checkExactClass misses.
-	if fetchedClasses[className].Class == nil {
+	class := fetchedClasses[className].Class
+	if class == nil {
 		return NewErrInternal("could not delete object from vector repo: delete from non-existing index for %s", className)
 	}
 
+	if class.ReplicationConfig == nil || class.ReplicationConfig.Factor <= 1 {
+		if err := m.schemaManager.WaitForUpdate(ctx, maxSchemaVersion); err != nil {
+			return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", maxSchemaVersion, err)
+		}
+
+		exists, err := m.vectorRepo.Exists(ctx, className, id, repl, tenant)
+		if err != nil {
+			var errMultiTenancy ErrMultiTenancy
+			if errors.As(err, &errMultiTenancy) {
+				return NewErrMultiTenancy(fmt.Errorf("check object existence: %w", err))
+			}
+			var errInvalidUserInput ErrInvalidUserInput
+			if errors.As(err, &errInvalidUserInput) {
+				return err
+			}
+			return NewErrInternal("check object existence: %w", err)
+		}
+		if !exists {
+			return NewErrNotFound("object objects/%s/%s could not be found", className, id)
+		}
+	}
+
 	if err = m.vectorRepo.DeleteObject(ctx, className, id, time.UnixMilli(m.timeSource.Now()), repl, tenant, maxSchemaVersion); err != nil {
+		var errNotFound ErrNotFound
+		if errors.As(err, &errNotFound) {
+			return err
+		}
 		var e1 ErrMultiTenancy
 		if errors.As(err, &e1) {
 			return NewErrMultiTenancy(fmt.Errorf("delete object from vector repo: %w", err))
