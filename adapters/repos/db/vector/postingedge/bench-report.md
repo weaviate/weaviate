@@ -10352,7 +10352,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
   - **Mejor de lo esperado** (recall por encima de −0.0011 y cargas por debajo de las del 21) cuenta como confirmación. Con una sola tirada no lo atribuyo al arreglo.
 - **El registro del teclado** se anota como ruido, sin cortar la corrida.
 
-**Enmienda 1 a este pre-registro, y corrección de la enmienda 4** (3 de diciembre, escrita a las 13:34, antes de lanzarlo; lo encontró el subagente que preparó los binarios):
+**Enmienda 1 a este pre-registro, y corrección de la enmienda 4** (3 de diciembre, escrita a las 13:35, antes de lanzarlo; lo encontró el subagente que preparó los binarios):
 - **La enmienda 4 decía mal que el arnés está en `771c5546e0` y en `2b4c23468e`: no está en ninguna de las dos.** `ba2686caf2` (26 de noviembre) sacó de `m2` todo el arnés `postingedgebench`.
   - Se pone encima como capa externa (`-overlay`): los 33 ficheros del arnés de `feat/posting-edge-integration` en `35a9a30b2d`, la fusión de `771c5546e0`.
   - Son idénticos byte a byte en los dos brazos, y `bench_integration_test.go` es el mismo que el archivado del 21.
