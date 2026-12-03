@@ -26,43 +26,50 @@ func (s *Shard) deleteFromInvertedIndicesLSM(props []inverted.Property, nilProps
 ) error {
 	for _, prop := range props {
 		if prop.HasFilterableIndex {
-			bucket := s.store.Bucket(helpers.BucketFromPropNameLSM(prop.Name))
-			if bucket == nil {
-				return fmt.Errorf("no bucket for prop '%s' found", prop.Name)
+			bucket, err := s.valueIndexBucket(helpers.BucketFromPropNameLSM(prop.Name), prop.Name,
+				"", inverted.HasFilterableIndex)
+			if err != nil {
+				return err
 			}
-
-			for _, item := range prop.Items {
-				if err := s.deleteFromPropertySetBucket(bucket, docID, item.Data); err != nil {
-					return errors.Wrapf(err, "delete item '%s' from index",
-						string(item.Data))
+			if bucket != nil {
+				for _, item := range prop.Items {
+					if err := s.deleteFromPropertySetBucket(bucket, docID, item.Data); err != nil {
+						return errors.Wrapf(err, "delete item '%s' from index",
+							string(item.Data))
+					}
 				}
 			}
 		}
 
 		if prop.HasSearchableIndex {
-			bucket := s.store.Bucket(helpers.BucketSearchableFromPropNameLSM(prop.Name))
-			if bucket == nil {
-				return fmt.Errorf("no bucket searchable for prop '%s' found", prop.Name)
+			bucket, err := s.valueIndexBucket(helpers.BucketSearchableFromPropNameLSM(prop.Name), prop.Name,
+				"searchable ", inverted.HasSearchableIndex)
+			if err != nil {
+				return err
 			}
-
-			for _, item := range prop.Items {
-				if err := s.deleteInvertedIndexItemWithFrequencyLSM(bucket, item,
-					docID); err != nil {
-					return errors.Wrapf(err, "delete item '%s' from index",
-						string(item.Data))
+			if bucket != nil {
+				for _, item := range prop.Items {
+					if err := s.deleteInvertedIndexItemWithFrequencyLSM(bucket, item,
+						docID); err != nil {
+						return errors.Wrapf(err, "delete item '%s' from index",
+							string(item.Data))
+					}
 				}
 			}
 		}
 
 		if prop.HasRangeableIndex {
-			bucket := s.store.Bucket(helpers.BucketRangeableFromPropNameLSM(prop.Name))
-			if bucket == nil {
-				return fmt.Errorf("no bucket rangeable for prop %q found", prop.Name)
+			bucket, err := s.valueIndexBucket(helpers.BucketRangeableFromPropNameLSM(prop.Name), prop.Name,
+				"rangeable ", inverted.HasRangeableIndex)
+			if err != nil {
+				return err
 			}
-			for _, item := range prop.Items {
-				if err := s.deleteFromPropertyRangeBucket(bucket, docID, item.Data); err != nil {
-					return errors.Wrapf(err, "delete item '%s' from index",
-						string(item.Data))
+			if bucket != nil {
+				for _, item := range prop.Items {
+					if err := s.deleteFromPropertyRangeBucket(bucket, docID, item.Data); err != nil {
+						return errors.Wrapf(err, "delete item '%s' from index",
+							string(item.Data))
+					}
 				}
 			}
 		}

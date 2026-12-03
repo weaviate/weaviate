@@ -95,14 +95,6 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 		return errs
 	}
 
-	propsByName, err := b.getSchemaPropsByName()
-	if err != nil {
-		for i := range errs {
-			errs[i] = errors.Wrap(err, "getting schema properties")
-		}
-		return errs
-	}
-
 	// TODO: is there any benefit in having this parallelized? if so, don't forget to lock before assigning errors
 	// If we want them to run in parallel we need to look individual objects,
 	// otherwise we have a race inside the merge functions
@@ -135,9 +127,10 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 				return err
 			}
 
-			prop, ok := propsByName[ref.From.Property.String()]
-			if !ok {
-				return fmt.Errorf("property '%s' not found in schema", ref.From.Property)
+			// Read under the object lock: the schema may have changed while waiting.
+			prop, err := b.getSchemaProp(ref.From.Property.String())
+			if err != nil {
+				return err
 			}
 
 			// generally the batch ref is an append only change which does not alter
@@ -170,7 +163,7 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 // postings into any in-flight reindex ingest bucket. The batch-ref writers
 // touch only the reference's own buckets and never funnel through
 // updateInvertedIndexLSM's migrationDoubleWrite, so without this a reindex of a
-// co-located primitive property loses the object: mutableMergeObjectLSM bumps
+// co-located primitive property loses the object: mutableMergeObjectLSMThen bumps
 // its LastUpdateTimeUnix past the reindex watermark, the backfill scan skips it,
 // yet its target value was never mirrored (weaviate/0-weaviate-issues#318).
 //
@@ -231,15 +224,18 @@ func (b *referencesBatcher) writeInvertedDeletions(in []inverted.MergeProperty) 
 		// are guaranteed to be not have a frequency, meaning they will use the
 		// "Set" strategy in the lsmkv store
 		if prop.HasFilterableIndex {
-			bucket := b.shard.Store().Bucket(helpers.BucketFromPropNameLSM(prop.Name))
+			bucket, err := b.shard.valueIndexBucket(helpers.BucketFromPropNameLSM(prop.Name), prop.Name,
+				"", inverted.HasFilterableIndex)
+			if err != nil {
+				return err
+			}
 			if bucket == nil {
-				return errors.Errorf("no bucket for prop '%s' found", prop.Name)
+				continue
 			}
 
 			for _, item := range prop.MergeItems {
 				for _, id := range item.DocIDs {
-					err := b.shard.deleteFromPropertySetBucket(bucket, id.DocID, item.Data)
-					if err != nil {
+					if err := b.shard.deleteFromPropertySetBucket(bucket, id.DocID, item.Data); err != nil {
 						return err
 					}
 				}
@@ -257,14 +253,17 @@ func (b *referencesBatcher) writeInvertedAdditions(in []inverted.MergeProperty) 
 		// are guaranteed to be not have a frequency, meaning they will use the
 		// "Set" strategy in the lsmkv store
 		if prop.HasFilterableIndex {
-			bucket := b.shard.Store().Bucket(helpers.BucketFromPropNameLSM(prop.Name))
+			bucket, err := b.shard.valueIndexBucket(helpers.BucketFromPropNameLSM(prop.Name), prop.Name,
+				"", inverted.HasFilterableIndex)
+			if err != nil {
+				return err
+			}
 			if bucket == nil {
-				return errors.Errorf("no bucket for prop '%s' found", prop.Name)
+				continue
 			}
 
 			for _, item := range prop.MergeItems {
-				err := b.shard.batchExtendInvertedIndexItemsLSMNoFrequency(bucket, item)
-				if err != nil {
+				if err := b.shard.batchExtendInvertedIndexItemsLSMNoFrequency(bucket, item); err != nil {
 					return err
 				}
 			}
@@ -418,16 +417,17 @@ func (b *referencesBatcher) flushWALs(ctx context.Context) {
 	})
 }
 
-func (b *referencesBatcher) getSchemaPropsByName() (map[string]*models.Property, error) {
+func (b *referencesBatcher) getSchemaProp(name string) (*models.Property, error) {
 	idx := b.shard.Index()
 	class := idx.getSchema.ReadOnlyClass(idx.Config.ClassName.String())
 	if class == nil {
 		return nil, fmt.Errorf("could not find class %s in schema", idx.Config.ClassName)
 	}
 
-	propsByName := map[string]*models.Property{}
 	for _, prop := range class.Properties {
-		propsByName[prop.Name] = prop
+		if prop.Name == name {
+			return prop, nil
+		}
 	}
-	return propsByName, nil
+	return nil, fmt.Errorf("property '%s' not found in schema", name)
 }

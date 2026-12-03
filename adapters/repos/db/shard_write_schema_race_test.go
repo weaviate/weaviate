@@ -15,6 +15,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/objects"
@@ -56,10 +58,15 @@ func (g *liveClassGetter) ReadOnlyClass(string) *models.Class { return g.class.L
 
 func newSchemaRaceShard(t *testing.T, ctx context.Context) (*Shard, *liveClassGetter) {
 	t.Helper()
+	return newSchemaRaceShardWithProps(t, ctx, schemaRaceTextProp("text"))
+}
+
+func newSchemaRaceShardWithProps(t *testing.T, ctx context.Context, props ...*models.Property) (*Shard, *liveClassGetter) {
+	t.Helper()
 	class := &models.Class{
 		Class:               schemaRaceClass,
 		InvertedIndexConfig: invertedConfig(),
-		Properties:          []*models.Property{schemaRaceTextProp("text")},
+		Properties:          props,
 	}
 	live := &liveClassGetter{}
 	live.class.Store(class)
@@ -87,13 +94,25 @@ func schemaRaceAddProperty(t *testing.T, ctx context.Context, s *Shard, live *li
 
 func schemaRaceDropFilterable(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter, name string) {
 	t.Helper()
+	schemaRaceDropIndex(t, ctx, s, live, name, func(p *models.Property) { p.IndexFilterable = boolPtr(false) })
+}
+
+func schemaRaceDropSearchable(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter, name string) {
+	t.Helper()
+	schemaRaceDropIndex(t, ctx, s, live, name, func(p *models.Property) { p.IndexSearchable = boolPtr(false) })
+}
+
+func schemaRaceDropIndex(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter, name string,
+	turnOff func(*models.Property),
+) {
+	t.Helper()
 	next := *live.class.Load()
 	next.Properties = nil
 	var updated *models.Property
 	for _, p := range live.class.Load().Properties {
 		cp := *p
 		if cp.Name == name {
-			cp.IndexFilterable = boolPtr(false)
+			turnOff(&cp)
 			updated = &cp
 		}
 		next.Properties = append(next.Properties, &cp)
@@ -271,4 +290,185 @@ func verifyAddedPropertyPostings(withValue bool) func(t *testing.T, s *Shard, do
 func verifyFilterableDropped(t *testing.T, s *Shard, _ uint64) {
 	t.Helper()
 	assert.Nil(t, s.store.Bucket(helpers.BucketFromPropNameLSM("text")), "filterable bucket must be gone")
+}
+
+func TestShardBatchReferencesSchemaChangedWhileWaitingForLock(t *testing.T) {
+	refProp := &models.Property{Name: "ref", DataType: []string{schemaRaceClass}}
+	vec := []float32{1, 0, 0, 0}
+
+	addRef := func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+		errs := s.AddReferencesBatch(ctx, objects.BatchReferences{{
+			From: &crossref.RefSource{
+				Local: true, PeerName: "localhost", Class: schema.ClassName(schemaRaceClass),
+				Property: "ref", TargetID: id,
+			},
+			To: &crossref.Ref{
+				Local: true, PeerName: "localhost", Class: schemaRaceClass,
+				TargetID: strfmt.UUID(uuid.NewString()),
+			},
+			UpdateTime: time.Now().UnixMilli(),
+		}})
+		return errors.Join(errs...)
+	}
+
+	tests := []struct {
+		name       string
+		seededRefs int
+		change     func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter)
+	}{
+		{
+			name:       "first reference while the filterable index is removed",
+			seededRefs: 0,
+			change: func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+				schemaRaceDropFilterable(t, ctx, s, live, "ref")
+			},
+		},
+		{
+			name:       "further reference while the filterable index is removed",
+			seededRefs: 1,
+			change: func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+				schemaRaceDropFilterable(t, ctx, s, live, "ref")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s, live := newSchemaRaceShardWithProps(t, ctx, schemaRaceTextProp("text"), refProp)
+
+			id := strfmt.UUID(uuid.NewString())
+			idBytes, err := uuid.MustParse(string(id)).MarshalBinary()
+			require.NoError(t, err)
+
+			require.NoError(t, putSchemaRaceSeed(ctx, s, id, vec))
+			for range tt.seededRefs {
+				require.NoError(t, addRef(ctx, s, id))
+			}
+
+			metaCount := helpers.BucketFromPropNameMetaCountLSM("ref")
+			seededCounts := docIDRaceFilterableTerms(t, s, metaCount)
+
+			lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
+			lock.Lock()
+			locked := true
+			defer func() {
+				if locked {
+					lock.Unlock()
+				}
+			}()
+
+			logger, _ := test.NewNullLogger()
+			eg := enterrors.NewErrorGroupWrapper(logger)
+			eg.Go(func() error { return addRef(ctx, s, id) })
+
+			require.Eventually(t, func() bool { return snapshotRaceParkedOn("mutableMergeObjectLSMThen") },
+				10*time.Second, time.Millisecond, "writer never parked on the object lock")
+
+			tt.change(t, ctx, s, live)
+
+			lock.Unlock()
+			locked = false
+			require.NoError(t, eg.Wait())
+
+			assert.Nil(t, s.store.Bucket(helpers.BucketFromPropNameLSM("ref")), "filterable bucket must be gone")
+			assert.Equal(t, seededCounts, docIDRaceFilterableTerms(t, s, metaCount),
+				"no ref count posting is written for a property without an inverted index")
+		})
+	}
+}
+
+func TestShardWriteIndexDroppedAfterAnalysis(t *testing.T) {
+	vec := []float32{1, 0, 0, 0}
+	const prevDocID, nextDocID = uint64(6), uint64(7)
+
+	dropFilterable := func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+		schemaRaceDropFilterable(t, ctx, s, live, "text")
+	}
+	dropSearchable := func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+		schemaRaceDropSearchable(t, ctx, s, live, "text")
+	}
+	removeBucketOnly := func(name string) func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
+		return func(t *testing.T, ctx context.Context, s *Shard, _ *liveClassGetter) {
+			require.NoError(t, s.removeBucket(ctx, name))
+		}
+	}
+
+	tests := []struct {
+		name    string
+		replace bool
+		change  func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter)
+		wantErr string
+	}{
+		{name: "new object, filterable index removed", change: dropFilterable},
+		{name: "new object, searchable index removed", change: dropSearchable},
+		{name: "replacing object, filterable index removed", replace: true, change: dropFilterable},
+		{name: "replacing object, searchable index removed", replace: true, change: dropSearchable},
+		{
+			name:    "new object, filterable bucket missing while the schema keeps the index",
+			change:  removeBucketOnly(helpers.BucketFromPropNameLSM("text")),
+			wantErr: "no bucket for prop 'text' found",
+		},
+		{
+			name:    "new object, searchable bucket missing while the schema keeps the index",
+			change:  removeBucketOnly(helpers.BucketSearchableFromPropNameLSM("text")),
+			wantErr: "no bucket searchable for prop 'text' found",
+		},
+		{
+			name:    "replacing object, filterable bucket missing while the schema keeps the index",
+			replace: true,
+			change:  removeBucketOnly(helpers.BucketFromPropNameLSM("text")),
+			wantErr: "no bucket for prop 'text' found",
+		},
+	}
+
+	newObj := func(text string) *storobj.Object {
+		return &storobj.Object{
+			MarshallerVersion: 1,
+			Object: models.Object{
+				ID: strfmt.UUID(uuid.NewString()), Class: schemaRaceClass,
+				Properties: map[string]interface{}{"text": text},
+			},
+			Vector: vec,
+		}
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s, live := newSchemaRaceShard(t, ctx)
+
+			next := newObj("fresh")
+			var prev *storobj.Object
+			status := objectInsertStatus{docID: nextDocID}
+			if tt.replace {
+				prev = newObj("seed")
+				status.docIDChanged, status.oldDocID = true, prevDocID
+				st := s.loadPropValueIndexState()
+				prevAnalysis, err := s.analyzeWrite(prev, nil)
+				require.NoError(t, err)
+				require.NoError(t, s.updateInvertedIndexLSM(st, prev, prevAnalysis.next,
+					objectInsertStatus{docID: prevDocID}, nil, objectAnalysis{}))
+			}
+
+			st := s.loadPropValueIndexState()
+			analyses, err := s.analyzeWrite(next, prev)
+			require.NoError(t, err)
+
+			tt.change(t, ctx, s, live)
+
+			err = s.updateInvertedIndexLSM(st, next, analyses.next, status, prev, analyses.prev)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLengthLSM("text")), nextDocID,
+				"property-length posting is still written")
+			if tt.replace {
+				assert.NotContains(t, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLengthLSM("text")), prevDocID,
+					"previous docID is still removed from the remaining indexes")
+			}
+		})
+	}
 }

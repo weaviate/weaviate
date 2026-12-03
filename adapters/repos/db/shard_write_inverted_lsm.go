@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 )
 
@@ -70,56 +71,94 @@ func (s *Shard) extendInvertedIndicesLSM(props []inverted.Property, nilProps []i
 	return nil
 }
 
+// valueIndexBucket returns the bucket of a property's value index. A missing
+// bucket is not an error when the live schema has that index turned off: the
+// schema change completed after this write was analyzed, and the removed index
+// has nothing left to maintain. It then returns nil.
+func (s *Shard) valueIndexBucket(bucketName, propName, kind string,
+	indexOn func(*models.Property) bool,
+) (*lsmkv.Bucket, error) {
+	if b := s.store.Bucket(bucketName); b != nil {
+		return b, nil
+	}
+	if s.valueIndexDropped(propName, indexOn) {
+		return nil, nil
+	}
+	return nil, errors.Errorf("no bucket %sfor prop '%s' found", kind, propName)
+}
+
+func (s *Shard) valueIndexDropped(propName string, indexOn func(*models.Property) bool) bool {
+	class := s.index.getSchema.ReadOnlyClass(s.index.Config.ClassName.String())
+	if class == nil {
+		return false
+	}
+	for _, p := range class.Properties {
+		if p.Name == propName {
+			return !indexOn(p)
+		}
+	}
+	return false
+}
+
 func (s *Shard) addToPropertyValueIndex(docID uint64, property inverted.Property, st *propValueIndexState) error {
 	if property.HasFilterableIndex {
-		bucketValue := s.store.Bucket(helpers.BucketFromPropNameLSM(property.Name))
-		if bucketValue == nil {
-			return errors.Errorf("no bucket for prop '%s' found", property.Name)
+		bucketValue, err := s.valueIndexBucket(helpers.BucketFromPropNameLSM(property.Name), property.Name,
+			"", inverted.HasFilterableIndex)
+		if err != nil {
+			return err
 		}
 
-		for _, item := range property.Items {
-			key := item.Data
-			if err := s.addToPropertySetBucket(bucketValue, docID, key); err != nil {
-				return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+		if bucketValue != nil {
+			for _, item := range property.Items {
+				key := item.Data
+				if err := s.addToPropertySetBucket(bucketValue, docID, key); err != nil {
+					return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+				}
 			}
 		}
 	}
 
 	if property.HasSearchableIndex {
-		bucketValue := s.store.Bucket(helpers.BucketSearchableFromPropNameLSM(property.Name))
-		if bucketValue == nil {
-			return errors.Errorf("no bucket searchable for prop '%s' found", property.Name)
+		bucketValue, err := s.valueIndexBucket(helpers.BucketSearchableFromPropNameLSM(property.Name), property.Name,
+			"searchable ", inverted.HasSearchableIndex)
+		if err != nil {
+			return err
 		}
-		propLen := float32(0)
+		if bucketValue != nil {
+			propLen := float32(0)
 
-		if bucketValue.Strategy() == lsmkv.StrategyInverted {
-			// Iterating over all items to calculate the property length, which is the sum of all term frequencies
-			for _, item := range property.Items {
-				propLen += item.TermFrequency
+			if bucketValue.Strategy() == lsmkv.StrategyInverted {
+				// Iterating over all items to calculate the property length, which is the sum of all term frequencies
+				for _, item := range property.Items {
+					propLen += item.TermFrequency
+				}
+			} else {
+				// This is the old way of calculating the property length, which counts terms that show up multiple times only once,
+				// which is not standard for BM25
+				propLen = float32(len(property.Items))
 			}
-		} else {
-			// This is the old way of calculating the property length, which counts terms that show up multiple times only once,
-			// which is not standard for BM25
-			propLen = float32(len(property.Items))
-		}
-		for _, item := range property.Items {
-			key := item.Data
-			if err := s.addToPropertyMapBucket(bucketValue, docID, key, item.TermFrequency, propLen); err != nil {
-				return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+			for _, item := range property.Items {
+				key := item.Data
+				if err := s.addToPropertyMapBucket(bucketValue, docID, key, item.TermFrequency, propLen); err != nil {
+					return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+				}
 			}
 		}
 	}
 
 	if property.HasRangeableIndex {
-		bucketValue := s.store.Bucket(helpers.BucketRangeableFromPropNameLSM(property.Name))
-		if bucketValue == nil {
-			return errors.Errorf("no bucket rangeable for prop '%s' found", property.Name)
+		bucketValue, err := s.valueIndexBucket(helpers.BucketRangeableFromPropNameLSM(property.Name), property.Name,
+			"rangeable ", inverted.HasRangeableIndex)
+		if err != nil {
+			return err
 		}
 
-		for _, item := range property.Items {
-			key := item.Data
-			if err := s.addToPropertyRangeBucket(bucketValue, docID, key); err != nil {
-				return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+		if bucketValue != nil {
+			for _, item := range property.Items {
+				key := item.Data
+				if err := s.addToPropertyRangeBucket(bucketValue, docID, key); err != nil {
+					return errors.Wrapf(err, "failed adding to prop '%s' value bucket", property.Name)
+				}
 			}
 		}
 	}

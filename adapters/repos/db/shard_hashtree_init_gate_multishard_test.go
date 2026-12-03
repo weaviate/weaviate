@@ -208,7 +208,7 @@ func TestWritesToQueuedShardsFlowWhileAnotherShardScans(t *testing.T) {
 			survivors: map[int]int64{0: t1},
 		},
 		{
-			name: "mutableMergeObjectLSM",
+			name: "mutableMergeObjectLSMThen",
 			seed: map[int]int64{0: t0},
 			write: func(q *queuedShard, u []strfmt.UUID) error {
 				idBytes, err := bytesFromUUID(u[0])

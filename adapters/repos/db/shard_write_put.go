@@ -326,9 +326,10 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// The object row, inverted index and dimensions are all updated under the
 	// per-object lock: a docID change removes the old docID from the indexes,
 	// and a concurrent writer of the same object must not re-add it afterwards.
-	// The analysis runs before the lock unless the write waited for it, the
-	// stored row changed meanwhile, or a reindex is armed (its double-write
-	// analysis runs under the lock).
+	// The analysis runs before the lock unless the write is likely discarded.
+	// It is redone under the lock when the write waited for it, the stored row
+	// changed, or the pre-lock analysis failed; updateInvertedIndexLSM redoes
+	// it when a reindex snapshot moved.
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
 
 	// Wait outside the RLock: initHashtree arms the gate under the write lock, so parking under RLock would deadlock it.
@@ -719,13 +720,11 @@ func (s *Shard) updateInvertedIndexLSM(st *propValueIndexState, object *storobj.
 	// moved since.
 	if cur := s.loadPropValueIndexState(); cur != st {
 		st = cur
-		var err error
-		if next, err = s.analyzeObjectForWrite(object); err != nil {
-			return errors.Wrap(err, "analyze next object")
+		redone, err := s.analyzeWrite(object, prevObject)
+		if err != nil {
+			return err
 		}
-		if prev, err = s.analyzeObjectForWrite(prevObject); err != nil {
-			return fmt.Errorf("analyze previous object: %w", err)
-		}
+		next, prev = redone.next, redone.prev
 	}
 
 	props, nilprops, nestedProps := next.props, next.nilProps, next.nested
