@@ -1439,13 +1439,13 @@ func (b *healBlock) wantFlush() {
 // flush reads the deposit of every recent vector of a seed that settles
 // exactly into its list (simHeal.flushPool): its list, with what it holds,
 // takes every vector of its deposit that was read, at its exact distance, and
-// keeps the nearest as many as a list holds; those of its own posting are no
-// edges, and go. It reads nothing of the index.
+// keeps the nearest as many as a list holds. It runs with no lock of the index
+// held, and reads nothing of it: those of the list that are of its own posting
+// are no edges, and the apply, which holds the index, leaves them out (apply),
+// as the posting map tells then.
 func (b *healBlock) flush() error {
 	clock := time.Now()
 	defer func() { b.stats.OfferTime += time.Since(clock) }()
-	postingOf := b.h.g.st.side.postingOf
-	seed := b.posts[0]
 	for place := b.start[0]; place < b.start[1]; place++ {
 		if b.flag[place]&(healIsRecent|healIsGone) != healIsRecent || b.dep[place] == nil {
 			continue
@@ -1471,13 +1471,7 @@ func (b *healBlock) flush() error {
 			b.stats.FlushExact++
 			list.offer(u, dist, b.limit)
 		}
-		edges := &healList{ids: list.ids[:0], dists: list.dists[:0]}
-		for i, u := range list.ids {
-			if postingOf[u] != seed {
-				edges.ids, edges.dists = append(edges.ids, u), append(edges.dists, list.dists[i])
-			}
-		}
-		b.flushed[place] = edges
+		b.flushed[place] = list
 	}
 	return nil
 }
