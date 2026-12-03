@@ -136,7 +136,8 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		input.Ref.Beacon = strfmt.URI(crossref.NewLocalhost(shortTarget, targetRef.TargetID).String())
 	}
 
-	targetClasses, targetTenant, err := refTargetScope(class, input.Property, targetRef.Class, tenant)
+	targetClasses, targetTenant, err := refTargetScope(class, input.Property, targetRef.Class, tenant,
+		m.schemaManager.ReadOnlyClass)
 	if err != nil {
 		return &Error{"validate inputs", StatusBadRequest, err}
 	}

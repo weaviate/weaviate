@@ -498,6 +498,31 @@ func TestMultiGet(t *testing.T) {
 	}
 }
 
+func TestMultiGetTenantPerTarget(t *testing.T) {
+	id := strfmt.UUID("5a9e1c2b-0d3f-4e6a-9b8c-7d1e2f3a4b5c")
+
+	cases := []struct {
+		name        string
+		multiTenant bool
+	}{
+		{name: "single-tenant target is read without the request tenant"},
+		{name: "multi-tenant target is read with the request tenant", multiTenant: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			db := &DB{logger: logger, indices: map[string]*Index{}}
+			db.indices[indexID("Target")] = objectsByIDTestIndex(t, "Target", tc.multiTenant, id)
+
+			res, err := db.MultiGet(t.Context(),
+				[]multi.Identifier{{ID: string(id), ClassName: "Target"}}, additional.Properties{}, "foo-tenant")
+			require.NoError(t, err)
+			require.Len(t, res, 1)
+			assert.Equal(t, id, res[0].ID)
+		})
+	}
+}
+
 // withoutClass is the local schema after a delete took the class out, before the drop.
 type withoutClass struct{ schemaUC.SchemaGetter }
 
