@@ -326,7 +326,10 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		b.clock.lap(healComputeHeld)
 		h.stripes.rlockPosting(q)
 		b.clock.lap(healWaitStripes)
-		err := b.voteRow(q)
+		err := g.brokenErr()
+		if err == nil {
+			err = b.voteRow(q)
+		}
 		h.stripes.runlockPosting(q)
 		if err != nil {
 			return false, err

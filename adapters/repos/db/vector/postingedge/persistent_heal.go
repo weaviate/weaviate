@@ -87,7 +87,7 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			p.mu.RUnlock()
 			clock.lap(healComputeHeld)
 		}()
-		if p.closed || p.failed != nil || p.g != g {
+		if p.closed || p.failed != nil || p.g != g || g.brokenErr() != nil {
 			return errHealStopped
 		}
 		return do()
@@ -112,7 +112,7 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			p.mu.RLock()
 			clock.lap(healWaitWriteLock)
 			defer p.mu.RUnlock()
-			if stopped = p.closed || p.failed != nil || p.g != g; stopped {
+			if stopped = p.closed || p.failed != nil || p.g != g || g.brokenErr() != nil; stopped {
 				return errHealStopped
 			}
 			g.sharedWrite = true
@@ -126,15 +126,18 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			clock.lap(healWriteRest)
 			p.mu.Lock()
 			clock.lap(healWaitWriteLock)
-			err = g.capHold()
+			if err = g.capHold(); err != nil {
+				// Before anybody reads what it left.
+				p.failed = err
+			}
 			clock.lap(healWriteStore)
 			p.mu.Unlock()
 		}
 		if err != nil {
 			// What the index has in memory is not what is on disk. It stops
 			// with mu held for writing, for whoever reads under mu to see it
-			// (usable); a read that came in between saw the memory of the
-			// write that failed.
+			// (usable). Whoever read next to the write that failed found it
+			// stopped as soon as it failed (growIndex.broken).
 			p.mu.Lock()
 			if p.failed == nil {
 				p.failed = err

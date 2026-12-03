@@ -41,6 +41,9 @@ func listsWhole(g *growIndex, p uint32, from uint64) (int, error) {
 	h := g.heal
 	h.stripes.rlockPosting(p)
 	defer h.stripes.runlockPosting(p)
+	if err := g.brokenErr(); err != nil {
+		return 0, err
+	}
 	var dp diskPosting
 	if err := g.fetchMembers(p, &dp); err != nil {
 		return 0, err

@@ -60,6 +60,15 @@ import (
 // hold writes them after it, with the index held for writing
 // (growIndex.capOwed).
 
+// A write of such an apply that fails halfway leaves in memory what is not on
+// disk, in the postings it holds and in what the healing keeps. It marks the
+// index broken before it lets go of either (growIndex.breakOff), and whoever
+// reads next to it checks the mark once it holds a posting, and a search once
+// more before it returns its results: nobody returns, or acts on, what it
+// read after the failure. Its owner marks the index failed afterwards, with
+// the lock of the index held for writing (Persistent.failed), which stops
+// everything else.
+
 // healStripeCount is how many locks the postings of an index that heals
 // share.
 const healStripeCount = 4096
@@ -122,6 +131,9 @@ func (h *growHeal) readPosting(p uint32, dp *diskPosting, clock *healClock) erro
 	h.stripes.rlockPosting(p)
 	defer h.stripes.runlockPosting(p)
 	clock.lap(healWaitStripes)
+	if err := g.brokenErr(); err != nil {
+		return err
+	}
 	if err := g.fetchMembers(p, dp); err != nil {
 		return err
 	}
@@ -129,6 +141,28 @@ func (h *growHeal) readPosting(p uint32, dp *diskPosting, clock *healClock) erro
 		return err
 	}
 	return g.joinLists(p, dp)
+}
+
+// growBroken is the failure of a write next to the searches
+// (growIndex.broken).
+type growBroken struct {
+	err error
+}
+
+// breakOff marks the index stopped by a write next to the searches that
+// failed halfway with err, the first such failure. The caller is that write,
+// and still holds what it changed locked.
+func (g *growIndex) breakOff(err error) {
+	g.broken.CompareAndSwap(nil, &growBroken{err: err})
+}
+
+// brokenErr returns the error of a stopped index if a write next to the
+// searches failed halfway (breakOff), nil if none did.
+func (g *growIndex) brokenErr() error {
+	if b := g.broken.Load(); b != nil {
+		return stoppedBy(b.err)
+	}
+	return nil
 }
 
 // recentOf returns what the healing keeps of a recent vector, nil if it

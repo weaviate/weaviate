@@ -538,6 +538,9 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 	g := b.h.g
 	b.h.stripes.rlockPosting(p)
 	defer b.h.stripes.runlockPosting(p)
+	if err := g.brokenErr(); err != nil {
+		return nil, 0, err
+	}
 	if b.h.cfg.noFastPath {
 		return g.distsOf(p, docID)
 	}

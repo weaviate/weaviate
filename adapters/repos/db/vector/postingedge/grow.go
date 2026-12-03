@@ -451,6 +451,13 @@ type growIndex struct {
 	// (growJournal.readBack), and it writes no row because what waits is past
 	// its budget (capOwed). Only the writer reads it.
 	sharedWrite bool
+	// broken is the failure of such a write, set by it while it still holds
+	// locked the postings it wrote, and what the healing keeps (breakOff):
+	// whoever reads the index next to it checks it once it holds a posting,
+	// and a search before it returns, and stops with the error of a stopped
+	// index (brokenErr). Its owner marks the index failed for good once the
+	// write has let go of the lock it reads under (Persistent.failed).
+	broken atomic.Pointer[growBroken]
 	// budgetRows is how many rows a hold of the index writes at most because
 	// what waits is past its budget (growOpen.budgetRows), 0 for no limit.
 	// budgetHeld tells that the write that runs is of such a hold (beginHold),
@@ -1954,6 +1961,9 @@ func (g *growIndex) fetch(round *diskRound, picks []scored) error {
 		round.stripes = healStripesOf(round.stripes)
 		h.stripes.rlock(round.stripes)
 		defer h.stripes.runlock(round.stripes)
+		if err := g.brokenErr(); err != nil {
+			return err
+		}
 	}
 	if cap(round.postings) < len(picks) {
 		round.postings = append(round.postings[:cap(round.postings)], make([]diskPosting, len(picks)-cap(round.postings))...)

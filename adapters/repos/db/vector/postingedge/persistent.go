@@ -719,16 +719,27 @@ func (p *Persistent) Type() common.IndexType {
 	return common.IndexTypePostingEdge
 }
 
-// usable tells why the index takes no call, if it does not.
+// usable tells why the index takes no call, if it does not: a write that
+// failed halfway next to the searches stops it as soon as it failed
+// (growIndex.broken), before it is marked failed.
 func (p *Persistent) usable() error {
 	if p.closed {
 		return errors.New("posting-edge index is shut down")
 	}
 	if p.failed != nil {
-		return errors.Wrap(p.failed, "posting-edge index stopped: a write to it failed halfway, "+
-			"and what it left is not known to be an index")
+		return stoppedBy(p.failed)
+	}
+	if p.g != nil {
+		return p.g.brokenErr()
 	}
 	return nil
+}
+
+// stoppedBy is the error of an index that a write which failed halfway, with
+// err, stopped.
+func stoppedBy(err error) error {
+	return errors.Wrap(err, "posting-edge index stopped: a write to it failed halfway, "+
+		"and what it left is not known to be an index")
 }
 
 func (p *Persistent) Add(ctx context.Context, id uint64, vector []float32) error {
@@ -1341,6 +1352,11 @@ func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int
 			search.record = heal.record
 		}
 		ids, dists, err := search.run(ctx, vector, k, nil, nil)
+		if broken := p.g.brokenErr(); broken != nil {
+			// A write next to the search failed halfway: what it read may be
+			// what that write left (grow_heal_locks.go).
+			return nil, nil, broken
+		}
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}

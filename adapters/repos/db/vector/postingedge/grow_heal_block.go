@@ -920,6 +920,9 @@ func (b *healBlock) loadRows(p uint32) (dp *diskPosting, codes []uint64, members
 	b.h.stripes.rlockPosting(p)
 	defer b.h.stripes.runlockPosting(p)
 	b.clock.lap(healWaitStripes)
+	if err := g.brokenErr(); err != nil {
+		return nil, nil, false, err
+	}
 	dp = &b.dp
 	// Its members, kept in memory if the healing keeps them as the row is
 	// (grow_heal_kept.go), read with no lock held, or read here.
@@ -1573,6 +1576,11 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	b.clock.lap(healWriteStore)
 	g.endHold()
 	if err != nil {
+		if g.sharedWrite {
+			// Before its postings are let go: whoever waits for one of them
+			// finds the index stopped, and reads nothing of what it left.
+			g.breakOff(err)
+		}
 		return false, err
 	}
 	h.progress.Add(1)
@@ -1607,7 +1615,12 @@ func (h *growHeal) write(b *healBlock) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		b.clock.lap(healWaitHealMu)
-		return h.writeHeld(b)
+		completion, err := h.writeHeld(b)
+		if err != nil && h.g.sharedWrite {
+			// Before what it changed of the healing halfway is let go.
+			h.g.breakOff(err)
+		}
+		return completion, err
 	}()
 	if err != nil {
 		return err
