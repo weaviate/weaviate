@@ -415,7 +415,13 @@ func (p *Persistent) admitHeal(ctx context.Context, n int) (admitted int, counte
 			waited, began = true, time.Now()
 			progress, stallAt = h.progress.Load(), began.Add(stall)
 		}
-		if p.healWorkers.Load() == 0 {
+		if p.healWorkers.Load() > 0 {
+			// The workers make the room, and they are told: asleep, they look
+			// by themselves only once every healCheckEvery, and whoever waits
+			// would take one vector a look (the vectors kept aside, taken one
+			// after another, came in at one a second).
+			p.wakeHeal()
+		} else {
 			// Nobody heals in the background: the caller does, in line.
 			worked, err := step()
 			if err != nil {
