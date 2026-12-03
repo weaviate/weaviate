@@ -8049,7 +8049,7 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 - **El tope para 100M se queda como está.**
 - **El comentario de `postings.go:267`, corregido en una rama aparte** que sale de la congelada sin tocarla: `fix/postingedge-capped-bias-comment`, `433dd7fb4c`, en local. Dice que la estimación truncada no tiene sesgo en media sobre las consultas, pero sí por consulta: con 512 de 768 dimensiones, una desviación de 0.0057 por consulta, hasta −0.018.
 
-#### Quitar el sesgo de ruta por consulta en la fase de 100M (pre-registro, 3 de diciembre, escrito a las 08:50, por orden del usuario, antes de escribir el código)
+#### Quitar el sesgo de ruta por consulta en la fase de 100M (pre-registro, 3 de diciembre, escrito a las 08:48, por orden del usuario, antes de escribir el código)
 
 **La orden:** «Pre-registra para la fase de 100M quitar el sesgo de ruta por consulta, medido sobre el conjunto completo de consultas: cargas y recall, no solo en las 28.»
 
@@ -10168,6 +10168,12 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 - Medida así, la corrida compararía los cerrojos contra otro prototipo, el de la tarde del 2, no contra `night/heal`.
 - **Para que la comparación valga, primero hay que llevar los cerrojos al árbol de la noche:** fundir `local/heal-night4` en `feat/posting-edge-heal`, con el arreglo de la compleción, y los cerrojos encima. Es trabajo de código, no cronometrado, y la decisión es del usuario, que dejó lo de la compleción para después de la presentación.
 - **Hoy no se mide.**
+
+**Tampoco cupo el hueco de las 9:30** (3 de diciembre, escrito a las 08:48). El usuario liberó la Mac hasta las 9:30 con la condición de que la corrida acabara antes de las 9:25. A las 08:47:31, con el guardián escrito, ya no cabía:
+- el diagnóstico de hoy duró 35 minutos de arranque a fin, así que acabaría hacia las 09:24, sin margen;
+- el disco tenía 15 GiB libres, por debajo de los 16 del guion, y había que borrar antes la caché de Go.
+
+No la lancé. Preparar el guardián (`heal1m/diag/d1m-locks.sh`: no empieza pasadas las 08:48 y corta a las 09:28) me llevó unos 12 minutos; el retraso es mío. La corrida queda lista para el próximo hueco.
 
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
