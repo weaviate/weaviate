@@ -179,7 +179,11 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 ) (VectorIndex, error) {
 	var distProv distancer.Provider
 
-	switch vectorIndexUserConfig.DistanceName() {
+	distance := vectorIndexUserConfig.DistanceName()
+	if err := common.ValidateDistanceMetric(distance); err != nil {
+		return nil, fmt.Errorf("init vector index: %w", err)
+	}
+	switch distance {
 	case "", common.DistanceCosine:
 		distProv = distancer.NewCosineDistanceProvider()
 	case common.DistanceDot:
@@ -190,10 +194,6 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 		distProv = distancer.NewManhattanProvider()
 	case common.DistanceHamming:
 		distProv = distancer.NewHammingProvider()
-	default:
-		return nil, fmt.Errorf("init vector index: %w",
-			errors.Errorf("unrecognized distance metric %q,"+
-				"choose one of [\"cosine\", \"dot\", \"l2-squared\", \"manhattan\",\"hamming\"]", vectorIndexUserConfig.DistanceName()))
 	}
 
 	var vectorIndex VectorIndex
