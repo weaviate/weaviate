@@ -122,3 +122,51 @@ func TestHealMergeOfNothingToRequeue(t *testing.T) {
 	assert.False(t, h.recents[12].keeps, "a vector that was recent keeps no list it did not have")
 	assert.Nil(t, h.recents[13])
 }
+
+// The seeds take first an open posting that holds vectors a merge made
+// recent again, ahead of the postings the arrivals keep filling (the user's
+// order of 3 December: those vectors came into the backlog with no wait, and
+// go first, and then the new arrivals); among such postings, and among the
+// others, the policy decides. With the ingest at B, the arrivals keep opening
+// postings with more recent vectors, or with lower numbers among equals, and
+// a posting with few of them would otherwise wait for as long as the ingest
+// lasts.
+func TestHealSeedTakesWhatAMergeMadeRecentFirst(t *testing.T) {
+	t.Parallel()
+	h := newMemoryHeal(96)
+	h.cfg.seed = healSeedMostRecent{}
+	h.live = 10
+	arrive := func(p uint32, docs ...uint32) {
+		for _, docID := range docs {
+			h.state[docID] = healRecentBit
+			h.cameIn(p, docID, 1, nil)
+		}
+	}
+	// Posting 3 has two arrivals and posting 1 one; posting 7 receives the old
+	// vector 70 by a merge.
+	arrive(3, 31, 32)
+	arrive(1, 11)
+	h.retired(9)
+	require.Equal(t, 1, mergedInMemory(h, 7, []uint64{70}, 70))
+	seed, _ := h.bestSeed(nil)
+	assert.Equal(t, uint32(7), seed, "the posting with a vector a merge made recent again goes first")
+
+	// More arrivals do not take its place, in another posting or in its own.
+	arrive(2, 21, 22, 23)
+	arrive(7, 71)
+	seed, _ = h.bestSeed(nil)
+	assert.Equal(t, uint32(7), seed)
+
+	// While it is in a block in flight, the policy picks among the others.
+	h.busy[7] = struct{}{}
+	seed, _ = h.bestSeed(nil)
+	assert.Equal(t, uint32(2), seed, "then the most recent vectors")
+	delete(h.busy, 7)
+
+	// Among two postings with such vectors the policy decides: two recent
+	// vectors each, the lower number first.
+	h.retired(8)
+	require.Equal(t, 2, mergedInMemory(h, 5, []uint64{50, 51}, 50, 51))
+	seed, _ = h.bestSeed(nil)
+	assert.Equal(t, uint32(5), seed)
+}
