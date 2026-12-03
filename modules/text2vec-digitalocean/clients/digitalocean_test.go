@@ -30,6 +30,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -75,6 +76,7 @@ func TestClient_Vectorize_Success(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -102,6 +104,7 @@ func TestClient_Vectorize_ErrorBody(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error": {"message": "model not found", "type": "not_found"}}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -124,6 +127,7 @@ func TestClient_Vectorize_ErrorMetricLabels(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error": {"message": "model not found", "type": "not_found"}}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -148,6 +152,7 @@ func TestClient_Vectorize_ErrorMetricLabels(t *testing.T) {
 func TestClient_Vectorize_TransportErrorMetric(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	server.Close()
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -190,6 +195,7 @@ func TestClient_Vectorize_OutOfOrderResponse(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -216,6 +222,7 @@ func TestClient_Vectorize_IndexOutOfRange(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -239,6 +246,7 @@ func TestClient_Vectorize_PartialResponse(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -263,6 +271,7 @@ func TestClient_Vectorize_DuplicateIndex(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{
@@ -286,6 +295,7 @@ func TestClient_Vectorize_EmptyEmbedding(t *testing.T) {
 		}`)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("test-key", 5*time.Second, logrus.New())
 	cfg := fakeClassConfig{cfg: map[string]any{

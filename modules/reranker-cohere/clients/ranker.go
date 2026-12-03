@@ -119,6 +119,10 @@ func (c *client) performRank(ctx context.Context, query string, documents []stri
 	if err != nil {
 		return nil, errors.Wrapf(err, "Cohere API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Cohere-Api-Key", cohereUrl,
+		[]string{c.apiKey}, cohere.Origins...); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Request-Source", "unspecified:weaviate")

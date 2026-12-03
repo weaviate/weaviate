@@ -123,17 +123,19 @@ type Client struct {
 	openAIApiKey       string
 	openAIOrganization string
 	azureApiKey        string
+	defaultBaseURL     string
 	httpClient         *http.Client
 	buildUrlFn         func(baseURL, resourceName, deploymentID, apiVersion, endpoint string, isAzure bool) (string, error)
 	logger             logrus.FieldLogger
 	sampledLogger      *logrusext.Sampler
 }
 
-func New(openAIApiKey, openAIOrganization, azureApiKey string, timeout time.Duration, logger logrus.FieldLogger) *Client {
+func New(openAIApiKey, openAIOrganization, azureApiKey, defaultBaseURL string, timeout time.Duration, logger logrus.FieldLogger) *Client {
 	return &Client{
 		openAIApiKey:       openAIApiKey,
 		openAIOrganization: openAIOrganization,
 		azureApiKey:        azureApiKey,
+		defaultBaseURL:     defaultBaseURL,
 		httpClient:         modulecomponents.NewBaseHttpClient(timeout),
 		buildUrlFn:         buildUrl,
 		logger:             logger,
@@ -188,6 +190,11 @@ func (v *Client) vectorize(ctx context.Context, input []string, model string, se
 	apiKey, err := v.getApiKey(ctx, settings.IsAzure)
 	if err != nil {
 		return nil, nil, 0, errors.Wrap(err, "API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(settings.IsAzure), endpoint,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(settings.IsAzure, settings.ResourceName, v.defaultBaseURL)...); err != nil {
+		return nil, nil, 0, err
 	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, settings.IsAzure))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {

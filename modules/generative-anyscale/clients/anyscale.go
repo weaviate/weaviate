@@ -115,6 +115,10 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	if err != nil {
 		return nil, errors.Wrapf(err, "Anyscale (OpenAI) API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Anyscale-Api-Key", anyscaleUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 

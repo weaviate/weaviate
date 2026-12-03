@@ -82,7 +82,7 @@ func (v *Vectorizer) referenceVectorSearch(ctx context.Context,
 	// use the ids from parent's beacons to find the referenced objects
 	beacons := beaconsForVectorization(props, refProps)
 	for _, beacon := range beacons {
-		res, err := v.findReferenceObject(ctx, beacon, obj.Tenant)
+		res, err := v.findReferenceObject(ctx, beacon.property, beacon.uri, obj.Tenant)
 		if err != nil {
 			return nil, err
 		}
@@ -98,14 +98,14 @@ func (v *Vectorizer) referenceVectorSearch(ctx context.Context,
 	return refVecs, nil
 }
 
-func (v *Vectorizer) findReferenceObject(ctx context.Context, beacon strfmt.URI, tenant string) (res *search.Result, err error) {
+func (v *Vectorizer) findReferenceObject(ctx context.Context, property string, beacon strfmt.URI, tenant string) (res *search.Result, err error) {
 	ref, err := crossref.Parse(beacon.String())
 	if err != nil {
 		return nil, fmt.Errorf("parse beacon %q: %w", beacon, err)
 	}
 
 	// A missing target (deleted after the reference was set) contributes no vector.
-	res, err = v.findObjectFn(ctx, ref.Class, ref.TargetID,
+	res, err = v.findObjectFn(ctx, ref.Class, property, ref.TargetID,
 		search.SelectProperties{}, additional.Properties{}, tenant)
 	if err != nil {
 		return nil, fmt.Errorf("find object with beacon %q': %w", beacon, err)
@@ -113,10 +113,15 @@ func (v *Vectorizer) findReferenceObject(ctx context.Context, beacon strfmt.URI,
 	return res, nil
 }
 
+type refBeacon struct {
+	property string
+	uri      strfmt.URI
+}
+
 func beaconsForVectorization(allProps map[string]interface{},
 	targetRefProps map[string]struct{},
-) []strfmt.URI {
-	var beacons []strfmt.URI
+) []refBeacon {
+	var beacons []refBeacon
 
 	// add any refs that were supplied as a part of the parent
 	// object, like when caller is AddObject/UpdateObject
@@ -132,7 +137,7 @@ func beaconsForVectorization(allProps map[string]interface{},
 				continue
 			case models.MultipleRef:
 				for _, ref := range refs {
-					beacons = append(beacons, ref.Beacon)
+					beacons = append(beacons, refBeacon{property: prop, uri: ref.Beacon})
 				}
 			}
 		}

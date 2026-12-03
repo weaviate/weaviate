@@ -33,12 +33,10 @@ import (
 )
 
 // TestClusterAPIAuthRollingEnable turns on cluster API basic auth in a running
-// cluster, one node at a time, in two rollouts. Rollout 1 adds credentials
-// with send-only on. Rollout 2 turns send-only off. After each node changes,
-// a round of requests at consistency ALL goes through every node. This proves
-// that no mix of old and new configs rejects traffic.
+// cluster with one rolling restart and one runtime config change. After each
+// node changes, a round of requests at consistency ALL goes through every
+// node. This proves that no mix of old and new configs rejects traffic.
 func TestClusterAPIAuthRollingEnable(t *testing.T) {
-	// a local run takes about 85s, mostly in the six node replacements
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
 	defer cancel()
 
@@ -46,6 +44,8 @@ func TestClusterAPIAuthRollingEnable(t *testing.T) {
 		user      = "cluster-user"
 		pass      = "cluster-pass"
 		className = "RollingEnableAuth"
+
+		overridesPath = "/data/runtime-overrides.yaml"
 	)
 
 	compose, err := docker.New().With3NodeCluster().
@@ -154,12 +154,27 @@ func TestClusterAPIAuthRollingEnable(t *testing.T) {
 		round(t)
 	})
 
-	t.Run("rollout 1", func(t *testing.T) {
+	// The overrides file lives on the data volume, so the replacement
+	// container sees it. It must exist before a node restarts with
+	// credentials. Otherwise the node verifies from its first request.
+	writeOverride := func(t *testing.T, n int, contents string) {
+		t.Helper()
+		exitCode, _, err := node(n).Container().Exec(ctx, []string{
+			"sh", "-c", fmt.Sprintf("cat > %s <<'EOF'\n%sEOF", overridesPath, contents),
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, exitCode)
+	}
+
+	t.Run("rollout", func(t *testing.T) {
 		for n := range 3 {
+			writeOverride(t, n, "cluster_basic_auth_send_only: true\n")
 			replace(t, n, map[string]string{
-				"CLUSTER_BASIC_AUTH_USERNAME":  user,
-				"CLUSTER_BASIC_AUTH_PASSWORD":  pass,
-				"CLUSTER_BASIC_AUTH_SEND_ONLY": "true",
+				"CLUSTER_BASIC_AUTH_USERNAME":     user,
+				"CLUSTER_BASIC_AUTH_PASSWORD":     pass,
+				"RUNTIME_OVERRIDES_ENABLED":       "true",
+				"RUNTIME_OVERRIDES_PATH":          overridesPath,
+				"RUNTIME_OVERRIDES_LOAD_INTERVAL": "1s",
 			})
 			round(t)
 		}
@@ -171,9 +186,12 @@ func TestClusterAPIAuthRollingEnable(t *testing.T) {
 		}
 	})
 
-	t.Run("rollout 2", func(t *testing.T) {
+	t.Run("runtime switch", func(t *testing.T) {
 		for n := range 3 {
-			replace(t, n, map[string]string{"CLUSTER_BASIC_AUTH_SEND_ONLY": "false"})
+			writeOverride(t, n, "cluster_basic_auth_send_only: false\n")
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				assert.Equal(ct, http.StatusUnauthorized, probeJoin(t, n, false, "", ""))
+			}, 10*time.Second, 500*time.Millisecond, "weaviate-%d did not start verifying", n)
 			round(t)
 		}
 	})

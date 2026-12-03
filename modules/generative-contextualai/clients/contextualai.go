@@ -32,6 +32,8 @@ import (
 	contextualaiparams "github.com/weaviate/weaviate/modules/generative-contextualai/parameters"
 )
 
+const defaultBaseURL = "https://api.contextual.ai"
+
 type contextualai struct {
 	apiKey     string
 	httpClient *http.Client
@@ -192,6 +194,10 @@ func (c *contextualai) makeAPIRequest(ctx context.Context, url string, body []by
 	if err != nil {
 		return nil, errors.Wrap(err, "Contextual AI API key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-ContextualAI-Api-Key", url,
+		[]string{c.apiKey}, defaultBaseURL); err != nil {
+		return nil, err
+	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
@@ -249,7 +255,7 @@ func (c *contextualai) extractKnowledge(properties []*modulecapabilities.Generat
 }
 
 func (c *contextualai) getContextualAIURL(ctx context.Context) (string, error) {
-	baseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Contextualai-Baseurl", "", "https://api.contextual.ai", "X-Contextualai-Api-Key")
+	baseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Contextualai-Baseurl", "", defaultBaseURL, "X-Contextualai-Api-Key")
 	if err != nil {
 		return "", err
 	}
