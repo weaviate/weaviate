@@ -162,10 +162,10 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 				refs[i].Err = err
 				continue
 			}
-			targetClasses, _, err := refTargetScope(fetchedClasses[ref.From.Class.String()].Class,
-				ref.From.Property.String(), "", "")
-			if err != nil {
-				refs[i].Err = err
+			targetClasses, typedErr := refPropertyTargets(fetchedClasses[ref.From.Class.String()].Class,
+				ref.From.Property.String())
+			if typedErr != nil {
+				refs[i].Err = typedErr.Err
 				continue
 			}
 			for _, targetClass := range targetClasses {
