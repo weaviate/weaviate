@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"strings"
 
@@ -39,13 +40,17 @@ import (
 // layer, so the 503 it returns while draining carries CORS headers. A query is
 // bounded by the server's write timeout; see withQueryDeadline.
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
-	opts := []vanguard.ServiceOption{}
-	opts = append(opts, vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)))
-	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(opts...))
+	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(
+		vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)),
+	))
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(transcoder))), nil
+	handler := withQueryDeadline(transcoder)
+	handler = tracker.handler(handler)
+	handler = cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(handler)
+	handler = verifyHost(handler, state)
+	return handler, nil
 }
 
 // withQueryDeadline bounds a Search or Aggregate request by the write timeout
@@ -93,6 +98,28 @@ func corsOptions(cfg config.CORS) cors.Options {
 		// browsers reject. Matches the REST handler's posture.
 		AllowCredentials: false,
 	}
+}
+
+// verityHost checks that the Host header matches the server's host,
+// or one of the allowed hosts. Requests with invalid Host are rejected
+// with HTTP 400.
+func verifyHost(next http.Handler, appState *state.State) http.Handler {
+	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
+	allowHosts := strings.Split(",", appState.ServerConfig.Config.AllowHosts)
+	serverHostname := appState.ServerConfig.Hostname
+	serverHost, _, _ := net.SplitHostPort(serverHostname)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowAll && r.Host != serverHostname && r.Host != serverHost {
+			for _, h := range allowHosts {
+				if r.Host == h {
+					break
+				}
+			}
+			http.Error(w, "invalid host", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func msgBufferLimit(maxMsgSize int) uint32 {
