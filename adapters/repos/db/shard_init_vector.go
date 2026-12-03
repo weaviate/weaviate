@@ -408,6 +408,10 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			TombstoneCallbacks: s.cycleCallbacks.vectorTombstoneCleanupCallbacks,
 			CommitLogCallbacks: s.cycleCallbacks.vectorCommitLoggerCallbacks,
 			CommitLogThreshold: s.index.Config.HNSWMaxLogSize / 5,
+			PrometheusMetrics:  s.promMetrics,
+			// The healing by blocks, on unless the node turns it off; the
+			// index says in the log that it heals, and how.
+			BlockHeal: s.index.Config.PostingEdgeBlockHeal,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

@@ -1806,6 +1806,48 @@ func TestEnvironmentHNSWAcornFilterRatio(t *testing.T) {
 	}
 }
 
+// The posting-edge indexes heal by blocks unless POSTINGEDGE_BLOCK_HEAL turns
+// it off; a value that is neither on nor off is refused, not taken for
+// either.
+func TestEnvironmentPostingEdgeBlockHeal(t *testing.T) {
+	factors := []struct {
+		name        string
+		value       []string
+		expected    bool
+		expectedErr bool
+	}{
+		{"not given", []string{}, true, false},
+		{"empty", []string{""}, true, false},
+		{"false", []string{"false"}, false, false},
+		{"FALSE", []string{"FALSE"}, false, false},
+		{"0", []string{"0"}, false, false},
+		{"off", []string{"off"}, false, false},
+		{"disabled", []string{"disabled"}, false, false},
+		{"true", []string{"true"}, true, false},
+		{"1", []string{"1"}, true, false},
+		{"on", []string{" on "}, true, false},
+		{"enabled", []string{"enabled"}, true, false},
+		{"a typo", []string{"flase"}, false, true},
+		{"a number", []string{"2"}, false, true},
+	}
+	for _, tt := range factors {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("POSTINGEDGE_BLOCK_HEAL", tt.value[0])
+			}
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.ErrorContains(t, err, "POSTINGEDGE_BLOCK_HEAL")
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expected, conf.PostingEdgeBlockHeal)
+			}
+		})
+	}
+}
+
 func TestParseCollectionPropsTenants(t *testing.T) {
 	type testCase struct {
 		env            string

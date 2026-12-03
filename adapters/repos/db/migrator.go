@@ -226,6 +226,7 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			}(),
 			HNSWFlatSearchConcurrency:    m.db.config.HNSWFlatSearchConcurrency,
 			PostingEdgeBaseSize:          m.db.config.PostingEdgeBaseSize,
+			PostingEdgeBlockHeal:         m.db.config.PostingEdgeBlockHeal,
 			HNSWAcornFilterRatio:         m.db.config.HNSWAcornFilterRatio,
 			BM25FilterTombMergeGateRatio: m.db.config.BM25FilterTombMergeGateRatio,
 			VisitedListPoolMaxSize:       m.db.config.VisitedListPoolMaxSize,

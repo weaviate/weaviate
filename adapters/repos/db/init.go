@@ -190,6 +190,7 @@ func (db *DB) init(ctx context.Context) error {
 			}(),
 			HNSWFlatSearchConcurrency:    db.config.HNSWFlatSearchConcurrency,
 			PostingEdgeBaseSize:          db.config.PostingEdgeBaseSize,
+			PostingEdgeBlockHeal:         db.config.PostingEdgeBlockHeal,
 			HNSWAcornFilterRatio:         db.config.HNSWAcornFilterRatio,
 			BM25FilterTombMergeGateRatio: db.config.BM25FilterTombMergeGateRatio,
 			HNSWGeoIndexEF:               db.config.HNSWGeoIndexEF,
