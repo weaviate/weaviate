@@ -1,0 +1,10 @@
+built 2026-12-02 19:54:11 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/healnight4
+2786717896 postingedge: B2's block test gives its hand-made block the depOwn of fix 3's fast path
+harness laid over it (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+  9b47f4265e5bce7fda76d1de0465fdaa bench_heal1m_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  50a8c54d54c8f43baf843580efebedce bench_heal1m_heal_test.go

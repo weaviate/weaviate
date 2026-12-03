@@ -9888,6 +9888,59 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Lanzado a las 07:03:53** (`heal1m/diag/d1m.sh`, que la corta a las 09:15 si sigue).
 
+#### El diagnóstico a 1M: resultado. Reproduce la noche, y la espera de la lectura de `p.mu` la causa sobre todo el apply exclusivo de los bloques (3 de diciembre, corrida de 07:03:53 a 07:38:54, escrito a las 07:50)
+
+**La corrida reproduce la noche dentro del 1 %,** con los perfiles puestos:
+
+| 1M, prototipo | diagnóstico (con perfiles) | noche (sin perfiles) |
+|---|---:|---:|
+| inserts por segundo | 474.6 | 477.2 |
+| asentado, s | 2 065.1 | 2 054 |
+| CPU por vector, ms | 8.30 | 8.23 |
+| núcleos | 3.94 | 3.93 |
+| espera de la lectura de `p.mu` | 38.5 % | 38.1 % |
+
+**El reparto del tiempo de pared de los trabajadores** (8 × 2 066.4 s):
+- **esperar la lectura de `p.mu`:** 6 361.9 s, el 38.5 %;
+  - 80 184 108 tramos, de 79.3 µs de media;
+  - unas 21 tomas de la lectura por bloque aplicado (3 725 771 bloques);
+- **calcular con la lectura tomada:** 14.4 %;
+- **parados sin nada que cruzar:** 10.1 %;
+- **esperar `writeMu`:** 8.2 %;
+- **esperar el cerrojo exclusivo:** 3.8 %, de 168.4 µs de media;
+- **leer filas fuera del cerrojo:** 11.8 %;
+- **en total esperan un cerrojo el 53.1 % del tiempo.**
+
+**Quién causa la espera** (perfil de mutex, una desbloqueo contendido de cada diez; el retraso se carga a quien suelta el cerrojo):
+
+| se suelta en | retraso, s | % |
+|---|---:|---:|
+| el apply de un bloque del sanado (`healStepClocked`, `write`: `p.mu` exclusivo) | 5 865.6 | 63.5 |
+| el apply de los inserts (`applyBatch`) | 1 703.6 | 18.5 |
+| las lecturas de los trabajadores (`RUnlock`) | 692.8 | 7.5 |
+
+**El perfil de bloqueo** (11.65 h en total):
+- 8.12 h en `select`: los llamadores esperando al freno en `AddBatch`;
+- 1.56 h en `RWMutex.RLock`;
+- 0.54 h en `Mutex.Lock`;
+- 0.20 h en `RWMutex.Lock`.
+
+**El perfil de CPU no sirve para repartir la CPU en darwin:**
+- 6 542 s de sus 7 422 s de muestras caen en llamadas al sistema y en el planificador, frente a 736 s de tiempo de sistema de todo el proceso;
+- `runtime.schedule` y `findRunnable` acumulan el 42 %: el ir y venir de goroutines que se duermen y despiertan en los cerrojos.
+
+**`sample(1)`, 20 s a los 1 500 s** (292 723 muestras de hilo):
+- el 84 % de los hilos estaba esperando en el núcleo; `__psynch_cvwait` sola es el 74 %;
+- de los que corrían, arriba: `healBlock.loadSome` (4 301), `memmove` (3 695), `growBlock.decode` (2 776), `growHeal.apply` (1 793), la distancia Hamming ponderada (1 690), `voteDistances` (1 670).
+
+**Lo que leo** (*mío*):
+- **El cuello a 1M es el apply exclusivo de los bloques:** dos tercios del retraso contendido se sueltan ahí. Es lo que atacan los cerrojos por posting pre-registrados arriba, que dejan el apply con `p.mu` compartido.
+- **Lo siguiente sería el apply exclusivo de los inserts,** con el 18.5 %. No entra en el pre-registro de los cerrojos.
+- **Una palanca más barata, sin medir:** cada bloque toma la lectura unas 21 veces, y cada toma puede quedar detrás de un escritor que espera. Tomarla menos veces por bloque reduciría la exposición. Lo dejo como observación.
+- **Ruido:** dos procesos del sistema (`mediaanalysisd` y el decodificador de vídeo) gastaban en torno a 0.6 núcleos a las 07:28. No es una medida de veredicto.
+
+**Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m/`, con el informe, los tres perfiles, el resultado, el log y los guiones. `sample.txt` (1.8 MB) queda en `heal1m/diag/d1m/`.
+
 #### Cerrojos por posting en el apply del sanado (pre-registro, 3 de diciembre, escrito a las 07:05, antes de escribir el código y antes de compilar nada, por orden del usuario)
 
 **La orden del usuario** (06:57): «Mientras corre, escribe sin compilar los cerrojos por posting, con su pre-registro. Si están compilados y probados a tiempo, mídelos a 1M solo si la corrida puede acabar antes de las 9:20. Si no, la medida va después de la presentación.» Corrección de las 07:02: todo lo cronometrado tiene que acabar antes de las 9:30; lo que no llegue espera a que el usuario diga que la Mac está libre.
