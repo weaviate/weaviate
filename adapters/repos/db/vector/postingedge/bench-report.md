@@ -10256,6 +10256,60 @@ Si no, se dice qué bajó y qué no.
 
 **Cuándo.** Las dos corridas, una detrás de otra, cuando el usuario diga que la Mac está libre: unos 40 minutos cada una. Los binarios quedan construidos y probados antes, para lanzarlas sin esperar.
 
+**Enmienda 1: el código, su auditoría y lo que da la prueba en pequeño** (3 de diciembre, de 08:50 a 09:04, subagente; escrita a las 09:12, antes de medir). Rama local `local/posting-holds-night4`, sobre los cerrojos del árbol de la noche:
+- `150700ff8c` y `f56b142a64`: el defecto de abajo;
+- `466cc6ef46`: el interruptor.
+
+**El diseño por paso**, con 2:
+- **Primera toma:** la elección, la fila de miembros de la semilla, las filas de votos del primer salto, la composición o la detección de una compleción, y la primera pieza de carga (4 postings).
+- **Al soltarla:** se planean las filas de todos los postings restantes y se precargan sin nada tomado.
+- **Segunda toma:** el resto de cargas, la preparación de la compleción y la lectura.
+- **Sin ninguna toma:** el cálculo de ofertas, el volcado y el apply.
+
+Las filas de votos y la de miembros de la semilla se leen dentro de la primera toma porque solo se conocen ahí. Un bloque de 4 postings o menos se lee en una sola toma.
+
+**La auditoría de esperas dentro de una toma larga** (sección 10 de `audit.md`): nada dentro de una toma espera a un escritor.
+- No hay un segundo `p.mu.RLock`, ni `writeMu`.
+- No se recibe de ningún canal ni se espera ningún `sync.Cond`.
+- Los cerrojos de dentro solo los tienen lectores, o el apply compartido, que ya tomó `p.mu` en lectura.
+- Los ganchos de los tests se llaman con la toma suelta.
+- Lo que hacían un bloque caducado, uno descartado y una toma que falla no cambia.
+
+**Tests:**
+- un test concurrente con las tomas a 1 y a 2, junto a inserts por el freno, borrados con 5 a 7 merges y búsquedas, con `-race`: acaba asentado, entero, respondiendo, y sobrevive a un reinicio;
+- un test secuencial: con 0, 1 y 2 el sanado da aristas y distancias **idénticas**;
+- el paquete con `-race` (179.1 s, ninguna carrera) y los dos linters, limpios.
+
+**Las tomas** (prueba en pequeño a 30 000, a mano: el guion se negaba por el disco, con 14 GiB libres):
+
+| `PE_HEAL_HOLDS` | tomas por bloque aplicado | sin contar la del vistazo | tomas por paso con bloque |
+|---|---:|---:|---:|
+| 0 (hoy) | 28.1 | 24.3 | 7.42 |
+| 2 | 7.3 | 4.1 | 2.29 |
+
+- **Por paso, la palanca cumple lo pre-registrado:** unas 2 tomas.
+- **Por bloque aplicado no:** quedan 7.3. Muchos pasos eligen una semilla que no acaba en bloque, por ejemplo porque sus votos esperan a un posting ocupado, y cada uno toma la lectura igual. A 1M, en `d1m`, hubo 8.06 M semillas elegidas para 3.73 M bloques aplicados.
+- **Lo digo como es:** la palanca baja las tomas un 74 %, no a 1 o 2 por bloque.
+- **La calidad en pequeño,** cargas a 0.95 y a 0.99: 8.31 y 14.36 con 0, y 8.20 y 13.97 con 2. Es una prueba en pequeño, no una medida.
+- **El binario:** `heal1m/diag/postingedge-holds.test`, de `466cc6ef46`.
+
+**Un defecto del código de hoy, encontrado por el test nuevo de las tomas** (está también con 0):
+- **Qué pasaba:** `healBlock.flush` corre sin ningún cerrojo del índice, y leía el mapa de postings (`postingOf`) para quitar de las listas los vectores de la propia semilla. Una llegada que hace crecer el índice, una partición o un merge reescriben ese mapa mientras tanto. Es una carrera de datos desde `a6d3b0a7d5`.
+- **Rojo:** `TestPersistentHealFlushReadsNothingOfTheIndex`, con una llegada que hace crecer el índice durante el primer volcado: 3 de 3 con avisos de carrera.
+- **Arreglo:** `flush` ya no lee nada del índice. El apply, que tiene el índice, ya dejaba fuera de cada lista volcada los vectores de su posting y los que el índice no tiene; lo comprobé en el código.
+- **Llevado a:**
+  - `feat/posting-edge-heal` (`bb56939806` el rojo, `e98a59b466` el arreglo): rojo con 8 avisos de carrera, verde 3 de 3;
+  - `local/posting-locks-night4` (`2c5f33ed59`, `d2fcfc95a7`).
+  - El paquete y los linters de las dos ramas corren ahora.
+- **No llevado** a `local/heal-night4`, que es la foto de la medida de la noche, ni a `local/posting-locks`, que sustituye `local/posting-locks-night4`.
+- **Comparabilidad:**
+  - el binario de los cerrojos se construyó antes del arreglo, igual que el de `d1m`: entre los dos solo cambian los cerrojos, como se pre-registró;
+  - el de la palanca lleva además el arreglo, que solo quita de `flush` un filtro de 16 elementos como mucho. Lo diré al compararlas.
+
+**El lector** imprime ahora las tomas por bloque (`read holds`), y el informe de `d1m` sale igual que antes.
+
+**Antes de las corridas** hay que liberar disco: quedan 14 GiB, y el guion pide 16. Borro la caché de Go, unos 7.9 GiB, con el permiso que el usuario dejó en pie, entre corridas cronometradas.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
