@@ -313,7 +313,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 	topThird := idsWhere(func(i int) bool { return i >= objectCount*2/3 })
 	middle := idsWhere(func(i int) bool { return i >= objectCount/2 && i < objectCount/2+250 })
 	newestPerRowUpperRows := idsWhere(func(i int) bool { return i >= objectCount*7/10 && i%100 >= 80 })
-	midBand := idsWhere(func(i int) bool { return i >= 900 && i < 1500 })
+	midBand := idsWhere(func(i int) bool { return i >= 1200 && i < 1700 })
 	keysetTail := idsWhere(func(i int) bool { return i >= objectCount*92/100 })
 
 	tests := []struct {
@@ -348,22 +348,22 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			sort: sort1("int", "asc"), shouldChooseInverted: true,
 		},
 		{
-			// the lower rows' oldest IDs miss too, so only a whole-row check finds the prefix
+			// the lower rows' oldest IDs miss too, so only a whole-row check finds the IDs before the first match
 			name: "matches only among the newest IDs of the upper rows", ids: newestPerRowUpperRows, idsPerRow: 100,
 			sort: sort1("int", "asc"), shouldChooseInverted: false,
 		},
 		{
 			// the sampled walk alone costs less than the objects bucket, its candidate reads tip it
 			name: "two keys, candidate reads make the sampled walk costlier", ids: midBand, idsPerRow: 1,
-			sort: sort2("int", "asc", "text", "asc"), limit: 300, shouldChooseInverted: false,
+			sort: sort2("int", "asc", "text", "asc"), limit: 250, shouldChooseInverted: false,
 		},
 		{
-			// walking 92% of the index costs more than looking up 8% of the objects
+			// half of the 92% before the tail still costs more than looking up 8% of the objects
 			name: "two keys, keyset tail of 8%", ids: keysetTail, idsPerRow: 1,
 			sort: sort2("int", "asc", "text", "asc"), shouldChooseInverted: false,
 		},
 		{
-			// the sampled prefix lengthens the walk, but not past the objects bucket
+			// the IDs sampled before the first match lengthen the walk, but not past the objects bucket
 			name: "asc, matches halfway into the walk", ids: middle, idsPerRow: 1,
 			sort: sort1("int", "asc"), shouldChooseInverted: true,
 		},
@@ -408,14 +408,21 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		}
 	}
 
-	t.Run("empty samples too few to trust", func(t *testing.T) {
+	t.Run("half the stretch before the first hit", func(t *testing.T) {
 		bucket := stores[1].Bucket(helpers.BucketFromPropNameLSM("int"))
-		trusted, _ := emptyWalkPrefix(context.Background(), bucket, top, 0.04, objectCount, false)
-		assert.Greater(t, trusted, float64(objectCount)*0.9)
-		// at this ratio ~1000 empty samples are expected to hold ~1 match
-		prefix, noHits := emptyWalkPrefix(context.Background(), bucket, top, 0.001, objectCount, false)
-		assert.Zero(t, prefix)
-		assert.False(t, noHits)
+		assert.InDelta(t, objectCount*0.46, emptyWalkIDs(context.Background(), bucket, top, objectCount, false),
+			objectCount*0.04)
+		assert.Zero(t, emptyWalkIDs(context.Background(), bucket, bottom, objectCount, false))
+
+		// a descending walk passes the hit slice's unsampled high end first
+		qks := bucket.QuantileKeys(correlationSampleSlices)
+		slice := float64(objectCount) / float64(len(qks)+1)
+		cursor := bucket.CursorRoaringSet()
+		_, row := cursor.Seek(qks[len(qks)-2])
+		secondSlice := helpers.NewAllowList(row.ToArray()...)
+		cursor.Close()
+		assert.InDelta(t, slice/2, emptyWalkIDs(context.Background(), bucket, top, objectCount, true), 1e-6)
+		assert.InDelta(t, slice, emptyWalkIDs(context.Background(), bucket, secondSlice, objectCount, true), 1e-6)
 	})
 
 	t.Run("no slice sampled a match", func(t *testing.T) {
@@ -428,9 +435,8 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			ids  helpers.AllowList
 			desc bool
 		}{{"desc", descBand, true}, {"asc", ascBand, false}} {
-			prefix, noHits := emptyWalkPrefix(context.Background(), bucket, band.ids, 0.04, objectCount, band.desc)
-			assert.Equal(t, float64(objectCount), prefix, band.name)
-			assert.True(t, noHits, band.name)
+			emptyIDs := emptyWalkIDs(context.Background(), bucket, band.ids, objectCount, band.desc)
+			assert.Equal(t, float64(objectCount)/2, emptyIDs, band.name)
 		}
 	})
 
@@ -458,12 +464,27 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		ids := helpers.NewAllowList(band...)
 		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
 
-		multi, err := qp.Do(context.Background(), ids, 10, sort2("int", "asc", "text", "asc"))
+		useInverted, err := qp.Do(context.Background(), ids, 10, sort1("int", "asc"))
 		require.NoError(t, err)
-		assert.False(t, multi, "a multi-property sort reads an all-miss sample as matches at the far end")
-		single, err := qp.Do(context.Background(), ids, 10, sort1("int", "asc"))
+		assert.False(t, useInverted, "an all-miss sample charges half the index")
+	})
+
+	t.Run("keyset tail rarer than the sample can see", func(t *testing.T) {
+		const count = 20000
+		_, store := newCandidateTestSorter(t)
+		for _, r := range sortRows(count, groupedRow(1)) {
+			putSortRow(t, store, r)
+		}
+		flushSortBuckets(t, store)
+		var tail []uint64
+		for i := count - 70; i < count; i++ {
+			tail = append(tail, uint64(i))
+		}
+		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
+		useInverted, err := qp.Do(context.Background(), helpers.NewAllowList(tail...), 1,
+			sort2("int", "asc", "text", "asc"))
 		require.NoError(t, err)
-		assert.True(t, single, "a single-property sort keeps the match-ratio estimate")
+		assert.False(t, useInverted, "a 0.35% tail is missed by every sample but sits at the walk's far end")
 	})
 
 	t.Run("slices smaller than a sample", func(t *testing.T) {
@@ -475,8 +496,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		flushSortBuckets(t, store)
 		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 		// a sample running past its slice's end would find the matches a few slices early
-		prefix, _ := emptyWalkPrefix(context.Background(), bucket, helpers.NewAllowList(46, 47, 48),
-			0.5, smallCount, false)
-		assert.InDelta(t, 46, prefix, 10)
+		emptyIDs := emptyWalkIDs(context.Background(), bucket, helpers.NewAllowList(46, 47, 48), smallCount, false)
+		assert.InDelta(t, 23, emptyIDs, 5)
 	})
 }

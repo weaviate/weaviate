@@ -44,15 +44,10 @@ const (
 	FixedCostObjectsBucketRow = FixedCostIndexSeek + 10*FixedCostRowRead + FixedCostJSONUnmarshal
 
 	// correlationSampleSlices is how many quantile slices of the first sort
-	// property's index emptyWalkPrefix samples, correlationSampleIDs how many IDs
+	// property's index emptyWalkIDs samples, correlationSampleIDs how many IDs
 	// it checks, in whole rows, at the start of each.
 	correlationSampleSlices = 32
 	correlationSampleIDs    = 32
-
-	// minExpectedSampleHits is the match count emptyWalkPrefix's empty samples
-	// must have been expected to hold. Seeing none of 5 expected happens by
-	// chance under 1% of the time.
-	minExpectedSampleHits = 5
 
 	// FullScanCandidateShare is the share of a shard's objects past which a lookup
 	// per candidate, several cursor steps each, costs more than a cursor over every
@@ -196,7 +191,7 @@ func discountedObjectReads(limit, matches int) float64 {
 }
 
 // invertedBucketCost is the inverted strategy's cost for a walk past walkedIDs
-// index entries. A descending walk pays a safety margin and a seek for its
+// IDs. A descending walk pays a safety margin and a seek for its
 // guessed entrypoint, a multi-property sort candidateReads for its candidates.
 func invertedBucketCost(walkedIDs, candidateReads float64, sort []filters.Sort) float64 {
 	cost := FixedCostInvertedBucketRow * walkedIDs
@@ -320,7 +315,7 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 }
 
 // sampledInvertedCost is EstimateCosts' inverted cost with the walk lengthened
-// by emptyWalkPrefix. ok is false when that prefix is 0, or sampling is
+// by emptyWalkIDs. ok is false when emptyWalkIDs returns 0, or sampling is
 // skipped because even a walk over the whole index costs less than costObjects.
 func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.AllowList, limit int,
 	sort []filters.Sort, costObjects float64,
@@ -342,29 +337,23 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 	}
 	defer release()
 
-	matchRatio := float64(matches) / float64(totalObjects)
-	prefix, noHits := emptyWalkPrefix(ctx, bucket, ids, matchRatio, totalObjects, sort[0].Order == "desc")
-	// with no hit the matches lie somewhere the samples skipped. A multi-property
-	// sort assumes the far end, a single-property sort keeps the match-ratio estimate.
-	if noHits && len(sort) == 1 {
-		prefix = 0
-	}
-	if prefix == 0 {
+	emptyIDs := emptyWalkIDs(ctx, bucket, ids, totalObjects, sort[0].Order == "desc")
+	if emptyIDs == 0 {
 		return 0, false
 	}
-	walkedIDs := prefix + float64(limit)/matchRatio
+	walkedIDs := emptyIDs + float64(limit)*float64(totalObjects)/float64(matches)
 	return invertedBucketCost(walkedIDs, candidateReads, sort), true
 }
 
-// emptyWalkPrefix estimates how many index entries the inverted walk passes
-// before its first match, 0 when too few IDs were sampled. With no sampled
-// match at all it returns the whole index and noHits.
-func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowList,
-	matchRatio float64, totalObjects int, desc bool,
-) (prefix float64, noHits bool) {
+// emptyWalkIDs charges half the index's IDs before the first sampled hit,
+// or half the index without one. When slices hold similar ID counts, the real
+// stretch is at most about twice the charge.
+func emptyWalkIDs(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowList,
+	totalObjects int, desc bool,
+) float64 {
 	qks := bucket.QuantileKeys(correlationSampleSlices)
 	if len(qks) == 0 {
-		return 0, false
+		return 0
 	}
 
 	// slice i starts at starts[i] and ends before starts[i+1], and a nil start
@@ -380,29 +369,28 @@ func emptyWalkPrefix(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.Allo
 
 	cursor := bucket.CursorRoaringSetCtx(ctx)
 	defer cursor.Close()
-	sampled, emptySlices := 0, 0
+	emptySlices := 0
 	for _, i := range order {
 		var end []byte
 		if i+1 < len(starts) {
 			end = starts[i+1]
 		}
-		checked, hit := sampleSlice(cursor, starts[i], end, ids)
-		if hit {
+		if sampleSlice(cursor, starts[i], end, ids) {
+			if desc {
+				// the sample reads the hit slice's low end, which a descending walk reaches last
+				emptySlices++
+			}
 			break
 		}
-		sampled += checked
 		emptySlices++
 	}
-
-	if float64(sampled)*matchRatio < minExpectedSampleHits {
-		return 0, false
-	}
-	return float64(emptySlices) * float64(totalObjects) / float64(len(starts)), emptySlices == len(starts)
+	return float64(emptySlices) * float64(totalObjects) / float64(len(starts)) / 2
 }
 
 // sampleSlice checks whole rows at or after start, and before end, against ids
 // until correlationSampleIDs IDs are checked or a row matches.
-func sampleSlice(cursor lsmkv.CursorRoaringSet, start, end []byte, ids helpers.AllowList) (checked int, hit bool) {
+func sampleSlice(cursor lsmkv.CursorRoaringSet, start, end []byte, ids helpers.AllowList) (hit bool) {
+	checked := 0
 	var k []byte
 	var bm *sroar.Bitmap
 	if start == nil {
@@ -417,11 +405,11 @@ func sampleSlice(cursor lsmkv.CursorRoaringSet, start, end []byte, ids helpers.A
 		}
 		card := bm.GetCardinality()
 		if rowIntersects(ids, bm, card) {
-			return checked, true
+			return true
 		}
 		checked += card
 	}
-	return checked, false
+	return false
 }
 
 func rowIntersects(ids helpers.AllowList, row *sroar.Bitmap, card int) bool {
