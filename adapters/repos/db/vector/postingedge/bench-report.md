@@ -10175,6 +10175,18 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 
 No la lancé. Preparar el guardián (`heal1m/diag/d1m-locks.sh`: no empieza pasadas las 08:48 y corta a las 09:28) me llevó unos 12 minutos; el retraso es mío. La corrida queda lista para el próximo hueco.
 
+**Enmienda 3: la ventana de las 10:50** (3 de diciembre, escrita a las 10:01, con la corrida recién lanzada y sin ver ningún resultado). Las órdenes del usuario, de las 10:00:
+- **La Mac está libre hasta las 10:50.** Solo la corrida de los cerrojos, con `DIAG_POINTS=1`.
+  - El guardián la corta a las 10:50.
+  - Si a las 10:12 no ha arrancado, no se lanza.
+  - La palanca de las 21 tomas va después de la presentación.
+- **Regla de corte, del usuario: asentado por debajo de 1 000 s.** Se suma a la regla pre-registrada.
+- **Sin los 15 minutos de inactividad:** el usuario confirmó que deja la Mac quieta, y la espera se saltó por esa confirmación.
+  - El guion anota cada 30 s cuánto lleva quieto el teclado y el ratón (`d1m-locks-hid.txt`).
+  - Si hubo uso, se lee como ruido; no corta la corrida.
+- **Antes,** la caché de Go borrada, a las 10:00:36: quedaron 22 GiB libres.
+- **Lanzada a las 10:00:48** (`heal1m/diag/d1m-locks2.sh`), con el binario `postingedge-locks.test` (`bb5121c49b`, de antes del arreglo del volcado, igual que el de `d1m`).
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
