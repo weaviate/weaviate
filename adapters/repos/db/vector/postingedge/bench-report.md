@@ -10375,6 +10375,72 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
 - **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
 
+#### La rama consolidada para Rodrigo: `feat/posting-edge-heal-consolidated` (3 de diciembre, subida a las 15:16 en `949ccfc61b`, sin PR, por orden del usuario; escrito a las 15:17)
+
+**La orden** (13:47): Rodrigo probará el sanado en su VM, con un barrido frente a HFresh. La rama lleva:
+- la métrica de «terminado» por shard, como la de HFresh;
+- lo mejor medido: el árbol de la noche con los cerrojos, el arreglo del volcado, el merge con el freno, la compleción y la métrica;
+- el sanado encendido por defecto, con una línea en el log al arrancar.
+
+Queda fuera la palanca de las 21 tomas, y el brazo de 256 va apagado.
+
+**Qué lleva** (un subagente la montó; 18 commits sobre `d2fcfc95a7`, que es `local/posting-locks-night4`):
+- **De la base:** el árbol de la noche (arreglos 1 a 3, B1–B3 y la compleción), los cerrojos por posting, el arreglo de la ventana tras un apply fallido y el del volcado.
+- **De `feat/posting-edge-heal`,** con sus rojos: el reencolado del merge, el arreglo del olvido, la cuenta del freno pasada de B y la prioridad de los reencolados en las semillas.
+- **El arreglo de la limpieza** (`local/cleanup-nearest-first`), con sus rojos. Verificado por tests; su confirmación con el churn corre ahora.
+- **Dos defectos nuevos, cada uno con su rojo y su arreglo:**
+  - **`DeleteShard` no quitaba la serie `vector_index_background_operations_count`** de un shard borrado. Le pasaba también a HFresh.
+  - **Los vectores apartados mientras se construye la base entraban a uno por segundo:** el vaciado esperaba sitio en el freno sin despertar a los trabajadores.
+    - En la primera prueba de integración, 2 200 apartados tardaron 23 minutos; el rojo, 40 en 39.99 s. Arreglado, 40 en 2.97 s.
+    - Está también en `feat/posting-edge-heal` (rojo `b08bc5a119`, 40 en 37.98 s; arreglo `31bc08e488`, de 2.5 a 3.0 s, 3 de 3). Las corridas de 1M no lo tocaban porque añaden la base primero.
+- **El sanado encendido por defecto, y la métrica.**
+
+**Cómo se enciende y se comprueba:**
+- **Viene encendido;** `POSTINGEDGE_BLOCK_HEAL=false` lo apaga (también `0`, `off` y `disabled`).
+- **Al abrir un índice posting-edge** cada shard escribe una línea Info, `action=postingedge_block_heal`: «the posting-edge index heals its edges by blocks in the background», con la clase, el shard y los ajustes (votos, umbral 0, compleción 16/1, depósitos de 16, 8 trabajadores, freno a 1/32).
+- **Con `rq.cacheMode none`** el índice abre sin sanado, y lo dice en otra línea.
+
+**La métrica,** en el endpoint de Prometheus (`PROMETHEUS_MONITORING_ENABLED=true`, puerto 2112, `/metrics`), con las familias y etiquetas de HFresh (`operation`, `class_name`, `shard_name`):
+- **`vector_index_pending_background_operations{operation="heal"}`,** un gauge: lo que aún puede cambiar una arista. Suma:
+  - los vectores recientes, contados también los que un merge volvió recientes;
+  - las compleciones que esperan o están en vuelo;
+  - los postings de bloques en vuelo;
+  - los registros de queries en fila;
+  - los vectores apartados que el índice va a tomar;
+  - 1 mientras una pasada de limpieza está en marcha o le toca.
+- **Su 0** quiere decir que no queda nada que pueda cambiar una arista.
+- **Las filas pendientes** (`g.pending`) no entran: no cambian aristas, las lecturas ya las usan, y en reposo no se vacían.
+- **insertCount** es `vector_index_operations{operation="create"}` y **settledCount** es `vector_index_background_operations_count{operation="heal"}`. Los dos solo suben.
+- **Dos líneas Info por shard,** una por cada vez que algo llega a 0, como mucho una por segundo de cada clase:
+  - `postingedge_heal_settled`: los recientes llegan a 0, que es el asentado del arnés;
+  - `postingedge_heal_done`: el gauge llega a 0.
+
+**El benchmarker** (`weaviate-benchmarking`, rama `feat/postingedge-index-type`) solo espera al trabajo de fondo cuando `--indexType hfresh`, y solo lee `split`, `merge` y `reassign`. Para `postingedge` necesita un cambio de dos líneas, en `pe-work/scratch/rodrigo/benchmarker-heal.patch`. No lo apliqué: ese checkout no es mío para tocar.
+
+**La verificación:**
+- **Tests:** el paquete con `-race` (180.3 s), los tests de integración `TestPostingEdge_*` de `adapters/repos/db` (391.8 s, con tres recorridos del sanado nuevos), `usecases/config` y `usecases/monitoring`, y los linters, todo en verde.
+- **La importación de 100 000 por el servidor** (dbpedia, 1 536 dimensiones, por REST en lotes de 500), con el binario de la rama:
+  - el último lote se confirmó a los 403.6 s, a 248 por segundo. No es una medida de tiempo: el churn corría al lado;
+  - el índice escribió `postingedge_heal_settled` y `postingedge_heal_done` en el mismo instante, 15:09:40.488;
+  - mi lectura de `/metrics`, cuatro veces por segundo, vio el 0 a las 15:09:40.793: 0.3 s después, dentro del ±1 s pedido;
+  - en reposo, 5 minutos y 1 125 lecturas: siempre 0, la serie siempre presente y ninguna línea de asentado en el log;
+  - insertCount 100 000, y settledCount 90 000: la base de 10 000 se hace en lote y nunca es reciente;
+  - ningún error en el log del servidor.
+  - **Ruido de log:** con una B pequeña (base de 10 000), los recientes llegan a 0 una y otra vez durante la ingesta. Salieron 368 líneas de asentado en 6.7 minutos.
+- **Para correrla en la Mac** hubo que subir `DISK_USE_READONLY_PERCENTAGE` al 100: el disco está al 98.7 % y Weaviate se pone en solo lectura al 90 %. En una VM con sitio no hace falta.
+
+**Las cifras de referencia a 1M en esta Mac** (dbpedia, 1 536 dimensiones, 8 llamadores):
+
+| | HFresh | base | prototipo de la noche | con cerrojos (b) |
+|---|---:|---:|---:|---:|
+| inserts por segundo | 7 170 | 647 | 477 | 608 |
+| asentado, s | 215 | 1 514 | 2 054 | 1 612 |
+| CPU por vector, ms | 1.63 | 9.93 | 8.23 | 9.08 |
+| cargas a 0.95 | | 18.59 | 20.31 | 20.28 |
+| cargas a 0.99 | | 76.54 | 90.47 | 87.05 |
+| recall a ef 160 | | 0.9893 | 0.9877 | 0.9868 |
+| p50 / p99 a 0.95, ms | 24.34 / 29.58 | 2.34 / 11.92 | 1.90 / 12.58 | |
+
 **Enmienda 2: el churn corre con trabajo al lado** (3 de diciembre, escrita a las 15:12).
 - **Primer lanzamiento:** a las 13:35:24.
   - A las 13:48, por orden del usuario («prioridad nueva: la rama de Rodrigo… si el churn ya corre, páralo»), lo paré con su señal. Llevaba dos rondas. Su índice se borró, el marcador se quitó y la salida quedó en `churnfix/with-stopped-1348/`.
