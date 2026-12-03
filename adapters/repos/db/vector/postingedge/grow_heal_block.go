@@ -2226,6 +2226,9 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 		if err == nil && !stale && b.settling {
 			b.readFor = healReadToFlush
 			if stale, err = reading(func() (bool, error) { return b.readSome(healReadStep) }); err == nil && !stale {
+				if hook := h.cfg.beforeFlush; hook != nil {
+					hook(ctx)
+				}
 				err = b.flush()
 			}
 		}

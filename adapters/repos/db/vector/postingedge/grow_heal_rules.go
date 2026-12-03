@@ -260,6 +260,11 @@ type healConfig struct {
 	// crosses one itself, healBrakeStall otherwise: for the tests too.
 	beforeApply func(ctx context.Context)
 	brakeStall  time.Duration
+	// beforeFlush, when set, is called by a block whose seed settles once it
+	// read its deposits, with no lock of the index held, right before it
+	// reads them into its lists (healBlock.flush), with the context of
+	// whoever crosses it: for the tests, which change the index there.
+	beforeFlush func(ctx context.Context)
 	// holdingPostings, when set, is called by the apply of a block that runs
 	// next to the searches once the postings of the block are locked, before
 	// anything is written (grow_heal_locks.go), with those postings: for the
