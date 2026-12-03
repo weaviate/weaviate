@@ -125,7 +125,7 @@ var importCmd = &cobra.Command{
 			}
 
 			if err := client.Schema().ClassCreator().
-				WithClass(lib.SchemaFromDataset(dataset, Vectorizer)).
+				WithClass(lib.SchemaFromDataset(dataset, Vectorizer, MultiplyProperties)).
 				Do(context.Background()); err != nil {
 				return fmt.Errorf("create schema for %s: %w", dataset, err)
 			}

@@ -12,6 +12,7 @@
 package lib
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/weaviate/weaviate/entities/models"
@@ -19,7 +20,9 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
-func SchemaFromDataset(ds Dataset, includeVectorizer bool) *models.Class {
+// SchemaFromDataset declares the dataset's properties, plus multiply-1 copies
+// of each indexed one (see CopyPropName).
+func SchemaFromDataset(ds Dataset, includeVectorizer bool, multiply int) *models.Class {
 	out := &models.Class{}
 	out.Class = ClassNameFromDatasetID(ds.ID)
 	if !includeVectorizer {
@@ -36,18 +39,21 @@ func SchemaFromDataset(ds Dataset, includeVectorizer bool) *models.Class {
 	}
 
 	for _, prop := range ds.Corpus.IndexedProperties {
-		t := true
-		// all indexed props are indexed as text
-		prop := &models.Property{
-			Name:            SanitizePropName(prop),
-			DataType:        schema.DataTypeText.PropString(),
-			Tokenization:    models.PropertyTokenizationWord,
-			IndexFilterable: &t,
-			IndexSearchable: &t,
+		names := []string{SanitizePropName(prop)}
+		for i := 1; i < multiply; i++ {
+			names = append(names, CopyPropName(prop, i))
 		}
-
-		out.Properties = append(out.Properties, prop)
-
+		for _, name := range names {
+			t := true
+			// all indexed props are indexed as text
+			out.Properties = append(out.Properties, &models.Property{
+				Name:            name,
+				DataType:        schema.DataTypeText.PropString(),
+				Tokenization:    models.PropertyTokenizationWord,
+				IndexFilterable: &t,
+				IndexSearchable: &t,
+			})
+		}
 	}
 
 	for _, prop := range ds.Corpus.UnindexedProperties {
@@ -90,6 +96,11 @@ func ClassNameFromDatasetID(in string) string {
 	}
 
 	return strings.ToUpper(string(in[0])) + strings.ToLower(in[1:])
+}
+
+// CopyPropName is the name of the i-th artificial copy of an indexed property.
+func CopyPropName(prop string, i int) string {
+	return fmt.Sprintf("%s_copy_%d", SanitizePropName(prop), i)
 }
 
 func SanitizePropName(in string) string {

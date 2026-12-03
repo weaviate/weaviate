@@ -84,7 +84,7 @@ func (c *Corpi) Next(count int) error {
 
 			corp[SanitizePropName(prop)] = propStr
 			for i := 1; i < c.multiply; i++ {
-				newName := fmt.Sprintf("%s_copy_%d", SanitizePropName(prop), i)
+				newName := CopyPropName(prop, i)
 				var propString string
 				if len(c.Data) > 1 { // get the content of the property from another object, to get more varied results
 					otherObjectIndex := c.r.Intn(len(c.Data))
