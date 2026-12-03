@@ -4,7 +4,7 @@
 **Dataset:** dbpedia-openai-1000k-angular (990 000 × 1536d, cosine, GT exacto top-100), el de las sims de `findings.md`
 **Máquina:** Apple M1 Max (8P+2E), 64 GB, Go 1.27, GOMAXPROCS=10, escritorio en uso ligero en el v1 y el v1.1, en reposo y de noche en el v1.2
 
-## Cierre del trabajo de indexado: el sanado por bloques en el índice real (3 de diciembre, escrito a las 17:37, solo con datos medidos)
+## Cierre del trabajo de indexado: el sanado por bloques en el índice real (3 de diciembre, escrito a las 17:36, solo con datos medidos)
 
 Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta Mac, con 8 llamadores en lotes de 100. Cada una sale de su sección de abajo.
 
