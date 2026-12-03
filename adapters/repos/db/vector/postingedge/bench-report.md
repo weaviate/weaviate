@@ -10321,6 +10321,48 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
   - **La validación por `listSeq`:** se hace en el mismo apply que escribe, pero antes de tomar las franjas. Desde la comprobación hasta la escritura, el apply tiene `writeMu` y `p.mu` en lectura, y todo escritor de listas toma `writeMu` o `p.mu` en exclusiva. Ningún escritor toma solo franjas: las franjas solo apartan a los lectores. Por eso entre la comprobación y la escritura no entra nada.
 - **Antes de lanzarlo,** la caché de Go borrada a las 12:56:01: quedan 20 GiB.
 
+#### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 13:00, antes de lanzarlas)
+
+**Qué ejercen las rondas** (lectura de un subagente, con `file:line` en su informe; en `pe-work/scratch/delrerun-runs/`):
+- **Corren sobre el gemelo en memoria del código de borrados** (`deleteIndex` sobre `streamIndex`), nunca sobre `grow_clean.go`.
+  - Su sustitución también añade los sustitutos al final de la lista (`delete_memory_test.go:302-303`).
+  - Su insert también toma la última entrada por la peor (`stream_test.go:556-566`).
+- **Solo viven en `feat/posting-edge-index`.** La base congelada y `local/cleanup-nearest-first` no tienen el arnés de las rondas, así que no se pueden construir sobre ellas.
+- **El código de borrados no ha cambiado** desde el binario de v6.2b.
+- **Solo pueden cambiar las celdas B y C** en un churn con inserts o refrescos después de una pasada: `memorylong` (v6.2b) y `memorychurn` (v6.2). Una prueba a 30 000 con contadores da 0 listas fuera de orden en todas las celdas de v6.1. Repetir v6.0 y v6.1 solo mediría ruido.
+
+**Cómo se mide «con y sin»:**
+- Rama local `local/deletes-placed-rerun` (`f76214f883`), sobre `feat/posting-edge-index`.
+- **`deleteIndex.placed` lleva al gemelo la regla del arreglo:** cada sustituto va detrás de toda arista conservada que no esté más lejos por distancia exacta. Los sustitutos son los mismos; solo cambia su sitio.
+- **Celdas nuevas, opcionales:** `Bp` (B con el arreglo), y `Br` y `Bpr` (una segunda tirada de B y de Bp). Las cuatro corren en el mismo proceso, con las mismas referencias, la misma verdad y la misma muestra. Sin nombrarlas, todo corre como en noviembre.
+- **Contadores:**
+  - listas fuera de orden tras cada pasada;
+  - aristas inversas que echaron una entrada que no era la peor;
+  - ofertas rechazadas que batían a la peor.
+- Pasó el paquete entero (319 s) y los linters. Las pruebas a 30 000 de las dos etapas pasan.
+  - Sin el arreglo, en la ronda 30 de la prueba, 4.6 k de 13.4 k listas están fuera de orden, y 11.3 k de 62 k aristas inversas echaron una entrada que no era la peor.
+  - Con el arreglo, todo eso es 0.
+
+**Qué corre** (*mío*, la recomendación del subagente):
+- `memorylong`, el churn largo de v6.2b: base de 520 000, 30 rondas del 3 %, medido en las rondas 10, 20 y 30 contra el lote de los vivos, con las celdas B, Bp, Br y Bpr;
+- `memoryclustered`, borrados por regiones, como control negativo: tras su única pasada, nadie lee el orden.
+- **Duración estimada:** entre 2 h 40 min y 3 h.
+- Es una cuenta de recall y de cargas, no de tiempo, pero ocupa la máquina: entra en la cola de una corrida cada vez, con el marcador puesto.
+- **Sin los 15 minutos de inactividad:** el uso de la Mac se anota como ruido.
+
+**Qué se compara:**
+- **El criterio de v6.2b**, en las rondas 10, 20 y 30: el recall peor de la rejilla de ef y las cargas a 0.95 y a 0.99, contra el lote de los vivos.
+- **La diferencia con el arreglo menos sin él** (Bp − B y Bpr − Br), junto al ruido entre tiradas del mismo código (Br − B y Bpr − Bp).
+- **B de hoy frente a B de noviembre,** que es el mismo código: un control de ruido gratis.
+- **Edge recall y los contadores.**
+
+**Cómo lo leo** (*mío*):
+- **El arreglo cambia las rondas** si, en las rondas 20 y 30, la diferencia con y sin él tiene el mismo signo en las dos tiradas y supera el ruido entre tiradas, en el recall a ef 160 o en las cargas a 0.95.
+- **El arreglo cambia el veredicto** si B y Bp no cumplen el criterio de v6.2b igual.
+- **En las regiones** la diferencia debe quedar dentro del ruido. Si no, se dice.
+
+**Orden:** después del control a) y de la palanca de las 21 tomas.
+
 **Paso 5, hecho: el arreglo de la compleción, en `feat/posting-edge-heal`** (3 de diciembre, subagente, sin cronometrar; compiló solo con la Mac libre de medidas; escrito a las 12:53).
 - **Faltaba allí.** Se portaron el rojo `573513251d` como `0bbb8f1c2d` y el arreglo `3a9e435546` como `e882630291`, los dos de `local/heal-arm256`. Entraron sin cambios.
 - **No se portó la versión de la rama de la noche** (`979275a9ce`), porque además mueve la precarga del arreglo 1, que esta rama no tiene.
