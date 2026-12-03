@@ -185,7 +185,7 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		defer s.asyncReplicationRWMux.RUnlock()
 
 		before := time.Now()
-		waited := lockForWrite(lock)
+		lock.Lock()
 		defer lock.Unlock()
 		s.metrics.DocIDLockWait("merge", before)
 
@@ -215,6 +215,12 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return nil
 		}
 
+		if !analyses.done || !unchanged || !s.analysesCurrent(analyses, obj) {
+			if analyses, err = s.analyzeWrite(obj, prevObj); err != nil {
+				return err
+			}
+		}
+
 		objBytes, err := obj.MarshalBinaryDisk(s.index.Config.SkipWriteClassNameOnDisk)
 		if err != nil {
 			return errors.Wrapf(err, "marshal object %s to binary", obj.ID())
@@ -230,12 +236,6 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 
 		if err := s.mayUpsertObjectHashTree(obj, idBytes, status); err != nil {
 			return errors.Wrap(err, "object merge in hashtree")
-		}
-
-		if !analyses.done || !unchanged || waited {
-			if analyses, err = s.analyzeWrite(obj, prevObj); err != nil {
-				return err
-			}
 		}
 
 		if err := s.updateInvertedIndexLSM(st, obj, analyses.next, status, prevObj, analyses.prev); err != nil {

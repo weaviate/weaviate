@@ -21,8 +21,8 @@ import (
 	"hash/fnv"
 	"math/bits"
 	"math/rand"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -180,10 +180,12 @@ func docIDRacePutOrRef(ctx context.Context, s *Shard, r *rand.Rand, id strfmt.UU
 	return docIDRaceAddRef(ctx, s, id)
 }
 
+var docIDRaceMissingObject = regexp.MustCompile(`object with id [0-9a-f-]{36} not found$`)
+
 // docIDRaceNotFound matches errObjectNotFound and the unwrapped "object with id
 // ... not found" the merge path returns for a missing object.
 func docIDRaceNotFound(err error) bool {
-	return errors.Is(err, errObjectNotFound) || strings.Contains(err.Error(), "not found")
+	return errors.Is(err, errObjectNotFound) || docIDRaceMissingObject.MatchString(err.Error())
 }
 
 func docIDRaceMergeOrDelete(ctx context.Context, s *Shard, r *rand.Rand, id strfmt.UUID, target string) error {

@@ -16,6 +16,8 @@ package db
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,9 +54,31 @@ func schemaRaceTextProp(name string) *models.Property {
 type liveClassGetter struct {
 	schemaUC.SchemaGetter
 	class atomic.Pointer[models.Class]
+	// afterAnalysis runs once, right after the next read made by analyzeWrite.
+	afterAnalysis atomic.Pointer[func()]
 }
 
-func (g *liveClassGetter) ReadOnlyClass(string) *models.Class { return g.class.Load() }
+func (g *liveClassGetter) ReadOnlyClass(string) *models.Class {
+	c := g.class.Load()
+	if f := g.afterAnalysis.Load(); f != nil && calledFrom("Shard).analyzeWrite") && g.afterAnalysis.CompareAndSwap(f, nil) {
+		defer (*f)()
+	}
+	return c
+}
+
+func calledFrom(fn string) bool {
+	pcs := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, fn) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
 
 func newSchemaRaceShard(t *testing.T, ctx context.Context) (*Shard, *liveClassGetter) {
 	t.Helper()
@@ -126,8 +150,19 @@ func schemaRaceDropIndex(t *testing.T, ctx context.Context, s *Shard, live *live
 	require.NoError(t, eg.Wait())
 }
 
-func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
-	vec := []float32{1, 0, 0, 0}
+type schemaRaceCase struct {
+	name     string
+	parkedIn string
+	seeded   bool
+	change   func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter)
+	write    func(ctx context.Context, s *Shard, id strfmt.UUID) error
+	verify   func(t *testing.T, s *Shard, docID uint64)
+}
+
+var schemaRaceVec = []float32{1, 0, 0, 0}
+
+func schemaRaceWriteCases() []schemaRaceCase {
+	vec := schemaRaceVec
 
 	putText := func(text string, extra map[string]interface{}) func(ctx context.Context, s *Shard, id strfmt.UUID) error {
 		return func(ctx context.Context, s *Shard, id strfmt.UUID) error {
@@ -153,6 +188,18 @@ func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
 		}
 	}
 
+	mergePropsAndVector := func(props map[string]interface{}) func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+		return func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+			return s.MergeObject(ctx, objects.MergeDocument{
+				Class:           schemaRaceClass,
+				ID:              id,
+				UpdateTime:      time.Now().UnixMilli(),
+				PrimitiveSchema: props,
+				Vector:          []float32{0, 1, 0, 0},
+			})
+		}
+	}
+
 	extraProp := schemaRaceTextProp("extra")
 	addExtra := func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter) {
 		schemaRaceAddProperty(t, ctx, s, live, extraProp)
@@ -161,14 +208,7 @@ func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
 		schemaRaceDropFilterable(t, ctx, s, live, "text")
 	}
 
-	tests := []struct {
-		name     string
-		parkedIn string
-		seeded   bool
-		change   func(t *testing.T, ctx context.Context, s *Shard, live *liveClassGetter)
-		write    func(ctx context.Context, s *Shard, id strfmt.UUID) error
-		verify   func(t *testing.T, s *Shard, docID uint64)
-	}{
+	return []schemaRaceCase{
 		{
 			name:     "put with a value for a property added while waiting",
 			parkedIn: "putObjectLSM",
@@ -200,6 +240,22 @@ func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
 			verify:   verifyAddedPropertyPostings(true),
 		},
 		{
+			name:     "vector-changing merge with a value for a property added while waiting",
+			parkedIn: "mergeObjectInStorage",
+			seeded:   true,
+			change:   addExtra,
+			write:    mergePropsAndVector(map[string]interface{}{"extra": "hello"}),
+			verify:   verifyAddedPropertyPostings(true),
+		},
+		{
+			name:     "vector-changing merge without a value for a property added while waiting",
+			parkedIn: "mergeObjectInStorage",
+			seeded:   true,
+			change:   addExtra,
+			write:    mergePropsAndVector(map[string]interface{}{"text": "merged"}),
+			verify:   verifyAddedPropertyPostings(false),
+		},
+		{
 			name:     "put of a new object while a filterable index is removed",
 			parkedIn: "putObjectLSM",
 			change:   dropTextFilterable,
@@ -223,6 +279,11 @@ func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
 			verify:   verifyFilterableDropped,
 		},
 	}
+}
+
+func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
+	vec := schemaRaceVec
+	tests := schemaRaceWriteCases()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -260,6 +321,112 @@ func TestShardWriteSchemaChangedWhileWaitingForLock(t *testing.T) {
 			require.NoError(t, eg.Wait())
 
 			tt.verify(t, s, snapshotRaceStoredDocID(t, s, idBytes))
+		})
+	}
+}
+
+func TestShardWriteSchemaChangedAfterAnalysisWithoutContention(t *testing.T) {
+	for _, tt := range schemaRaceWriteCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s, live := newSchemaRaceShard(t, ctx)
+
+			id := strfmt.UUID(uuid.NewString())
+			idBytes, err := uuid.MustParse(string(id)).MarshalBinary()
+			require.NoError(t, err)
+
+			if tt.seeded {
+				require.NoError(t, putSchemaRaceSeed(ctx, s, id, schemaRaceVec))
+			}
+
+			// The change lands after the pre-lock analysis and before the lock
+			// is taken, which nobody holds.
+			change := func() { tt.change(t, ctx, s, live) }
+			live.afterAnalysis.Store(&change)
+
+			require.NoError(t, tt.write(ctx, s, id))
+			require.Nil(t, live.afterAnalysis.Load(), "the schema change never ran after the pre-lock analysis")
+
+			tt.verify(t, s, snapshotRaceStoredDocID(t, s, idBytes))
+		})
+	}
+}
+
+func TestShardWriteAnalysisFailureLeavesStorageUnchanged(t *testing.T) {
+	tests := []struct {
+		name   string
+		seeded bool
+		write  func(ctx context.Context, s *Shard, id strfmt.UUID) error
+	}{
+		{
+			name: "put of a new object",
+			write: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				return s.PutObject(ctx, &storobj.Object{
+					MarshallerVersion: 1,
+					Object: models.Object{
+						ID: id, Class: schemaRaceClass, Properties: map[string]interface{}{"text": "fresh"},
+					},
+					Vector: schemaRaceVec,
+				})
+			},
+		},
+		{
+			name:   "put replacing an object",
+			seeded: true,
+			write: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				return s.PutObject(ctx, &storobj.Object{
+					MarshallerVersion: 1,
+					Object: models.Object{
+						ID: id, Class: schemaRaceClass, Properties: map[string]interface{}{"text": "replaced"},
+					},
+					Vector: []float32{0, 1, 0, 0},
+				})
+			},
+		},
+		{
+			name:   "vector-changing merge",
+			seeded: true,
+			write: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				return s.MergeObject(ctx, objects.MergeDocument{
+					Class:           schemaRaceClass,
+					ID:              id,
+					UpdateTime:      time.Now().UnixMilli(),
+					PrimitiveSchema: map[string]interface{}{"text": "merged"},
+					Vector:          []float32{0, 1, 0, 0},
+				})
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s, live := newSchemaRaceShard(t, ctx)
+
+			id := strfmt.UUID(uuid.NewString())
+			idBytes, err := uuid.MustParse(string(id)).MarshalBinary()
+			require.NoError(t, err)
+			if tt.seeded {
+				require.NoError(t, putSchemaRaceSeed(ctx, s, id, schemaRaceVec))
+			}
+
+			objectsBucket := s.store.Bucket(helpers.ObjectsBucketLSM)
+			rowBefore, err := objectsBucket.Get(idBytes)
+			require.NoError(t, err)
+			lengthBucket := helpers.BucketFromPropNameLengthLSM("text")
+			lengthBefore := docIDRaceBucketDocIDs(t, s, lengthBucket)
+
+			// The class vanishes after the pre-lock analysis, so the analysis
+			// under the lock fails.
+			vanish := func() { live.class.Store(nil) }
+			live.afterAnalysis.Store(&vanish)
+			err = tt.write(ctx, s, id)
+			require.ErrorContains(t, err, "could not find class")
+
+			rowAfter, err := objectsBucket.Get(idBytes)
+			require.NoError(t, err)
+			assert.Equal(t, rowBefore, rowAfter, "object row")
+			assert.Equal(t, lengthBefore, docIDRaceBucketDocIDs(t, s, lengthBucket), "property-length postings")
 		})
 	}
 }

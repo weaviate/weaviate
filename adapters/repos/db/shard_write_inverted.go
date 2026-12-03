@@ -94,7 +94,10 @@ func (s *Shard) AnalyzeObject(object *storobj.Object) ([]inverted.Property, []in
 	if c == nil {
 		return nil, nil, nil, fmt.Errorf("could not find class %s in schema", object.Class().String())
 	}
+	return s.analyzeObjectWithClass(object, c)
+}
 
+func (s *Shard) analyzeObjectWithClass(object *storobj.Object, c *models.Class) ([]inverted.Property, []inverted.NilProperty, []inverted.NestedProperty, error) {
 	schemaMap, nilProps, err := s.analyzeObjectCommon(object, c)
 	if err != nil {
 		return nil, nil, nil, err
@@ -181,4 +184,86 @@ func (s *Shard) AnalyzeObjectForMigrationWithOverlay(object *storobj.Object,
 	}
 	props, _, err := analyzer.Object(schemaMap, c.Properties, object.ID())
 	return props, nilProps, err
+}
+
+// schemaFingerprint hashes the property fields the write analysis reads.
+func schemaFingerprint(props []*models.Property) uint64 {
+	h := fnvHash(14695981039346656037)
+	for _, p := range props {
+		if p == nil {
+			h.byte(0)
+			continue
+		}
+		h.byte(1)
+		h.string(p.Name)
+		h.strings(p.DataType)
+		h.bool(p.IndexFilterable)
+		h.bool(p.IndexSearchable)
+		h.bool(p.IndexRangeFilters)
+		h.string(p.Tokenization)
+		h.textAnalyzer(p.TextAnalyzer)
+		h.nested(p.NestedProperties)
+	}
+	return uint64(h)
+}
+
+type fnvHash uint64
+
+const fnvPrime = 1099511628211
+
+func (h *fnvHash) byte(b byte) { *h = (*h ^ fnvHash(b)) * fnvPrime }
+
+func (h *fnvHash) string(s string) {
+	for i := 0; i < len(s); i++ {
+		h.byte(s[i])
+	}
+	h.byte(0xff)
+}
+
+func (h *fnvHash) strings(ss []string) {
+	for _, s := range ss {
+		h.string(s)
+	}
+	h.byte(0xfe)
+}
+
+func (h *fnvHash) bool(b *bool) {
+	switch {
+	case b == nil:
+		h.byte(2)
+	case *b:
+		h.byte(1)
+	default:
+		h.byte(0)
+	}
+}
+
+func (h *fnvHash) textAnalyzer(c *models.TextAnalyzerConfig) {
+	if c == nil {
+		h.byte(0)
+		return
+	}
+	h.byte(1)
+	h.bool(&c.ASCIIFold)
+	h.strings(c.ASCIIFoldIgnore)
+	h.string(c.StopwordPreset)
+}
+
+func (h *fnvHash) nested(nps []*models.NestedProperty) {
+	for _, np := range nps {
+		if np == nil {
+			h.byte(0)
+			continue
+		}
+		h.byte(1)
+		h.string(np.Name)
+		h.strings(np.DataType)
+		h.bool(np.IndexFilterable)
+		h.bool(np.IndexSearchable)
+		h.bool(np.IndexRangeFilters)
+		h.string(np.Tokenization)
+		h.textAnalyzer(np.TextAnalyzer)
+		h.nested(np.NestedProperties)
+	}
+	h.byte(0xfd)
 }

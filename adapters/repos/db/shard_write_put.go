@@ -17,7 +17,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -327,9 +326,9 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// per-object lock: a docID change removes the old docID from the indexes,
 	// and a concurrent writer of the same object must not re-add it afterwards.
 	// The analysis runs before the lock unless the write is likely discarded.
-	// It is redone under the lock when the write waited for it, the stored row
-	// changed, or the pre-lock analysis failed; updateInvertedIndexLSM redoes
-	// it when a reindex snapshot moved.
+	// It is redone under the lock, before the row is written, when the stored
+	// row or the schema changed or the pre-lock analysis failed;
+	// updateInvertedIndexLSM redoes it when a reindex snapshot moved.
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
 
 	// Wait outside the RLock: initHashtree arms the gate under the write lock, so parking under RLock would deadlock it.
@@ -353,7 +352,7 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		defer s.asyncReplicationRWMux.RUnlock()
 
 		before = time.Now()
-		waited := lockForWrite(lock)
+		lock.Lock()
 		defer lock.Unlock()
 		s.metrics.DocIDLockWait("put", before)
 
@@ -386,6 +385,12 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return nil
 		}
 
+		if !analyses.done || !unchanged || !s.analysesCurrent(analyses, obj) {
+			if analyses, err = s.analyzeWrite(obj, prevObj); err != nil {
+				return err
+			}
+		}
+
 		var objBinary []byte
 		if obj.PrecomputedDiskBinary != nil {
 			// raw path: persist source bytes verbatim, only patching our docID.
@@ -410,12 +415,6 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "object creation in hashtree")
 		}
 
-		if !analyses.done || !unchanged || waited {
-			if analyses, err = s.analyzeWrite(obj, prevObj); err != nil {
-				return err
-			}
-		}
-
 		before = time.Now()
 		if err := s.updateInvertedIndexLSM(st, obj, analyses.next, status, prevObj, analyses.prev); err != nil {
 			return errors.Wrap(err, "update inverted indices")
@@ -437,11 +436,11 @@ type objectAnalysis struct {
 	nested   []inverted.NestedProperty
 }
 
-func (s *Shard) analyzeObjectForWrite(obj *storobj.Object) (objectAnalysis, error) {
+func (s *Shard) analyzeObjectForWrite(obj *storobj.Object, c *models.Class) (objectAnalysis, error) {
 	if obj == nil {
 		return objectAnalysis{}, nil
 	}
-	props, nilProps, nested, err := s.AnalyzeObject(obj)
+	props, nilProps, nested, err := s.analyzeObjectWithClass(obj, c)
 	if err != nil {
 		return objectAnalysis{}, err
 	}
@@ -449,22 +448,40 @@ func (s *Shard) analyzeObjectForWrite(obj *storobj.Object) (objectAnalysis, erro
 }
 
 // writeAnalyses are the analyses of an incoming object and the stored object
-// it replaces.
+// it replaces, made under the schema whose fingerprint is schemaFP.
 type writeAnalyses struct {
 	next, prev objectAnalysis
+	schemaFP   uint64
 	done       bool
 }
 
+// analyzeWrite analyzes both objects against a single read of next's class.
 func (s *Shard) analyzeWrite(next, prev *storobj.Object) (writeAnalyses, error) {
-	nextAnalysis, err := s.analyzeObjectForWrite(next)
+	c := s.index.getSchema.ReadOnlyClass(next.Class().String())
+	if c == nil {
+		return writeAnalyses{}, fmt.Errorf("could not find class %s in schema", next.Class().String())
+	}
+	nextAnalysis, err := s.analyzeObjectForWrite(next, c)
 	if err != nil {
 		return writeAnalyses{}, errors.Wrap(err, "analyze next object")
 	}
-	prevAnalysis, err := s.analyzeObjectForWrite(prev)
+	prevAnalysis, err := s.analyzeObjectForWrite(prev, c)
 	if err != nil {
 		return writeAnalyses{}, fmt.Errorf("analyze previous object: %w", err)
 	}
-	return writeAnalyses{next: nextAnalysis, prev: prevAnalysis, done: true}, nil
+	return writeAnalyses{
+		next: nextAnalysis, prev: prevAnalysis, schemaFP: schemaFingerprint(c.Properties), done: true,
+	}, nil
+}
+
+// analysesCurrent reports whether obj's class still has the schema the
+// analyses were made under. A property update can mutate the shared
+// *models.Property in place, so the check compares a fingerprint of the
+// fields the analysis reads, not pointers. The class-level null-state, length
+// and timestamp flags are immutable.
+func (s *Shard) analysesCurrent(analyses writeAnalyses, obj *storobj.Object) bool {
+	c := s.index.getSchema.ReadOnlyClass(obj.Class().String())
+	return c != nil && schemaFingerprint(c.Properties) == analyses.schemaFP
 }
 
 // writeLikelyDiscarded reports whether the write of next over prev will be
@@ -484,17 +501,6 @@ func (s *Shard) writeLikelyDiscarded(ctx context.Context, bucket *lsmkv.Bucket, 
 	}
 	_, skip := compareObjsForInsertStatus(prev, next)
 	return skip
-}
-
-// lockForWrite locks lock and reports whether it had to wait. A write that
-// waited re-analyzes under the lock: the schema can change during the wait,
-// and the migration snapshot does not cover every schema change.
-func lockForWrite(lock *sync.Mutex) (waited bool) {
-	if lock.TryLock() {
-		return false
-	}
-	lock.Lock()
-	return true
 }
 
 // storedObject is a stored object row and its decoded object.
