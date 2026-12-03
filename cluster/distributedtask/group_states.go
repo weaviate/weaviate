@@ -191,11 +191,15 @@ type ShardTaskState struct {
 func (m *Manager) ShardTaskStates(namespace, collection, shard, node string) []ShardTaskState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var out []ShardTaskState
-	for _, task := range m.namespaceTasksWithLock(namespace) {
-		if !strings.EqualFold(task.collection(), collection) {
-			continue
+	var tasks []*Task
+	for _, task := range m.tasks[namespace] {
+		if strings.EqualFold(task.collection(), collection) {
+			tasks = append(tasks, task)
 		}
+	}
+	slices.SortFunc(tasks, byVersion)
+	out := make([]ShardTaskState, 0, len(tasks))
+	for _, task := range tasks {
 		group := shard
 		if task.hasGroup("") || task.GroupSwapDecided("") {
 			group = ""

@@ -13,6 +13,7 @@ package distributedtask
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func (r *endRecordingRules) Units(TaskHeader, *sharding.State, map[string]time.T
 	return nil, nil
 }
 
-func newRulesTestManager(t *testing.T, rules *endRecordingRules, seed ...*Task) *Manager {
+func newRulesTestManager(t testing.TB, rules *endRecordingRules, seed ...*Task) *Manager {
 	t.Helper()
 	m := NewManager(ManagerParameters{
 		ConflictDetectors: map[string]ConflictDetector{"reindex": compactTestCodec{}},
@@ -242,4 +243,56 @@ func TestManager_ADeletedTenantLeavesACompactedTask(t *testing.T) {
 	m.ForgetGroupsForCollection("C", []string{"t1"})
 
 	require.Equal(t, map[string]time.Time{"t2": compactAt}, taskByID(m, "T").SwapDecidedGroups)
+}
+
+func tasksWithOthers(others int) []*Task {
+	tasks := []*Task{seededTask("own", TaskStatusFailed, true, "t1")}
+	for i := range others {
+		other := seededTask(fmt.Sprintf("other%d", i), TaskStatusFailed, true, "t1")
+		other.Payload = []byte(`{"collection":"D"}`)
+		tasks = append(tasks, other)
+	}
+	return tasks
+}
+
+func taskWithoutTenants(shards int) *Task {
+	task := &Task{
+		Namespace: "reindex", TaskDescriptor: TaskDescriptor{ID: "single", Version: 1}, Status: TaskStatusStarted,
+		Payload: []byte(`{"collection":"C"}`), StartedAt: compactAt, Units: map[string]*Unit{},
+	}
+	for i := range shards {
+		id := fmt.Sprintf("s%d", i)
+		task.Units[id] = &Unit{ID: id, Shard: id, NodeID: "n1", Status: UnitStatusPending}
+	}
+	return task
+}
+
+func TestManager_ShardTaskStatesCostDoesNotGrowWithOtherCollections(t *testing.T) {
+	allocs := map[int]float64{}
+	for _, others := range []int{1, 500} {
+		m := newRulesTestManager(t, &endRecordingRules{}, tasksWithOthers(others)...)
+		require.Len(t, m.ShardTaskStates("reindex", "C", "t1", "n1"), 1)
+		allocs[others] = testing.AllocsPerRun(100, func() { m.ShardTaskStates("reindex", "C", "t1", "n1") })
+	}
+	require.Equal(t, allocs[1], allocs[500])
+}
+
+func BenchmarkManager_ShardTaskStates(b *testing.B) {
+	for _, bc := range []struct {
+		name  string
+		seed  []*Task
+		shard string
+	}{
+		{name: "1 task in other collections", seed: tasksWithOthers(1), shard: "t1"},
+		{name: "500 tasks in other collections", seed: tasksWithOthers(500), shard: "t1"},
+		{name: "one task over 100 shards without tenants", seed: []*Task{taskWithoutTenants(100)}, shard: "s50"},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			m := newRulesTestManager(b, &endRecordingRules{}, bc.seed...)
+			b.ReportAllocs()
+			for b.Loop() {
+				m.ShardTaskStates("reindex", "C", bc.shard, "n1")
+			}
+		})
+	}
 }
