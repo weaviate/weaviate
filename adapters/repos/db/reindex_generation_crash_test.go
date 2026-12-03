@@ -472,13 +472,18 @@ func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	require.True(t, b.RangeableServesFromMemory())
 }
 
+// pressuredAllocChecker allows every allocation until armed, then parks the first check until release and refuses all.
 type pressuredAllocChecker struct {
 	memwatch.AllocChecker
+	armed            *atomic.Bool
 	entered, release chan struct{}
 	once             *sync.Once
 }
 
 func (r pressuredAllocChecker) CheckAlloc(int64) error {
+	if !r.armed.Load() {
+		return nil
+	}
 	r.once.Do(func() { close(r.entered) })
 	<-r.release
 	return errors.New("memory pressure")
@@ -495,15 +500,17 @@ func TestReindexGeneration_RangeableInMemoryRebuildFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checker := pressuredAllocChecker{
-				AllocChecker: memwatch.NewDummyMonitor(),
-				entered:      make(chan struct{}), release: make(chan struct{}), once: &sync.Once{},
+				AllocChecker: memwatch.NewDummyMonitor(), armed: &atomic.Bool{},
+				entered: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{},
 			}
 			o := genDefaultOpts()
 			o.rangeableInMemory = true
 			c := newGenCluster(t, o, 1)
+			// Before any shard exists, so the background refresh cannot read it yet.
+			c.nodes[0].db.GetIndex(schema.ClassName(c.class)).allocChecker = checker
 			c.addTenants("t1")
 			c.write("t1", 5)
-			c.nodes[0].db.GetIndex(schema.ClassName(c.class)).allocChecker = checker
+			checker.armed.Store(true)
 			id, err := c.submit(ReindexTypeEnableRangeable, "")
 			require.NoError(t, err)
 			select {
