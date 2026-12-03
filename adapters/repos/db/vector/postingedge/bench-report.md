@@ -9941,6 +9941,33 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m/`, con el informe, los tres perfiles, el resultado, el log y los guiones. `sample.txt` (1.8 MB) queda en `heal1m/diag/d1m/`.
 
+#### El merge: las condiciones del usuario, con sus tests (3 de diciembre, escrito a las 07:46)
+
+**Las órdenes del usuario de esta mañana:**
+- El test del resultado a través del índice vale; el rojo original se retira, porque comprobaba el mecanismo de la variante y no el requisito. Ya no estaba en el árbol desde `5abeb9f681`.
+- **La limpieza no espera nunca al freno:** corre con los cerrojos que los trabajadores, y los llamadores que ayudan, necesitan para vaciar el atraso. Los reencolados entran en el atraso sin bloquear, y el freno retiene a las llegadas nuevas hasta que el atraso baja de B.
+- **Los reencolados van primero y no se quedan sin turno con la ingesta llena.**
+
+**Lo hecho, en `feat/posting-edge-heal`, local:**
+- **Defecto encontrado al comprobar la primera condición:** una llegada admitida con sitio antes de un merge contaba en `BrakeOver` como llegada pasada de B. Los tests que exigen `BrakeOver` a cero podían fallar cuando un merge caía entre la admisión de un llamador y su llegada.
+  - Rojo en `60cb8fa385`, arreglo en `1e9a0994f8`.
+  - Arreglo: el freno guarda cuánto pasaron de B los merges mientras el atraso no ha bajado.
+  - `BrakeMergesPastB` cuenta esos merges.
+- **Los reencolados ya entran en el atraso antes que cualquier llegada retenida.** Donde sí podían quedarse sin turno es en el orden de los trabajadores: la semilla es el posting con más recientes, con el número más bajo entre iguales.
+  - Con la ingesta llena, un posting con pocos reencolados esperaba detrás de los que las llegadas siguen llenando.
+  - Rojo en `6a4c5b7d93`: elige 3, 2 y 2 en vez de 7, 7 y 5.
+  - Arreglo en `95b857ee6e`: cada posting abierto cuenta sus reencolados, y la semilla toma primero un posting que tenga alguno.
+- **El test del borrado grande** (`TestPersistentHealMergesPastTheBrakeWithNoWait`): dos de cada cinco vectores de la base, 4 merges, 268 reencolados con B = 1. Dos recorridos: trabajadores retenidos, y cruce en línea. En los dos:
+  - la limpieza acaba sin esperar;
+  - el atraso cuenta a todos los reencolados;
+  - el que llega espera a que baje de B;
+  - el atraso vuelve por debajo de B;
+  - nadie entra pasado de B.
+- **Con llegadas continuas** (`TestPersistentHealMergedVectorsDrainWithTheIngestFull`), 270 reencolados con B = 2:
+  - los reencolados se sanan todos con los llamadores aún esperando en el freno;
+  - después la ingesta sigue.
+- **Verificado en `95b857ee6e`:** el paquete con `-race` (177 s), `golangci-lint` y el linter de goroutines, limpios.
+
 #### Cerrojos por posting en el apply del sanado (pre-registro, 3 de diciembre, escrito a las 07:05, antes de escribir el código y antes de compilar nada, por orden del usuario)
 
 **La orden del usuario** (06:57): «Mientras corre, escribe sin compilar los cerrojos por posting, con su pre-registro. Si están compilados y probados a tiempo, mídelos a 1M solo si la corrida puede acabar antes de las 9:20. Si no, la medida va después de la presentación.» Corrección de las 07:02: todo lo cronometrado tiene que acabar antes de las 9:30; lo que no llegue espera a que el usuario diga que la Mac está libre.
