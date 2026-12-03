@@ -1,0 +1,52 @@
+=== RUN   TestIntegrationScale
+    bench_integration_test.go:425: the base: 760000 vectors in 3221 postings, built in 6m58s once the vector that completed it was in
+    bench_integration_test.go:454: 760000 of 990000 in (76.8 %): 0 inserts a second in this stretch, 0 since the base | 3221 postings given out, 0 splits | 0 passes over the vectors, 760000 of 760000 in the order of their postings | 0 refreshes of edges ended, 0 vectors refreshed
+    bench_integration_test.go:710: the base: 760000 vectors in 3221 postings, 8.85 edges a vector
+    bench_integration_test.go:763: round 1: 22800 deleted, 22800 inserted, and a pass of 20s, with other runs on the machine | so far 22800 taken out, 182214 edges with a substitute and 11828 without, 326 merges | 760000 vectors in 3206 postings, 8.85 edges a vector
+    bench_integration_test.go:763: round 2: 22800 deleted, 22800 inserted, and a pass of 14s, with other runs on the machine | so far 45600 taken out, 364424 edges with a substitute and 22733 without, 378 merges | 760000 vectors in 3201 postings, 8.85 edges a vector
+    bench_integration_test.go:763: round 3: 22800 deleted, 22800 inserted, and a pass of 6s, with other runs on the machine | so far 68400 taken out, 544403 edges with a substitute and 33763 without, 416 merges | 760000 vectors in 3197 postings, 8.84 edges a vector
+    bench_integration_test.go:763: round 4: 22800 deleted, 22800 inserted, and a pass of 4s, with other runs on the machine | so far 91200 taken out, 726504 edges with a substitute and 44225 without, 462 merges | 760000 vectors in 3196 postings, 8.84 edges a vector
+    bench_integration_test.go:763: round 5: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 114000 taken out, 906675 edges with a substitute and 54877 without, 498 merges | 760000 vectors in 3203 postings, 8.84 edges a vector
+    bench_integration_test.go:763: round 6: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 136800 taken out, 1086141 edges with a substitute and 65350 without, 541 merges | 760000 vectors in 3198 postings, 8.84 edges a vector
+    bench_integration_test.go:763: round 7: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 159600 taken out, 1270479 edges with a substitute and 75366 without, 576 merges | 760000 vectors in 3199 postings, 8.84 edges a vector
+    bench_integration_test.go:763: round 8: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 182400 taken out, 1450767 edges with a substitute and 85939 without, 606 merges | 760000 vectors in 3203 postings, 8.83 edges a vector
+    bench_integration_test.go:763: round 9: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 205200 taken out, 1632092 edges with a substitute and 96152 without, 643 merges | 760000 vectors in 3201 postings, 8.83 edges a vector
+    bench_integration_test.go:763: round 10: 22800 deleted, 22800 inserted, and a pass of 3s, with other runs on the machine | so far 228000 taken out, 1815428 edges with a substitute and 105888 without, 682 merges | 760000 vectors in 3193 postings, 8.83 edges a vector
+    bench_integration_test.go:770: the ground truth of the vectors that are left: 0 queries by brute force
+    bench_integration_test.go:536: churned: coverage complete | 3 segments of postings, left as one 0 times since the index was opened | generation 1 of the vectors, 760000 of 988000 in the order of their postings | 1336 deleted centroids in the graph | 89.1 MB of routing codes in memory
+    bench_integration_test.go:598: churned, ef 10: recall 0.9218, 11.81 loads a query in 2.70 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: churned, ef 20: recall 0.9526, 17.32 loads a query in 4.08 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: churned, ef 40: recall 0.9723, 26.39 loads a query in 6.35 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: churned, ef 80: recall 0.9844, 41.41 loads a query in 10.11 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: churned, ef 160: recall 0.9909, 66.27 loads a query in 16.32 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: churned, ef 320: recall 0.9947, 107.87 loads a query in 26.72 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:495: churned: the store and the index closed and opened again in 1.931s, with other runs on the machine: 760000 vectors, 0 of them deleted, 4529 postings given out
+    bench_integration_test.go:536: churned, opened again: coverage complete | 3 segments of postings, left as one 0 times since the index was opened | generation 1 of the vectors, 760000 of 988000 in the order of their postings | 0 deleted centroids in the graph | 89.1 MB of routing codes in memory
+    bench_integration_test.go:598: churned, opened again, ef 10: recall 0.9218, 11.81 loads a query in 2.70 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 10: the store read 8.22 times and 175.23 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 10: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:598: churned, opened again, ef 20: recall 0.9526, 17.32 loads a query in 4.08 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 20: the store read 8.22 times and 175.57 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 20: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:598: churned, opened again, ef 40: recall 0.9723, 26.39 loads a query in 6.35 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 40: the store read 8.22 times and 175.43 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 40: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:598: churned, opened again, ef 80: recall 0.9844, 41.41 loads a query in 10.11 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 80: the store read 8.22 times and 174.81 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 80: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:598: churned, opened again, ef 160: recall 0.9909, 66.27 loads a query in 16.32 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 160: the store read 8.20 times and 173.84 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 160: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:598: churned, opened again, ef 320: recall 0.9947, 107.87 loads a query in 26.72 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:608: churned, opened again, ef 320: the store read 8.19 times and 172.69 KB for a load
+    bench_integration_test.go:619: churned, opened again, ef 320: 0 of 5000 queries answered otherwise than before the index was closed
+    bench_integration_test.go:823: the reference: a batch of the 760000 vectors that are left, in 3221 postings, built in 4m55s with other runs on the machine
+    bench_integration_test.go:536: reference: a batch of the vectors that are left: coverage complete | 1 segments of postings, left as one 0 times since the index was opened | generation 1 of the vectors, 760000 of 760000 in the order of their postings | 0 deleted centroids in the graph | 89.1 MB of routing codes in memory
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 10: recall 0.9229, 11.60 loads a query in 2.65 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 20: recall 0.9529, 16.99 loads a query in 4.00 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 40: recall 0.9712, 25.93 loads a query in 6.23 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 80: recall 0.9830, 40.87 loads a query in 9.97 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 160: recall 0.9900, 65.39 loads a query in 16.10 rounds, 0 of 5000 queries answered otherwise the second time
+    bench_integration_test.go:598: reference: a batch of the vectors that are left, ef 320: recall 0.9939, 106.33 loads a query in 26.34 rounds, 0 of 5000 queries answered otherwise the second time
+--- PASS: TestIntegrationScale (2546.08s)
+PASS

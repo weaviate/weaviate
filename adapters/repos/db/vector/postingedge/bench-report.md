@@ -10375,6 +10375,29 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
 - **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
 
+#### El churn del índice integrado con el arreglo de la limpieza: confirma el −0.0011 del 21 de noviembre, y las cargas quedan algo mejor (3 de diciembre, corrida de 15:12:17 a 15:55:02, con trabajo al lado; escrito a las 15:57)
+
+| churn de 10 rondas del 3 %, frente a un lote de los vivos | 21 de noviembre, sin el arreglo (otras corridas al lado) | hoy, con el arreglo (trabajo al lado) |
+|---|---:|---:|
+| diferencia de recall a ef 10 | −0.0011 | −0.0011 |
+| a ef 20 | −0.0010 | −0.0003 |
+| a ef 40 / 80 / 160 / 320 | +0.0009 / +0.0007 / +0.0008 / +0.0007 | +0.0011 / +0.0014 / +0.0009 / +0.0008 |
+| **peor diferencia de recall** | **−0.0011** (ef 10) | **−0.0011** (ef 10) |
+| **cargas a 0.95 frente al lote** | **+3.1 %** | **+2.4 %** |
+| **cargas a 0.99 frente al lote** | **−3.2 %** | **−3.8 %** |
+
+- **Cómo se calcula:** las cargas a 0.95 y a 0.99 se interpolan en la rejilla de ef (`churncmp.py`). Con el JSON del 21, el mismo cálculo da exactamente sus cifras, +3.1 % y −3.2 %.
+- **Por la regla pre-registrada, confirma:**
+  - la peor diferencia de recall queda igual, −0.0011, sin pasar de −0.0025;
+  - las dos cargas quedan mejor que las del 21.
+  - No hace falta correr el brazo sin el arreglo.
+- **No atribuyo la mejora de las cargas al arreglo** (*mío*): es una sola tirada, con 26 commits más de diferencia que el arreglo.
+- **El segundo arreglo no actuó:** sus contadores dan 0, porque los inserts recalculan.
+- **Reabierto,** da lo mismo en las 5 000 queries.
+- **Ruido:** nadie usó el teclado ni el ratón (86 muestras). Corrió al lado del servidor y las compilaciones de la rama de Rodrigo, y sus 42 min 45 s no cuentan como tiempo.
+- **Lo que se decide:** el arreglo de la limpieza se queda. Ya está en la rama de Rodrigo. Las rondas del gemelo, solo si sobra tiempo.
+- **Archivo:** `testdata/bench/integration-m2/piece2-churn-cleanupfix/`.
+
 #### La rama consolidada para Rodrigo: `feat/posting-edge-heal-consolidated` (3 de diciembre, subida a las 15:15 en `949ccfc61b`, sin PR, por orden del usuario; escrito a las 15:16)
 
 **La orden** (13:47): Rodrigo probará el sanado en su VM, con un barrido frente a HFresh. La rama lleva:

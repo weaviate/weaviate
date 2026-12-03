@@ -1,0 +1,149 @@
+#!/bin/bash
+# The 1M verification of the cleanup of the deleted vectors in the integrated
+# index (c8f81552fe, 21 November), run again with and without the fix of the
+# cleanup (local/cleanup-nearest-first): TestIntegrationScale in its churn
+# mode, with the flags of 21 November. A base of 760 000 built in batch, ten
+# rounds that each delete 3 % of it and insert as many, each followed by the
+# pass that takes the deleted vectors out; then measured on the ef grid 10 to
+# 320, opened again, and next to a batch of the 760 000 vectors that are left
+# (built in <arm>/index-reference by the same process).
+#
+#   without  churn-without.test, from 771c5546e0 (feat/posting-edge-integration-m2)
+#   with     churn-with.test,    from 2b4c23468e (local/cleanup-nearest-first)
+#
+# Nothing here builds. One run at a time: it refuses to start while
+# timed-check.sh prints anything, puts the marker up while it runs and takes
+# it down when it ends, also on a signal. Under caffeinate -i -s. The HID idle
+# time is logged every 30 s to <arm>/hid.txt, as noise only; stages.txt gets
+# every new line of the log with the time it was seen (to 30 s). The index
+# and its reference are removed at the end, whatever the end.
+#
+# Usage: run.sh <without|with>
+set -u
+S=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch
+C=$S/churnfix
+D=/Users/abdel/Documents/datasets/dbpedia-openai-1000k-angular.bin
+arm=${1:-}
+case "$arm" in
+without | with) ;;
+*)
+	echo "usage: $0 <without|with>" >&2
+	exit 2
+	;;
+esac
+BIN=$C/churn-$arm.test
+O=$C/$arm
+PKG=$C/wt-$arm/adapters/repos/db/vector/postingedge
+# The free room the run needs: the churned index (6.8 GB on 21 November, its
+# vector file with 988 000 slots) stays on disk while the reference is built,
+# whose 760 000 vectors are kept aside in the store (4.7 GB) and written to its
+# own file (4.7 GB) before the store lets the first go. The smoke at 30 000
+# peaked at 12.2 KB a vector of the base for a build (2 x 6 144 B): about
+# 7.1 + 9.3 GB = 15.3 GiB at the peak, plus a margin.
+MIN_FREE_GIB=17
+
+say() { date "+== %F %T $*" | tee -a "$O/run.out"; }
+
+busy=$(bash "$S/timed-check.sh")
+if [ -n "$busy" ]; then
+	echo "not starting, the machine is not free:" >&2
+	echo "$busy" >&2
+	exit 1
+fi
+[ -x "$BIN" ] || {
+	echo "no binary $BIN" >&2
+	exit 1
+}
+[ -d "$PKG" ] || {
+	echo "no package directory $PKG" >&2
+	exit 1
+}
+[ -e "$D/train.f32" ] || {
+	echo "no dataset $D" >&2
+	exit 1
+}
+if [ -e "$O/index" ] || [ -e "$O/index-reference" ] || [ -e "$O/result.json" ]; then
+	echo "$O holds a run already (index, index-reference or result.json): move it away first" >&2
+	exit 1
+fi
+mkdir -p "$O"
+free=$(df -k "$C" | tail -n 1 | awk '{print int($4/1048576)}')
+if [ "$free" -lt "$MIN_FREE_GIB" ]; then
+	echo "not starting: $free GiB free on the disk of $C, the run needs $MIN_FREE_GIB" >&2
+	exit 1
+fi
+
+LOCK=$S/timed-session.lock
+line="the churn of 21 November again, $arm the cleanup fix (churnfix/run.sh $arm, churn-$arm.test), timed, since $(date '+%Y-%m-%d %H:%M') for about an hour (45 min to 1 h 30 min); taken down when it ends"
+printf '%s\n' "$line" >"$LOCK"
+
+pid=""
+sampler=""
+cleaned=0
+cleanup() {
+	[ "$cleaned" = 1 ] && return
+	cleaned=1
+	trap '' INT TERM HUP
+	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+		say "stopping the run (pid $pid)"
+		kill -TERM "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	fi
+	[ -n "$sampler" ] && kill "$sampler" 2>/dev/null
+	du -sk "$O/index" "$O/index-reference" 2>/dev/null | awk '{printf "%.2f GB  %s\n", $1/976562.5, $2}' >>"$O/run.out"
+	case "$arm" in
+	without) find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/without -maxdepth 1 -type d \( -name index -o -name index-reference \) -prune -exec rm -rf {} + ;;
+	with) find /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/with -maxdepth 1 -type d \( -name index -o -name index-reference \) -prune -exec rm -rf {} + ;;
+	esac
+	say "index removed"
+	pmset -g log 2>/dev/null | grep -E '^[0-9-]+ [0-9:]+ [+-][0-9]+ (Sleep|Wake|DarkWake)[[:space:]]{2,}' | tail -n 5 |
+		cut -c1-160 >>"$O/run.out"
+	if [ "$(head -n 1 "$LOCK" 2>/dev/null)" = "$line" ]; then
+		rm -f /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/timed-session.lock
+	fi
+	say "marker down"
+}
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+trap cleanup EXIT
+
+say "start: $arm, $BIN ($(shasum -a 256 "$BIN" | cut -c1-12)), $free GiB free"
+cd "$PKG" || exit 1
+"$BIN" -test.run 'TestIntegrationScale$' -test.v -test.timeout 0 \
+	-bench.dataset "$D" \
+	-bench.queries 5000 \
+	-bench.integrationdir "$O/index" -bench.integrationbase 760000 \
+	-bench.integrationchurn 10 -bench.integrationchurnshare 0.03 \
+	-bench.integrationefs 10,20,40,80,160,320 \
+	-bench.integrationout "$O/result.json" \
+	>"$O/run.log" 2>&1 &
+pid=$!
+caffeinate -i -s -w "$pid" &
+
+hid_idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
+# One more pass after the run ends, for its last lines.
+(
+	seen=0
+	while true; do
+		now=$(date +%T)
+		echo "$now $(hid_idle)" >>"$O/hid.txt"
+		n=$(wc -l <"$O/run.log" | tr -d ' ')
+		if [ "$n" -gt "$seen" ]; then
+			sed -n "$((seen + 1)),${n}p" "$O/run.log" | grep -v 'answered otherwise than before\|the store read' |
+				cut -c1-180 | sed "s/^/$now /" >>"$O/stages.txt"
+			seen=$n
+		fi
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 30
+	done
+) &
+sampler=$!
+
+wait "$pid"
+rc=$?
+pid=""
+wait "$sampler"
+sampler=""
+say "exit $rc, $(grep -c '' "$O/run.log") lines of log, $(tail -n 1 "$O/run.log" | cut -c1-80)"
+exit "$rc"

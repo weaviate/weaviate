@@ -1,0 +1,76 @@
+binary: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/churn-with.test
+built: 2026-12-03 13:31:18 CET with go version go1.27.0 darwin/arm64
+command: (cd /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/wt-with && go test -c -trimpath -tags postingedgebench -o /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/churn-with.test ./adapters/repos/db/vector/postingedge/)
+sha256: 4a499417f42230c68f31ec5574764b1620798ef05121bf0e0f7712bb79ccf53c
+worktree: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/churnfix/wt-with (detached)
+commit: 2b4c23468efad735730682e42abeec30ff4724a3 postingedge: an insert whose search did not rescore lays its own list out by the exact distances and decides its inverse offers by them
+
+git status --porcelain (the ?? files are the harness overlay, identical in both arms):
+?? adapters/repos/db/vector/postingedge/bench_buildcache_test.go
+?? adapters/repos/db/vector/postingedge/bench_cells_report_test.go
+?? adapters/repos/db/vector/postingedge/bench_checks_test.go
+?? adapters/repos/db/vector/postingedge/bench_delete_memory_test.go
+?? adapters/repos/db/vector/postingedge/bench_delete_test.go
+?? adapters/repos/db/vector/postingedge/bench_disk_test.go
+?? adapters/repos/db/vector/postingedge/bench_endpoint_keys_test.go
+?? adapters/repos/db/vector/postingedge/bench_grow_cold_test.go
+?? adapters/repos/db/vector/postingedge/bench_grow_test.go
+?? adapters/repos/db/vector/postingedge/bench_halo_test.go
+?? adapters/repos/db/vector/postingedge/bench_integration_test.go
+?? adapters/repos/db/vector/postingedge/bench_memory_test.go
+?? adapters/repos/db/vector/postingedge/bench_pending_budget_test.go
+?? adapters/repos/db/vector/postingedge/bench_report_test.go
+?? adapters/repos/db/vector/postingedge/bench_rusage_darwin_test.go
+?? adapters/repos/db/vector/postingedge/bench_rusage_other_test.go
+?? adapters/repos/db/vector/postingedge/bench_stream_test.go
+?? adapters/repos/db/vector/postingedge/bench_test.go
+?? adapters/repos/db/vector/postingedge/delete_v62_harness_test.go
+?? adapters/repos/db/vector/postingedge/disk_equiv_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_batch_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_clean_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_equiv_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_halo_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_journal_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_layout_harness_test.go
+?? adapters/repos/db/vector/postingedge/grow_refresh_harness_test.go
+?? adapters/repos/db/vector/postingedge/persistent_centroids_harness_test.go
+?? adapters/repos/db/vector/postingedge/persistent_journal_harness_test.go
+?? adapters/repos/db/vector/postingedge/search_harness_test.go
+?? adapters/repos/db/vector/postingedge/stream_counts_harness_test.go
+?? adapters/repos/db/vector/postingedge/stream_insert_harness_test.go
+?? adapters/repos/db/vector/testinghelpers/raw_dataset.go
+
+overlay sha256 (source: feat/posting-edge-integration 35a9a30b2d, plus raw_dataset.go from there):
+20bbebebaa12079e467f5feb972616715ca5c98c8d456ea0f3c8507a6aefcc2b  ./adapters/repos/db/vector/postingedge/bench_buildcache_test.go
+622bac546ed7a8a9e1052cace241bccd249ca38ddf90be6f65aa6800c8d89777  ./adapters/repos/db/vector/postingedge/bench_cells_report_test.go
+5129ac89481db3cffc5ec7c2d133332f5a4592233e9856fa2dc8d7384e23e6e1  ./adapters/repos/db/vector/postingedge/bench_checks_test.go
+702fdce3e5cadb73b195fd3456dc085caa84f3660198381561dcfbc0cc569ef3  ./adapters/repos/db/vector/postingedge/bench_delete_memory_test.go
+b6454bafc422a687ff6223f919c3a58d9f76c63a7ec4ef47f0f20d2f4c2a3ee6  ./adapters/repos/db/vector/postingedge/bench_delete_test.go
+06e7637754b685a01c258f7bdc0213981293376c9b393e15fe58ceeec6d66909  ./adapters/repos/db/vector/postingedge/bench_disk_test.go
+dedf93c336ef2b808aaeb2f5f025edc46b34ca40966c8aa0bc5bd5477e6e455e  ./adapters/repos/db/vector/postingedge/bench_endpoint_keys_test.go
+8d52ec708d7c9bd60cc8cf4758a54eeb76ba0bbc091d6d8087635297ebe30cd0  ./adapters/repos/db/vector/postingedge/bench_grow_cold_test.go
+870934dd3ad748011a800a1a2697bd24f3cbc5129848d69bd1391891d9363424  ./adapters/repos/db/vector/postingedge/bench_grow_test.go
+d1fee98702b523d675599c7ad99f6153c2437b052b94a3cdf04fb6333ed2aaf1  ./adapters/repos/db/vector/postingedge/bench_halo_test.go
+7cd5965dd9b0a8f07b0b941926223c3dd16397686018e24f55fa4045b6c36152  ./adapters/repos/db/vector/postingedge/bench_integration_test.go
+63f1e5b3d121e9340094036ac2a43aa44ec5babeb86b5ed4fb9782547cd0b9d8  ./adapters/repos/db/vector/postingedge/bench_memory_test.go
+d38967fbb404e65733c8bb87b75de8dac2b4237d2b3409008f1b9c791b6e6c78  ./adapters/repos/db/vector/postingedge/bench_pending_budget_test.go
+1ae9de9aa3f8210dd2f0fa2867773667a37e7e120ba1bc71b0327dbac7a66857  ./adapters/repos/db/vector/postingedge/bench_report_test.go
+089cf6a8ac13e62ccd1add3bd3a8337594d538f3442e423e2292c0e32dee62ff  ./adapters/repos/db/vector/postingedge/bench_rusage_darwin_test.go
+89c3b83bc360ee1599e959362eb59585daf2fb61855ae05695e1c957a0e52f62  ./adapters/repos/db/vector/postingedge/bench_rusage_other_test.go
+c8e900975b316da7f52a98adcb025acf4fa917551a6b492a58cec6ff92836996  ./adapters/repos/db/vector/postingedge/bench_stream_test.go
+c269c174e2afe8ffef2b396de33ba834cc3a3ce7d89951b49517275a109ef49d  ./adapters/repos/db/vector/postingedge/bench_test.go
+39b503c7b32da018bbc875fd950db702c5f6e35532af67199272f94f328c8c33  ./adapters/repos/db/vector/postingedge/delete_v62_harness_test.go
+6d73f9b75bcbe81a871544c0584ce69bd2ec8541f73f927cd3315091d13cb1f9  ./adapters/repos/db/vector/postingedge/disk_equiv_harness_test.go
+4cfe87dfbffc5fa3f40e5bd23d0edf375fe8afbc75d0bb1537c948aa718a2ca0  ./adapters/repos/db/vector/postingedge/grow_batch_harness_test.go
+907ca425df197eeca2ec6920d0cd618ce798567af1e44946dade43270a42b99a  ./adapters/repos/db/vector/postingedge/grow_clean_harness_test.go
+599b1a92faa2e6bae71d52df6bccd53a194cb396f2e2e748bbbfcb3db2466541  ./adapters/repos/db/vector/postingedge/grow_equiv_harness_test.go
+a593b6d941c0c7db7be8b9089bedb59819cc0541f5c40851e2683e0adf79163e  ./adapters/repos/db/vector/postingedge/grow_halo_harness_test.go
+e85836f24dd181f37e41accd65405a92a6eebaac35f869208426e8cf0afbffce  ./adapters/repos/db/vector/postingedge/grow_journal_harness_test.go
+a1e70aa852f6aca4bb532e4520860dea734fc1becca33df8a6c214d01d361edd  ./adapters/repos/db/vector/postingedge/grow_layout_harness_test.go
+f5f64995d2b51cc6d478c360c6394f6ee67da0668b86e7730f8dd2ed6fbfdc5f  ./adapters/repos/db/vector/postingedge/grow_refresh_harness_test.go
+c71b0e816f3e5c03fd277b10ab2529960edb6a68fae6af4abf476b5f07f85796  ./adapters/repos/db/vector/postingedge/persistent_centroids_harness_test.go
+a0ccc0d0eed41c147e3a8faa74f2c45bd343cba23c5f089be7259e60607b965a  ./adapters/repos/db/vector/postingedge/persistent_journal_harness_test.go
+e21a1756fb70bd080cd272bb1e73e193839652e2bd1f5d15351ca1acfc99f7c7  ./adapters/repos/db/vector/postingedge/search_harness_test.go
+773410795fcb4e4c1fbdbff536a080b3d2c7e953cb4b46bf68a5e9bb73532330  ./adapters/repos/db/vector/postingedge/stream_counts_harness_test.go
+4d3033a6e4b2f15d69becf83a2fc88947ae224128513195386345b70b5724ea7  ./adapters/repos/db/vector/postingedge/stream_insert_harness_test.go
+72f71e6b67db7eb6657bede5cd1fbc2e8f856a2d182847b1b042619cb2035586  ./adapters/repos/db/vector/testinghelpers/raw_dataset.go
