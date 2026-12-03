@@ -10442,6 +10442,24 @@ Queda fuera la palanca de las 21 tomas, y el brazo de 256 va apagado.
 | recall a ef 160 | | 0.9893 | 0.9877 | 0.9868 |
 | p50 / p99 a 0.95, ms | 24.34 / 29.58 | 2.34 / 11.92 | 1.90 / 12.58 | |
 
+#### Limpieza del disco (3 de diciembre, de 15:39 a 15:45, con el visto bueno del usuario; escrito a las 15:45)
+
+El contenedor APFS estaba al 98.7 %: 12.9 GB libres. Se borró lo propuesto, y antes de cada borrado se comprobó que su archivo está en git, sin cambios sin commitear y subido:
+
+| borrado | su archivo |
+|---|---|
+| `v40bench/heal1m/night-{base,heal,heal256}` | `testdata/bench/block-healing/heal1m/night-1202/` (con los `coverage.json`, añadidos en `7ee5e47ef5`) |
+| `v40bench/runaway/{n1m,none1m,r1m}` | `testdata/bench/runaway/out/` |
+| `v40bench/def1m/{lote,routing-dense}` | `testdata/bench/def-1m/` (`dense`, `control3` con los lotes `r512` y `halo512`) |
+| `v40bench/sim1m/index` | `testdata/bench/block-healing/{part1,part2,time}/` (era la entrada de las simulaciones) |
+| `v40bench/v53/ordered` | `testdata/bench/v5.3/` |
+| `v40bench/v54/flatnone` | `integration-filters/nonedirect/` en `feat/posting-edge-none-direct` (`fb0e13acfb`, subido) |
+| `pe-work/scratch/next/10m/index` (sus logs se quedan) | `testdata/bench/next-10m/` |
+| 16 binarios de prueba viejos de `scratch/heal1m` | Se reconstruyen desde el commit de su `.src.txt`, que se queda, y sus corridas están archivadas. Se quedan los de la noche, los de los cerrojos, la palanca y el control, y el de HFresh. |
+
+- **Resultado:** el contenedor queda al 89.7 %, con 102.9 GB libres. Liberó unos 90 GB, no los 116 de la suma: algunos índices compartían bloques con clones APFS.
+- **No se tocó:** `~/tmp`, `~/Documents/datasets`, `grow10m` y sus clones (con `runaway/g10m`), `v40` y `filter1m`.
+
 **Enmienda 2: el churn corre con trabajo al lado** (3 de diciembre, escrita a las 15:12).
 - **Primer lanzamiento:** a las 13:35:24.
   - A las 13:48, por orden del usuario («prioridad nueva: la rama de Rodrigo… si el churn ya corre, páralo»), lo paré con su señal. Llevaba dos rondas. Su índice se borró, el marcador se quitó y la salida quedó en `churnfix/with-stopped-1348/`.
