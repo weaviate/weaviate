@@ -7,12 +7,16 @@ with block healing **on by default**, the per-posting locks, and a per-shard
 ## Turning the healing on and checking it
 - **On by default.** `POSTINGEDGE_BLOCK_HEAL=false` turns it off (`0`, `off`
   and `disabled` work too). Any other value fails startup.
+- **Workers.** `POSTINGEDGE_HEAL_WORKERS` sets how many goroutines of each
+  posting-edge index heal (a positive integer, 8 by default; anything else fails
+  startup). It is per index, so per shard and per named vector; it does not
+  follow GOMAXPROCS. All our 1M runs used 8.
 - **Check in the log.** When a shard opens a posting-edge index with healing
   on, it logs one Info line with `action=postingedge_block_heal`:
   `the posting-edge index heals its edges by blocks in the background`, with
   class, shard and the settings (`form=votes block_postings=16 threshold=0
   completion=16/1 deposit=16 keep_estimators=true workers=8 brake_every=32
-  refresh_edges=false`). With `LOG_FORMAT=json`:
+  refresh_edges=false`); `workers` is the number that runs. With `LOG_FORMAT=json`:
   `grep '"action":"postingedge_block_heal"'`.
 - **`rq.cacheMode: none`.** A class with this mode opens without healing and
   logs one line saying so.
@@ -45,9 +49,29 @@ HFresh's families and labels (`operation`, `class_name`, `shard_name`):
   and `action=postingedge_heal_done` when pending reaches 0. While importing
   they repeat about once a second; at rest they stay quiet.
 
+## Workers and import
+
+- **Healing:** each posting-edge index starts `POSTINGEDGE_HEAL_WORKERS`
+  workers, 8 by default.
+- **Import with `ASYNC_INDEXING` off** (the default): each object of a batch is
+  a job on the node's queue. `MAX_IMPORT_GOROUTINES_FACTOR × GOMAXPROCS`
+  goroutines (1.5 × cores by default) each add one vector at a time to the
+  index, in parallel, and the index groups their writes.
+- **Import with `ASYNC_INDEXING=true`:** the shard's disk queue is drained by
+  `max(1, GOMAXPROCS−1)` scheduler workers, each adding its share as a batch.
+  Vectors still in the queue are not counted in the `heal` series, so also wait
+  for the queue to empty (the patch below does).
+- **The benchmarker** always imports with 8 goroutines (hard-coded);
+  `--parallel` only sets the query threads.
+  - To match our 8 callers in batches of 100: `--batchSize 100 --shards 1`.
+  - Use the same `--batchSize` and `ASYNC_INDEXING` setting for HFresh.
+
 ## The benchmarker needs a small change
 `shouldStopRunQueries` waits for background work only with `--indexType
 hfresh`, and `readHFreshMetrics` reads only `split`, `merge` and `reassign`.
+With `ASYNC_INDEXING=true`, `waitReady` returns once the class's
+`vectorQueueLength` is under 1 000, not at 0, so the queries may start with up
+to 999 vectors still queued, which no index counts yet.
 Against `feat/postingedge-index-type` (b5c6518) of weaviate-benchmarking:
 
 ```diff
@@ -56,6 +80,7 @@ Against `feat/postingedge-index-type` (b5c6518) of weaviate-benchmarking:
 @@ type HFreshPendingMetrics struct {
  	PendingReassignOperations int `json:"pending_reassign_operations"`
 +	PendingHealOperations     int `json:"pending_heal_operations"`
++	PendingQueuedVectors      int `json:"pending_queued_vectors"`
  }
 @@ func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
  			case "reassign":
@@ -63,6 +88,18 @@ Against `feat/postingedge-index-type` (b5c6518) of weaviate-benchmarking:
 +			case "heal":
 +				hfreshMetrics.PendingHealOperations += value
  			}
+@@ after that loop, before the return:
++	// The vectors still in the async indexing queues of the class (0 or
++	// absent with ASYNC_INDEXING off).
++	if metric, ok := metrics["queue_size"]; ok {
++		for _, m := range metric.Metric {
++			for _, lbl := range m.GetLabel() {
++				if lbl.GetName() == "class_name" && lbl.GetValue() == cfg.ClassName {
++					hfreshMetrics.PendingQueuedVectors += int(m.GetGauge().GetValue())
++				}
++			}
++		}
++	}
 --- a/benchmarker/cmd/ann_benchmark.go
 +++ b/benchmarker/cmd/ann_benchmark.go
 @@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
@@ -75,11 +112,12 @@ Against `feat/postingedge-index-type` (b5c6518) of weaviate-benchmarking:
  		metrics.PendingMergeOperations == 0 &&
 -		metrics.PendingReassignOperations == 0
 +		metrics.PendingReassignOperations == 0 &&
-+		metrics.PendingHealOperations == 0
++		metrics.PendingHealOperations == 0 &&
++		metrics.PendingQueuedVectors == 0
 ```
 
 `+=` sums the shards of a class; the existing cases keep only the last shard
-read.
+read. The queue part applies to HFresh too.
 
 ## vectorIndexConfig
 
