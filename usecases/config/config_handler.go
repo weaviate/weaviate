@@ -230,6 +230,7 @@ type Config struct {
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
 	DisableGraphQL                      *runtime.DynamicValue[bool]    `json:"disable_graphql" yaml:"disable_graphql"`
 	AvoidMmap                           bool                           `json:"avoid_mmap" yaml:"avoid_mmap"`
+	AllowHosts                          string                         `json:"allow_hosts" yaml:"allow_hosts"`
 	CORS                                CORS                           `json:"cors" yaml:"cors"`
 	DisableTelemetry                    bool                           `json:"disable_telemetry" yaml:"disable_telemetry"`
 	TelemetryURL                        string                         `json:"telemetry_url" yaml:"telemetry_url"`

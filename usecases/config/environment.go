@@ -747,6 +747,17 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
+	if v := os.Getenv("ALLOW_HOSTS"); v != "" {
+		config.AllowHosts = v
+	} else if config.Authentication.AnonymousAccess.Enabled {
+		// Only allow requests from localhost in anonymous access mode.
+		config.AllowHosts = "localhost,127.0.0.1,::1"
+	} else {
+		// Allow all hosts on instances with authentication enabled
+		// to maximize backwards compatibility.
+		config.AllowHosts = "*"
+	}
+
 	if err := config.parseCORSConfig(); err != nil {
 		return err
 	}
