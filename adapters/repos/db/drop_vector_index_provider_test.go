@@ -1513,7 +1513,6 @@ func activeDropTask(id, collection string, targets ...string) *distributedtask.T
 	}
 }
 
-// headerOf is the header the Manager hands CheckConflict for payload.
 func headerOf(t *testing.T, decoder distributedtask.HeaderDecoder, payload []byte) distributedtask.TaskHeader {
 	t.Helper()
 	header, err := decoder.DecodeHeader(payload)

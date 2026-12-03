@@ -167,7 +167,6 @@ func (p *tickCountingProvider) StartTask(*distributedtask.Task) (distributedtask
 	return nil, errors.New("this node owns no unit")
 }
 
-// heartbeatFromLeader makes store a follower of a leader at 127.0.0.1:1.
 func heartbeatFromLeader(t *testing.T, store *Store) {
 	t.Helper()
 	followerTransport := attachFollowerRaft(t, store)

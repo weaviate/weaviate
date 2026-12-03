@@ -1317,7 +1317,6 @@ func (fx *doubleFaultFixture) requirePhasesRefused(t *testing.T, shard *Shard, w
 	require.False(t, rec.FlipDecided(), "nothing flipped")
 }
 
-// unitTask is the fixture's task, holding its one unit on the fixture's shard.
 func (fx *doubleFaultFixture) unitTask() *distributedtask.Task {
 	unitID := fx.subject.Key.UnitID
 	return &distributedtask.Task{TaskDescriptor: fx.desc, Units: map[string]*distributedtask.Unit{
@@ -1597,7 +1596,6 @@ func restoreSwappingTask(t *testing.T, mgr *distributedtask.Manager, desc distri
 	})
 }
 
-// restoreTask makes task the only task mgr holds.
 func restoreTask(t *testing.T, mgr *distributedtask.Manager, task *distributedtask.Task) {
 	t.Helper()
 	snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {task.Namespace: {task}}})

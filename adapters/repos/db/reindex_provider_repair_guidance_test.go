@@ -378,7 +378,6 @@ func TestHasLocalPostMergeStateReadsEachShardsRecordsOnce(t *testing.T) {
 		"one read for the one shard the units name, whatever the property count")
 }
 
-// shardTask holds one unit on each of shards.
 func shardTask(shards ...string) *distributedtask.Task {
 	task := &distributedtask.Task{Units: map[string]*distributedtask.Unit{}}
 	for i, shard := range shards {

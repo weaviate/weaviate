@@ -25,7 +25,6 @@ import (
 // a statement about what this package treats as a live reindex, and the
 // transport layer only snapshots it.
 
-// gateTaskOnC is a reindex task on collection C, in status, with one unit on shard-1.
 func gateTaskOnC(t *testing.T, status distributedtask.TaskStatus) *distributedtask.Task {
 	t.Helper()
 	raw, err := json.Marshal(ReindexTaskPayload{MigrationType: ReindexTypeEnableFilterable, Collection: "C", Properties: []string{"foo"}})
