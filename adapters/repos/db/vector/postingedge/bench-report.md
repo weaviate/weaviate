@@ -8007,7 +8007,7 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 
 **Archivo:** `testdata/bench/runaway/out/g10m-all-160.{json,log}` y `reach/g10m-ef160-over1147-far.log`. El fichero crudo de cargas por búsqueda (160 MB) queda en `pe-work/runaway/out-night/`.
 
-**Qué tienen en común las 28** (3 de diciembre, de 07:15 a 08:20, sin cronometrar; lo pesado esperó a que acabara el diagnóstico; análisis de un subagente; escrito a las 08:26). Dos propiedades juntas. Cada una sola es común; juntas son raras: las tienen 27 de las 28, frente a 5 de 1 000 filas tomadas al azar.
+**Qué tienen en común las 28** (3 de diciembre, de 07:15 a 08:20, sin cronometrar; lo pesado esperó a que acabara el diagnóstico; análisis de un subagente; escrito a las 08:24). Dos propiedades juntas. Cada una sola es común; juntas son raras: las tienen 27 de las 28, frente a 5 de 1 000 filas tomadas al azar.
 1. **El código de ruta de 512 bits subestima las distancias de sus vecinos:** −0.0125 de mediana (rangos 160 a 999), un σ de ese código. El de escaneo de 768 bits no tiene sesgo con esos mismos vectores (−0.0004).
    - **La causa es el truncado a 512 de las 768 dimensiones rotadas,** no la cuantización a 1 bit: el sesgo calculado solo con el truncado coincide con el medido (r = 0.97, pendiente 1.00).
    - **Depende de la dirección de la consulta.** Estas tienen más energía de la normal en las dimensiones que se quedan: 0.726, frente a 0.664 de media sobre los 10M.
