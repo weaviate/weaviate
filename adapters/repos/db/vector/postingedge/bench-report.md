@@ -10308,6 +10308,19 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 
 **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-locks-r2/`.
 
+**Enmienda 2: el binario del control a)** (3 de diciembre, escrita a las 12:56, antes de lanzarlo). `heal1m/diag/postingedge-locks1.test`, de `c4868d3ab7`, en la rama local `local/posting-locks-night4-stripes`, que sale de `bb5121c49b`.
+- **Lleva el interruptor `PE_HEAL_STRIPES`** (`5ca06fbd29`): el número de franjas pasa a ser una variable. Con 1, un lector de cualquier posting espera a cualquier apply. El test de los bloques disjuntos lo comprueba en las dos posiciones.
+- **Lleva además un contador** (`c4868d3ab7`): las listas que un apply escribe sobre un cambio que no vio (`applyListsChanged`), de las comparadas (`applyListsChecked`). Si no es 0, son actualizaciones perdidas.
+  - Le añade al apply una búsqueda en un mapa por lista escrita. Es un coste pequeño, y lo digo al compararlo con b).
+- **La prueba en pequeño se hizo a mano:** el guion se negó porque el disco tenía 15 GiB. Con una franja:
+  - el crecimiento pasa en 177 s, frente a los 92 s de la de 4 096 franjas;
+  - los puntos pasan;
+  - el contador da 0 de 52 002 listas cambiadas.
+- **Las dos preguntas de código** (lectura del subagente, con `file:line` en su informe):
+  - **Actualizaciones perdidas:** no encuentra ningún camino por el que un apply pierda una sin que se detecte. Las listas propias del bloque las valida `stale()` (`listSeq`, `removedSeq`, posting retirado) al aplicar. El apply del sanado no escribe aristas inversas fuera de su bloque. Las filas escritas por el presupuesto de lo pendiente conservan el contenido. Los inserts, la limpieza y el refresco suben `listSeq` y validan sus planes.
+  - **La validación por `listSeq`:** se hace en el mismo apply que escribe, pero antes de tomar las franjas. Desde la comprobación hasta la escritura, el apply tiene `writeMu` y `p.mu` en lectura, y todo escritor de listas toma `writeMu` o `p.mu` en exclusiva. Ningún escritor toma solo franjas: las franjas solo apartan a los lectores. Por eso entre la comprobación y la escritura no entra nada.
+- **Antes de lanzarlo,** la caché de Go borrada a las 12:56:01: quedan 20 GiB.
+
 **Paso 5, hecho: el arreglo de la compleción, en `feat/posting-edge-heal`** (3 de diciembre, subagente, sin cronometrar; compiló solo con la Mac libre de medidas; escrito a las 12:53).
 - **Faltaba allí.** Se portaron el rojo `573513251d` como `0bbb8f1c2d` y el arreglo `3a9e435546` como `e882630291`, los dos de `local/heal-arm256`. Entraron sin cambios.
 - **No se portó la versión de la rama de la noche** (`979275a9ce`), porque además mueve la precarga del arreglo 1, que esta rama no tiene.
