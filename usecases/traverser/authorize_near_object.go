@@ -65,8 +65,13 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 // back to the alias-resolved name. The read does not resolve aliases, so such
 // a beacon fails with not found or forbidden.
 func (t *Traverser) beaconReadClass(beaconClass string) string {
+	id := strings.ToLower(beaconClass)
+	// Class names differing only in case cannot coexist, so a direct hit is the
+	// class the scan below would find, without copying the schema.
+	if c := t.schemaGetter.ReadOnlyClass(schema.UppercaseClassName(beaconClass)); c != nil && strings.ToLower(c.Class) == id {
+		return c.Class
+	}
 	if s := t.schemaGetter.GetSchemaSkipAuth(); s.Objects != nil {
-		id := strings.ToLower(beaconClass)
 		for _, class := range s.Objects.Classes {
 			if class != nil && strings.ToLower(class.Class) == id {
 				return class.Class

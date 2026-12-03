@@ -151,6 +151,21 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			expectResources: []string{authorization.Objects("Papers", "")},
 		},
 		{
+			name:            "cross-collection beacon with a lowercase first letter finds the class without copying the schema",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/papers/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books", "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+			skipsSchemaRead: true,
+		},
+		{
+			name:            "cross-collection beacon in other casing resolves through the schema scan",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/PAPERS/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books", "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+		},
+		{
 			name:            "beacon class lowercasing to a class name via U+0130 is authorized against that class",
 			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Invoİce/" + anchorID.String()},
 			className:       "Books",
