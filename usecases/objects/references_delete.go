@@ -194,7 +194,8 @@ func (m *Manager) DeleteObjectReference(ctx context.Context, principal *models.P
 		}
 	}
 
-	vectors, multiVectors, err := dto.GetVectors(res.Vectors)
+	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
+	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 	if err != nil {
 		return &Error{"repo.putobject", StatusInternalServerError, fmt.Errorf("cannot get vectors: %w", err)}
 	}

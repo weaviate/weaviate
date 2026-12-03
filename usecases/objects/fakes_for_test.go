@@ -250,6 +250,13 @@ func (f *fakeSchemaManager) EnsureTenantActiveForWrite(ctx context.Context, clas
 type fakeObjectFinder struct {
 	mock.Mock
 	CapturedSchemaVersion uint64
+	CapturedPuts          []capturedPut
+}
+
+type capturedPut struct {
+	object       *models.Object
+	vectors      map[string][]float32
+	multiVectors map[string][][]float32
 }
 
 func (f *fakeObjectFinder) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
@@ -329,6 +336,7 @@ func (f *fakeObjectFinder) PutObject(ctx context.Context, concept *models.Object
 	vectors map[string][]float32, multiVectors map[string][][]float32, repl *additional.ReplicationProperties, schemaVersion uint64,
 ) error {
 	f.CapturedSchemaVersion = schemaVersion
+	f.CapturedPuts = append(f.CapturedPuts, capturedPut{object: concept, vectors: vectors, multiVectors: multiVectors})
 	args := f.Called(concept, vector)
 	return args.Error(0)
 }

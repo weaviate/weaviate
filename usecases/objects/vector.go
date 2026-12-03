@@ -14,6 +14,7 @@ package objects
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/go-openapi/strfmt"
@@ -50,13 +51,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 			return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
 		}
 
-		// A mid-drop named vector is still stored, but PutObject rejects it.
-		for name, cfg := range class.VectorConfig {
-			if modelsext.IsVectorIndexDropped(cfg) {
-				delete(obj.Vectors, name)
-			}
-		}
-
+		obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 		vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 		if err != nil {
 			return fmt.Errorf("put object: cannot get vectors: %w", err)
@@ -71,6 +66,27 @@ func (m *Manager) updateRefVector(ctx context.Context,
 
 	// nothing to do
 	return nil
+}
+
+// withoutDroppedVectors returns vectors without the named vectors whose index
+// is mid-drop. A read still returns them until the background strip finishes,
+// but PutObject rejects any object carrying one, so a read-modify-write must
+// leave them out. The input map is not modified.
+func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+	var kept models.Vectors
+	for name, cfg := range class.VectorConfig {
+		if _, ok := vectors[name]; !ok || !modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		if kept == nil {
+			kept = maps.Clone(vectors)
+		}
+		delete(kept, name)
+	}
+	if kept == nil {
+		return vectors
+	}
+	return kept
 }
 
 // findObjectFor returns the lookup that vectorizing an object of sourceClass
