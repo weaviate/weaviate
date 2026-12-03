@@ -12,6 +12,7 @@
 package raftauth
 
 import (
+	"context"
 	"crypto/rand"
 	"net"
 	"os"
@@ -166,6 +167,34 @@ weaviate_raft_auth_handshake_failures_total{port="raft-tcp",reason="legacy"} 1
 weaviate_raft_auth_level{kind="agreed"} 2
 weaviate_raft_auth_level{kind="working"} 2
 `)))
+	})
+
+	t.Run("a guard with no secret registers no metric and every method is safe to call", func(t *testing.T) {
+		reg := prometheus.NewPedanticRegistry()
+		logger, _ := logrustest.NewNullLogger()
+		g := NewGuard("", "", 2, reg, logger)
+
+		require.False(t, g.Enabled())
+		g.Seed(1)
+		g.Raise(2)
+		require.Equal(t, uint32(2), g.Agreed())
+		require.Equal(t, uint32(2), g.Working())
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer lis.Close()
+		_, err = g.Probe(context.Background(), lis.Addr().String())
+		require.ErrorIs(t, err, errNoSecret)
+		_, accErr := pipe(func(c net.Conn) error { _, err := c.Write(magicM1); return err }, acceptWith(g, portRPC))
+		require.ErrorIs(t, accErr, errNoSecret)
+		c, p := net.Pipe()
+		defer p.Close()
+		_, ok := g.track(c)
+		require.False(t, ok, "track refuses at working level 2")
+		c.Close()
+
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		require.Empty(t, families)
 	})
 
 	t.Run("NewGuard draws nonces from crypto/rand", func(t *testing.T) {

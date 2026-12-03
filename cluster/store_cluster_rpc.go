@@ -12,6 +12,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,11 +38,52 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	}
 
 	rID, rAddr := raft.ServerID(id), raft.ServerAddress(addr)
-
-	if !voter {
-		return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
+	add := func() error {
+		if !voter {
+			return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
+		}
+		return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
 	}
-	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
+	if !st.authGuard.Enabled() {
+		return add()
+	}
+
+	// This is the raft auth join gate. Holding authMu stops the level
+	// proposer from probing or proposing while this join is in progress.
+	// Waiting for the FSM to catch up stops a new leader from judging the
+	// joiner on state it has not applied yet.
+	st.authMu.Lock()
+	defer st.authMu.Unlock()
+	if err := st.waitLeaderFSMCaughtUp(); err != nil {
+		return err
+	}
+	agreed := st.authGuard.Agreed()
+	reported := agreed
+	if st.authGuard.Working() >= 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
+		level, err := st.probeAuth(ctx, addr)
+		cancel()
+		if err != nil {
+			st.log.WithFields(logrus.Fields{
+				"action":  "raft_auth_join",
+				"id":      id,
+				"address": addr,
+			}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %v", id, addr, err)
+			return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", id, addr, err)
+		}
+		reported = level
+	}
+	if err := add(); err != nil {
+		return err
+	}
+	// Propose the agreed level again, so a joiner below it receives the level
+	// in a new log entry. The other nodes apply the repeat as a no-op.
+	if reported < agreed {
+		if err := st.proposeAuthLevel(agreed); err != nil {
+			return fmt.Errorf("propose raft auth level %d again after node %s joined: %w", agreed, id, err)
+		}
+	}
+	return nil
 }
 
 // Remove removes this peer from the cluster

@@ -29,6 +29,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
@@ -72,6 +73,9 @@ type Server struct {
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
+	// authGuard enforces raft auth on the server's connections when it holds
+	// a secret. A nil guard is disabled.
+	authGuard *raftauth.Guard
 }
 
 // NewServer returns the Server implementing the RPC interface for RAFT peers management and execute/query commands.
@@ -84,6 +88,7 @@ func NewServer(
 	grpcMessageMaxSize int,
 	sentryEnabled bool,
 	metrics *monitoring.GRPCServerMetrics,
+	authGuard *raftauth.Guard,
 	log *logrus.Logger,
 ) *Server {
 	return &Server{
@@ -94,7 +99,14 @@ func NewServer(
 		grpcMessageMaxSize: grpcMessageMaxSize,
 		sentryEnabled:      sentryEnabled,
 		metrics:            metrics,
+		authGuard:          authGuard,
 	}
+}
+
+// raftAuthEnabled reports whether guard holds a raft auth secret. A nil guard
+// is disabled.
+func raftAuthEnabled(guard *raftauth.Guard) bool {
+	return guard != nil && guard.Enabled()
 }
 
 // JoinPeer will notify the RAFT cluster that a new peer is joining the cluster.
@@ -170,6 +182,9 @@ func (s *Server) Open() error {
 
 	var options []grpc.ServerOption
 	options = append(options, grpc.MaxRecvMsgSize(s.grpcMessageMaxSize))
+	if raftAuthEnabled(s.authGuard) {
+		options = append(options, grpc.Creds(raftauth.ServerCredentials(s.authGuard)))
+	}
 	if s.sentryEnabled {
 		options = append(options,
 			grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(

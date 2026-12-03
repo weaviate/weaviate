@@ -259,6 +259,19 @@ func TestStreamLayer(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond)
 	})
 
+	t.Run("NewTransport on an unspecified bind address needs an advertise address", func(t *testing.T) {
+		logger, _ := logrustest.NewNullLogger()
+		g := newTestGuard(t, 2, 0, s1)
+
+		_, err := NewTransport(g, "0.0.0.0:0", nil, nil, 2, time.Second, logger)
+		require.ErrorIs(t, err, errNotAdvertisable)
+
+		trans, err := NewTransport(g, "0.0.0.0:0", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8300}, nil, 2, time.Second, logger)
+		require.NoError(t, err)
+		require.Equal(t, raft.ServerAddress("127.0.0.1:8300"), trans.LocalAddr())
+		trans.Close()
+	})
+
 	t.Run("Dial works after Close", func(t *testing.T) {
 		addr := newTestTransport(t, newTestGuard(t, 2, 0, s1)).LocalAddr()
 		logger, _ := logrustest.NewNullLogger()

@@ -14,6 +14,8 @@ package raftauth
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -83,8 +85,13 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	rawConn.Close()
 	// A plain dialer bypasses grpc's proxy and keepalive dialer.
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", rawConn.RemoteAddr().String())
+	raw, err := d.DialContext(ctx, "tcp", rawConn.RemoteAddr().String())
 	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := awaitFirstByte(ctx, raw)
+	if err != nil {
+		raw.Close()
 		return nil, nil, err
 	}
 	tc, ok := c.guard.track(conn)
@@ -93,6 +100,26 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 		return nil, nil, errLegacyRefused
 	}
 	return tc, authInfo(), nil
+}
+
+// awaitFirstByte reads the server's first byte on a plaintext redial, then
+// clears the conn's deadline. The read fails after handshakeTimeout, or at
+// ctx's deadline if that comes first. It returns conn with that byte put back.
+// Without this read, grpc would wait for the server preface with no deadline.
+// An old grpc server sends its SETTINGS frame before it reads anything, so a
+// working old peer always passes.
+func awaitFirstByte(ctx context.Context, conn net.Conn) (net.Conn, error) {
+	deadline := time.Now().Add(handshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn.SetDeadline(deadline)
+	head := make([]byte, 1)
+	if _, err := io.ReadFull(conn, head); err != nil {
+		return nil, fmt.Errorf("raft auth: read first byte after plaintext redial: %w", err)
+	}
+	conn.SetDeadline(time.Time{})
+	return &prefixConn{Conn: conn, prefix: head}, nil
 }
 
 func (c *transportCredentials) Info() credentials.ProtocolInfo {

@@ -174,6 +174,12 @@ func (s *Raft) ClusterID() string {
 	return s.store.ClusterID()
 }
 
+// RaftAuth returns the agreed and working raft auth levels, the cap from
+// RAFT_AUTH_MAX_LEVEL, and whether a raft auth secret is set.
+func (s *Raft) RaftAuth() (agreed, working, maxLevel uint32, enabled bool) {
+	return s.store.RaftAuth()
+}
+
 // ForceSnapshot triggers an immediate RAFT snapshot. See Store.ForceSnapshot.
 func (s *Raft) ForceSnapshot() error {
 	return s.store.ForceSnapshot()

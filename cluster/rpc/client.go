@@ -23,6 +23,7 @@ import (
 	grpc_sentry "github.com/johnbellone/grpc-middleware-sentry"
 	"github.com/sirupsen/logrus"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
@@ -34,6 +35,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -126,6 +128,10 @@ type Client struct {
 
 	// logger is the logger to log client warns etc.
 	logger *logrus.Logger
+
+	// authGuard runs the raft auth handshake on every dial when it holds a
+	// secret. A nil guard is disabled.
+	authGuard *raftauth.Guard
 }
 
 // leaderConn is a connection to one leader address. On a leader change it is closed only after its in-flight RPCs
@@ -137,13 +143,23 @@ type leaderConn struct {
 }
 
 // NewClient returns a Client using the rpcAddressResolver to resolve raft nodes and configured with rpcMessageMaxSize
-func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, sentryEnabled bool, logger *logrus.Logger) *Client {
+func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, sentryEnabled bool, authGuard *raftauth.Guard, logger *logrus.Logger) *Client {
 	return &Client{
 		addrResolver:      r,
 		rpcMessageMaxSize: rpcMessageMaxSize,
 		sentryEnabled:     sentryEnabled,
 		logger:            logger,
+		authGuard:         authGuard,
 	}
+}
+
+// transportCredentials returns the raft auth credentials when the guard holds
+// a secret, and insecure credentials otherwise.
+func (cl *Client) transportCredentials() credentials.TransportCredentials {
+	if raftAuthEnabled(cl.authGuard) {
+		return raftauth.ClientCredentials(cl.authGuard)
+	}
+	return insecure.NewCredentials()
 }
 
 // Join will contact the node at leaderRaftAddr and try to join this node to the cluster leaded by leaderRaftAddress using req
@@ -179,7 +195,7 @@ func (cl *Client) Notify(ctx context.Context, remoteAddr string, req *cmd.Notify
 	}
 
 	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(cl.transportCredentials()),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 	}
 	if cl.sentryEnabled {
@@ -284,7 +300,7 @@ func (cl *Client) dial(leaderRaftAddr string) (*grpc.ClientConn, error) {
 	}
 
 	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(cl.transportCredentials()),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(cl.rpcMessageMaxSize)),
 	}

@@ -39,4 +39,6 @@ type Snapshot struct {
 	Namespaces []byte `json:"namespaces,omitempty"`
 	// ClusterID is the stable UUID committed once per cluster lifetime.
 	ClusterID string `json:"cluster_id,omitempty"`
+	// RaftAuthLevel is the agreed raft auth level. A restore only raises it.
+	RaftAuthLevel uint32 `json:"raft_auth_level,omitempty"`
 }

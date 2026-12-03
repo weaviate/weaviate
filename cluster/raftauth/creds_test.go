@@ -114,6 +114,49 @@ func TestTransportCredentials(t *testing.T) {
 		require.Equal(t, 0, tracked(client))
 	})
 
+	t.Run("a fallback redial whose server sends nothing for 3 seconds is an error", func(t *testing.T) {
+		done := make(chan struct{})
+		t.Cleanup(func() { close(done) })
+		// The redialled server stays silent, then closes after twice the
+		// handshake timeout. A read with no deadline would wait for that close
+		// and return EOF.
+		addr := startFallbackServer(t, func(net.Conn) {
+			select {
+			case <-done:
+			case <-time.After(2 * handshakeTimeout):
+			}
+		})
+		client := newTestGuard(t, 2, 0, s1)
+
+		start := time.Now()
+		_, err := clientHandshake(t, client, addr, 10*time.Second)
+		elapsed := time.Since(start)
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		require.GreaterOrEqual(t, elapsed, handshakeTimeout)
+		require.Less(t, elapsed, handshakeTimeout+2*time.Second, "the handshake deadline, not the 10 s context, ended it")
+		require.Equal(t, 0, tracked(client))
+	})
+
+	t.Run("a fallback redial replays the server's first byte and clears its deadline", func(t *testing.T) {
+		addr := startFallbackServer(t, func(c net.Conn) {
+			c.Write([]byte("X"))
+			// The second byte arrives after the handshake deadline would
+			// have passed.
+			time.Sleep(handshakeTimeout + time.Second)
+			c.Write([]byte("Y"))
+			io.Copy(io.Discard, c)
+		})
+		client := newTestGuard(t, 2, 0, s1)
+
+		conn, err := clientHandshake(t, client, addr, 10*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 1, tracked(client))
+		got := make([]byte, 2)
+		_, err = io.ReadFull(conn, got)
+		require.NoError(t, err, "the read after the handshake deadline succeeds")
+		require.Equal(t, "XY", string(got))
+	})
+
 	for name, dial := range map[string]func(net.Conn) error{
 		"a handshake client": dialWith(newTestGuard(t, 2, 0, s1), channelRPC, nil),
 		"a legacy client":    func(c net.Conn) error { _, err := c.Write([]byte("PRI ")); return err },
@@ -164,6 +207,34 @@ func startGRPC(t *testing.T, creds credentials.TransportCredentials) string {
 	healthpb.RegisterHealthServer(srv, health.NewServer())
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
+	return lis.Addr().String()
+}
+
+// startFallbackServer acts as an old grpc server. It answers the first
+// connection (the client's M1) with a SETTINGS frame. It hands the second
+// connection (the client's plaintext redial) to redial. It returns the
+// listen address.
+func startFallbackServer(t *testing.T, redial func(net.Conn)) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { lis.Close() })
+	go func() {
+		first, err := lis.Accept()
+		if err != nil {
+			return
+		}
+		defer first.Close()
+		if err := replySettings(first); err != nil {
+			return
+		}
+		second, err := lis.Accept()
+		if err != nil {
+			return
+		}
+		defer second.Close()
+		redial(second)
+	}()
 	return lis.Addr().String()
 }
 

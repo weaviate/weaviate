@@ -74,7 +74,9 @@ type Guard struct {
 }
 
 // NewGuard returns a Guard holding the non-empty secrets, primary first, with
-// maxLevel capping the working level. It registers its metrics on reg.
+// maxLevel capping the working level. It registers its metrics on reg only
+// when a secret is set, so a node with no secret exposes no raft auth metric.
+// Every method is safe to call on a guard with no secret.
 func NewGuard(primary, secondary string, maxLevel uint32, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
 		maxLevel: maxLevel,
@@ -86,6 +88,9 @@ func NewGuard(primary, secondary string, maxLevel uint32, reg prometheus.Registe
 		if s != "" {
 			g.keys = append(g.keys, newKey(s))
 		}
+	}
+	if !g.Enabled() {
+		reg = nil
 	}
 	r := promauto.With(reg)
 	g.failures = r.NewCounterVec(prometheus.CounterOpts{
