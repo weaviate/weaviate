@@ -47,7 +47,7 @@ func (s *Shard) aggregate(ctx context.Context, view *shardView, params aggregati
 		vectorIndex = idx
 	}
 
-	return aggregator.New(view, params, s.index.getSchema, s.propertyIndicesSnapshot(), s.index.classSearcher,
+	return aggregator.New(view, params, viewSchema{s.index.getSchema, view}, s.propertyIndicesSnapshot(), s.index.classSearcher,
 		s.index.getStopwordProvider(), s.versioner.Version(), vectorIndex, s.index.logger, s.GetPropertyLengthTracker(),
 		s.tenant(), s.index.Config.QueryNestedRefLimit, s.bitmapFactory, modules, s.index.Config.QueryHybridMaximumResults).
 		WithBatchedContainsEnabled(s.index.Config.QueryBatchedContainsEnabled).

@@ -296,7 +296,7 @@ func (s *Shard) resolveAndCollectUUIDs(ctx context.Context, view *shardView, fil
 ) (pass findUUIDsPass, err error) {
 	resolveStart := time.Now()
 
-	searcher := inverted.NewSearcher(s.index.logger, view, s.index.getSchema.ReadOnlyClass,
+	searcher := inverted.NewSearcher(s.index.logger, view, view.readOnlyClass,
 		s.propertyIndicesSnapshot(), s.index.classSearcher, s.index.getStopwordProvider(), s.versioner.version,
 		s.tenant(), s.index.Config.QueryNestedRefLimit, s.bitmapFactory).
 		WithBatchedContainsEnabled(s.index.Config.QueryBatchedContainsEnabled)

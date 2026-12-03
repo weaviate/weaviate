@@ -624,7 +624,7 @@ func (s *Shard) ObjectSearch(ctx context.Context, limit int, filters *filters.Lo
 
 		if filters != nil {
 			filterDocIds, err = inverted.NewSearcher(s.index.logger, view,
-				s.index.getSchema.ReadOnlyClass, s.propertyIndicesSnapshot(),
+				view.readOnlyClass, s.propertyIndicesSnapshot(),
 				s.index.classSearcher, s.index.getStopwordProvider(), s.versioner.Version(),
 				s.tenant(), s.index.Config.QueryNestedRefLimit, s.bitmapFactory).
 				WithBatchedContainsEnabled(s.index.Config.QueryBatchedContainsEnabled).
@@ -640,7 +640,7 @@ func (s *Shard) ObjectSearch(ctx context.Context, limit int, filters *filters.Lo
 		bm25Config := s.index.GetInvertedIndexConfig().BM25
 		logger := s.index.logger.WithFields(logrus.Fields{"class": s.index.Config.ClassName, "shard": s.name})
 		bm25searcher := inverted.NewBM25Searcher(bm25Config, view,
-			s.index.getSchema.ReadOnlyClass, s.index.classSearcher, s.index.getStopwordProvider(),
+			view.readOnlyClass, s.index.classSearcher, s.index.getStopwordProvider(),
 			s.GetPropertyLengthTracker(), logger, s.versioner.Version())
 		bm25objs, bm25count, err = bm25searcher.BM25F(ctx, filterDocIds, className, limit, *keywordRanking, additional)
 		if err != nil {
@@ -655,7 +655,7 @@ func (s *Shard) ObjectSearch(ctx context.Context, limit int, filters *filters.Lo
 			cursor, additional, s.index.Config.ClassName)
 		return objs, nil, err
 	}
-	objs, err := inverted.NewSearcher(s.index.logger, view, s.index.getSchema.ReadOnlyClass,
+	objs, err := inverted.NewSearcher(s.index.logger, view, view.readOnlyClass,
 		s.propertyIndicesSnapshot(), s.index.classSearcher, s.index.getStopwordProvider(), s.versioner.Version(),
 		s.tenant(), s.index.Config.QueryNestedRefLimit, s.bitmapFactory).
 		WithBatchedContainsEnabled(s.index.Config.QueryBatchedContainsEnabled).
@@ -1006,7 +1006,7 @@ func (s *Shard) cursorObjectList(ctx context.Context, c *filters.Cursor,
 func (s *Shard) sortedObjectList(ctx context.Context, view *shardView, limit int, sort []filters.Sort,
 	className schema.ClassName,
 ) ([]uint64, error) {
-	lsmSorter, err := sorter.NewLSMSorter(view, s.index.getSchema.ReadOnlyClass,
+	lsmSorter, err := sorter.NewLSMSorter(view, view.readOnlyClass,
 		className, s.index.Config.InvertedSorterDisabled)
 	if err != nil {
 		return nil, errors.Wrap(err, "sort object list")
@@ -1021,7 +1021,7 @@ func (s *Shard) sortedObjectList(ctx context.Context, view *shardView, limit int
 func (s *Shard) sortDocIDsAndDists(ctx context.Context, view *shardView, limit int, sort []filters.Sort,
 	className schema.ClassName, docIDs []uint64, dists []float32,
 ) ([]uint64, []float32, error) {
-	lsmSorter, err := sorter.NewLSMSorter(view, s.index.getSchema.ReadOnlyClass,
+	lsmSorter, err := sorter.NewLSMSorter(view, view.readOnlyClass,
 		className, s.index.Config.InvertedSorterDisabled)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "sort objects with distances")
@@ -1036,7 +1036,7 @@ func (s *Shard) sortDocIDsAndDists(ctx context.Context, view *shardView, limit i
 func (s *Shard) buildAllowList(ctx context.Context, view *shardView, filters *filters.LocalFilter,
 	addl additional.Properties,
 ) (helpers.AllowList, error) {
-	list, err := inverted.NewSearcher(s.index.logger, view, s.index.getSchema.ReadOnlyClass,
+	list, err := inverted.NewSearcher(s.index.logger, view, view.readOnlyClass,
 		s.propertyIndicesSnapshot(), s.index.classSearcher, s.index.getStopwordProvider(), s.versioner.Version(),
 		s.tenant(), s.index.Config.QueryNestedRefLimit, s.bitmapFactory).
 		WithBatchedContainsEnabled(s.index.Config.QueryBatchedContainsEnabled).

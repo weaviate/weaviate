@@ -95,7 +95,7 @@ func (s *Shard) AnalyzeObject(object *storobj.Object) ([]inverted.Property, []in
 
 func (s *Shard) analyzeObjectInView(object *storobj.Object, v *shardView,
 ) ([]inverted.Property, []inverted.NilProperty, []inverted.NestedProperty, error) {
-	c := s.index.getSchema.ReadOnlyClass(object.Class().String())
+	c := v.readOnlyClass(object.Class().String())
 	if c == nil {
 		return nil, nil, nil, fmt.Errorf("could not find class %s in schema", object.Class().String())
 	}
@@ -103,15 +103,7 @@ func (s *Shard) analyzeObjectInView(object *storobj.Object, v *shardView,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	props := c.Properties
-	if len(v.props) > 0 {
-		props = make([]*models.Property, len(c.Properties))
-		for i, p := range c.Properties {
-			pv, governed := v.props[p.Name]
-			props[i] = viewProperty(p, pv, governed)
-		}
-	}
 	analyzer := inverted.NewAnalyzer(v.FallbackToSearchable, object.Class().String())
-	out, nestedProps, err := analyzer.Object(schemaMap, props, object.ID())
+	out, nestedProps, err := analyzer.Object(schemaMap, c.Properties, object.ID())
 	return out, nilProps, nestedProps, err
 }

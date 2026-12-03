@@ -845,38 +845,57 @@ func (n *genNode) filter(prop string, value any, dt schema.DataType, op filters.
 	}}
 }
 
-func (n *genNode) count(shard string, f *filters.LocalFilter) int {
-	n.c.t.Helper()
-	s := n.shard(shard)
+func (n *genNode) tryCount(s *Shard, f *filters.LocalFilter) (int, error) {
 	v := s.acquireView()
 	defer v.release()
 	list, err := s.buildAllowList(n.c.ctx, v, f, additional.Properties{})
-	require.NoError(n.c.t, err)
+	if err != nil {
+		return 0, err
+	}
 	defer list.Close()
-	return list.Len()
+	return list.Len(), nil
+}
+
+func (n *genNode) count(shard string, f *filters.LocalFilter) int {
+	n.c.t.Helper()
+	got, err := n.tryCount(n.shard(shard), f)
+	require.NoError(n.c.t, err)
+	return got
+}
+
+func (n *genNode) tryBM25(s *Shard, query string) (int, error) {
+	objs, _, err := s.ObjectSearch(n.c.ctx, 100000, nil,
+		&searchparams.KeywordRanking{Type: "bm25", Query: query, Properties: []string{genProp}}, nil, nil,
+		additional.Properties{}, nil)
+	return len(objs), err
 }
 
 func (n *genNode) bm25(shard, query string) int {
 	n.c.t.Helper()
-	objs, _, err := n.shard(shard).ObjectSearch(n.c.ctx, 100000, nil,
-		&searchparams.KeywordRanking{Type: "bm25", Query: query, Properties: []string{genProp}}, nil, nil,
-		additional.Properties{}, nil)
+	got, err := n.tryBM25(n.shard(shard), query)
 	require.NoError(n.c.t, err)
-	return len(objs)
+	return got
 }
 
 type genReads struct{ filterHello, filterValue, bm25Hello, numBelow3 int }
+
+func (n *genNode) tryReads(s *Shard) (genReads, error) {
+	var r genReads
+	var errs [4]error
+	r.filterHello, errs[0] = n.tryCount(s, n.filter(genProp, "hello", schema.DataTypeText, filters.OperatorEqual))
+	r.filterValue, errs[1] = n.tryCount(s, n.filter(genProp, genValue, schema.DataTypeText, filters.OperatorEqual))
+	r.bm25Hello, errs[2] = n.tryBM25(s, "hello")
+	r.numBelow3, errs[3] = n.tryCount(s, n.filter(genNum, 3, schema.DataTypeInt, filters.OperatorLessThan))
+	return r, errors.Join(errs[:]...)
+}
 
 func (c *genCluster) reads(shard string, msg string) []genReads {
 	c.t.Helper()
 	var out []genReads
 	for _, n := range c.nodes {
-		out = append(out, genReads{
-			filterHello: n.count(shard, n.filter(genProp, "hello", schema.DataTypeText, filters.OperatorEqual)),
-			filterValue: n.count(shard, n.filter(genProp, genValue, schema.DataTypeText, filters.OperatorEqual)),
-			bm25Hello:   n.bm25(shard, "hello"),
-			numBelow3:   n.count(shard, n.filter(genNum, 3, schema.DataTypeInt, filters.OperatorLessThan)),
-		})
+		r, err := n.tryReads(n.shard(shard))
+		require.NoError(c.t, err, "%s: %s on %s", msg, shard, n.name)
+		out = append(out, r)
 	}
 	return out
 }

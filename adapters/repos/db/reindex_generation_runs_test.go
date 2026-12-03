@@ -13,8 +13,10 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -694,5 +696,123 @@ func TestReindexGenerationRuns_SingleTenantCollection(t *testing.T) {
 				c.waitGone(id)
 			}
 		})
+	}
+}
+
+func (r genReads) values() [4]int {
+	return [4]int{r.filterHello, r.filterValue, r.bm25Hello, r.numBelow3}
+}
+
+// readContinuously queries every node until stopped. A query fails the check when it errors, gives
+// neither the old nor the new answer, or gives the old answer after that node gave the new one.
+func (c *genCluster) readContinuously(shards []string, old, new genReads) (stop func() (problems []string, rounds int)) {
+	c.mu.Lock()
+	nodes := slices.Clone(c.nodes)
+	c.mu.Unlock()
+	done, result := make(chan struct{}), make(chan []string, 1)
+	var rounds int
+	go func() {
+		var problems []string
+		report := func(format string, args ...any) {
+			if len(problems) < 10 {
+				problems = append(problems, fmt.Sprintf(format, args...))
+			}
+		}
+		served := map[string]bool{}
+		for ; ; rounds++ {
+			select {
+			case <-done:
+				result <- problems
+				return
+			default:
+			}
+			for _, n := range nodes {
+				for _, shard := range shards {
+					s, err := unwrapShard(c.ctx, n.index().shards.Load(shard))
+					if err != nil {
+						report("%s %s: %v", n.name, shard, err)
+						continue
+					}
+					got, err := n.tryReads(s)
+					if err != nil {
+						report("%s %s: %v", n.name, shard, err)
+						continue
+					}
+					for i, v := range got.values() {
+						key := fmt.Sprint(n.name, shard, i)
+						switch o, w := old.values()[i], new.values()[i]; {
+						case v == w:
+							served[key] = true
+						case v != o:
+							report("%s %s query %d: %d, neither old %d nor new %d", n.name, shard, i, v, o, w)
+						case served[key]:
+							report("%s %s query %d: old answer %d after the new one", n.name, shard, i, v)
+						}
+					}
+				}
+			}
+		}
+	}()
+	return func() ([]string, int) {
+		close(done)
+		return <-result, rounds
+	}
+}
+
+func TestReindexGenerationRuns_QueriesThroughTokenizationChange(t *testing.T) {
+	c := newGenCluster(t, genDefaultOpts(), 3)
+	tenants := []string{"t1", "t2"}
+	c.addTenants(tenants...)
+	for _, tenant := range tenants {
+		c.write(tenant, 5)
+		c.requireReads(tenant, genWordReads, "before the run")
+	}
+	stop := c.readContinuously(tenants, genWordReads, genFieldReads)
+	holdT2, holdFlip := c.holdUnitsOf("t2__"), c.hold(api.ApplyRequest_TYPE_REINDEX_FLIP, nil)
+	id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
+	require.NoError(t, err)
+	c.waitSwitched(id, "t1")
+	c.waitServed("t1", genProp, 1, indexTypeFilterable, indexTypeSearchable)
+	c.requireReads("t1", genFieldReads, "t1 switched")
+	c.requireReads("t2", genWordReads, "t2 building")
+
+	// node3's view of t2 misses the switch and the flip until the lock goes.
+	lagging := c.nodes[2].shard("t2")
+	lagging.view.mu.Lock()
+	unlock := sync.OnceFunc(lagging.view.mu.Unlock)
+	t.Cleanup(unlock)
+	holdT2()
+	c.waitSwitched(id, tenants...)
+	gen1 := reindexBucketName(genProp, indexTypeFilterable, 1)
+	c.waitFor("t2 to serve generation 1 on node1 and node2", func() bool {
+		return slices.Equal(c.servedFolders("t2", genProp, indexTypeFilterable)[:2], []string{gen1, gen1})
+	})
+	holdFlip()
+	c.waitFor("the flip on every node", func() bool {
+		return !slices.ContainsFunc(c.nodes, func(n *genNode) bool {
+			return n.sr.ReadOnlyClass(c.class).Properties[0].Tokenization != models.PropertyTokenizationField
+		})
+	})
+	for _, tenant := range tenants {
+		want := []genReads{genFieldReads, genFieldReads, genFieldReads}
+		if tenant == "t2" {
+			want[2] = genWordReads
+		}
+		require.Equal(t, want, c.reads(tenant, "at the flip"), tenant)
+	}
+
+	unlock()
+	c.waitGone(id)
+	c.waitServed("t2", genProp, 1, indexTypeFilterable, indexTypeSearchable)
+	for _, tenant := range tenants {
+		c.requireReads(tenant, genFieldReads, "after the flip")
+	}
+	problems, rounds := stop()
+	t.Logf("%d query rounds", rounds)
+	require.Empty(t, problems)
+	require.Positive(t, rounds)
+	for _, tenant := range tenants {
+		c.reloadAll(tenant)
+		c.requireReads(tenant, genFieldReads, "after a reload")
 	}
 }

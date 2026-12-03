@@ -99,7 +99,7 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 	view := b.shard.acquireView()
 	defer view.release()
 	invertedMerger := inverted.NewDeltaMerger()
-	propsByName, err := b.getSchemaPropsByName()
+	propsByName, err := b.getSchemaPropsByName(view)
 	if err != nil {
 		for i := range errs {
 			errs[i] = errors.Wrap(err, "getting schema properties")
@@ -348,9 +348,9 @@ func (b *referencesBatcher) flushWALs(ctx context.Context) {
 	})
 }
 
-func (b *referencesBatcher) getSchemaPropsByName() (map[string]*models.Property, error) {
+func (b *referencesBatcher) getSchemaPropsByName(view *shardView) (map[string]*models.Property, error) {
 	idx := b.shard.Index()
-	class := idx.getSchema.ReadOnlyClass(idx.Config.ClassName.String())
+	class := view.readOnlyClass(idx.Config.ClassName.String())
 	if class == nil {
 		return nil, fmt.Errorf("could not find class %s in schema", idx.Config.ClassName)
 	}

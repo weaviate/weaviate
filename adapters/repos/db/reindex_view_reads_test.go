@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/filters"
+	entinverted "github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/searchparams"
@@ -245,6 +246,56 @@ func TestReindexViewReads(t *testing.T) {
 			fresh := f.shard.acquireView()
 			defer fresh.release()
 			require.Equal(t, tc.new, tc.query(f.shard, fresh), "a query on the new view")
+		})
+	}
+}
+
+func TestReindexViewReadsFlagsFromView(t *testing.T) {
+	filter := func(s *Shard) string {
+		return viewCount(s, textFilter(filters.OperatorEqual, "hello", "title", schema.DataTypeText))
+	}
+	bm25 := func(s *Shard) string {
+		objs, _, err := s.ObjectSearch(context.Background(), 10, nil,
+			&searchparams.KeywordRanking{Type: "bm25", Query: "hello", Properties: []string{"title"}}, nil, nil,
+			additional.Properties{}, nil)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return fmt.Sprint(len(objs))
+	}
+	on, off := true, false
+	for _, tc := range []struct {
+		mt      ReindexMigrationType
+		enable  func(p *models.Property)
+		query   func(s *Shard) string
+		missing error
+	}{
+		{
+			ReindexTypeEnableFilterable, func(p *models.Property) { p.IndexFilterable = &on }, filter,
+			entinverted.NewMissingFilterableIndexError("title"),
+		},
+		{
+			ReindexTypeEnableSearchable, func(p *models.Property) { p.IndexSearchable = &on }, bm25,
+			entinverted.NewMissingSearchableIndexError("title"),
+		},
+	} {
+		t.Run(string(tc.mt), func(t *testing.T) {
+			f := newViewFixture(t, "ViewTest", &models.Property{
+				Name: "title", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace,
+				IndexFilterable: &off, IndexSearchable: &off,
+			})
+			f.refreshTo(viewTaskState("en", 1, tc.mt, distributedtask.TaskStatusStarted, false, true))
+			for range 3 {
+				f.putTitle(testObject(f.class.Class), "hello")
+			}
+			// The flip lands before this shard's view has seen the switch.
+			types, _ := ReindexIndexTypes(tc.mt)
+			f.editTitle(tc.enable)
+			f.setLive(map[string]uint64{types[0]: 1})
+			require.Contains(t, tc.query(f.shard), tc.missing.Error())
+
+			f.refreshTo()
+			require.Equal(t, "3", tc.query(f.shard))
 		})
 	}
 }

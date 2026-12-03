@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/config"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // A retire deletes a folder only after this view and every older one are released.
@@ -181,6 +182,28 @@ func viewProperty(prop *models.Property, pv reindexPropView, ok bool) *models.Pr
 	}
 	return &q
 }
+
+// readOnlyClass lays this view's flags and tokenization over the class, so they always match its folders.
+func (v *shardView) readOnlyClass(name string) *models.Class {
+	c := v.shard.index.getSchema.ReadOnlyClass(name)
+	if c == nil || len(v.props) == 0 || name != v.shard.index.Config.ClassName.String() {
+		return c
+	}
+	out := *c
+	out.Properties = make([]*models.Property, len(c.Properties))
+	for i, p := range c.Properties {
+		pv, governed := v.props[p.Name]
+		out.Properties[i] = viewProperty(p, pv, governed)
+	}
+	return &out
+}
+
+type viewSchema struct {
+	schemaUC.SchemaGetter
+	view *shardView
+}
+
+func (s viewSchema) ReadOnlyClass(name string) *models.Class { return s.view.readOnlyClass(name) }
 
 func (s *Shard) withViewIndexes(prop *models.Property) *models.Property {
 	pv, ok := s.loadView().props[prop.Name]
