@@ -9888,7 +9888,7 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Lanzado a las 07:03:53** (`heal1m/diag/d1m.sh`, que la corta a las 09:15 si sigue).
 
-#### El diagnóstico a 1M: resultado. Reproduce la noche, y la espera de la lectura de `p.mu` la causa sobre todo el apply exclusivo de los bloques (3 de diciembre, corrida de 07:03:53 a 07:38:54, escrito a las 07:50)
+#### El diagnóstico a 1M: resultado. Reproduce la noche, y la espera de la lectura de `p.mu` la causa sobre todo el apply exclusivo de los bloques (3 de diciembre, corrida de 07:03:53 a 07:38:54, escrito a las 07:42)
 
 **La corrida reproduce la noche dentro del 1 %,** con los perfiles puestos:
 
@@ -9911,7 +9911,7 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 - **leer filas fuera del cerrojo:** 11.8 %;
 - **en total esperan un cerrojo el 53.1 % del tiempo.**
 
-**Quién causa la espera** (perfil de mutex, una desbloqueo contendido de cada diez; el retraso se carga a quien suelta el cerrojo):
+**Quién causa la espera** (perfil de mutex, un desbloqueo contendido de cada diez; el retraso se carga a quien suelta el cerrojo):
 
 | se suelta en | retraso, s | % |
 |---|---:|---:|
