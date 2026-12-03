@@ -1,0 +1,26 @@
+=== RUN   TestHeal1MPoints
+    bench_heal1m_test.go:1732: ef 10: recall 0.9130 (0.9130 against the truth, 0.9130 against the dataset), 12.37 loads a query, p50 1.37 ms, p99 8.05
+    bench_heal1m_test.go:1732: ef 20: recall 0.9441 (0.9441 against the truth, 0.9441 against the dataset), 18.28 loads a query, p50 1.73 ms, p99 10.85
+    bench_heal1m_test.go:1732: ef 40: recall 0.9678 (0.9678 against the truth, 0.9678 against the dataset), 28.16 loads a query, p50 2.48 ms, p99 15.47
+    bench_heal1m_test.go:1732: ef 30: recall 0.9588 (0.9588 against the truth, 0.9588 against the dataset), 23.41 loads a query, p50 2.18 ms, p99 12.96
+    bench_heal1m_test.go:1732: ef 25: recall 0.9527 (0.9527 against the truth, 0.9527 against the dataset), 20.87 loads a query, p50 1.92 ms, p99 13.67
+    bench_heal1m_test.go:1732: ef 22: recall 0.9477 (0.9477 against the truth, 0.9477 against the dataset), 19.35 loads a query, p50 1.82 ms, p99 11.07
+    bench_heal1m_test.go:1732: ef 23: recall 0.9489 (0.9489 against the truth, 0.9489 against the dataset), 19.84 loads a query, p50 1.80 ms, p99 11.06
+    bench_heal1m_test.go:1732: ef 24: recall 0.9509 (0.9509 against the truth, 0.9509 against the dataset), 20.27 loads a query, p50 1.92 ms, p99 11.33
+    bench_heal1m_test.go:1761: recall 0.95: ef 24, recall 0.9509, 20.27 loads a query, p50 1.92 ms, p99 11.33
+    bench_heal1m_test.go:1732: ef 10: recall 0.9130 (0.9130 against the truth, 0.9130 against the dataset), 12.37 loads a query, p50 1.31 ms, p99 7.06
+    bench_heal1m_test.go:1732: ef 20: recall 0.9441 (0.9441 against the truth, 0.9441 against the dataset), 18.28 loads a query, p50 1.73 ms, p99 9.71
+    bench_heal1m_test.go:1732: ef 40: recall 0.9678 (0.9678 against the truth, 0.9678 against the dataset), 28.16 loads a query, p50 2.49 ms, p99 16.90
+    bench_heal1m_test.go:1732: ef 80: recall 0.9792 (0.9792 against the truth, 0.9792 against the dataset), 44.08 loads a query, p50 3.68 ms, p99 22.14
+    bench_heal1m_test.go:1732: ef 160: recall 0.9873 (0.9873 against the truth, 0.9873 against the dataset), 70.59 loads a query, p50 6.12 ms, p99 34.70
+    bench_heal1m_test.go:1732: ef 320: recall 0.9936 (0.9936 against the truth, 0.9936 against the dataset), 114.16 loads a query, p50 10.10 ms, p99 48.90
+    bench_heal1m_test.go:1732: ef 240: recall 0.9922 (0.9922 against the truth, 0.9922 against the dataset), 93.72 loads a query, p50 8.28 ms, p99 44.10
+    bench_heal1m_test.go:1732: ef 200: recall 0.9904 (0.9904 against the truth, 0.9904 against the dataset), 82.41 loads a query, p50 7.08 ms, p99 41.24
+    bench_heal1m_test.go:1732: ef 180: recall 0.9889 (0.9889 against the truth, 0.9889 against the dataset), 76.70 loads a query, p50 6.55 ms, p99 36.89
+    bench_heal1m_test.go:1732: ef 190: recall 0.9898 (0.9898 against the truth, 0.9898 against the dataset), 79.68 loads a query, p50 6.87 ms, p99 39.68
+    bench_heal1m_test.go:1732: ef 195: recall 0.9902 (0.9902 against the truth, 0.9902 against the dataset), 81.00 loads a query, p50 6.93 ms, p99 39.68
+    bench_heal1m_test.go:1732: ef 192: recall 0.9900 (0.9900 against the truth, 0.9900 against the dataset), 80.25 loads a query, p50 7.01 ms, p99 39.48
+    bench_heal1m_test.go:1732: ef 191: recall 0.9900 (0.9900 against the truth, 0.9900 against the dataset), 79.95 loads a query, p50 6.88 ms, p99 38.89
+    bench_heal1m_test.go:1761: recall 0.99: ef 191, recall 0.9900, 79.95 loads a query, p50 6.88 ms, p99 38.89
+--- PASS: TestHeal1MPoints (15.61s)
+PASS

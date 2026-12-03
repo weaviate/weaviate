@@ -1,0 +1,13 @@
+built 2026-12-03 08:59:32 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/holdsnight4
+466cc6ef46 postingedge: PE_HEAL_HOLDS, a block read in one hold of the index or two instead of one a piece
+== 2026-12-03 13:01:50 d1m-holds: grow with the queries, n=0, timed healing, profiles 1
+time 67132, test 67137
+13:26:50 sample of 67137 for 20 s
+== 2026-12-03 13:29:54 d1m-holds grow exit 0
+== 2026-12-03 13:29:54 d1m-holds: points
+== 2026-12-03 13:30:10 d1m-holds points exit 0
+    bench_heal1m_test.go:1761: recall 0.95: ef 24, recall 0.9509, 20.27 loads a query, p50 1.92 ms, p99 11.33
+    bench_heal1m_test.go:1761: recall 0.99: ef 191, recall 0.9900, 79.95 loads a query, p50 6.88 ms, p99 38.89
+--- PASS: TestHeal1MPoints (15.61s)
+PASS
+index: 7.06 GB

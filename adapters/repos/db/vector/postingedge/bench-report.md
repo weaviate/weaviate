@@ -10532,6 +10532,45 @@ Las filas de votos y la de miembros de la semilla se leen dentro de la primera t
   - el binario de los cerrojos se construyó antes del arreglo, igual que el de `d1m`: entre los dos solo cambian los cerrojos, como se pre-registró;
   - el de la palanca lleva además el arreglo, que solo quita de `flush` un filtro de 16 elementos como mucho. Lo diré al compararlas.
 
+**La palanca a 1M, frente a b): no cumple. La espera pasa de la lectura de `p.mu` a `writeMu`, y el asentado sube un 4.3 %** (3 de diciembre, corrida de 13:01:50 a 13:30:10, escrito a las 13:32):
+
+| 1M | palanca (`PE_HEAL_HOLDS=2`) | b) cerrojos |
+|---|---:|---:|
+| asentado, s | 1 681 | 1 612 |
+| veces el límite de 322.7 s | 5.21 | 5.00 |
+| inserts por segundo | 583.1 | 607.8 |
+| CPU por vector, ms | 8.61 | 9.08 |
+| núcleos | 5.02 | 5.52 |
+| tomas de la lectura (tramos) | 21 300 209 | 82 781 392 |
+| tomas por bloque aplicado | 5.7 | unas 22 |
+| espera de la lectura de `p.mu` | 12.8 % (80.7 µs de media) | 15.9 % (24.8 µs) |
+| espera de `writeMu` | 18.3 % (662.7 µs) | 9.1 % (316.1 µs) |
+| todas las esperas de cerrojo | 38.5 % | 33.2 % |
+| lecturas del store con el cerrojo tomado | 16.1 % | 5.9 % |
+| calcular con la lectura tomada | 21.5 % | 20.3 % |
+| p99 de las queries en el último décimo, ms | 10.31 | 10.25 |
+| recall a ef 160 | 0.9873 | 0.9868 |
+| cargas a 0.95 | 20.27 | 20.28 |
+| cargas a 0.99 | 79.95 | 87.05 |
+
+- **Por la regla pre-registrada, la palanca no vale:** el asentado debía bajar al menos un 10 % frente a los cerrojos, y sube un 4.3 %.
+  - La calidad queda dentro del ruido.
+  - El p99 de las queries no sube (+0.6 %).
+- **Contra lo que esperaba** (*mío*):
+  - las tomas bajan un 74 %, pero la espera de la lectura no baja a la mitad: de 15.9 % a 12.8 %;
+  - los inserts por segundo no suben del 10 al 30 %: bajan un 4.1 %.
+- **Adónde se fue la espera:**
+  - cada toma espera más (de 24.8 a 80.7 µs), porque ahora dentro se leen filas del store: las lecturas con el cerrojo tomado pasan del 5.9 al 16.1 %;
+  - la espera de `writeMu` se duplica (de 9.1 a 18.3 %).
+  - Mi lectura, sin medirla aparte: el apply de los inserts toma `writeMu` y después espera `p.mu` en exclusiva. Con tomas de lectura más largas, ese apply se queda más tiempo con `writeMu` esperando, y los trabajadores esperan `writeMu` detrás.
+- **La CPU por vector baja un 5.2 %:** menos tomas y menos ir y venir del planificador.
+- **Ruido:** nadie usó el teclado ni el ratón.
+- **El binario lleva además el arreglo del volcado,** que b) no lleva. Solo quita de `flush` un filtro de 16 elementos como mucho.
+- **Lo que se decide:** la palanca queda cerrada, sin adoptarla.
+  - Si se vuelve a ella, tendría que leer las filas fuera de las tomas largas.
+  - Antes iría el apply exclusivo de los inserts: es lo que ahora hace esperar a `writeMu`, y es lo siguiente que dijo el usuario.
+- **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m-holds/`.
+
 **El lector** imprime ahora las tomas por bloque (`read holds`), y el informe de `d1m` sale igual que antes.
 
 **Antes de las corridas** hay que liberar disco: quedan 14 GiB, y el guion pide 16. Borro la caché de Go, unos 7.9 GiB, con el permiso que el usuario dejó en pie, entre corridas cronometradas.
