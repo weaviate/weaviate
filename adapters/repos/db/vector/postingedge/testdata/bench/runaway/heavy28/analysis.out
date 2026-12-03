@@ -1,0 +1,191 @@
+live postings 40284: id p10 40781 p50 60356 p90 76496; size p10 167 p50 248 p90 332 mean 248.2
+queries analysed 1140; loads differ from the count's in 0: []
+
+median [p25, p75] by group; MW p = Mann-Whitney two-sided heavy28 vs c621 / vs c421
+metric                               heavy28                      c621                      c421                       c85                      rand                    sample   p vs c621   p vs c421
+loads                   1191 [  1161,  1230]       621 [   621,   621]       421 [   421,   421]        85 [    85,    85]        59 [    40,   106]        85 [    49,   145]     6.9e-12     6.9e-12
+longest                   48 [    38, 61.25]        16 [    13,  21.5]        10 [     6, 15.25]         1 [     0,     2]         1 [     0,     2]         1 [     0,     3]       2e-09     4.6e-10
+d1                    0.1485 [0.1222,0.1643]    0.1506 [0.1395,0.1655]     0.149 [0.1299, 0.163]    0.1132 [0.08898,0.1307]    0.1079 [0.08943,0.1301]      0.11 [0.07456, 0.133]         0.4         0.7
+d10                   0.1872 [0.1828,0.1909]      0.18 [0.1734,0.1865]    0.1784 [0.1751,0.1854]    0.1511 [0.1461,0.1642]    0.1494 [0.1363,0.1585]    0.1532 [0.1396,0.1663]      0.0012     0.00021
+d160                  0.2021 [0.1995,0.2093]    0.2013 [0.1961, 0.204]    0.1986 [0.1957,0.2022]     0.181 [0.1744,0.1861]    0.1811 [0.1713,0.1859]    0.1824 [0.1732, 0.191]       0.056      0.0029
+d320                  0.2068 [0.2033,0.2131]    0.2054 [0.2009,0.2081]    0.2034 [0.1991,0.2066]    0.1872 [0.1808,0.1933]    0.1877 [0.1773,0.1931]    0.1885 [0.1798,0.1967]       0.096      0.0077
+d1000                  0.213 [0.2099,0.2191]    0.2118 [0.2073,0.2152]    0.2107 [0.2055,0.2132]    0.1975 [0.1925,0.2063]    0.1982 [0.1894,0.2033]    0.1991 [0.1916,0.2064]        0.15        0.03
+slope160_320        0.003651 [0.003508,0.004105]  0.003958 [0.00376,0.004482]   0.00419 [0.003726,0.004598]  0.006024 [0.005327,0.006879]  0.006333 [0.005524,0.008181]  0.005989 [ 0.005,0.007334]       0.034      0.0052
+slope160_1000       0.009895 [0.009279,0.01079]   0.01076 [0.00999,0.01134]   0.01118 [0.0103,0.01205]   0.01626 [0.01413,0.01876]    0.0173 [0.01461,0.02028]   0.01613 [0.01385,0.01969]        0.02     0.00028
+shell005                 254 [ 222.8, 280.8]     227.5 [ 190.8, 239.8]     205.5 [ 175.5, 231.2]       121 [  97.5, 146.8]     117.5 [  84.5, 138.2]       126 [    95, 159.2]       0.032      0.0011
+shell01                  856 [ 727.2, 972.2]       734 [ 641.2, 840.5]       674 [ 588.2, 786.8]     338.5 [ 271.8, 424.5]     312.5 [ 209.8, 400.5]       347 [   250,   455]       0.017      0.0003
+shell02                 1840 [  1840,  1840]      1840 [  1840,  1840]      1840 [  1840,  1840]      1331 [ 970.8,  1820]      1180 [ 814.2,  1699]      1350 [ 867.8,  1840]         nan        0.33
+bandSigma               1490 [  1293,  1654]      1220 [  1072,  1425]      1100 [ 989.5,  1260]     534.5 [ 491.2, 705.5]       516 [   409, 694.5]     579.5 [ 430.8, 748.2]     0.00065       4e-06
+dup0                       0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         nan         nan
+dup001                     0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         nan         nan
+dup005                     0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]       0.081       0.081
+n01                        0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     1]         0 [     0,     1]         0 [     0,     1]        0.27        0.13
+n015                       1 [     0,  1.25]       0.5 [     0,     2]       0.5 [     0,     2]         8 [     3, 13.25]         9 [  3.75, 20.25]         6 [     2, 18.25]        0.83        0.91
+n02                      106 [ 30.75, 173.8]       121 [ 72.25, 278.2]     194.5 [   114,   373]      1312 [ 588.5,  2045]      1212 [ 683.2,  2084]      1106 [ 477.8,  2235]       0.059      0.0029
+W                     0.1978 [0.1941,0.2041]    0.1962 [0.1915,0.1994]    0.1944 [ 0.191,0.1985]    0.1777 [0.1704,0.1839]    0.1773 [0.1684,0.1831]    0.1795 [0.1706,0.1877]        0.11       0.015
+W_minus_d160       -0.005391 [-0.005863,-0.004648] -0.004599 [-0.005382,-0.004321]  -0.00457 [-0.005305,-0.00418] -0.003132 [-0.004107,-0.002434] -0.002551 [-0.003077,-0.001878] -0.002964 [-0.004133,-0.001687]       0.031        0.02
+routeSD              0.01228 [0.01205,0.01259]   0.01191 [0.01162,0.01237]   0.01191 [0.01152,0.0123]   0.01181 [0.01148,0.0121]   0.01194 [0.01147,0.01212]    0.0118 [0.01137,0.01221]       0.043       0.029
+routeBias           -0.01254 [-0.01361,-0.01132] -0.007382 [-0.009336,-0.006414]  -0.00535 [-0.008811,-0.003902] 0.0005791 [-0.0007369,0.001829]  0.002888 [-0.0005587,0.005373] 0.0007324 [-0.002949,0.004539]     2.6e-09     2.4e-08
+routeSD160           0.01204 [0.0115,0.01268]   0.01192 [0.01087,0.01233]    0.0115 [0.01117,0.01214]    0.0109 [0.01047,0.01165]   0.01129 [0.0109,0.01176]    0.0112 [0.01059,0.01182]        0.32       0.065
+scanSD              0.007897 [0.007783,0.008035]   0.00788 [0.007716,0.008184]  0.007894 [0.007828,0.008045]  0.007938 [0.007778,0.008141]   0.00803 [0.00777,0.008229]  0.007959 [0.00773,0.008216]        0.66        0.98
+scanBias          -0.0004296 [-0.0008946,8.423e-05]-0.0006189 [-0.001303,0.0002708]  -0.00101 [-0.001311,-0.0005081] -0.000387 [-0.0009073,-5.436e-05]-0.0002269 [-0.001037,2.404e-05]-0.0004678 [-0.001343,0.0004356]        0.57      0.0074
+routeMinusScan      -0.01083 [-0.01183,-0.01011] -0.007445 [-0.008513,-0.006029] -0.005246 [-0.00818,-0.003891] 0.0004568 [-0.001527,0.001874]  0.001155 [-0.001426,0.003419] -0.000182 [-0.003294,0.003382]     5.2e-09     1.6e-09
+routePost               1312 [  1266,  1356]     681.5 [ 663.8, 704.5]     483.5 [ 454.2, 521.8]      91.5 [    86, 96.25]      60.5 [    39,   129]      91.5 [ 51.75,   163]     1.4e-10     1.4e-10
+routePost001           469.5 [ 432.5, 512.2]       228 [ 208.5, 241.2]     152.5 [ 144.8, 168.2]        39 [ 31.75, 43.25]      25.5 [ 17.25, 39.25]        37 [    21, 59.25]     1.4e-10     1.4e-10
+routePost002           130.5 [   112, 149.8]        62 [ 49.75, 70.75]      41.5 [ 30.75, 51.25]      15.5 [ 11.75,  19.5]      10.5 [     8,    18]        14 [     8,    22]     1.4e-10     1.4e-10
+routeBelow              2774 [  2654,  3141]      1336 [  1206,  1522]       957 [   820,  1084]     250.5 [ 198.2, 282.5]     211.5 [   161, 276.2]       264 [   173,   393]     1.4e-10     1.4e-10
+routeBelowLoaded        1188 [  1158,  1226]     617.5 [   615,   620]       419 [ 416.8, 420.2]        83 [    82,    84]        56 [ 35.75, 100.2]        81 [    46,   141]     1.3e-10     1.3e-10
+routePostAt1M           3480 [  3320,  3950]      2206 [  1932,  2510]      1880 [  1487,  2270]       533 [   458, 615.8]     433.5 [ 295.5, 710.8]     588.5 [ 339.8, 901.5]     8.4e-10     2.2e-10
+routeBelowAt1M     1.349e+04 [1.263e+04,1.406e+04]      7478 [  6852,  8346]      6000 [  5109,  6565]      2135 [  1871,  2568]      2036 [  1812,  2590]      2388 [  1756,  3260]     1.7e-10     1.4e-10
+routePostAt100M        349.5 [ 289.2, 408.2]       128 [ 85.25, 154.5]      87.5 [  69.5, 115.8]      13.5 [     9, 17.25]         9 [  6.75, 13.75]        12 [     7,    23]     1.7e-09     1.4e-09
+routeBelowAt100M       486.5 [ 393.8, 609.5]     155.5 [ 106.5, 201.2]       114 [ 85.75, 170.2]        22 [    16,  30.5]        19 [ 12.75, 28.75]        24 [    15,    40]     2.7e-09     1.2e-09
+d16                   0.1902 [0.1874,0.1948]    0.1866 [ 0.179,0.1906]    0.1839 [ 0.181,0.1885]    0.1552 [0.1505,0.1666]    0.1539 [0.1462,0.1645]    0.1598 [0.1471,0.1711]      0.0015     7.6e-05
+d1600                 0.2155 [0.2125,0.2218]    0.2146 [0.2101,0.2182]    0.2137 [0.2086,0.2161]    0.2016 [0.1972,0.2113]    0.2027 [0.1954, 0.207]    0.2037 [0.1964,0.2107]        0.16       0.043
+lid                    39.18 [ 35.84, 41.15]     34.99 [ 33.38, 37.02]     33.57 [ 30.75, 36.73]      21.3 [ 18.22, 23.19]     19.56 [ 17.41, 24.11]     21.36 [ 17.32, 26.01]       0.002     1.6e-05
+sigmaOverD160        0.05997 [0.05828,0.06154]   0.05997 [0.0584,0.06142]   0.05975 [0.05817,0.06193]   0.06457 [0.06258,0.06775]   0.06576 [0.06352,0.06861]   0.06481 [0.06207,0.06823]        0.88        0.99
+top160Post             124.5 [ 118.8, 128.2]     112.5 [ 105.8,   118]     101.5 [ 91.75,   114]        56 [ 38.75, 65.25]      42.5 [ 34.75, 57.25]        51 [    34,    73]     0.00016     1.4e-06
+top160Found             73.5 [ 69.75,    78]        80 [ 73.75, 85.25]      83.5 [ 77.75,  86.5]       106 [ 97.75, 110.5]     107.5 [   101,   116]       103 [    93,   114]      0.0031     1.2e-05
+exactBelowWPost         49.5 [    41,    55]      52.5 [ 46.75, 57.25]      53.5 [    47,  58.5]        43 [ 28.75,  52.5]        37 [ 25.75,    43]        38 [    27,    50]        0.15        0.18
+scanBelowWPost           127 [ 123.8,   134]     116.5 [ 109.8,   120]       104 [ 95.25, 112.2]      51.5 [  41.5, 59.25]      38.5 [ 27.25, 57.25]        48 [    32,    70]     2.2e-06     2.3e-08
+ownIDpct              0.4668 [0.1735,0.7508]    0.4505 [0.2317,0.7599]    0.3903 [0.1908,0.6512]    0.2446 [0.06429, 0.451]    0.5289 [0.1785,0.7172]    0.4476 [0.2227,0.6981]        0.56        0.61
+loadedIDpct           0.4582 [0.4485,0.4636]     0.461 [0.4371,0.4705]     0.449 [0.4293,0.4641]    0.4285 [0.3986,0.4573]    0.4499 [ 0.421, 0.535]    0.4491 [0.4113,0.4911]        0.94        0.14
+own                  5.9e+04 [4.56e+04,7.049e+04] 5.832e+04 [4.865e+04,7.085e+04]  5.58e+04 [4.642e+04,6.647e+04]  4.93e+04 [3.766e+04,5.834e+04] 6.153e+04 [4.587e+04,6.913e+04] 5.821e+04 [4.823e+04,6.836e+04]        0.56        0.61
+ownSize                  259 [   215, 291.5]     247.5 [ 213.8, 303.8]       283 [ 233.2, 305.2]       312 [ 270.5, 327.5]       256 [ 225.5,   288]       262 [   215,   309]        0.62        0.27
+ownCentroid           0.1302 [ 0.124,0.1389]    0.1296 [0.1212, 0.134]    0.1263 [0.1221,0.1348]    0.1091 [0.1049,0.1221]    0.1054 [0.09688,0.1124]    0.1097 [0.1002,0.1204]        0.33        0.15
+ownCentroidRank            0 [     0,     1]         0 [     0,     1]         0 [     0,     1]         0 [     0,     1]         0 [     0,     0]         0 [     0,     0]        0.92        0.66
+ownDup001                  0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         nan         nan
+ownDup005                  0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]         0 [     0,     0]        0.16        0.16
+ownEdges                  15 [ 14.53, 15.21]     14.47 [ 13.75, 14.96]     14.48 [ 13.42, 14.73]     11.75 [ 10.59, 13.52]     10.99 [ 8.987, 13.11]     11.78 [ 9.948,  13.4]       0.014      0.0017
+c1                    0.1302 [0.1238,0.1381]    0.1284 [0.1212,0.1318]    0.1257 [0.1221,0.1315]    0.1088 [0.1038,0.1188]    0.1054 [0.09688,0.1124]    0.1084 [0.0993, 0.118]        0.22        0.09
+c10                   0.1385 [0.1336,0.1463]     0.137 [0.1322,0.1404]    0.1359 [0.1316,0.1408]    0.1243 [0.1187,0.1339]    0.1289 [0.1229,0.1344]    0.1284 [0.1215,0.1363]        0.14        0.18
+c50                   0.1451 [0.1403,0.1516]    0.1444 [0.1397,0.1487]    0.1447 [0.1407,0.1503]    0.1416 [0.1366,0.1483]    0.1441 [0.1394,0.1522]    0.1441 [0.1374,0.1504]        0.32        0.76
+cw001                     17 [     8,  24.5]        15 [    10,    20]        10 [  6.75, 16.25]         4 [     2,  6.25]         2 [     2,  5.25]         3 [     2,     6]        0.64        0.11
+cw002                  126.5 [    69,   211]     100.5 [    66, 133.5]      65.5 [ 43.75,  86.5]        15 [ 10.75,    23]         8 [     3,  23.5]        12 [     5,    25]        0.15      0.0027
+cw005                   2800 [  2363,  3982]      1862 [  1666,  2548]      1686 [  1015,  2179]     256.5 [ 159.8, 359.2]       121 [    81,   266]       197 [    77, 479.2]     0.00053     3.5e-05
+loadedIDMedian     5.865e+04 [5.825e+04,5.887e+04] 5.876e+04 [5.777e+04,5.915e+04] 5.827e+04 [5.744e+04,5.889e+04] 5.741e+04 [5.615e+04,5.861e+04]  5.83e+04 [5.709e+04,6.178e+04] 5.827e+04 [5.669e+04, 6e+04]        0.94        0.14
+youngFrac             0.2215 [0.2124,0.2271]    0.2246 [0.2105,0.2339]    0.2209 [0.2078,0.2328]    0.1882 [0.1529,0.2265]    0.2397 [0.1946,  0.26]    0.2174 [0.1818,0.2488]        0.46         0.9
+usefulFrac            0.1559 [0.1474,0.1686]    0.2576 [0.2383,0.2806]    0.3219 [ 0.285, 0.364]    0.6706 [0.5294,0.7324]    0.6782 [0.6018,0.7575]     0.618 [0.4952,0.7368]     1.4e-10     1.4e-10
+lastUsefulFrac        0.9063 [0.8373,0.9665]    0.9509 [ 0.903,0.9875]    0.9727 [0.9412,0.9846]    0.9706 [0.9353,0.9882]    0.9776 [ 0.932,0.9892]    0.9725 [0.9268,0.9941]       0.055       0.014
+endpointsPerLoad       540.8 [ 491.1, 585.9]     629.4 [ 594.5, 695.7]     698.5 [ 574.1, 796.3]       636 [ 507.7, 790.5]     651.8 [   506, 812.2]     634.8 [ 506.8, 777.6]     2.1e-05       4e-05
+sameArticle160       0.01887 [0.01101,0.03774]   0.03774 [0.01258,0.05503]    0.0283 [0.006289,0.0456]   0.03145 [0.0173,0.04403]   0.04088 [0.02358,0.07704]   0.02516 [0.01258,0.0566]        0.21        0.99
+articles160            143.5 [   140, 148.2]     138.5 [ 129.8, 143.5]     138.5 [ 128.2, 144.2]     107.5 [ 102.8, 124.2]     104.5 [ 81.75,   122]       113 [    95,   128]       0.013       0.012
+
+Spearman rho with loads over the uniform sample (1000 rows) and over all rows analysed:
+  longest            sample +0.761   all +0.799
+  d1                 sample +0.349   all +0.406
+  d10                sample +0.654   all +0.703
+  d160               sample +0.688   all +0.731
+  d320               sample +0.642   all +0.688
+  d1000              sample +0.526   all +0.578
+  slope160_320       sample -0.601   all -0.662
+  slope160_1000      sample -0.708   all -0.754
+  shell005           sample +0.593   all +0.655
+  shell01            sample +0.655   all +0.712
+  shell02            sample +0.707   all +0.740
+  bandSigma          sample +0.712   all +0.760
+  dup0               sample +0.037   all +0.037
+  dup001             sample -0.088   all -0.093
+  dup005             sample -0.115   all -0.125
+  n01                sample -0.297   all -0.317
+  n015               sample -0.624   all -0.656
+  n02                sample -0.517   all -0.585
+  W                  sample +0.654   all +0.697
+  W_minus_d160       sample -0.383   all -0.459
+  routeSD            sample +0.214   all +0.230
+  routeBias          sample -0.550   all -0.615
+  routeSD160         sample +0.292   all +0.316
+  scanSD             sample +0.109   all +0.069
+  scanBias           sample -0.124   all -0.118
+  routeMinusScan     sample -0.597   all -0.654
+  routePost          sample +0.994   all +0.994
+  routePost001       sample +0.955   all +0.961
+  routePost002       sample +0.759   all +0.798
+  routeBelow         sample +0.834   all +0.860
+  routeBelowLoaded   sample +0.999   all +0.999
+  routePostAt1M      sample +0.862   all +0.882
+  routeBelowAt1M     sample +0.785   all +0.820
+  routePostAt100M    sample +0.830   all +0.857
+  routeBelowAt100M   sample +0.674   all +0.725
+  d16                sample +0.694   all +0.741
+  d1600              sample +0.466   all +0.518
+  lid                sample +0.765   all +0.803
+  sigmaOverD160      sample -0.560   all -0.605
+  top160Post         sample +0.830   all +0.856
+  top160Found        sample -0.591   all -0.653
+  exactBelowWPost    sample +0.660   all +0.658
+  scanBelowWPost     sample +0.931   all +0.941
+  ownIDpct           sample +0.008   all +0.002
+  loadedIDpct        sample +0.005   all +0.006
+  own                sample +0.008   all +0.002
+  ownSize            sample -0.022   all -0.015
+  ownCentroid        sample +0.611   all +0.652
+  ownCentroidRank    sample +0.147   all +0.159
+  ownDup001          sample -0.081   all -0.087
+  ownDup005          sample -0.146   all -0.147
+  ownEdges           sample +0.657   all +0.690
+  c1                 sample +0.652   all +0.696
+  c10                sample +0.333   all +0.377
+  c50                sample -0.039   all -0.028
+  cw001              sample +0.438   all +0.503
+  cw002              sample +0.590   all +0.652
+  cw005              sample +0.768   all +0.806
+  loadedIDMedian     sample +0.005   all +0.006
+  youngFrac          sample +0.014   all +0.011
+  usefulFrac         sample -0.740   all -0.780
+  lastUsefulFrac     sample -0.055   all -0.087
+  endpointsPerLoad   sample +0.317   all +0.260
+  sameArticle160     sample +0.019   all -0.007
+  articles160        sample +0.393   all +0.472
+
+loads / routePost over all rows: median 0.928, p10 0.808, p90 1.034; pearson(log) 0.986
+  heavy28  loads/routePost median 0.923; share of routePost loaded 0.923
+  c621     loads/routePost median 0.911; share of routePost loaded 0.905
+  c421     loads/routePost median 0.871; share of routePost loaded 0.864
+  c85      loads/routePost median 0.929; share of routePost loaded 0.915
+  rand     loads/routePost median 0.950; share of routePost loaded 0.912
+  sample   loads/routePost median 0.929; share of routePost loaded 0.898
+
+the 28, heaviest first:
+      row     loads        d1      d160         W   shell01   bandSig       rSD routePost   top160P    dup001    dup005     cw002       own     ownSz    useful  artic160  title
+  6468069      1709    0.1345    0.2093    0.2034       966      1548   0.01177      1852       138         0         0       214     31440       335    0.1363       144  "Red, White and Brown" | ['"Red, White and Brown"', '"Red, White and Brown"', '"Russell Peters"']
+  9854986      1525    0.1707    0.2113    0.2052       798      1449   0.01259      1610       129         0         0       265     59556       215    0.1344       155  "Meredith Graves" | ['"Temple of Low Men"', '"Porcelain (song)"', '"Meredith Graves"']
+  6972058      1401    0.1651     0.204     0.198      1001      1628   0.01177      1485       139         0         0       121     45645       181    0.1542       149  "Toni Basil" | ['"Toni Basil"', '"Toni Basil"', '"Denise DuBarry"']
+  9501260      1393    0.1313    0.2163    0.2096       839      1474   0.01235      1546       140         0         0       346     46474       289    0.1687       152  "The Uncommons" | ['"The Uncommons"', '"The Uncommons"', '"SideWalk Cafe"']
+  7419875      1341    0.1516    0.1979    0.1925      1063      1785   0.01202      1453       119         0         0        85     49443       218     0.135       131  "Tibbits Opera House" | ['"Tibbits Opera House"', '"Tibbits Opera House"', '"Tibbits Opera House"']
+  9376425      1277   0.08813     0.209    0.2038      1070      1808   0.01206      1462       127         0         0       128     45459       285    0.1691       142  "The Continuing Story of Carel and Ferd" | ['"The Continuing Story of Carel and Ferd"', '"The Continuing Story of Carel and Ferd"', '"The Continuing Story of Carel and Ferd"']
+  2832783      1233    0.1476     0.201    0.1955       678      1272    0.0127      1327       123         0         0       132     72658       279    0.1436       135  "John Russell Taylor" | ['"John Russell Taylor"', '"John Russell Taylor"', '"John Russell Taylor"']
+  3141420      1229    0.1235    0.2046    0.1989      1076      1932   0.01236      1314       115         0         0       204     70018       268    0.1489       144  "Lyme and cybelle" | ['"Lyme and cybelle"', '"Lyme and cybelle"', '"Lyme and cybelle"']
+  5038360      1225    0.1661    0.1974    0.1908      1008      1748   0.01214      1315       126         0         0       271     68028       263    0.1478       150  "Trevor Moore (comedian)" | ['"Trevor Moore (comedian)"', '"Josh Tillman"', '"Nick Cannon"']
+  4065092      1221    0.1402    0.1997    0.1943       737      1233   0.01221      1359       105         0         0        53     36967       243    0.1474       143  "Rose Center for Earth and Space" | ['"Tom Hanks"', '"Rose Center for Earth and Space"', '"Rose Center for Earth and Space"']
+   374175      1209    0.1629    0.2018    0.1996       422       925   0.01327      1324       117         0         0       152     71459       247    0.1472       120  "Christopher Lee" | ['"Dracula Society"', '"Christopher Lee"', '"Christopher Lee"']
+  1976101      1209    0.1404     0.202    0.1954      1038      1713   0.01211      1312       136         0         0       454     77402       253    0.1787       151  "Labi Siffre" | ['"It Must Be Love (Labi Siffre song)"', '"Eric Gilder"', '"It Must Be Love (Labi Siffre song)"']
+  2393210      1205    0.1182    0.2007    0.1953       919      1425   0.01165      1285       123         0         0        63     57857       341    0.1535       144  "James Franco" | ['"Hart Crane"', '"Paul Mariani"', '"James Franco"']
+  2108252      1197    0.1641    0.2013    0.1967       863      1696     0.013      1274       126         0         0       265     38421       299    0.1721       140  "Edith Thompson and Frederick Bywaters" | ['"Edith Thompson and Frederick Bywaters"', '"Edith Thompson and Frederick Bywaters"', '"Beverley Baxter"']
+  1927462      1185   0.03767    0.2072    0.2016       849      1483   0.01234      1287       119         0         1        28     66937       255    0.1603       136  "Sirens (1994 film)" | ['"Sirens (1994 film)"', '"John Duigan"', '"Sirens (1994 film)"']
+   870522      1181    0.1604    0.1981    0.1915       807      1497   0.01262      1225       123         0         0       124     40606       343    0.1685       151  Humorist | ['"Pablo Picasso"', '"Steppenwolf Theatre Company"', '"Elliot Caplin"']
+  6992357      1169    0.1288    0.1977    0.1926       969      1573   0.01185      1269       115         0         0       231     76561       157    0.1403       147  "Poésie Noire" | ['"Poésie Noire"', '"The Amalgamut"', '"Poésie Noire"']
+  8060951      1169   0.05273    0.2128    0.2084       647      1319   0.01316      1311       125         0         0       118     55948       342    0.1429       142  "Across the Sea of Time" | ['"Across the Sea of Time"', '"Voyage of Time"', '"Voyage in Time"']
+  9086053      1169   0.03877    0.2095    0.2053       674      1183   0.01223      1264       121         0         1        13     75566       181    0.1608       140  "The Sound and the Fury (2014 film)" | ['"The Sound and the Fury (2014 film)"', '"The Sound and the Fury (1959 film)"', '"The Sound and the Fury (1959 film)"']
+  9900688      1165    0.1494    0.2019    0.1977       698      1285   0.01244      1259       128         0         0       130     76929       139    0.1511       146  "Barbara Vann" | ['"Stephen Porter (director)"', '"Barbara Vann"', '"Adina Porter"']
+   930998      1161    0.1804    0.1982    0.1925       956      1531   0.01175      1238       125         0         0        63     64447       288    0.1662       151  "The Royal Tenenbaums" | ['"F. Schumacher & Co."', '"William Ivey Long"', '"Another Country (novel)"']
+  4990851      1161   0.01815    0.2051    0.2007       691      1252   0.01237      1319       102         0         1       210     41006       286     0.155       148  "Cooper Brown" | ['"Cooper Brown"', '"Dom Joly"', '"Tasneem Khalil"']
+  6732906      1161     0.182    0.2162    0.2113       682      1296   0.01262      1355       118         0         0       141     22852       333    0.1568       138  "Tal Henry" | ['"Vitagraph Studios"', '"Viennese Nights"', '"Vitaphone Pictorial Revue"']
+  2397817      1157    0.1912    0.2147    0.2101       826      1403   0.01214      1267       131         0         0       125     45906       331    0.2048       142  "Jason Behr" | ['"The Alexandria Link"', '"Mr. Right (2015 film)"', '"The Snake Stone"']
+  3266363      1157    0.1521     0.199    0.1936       925      1757   0.01275      1245       127         0         0        61     70161       248    0.1642       143  "Everett True" | ['"Everett True"', '"Everett True"', '"Mark Oliver Everett"']
+  6391105      1157     0.159    0.1966    0.1931       757      1108   0.01118      1288       124         0         0        71     74561       173    0.1703       147  "Sam Richards (writer)" | ['"Sam Richards (writer)"', '"Down by the Water (PJ Harvey song)"', '"Lars Widenfalk"']
+  7487358      1157   0.06114    0.2022    0.1971       982      1640   0.01218      1214       113         0         0        97     58438       215    0.1634       139  Metatronic | ['Metatronic', '"The Golden Section"', '"The Golden Section"']
+   427722      1153    0.1771     0.212    0.2056       915      1594   0.01237      1251       135         0         0        57     64448       157    0.1873       140  "Sunset Boulevard (film)" | ['"Glenn Close"', '"Andrew Lloyd Webber"', '"Sunset Boulevard (film)"']
+
+c621 titles: "Cedar Rapids, Iowa"; "Edward James Olmos"; "Joaquin Miller"; "Mark Knopfler"; "Randolph Churchill"; "The Golden Palominos"; "John Gregson"; "The Spanish Prisoner"; "Biography (TV program)"; "Chocolate Genius, Inc."; "Stepping Stones (house)"; "Fred Goss"; "Mick Hale"; "Krzysztof Krawczyk"; "West 11"; "Brian Eno"; "Jason Hartman"; "Fire World"; "Pterodactyl Woman from Beverly Hills"; "Virginia Portia Royall Inness-Brown"; "Burton B. Roberts"; "Kathleen Aerts"; "Richard MacDonald"; "William Bowman (director)"; "Caroline Shaw"; Orunamamu; "Michael Codner"; "Jumping the Shark (album)"
+
+c421 titles: "Britney Spears"; "Joseph Andrews"; "Val-d'Isère"; "Rowland Emett"; "Mort Garson"; "Aviv Geffen"; "The Rippingtons"; Providian; "De Vermis Mysteriis"; "Ranking Roger"; "Balloon light"; "The Stolen Minks"; "Stewart Dry Goods"; "Ingeborg of Denmark, Queen of France"; "Do You Remember Rock 'n' Roll Radio?"; "Lice Capades"; "Rita Jolivet"; "Milos Stankovic"; "Robert Petre, 9th Baron Petre"; "John J. McGilvra"; "Independent Theatre Society"; "Roy King"; "Rienzi Crusz"; "David Kirby (activist)"; "South Dakota Cultural Heritage Center"; "Grassroot Diplomat"; "Dickie Dick Dickens"; "Beef (rapper)"
+
+c85 titles: "Paul the Apostle"; "Speech recognition"; "Kagera Region"; "Vipera berus"; "Finnish People's Democratic League"; "Byzantine–Georgian wars"; "Kintore, Northern Territory"; Met-Rx; "The Go-Go's (British band)"; "Connecticut Land Company"; "Dimensional weight"; "St. Joseph's Indian High School"; "Bridgewater Commons"; "The Loop (CTA)"; "Buffalo Rock State Park"; "Filipinos in Japan"; "Green Light (Beyoncé song)"; "Clarence L. Maxwell"; "Adrian Kantrowitz"; "Steiner Academy Hereford"; "History of Luton Town F.C. (1970–present)"; "Anandashram, Kanhangad"; "Ravedeath, 1972"; "Kiss 105-108"; "Russian language in Azerbaijan"; "X-TRA Contemporary Art Quarterly"; "Jain law"; "Mumtaz Qadri"
+
+extrapolated loads (loads x s x routePost(moved W) / routePost(W)), median [p90] max by group:
+  heavy28  1M:      322 [     387]      408   10M (measured):   1191 [  1395]   1709   100M:     3259 [    4171]     5406
+  c621     1M:      202 [     236]      273   10M (measured):    621 [   621]    621   100M:     1140 [    1558]     1896
+  c421     1M:      160 [     192]      198   10M (measured):    421 [   421]    421   100M:      766 [    1074]     1181
+  c85      1M:       52 [      61]       72   10M (measured):     85 [    85]     85   100M:      123 [     218]      352
+  rand     1M:       44 [      96]      115   10M (measured):     59 [   137]    213   100M:       88 [     236]      463
+  sample   1M:       54 [     112]      255   10M (measured):     85 [   229]    757   100M:      109 [     379]     1581

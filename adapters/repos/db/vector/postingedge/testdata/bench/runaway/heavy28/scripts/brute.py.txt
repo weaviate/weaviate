@@ -1,0 +1,82 @@
+"""Exact neighbours of the heavy rows, the control groups and a uniform sample,
+by brute force over the 10M train vectors (L2-normalized, cosine distance =
+1 - dot). One streaming pass over the corpus.
+
+Usage: python3 -I -B brute.py <hdf5> <groups.json> <outdir> <sample> <K>
+Writes into <outdir>:
+  nn_rows.txt     the query rows, one a line, with their group
+  nn_ids.u32      Q x K uint32, nearest first (the query itself included)
+  nn_dists.f32    Q x K float32 exact cosine distances, ascending
+  nn_counts.json  per query the count of vectors under each fixed threshold
+"""
+import json
+import sys
+import time
+
+import h5py
+import numpy as np
+
+h5path, groups_path, outdir, sample, K = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+N, D = 10_000_000, 768
+groups = json.load(open(groups_path))
+names = ["heavy28", "c85", "c421", "c621", "rand"]
+queries = []
+for name in names:
+    for row in groups[name]["rows"]:
+        queries.append((name, row))
+taken = {row for _, row in queries}
+rng = np.random.default_rng(424242)
+extra = []
+while len(extra) < sample:
+    row = int(rng.integers(N))
+    if row not in taken:
+        taken.add(row)
+        extra.append(row)
+for row in sorted(extra):
+    queries.append(("sample", row))
+Q = len(queries)
+rows = np.array([r for _, r in queries], dtype=np.int64)
+
+f = h5py.File(h5path, "r")
+train = f["train"]
+assert train.id.get_offset() == 2048 and train.chunks is None
+mm = np.memmap(h5path, dtype=np.float32, mode="r", offset=2048, shape=(N, D))
+qv = np.ascontiguousarray(mm[np.sort(rows)])
+qv = qv[np.argsort(np.argsort(rows))]  # back to query order
+assert np.allclose(np.linalg.norm(qv, axis=1), 1, atol=1e-4)
+
+T = [1e-6, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175, 0.2, 0.25]
+counts = np.zeros((Q, len(T)), dtype=np.int64)
+best_d = np.full((Q, K), np.inf, dtype=np.float32)
+best_i = np.zeros((Q, K), dtype=np.int64)
+chunk = 200_000
+began = time.time()
+for lo in range(0, N, chunk):
+    hi = min(lo + chunk, N)
+    x = np.asarray(mm[lo:hi])
+    dist = 1.0 - qv @ x.T  # Q x chunk
+    for j, t in enumerate(T):
+        counts[:, j] += (dist < t).sum(axis=1)
+    part = np.argpartition(dist, K - 1, axis=1)[:, :K]
+    cd = np.take_along_axis(dist, part, axis=1)
+    ci = part + lo
+    alld = np.concatenate([best_d, cd], axis=1)
+    alli = np.concatenate([best_i, ci], axis=1)
+    keep = np.argpartition(alld, K - 1, axis=1)[:, :K]
+    best_d = np.take_along_axis(alld, keep, axis=1)
+    best_i = np.take_along_axis(alli, keep, axis=1)
+    if (lo // chunk) % 10 == 0:
+        print(f"{hi} rows, {time.time() - began:.0f} s", flush=True)
+order = np.argsort(best_d, axis=1, kind="stable")
+best_d = np.take_along_axis(best_d, order, axis=1)
+best_i = np.take_along_axis(best_i, order, axis=1)
+print(f"pass done in {time.time() - began:.0f} s")
+
+with open(f"{outdir}/nn_rows.txt", "w") as out:
+    for name, row in queries:
+        out.write(f"{name} {row}\n")
+best_i.astype(np.uint32).tofile(f"{outdir}/nn_ids.u32")
+best_d.astype(np.float32).tofile(f"{outdir}/nn_dists.f32")
+json.dump({"thresholds": T, "K": K, "counts": counts.tolist()}, open(f"{outdir}/nn_counts.json", "w"))
+self_found = (best_i[:, 0] == rows) | (best_d[:, 0] < 1e-6)
+print(f"queries {Q}, self at rank 0 or a zero-distance twin there: {self_found.sum()}")

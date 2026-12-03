@@ -1,0 +1,7 @@
+200000 rows, 5 s
+2200000 rows, 60 s
+4200000 rows, 111 s
+6200000 rows, 162 s
+8200000 rows, 213 s
+pass done in 260 s
+queries 1140, self at rank 0 or a zero-distance twin there: 1140

@@ -1,0 +1,129 @@
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// TestHeavy28Cap (not committed; heavy28/report.md of pe-work/runaway): what
+// a limit of loads costs the searches of the groups of H28_DIR/nn_rows.txt
+// (all but the sample): each searched at ef 160 for its 16 nearest with the
+// limit at every value of H28_CAPS (0 = none), and its recall at 10 and at 16
+// against the exact neighbours. Read only, over the clone.
+func TestHeavy28Cap(t *testing.T) {
+	datasetDir, dir, nnDir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("H28_DIR"), os.Getenv("H28_OUT")
+	if datasetDir == "" || dir == "" || nnDir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR, H28_DIR and H28_OUT given")
+	}
+	const (
+		k  = 16
+		ef = 160
+	)
+	K := int(nightEnvInt(t, "H28_K", 2000))
+	var caps []int
+	for _, s := range strings.Split(nightEnv("H28_CAPS", "150,300,600,1000,1720,0"), ",") {
+		c, err := strconv.Atoi(s)
+		require.NoError(t, err)
+		caps = append(caps, c)
+	}
+	ctx := context.Background()
+	type query struct {
+		group string
+		row   uint64
+	}
+	var queries []query
+	{
+		file, err := os.Open(filepath.Join(nnDir, "nn_rows.txt"))
+		require.NoError(t, err)
+		scanner := bufio.NewScanner(file)
+		for scanner.Scan() {
+			fields := strings.Fields(scanner.Text())
+			row, err := strconv.ParseUint(fields[1], 10, 64)
+			require.NoError(t, err)
+			queries = append(queries, query{fields[0], row})
+		}
+		file.Close()
+	}
+	nnIDsRaw, err := os.ReadFile(filepath.Join(nnDir, "nn_ids.u32"))
+	require.NoError(t, err)
+	nnID := func(q, j int) uint64 { return uint64(binary.LittleEndian.Uint32(nnIDsRaw[4*(q*K+j):])) }
+
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	require.NoError(t, p.rebuildFar(ctx))
+	searching := uc
+	searching.EF = ef
+	require.NoError(t, p.UpdateUserConfig(searching, func() {}))
+	limit := searchLoadLimit
+	defer func() { searchLoadLimit = limit }()
+
+	outFile, err := os.Create(out)
+	require.NoError(t, err)
+	defer outFile.Close()
+	enc := json.NewEncoder(outFile)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for qi, qr := range queries {
+		if qr.group == "sample" {
+			continue
+		}
+		vecs, _, err := train.read([]uint64{qr.row}, nil)
+		require.NoError(t, err)
+		truth := make([]uint64, k)
+		for j := range k {
+			truth[j] = nnID(qi, j)
+		}
+		var res []map[string]any
+		for _, c := range caps {
+			if c == 0 {
+				searchLoadLimit = func(int) int { return 1 << 30 }
+			} else {
+				searchLoadLimit = func(int) int { return c }
+			}
+			var stats diskSearchStats
+			found, _, err := p.g.search(ctx, vecs[0], k, &stats)
+			require.NoError(t, err)
+			hits10, hits16 := 0, 0
+			for j, id := range truth {
+				if slices.Contains(found, id) {
+					hits16++
+					if j < 10 && slices.Contains(found[:min(10, len(found))], id) {
+						hits10++
+					}
+				}
+			}
+			res = append(res, map[string]any{"cap": c, "loads": stats.Postings, "recall10": float64(hits10) / 10,
+				"recall16": float64(hits16) / 16, "found": found})
+		}
+		require.NoError(t, enc.Encode(map[string]any{"group": qr.group, "row": qr.row, "runs": res}))
+	}
+}

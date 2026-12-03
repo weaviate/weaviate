@@ -1,0 +1,226 @@
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// TestHeavy28Trunc (not committed; heavy28/report.md of pe-work/runaway)
+// splits the error of the routing code into what its truncation to the first
+// RoutingBits rotated dimensions does, with no quantization: the centered,
+// rotated query q and a vector x, and the estimate the capped code scales up,
+// (width/bits) <q[:bits], x[:bits]>, against <q, x>. For every row of
+// H28_DIR/nn_rows.txt over its exact neighbours of ranks 0-159 and 160-999,
+// and the share of the energy of the centered rotated query in the kept
+// dimensions (2/3 on average). With H28_ALL set, that share and the squared
+// norm of the centered vector for every row of the dataset, into
+// H28_DIR/trunc_all.f32 (two float32 a row). Read only, over the clone.
+func TestHeavy28Trunc(t *testing.T) {
+	datasetDir, dir, nnDir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("H28_DIR"), os.Getenv("H28_OUT")
+	if datasetDir == "" || dir == "" || nnDir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR, H28_DIR and H28_OUT given")
+	}
+	K := int(nightEnvInt(t, "H28_K", 2000))
+	ctx := context.Background()
+
+	type query struct {
+		group string
+		row   uint64
+	}
+	var queries []query
+	{
+		file, err := os.Open(filepath.Join(nnDir, "nn_rows.txt"))
+		require.NoError(t, err)
+		scanner := bufio.NewScanner(file)
+		for scanner.Scan() {
+			fields := strings.Fields(scanner.Text())
+			row, err := strconv.ParseUint(fields[1], 10, 64)
+			require.NoError(t, err)
+			queries = append(queries, query{fields[0], row})
+		}
+		file.Close()
+	}
+	nnIDsRaw, err := os.ReadFile(filepath.Join(nnDir, "nn_ids.u32"))
+	require.NoError(t, err)
+	require.Equal(t, len(queries)*K*4, len(nnIDsRaw))
+	nnID := func(q, j int) uint64 { return uint64(binary.LittleEndian.Uint32(nnIDsRaw[4*(q*K+j):])) }
+
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	p.mu.RLock()
+	g := p.g
+	p.mu.RUnlock()
+	cc, ok := g.st.quantizer.(cappedCodec)
+	require.True(t, ok, "the routing codec is %T", g.st.quantizer)
+	bits := cc.capped.Bits()
+	data := cc.quantizer.Data()
+	rot := data.Rotation
+	mean := data.Mean
+	width := int(rot.OutputDim)
+	scale := float64(width) / float64(bits)
+	t.Logf("routing bits %d, rotation width %d, mean of %d, scale %.4f", bits, width, len(mean), scale)
+
+	// rotate centers and rotates a normalized vector.
+	rotate := func(vec []float32) []float32 {
+		x := distancer.Normalize(vec)
+		c := make([]float32, len(mean))
+		copy(c, x)
+		for i, m := range mean {
+			c[i] -= m
+		}
+		return rot.Rotate(c)
+	}
+	share := func(r []float32) (float64, float64) {
+		var kept, all float64
+		for i, v := range r {
+			s := float64(v) * float64(v)
+			all += s
+			if i < bits {
+				kept += s
+			}
+		}
+		return kept / all, all
+	}
+
+	outFile, err := os.Create(out)
+	require.NoError(t, err)
+	defer outFile.Close()
+	enc := json.NewEncoder(outFile)
+	for qi, qr := range queries {
+		vecs, _, err := train.read([]uint64{qr.row}, nil)
+		require.NoError(t, err)
+		rq := rotate(vecs[0])
+		f, norm2 := share(rq)
+		var m1, s1, m2, s2 float64
+		n1, n2 := 0, 0
+		ids := make([]uint64, 0, 1000)
+		for j := range 1000 {
+			ids = append(ids, nnID(qi, j))
+		}
+		nb, _, err := train.read(ids, nil)
+		require.NoError(t, err)
+		for j, v := range nb {
+			rx := rotate(v)
+			var keptDot, allDot float64
+			for i := range rx {
+				d := float64(rq[i]) * float64(rx[i])
+				allDot += d
+				if i < bits {
+					keptDot += d
+				}
+			}
+			// The error the truncation puts on the estimated distance.
+			e := -(scale*keptDot - allDot)
+			if j < 160 {
+				m1 += e
+				s1 += e * e
+				n1++
+			} else {
+				m2 += e
+				s2 += e * e
+				n2++
+			}
+		}
+		m1 /= float64(n1)
+		m2 /= float64(n2)
+		rec := map[string]any{
+			"group": qr.group, "row": qr.row, "share": f, "centeredNorm2": norm2,
+			"offset": -(scale*f - 1) * norm2,
+			"trunc160": m1, "truncSD160": math.Sqrt(s1/float64(n1) - m1*m1),
+			"trunc1000": m2, "truncSD1000": math.Sqrt(s2/float64(n2) - m2*m2),
+		}
+		require.NoError(t, enc.Encode(rec))
+		if qi%100 == 0 {
+			t.Logf("%d/%d", qi, len(queries))
+		}
+	}
+
+	if os.Getenv("H28_ALL") == "" {
+		return
+	}
+	// The share and the centered squared norm of every row.
+	rows := train.rows
+	res := make([]float32, 2*rows)
+	const chunk = 4096
+	workers := 8
+	var next int64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	size := 4 * train.dims
+	for w := range workers {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			buf := make([]byte, chunk*size)
+			vec := make([]float32, train.dims)
+			for {
+				mu.Lock()
+				lo := int(next)
+				next += chunk
+				mu.Unlock()
+				if lo >= rows {
+					return
+				}
+				hi := min(lo+chunk, rows)
+				b := buf[:(hi-lo)*size]
+				if _, err := train.file.ReadAt(b, train.offset+int64(lo)*int64(size)); err != nil {
+					errs[w] = err
+					return
+				}
+				for r := lo; r < hi; r++ {
+					o := (r - lo) * size
+					for i := range vec {
+						vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[o+4*i:]))
+					}
+					f, norm2 := share(rotate(vec))
+					res[2*r] = float32(f)
+					res[2*r+1] = float32(norm2)
+				}
+			}
+		}, logger)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	raw := make([]byte, 4*len(res))
+	for i, v := range res {
+		binary.LittleEndian.PutUint32(raw[4*i:], math.Float32bits(v))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(nnDir, "trunc_all.f32"), raw, 0o644))
+	t.Logf("wrote the share of %d rows", rows)
+}

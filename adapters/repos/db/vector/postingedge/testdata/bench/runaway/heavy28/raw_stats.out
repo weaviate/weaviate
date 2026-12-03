@@ -1,0 +1,72 @@
+records 10000000, mean loads 108.3956, p50 85, p99 421, p99.9 621, max 1709
+the 28 rows above 1147 match the list
+loads - 4*rounds: {-1: 1, 0: 128, 1: 9999871}
+pool sizes: loads==85 239210 loads==421 4488 loads==621 466
+rows sharing their result hash with another row: 38023 of 10000000 (0.380 %); largest group 21
+  loads in (0,100]: 5829754 rows, sharing hash 0.451 %, mean group size 1.005
+  loads in (100,200]: 2903980 rows, sharing hash 0.310 %, mean group size 1.003
+  loads in (200,500]: 1226089 rows, sharing hash 0.217 %, mean group size 1.002
+  loads in (500,750]: 37808 rows, sharing hash 0.148 %, mean group size 1.001
+  loads in (750,1147]: 2341 rows, sharing hash 0.000 %, mean group size 1.000
+  loads in (1147,1000000000]: 28 rows, sharing hash 0.000 %, mean group size 1.000
+heavy28: loads mean 1238.4; rounds mean 309.4; longest streak median 48 mean 54.2 max 162; longest/rounds mean 0.174; hash shared by 0 rows; row median 5014606
+c85: loads mean 85.0; rounds mean 21.0; longest streak median 1 mean 1.9 max 11; longest/rounds mean 0.088; hash shared by 0 rows; row median 4791320
+c421: loads mean 421.0; rounds mean 105.0; longest streak median 10 mean 11.5 max 41; longest/rounds mean 0.110; hash shared by 0 rows; row median 4283348
+c621: loads mean 621.0; rounds mean 155.0; longest streak median 16 mean 17.7 max 43; longest/rounds mean 0.114; hash shared by 0 rows; row median 6202630
+rand: loads mean 74.9; rounds mean 18.5; longest streak median 1 mean 1.4 max 10; longest/rounds mean 0.069; hash shared by 0 rows; row median 3781308
+
+heavy28 detail: row loads rounds longest hashShare
+  6468069 1709 427 56 1
+  9854986 1525 381 162 1
+  6972058 1401 350 43 1
+  9501260 1393 348 65 1
+  7419875 1341 335 65 1
+  9376425 1277 319 33 1
+  2832783 1233 308 47 1
+  3141420 1229 307 35 1
+  5038360 1225 306 60 1
+  4065092 1221 305 74 1
+  1976101 1209 302 35 1
+  374175 1209 302 60 1
+  2393210 1205 301 56 1
+  2108252 1197 299 42 1
+  1927462 1185 296 35 1
+  870522 1181 295 49 1
+  9086053 1169 292 88 1
+  8060951 1169 292 43 1
+  6992357 1169 292 45 1
+  9900688 1165 291 85 1
+  6732906 1161 290 39 1
+  4990851 1161 290 42 1
+  930998 1161 290 59 1
+  7487358 1157 289 70 1
+  6391105 1157 289 32 1
+  3266363 1157 289 49 1
+  2397817 1157 289 17 1
+  427722 1153 288 31 1
+
+longest streak by loads bucket (median / p90):
+  (0,100]: n 5829754, longest median 0 p90 2, longest/rounds median 0.000
+  (100,200]: n 2903980, longest median 2 p90 6, longest/rounds median 0.067
+  (200,500]: n 1226089, longest median 5 p90 13, longest/rounds median 0.078
+  (500,750]: n 37808, longest median 15 p90 31, longest/rounds median 0.104
+  (750,1147]: n 2341, longest median 26 p90 52, longest/rounds median 0.126
+  (1147,1000000000]: n 28, longest median 48 p90 77, longest/rounds median 0.153
+loads>500: 40177 rows; per 100k-row bin min 210 max 721 expected 401.8; chi2 1093.2 over 99 dof; first 10% rows 3769 last 10% 3652
+loads>750: 2369 rows; per 100k-row bin min 12 max 45 expected 23.7; chi2 198.3 over 99 dof; first 10% rows 225 last 10% 213
+loads>1000: 160 rows; per 100k-row bin min 0 max 5 expected 1.6; chi2 95.0 over 99 dof; first 10% rows 13 last 10% 21
+loads>1147: 28 rows; per 100k-row bin min 0 max 2 expected 0.3; chi2 100.6 over 99 dof; first 10% rows 4 last 10% 5
+mean loads per 1M rows: [99.4, 109.5, 111.2, 110.3, 110.5, 108.1, 108.7, 108.5, 109.1, 108.7]
+p99.9 loads per 1M rows: [617, 633, 637, 629, 637, 617, 617, 613, 609, 613]
+
+loads of the rows next to heavy rows (same article mostly):
+  loads>750, rows +-1: mean 293.9, >500 12.26 %, >750 2.07 %
+  loads>750, rows +-2: mean 231.4, >500 6.67 %, >750 0.89 %
+  loads>750, rows +-5: mean 173.4, >500 2.95 %, >750 0.25 %
+  loads>750, rows +-50: mean 114.2, >500 0.46 %, >750 0.04 %
+  loads>1147, rows +-1: mean 358.6, >500 26.79 %, >750 3.57 %
+  loads>1147, rows +-2: mean 233.5, >500 5.36 %, >750 1.79 %
+  loads>1147, rows +-5: mean 186.1, >500 3.57 %, >750 0.00 %
+  loads>1147, rows +-50: mean 115.2, >500 0.00 %, >750 0.00 %
+  population: mean 108.4, >500 0.40 %, >750 0.024 %
+wrote groups.json

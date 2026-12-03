@@ -1,0 +1,84 @@
+"""Load-by-load traces of the searches of TestHeavy28, by group.
+
+Usage: python3 -I -B trace.py <jsonl>
+"""
+import json
+import sys
+
+import numpy as np
+
+by = {}
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if "trace" in r:
+        by.setdefault(r["group"], []).append(r)
+
+order = ["heavy28", "c621", "c421", "c85", "rand"]
+
+
+def q(xs, p):
+    return float(np.percentile(xs, p)) if len(xs) else float("nan")
+
+
+print("per search, then median over the group [p25, p75]:")
+cols = {}
+for gname in order:
+    rs = by.get(gname, [])
+    agg = {k: [] for k in ["loads", "wasted", "tailAfterLastBeat", "marginWasted", "marginUseful", "worstDrop",
+                           "frontierMax", "frontierMedian", "beatPerLoad", "W_at_half", "W_final",
+                           "loadsToW_final_plus_001", "rankGapP50", "edgesPerMember", "sizeLoaded"]}
+    for r in rs:
+        tr = r["trace"]
+        n = len(tr)
+        beat = np.array([x["beat"] for x in tr[1:]])
+        rank = np.array([x["rank"] for x in tr[1:]])
+        worst = np.array([x["worst"] for x in tr])
+        wb = worst[:-1]  # worst before each load past the entry one
+        fr = np.array([x["frontierBelow"] for x in tr])
+        wasted = beat == 0
+        agg["loads"].append(n)
+        agg["wasted"].append(wasted.mean())
+        last = np.nonzero(~wasted)[0]
+        agg["tailAfterLastBeat"].append((len(beat) - (last[-1] + 1)) / n if len(last) else 1.0)
+        margin = wb - rank  # how far under the threshold the posting was ranked when picked
+        agg["marginWasted"].append(np.median(margin[wasted]) if wasted.any() else np.nan)
+        agg["marginUseful"].append(np.median(margin[~wasted]) if (~wasted).any() else np.nan)
+        agg["worstDrop"].append(worst[1] - worst[-1] if n > 1 else 0)
+        agg["frontierMax"].append(fr.max())
+        agg["frontierMedian"].append(np.median(fr))
+        agg["beatPerLoad"].append(beat.mean() if len(beat) else 0)
+        agg["W_at_half"].append(worst[n // 2] - worst[-1])
+        agg["W_final"].append(worst[-1])
+        agg["loadsToW_final_plus_001"].append(int(np.argmax(worst <= worst[-1] + 0.001)) / n)
+        agg["rankGapP50"].append(np.median(margin))
+        agg["edgesPerMember"].append(np.mean([x["edgesPerMember"] for x in tr]))
+        agg["sizeLoaded"].append(np.mean([x["size"] for x in tr]))
+    cols[gname] = agg
+
+keys = list(cols["heavy28"].keys())
+print(f"{'':<26}" + "".join(f"{g:>28}" for g in order))
+for k in keys:
+    line = f"{k:<26}"
+    for gname in order:
+        xs = np.array(cols[gname][k], dtype=float)
+        xs = xs[~np.isnan(xs)]
+        line += f"{q(xs, 50):>10.4g} [{q(xs, 25):>7.4g},{q(xs, 75):>7.4g}]"
+    print(line)
+
+# how the loads of the heaviest one go, in tenths of the search
+for gname in ["heavy28", "c621", "c85"]:
+    r = max(by[gname], key=lambda r: r["loads"])
+    tr = r["trace"]
+    n = len(tr)
+    print(f"\n{gname} row {r['row']} ({n} loads), by tenths: loads with a member under the threshold, worst at the end of the tenth, "
+          f"postings ranked under it, median margin of the picks")
+    for t in range(10):
+        a, b = max(1, t * n // 10), (t + 1) * n // 10
+        seg = tr[a:b]
+        if not seg:
+            continue
+        useful = sum(1 for x in seg if x["beat"] > 0)
+        wb = [tr[i - 1]["worst"] for i in range(a, b)]
+        margins = [wb[i - a] - tr[i]["rank"] for i in range(a, b)]
+        print(f"  {t}: {useful:4d}/{len(seg):4d} useful, worst {seg[-1]['worst']:.4f}, frontier under it {seg[-1]['frontierBelow']:5d}, "
+              f"margin {np.median(margins):.4f}")

@@ -1,0 +1,459 @@
+//go:build postingedgebench && darwin
+
+package postingedge
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
+)
+
+// TestHeavy28 (not committed; heavy28/report.md of pe-work/runaway) looks at
+// the searches of their own vector that load the most postings in the 10M
+// count at ef 160, and at control groups: every search of H28_DIR/nn_rows.txt
+// with the limit of loads lifted, load by load, against the exact neighbours
+// the brute force of heavy28/scripts/brute.py wrote (nn_ids.u32 and
+// nn_dists.f32, H28_K of them a row). For each it writes a line of JSON to
+// H28_OUT. Read only, over the clone; not timed.
+func TestHeavy28(t *testing.T) {
+	datasetDir, dir, nnDir, out := os.Getenv("PE_DATASET"), os.Getenv("PE_DIR"), os.Getenv("H28_DIR"), os.Getenv("H28_OUT")
+	if datasetDir == "" || dir == "" || nnDir == "" || out == "" {
+		t.Skip("no PE_DATASET, PE_DIR, H28_DIR and H28_OUT given")
+	}
+	const (
+		k  = 10
+		ef = 160
+	)
+	K := int(nightEnvInt(t, "H28_K", 2000))
+	traceGroups := strings.Split(nightEnv("H28_TRACE", "heavy28,c85,c421,c621,rand"), ",")
+	ctx := context.Background()
+
+	type query struct {
+		group string
+		row   uint64
+	}
+	var queries []query
+	{
+		file, err := os.Open(filepath.Join(nnDir, "nn_rows.txt"))
+		require.NoError(t, err)
+		scanner := bufio.NewScanner(file)
+		for scanner.Scan() {
+			fields := strings.Fields(scanner.Text())
+			require.Len(t, fields, 2)
+			row, err := strconv.ParseUint(fields[1], 10, 64)
+			require.NoError(t, err)
+			queries = append(queries, query{fields[0], row})
+		}
+		require.NoError(t, scanner.Err())
+		file.Close()
+	}
+	nnIDsRaw, err := os.ReadFile(filepath.Join(nnDir, "nn_ids.u32"))
+	require.NoError(t, err)
+	nnDRaw, err := os.ReadFile(filepath.Join(nnDir, "nn_dists.f32"))
+	require.NoError(t, err)
+	require.Equal(t, len(queries)*K*4, len(nnIDsRaw))
+	require.Equal(t, len(queries)*K*4, len(nnDRaw))
+	nnID := func(q, j int) uint64 { return uint64(binary.LittleEndian.Uint32(nnIDsRaw[4*(q*K+j):])) }
+	nnD := func(q, j int) float32 {
+		return math.Float32frombits(binary.LittleEndian.Uint32(nnDRaw[4*(q*K+j):]))
+	}
+
+	train, err := openNightTrain(datasetDir)
+	require.NoError(t, err)
+	defer train.file.Close()
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	uc := ent.NewDefaultUserConfig()
+	uc.RQ.CacheMode = nightEnv("PE_CACHE", ent.CacheModeRouting)
+	st := openNightStore(t, dir, logger, false)
+	cfg := st.config(dir, logger, 0)
+	cfg.noMaintenance = true
+	p, err := Open(cfg, uc, st.store)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, p.Shutdown(ctx))
+		require.NoError(t, st.store.Shutdown(ctx))
+	}()
+	require.NoError(t, p.rebuildFar(ctx))
+	searching := uc
+	searching.EF = ef
+	require.NoError(t, p.UpdateUserConfig(searching, func() {}))
+
+	limit := searchLoadLimit
+	searchLoadLimit = func(int) int { return 1 << 30 }
+	defer func() { searchLoadLimit = limit }()
+
+	provider := distancer.NewCosineDistanceProvider()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	g := p.g
+	side := g.st.side
+	postingCount := len(g.retired)
+	t.Logf("meta %+v, %d posting ids, %d far listed", g.meta, postingCount, len(g.far.members))
+
+	// The centroids of the live postings, normalized, in memory.
+	var livePosts []uint32
+	var centroids [][]float32
+	for pid := range uint32(postingCount) {
+		if g.retired[pid] || g.size[pid] == 0 {
+			continue
+		}
+		c, err := g.centroidOf(pid)
+		require.NoError(t, err)
+		livePosts = append(livePosts, pid)
+		centroids = append(centroids, c)
+	}
+	t.Logf("%d live postings with centroids", len(livePosts))
+	{
+		sizes := make([]uint32, len(livePosts))
+		for i, pid := range livePosts {
+			sizes[i] = g.size[pid]
+		}
+		raw, err := json.Marshal(map[string]any{"ids": livePosts, "sizes": sizes})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(out+".postings.json", raw, 0o644))
+	}
+
+	poolSize := max(g.ix.rescoreLimitFor(k), k)
+	t.Logf("pool %d, ef %d, load batch %d, entry postings %d, source margin %.4f", poolSize, ef,
+		g.ix.loadBatch.Load(), g.ix.entryPostings.Load(), math.Float32frombits(g.ix.sourceMargin.Load()))
+
+	outFile, err := os.Create(out)
+	require.NoError(t, err)
+	defer outFile.Close()
+	enc := json.NewEncoder(outFile)
+
+	type loadRec struct {
+		P          uint32  `json:"p"`
+		Size       int     `json:"size"`
+		Rank       float32 `json:"rank"`
+		WorstAfter float32 `json:"worst"`
+		Beat       int     `json:"beat"`
+		MinMember  float32 `json:"minMember"`
+		Frontier   int     `json:"frontierBelow"`
+		Best       float32 `json:"bestUnloaded"`
+		Endpoints  int     `json:"endpoints"`
+		Edges      float64 `json:"edgesPerMember"`
+	}
+	type stat struct {
+		N    int     `json:"n"`
+		Mean float64 `json:"mean"`
+		SD   float64 `json:"sd"`
+	}
+	mkStat := func(xs []float64) stat {
+		s := stat{N: len(xs)}
+		if len(xs) == 0 {
+			return s
+		}
+		for _, x := range xs {
+			s.Mean += x
+		}
+		s.Mean /= float64(len(xs))
+		for _, x := range xs {
+			s.SD += (x - s.Mean) * (x - s.Mean)
+		}
+		s.SD = math.Sqrt(s.SD / float64(len(xs)))
+		return s
+	}
+	finite := func(x float32) float32 {
+		if math.IsInf(float64(x), 0) || math.IsNaN(float64(x)) {
+			return -1
+		}
+		return x
+	}
+
+	began := time.Now()
+	for qi, qr := range queries {
+		vecs, _, err := train.read([]uint64{qr.row}, nil)
+		require.NoError(t, err)
+		q := distancer.Normalize(vecs[0])
+		routingEst := g.st.quantizer.NewEstimator(q)
+
+		// The search, load by load.
+		var sc *searchScratch
+		var stopHeap *topK
+		var loads []loadRec
+		var cur loadRec
+		memberScan := map[uint64]float32{}
+		var stopItems []scored
+		worstBefore := float32(math.Inf(1))
+		prevEndpoints := 0
+		work := &SearchStats{}
+		work.loadHook = func(s *searchScratch, post *posting, cut float32) {
+			if sc == nil {
+				sc = s
+				stopHeap = &s.stop
+				if ef == poolSize {
+					stopHeap = &s.pool
+				}
+			}
+			cur = loadRec{Size: len(post.docIDs), MinMember: float32(math.Inf(1))}
+			edges := 0
+			for i, d := range s.memberDist {
+				memberScan[post.docIDs[i]] = d
+				if d < cur.MinMember {
+					cur.MinMember = d
+				}
+				if d < worstBefore {
+					cur.Beat++
+				}
+				edges += len(post.edgesOf(i))
+			}
+			if len(post.docIDs) > 0 {
+				cur.Edges = float64(edges) / float64(len(post.docIDs))
+			}
+		}
+		f := g.searcher()
+		f.loaded = func(pid uint32, _ *diskPosting) {
+			cur.P = pid
+			cur.MinMember = finite(cur.MinMember)
+			cur.Rank = finite(sc.rank[pid])
+			worst := stopHeap.worst()
+			cur.WorstAfter = finite(worst)
+			best := float32(math.Inf(1))
+			for _, fp := range sc.frontier {
+				if sc.loaded[fp] {
+					continue
+				}
+				r := sc.rank[fp]
+				if r < worst {
+					cur.Frontier++
+				}
+				best = min(best, r)
+			}
+			cur.Best = finite(best)
+			cur.Endpoints = work.EndpointsScored - prevEndpoints
+			prevEndpoints = work.EndpointsScored
+			loads = append(loads, cur)
+			worstBefore = worst
+			stopItems = append(stopItems[:0], stopHeap.items...)
+		}
+		stats := diskSearchStats{KeepLoaded: true, Work: work}
+		clock := time.Now()
+		found, dists, err := f.run(ctx, vecs[0], k, nil, &stats)
+		require.NoError(t, err)
+		took := time.Since(clock)
+		W := stopHeap.worst()
+		if len(stopItems) > 0 {
+			W = slices.MaxFunc(stopItems, func(a, b scored) int {
+				switch {
+				case a.dist < b.dist:
+					return -1
+				case a.dist > b.dist:
+					return 1
+				}
+				return 0
+			}).dist
+		}
+
+		loadedSet := map[uint32]bool{}
+		for _, l := range loads {
+			loadedSet[l.P] = true
+		}
+
+		// Exact neighbours: the true ef-th, the postings that hold them, the
+		// routing and scan errors against the exact distances.
+		d160 := nnD(qi, ef-1)
+		nnPost := map[uint32]bool{}
+		exactBelowW, nnBelowWPost := 0, map[uint32]bool{}
+		var errR1, errR2, errR3, errS2 []float64
+		top160Found := 0
+		inStop := map[uint64]bool{}
+		for _, it := range stopItems {
+			inStop[it.id] = true
+		}
+		top160Loaded := 0
+		for j := range K {
+			id, d := nnID(qi, j), nnD(qi, j)
+			pid := side.postingOf[id]
+			if j < ef {
+				nnPost[pid] = true
+				if inStop[id] {
+					top160Found++
+				}
+				if loadedSet[pid] {
+					top160Loaded++
+				}
+			}
+			if d < W {
+				exactBelowW++
+				nnBelowWPost[pid] = true
+			}
+			er, err := routingEst.Distance(side.code(uint32(id)))
+			require.NoError(t, err)
+			e := float64(er - d)
+			switch {
+			case j < ef:
+				errR1 = append(errR1, e)
+			case j < 1000:
+				errR2 = append(errR2, e)
+			default:
+				errR3 = append(errR3, e)
+			}
+			if s, ok := memberScan[id]; ok && j >= 40 && j < 1000 {
+				errS2 = append(errS2, float64(s-d))
+			}
+		}
+
+		// Routing estimate minus scan estimate, the same vector, over the
+		// loaded members near the band.
+		var rMinusS []float64
+		scanBelowW, scanBelowWPost := 0, map[uint32]bool{}
+		for id, s := range memberScan {
+			if s < W {
+				scanBelowW++
+				scanBelowWPost[side.postingOf[id]] = true
+			}
+			if s < W+0.05 {
+				er, err := routingEst.Distance(side.code(uint32(id)))
+				require.NoError(t, err)
+				rMinusS = append(rMinusS, float64(er-s))
+			}
+		}
+
+		// Every live vector by its routing code: the ones the stop rule
+		// cannot rule out once an edge reaches them.
+		// The thresholds: W less 0.02, less 0.01, W itself (index 2), and W
+		// moved by the exact gaps that stand for a tenth and ten times the
+		// vectors: d1600-d160 up (1M), d160-d16 down (100M).
+		thresholds := []float32{W - 0.02, W - 0.01, W, W + (nnD(qi, min(K-1, 1599)) - nnD(qi, ef-1)), W - (nnD(qi, ef-1) - nnD(qi, 15))}
+		top := slices.Max(thresholds)
+		routeBelow := make([]int, len(thresholds))
+		routePosts := make([]map[uint32]bool, len(thresholds))
+		for i := range routePosts {
+			routePosts[i] = map[uint32]bool{}
+		}
+		routeBelowLoaded := 0
+		for id := range uint32(len(g.live)) {
+			if !g.live[id] {
+				continue
+			}
+			er, err := routingEst.Distance(side.code(id))
+			require.NoError(t, err)
+			if er >= top {
+				continue
+			}
+			pid := side.postingOf[id]
+			for i, th := range thresholds {
+				if er < th {
+					routeBelow[i]++
+					routePosts[i][pid] = true
+				}
+			}
+		}
+		for pid := range routePosts[2] {
+			if loadedSet[pid] {
+				routeBelowLoaded++
+			}
+		}
+		routePostCounts := make([]int, len(thresholds))
+		for i := range routePosts {
+			routePostCounts[i] = len(routePosts[i])
+		}
+
+		// Centroids around the query.
+		cd := make([]float32, len(centroids))
+		own := side.postingOf[qr.row]
+		ownRank, ownCD := -1, float32(0)
+		for i, c := range centroids {
+			d, err := provider.SingleDist(q, c)
+			require.NoError(t, err)
+			cd[i] = d
+			if livePosts[i] == own {
+				ownCD = d
+			}
+		}
+		sorted := slices.Clone(cd)
+		slices.Sort(sorted)
+		ownRank = sort.Search(len(sorted), func(i int) bool { return sorted[i] >= ownCD })
+		within := func(delta float32) int {
+			return sort.Search(len(sorted), func(i int) bool { return sorted[i] >= sorted[0]+delta })
+		}
+
+		// The own posting: near duplicates in it.
+		ownDup1, ownDup5 := 0, 0
+		var ownEdges float64
+		for _, l := range loads {
+			if l.P == own {
+				ownEdges = l.Edges
+			}
+		}
+		for j := 1; j < K; j++ {
+			id := nnID(qi, j)
+			if side.postingOf[id] != own {
+				continue
+			}
+			if nnD(qi, j) < 0.01 {
+				ownDup1++
+			}
+			if nnD(qi, j) < 0.05 {
+				ownDup5++
+			}
+		}
+
+		var ids []float64
+		useful, lastUseful := 0, 0
+		for i, l := range loads {
+			ids = append(ids, float64(l.P))
+			if l.Beat > 0 {
+				useful++
+				lastUseful = i + 1
+			}
+		}
+		slices.Sort(ids)
+		young := 0
+		for _, x := range ids {
+			if x >= 70000 {
+				young++
+			}
+		}
+
+		rec := map[string]any{
+			"group": qr.group, "row": qr.row, "loads": stats.Postings, "rounds": stats.Rounds,
+			"tookMs":    took.Milliseconds(),
+			"foundSelf": slices.Contains(found, qr.row), "nearest": dists[0],
+			"W":         W, "d1": nnD(qi, 1), "d10": nnD(qi, 9), "d160": d160, "d320": nnD(qi, min(K-1, 319)),
+			"d1000": nnD(qi, min(K-1, 999)), "dK": nnD(qi, K-1),
+			"top160Postings": len(nnPost), "top160Found": top160Found, "top160InLoaded": top160Loaded,
+			"exactBelowW": exactBelowW, "exactBelowWPostings": len(nnBelowWPost),
+			"scanBelowW": scanBelowW, "scanBelowWPostings": len(scanBelowWPost),
+			"routeBelow": routeBelow, "routePostings": routePostCounts, "thresholds": thresholds,
+			"routeBelowLoaded": routeBelowLoaded,
+			"errRoute160":      mkStat(errR1), "errRoute1000": mkStat(errR2), "errRouteK": mkStat(errR3),
+			"errScan40to1000": mkStat(errS2), "routeMinusScan": mkStat(rMinusS),
+			"own": own, "ownSize": g.size[own], "ownCentroid": ownCD, "ownCentroidRank": ownRank,
+			"ownDup001": ownDup1, "ownDup005": ownDup5, "ownEdgesPerMember": ownEdges,
+			"c1": sorted[0], "c2": sorted[1], "c10": sorted[9], "c50": sorted[49],
+			"centroidsWithin001": within(0.01), "centroidsWithin002": within(0.02), "centroidsWithin005": within(0.05),
+			"loadedIDMedian": ids[len(ids)/2], "loadedYoung": young, "useful": useful, "lastUseful": lastUseful,
+			"endpointsScored": work.EndpointsScored, "edgesFollowed": work.EdgesFollowed,
+			"sourcesCut": work.SourcesCut, "vectorsScanned": work.VectorsScanned,
+		}
+		if slices.Contains(traceGroups, qr.group) {
+			rec["trace"] = loads
+		}
+		require.NoError(t, enc.Encode(rec))
+		if qi%20 == 0 || qr.group == "heavy28" {
+			t.Logf("%d/%d %s row %d: loads %d, W %.4f, d160 %.4f, route<W postings %d, top160 postings %d (%s)",
+				qi, len(queries), qr.group, qr.row, stats.Postings, W, d160, len(routePosts[2]), len(nnPost),
+				time.Since(began).Round(time.Second))
+		}
+	}
+}

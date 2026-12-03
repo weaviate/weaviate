@@ -1,0 +1,117 @@
+"""Per-search records of the whole 10M count at ef 160: the 28 heavy rows,
+the control groups, row clustering and result-hash sharing.
+
+Usage: python3 -I -B raw_stats.py <raw> <outdir>
+Writes <outdir>/groups.json (rows of every group) and prints the tables.
+"""
+import json
+import sys
+
+import numpy as np
+
+raw_path, outdir = sys.argv[1], sys.argv[2]
+rec = np.dtype([("loads", "<u4"), ("rounds", "<u2"), ("longest", "<u2"), ("hash", "<u8")])
+r = np.fromfile(raw_path, dtype=rec)
+n = len(r)
+loads = r["loads"].astype(np.int64)
+rounds = r["rounds"].astype(np.int64)
+longest = r["longest"].astype(np.int64)
+hashes = r["hash"]
+print(f"records {n}, mean loads {loads.mean():.4f}, p50 {np.percentile(loads, 50):.0f}, "
+      f"p99 {np.sort(loads)[int(0.99 * n)]}, p99.9 {np.sort(loads)[int(0.999 * n)]}, max {loads.max()}")
+
+heavy = [6468069, 9854986, 6972058, 9501260, 7419875, 9376425, 2832783, 3141420, 5038360, 4065092,
+         1976101, 374175, 2393210, 2108252, 1927462, 870522, 9086053, 8060951, 6992357, 9900688,
+         6732906, 4990851, 930998, 7487358, 6391105, 3266363, 2397817, 427722]
+over = np.nonzero(loads > 1147)[0]
+assert sorted(over.tolist()) == sorted(heavy), (sorted(over.tolist()), sorted(heavy))
+print("the 28 rows above 1147 match the list")
+
+# loads = 4 * rounds + 1 entry posting?
+resid = loads - 4 * rounds
+vals, cnt = np.unique(resid, return_counts=True)
+print("loads - 4*rounds:", dict(zip(vals.tolist()[:10], cnt.tolist()[:10])))
+
+rng = np.random.default_rng(20261203)
+
+
+def pick(mask, k=28):
+    idx = np.nonzero(mask)[0]
+    return sorted(rng.choice(idx, size=k, replace=False).tolist())
+
+
+groups = {
+    "heavy28": sorted(heavy),
+    "c85": pick(loads == 85),
+    "c421": pick(loads == 421),
+    "c621": pick(loads == 621),
+    "rand": sorted(rng.choice(n, size=28, replace=False).tolist()),
+}
+print("pool sizes: loads==85", int((loads == 85).sum()), "loads==421", int((loads == 421).sum()),
+      "loads==621", int((loads == 621).sum()))
+
+# hash sharing: rows whose top-10 result list is identical to another row's
+uh, inv, hc = np.unique(hashes, return_inverse=True, return_counts=True)
+share = hc[inv]  # how many rows have this row's hash (1 = unique)
+print(f"rows sharing their result hash with another row: {(share > 1).sum()} of {n} "
+      f"({100 * (share > 1).mean():.3f} %); largest group {hc.max()}")
+for lo, hi in [(0, 100), (100, 200), (200, 500), (500, 750), (750, 1147), (1147, 10**9)]:
+    m = (loads > lo) & (loads <= hi)
+    print(f"  loads in ({lo},{hi}]: {m.sum()} rows, sharing hash {(share[m] > 1).mean() * 100:.3f} %, "
+          f"mean group size {share[m].mean():.3f}")
+
+summary = {}
+for name, rows in groups.items():
+    rows_a = np.array(rows)
+    summary[name] = {
+        "rows": rows,
+        "loads": loads[rows_a].tolist(),
+        "rounds": rounds[rows_a].tolist(),
+        "longest": longest[rows_a].tolist(),
+        "hashShare": share[rows_a].tolist(),
+    }
+    print(f"{name}: loads mean {loads[rows_a].mean():.1f}; rounds mean {rounds[rows_a].mean():.1f}; "
+          f"longest streak median {np.median(longest[rows_a]):.0f} mean {longest[rows_a].mean():.1f} "
+          f"max {longest[rows_a].max()}; longest/rounds mean {(longest[rows_a] / np.maximum(rounds[rows_a], 1)).mean():.3f}; "
+          f"hash shared by {(share[rows_a] > 1).sum()} rows; row median {np.median(rows_a):.0f}")
+
+print("\nheavy28 detail: row loads rounds longest hashShare")
+for row in sorted(heavy, key=lambda x: -loads[x]):
+    print(f"  {row} {loads[row]} {rounds[row]} {longest[row]} {share[row]}")
+
+# longest streak vs loads, whole population
+print("\nlongest streak by loads bucket (median / p90):")
+for lo, hi in [(0, 100), (100, 200), (200, 500), (500, 750), (750, 1147), (1147, 10**9)]:
+    m = (loads > lo) & (loads <= hi)
+    print(f"  ({lo},{hi}]: n {m.sum()}, longest median {np.median(longest[m]):.0f} p90 {np.percentile(longest[m], 90):.0f}, "
+          f"longest/rounds median {np.median(longest[m] / np.maximum(rounds[m], 1)):.3f}")
+
+# row clustering: rows in 100 bins of 100k
+bins = 100
+size = n // bins
+for thr in [500, 750, 1000, 1147]:
+    rows_over = np.nonzero(loads > thr)[0]
+    h = np.bincount(rows_over // size, minlength=bins)
+    exp = len(rows_over) / bins
+    chi2 = ((h - exp) ** 2 / exp).sum()
+    print(f"loads>{thr}: {len(rows_over)} rows; per 100k-row bin min {h.min()} max {h.max()} expected {exp:.1f}; "
+          f"chi2 {chi2:.1f} over 99 dof; first 10% rows {h[:10].sum()} last 10% {h[-10:].sum()}")
+mean_bin = loads.reshape(bins, size).mean(axis=1)
+print("mean loads per 1M rows:", [round(float(x), 1) for x in loads.reshape(10, n // 10).mean(axis=1)])
+p999_bin = [int(np.sort(c)[int(0.999 * len(c))]) for c in loads.reshape(10, n // 10)]
+print("p99.9 loads per 1M rows:", p999_bin)
+
+# neighbours in row order (same article, alphabetical order of titles)
+print("\nloads of the rows next to heavy rows (same article mostly):")
+for thr in [750, 1147]:
+    rows_over = np.nonzero(loads > thr)[0]
+    for d in [1, 2, 5, 50]:
+        nb = np.concatenate([rows_over - d, rows_over + d])
+        nb = nb[(nb >= 0) & (nb < n)]
+        print(f"  loads>{thr}, rows +-{d}: mean {loads[nb].mean():.1f}, >500 {100 * (loads[nb] > 500).mean():.2f} %, "
+              f">750 {100 * (loads[nb] > 750).mean():.2f} %")
+print(f"  population: mean {loads.mean():.1f}, >500 {100 * (loads > 500).mean():.2f} %, >750 {100 * (loads > 750).mean():.3f} %")
+
+with open(f"{outdir}/groups.json", "w") as f:
+    json.dump(summary, f, indent=1)
+print("wrote groups.json")

@@ -1,0 +1,196 @@
+"""Tables of heavy28/report.md: the 28 heaviest searches of the 10M count at
+ef 160 against control groups and a uniform sample.
+
+Usage: python3 -I -B analysis.py <heavy28 dir> <raw> <hdf5> <jsonl>
+"""
+import json
+import sys
+
+import h5py
+import numpy as np
+from scipy import stats as sst
+
+base, raw_path, h5path, jsonl = sys.argv[1:5]
+groups = json.load(open(f"{base}/groups.json"))
+queries = [line.split() for line in open(f"{base}/nn_rows.txt")]
+Q = len(queries)
+cnt = json.load(open(f"{base}/nn_counts.json"))
+K = cnt["K"]
+T = cnt["thresholds"]
+counts = np.array(cnt["counts"])
+nd = np.fromfile(f"{base}/nn_dists.f32", dtype=np.float32).reshape(Q, K)
+ni = np.fromfile(f"{base}/nn_ids.u32", dtype=np.uint32).reshape(Q, K)
+rec = np.dtype([("loads", "<u4"), ("rounds", "<u2"), ("longest", "<u2"), ("hash", "<u8")])
+raw = np.fromfile(raw_path, dtype=rec)
+go = {}
+for line in open(jsonl):
+    r = json.loads(line)
+    go[(r["group"], r["row"])] = r
+
+pj = json.load(open(jsonl + ".postings.json"))
+live_ids = np.sort(np.array(pj["ids"], dtype=np.int64))
+live_sizes = np.sort(np.array(pj["sizes"], dtype=np.int64))
+print(f"live postings {len(live_ids)}: id p10 {np.percentile(live_ids, 10):.0f} p50 {np.percentile(live_ids, 50):.0f} "
+      f"p90 {np.percentile(live_ids, 90):.0f}; size p10 {np.percentile(live_sizes, 10):.0f} p50 {np.percentile(live_sizes, 50):.0f} "
+      f"p90 {np.percentile(live_sizes, 90):.0f} mean {live_sizes.mean():.1f}")
+
+
+def idpct(x):
+    return float(np.searchsorted(live_ids, x) / len(live_ids))
+
+
+f = h5py.File(h5path, "r")
+art = f["train_article_idx"][:]
+titles = f["articles"]
+
+
+def title(idx):
+    t = titles[int(idx)]
+    return t.decode() if isinstance(t, bytes) else str(t)
+
+
+ti = {T[j]: j for j in range(len(T))}
+rows_out = []
+for q, (group, row) in enumerate(queries):
+    row = int(row)
+    d = nd[q].astype(np.float64)
+    g = go.get((group, row))
+    if g is None:
+        continue
+    d160 = d[159]
+    sigma = g["errRoute1000"]["sd"]
+    a_q = art[row]
+    a_nb = art[ni[q, 1:160]]
+    m = {
+        "group": group, "row": row,
+        "countLoads": int(raw["loads"][row]), "loads": g["loads"], "longest": int(raw["longest"][row]),
+        "d1": d[1], "d10": d[9], "d160": d160, "d320": d[319], "d1000": d[999],
+        "slope160_320": d[319] - d160, "slope160_1000": d[999] - d160,
+        "shell005": int(np.searchsorted(d, d160 + 0.005)) - 160,
+        "shell01": int(np.searchsorted(d, d160 + 0.01)) - 160,
+        "shell02": int(np.searchsorted(d, d160 + 0.02)) - 160,
+        "bandSigma": int(np.searchsorted(d, d160 + sigma) - np.searchsorted(d, d160 - sigma)),
+        "dup0": int(counts[q, ti[1e-6]]) - 1, "dup001": int(counts[q, ti[0.01]]) - 1,
+        "dup005": int(counts[q, ti[0.05]]) - 1, "n01": int(counts[q, ti[0.1]]) - 1,
+        "n015": int(counts[q, ti[0.15]]) - 1, "n02": int(counts[q, ti[0.2]]) - 1,
+        "W": g["W"], "W_minus_d160": g["W"] - d160,
+        "routeSD": sigma, "routeBias": g["errRoute1000"]["mean"], "routeSD160": g["errRoute160"]["sd"],
+        "scanSD": g["errScan40to1000"]["sd"], "scanBias": g["errScan40to1000"]["mean"],
+        "routeMinusScan": g["routeMinusScan"]["mean"],
+        "routePost": g["routePostings"][2], "routePost001": g["routePostings"][1], "routePost002": g["routePostings"][0],
+        "routeBelow": g["routeBelow"][2], "routeBelowLoaded": g["routeBelowLoaded"],
+        "routePostAt1M": g["routePostings"][3], "routeBelowAt1M": g["routeBelow"][3],
+        "routePostAt100M": g["routePostings"][4], "routeBelowAt100M": g["routeBelow"][4],
+        "d16": d[15], "d1600": d[1599],
+        "lid": float(np.log(1000 / 160) / np.log(d[999] / d160)) if d[999] > d160 else float("nan"),
+        "sigmaOverD160": sigma / d160 if d160 > 0 else float("nan"),
+        "top160Post": g["top160Postings"], "top160Found": g["top160Found"],
+        "exactBelowWPost": g["exactBelowWPostings"], "scanBelowWPost": g["scanBelowWPostings"],
+        "ownIDpct": idpct(g["own"]), "loadedIDpct": idpct(g["loadedIDMedian"]),
+        "own": g["own"], "ownSize": g["ownSize"], "ownCentroid": g["ownCentroid"], "ownCentroidRank": g["ownCentroidRank"],
+        "ownDup001": g["ownDup001"], "ownDup005": g["ownDup005"], "ownEdges": g["ownEdgesPerMember"],
+        "c1": g["c1"], "c10": g["c10"], "c50": g["c50"],
+        "cw001": g["centroidsWithin001"], "cw002": g["centroidsWithin002"], "cw005": g["centroidsWithin005"],
+        "loadedIDMedian": g["loadedIDMedian"], "youngFrac": g["loadedYoung"] / g["loads"],
+        "usefulFrac": g["useful"] / g["loads"], "lastUsefulFrac": g["lastUseful"] / g["loads"],
+        "endpointsPerLoad": g["endpointsScored"] / g["loads"],
+        "sameArticle160": float(np.mean(a_nb == a_q)), "articles160": int(len(np.unique(a_nb))),
+        "title": title(a_q),
+        "nbTitles": [title(x) for x in art[ni[q, 1:6]]],
+    }
+    rows_out.append(m)
+
+json.dump(rows_out, open(f"{base}/analysis_rows.json", "w"), indent=0, default=float)
+by = {}
+for m in rows_out:
+    by.setdefault(m["group"], []).append(m)
+
+repro = [(m["row"], m["countLoads"], m["loads"]) for m in rows_out if m["countLoads"] != m["loads"]]
+print(f"queries analysed {len(rows_out)}; loads differ from the count's in {len(repro)}: {repro[:10]}")
+
+metrics = ["loads", "longest", "d1", "d10", "d160", "d320", "d1000", "slope160_320", "slope160_1000",
+           "shell005", "shell01", "shell02", "bandSigma", "dup0", "dup001", "dup005", "n01", "n015", "n02",
+           "W", "W_minus_d160", "routeSD", "routeBias", "routeSD160", "scanSD", "scanBias", "routeMinusScan",
+           "routePost", "routePost001", "routePost002", "routeBelow", "routeBelowLoaded",
+           "routePostAt1M", "routeBelowAt1M", "routePostAt100M", "routeBelowAt100M", "d16", "d1600", "lid", "sigmaOverD160",
+           "top160Post", "top160Found", "exactBelowWPost", "scanBelowWPost",
+           "ownIDpct", "loadedIDpct", "own", "ownSize", "ownCentroid", "ownCentroidRank", "ownDup001", "ownDup005", "ownEdges",
+           "c1", "c10", "c50", "cw001", "cw002", "cw005", "loadedIDMedian", "youngFrac",
+           "usefulFrac", "lastUsefulFrac", "endpointsPerLoad", "sameArticle160", "articles160"]
+order = ["heavy28", "c621", "c421", "c85", "rand", "sample"]
+print("\nmedian [p25, p75] by group; MW p = Mann-Whitney two-sided heavy28 vs c621 / vs c421")
+print(f"{'metric':<18}" + "".join(f"{g:>26}" for g in order) + f"{'p vs c621':>12}{'p vs c421':>12}")
+for k in metrics:
+    line = f"{k:<18}"
+    for gname in order:
+        xs = np.array([m[k] for m in by.get(gname, [])], dtype=float)
+        if len(xs) == 0:
+            line += f"{'-':>26}"
+            continue
+        med, p25, p75 = np.median(xs), np.percentile(xs, 25), np.percentile(xs, 75)
+        line += f"{med:>10.4g} [{p25:>6.4g},{p75:>6.4g}]"
+    h = np.array([m[k] for m in by["heavy28"]], dtype=float)
+    for cg in ["c621", "c421"]:
+        c = np.array([m[k] for m in by[cg]], dtype=float)
+        try:
+            pv = sst.mannwhitneyu(h, c, alternative="two-sided").pvalue
+        except ValueError:
+            pv = float("nan")
+        line += f"{pv:>12.2g}"
+    print(line)
+
+sample = by.get("sample", [])
+if sample:
+    print(f"\nSpearman rho with loads over the uniform sample ({len(sample)} rows) and over all rows analysed:")
+    allm = rows_out
+    for k in metrics[1:]:
+        xs = np.array([m[k] for m in sample], dtype=float)
+        ys = np.array([m["loads"] for m in sample], dtype=float)
+        xa = np.array([m[k] for m in allm], dtype=float)
+        ya = np.array([m["loads"] for m in allm], dtype=float)
+        r1 = sst.spearmanr(xs, ys).statistic
+        r2 = sst.spearmanr(xa, ya).statistic
+        print(f"  {k:<18} sample {r1:+.3f}   all {r2:+.3f}")
+    # how well the count of postings with a vector under W by routing code
+    # predicts the loads
+    xs = np.array([m["routePost"] for m in allm], dtype=float)
+    ys = np.array([m["loads"] for m in allm], dtype=float)
+    ratio = ys / np.maximum(xs, 1)
+    print(f"\nloads / routePost over all rows: median {np.median(ratio):.3f}, p10 {np.percentile(ratio, 10):.3f}, "
+          f"p90 {np.percentile(ratio, 90):.3f}; pearson(log) {np.corrcoef(np.log(xs + 1), np.log(ys))[0, 1]:.3f}")
+    for gname in order:
+        g = by.get(gname, [])
+        r = np.array([m["loads"] / max(m["routePost"], 1) for m in g])
+        b = np.array([m["routeBelowLoaded"] / max(m["routePost"], 1) for m in g])
+        print(f"  {gname:<8} loads/routePost median {np.median(r):.3f}; share of routePost loaded {np.median(b):.3f}")
+
+print("\nthe 28, heaviest first:")
+hdr = ("row", "loads", "d1", "d160", "W", "shell01", "bandSig", "rSD", "routePost", "top160P", "dup001", "dup005",
+       "cw002", "own", "ownSz", "useful", "artic160", "title")
+print(" ".join(f"{h:>9}" for h in hdr[:-1]) + "  title")
+for m in sorted(by["heavy28"], key=lambda m: -m["loads"]):
+    vals = [m["row"], m["loads"], m["d1"], m["d160"], m["W"], m["shell01"], m["bandSigma"], m["routeSD"],
+            m["routePost"], m["top160Post"], m["dup001"], m["dup005"], m["cw002"], m["own"], m["ownSize"],
+            m["usefulFrac"], m["articles160"]]
+    print(" ".join(f"{v:>9.4g}" if isinstance(v, float) else f"{v:>9}" for v in vals) + f"  {m['title']} | {m['nbTitles'][:3]}")
+for gname in ["c621", "c421", "c85"]:
+    print(f"\n{gname} titles: " + "; ".join(m["title"] for m in by[gname][:28]))
+
+# Extrapolation by the exact gaps: at s times the vectors the ef-th distance
+# is about the one of rank 160/s here; the postings under the threshold are
+# about s times those under the moved threshold here; loads are the same
+# fraction of them as here, query by query.
+print("\nextrapolated loads (loads x s x routePost(moved W) / routePost(W)), median [p90] max by group:")
+for gname in order:
+    g = by.get(gname, [])
+    if not g:
+        continue
+    l = np.array([m["loads"] for m in g], dtype=float)
+    p10 = np.array([max(m["routePost"], 1) for m in g], dtype=float)
+    p1 = np.array([m["routePostAt1M"] for m in g], dtype=float)
+    p100 = np.array([m["routePostAt100M"] for m in g], dtype=float)
+    e1 = l * 0.1 * p1 / p10
+    e100 = l * 10 * p100 / p10
+    print(f"  {gname:<8} 1M: {np.median(e1):8.0f} [{np.percentile(e1, 90):8.0f}] {e1.max():8.0f}   "
+          f"10M (measured): {np.median(l):6.0f} [{np.percentile(l, 90):6.0f}] {l.max():6.0f}   "
+          f"100M: {np.median(e100):8.0f} [{np.percentile(e100, 90):8.0f}] {e100.max():8.0f}")

@@ -8007,6 +8007,44 @@ Con el estimador guardado desaparecen la construcción y casi toda la memoria: d
 
 **Archivo:** `testdata/bench/runaway/out/g10m-all-160.{json,log}` y `reach/g10m-ef160-over1147-far.log`. El fichero crudo de cargas por búsqueda (160 MB) queda en `pe-work/runaway/out-night/`.
 
+**Qué tienen en común las 28** (3 de diciembre, de 07:15 a 08:20, sin cronometrar; lo pesado esperó a que acabara el diagnóstico; análisis de un subagente; escrito a las 08:26). Dos propiedades juntas. Cada una sola es común; juntas son raras: las tienen 27 de las 28, frente a 5 de 1 000 filas tomadas al azar.
+1. **El código de ruta de 512 bits subestima las distancias de sus vecinos:** −0.0125 de mediana (rangos 160 a 999), un σ de ese código. El de escaneo de 768 bits no tiene sesgo con esos mismos vectores (−0.0004).
+   - **La causa es el truncado a 512 de las 768 dimensiones rotadas,** no la cuantización a 1 bit: el sesgo calculado solo con el truncado coincide con el medido (r = 0.97, pendiente 1.00).
+   - **Depende de la dirección de la consulta.** Estas tienen más energía de la normal en las dimensiones que se quedan: 0.726, frente a 0.664 de media sobre los 10M.
+   - **Sobre los 10M, las 28 están en el 9 % más alto de esa cuota,** con mediana en el 0.41 %. Lo comprobé sobre el fichero de cuotas de los 10M.
+2. **Su vecindario es plano** (dimensión intrínseca local 39, frente a 21).
+   - No hay ningún vecino cerca: el más próximo está a 0.149, frente a 0.110 lo típico. Ni duplicados ni casi duplicados.
+   - Pero los 1 000 más cercanos caen a 0.0099 del 160.º, frente a 0.016 lo típico.
+
+**Por qué pesan:**
+- La regla de parada compara la mejor estimación por código de ruta de un posting sin cargar con la ef-ésima estimación por código de escaneo de lo cargado.
+- La banda plana pone miles de vectores a menos de un error de código de esa frontera, y el sesgo los baja todos un σ más.
+- Quedan unos 1 300 postings por debajo, y la búsqueda carga el 92 %. Sobre 1 140 búsquedas, cargas ≈ 0.93 × esos postings (Spearman 0.994).
+- Comprobé que las cargas son siempre 4 × rondas + 1, sobre 10 031 registros de la cuenta.
+
+**Descartado:** duplicados, postings recién partidos, empates de distancia, vectores lejanos y agrupación por orden de inserción.
+
+**Qué son:** pasajes de arte y espectáculos (humoristas, grupos, películas, teatro, biografías de actores).
+
+**Lo que cuesta el tope a 10M:** el recall@10 de las 28 es 0.954 sin tope, 0.950 con 1 000 cargas, 0.946 con 600 y 0.879 con 150.
+
+**A 100M, con un modelo que no pude validar:**
+- las pesadas necesitarían unas 3 300 cargas, hasta 5 400;
+- el tope de 1 720 cortaría 1 de cada 10 000 búsquedas normales a ef 160, las que hoy cargan más de unas 820, con 0.005 a 0.01 de recall@10 menos cada una;
+- deja de ser una guarda contra búsquedas desbocadas y pasa a ser un presupuesto.
+
+**Opciones** (del subagente; no medidas; decide el usuario):
+- dejar el tope;
+- quitar el sesgo de ruta de cada consulta antes de compararlo con la frontera, estimado por su cuota o desde su posting de entrada: a 10M recortaría la cola unas 3.7 veces;
+- quitar el tope solo a las búsquedas de los inserts.
+
+**Escalado:** el comentario de `postings.go:267` dice que las estimaciones truncadas «quedan sin sesgo».
+- Es cierto solo en media sobre consultas. Por consulta, el sesgo tiene una desviación de 0.0057 y llega a −0.018.
+- No es un error de corrección (las búsquedas paran y encuentran lo suyo): es un coste en cargas y un comentario equivocado.
+- No lo cambio sin el usuario, porque el código de la búsqueda está congelado.
+
+**Archivo:** `testdata/bench/runaway/heavy28/` (informe en inglés, tablas, scripts y los tres tests del arnés). Los datos grandes (vecinos exactos y cuotas de los 10M) quedan en `pe-work/runaway/heavy28/`.
+
 #### Las 3 desbocadas de la cuenta de 10M a ef 24: se encuentran a sí mismas con el tope, no están en la lista, y quedan a 0.34–0.43 del umbral; el umbral no necesita revisión (1 de diciembre a las 16:25, por orden del usuario)
 
 **El encargo** (del usuario, a las 16:20). Decir de las 3 desbocadas:

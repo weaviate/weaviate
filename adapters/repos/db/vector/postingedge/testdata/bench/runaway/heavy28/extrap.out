@@ -1,0 +1,23 @@
+model: loads at s x the vectors = loads x s x routePost(W moved by the exact gap of rank 160/s) / routePost(W)
+  heavy28  n   28: 100M over 1720:  27, over 1147:  27; ratio 100M/10M median 2.72; ratio 10M/1M median 3.73
+  c621     n   28: 100M over 1720:   1, over 1147:  13; ratio 100M/10M median 1.84; ratio 10M/1M median 3.08
+  c421     n   28: 100M over 1720:   0, over 1147:   1; ratio 100M/10M median 1.82; ratio 10M/1M median 2.63
+  c85      n   28: 100M over 1720:   0, over 1147:   0; ratio 100M/10M median 1.45; ratio 10M/1M median 1.64
+  rand     n   28: 100M over 1720:   0, over 1147:   0; ratio 100M/10M median 1.60; ratio 10M/1M median 1.52
+  sample   n 1000: 100M over 1720:   0, over 1147:   6; ratio 100M/10M median 1.45; ratio 10M/1M median 1.73
+  sample p50: 10M 85, 100M model 109
+  sample p90: 10M 229, 100M model 379
+  sample p99: 10M 417, 100M model 926
+  sample p99.9: 10M 597, 100M model 1372
+  sample mean: 10M 111.4, 100M model 169.8
+  heavy28  d160-d16 median 0.0127; routing sd 0.0123; routing bias -0.0125; d1000-d160 0.0099
+  c621     d160-d16 median 0.0146; routing sd 0.0119; routing bias -0.0074; d1000-d160 0.0108
+  c421     d160-d16 median 0.0149; routing sd 0.0119; routing bias -0.0054; d1000-d160 0.0112
+  c85      d160-d16 median 0.0211; routing sd 0.0118; routing bias +0.0006; d1000-d160 0.0163
+  sample   d160-d16 median 0.0209; routing sd 0.0118; routing bias +0.0007; d1000-d160 0.0161
+700 4245 0.0425 %
+750 2369 0.0237 %
+800 1385 0.0139 %
+820 1143 0.0114 %
+850 801 0.0080 %
+900 457 0.0046 %

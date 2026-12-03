@@ -1,0 +1,109 @@
+"""The truncation share of every row against its loads, the bias removed
+counterfactually, a two-factor fit and the topical clusters.
+
+Usage: python3 -I -B extra.py <heavy28 dir> <raw> <hdf5>
+"""
+import json
+import sys
+
+import h5py
+import numpy as np
+from scipy import stats as sst
+
+base, raw_path, h5path = sys.argv[1:4]
+rec = np.dtype([("loads", "<u4"), ("rounds", "<u2"), ("longest", "<u2"), ("hash", "<u8")])
+loads = np.fromfile(raw_path, dtype=rec)["loads"].astype(np.int64)
+n = len(loads)
+heavy = np.nonzero(loads > 1147)[0]
+tr = np.fromfile(f"{base}/trunc_all.f32", dtype=np.float32).reshape(n, 2)
+share, norm2 = tr[:, 0].astype(np.float64), tr[:, 1].astype(np.float64)
+offset = -(1.5 * share - 1) * norm2
+print(f"share over all {n} rows: mean {share.mean():.4f} sd {share.std():.4f}; centered norm2 mean {norm2.mean():.4f} sd {norm2.std():.4f}")
+for name, x in [("share", share), ("norm2", norm2), ("offset", offset)]:
+    rho = sst.spearmanr(x[::10], loads[::10]).statistic
+    print(f"  spearman(loads, {name}) over every 10th row: {rho:+.3f}")
+pct = sst.rankdata(share) / n
+print(f"the 28 heavy rows: share percentile median {np.median(pct[heavy]):.4f}, min {pct[heavy].min():.4f}; "
+      f"share median {np.median(share[heavy]):.4f} (population p99 {np.percentile(share, 99):.4f}, p90 {np.percentile(share, 90):.4f})")
+opct = sst.rankdata(-offset) / n  # high = most negative offset
+print(f"the 28 heavy rows: offset (most negative first) percentile median {np.median(1 - opct[heavy]):.4f}, "
+      f"min {np.min(1 - opct[heavy]):.4f}")
+print("\nby share percentile band: rows, mean loads, p99.9 loads, rows over 500 / 750 / 1000 / 1147")
+edges = [0, 0.1, 0.5, 0.9, 0.95, 0.99, 0.995, 0.999, 1.0001]
+for lo, hi in zip(edges[:-1], edges[1:]):
+    m = (pct > lo) & (pct <= hi)
+    l = loads[m]
+    print(f"  ({lo:.3f},{min(hi, 1):.3f}]: {m.sum():8d} rows, mean {l.mean():7.1f}, p99.9 {np.sort(l)[int(0.999 * len(l))]:5d}, "
+          f">500 {(l > 500).sum():6d} ({100 * (l > 500).mean():.2f} %), >750 {(l > 750).sum():5d}, >1000 {(l > 1000).sum():4d}, >1147 {(l > 1147).sum():3d}")
+for thr in [500, 750, 1000, 1147]:
+    s = share[loads > thr]
+    print(f"  rows over {thr}: {len(s)}, share median {np.median(s):.4f}, in the top 10 % of share {100 * (pct[loads > thr] > 0.9).mean():.1f} %")
+
+# The counterfactual: the postings under W were the routing code unbiased,
+# by log-linear interpolation between W-0.02, W-0.01 and W.
+rows = json.load(open(f"{base}/analysis_rows.json"))
+go = {}
+for line in open(f"{base}/heavy28.jsonl"):
+    r = json.loads(line)
+    go[(r["group"], r["row"])] = r
+print("\nwith the routing bias of each query removed (postings with a vector under W - bias by routing code, interpolated):")
+for gname in ["heavy28", "c621", "c421", "c85", "rand", "sample"]:
+    out = []
+    for m in rows:
+        if m["group"] != gname:
+            continue
+        g = go[(gname, m["row"])]
+        xs = np.array([-0.02, -0.01, 0.0])
+        ys = np.log(np.maximum(np.array(g["routePostings"][:3], dtype=float), 1))
+        b = m["routeBias"]
+        shift = min(0.0, b)  # a positive bias is left as it is
+        out.append(np.exp(np.interp(shift, xs, ys)) * m["loads"] / max(g["routePostings"][2], 1))
+    out = np.array(out)
+    print(f"  {gname:<8} loads as measured {np.median([m['loads'] for m in rows if m['group'] == gname]):7.0f}, "
+          f"unbiased: median {np.median(out):7.0f}, max {out.max():7.0f}")
+
+# Two factors: flatness and bias.
+s = [m for m in rows if m["group"] == "sample"]
+y = np.log([m["loads"] for m in s])
+for cols in [["lid"], ["routeBias"], ["lid", "routeBias"], ["bandSigma", "routeBias"], ["lid", "routeBias", "d1"]]:
+    X = np.column_stack([np.ones(len(s))] + [np.array([m[c] for m in s], dtype=float) for c in cols])
+    if "bandSigma" in cols:
+        X[:, 1] = np.log(X[:, 1])
+    coef, res, *_ = np.linalg.lstsq(X, y, rcond=None)
+    pred = X @ coef
+    r2 = 1 - ((y - pred) ** 2).sum() / ((y - y.mean()) ** 2).sum()
+    print(f"  log(loads) ~ {' + '.join(cols)}: R2 {r2:.3f}")
+# Where the heavy would rank among the sample by each factor alone.
+lid_s = np.array([m["lid"] for m in s])
+rb_s = np.array([m["routeBias"] for m in s])
+h = [m for m in rows if m["group"] == "heavy28"]
+print(f"  the 28: lid above the sample p90 ({np.percentile(lid_s, 90):.1f}): {sum(m['lid'] > np.percentile(lid_s, 90) for m in h)}; "
+      f"routeBias below the sample p10 ({np.percentile(rb_s, 10):.4f}): {sum(m['routeBias'] < np.percentile(rb_s, 10) for m in h)}; both: "
+      f"{sum(m['lid'] > np.percentile(lid_s, 90) and m['routeBias'] < np.percentile(rb_s, 10) for m in h)}")
+both = (lid_s > np.percentile(lid_s, 90)) & (rb_s < np.percentile(rb_s, 10))
+print(f"  sample rows with both: {both.sum()} of {len(s)}, their loads: {sorted(int(m['loads']) for m, b in zip(s, both) if b)}")
+
+# Topical clusters (k-means of the article titles, K=2048).
+f = h5py.File(h5path, "r")
+cat = f["train_categories"][:]
+K = int(cat.max()) + 1
+cnt = np.bincount(cat, minlength=K)
+mean = np.bincount(cat, weights=loads, minlength=K) / np.maximum(cnt, 1)
+over = np.bincount(cat, weights=(loads > 500).astype(float), minlength=K)
+rank = sst.rankdata(-mean) / K
+print(f"\ntopical clusters: {K}; the clusters of the 28 rank (by mean loads, 0 = heaviest) median {np.median(rank[cat[heavy]]):.3f}, "
+      f"min {rank[cat[heavy]].min():.3f}, max {rank[cat[heavy]].max():.3f}; distinct clusters {len(np.unique(cat[heavy]))}")
+top = np.argsort(-mean)[:10]
+art = f["train_article_idx"]
+titles = f["articles"]
+for c in top:
+    rows_c = np.nonzero(cat == c)[0][:3]
+    names = []
+    for r in rows_c:
+        t = titles[int(art[int(r)])]
+        names.append(t.decode() if isinstance(t, bytes) else str(t))
+    print(f"  cluster {c}: {cnt[c]} rows, mean loads {mean[c]:.0f}, over 500 {int(over[c])}; e.g. {names}")
+w = cnt / n
+share500 = over / max(over.sum(), 1)
+print(f"  rows over 500 in the 10 % heaviest clusters by mean: {100 * share500[np.argsort(-mean)[:K // 10]].sum():.1f} % "
+      f"(those clusters hold {100 * w[np.argsort(-mean)[:K // 10]].sum():.1f} % of the rows)")

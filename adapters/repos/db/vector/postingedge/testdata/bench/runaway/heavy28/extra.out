@@ -1,0 +1,52 @@
+share over all 10000000 rows: mean 0.6636 sd 0.0240; centered norm2 mean 0.3177 sd 0.0205
+  spearman(loads, share) over every 10th row: +0.431
+  spearman(loads, norm2) over every 10th row: -0.340
+  spearman(loads, offset) over every 10th row: -0.434
+the 28 heavy rows: share percentile median 0.9960, min 0.9133; share median 0.7256 (population p99 0.7182, p90 0.6943)
+the 28 heavy rows: offset (most negative first) percentile median 0.0056, min 0.0000
+
+by share percentile band: rows, mean loads, p99.9 loads, rows over 500 / 750 / 1000 / 1147
+  (0.000,0.100]:   999999 rows, mean    56.1, p99.9   285, >500      1 (0.00 %), >750     0, >1000    0, >1147   0
+  (0.100,0.500]:  4000002 rows, mean    85.1, p99.9   413, >500    738 (0.02 %), >750     1, >1000    0, >1147   0
+  (0.500,0.900]:  4000002 rows, mean   125.6, p99.9   577, >500  12636 (0.32 %), >750   317, >1000   10, >1147   0
+  (0.900,0.950]:   499999 rows, mean   167.4, p99.9   713, >500   7223 (1.44 %), >750   302, >1000    8, >1147   1
+  (0.950,0.990]:   399998 rows, mean   193.4, p99.9   809, >500  12195 (3.05 %), >750   817, >1000   34, >1147   5
+  (0.990,0.995]:    50000 rows, mean   225.6, p99.9   929, >500   2854 (5.71 %), >750   275, >1000   31, >1147   7
+  (0.995,0.999]:    40000 rows, mean   245.5, p99.9   997, >500   3170 (7.92 %), >750   421, >1000   37, >1147   4
+  (0.999,1.000]:    10000 rows, mean   288.9, p99.9  1157, >500   1360 (13.60 %), >750   236, >1000   40, >1147  11
+  rows over 500: 40177, share median 0.7021, in the top 10 % of share 66.7 %
+  rows over 750: 2369, share median 0.7136, in the top 10 % of share 86.6 %
+  rows over 1000: 160, share median 0.7233, in the top 10 % of share 93.8 %
+  rows over 1147: 28, share median 0.7256, in the top 10 % of share 100.0 %
+
+with the routing bias of each query removed (postings with a vector under W - bias by routing code, interpolated):
+  heavy28  loads as measured    1191, unbiased: median     320, max     433
+  c621     loads as measured     621, unbiased: median     264, max     429
+  c421     loads as measured     421, unbiased: median     222, max     368
+  c85      loads as measured      85, unbiased: median      85, max      85
+  rand     loads as measured      59, unbiased: median      57, max     139
+  sample   loads as measured      85, unbiased: median      73, max     400
+  log(loads) ~ lid: R2 0.600
+  log(loads) ~ routeBias: R2 0.308
+  log(loads) ~ lid + routeBias: R2 0.822
+  log(loads) ~ bandSigma + routeBias: R2 0.729
+  log(loads) ~ lid + routeBias + d1: R2 0.823
+  the 28: lid above the sample p90 (31.0): 27; routeBias below the sample p10 (-0.0060): 28; both: 27
+  sample rows with both: 5 of 1000, their loads: [285, 397, 413, 597, 757]
+
+topical clusters: 2048; the clusters of the 28 rank (by mean loads, 0 = heaviest) median 0.100, min 0.003, max 0.459; distinct clusters 28
+  cluster 1136: 7 rows, mean loads 246, over 500 0; e.g. ['"U-Land Airlines"', '"U-Land Airlines"', '"U-Land Airlines"']
+  cluster 166: 5840 rows, mean loads 234, over 500 176; e.g. ['"Everyman (play)"', '"Everyman (play)"', '"Everyman (play)"']
+  cluster 203: 4425 rows, mean loads 217, over 500 101; e.g. ['"A Clockwork Orange (novel)"', '"A Clockwork Orange (novel)"', '"A Clockwork Orange (novel)"']
+  cluster 810: 8865 rows, mean loads 217, over 500 187; e.g. ['"Cimarron (novel)"', '"Cimarron (novel)"', '"Cimarron (novel)"']
+  cluster 510: 8556 rows, mean loads 215, over 500 222; e.g. ['"Nirvana (band)"', '"Nirvana (band)"', '"Nirvana (band)"']
+  cluster 1618: 5380 rows, mean loads 212, over 500 101; e.g. ['"A Hard Day\'s Night (album)"', '"A Hard Day\'s Night (album)"', '"A Hard Day\'s Night (album)"']
+  cluster 703: 12282 rows, mean loads 212, over 500 321; e.g. ['"Blue Velvet (film)"', '"Blue Velvet (film)"', '"Blue Velvet (film)"']
+  cluster 506: 548 rows, mean loads 211, over 500 21; e.g. ['"The Twilight Zone"', '"The Twilight Zone"', '"The Twilight Zone"']
+  cluster 1867: 6797 rows, mean loads 210, over 500 146; e.g. ['"The Presidents of the United States of America (band)"', '"The Presidents of the United States of America (band)"', '"The Presidents of the United States of America (band)"']
+  cluster 1581: 4286 rows, mean loads 210, over 500 127; e.g. ['"Batman (1966 film)"', '"Batman (1966 film)"', '"Batman (1966 film)"']
+  rows over 500 in the 10 % heaviest clusters by mean: 38.2 % (those clusters hold 11.9 % of the rows)
+routing bias (ranks 160-999) over the uniform sample: mean +0.0008 sd 0.0057 p1 -0.0121 p99 +0.0137; heavy28 min -0.0184 max -0.0088
+heavy28 truncation-only bias 160-999 median -0.0123, ranks 0-159 median -0.0135, sd per neighbour 0.0068
+sample truncation-only bias 160-999 median +0.0006, ranks 0-159 median +0.0005, sd per neighbour 0.0067
+isotropic share sd for 512 of 768: 0.0240; for 512 of 1536: 0.0170

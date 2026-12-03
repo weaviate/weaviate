@@ -1,0 +1,53 @@
+per search, then median over the group [p25, p75]:
+                                               heavy28                        c621                        c421                         c85                        rand
+loads                           1191 [   1161,   1230]       621 [    621,    621]       421 [    421,    421]        85 [     85,     85]        59 [     40,    106]
+wasted                        0.8448 [ 0.8321, 0.8533]    0.7435 [ 0.7206, 0.7629]    0.6798 [ 0.6375, 0.7167]    0.3333 [ 0.2708, 0.4762]    0.3312 [   0.25,  0.401]
+tailAfterLastBeat            0.09366 [0.03347, 0.1627]   0.04911 [0.01248,0.09702]   0.02732 [0.01544,0.05879]   0.02941 [0.01176,0.06471]    0.0224 [0.01081,0.06799]
+marginWasted                 0.00607 [0.005817,0.00629]  0.005132 [0.004672,0.005737]  0.004684 [0.004283,0.005308]  0.003488 [0.002913,0.00466]  0.003395 [0.002073,0.004533]
+marginUseful                 0.02561 [0.02396,0.02691]   0.02151 [0.01987,0.02273]   0.01944 [0.01753,0.02196]   0.01661 [ 0.0135,0.01907]   0.01483 [0.01261,0.01867]
+worstDrop                    0.03666 [0.03382,0.04153]   0.03815 [0.03302,0.04126]   0.03221 [0.02908,  0.037]    0.0265 [0.01964,0.02891]   0.02546 [0.01657,0.03033]
+frontierMax                     1258 [   1142,   1366]       821 [  681.8,    852]     589.5 [  514.5,  647.8]     177.5 [  119.5,  246.2]       117 [  87.75,    299]
+frontierMedian                 544.5 [  532.2,  563.2]       287 [  278.5,    300]     195.5 [  185.8,  206.2]        40 [   35.5,  45.75]        25 [     15,     55]
+beatPerLoad                   0.6214 [ 0.5416, 0.6998]     1.165 [  1.022,  1.269]     1.524 [  1.382,  1.723]     5.196 [  3.801,   6.11]     5.945 [  4.323,  8.408]
+W_at_half                  0.0003634 [0.000258,0.00046] 0.0005922 [0.0004622,0.0008706] 0.0009165 [0.0005242,0.001119]  0.001311 [0.0006733,0.00222]   0.00137 [0.0008699,0.002206]
+W_final                       0.1978 [ 0.1941, 0.2041]    0.1962 [ 0.1915, 0.1994]    0.1944 [  0.191, 0.1985]    0.1777 [ 0.1704, 0.1839]    0.1773 [ 0.1684, 0.1831]
+loadsToW_final_plus_001       0.2878 [ 0.2374,  0.335]    0.4259 [ 0.3096, 0.4742]    0.4798 [ 0.4038, 0.5172]    0.5529 [ 0.4029, 0.6853]    0.5831 [ 0.4867, 0.7175]
+rankGapP50                  0.007437 [0.007241,0.007828]  0.007356 [0.006854,0.007902]  0.007571 [0.007257,0.008137]   0.00893 [0.007228,0.01102]  0.009199 [0.007581,0.01129]
+edgesPerMember                 13.65 [  13.54,  13.76]     13.58 [  13.33,  13.77]     13.32 [  12.78,  13.55]     11.75 [  11.34,  12.32]     11.34 [  10.71,  12.61]
+sizeLoaded                     259.4 [  258.9,  260.4]     260.2 [  259.6,  262.4]     260.4 [  258.8,  262.4]     262.7 [  258.6,  266.8]     258.9 [  254.7,  263.1]
+
+heavy28 row 6468069 (1709 loads), by tenths: loads with a member under the threshold, worst at the end of the tenth, postings ranked under it, median margin of the picks
+  0:  132/ 169 useful, worst 0.2079, frontier under it  1366, margin 0.0308
+  1:   46/ 171 useful, worst 0.2055, frontier under it  1236, margin 0.0178
+  2:   29/ 171 useful, worst 0.2046, frontier under it  1083, margin 0.0135
+  3:    8/ 171 useful, worst 0.2042, frontier under it   921, margin 0.0102
+  4:    7/ 171 useful, worst 0.2040, frontier under it   792, margin 0.0079
+  5:    3/ 171 useful, worst 0.2039, frontier under it   669, margin 0.0063
+  6:    1/ 171 useful, worst 0.2039, frontier under it   528, margin 0.0046
+  7:    2/ 171 useful, worst 0.2039, frontier under it   377, margin 0.0032
+  8:    1/ 171 useful, worst 0.2038, frontier under it   208, margin 0.0021
+  9:    3/ 171 useful, worst 0.2034, frontier under it     0, margin 0.0009
+
+c621 row 535516 (621 loads), by tenths: loads with a member under the threshold, worst at the end of the tenth, postings ranked under it, median margin of the picks
+  0:   50/  61 useful, worst 0.2052, frontier under it   541, margin 0.0294
+  1:   34/  62 useful, worst 0.2023, frontier under it   486, margin 0.0195
+  2:   28/  62 useful, worst 0.2005, frontier under it   397, margin 0.0133
+  3:   14/  62 useful, worst 0.1997, frontier under it   322, margin 0.0101
+  4:    6/  62 useful, worst 0.1995, frontier under it   268, margin 0.0070
+  5:    3/  62 useful, worst 0.1995, frontier under it   217, margin 0.0052
+  6:    8/  62 useful, worst 0.1991, frontier under it   142, margin 0.0035
+  7:    2/  62 useful, worst 0.1990, frontier under it    91, margin 0.0021
+  8:    2/  62 useful, worst 0.1990, frontier under it    41, margin 0.0013
+  9:    1/  63 useful, worst 0.1990, frontier under it     0, margin 0.0004
+
+c85 row 193955 (85 loads), by tenths: loads with a member under the threshold, worst at the end of the tenth, postings ranked under it, median margin of the picks
+  0:    7/   7 useful, worst 0.1914, frontier under it    95, margin 0.0402
+  1:    9/   9 useful, worst 0.1884, frontier under it    70, margin 0.0207
+  2:    7/   8 useful, worst 0.1857, frontier under it    54, margin 0.0130
+  3:    7/   9 useful, worst 0.1851, frontier under it    45, margin 0.0101
+  4:    6/   8 useful, worst 0.1847, frontier under it    40, margin 0.0075
+  5:    8/   9 useful, worst 0.1842, frontier under it    32, margin 0.0054
+  6:    6/   8 useful, worst 0.1834, frontier under it    21, margin 0.0040
+  7:    6/   9 useful, worst 0.1831, frontier under it    10, margin 0.0029
+  8:    2/   8 useful, worst 0.1828, frontier under it     4, margin 0.0017
+  9:    3/   9 useful, worst 0.1826, frontier under it     0, margin 0.0006
