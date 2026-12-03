@@ -9856,6 +9856,69 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Duración estimada:** unos 40 minutos. Si a las 9:15 sigue corriendo, la corto (*mío*).
 
+**Lanzado a las 07:03:53** (`heal1m/diag/d1m.sh`, que la corta a las 09:15 si sigue).
+
+#### Cerrojos por posting en el apply del sanado (pre-registro, 3 de diciembre, escrito a las 07:20, antes de escribir el código y antes de compilar nada, por orden del usuario)
+
+**La orden del usuario** (06:57): «Mientras corre, escribe sin compilar los cerrojos por posting, con su pre-registro. Si están compilados y probados a tiempo, mídelos a 1M solo si la corrida puede acabar antes de las 9:20. Si no, la medida va después de la presentación.» Corrección de las 07:02: todo lo cronometrado tiene que acabar antes de las 9:30; lo que no llegue espera a que el usuario diga que la Mac está libre.
+
+**De dónde sale.** El reparto del tiempo de pared de los trabajadores en la noche del 2 de diciembre, prototipo a 1M (`night/heal`, 16 445 s de trabajador):
+
+| parte | s | % |
+|---|---:|---:|
+| esperar el cerrojo de lectura (`waitReadLock`) | 6 268 | 38.1 |
+| calcular con la lectura tomada (`computeHeld`) | 2 394 | 14.6 |
+| parados sin nada que cruzar (`idleWait`) | 1 662 | 10.1 |
+| esperar `writeMu` (`waitWriteMu`) | 1 292 | 7.9 |
+| leer filas fuera del cerrojo (`storeRowsFree`, `storeVoteRowsFree`) | 1 951 | 11.8 |
+| esperar el cerrojo exclusivo (`waitWriteLock`) | 622 | 3.8 |
+| el resto | 2 256 | 13.7 |
+
+- **Lo que pesa es la espera de la lectura, no la de la escritura.** El apply de un bloque toma `writeMu` y después `p.mu` en exclusiva.
+- **El `RWMutex` de Go da preferencia al escritor:** mientras un apply espera o tiene `p.mu`, ninguna lectura nueva entra. Las lecturas de los demás trabajadores, y las búsquedas, hacen cola detrás de cada apply.
+
+**El diseño** (*mío*, alcance del prototipo; el modo sigue apagado por defecto):
+1. **El apply de un bloque del sanado deja de tomar `p.mu` en exclusiva.**
+   - Toma `writeMu`, como ahora: sigue siendo el único escritor, y el diario no cambia.
+   - Toma `p.mu` compartido, y en exclusiva solo los postings cuyas filas o listas escribe: el cerrojo de cada uno, en orden creciente.
+2. **Los cerrojos por posting son una tabla de franjas,** `sync.RWMutex` indexados por el id del posting módulo un tamaño fijo (*mío*: 4 096, sin memoria por posting).
+3. **Quien lee una fila o una lista que un apply puede escribir toma el cerrojo de lectura de ese posting mientras la lee:** la búsqueda, las lecturas de un bloque y la votación.
+4. **Lo que el apply cambia en memoria y otros leen con `p.mu` compartido pasa a tener su propio cerrojo:**
+   - el estado del sanado (recientes, postings abiertos, avisos, bytes);
+   - las secuencias de las listas;
+   - las cachés de filas;
+   - los contadores.
+
+   La lista exacta sale de una auditoría del código del apply, que va en la enmienda antes de compilar.
+5. **Lo demás sigue igual:** el apply de los inserts, las particiones, la limpieza y los merges, la reorganización, la base, abrir y cerrar. Siguen tomando `writeMu` y `p.mu` en exclusiva, y excluyen a todos.
+
+**Riesgos que se prueban antes de medir:**
+- carreras de datos: el paquete entero con `-race`, y los tests de concurrencia del sanado repetidos;
+- un bloqueo mutuo entre el cerrojo de un posting y `p.mu`: el orden es siempre `writeMu`, después `p.mu`, después los postings en orden creciente;
+- una lectura que ve una lista a medio escribir: un test rojo antes del cambio, con un lector que compara cada lista que lee con una escrita entera.
+
+**La medida**, la misma que la noche del prototipo a 1M (`night1m.sh heal`, con el reparto del tiempo y sin perfiles), con el binario de los cerrojos. Se compara contra `night/heal`, la misma máquina y el mismo arnés. Lo que leo:
+- la espera de `p.mu` (lectura más escritura) y su reparto;
+- los inserts por segundo y la CPU por vector;
+- cuándo se asienta;
+- las cargas a 0.95 y a 0.99, y el recall a ef 160.
+
+**Lo que espero** (*mío*):
+- la espera de lectura baja de 38 % a menos de 15 %;
+- los inserts por segundo suben entre un 20 % y un 50 %;
+- el asentado baja en la misma proporción;
+- la calidad no cambia, porque el algoritmo es el mismo.
+
+Si la espera no baja, el cuello no era la preferencia del escritor.
+
+**Regla de lectura** (*mía*):
+- el cambio vale si el asentado baja un 15 % o más y la calidad queda dentro del ruido medido de la noche: cargas a 0.95 dentro de ±2 %, y recall a ef 160 dentro de ±0.0010;
+- si no, se dice lo que bajó y lo que no.
+
+Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HFresh, 322.7 s): solo contra la noche.
+
+**Cuándo.** Hoy no da tiempo: la corrida de la noche dura unos 35 minutos de ingesta más el asentado. El código se escribe y se compila y prueba hoy. La medida espera a que el usuario diga que la Mac está libre.
+
 #### Sanado por bloques, parte 4 a 10M: el tramo sin atraso con lo ya medido, y de dónde sale B (2 de diciembre, escrito a las 06:40, por orden del usuario)
 
 **La orden del usuario:** «Antes de lanzar las corridas del freno, el diagnóstico de part4-10m con lo ya medido, que no necesita compilar: el tramo hasta el reloj 550 s, cuando el atraso era casi nulo. Quiero el coste por vector sanado a lo largo de ese tramo, con bloques por vector, extremos puntuados y tiempo por paso, y si sube poco a poco con el tamaño o salta en algún punto. Descarta el orden del dataset, la paginación y el código de 768 bits. Di también de dónde sale B = 1 259 a 10M y 129 a 1M, y si el diagnóstico cambia ese valor.»
