@@ -10375,7 +10375,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
 - **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
 
-#### La rama consolidada para Rodrigo: `feat/posting-edge-heal-consolidated` (3 de diciembre, subida a las 15:16 en `949ccfc61b`, sin PR, por orden del usuario; escrito a las 15:17)
+#### La rama consolidada para Rodrigo: `feat/posting-edge-heal-consolidated` (3 de diciembre, subida a las 15:15 en `949ccfc61b`, sin PR, por orden del usuario; escrito a las 15:16)
 
 **La orden** (13:47): Rodrigo probará el sanado en su VM, con un barrido frente a HFresh. La rama lleva:
 - la métrica de «terminado» por shard, como la de HFresh;
