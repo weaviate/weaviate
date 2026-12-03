@@ -243,8 +243,7 @@ func getRandomSeed() *rand.Rand {
 	return rand.New(rand.NewSource(time.Now().UnixNano()))
 }
 
-// installNoLiveReindexLookup installs readers that report no live and no ended reindex
-// task, so fixtures that do not exercise the backup gate can halt shards and build descriptors.
+// installNoLiveReindexLookup reports no live or ended reindex task, so fixtures can halt shards and build descriptors.
 func installNoLiveReindexLookup(db *DB) {
 	db.SetShardReindexActivityLookup(func() (ShardReindexActivityLookup, error) {
 		return func(string, string) bool { return false }, nil
@@ -252,7 +251,6 @@ func installNoLiveReindexLookup(db *DB) {
 	db.SetEndedReindexTaskReader(fakeEndedReindexTasks{})
 }
 
-// fakeEndedReindexTasks answers LocalEndedTasks by namespace and collection.
 type fakeEndedReindexTasks map[[2]string][]*distributedtask.Task
 
 func (f fakeEndedReindexTasks) LocalEndedTasks(namespace, collection string) ([]*distributedtask.Task, error) {
