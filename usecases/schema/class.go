@@ -280,9 +280,9 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the first factor HomeNodes entries that are storage
-// candidates, or every storage candidate on NS-disabled clusters. It warns when it
-// skips one of the first factor entries, and refuses when fewer than factor remain.
+// namespaceCandidates returns the first factor home nodes in storage-candidate
+// order, or every storage candidate on clusters with namespaces disabled. It
+// refuses when fewer than factor home nodes are storage candidates.
 func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
@@ -306,18 +306,13 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	}
 	candidates := h.membership.StorageCandidates()
 	placed := got.PlacementNodes(candidates, int(factor))
-	missing := got.MissingHomeNodes(candidates)
 	if int64(len(placed)) < factor {
+		missing := got.MissingHomeNodes(candidates)
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
 			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
 				"replication factor %d; placement resumes when the others rejoin, or an administrator must "+
 				"replace them in its home_nodes",
 			len(placed), len(got.HomeNodes), factor))
-	}
-	if !slices.Equal(placed, got.HomeNodes[:factor]) {
-		logger.WithField("home_nodes", missing).Warnf(
-			"placing shards on the other home nodes: %d home node(s) of the namespace are not storage candidates",
-			len(missing))
 	}
 	return placed, nil
 }

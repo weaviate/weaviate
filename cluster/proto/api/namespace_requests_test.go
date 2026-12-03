@@ -24,7 +24,7 @@ func TestNamespace_PlacementNodes(t *testing.T) {
 		factor    int
 		want      []string
 	}{
-		{name: "home-node order, cut to the factor", available: []string{"n3", "n2", "n1"}, factor: 2, want: []string{"n1", "n2"}},
+		{name: "the order of available, cut to the factor", available: []string{"n3", "n2", "n1"}, factor: 2, want: []string{"n3", "n2"}},
 		{name: "a foreign entry is dropped and the list is not padded", available: []string{"n3", "n4"}, factor: 2, want: []string{"n3"}},
 		{name: "no home node available", available: []string{"n4"}, factor: 2},
 	}

@@ -34,16 +34,16 @@ type Namespace struct {
 	StateChangeIndex uint64
 }
 
-// PlacementNodes returns the HomeNodes entries that available holds, in
-// HomeNodes order, cut to the first factor of them. A factor of 0 or less
+// PlacementNodes returns the HomeNodes entries that available holds, in the
+// order of available, cut to the first factor of them. A factor of 0 or less
 // returns nil. The caller decides what a list shorter than factor means.
 func (n Namespace) PlacementNodes(available []string, factor int) []string {
 	var nodes []string
-	for _, node := range n.HomeNodes {
+	for _, node := range available {
 		if len(nodes) >= factor {
 			break
 		}
-		if slices.Contains(available, node) {
+		if slices.Contains(n.HomeNodes, node) {
 			nodes = append(nodes, node)
 		}
 	}

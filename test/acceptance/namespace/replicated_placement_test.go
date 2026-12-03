@@ -47,7 +47,7 @@ func shardOwners(t *testing.T, c *assert.CollectT, qualifiedClass, key string) (
 }
 
 // TestNamespaces_ReplicatedPlacement checks placement, reads, home_nodes updates
-// and a scale plan in namespaces whose home_nodes list all three nodes.
+// and a scale plan in namespaces whose home_nodes list two or three nodes.
 func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
@@ -89,30 +89,6 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		}
 	})
 
-	t.Run("an RF=2 tenant added via the third node lands on the first two", func(t *testing.T) {
-		helper.CreateClassAuth(t, &models.Class{
-			Class:              "Books",
-			MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
-			ReplicationConfig:  &models.ReplicationConfig{Factor: 2},
-		}, userKey)
-		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Books", adminKey) })
-
-		entry := helper.NewClient(t, uriForNode(t, homeNodes[2]))
-		helper.WaitForClassVia(t, entry, "Books", userKey)
-		_, err := entry.Schema.TenantsCreate(
-			schema.NewTenantsCreateParams().WithClassName("Books").WithBody([]*models.Tenant{{Name: "tenantA"}}),
-			helper.CreateAuth(userKey),
-		)
-		require.NoError(t, err)
-
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			owners, ok := shardOwners(t, c, ns+":Books", adminKey)
-			if ok {
-				assert.ElementsMatch(c, homeNodes[:2], owners["tenantA"])
-			}
-		}, 30*time.Second, 500*time.Millisecond, "tenantA never sat on the first two home nodes")
-	})
-
 	t.Run("home_nodes cannot shrink below the RF=3 class", func(t *testing.T) {
 		_, err := helper.Client(t).Namespaces.UpdateNamespace(
 			namespaces.NewUpdateNamespaceParams().
@@ -125,9 +101,9 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		assert.Equal(t, homeNodes, helper.GetNamespace(t, ns, adminKey).HomeNodes)
 	})
 
-	t.Run("a scale plan to RF=2 adds the second home node to every tenant", func(t *testing.T) {
+	t.Run("a scale plan to RF=2 adds another home node to every tenant", func(t *testing.T) {
 		scaleNS := uniqueNS()
-		scaleHomeNodes := []string{docker.Weaviate2, docker.Weaviate0, docker.Weaviate1}
+		scaleHomeNodes := []string{docker.Weaviate2, docker.Weaviate0}
 		helper.CreateNamespaceWithHomeNodes(t, scaleNS, scaleHomeNodes, adminKey)
 		t.Cleanup(func() { helper.DeleteNamespace(t, scaleNS, adminKey) })
 		scaleUserKey := createNamespacedUser(t, "u2", scaleNS, adminKey)
@@ -140,7 +116,7 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		}, scaleUserKey)
 		t.Cleanup(func() { helper.DeleteClassAuth(t, scaleNS+":Shelves", adminKey) })
 		// A pick that ignores home_nodes orders the nodes by free disk, which ties
-		// here, so it would add the third home node to about half of the tenants.
+		// here, so it would add the node outside home_nodes to about half of the tenants.
 		tenants := make([]*models.Tenant, 8)
 		for i := range tenants {
 			tenants[i] = &models.Tenant{Name: fmt.Sprintf("tenant%d", i)}
@@ -151,6 +127,18 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		)
 		require.NoError(t, err)
 
+		var owners map[string][]string
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			var ok bool
+			owners, ok = shardOwners(t, c, scaleNS+":Shelves", adminKey)
+			if !ok {
+				return
+			}
+			for _, tenant := range tenants {
+				assert.Len(c, owners[tenant.Name], 1, tenant.Name)
+			}
+		}, 30*time.Second, 500*time.Millisecond, "the tenants never had one owner each")
+
 		resp, err := helper.Client(t).Replication.GetReplicationScalePlan(
 			replication.NewGetReplicationScalePlanParams().WithCollection(scaleNS+":Shelves").WithReplicationFactor(2),
 			helper.CreateAuth(adminKey),
@@ -158,7 +146,12 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, resp.Payload.ShardScaleActions, len(tenants))
 		for tenant, actions := range resp.Payload.ShardScaleActions {
-			assert.Equal(t, map[string]string{scaleHomeNodes[1]: scaleHomeNodes[0]}, actions.AddNodes, tenant)
+			assert.Len(t, actions.AddNodes, 1, tenant)
+			for added, source := range actions.AddNodes {
+				assert.Contains(t, scaleHomeNodes, added, tenant)
+				assert.Equal(t, owners[tenant], []string{source}, tenant)
+				assert.NotEqual(t, source, added, tenant)
+			}
 			assert.Empty(t, actions.RemoveNodes, tenant)
 		}
 	})

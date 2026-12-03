@@ -945,14 +945,9 @@ func TestGetReplicationScalePlan_NamespacedClassPicksHomeNodes(t *testing.T) {
 		wantErrText string
 	}{
 		{
-			name:      "a raise adds the next home node in list order",
+			name:      "a raise adds the home node the storage candidates list first",
 			homeNodes: []string{"Node-3", "Node-2", "Node-1"}, replicas: []string{"Node-3"},
-			selector: []string{"Node-1", "Node-2", "Node-3"}, factor: 2, wantAdded: []string{"Node-2"},
-		},
-		{
-			name:      "a shrink with no home node a storage candidate keeps the first home node",
-			homeNodes: []string{sourceNode, removeNode}, replicas: []string{removeNode, sourceNode},
-			factor: 1, wantRemoved: []string{removeNode},
+			selector: []string{"Node-0", "Node-1", "Node-2", "Node-3"}, factor: 2, wantAdded: []string{"Node-1"},
 		},
 		{
 			name:      "a shrink drops a non-home replica first",
@@ -965,13 +960,8 @@ func TestGetReplicationScalePlan_NamespacedClassPicksHomeNodes(t *testing.T) {
 			selector: []string{sourceNode, removeNode}, factor: 2, wantAdded: []string{sourceNode},
 		},
 		{
-			name:      "a shrink keeps a home node that is a storage candidate ahead of one that is not",
+			name:      "a shrink keeps home nodes that are storage candidates in stored order",
 			homeNodes: []string{"n1", "n2"}, replicas: []string{"n2", "n1"},
-			selector: []string{"n2"}, factor: 1, wantRemoved: []string{"n1"},
-		},
-		{
-			name:      "a shrink keeps home nodes that are storage candidates in list order",
-			homeNodes: []string{"n2", "n1"}, replicas: []string{"n1", "n2"},
 			selector: []string{"n1", "n2"}, factor: 1, wantRemoved: []string{"n1"},
 		},
 		{

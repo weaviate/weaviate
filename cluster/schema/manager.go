@@ -486,11 +486,11 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 }
 
 // WriteTenantNodes runs on the leader before a namespaced tenant add or update
-// is encoded, and replaces its ClusterNodes with the first factor HomeNodes
-// entries that storageCandidates returns. It refuses an add or unfreeze that
-// finds none, and gives any other update that finds none HomeNodes[:factor].
-// An add or unfreeze whose pick is shorter than factor is appended, and
-// GetPartitions refuses it at apply.
+// is encoded, and replaces its ClusterNodes with the first factor home nodes in
+// storage-candidate order. It refuses an add or unfreeze that finds none, and
+// gives any other update that finds none HomeNodes[:factor]. An add or unfreeze
+// whose pick is shorter than factor is appended, and GetPartitions refuses it at
+// apply.
 func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandidates func() []string) error {
 	if req.Type != command.ApplyRequest_TYPE_ADD_TENANT && req.Type != command.ApplyRequest_TYPE_UPDATE_TENANT {
 		return nil
