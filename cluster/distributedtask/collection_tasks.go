@@ -74,7 +74,7 @@ func (m *Manager) RestoreCollectionTasks(raw []byte, class string, hasTenant fun
 		task.IndexGroups()
 		m.setTaskWithLock(task)
 		m.markWithLock(task.Namespace, task.ID).addedOrRemoved = true
-		m.notifyStateWithLock(task, nil)
+		m.notifyStateWithLock(task, m.reachedGroupsWithLock(task))
 	}
 	return nil
 }

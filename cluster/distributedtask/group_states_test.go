@@ -14,6 +14,7 @@ package distributedtask
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,6 +158,34 @@ func TestManager_StateListenerHearsADecisionOnceOutsideTheLock(t *testing.T) {
 	ackCompactTestGroup(t, m, "T", "t1", "n1", true)
 
 	require.Equal(t, [][]string{{"t1"}}, heard)
+}
+
+func TestManager_StateListenerHearsTheGroupsATaskReaches(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		born   bool
+		groups []string
+		want   []string
+	}{
+		{name: "tenant-scoped run", groups: []string{"t1", "t2"}, want: []string{"t1", "t2"}},
+		{name: "full run, whose flip moves every shard", born: true, groups: []string{"t1", "t2"}},
+		{name: "collection without tenants", groups: []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newRulesTestManager(t, &endRecordingRules{born: tc.born})
+			var heard [][]string
+			m.SetStateListener(func(_ string, _ TaskHeader, groups []string) {
+				heard = append(heard, slices.Sorted(slices.Values(groups)))
+			})
+			addCompactTestTask(t, m, "reindex", "T", `{"collection":"C"}`, true,
+				spec("u1", tc.groups[0], "n1"), spec("u2", tc.groups[1], "n1"))
+			finishCompactTestUnit(t, m, "reindex", "T", "n1", "u1", "failed")
+
+			require.Equal(t, TaskStatusFailed, taskByID(m, "T").Status)
+			require.Nil(t, taskByID(m, "T").Units, "the end compacted the task")
+			require.Equal(t, [][]string{tc.want, tc.want}, heard, "the add, then the end")
+		})
+	}
 }
 
 func TestManager_RestoreCompactsAnEndedTaskOnce(t *testing.T) {

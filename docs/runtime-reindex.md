@@ -951,7 +951,9 @@ the class apply (`Index.updateProperty`), from a reload after a snapshot
 install (`Migrator.UpdateIndex`), and from an index's registration
 (`DB.registerIndex`, one notice for all its shards). A shard also queues
 one refresh for itself once it is visible as loaded, which repairs a
-change its load read too early.
+change its load read too early. A task's notice names only the tenants
+a tenant-scoped run has units on or has switched; a full run, or a
+collection without tenants, refreshes every loaded shard.
 
 A refresh opens the folders the new view needs and publishes it with one
 atomic store. It never waits for a reader. A folder still being retired

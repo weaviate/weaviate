@@ -416,6 +416,56 @@ func TestReindexGenerationRuns_ScopedRebuild(t *testing.T) {
 	}
 }
 
+type countingTaskStates struct {
+	ReindexTaskStateSource
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (c *countingTaskStates) ShardTaskStates(ns, coll, shard, node string) []distributedtask.ShardTaskState {
+	c.mu.Lock()
+	c.reads[shard]++
+	c.mu.Unlock()
+	return c.ReindexTaskStateSource.ShardTaskStates(ns, coll, shard, node)
+}
+
+func (c *countingTaskStates) readsOf(shard string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reads[shard]
+}
+
+func TestReindexGenerationRuns_ScopedRunRefreshesOnlyItsTenants(t *testing.T) {
+	c := newGenCluster(t, genDefaultOpts(), 1)
+	n := c.nodes[0]
+	src := &countingTaskStates{ReindexTaskStateSource: n.dtm, reads: map[string]int{}}
+	n.db.SetReindexTaskStateSource(src)
+	c.addTenants("t1", "t2")
+	c.write("t1", 3)
+	c.write("t2", 3)
+	// A second refresh of a shard starts only after the loop finished the batch holding the first.
+	settle := func(shard string) {
+		for range 2 {
+			before := src.readsOf(shard)
+			n.db.reindexRefresher().notify(c.class, []string{shard})
+			c.waitFor("a refresh of "+shard, func() bool { return src.readsOf(shard) > before })
+		}
+	}
+	settle("t2")
+	t2Reads := src.readsOf("t2")
+
+	id, err := c.submit(ReindexTypeRebuildSearchable, "", "t1")
+	require.NoError(t, err)
+	c.waitStatus(id, distributedtask.TaskStatusFinished)
+	c.waitServed("t1", genProp, 1, indexTypeSearchable)
+	require.NoError(t, c.apply(api.ApplyRequest_TYPE_DISTRIBUTED_TASK_CLEAN_UP, "", &api.CleanUpDistributedTaskRequest{
+		Namespace: ReindexNamespace, Id: id, Version: c.task(id).Version,
+	}))
+	settle("t1")
+
+	require.Equal(t, t2Reads, src.readsOf("t2"), "the add, end and removal of a run on t1 never refresh t2")
+}
+
 func TestReindexGenerationRuns_Build(t *testing.T) {
 	ctx := context.Background()
 	hello := func(n *genNode) int {

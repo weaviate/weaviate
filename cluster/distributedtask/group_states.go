@@ -88,11 +88,12 @@ func (m *Manager) endTaskWithLock(task *Task) {
 	if m.applyRulingWithLock(ruling, task) {
 		return
 	}
+	reached := m.reachedGroupsWithLock(task) // compaction drops the groups that only held units
 	if ruling.Compact {
 		task.compactInPlace()
 		m.markWithLock(task.Namespace, task.ID).addedOrRemoved = true
 	}
-	m.notifyStateWithLock(task, nil)
+	m.notifyStateWithLock(task, reached)
 }
 
 func (m *Manager) applyRulingWithLock(ruling EndRuling, task *Task) bool {
@@ -108,7 +109,7 @@ func (m *Manager) applyRulingWithLock(ruling EndRuling, task *Task) bool {
 	for _, t := range ruling.Remove {
 		delete(m.tasks[t.Namespace], t.ID)
 		m.markWithLock(t.Namespace, t.ID).addedOrRemoved = true
-		m.notifyStateWithLock(t, nil)
+		m.notifyStateWithLock(t, m.reachedGroupsWithLock(t))
 		removed = removed || t == task
 	}
 	return removed
@@ -163,6 +164,22 @@ type stateNote struct {
 	namespace string
 	header    TaskHeader
 	groups    []string
+}
+
+// nil means every shard: a full run's flip moves them all, and a collection without tenants has one group.
+func (m *Manager) reachedGroupsWithLock(task *Task) []string {
+	rules := m.taskRules[task.Namespace]
+	_, untenanted := task.groups[""]
+	if rules == nil || untenanted || task.GroupSwapDecided("") || rules.BornSwitched(task) {
+		return nil
+	}
+	groups := slices.Collect(maps.Keys(task.groups))
+	for g := range task.SwapDecidedGroups {
+		if _, ok := task.groups[g]; !ok {
+			groups = append(groups, g)
+		}
+	}
+	return groups
 }
 
 func (m *Manager) notifyStateWithLock(task *Task, groups []string) {

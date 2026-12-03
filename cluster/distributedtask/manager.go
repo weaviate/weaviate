@@ -643,7 +643,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	if kept != nil {
 		delete(m.tasks[kept.Namespace], kept.ID)
 		m.markWithLock(kept.Namespace, kept.ID).addedOrRemoved = true
-		m.notifyStateWithLock(kept, nil)
+		m.notifyStateWithLock(kept, m.reachedGroupsWithLock(kept))
 		if len(newTask.Units) == 0 {
 			// Nothing is left to build: a full run (born-switched tenants) still owes its flip, a scoped one is done.
 			if rules.BornSwitched(newTask) {
@@ -655,7 +655,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	}
 	m.setTaskWithLock(newTask)
 	m.markWithLock(newTask.Namespace, newTask.ID).addedOrRemoved = true
-	m.notifyStateWithLock(newTask, nil)
+	m.notifyStateWithLock(newTask, m.reachedGroupsWithLock(newTask))
 	m.notifySchedulerWithLock()
 
 	return nil
@@ -1205,7 +1205,7 @@ func (m *Manager) CleanUpTask(a *api.ApplyRequest) error {
 
 	delete(m.tasks[task.Namespace], task.ID)
 	m.markWithLock(task.Namespace, task.ID).addedOrRemoved = true
-	m.notifyStateWithLock(task, nil)
+	m.notifyStateWithLock(task, m.reachedGroupsWithLock(task))
 	return nil
 }
 
