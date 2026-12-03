@@ -509,10 +509,14 @@ func modelOperatorEnum(t *testing.T) []string {
 
 func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
+	mt := &models.MultiTenancyConfig{Enabled: true}
 	cases := []struct {
 		name    string
 		filters map[string]any
 		deny    []string
+		tenant  string
+		classes map[string]*models.Class
+		allowed bool // the deny list does not cover what the call needs
 	}{
 		{name: "single hop, Author denied", filters: authorName, deny: authorization.CollectionsData("Author")},
 		{name: "single hop, nothing denied", filters: authorName},
@@ -529,6 +533,19 @@ func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 			}},
 			deny: authorization.CollectionsData("Author"),
 		},
+		{
+			name: "tenant, non-multi-tenant Author readable for the tenant only", filters: authorName,
+			deny: authorization.CollectionsData("Author"), tenant: "t1",
+			classes: map[string]*models.Class{"Movies": {Class: "Movies", MultiTenancyConfig: mt}},
+		},
+		{
+			name: "tenant, multi-tenant Author readable for the tenant only", filters: authorName,
+			deny: authorization.CollectionsData("Author"), tenant: "t1", allowed: true,
+			classes: map[string]*models.Class{
+				"Movies": {Class: "Movies", MultiTenancyConfig: mt},
+				"Author": {Class: "Author", MultiTenancyConfig: mt},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -538,12 +555,12 @@ func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 			trav := &recordingTraverser{}
 			logger, _ := test.NewNullLogger()
 			s := NewWeaviateSearcher(auth.NewAuth(false, composer, authorizer, nil), trav,
-				stubSchemaReader{}, stubSchemaManager{}, false, logger)
+				stubSchemaReader{classes: tc.classes}, stubSchemaManager{}, false, logger)
 
 			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
-				CollectionName: "Movies", Query: "x", Filters: tc.filters,
+				CollectionName: "Movies", Query: "x", Filters: tc.filters, TenantName: tc.tenant,
 			})
-			if len(tc.deny) > 0 {
+			if len(tc.deny) > 0 && !tc.allowed {
 				var forbidden authzerrors.Forbidden
 				require.ErrorAs(t, err, &forbidden)
 				require.Empty(t, trav.gotParams.ClassName)

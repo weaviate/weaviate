@@ -160,6 +160,12 @@ func (s *WeaviateSearcher) authorizeFilterClasses(ctx context.Context, principal
 		if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, path.Class.String(), tenant); err != nil {
 			return err
 		}
+		// Storage ignores the tenant on a non-multi-tenant class and searches all of it.
+		if tenant != "" && !schema.MultiTenancyEnabled(s.schemaReader.ReadOnlyClass(path.Class.String())) {
+			if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, path.Class.String(), ""); err != nil {
+				return err
+			}
+		}
 	}
 	for i := range clause.Operands {
 		if err := s.authorizeFilterClasses(ctx, principal, &clause.Operands[i], tenant); err != nil {
