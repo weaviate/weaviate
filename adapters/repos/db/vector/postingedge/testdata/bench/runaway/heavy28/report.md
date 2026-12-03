@@ -1,6 +1,6 @@
 # The 28 heaviest searches of the 10M count at ef 160: what they have in common
 
-3 December 2026, untimed. Written by the analysis subagent. Its harness refused to write this file, so the main session saved it at 08:25 from the subagent's final report, condensed. The tables and raw outputs are next to this file: `analysis.out`, `trace.out`, `extra.out`, `extrap.out`, `cap.out`. The main session checked three claims:
+3 December 2026, untimed. Written by the analysis subagent. Its harness refused to write this file, so the main session saved it at 08:23 from the subagent's final report, condensed. The tables and raw outputs are next to this file: `analysis.out`, `trace.out`, `extra.out`, `extrap.out`, `cap.out`. The main session checked three claims:
 - loads = 4 x rounds + 1, on a sample of 10 031 records;
 - the share figures over all 10M rows: mean 0.6636; the 28 have median 0.726, and the median top fraction is 0.41 %;
 - the comment at `postings.go:267`.
