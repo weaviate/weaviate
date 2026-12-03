@@ -10339,6 +10339,19 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Lo prepara un subagente:** la invocación exacta del 21, los dos binarios, una prueba en pequeño de cada uno, el guion con su marcador y el registro del teclado, si el lote de referencia se puede compartir entre las dos, y cuánto dura cada una en una máquina libre. El pre-registro de su lectura va antes de lanzarla.
 - **Las rondas del gemelo,** pre-registradas abajo, solo si sobra tiempo.
 
+**Pre-registro del churn del índice integrado con el arreglo** (3 de diciembre, escrito a las 13:22, por orden del usuario, antes de lanzarlo y sin ningún dato):
+- **La orden:** «corre solo el binario con el arreglo y compáralo con el resultado del 21 de noviembre (c8f81552fe): peor diferencia de recall a igual ef y cargas a 0,95 y 0,99. Anota que aquella corrida tuvo otras corridas al lado. El arreglo entra igual, porque es de corrección; la corrida solo confirma que el −0,0011 sigue valiendo o mejora. La corrida sin el arreglo, solo si el resultado se sale claramente de aquel.»
+- **Qué corre:** `TestIntegrationScale` en modo churn, con la invocación exacta del 21 de noviembre, y el binario de `2b4c23468e` (`local/cleanup-nearest-first`).
+- **La referencia, el 21 de noviembre, con el código sin el arreglo y otras corridas en la máquina:**
+  - peor diferencia de recall a igual ef: −0.0011, a ef 10 (0.9217 frente a 0.9228);
+  - cargas: +3.1 % a 0.95 y −3.2 % a 0.99, frente a un lote de los vivos.
+  - Las otras corridas al lado alargan el tiempo, pero no deberían mover el recall ni las cargas, que son cuentas.
+- **Cómo lo leo** (*mío*, con las bandas de ruido medidas hoy: ±0.0014 de recall entre crecimientos, ±2 % de cargas):
+  - **Confirma** si la peor diferencia de recall queda en −0.0011 o mejor, o la empeora menos de 0.0014, y las cargas quedan dentro de 2 puntos de las del 21 (de +1.1 % a +5.1 % a 0.95, y de −5.2 % a −1.2 % a 0.99) o mejor.
+  - **Se sale claramente** si la peor diferencia de recall queda por debajo de −0.0025, o si una de las dos cargas empeora más de 2 puntos frente al 21. Entonces se corre el binario sin el arreglo, con la misma invocación, para separar el arreglo de las tiradas.
+  - **Mejor de lo esperado** (recall por encima de −0.0011 y cargas por debajo de las del 21) cuenta como confirmación. Con una sola tirada no lo atribuyo al arreglo.
+- **El registro del teclado** se anota como ruido, sin cortar la corrida.
+
 #### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 12:57, antes de lanzarlas)
 
 **Qué ejercen las rondas** (lectura de un subagente, con `file:line` en su informe; en `pe-work/scratch/delrerun-runs/`):
