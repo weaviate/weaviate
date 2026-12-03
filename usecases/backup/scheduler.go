@@ -485,10 +485,10 @@ func backupsForbidden(pr *models.Principal, verb string) error {
 }
 
 // denyBackupByID adds to authErr, a denial of op on backup id, a reason that
-// holds whether or not the backup exists, so its text does not reveal which. It
-// logs readErrs the denial hides: a backend failure, but not a missing or partial
-// descriptor or a refused request.
-func (s *Scheduler) denyBackupByID(authErr error, op Op, verb, id string, readErrs ...error) error {
+// holds whether or not the backup, or its restore if restoreLookup, exists, so its
+// text does not reveal which. It logs readErrs the denial hides: a backend failure,
+// but not a missing or partial descriptor or a refused request.
+func (s *Scheduler) denyBackupByID(authErr error, op Op, verb, id string, restoreLookup bool, readErrs ...error) error {
 	if !errors.As(authErr, &authzerrors.Forbidden{}) {
 		return authErr
 	}
@@ -502,7 +502,7 @@ func (s *Scheduler) denyBackupByID(authErr error, op Op, verb, id string, readEr
 	if verb == authorization.READ {
 		may = "read"
 	}
-	if op == OpRestore {
+	if restoreLookup {
 		return fmt.Errorf("%w: no restore of backup %q was found at this location, or it includes collections you may not %s",
 			authErr, id, may)
 	}
@@ -534,7 +534,7 @@ func (s *Scheduler) authorizeBackupByID(ctx context.Context, principal *models.P
 		readErrs = append(readErrs, err)
 	}
 	if err := s.authorizeBackupClasses(ctx, principal, verb, classes); err != nil {
-		return s.denyBackupByID(err, op, verb, store.backupId, readErrs...)
+		return s.denyBackupByID(err, op, verb, store.backupId, op == OpRestore, readErrs...)
 	}
 	if len(readErrs) > 0 && descriptorReadFailed(readErrs[0]) {
 		return readErrs[0]
@@ -652,7 +652,7 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		}
 	}
 	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return s.denyBackupByID(err, OpCreate, authorization.DELETE, backupID, metaErr)
+		return s.denyBackupByID(err, OpCreate, authorization.DELETE, backupID, false, metaErr)
 	}
 	if idErr != nil {
 		return backup.NewErrUnprocessable(idErr)
@@ -741,7 +741,7 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 		}
 	}
 	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return s.denyBackupByID(err, OpRestore, authorization.DELETE, backupID, metaErr, backupMetaErr)
+		return s.denyBackupByID(err, OpRestore, authorization.DELETE, backupID, true, metaErr, backupMetaErr)
 	}
 	if idErr != nil {
 		return backup.NewErrUnprocessable(idErr)
@@ -1279,7 +1279,7 @@ func (s *Scheduler) validateRestoreRequest(ctx context.Context, store coordStore
 		// would tell a caller lacking the wildcard backup permission what the path holds.
 		if len(req.Include) == 0 {
 			if authErr := s.authorizeBackupClasses(ctx, pr, authorization.CREATE, nil); authErr != nil {
-				return nil, s.denyBackupByID(authErr, OpRestore, authorization.CREATE, req.ID, err)
+				return nil, s.denyBackupByID(authErr, OpRestore, authorization.CREATE, req.ID, false, err)
 			}
 		}
 		notFoundErr := backup.ErrNotFound{}
@@ -1292,7 +1292,7 @@ func (s *Scheduler) validateRestoreRequest(ctx context.Context, store coordStore
 	cs := meta.Classes()
 	if (len(req.Include) == 0 || slices.ContainsFunc(req.Include, isWildcard)) && len(cs) > 0 {
 		if cs, err = s.filterBackupableClasses(ctx, pr, authorization.CREATE, cs); err != nil {
-			return nil, s.denyBackupByID(err, OpRestore, authorization.CREATE, req.ID)
+			return nil, s.denyBackupByID(err, OpRestore, authorization.CREATE, req.ID, false)
 		}
 		meta.Include(cs)
 	}

@@ -1367,23 +1367,37 @@ func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
 		}
 	}
 
-	// Restore filters a backup it can read rather than deny it, so only the read failure applies.
-	t.Run("Restore without include/the backend fails to read", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		logger, hook := test.NewNullLogger()
-		fs.log = logger
-		fs.auth.(*mocks.FakeAuthorizer).Deny(authorization.Backups()...)
-		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst").Maybe()
-		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, ErrAny)
-		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, ErrAny).Maybe()
-
-		_, err := fs.scheduler().Restore(ctx, bob, &BackupRequest{ID: id, Backend: backendName}, false)
-
-		require.ErrorAs(t, err, &authzerrors.Forbidden{})
-		require.EqualError(t, err, backupsForbidden(bob, authorization.CREATE).Error()+": "+
-			`no restore of backup "nightly" was found at this location, or it includes collections you may not manage`)
-		require.True(t, warned(hook))
+	// Restore filters out the collections it may not restore, so it is denied only
+	// on a read failure or when nothing is left; both must read alike.
+	onlySalaries := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Salaries"}}},
 	})
+	for _, tc := range []struct {
+		name     string
+		desc     []byte
+		readErr  error
+		wantWarn bool
+	}{
+		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
+		{name: "the backup includes only Salaries", desc: onlySalaries},
+	} {
+		t.Run("Restore without include/"+tc.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			logger, hook := test.NewNullLogger()
+			fs.log = logger
+			fs.auth.(*mocks.FakeAuthorizer).Deny(append(authorization.Backups(), authorization.Backups("Salaries")...)...)
+			fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst").Maybe()
+			fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(tc.desc, tc.readErr)
+			fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, ErrAny).Maybe()
+
+			_, err := fs.scheduler().Restore(ctx, bob, &BackupRequest{ID: id, Backend: backendName}, false)
+
+			require.ErrorAs(t, err, &authzerrors.Forbidden{})
+			require.EqualError(t, err, backupsForbidden(bob, authorization.CREATE).Error()+": "+
+				`backup "nightly" was not found at this location or includes collections you may not manage`)
+			require.Equal(t, tc.wantWarn, warned(hook))
+		})
+	}
 }
 
 func TestSchedulerCreateBackup(t *testing.T) {
