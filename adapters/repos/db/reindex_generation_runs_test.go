@@ -466,6 +466,34 @@ func TestReindexGenerationRuns_ScopedRunRefreshesOnlyItsTenants(t *testing.T) {
 	require.Equal(t, t2Reads, src.readsOf("t2"), "the add, end and removal of a run on t1 never refresh t2")
 }
 
+func TestReindexGenerationRuns_UnchangedViewIsNotRepublished(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, c *genCluster)
+	}{
+		{name: "no run", setup: func(*testing.T, *genCluster) {}},
+		{name: "a finished scoped rebuild serves generation 1", setup: func(t *testing.T, c *genCluster) {
+			id, err := c.submit(ReindexTypeRebuildSearchable, "", "t1")
+			require.NoError(t, err)
+			c.waitStatus(id, distributedtask.TaskStatusFinished)
+			c.waitServed("t1", genProp, 1, indexTypeSearchable)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newGenCluster(t, genDefaultOpts(), 1)
+			c.addTenants("t1")
+			c.write("t1", 3)
+			tc.setup(t, c)
+			sh := c.nodes[0].shard("t1")
+			before := sh.view.current.Load()
+
+			require.NoError(t, sh.refreshView(c.ctx))
+
+			require.Same(t, before, sh.view.current.Load())
+		})
+	}
+}
+
 func TestReindexGenerationRuns_Build(t *testing.T) {
 	ctx := context.Background()
 	hello := func(n *genNode) int {

@@ -396,8 +396,10 @@ func (s *Shard) refreshViewLocked(ctx context.Context) error {
 		s.closeUnpublished(opened)
 		return err
 	}
-	s.publishView(next)
-	s.retireBuckets(replacedBuckets(cur, next), cur)
+	if !sameView(cur, next) {
+		s.publishView(next)
+		s.retireBuckets(replacedBuckets(cur, next), cur)
+	}
 	if !ready {
 		return errViewNotReady
 	}

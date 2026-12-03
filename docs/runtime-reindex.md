@@ -956,7 +956,7 @@ a tenant-scoped run has units on or has switched; a full run, or a
 collection without tenants, refreshes every loaded shard.
 
 A refresh opens the folders the new view needs and publishes it with one
-atomic store. It never waits for a reader. A folder still being retired
+atomic store, unless it equals the current view. It never waits for a reader. A folder still being retired
 leaves the shard "not ready", and a failed or not-ready shard is retried
 from a min-heap with backoff from 50 ms to 5 s. A missing served folder
 fails the refresh the same way as at load and is never created empty.
@@ -1092,7 +1092,7 @@ failed task listing sets it too, and the apply decides.
 **Snapshot install.** A snapshot install changes tasks and live
 generations without the applies that send notices. `Migrator.UpdateIndex`
 ends with a refresh notice for its class, so every loaded shard
-republishes its view. `shardHasProperty` asks the shard's view for the
+refreshes its view. `shardHasProperty` asks the shard's view for the
 filterable bucket, so a reload does not re-add a property served past
 generation 0.
 

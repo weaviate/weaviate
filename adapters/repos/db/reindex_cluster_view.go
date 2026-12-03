@@ -13,6 +13,9 @@ package db
 
 import (
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
@@ -207,6 +210,11 @@ func (s *Shard) readReindexView() (*models.Class, map[string]reindexPropView, er
 	}
 	view, err := computeReindexView(class, live, tasks)
 	return class, view, err
+}
+
+func sameView(cur, next *shardView) bool {
+	return maps.Equal(cur.served, next.served) && slices.Equal(cur.staged, next.staged) &&
+		reflect.DeepEqual(cur.props, next.props)
 }
 
 func (db *DB) ReindexTaskStateListener(namespace string, header distributedtask.TaskHeader, groups []string) {
