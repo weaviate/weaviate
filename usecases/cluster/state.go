@@ -28,6 +28,8 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/utils"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/version"
+	"github.com/weaviate/weaviate/usecases/build"
 )
 
 var (
@@ -87,6 +89,7 @@ type memberInfo struct {
 	meta       NodeMetadata
 	metaOK     bool
 	hostAddr   string // host:dataPort, precomputed so resolver reads stay allocation-free
+	version    version.Version
 }
 
 // memberView mirrors the live member set: Members() Node fields race in-place alive updates.
@@ -99,6 +102,7 @@ func (v *memberView) record(node *memberlist.Node) (metaOK bool) {
 	info := memberInfo{addr: node.Addr.String(), gossipPort: node.Port}
 	if len(node.Meta) > 0 && json.Unmarshal(node.Meta, &info.meta) == nil {
 		info.metaOK = true
+		info.version = version.Parse(info.meta.Version)
 	}
 	info.hostAddr = net.JoinHostPort(info.addr, strconv.Itoa(info.dataPort()))
 	v.Lock()
@@ -232,6 +236,7 @@ func Init(userConfig Config, raftTimeoutsMultiplier int, dataPath string, nonSto
 			metadata: NodeMetadata{
 				RestPort: userConfig.DataBindPort,
 				GrpcPort: userConfig.DataBindPort,
+				Version:  build.Version,
 			},
 		},
 	}

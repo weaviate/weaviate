@@ -80,7 +80,7 @@ func TestBM25FJourneyBlockAnd(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 
 	require.NotNil(t, idx)
 
@@ -196,7 +196,7 @@ func TestBM25FJourneyAnd(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 
 	require.NotNil(t, idx)
 
@@ -275,7 +275,7 @@ func TestBM25FCrossPropertyAnd(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}
@@ -351,7 +351,7 @@ func TestBM25FCrossPropertyAndNonInverted(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	for _, operator := range []string{common_filters.SearchOperatorAndCross, common_filters.SearchOperatorAnd} {
@@ -419,7 +419,7 @@ func TestBM25FCrossPropertyAndMixedTokenizationFails(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	searchProps := setupMixedTokenizationClass(t, repo, schemaGetter, logger)
-	idx := repo.GetIndex("MixedTokClass")
+	idx := repo.GetIndex(context.Background(), "MixedTokClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}
@@ -452,7 +452,7 @@ func TestBM25FCrossPropertyAndMixedTokenizationFailsNonInverted(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	searchProps := setupMixedTokenizationClass(t, repo, schemaGetter, logger)
-	idx := repo.GetIndex("MixedTokClass")
+	idx := repo.GetIndex(context.Background(), "MixedTokClass")
 	require.NotNil(t, idx)
 
 	kwrCross := &searchparams.KeywordRanking{Type: "bm25", Properties: searchProps, Query: "unrelated journey", SearchOperator: common_filters.SearchOperatorAndCross}
@@ -531,7 +531,7 @@ func TestBM25FCrossPropertyAndSharedAnalyzerConfig(t *testing.T) {
 			defer repo.Shutdown(context.Background())
 
 			searchProps := setupSharedAnalyzerClass(t, repo, schemaGetter, logger)
-			idx := repo.GetIndex("SharedAnalyzerClass")
+			idx := repo.GetIndex(context.Background(), "SharedAnalyzerClass")
 			require.NotNil(t, idx)
 
 			kwrCross := &searchparams.KeywordRanking{Type: "bm25", Properties: searchProps, Query: "unrelated journey", SearchOperator: common_filters.SearchOperatorAndCross}

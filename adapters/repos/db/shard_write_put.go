@@ -85,15 +85,16 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
 		}
 	}
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
+			return err
+		}
+	}
 
 	if s.hasLegacyVectorIndex() {
 		if err := s.updateVectorIndex(ctx, object.Vector, status, ""); err != nil {
 			return errors.Wrap(err, "update vector index")
 		}
-	}
-
-	if err := s.deleteFromDroppedTargets(object, status); err != nil {
-		return err
 	}
 
 	if err := s.updatePropertySpecificIndices(ctx, object, status); err != nil {
@@ -111,23 +112,30 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	return nil
 }
 
-// deleteFromDroppedTargets takes a replaced doc out of the indexes of the targets its
-// new version doesn't have. A write only visits the targets it names, so nothing else
-// would reach them. The legacy index is always visited.
-func (s *Shard) deleteFromDroppedTargets(object *storobj.Object, status objectInsertStatus) error {
-	if !status.docIDChanged {
-		return nil
-	}
-
+// deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
+// indexes the new object carries no vector for; the indexes of vectors it does
+// carry are updated by updateVectorInVectorIndex. A write only visits the
+// targets it names, so nothing else would reach them. Used by put and merge.
+func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
+	var class *models.Class
 	return s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		_, single := object.Vectors[targetVector]
-		_, multi := object.MultiVectors[targetVector]
-		if single || multi || targetVector == "" {
+		if targetVector == "" {
 			return nil
 		}
-
-		if err := queue.Delete(status.oldDocID); err != nil {
-			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", status.oldDocID, targetVector)
+		if _, ok := object.Vectors[targetVector]; ok {
+			return nil
+		}
+		if _, ok := object.MultiVectors[targetVector]; ok {
+			return nil
+		}
+		if class == nil {
+			class = s.index.getClass()
+		}
+		if isDroppedVectorIndex(class, targetVector) {
+			return nil
+		}
+		if err := queue.Delete(oldDocID); err != nil {
+			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
 		}
 		return queue.Flush()
 	})

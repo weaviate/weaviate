@@ -155,7 +155,7 @@ func (s *ReplicationService) Abort(ctx context.Context, req *pb.AbortRequest) (*
 // ── Read operations ──────────────────────────────────────────────────────────
 
 func (s *ReplicationService) FetchObject(ctx context.Context, req *pb.FetchObjectRequest) (*pb.FetchObjectResponse, error) {
-	resp, err := s.server.FetchObject(ctx, req.GetIndex(), req.GetShard(), strfmt.UUID(req.GetUuid()))
+	resp, err := s.server.FetchObject(ctx, req.GetIndex(), req.GetShard(), strfmt.UUID(req.GetUuid()), req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -170,7 +170,7 @@ func (s *ReplicationService) FetchObject(ctx context.Context, req *pb.FetchObjec
 func (s *ReplicationService) FetchObjects(ctx context.Context, req *pb.FetchObjectsRequest) (*pb.FetchObjectsResponse, error) {
 	uuids := shared.StringsToUUIDs(req.GetUuids())
 
-	resp, err := s.server.FetchObjects(ctx, req.GetIndex(), req.GetShard(), uuids)
+	resp, err := s.server.FetchObjects(ctx, req.GetIndex(), req.GetShard(), uuids, req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -185,7 +185,7 @@ func (s *ReplicationService) FetchObjects(ctx context.Context, req *pb.FetchObje
 func (s *ReplicationService) DigestObjects(ctx context.Context, req *pb.DigestObjectsRequest) (*pb.DigestObjectsResponse, error) {
 	ids := shared.StringsToUUIDs(req.GetIds())
 
-	results, err := s.server.DigestObjects(ctx, req.GetIndex(), req.GetShard(), ids)
+	results, err := s.server.DigestObjects(ctx, req.GetIndex(), req.GetShard(), ids, req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -195,7 +195,7 @@ func (s *ReplicationService) DigestObjects(ctx context.Context, req *pb.DigestOb
 
 func (s *ReplicationService) DigestObjectsInRange(ctx context.Context, req *pb.DigestObjectsInRangeRequest) (*pb.DigestObjectsInRangeResponse, error) {
 	results, err := s.server.DigestObjectsInRange(ctx, req.GetIndex(), req.GetShard(),
-		strfmt.UUID(req.GetInitialUuid()), strfmt.UUID(req.GetFinalUuid()), int(req.GetLimit()))
+		strfmt.UUID(req.GetInitialUuid()), strfmt.UUID(req.GetFinalUuid()), int(req.GetLimit()), req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}

@@ -82,7 +82,7 @@ func (p *recoveringSearchPeers) SearchShard(ctx context.Context, host, _, shard 
 	vector []models.Vector, targetVector []string, distance float32, limit int,
 	filters *filters.LocalFilter, keywordRanking *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, adds additional.Properties,
-	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams,
+	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams, _ uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	if idx, ok := p.servedBy[host]; ok {
 		return idx.IncomingSearch(ctx, shard, vector, targetVector, distance, limit, filters,
@@ -92,7 +92,7 @@ func (p *recoveringSearchPeers) SearchShard(ctx context.Context, host, _, shard 
 }
 
 func (p *recoveringSearchPeers) Aggregate(ctx context.Context, host, _, shard string,
-	params aggregation.Params,
+	params aggregation.Params, _ uint64,
 ) (*aggregation.Result, error) {
 	if idx, ok := p.servedBy[host]; ok {
 		return idx.IncomingAggregate(ctx, shard, params, nil)
@@ -127,6 +127,7 @@ func (r *recoveringSearchReplicas) serve(host string, call func(idx *Index) erro
 
 func (r *recoveringSearchReplicas) DigestObjects(ctx context.Context, host, _, shard string,
 	ids []strfmt.UUID, _ int,
+	_ uint64,
 ) ([]types.RepairResponse, error) {
 	var out []types.RepairResponse
 	if served, err := r.serve(host, func(idx *Index) (err error) {
@@ -261,12 +262,13 @@ func recoveringSearchIndex(t *testing.T, recovering string) *Index {
 		peer.Config.ReplicationFactor = idx.Config.ReplicationFactor
 		servedBy[recoveringSearchHost(recovering)] = peer
 	}
-	idx.remote = remote.NewIndex(recoveringSearchClass, shardReplicasOn(recoveringSearchNodes), nodeResolver,
+	idx.remote = remote.NewIndex(recoveringSearchClass, shardReplicasOn(recoveringSearchNodes), nil, nodeResolver,
 		&recoveringSearchPeers{servedBy: servedBy})
 
 	rep, err := replica.NewReplicator(recoveringSearchClass, router, nodeResolver, recoveringSearchLocal,
 		func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-		&recoveringSearchReplicas{servedBy: servedBy}, monitoring.GetMetrics(), logger)
+		&recoveringSearchReplicas{servedBy: servedBy},
+		nil, monitoring.GetMetrics(), logger)
 	require.NoError(t, err)
 	idx.replicator = rep
 	return idx

@@ -132,7 +132,7 @@ func newRepo(t *testing.T, p repoParams, classes ...*models.Class) (*db.DB, *fak
 // single-shard.
 func singleShard(t *testing.T, repo *db.DB, className string) db.ShardLike {
 	t.Helper()
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 	var shard db.ShardLike
 	require.NoError(t, idx.ForEachShard(func(_ string, s db.ShardLike) error {

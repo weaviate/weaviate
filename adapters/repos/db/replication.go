@@ -182,32 +182,32 @@ func (db *DB) OverwriteObjects(ctx context.Context, className, shard string, vob
 	return index.OverwriteObjects(ctx, shard, vobjects)
 }
 
-func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID) (replica.Replica, error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return replica.Replica{}, pr.FirstError()
 	}
 	return index.FetchObject(ctx, shardName, id)
 }
 
-func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) ([]replica.Replica, error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.FetchObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) (result []types.RepairResponse, err error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) (result []types.RepairResponse, err error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.DigestObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -328,13 +328,27 @@ func (db *DB) AbortReplication(ctx context.Context,
 }
 
 func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, resp *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForRead(ctx, schema.ClassName(name))
+	})
+}
+
+// replicatedIndexForRead is replicatedIndex for a read another node sent: it
+// first waits for that node's class version, as indexForIncoming does.
+func (db *DB) replicatedIndexForRead(ctx context.Context, name string, schemaVersion uint64) (*Index, *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForIncoming(ctx, schema.ClassName(name), schemaVersion)
+	})
+}
+
+func (db *DB) replicaIndex(name string, lookup func() (*Index, error)) (*Index, *replica.SimpleResponse) {
 	if !db.StartupComplete() {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{
 			*replicaerrors.NewError(replicaerrors.StatusNotReady, name),
 		}}
 	}
 
-	idx, err := db.indexForRead(ctx, schema.ClassName(name))
+	idx, err := lookup()
 	if err != nil {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{{
 			Code: replicaerrors.StatusPreconditionFailed, Msg: err.Error(), Err: err,
@@ -345,7 +359,7 @@ func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, res
 			*replicaerrors.NewError(replicaerrors.StatusClassNotFound, name),
 		}}
 	}
-	return idx, resp
+	return idx, nil
 }
 
 func (db *DB) waitForSchemaVersionForIndexWrite(ctx context.Context, schemaVersion uint64) *replica.SimpleResponse {
