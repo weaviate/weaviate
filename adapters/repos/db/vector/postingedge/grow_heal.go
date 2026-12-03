@@ -320,20 +320,22 @@ type growHealStats struct {
 
 	// The brake (grow_heal_brake.go): the callers that waited for it and how
 	// long in all, the blocks crossed by callers that waited with no worker
-	// to wait for, the vectors let in past B because nothing could heal, and
-	// the arrivals that left more recent vectors than B. Then what it reads
-	// now: B, and the backlog, the recent vectors and those let in that have
-	// not arrived, those let in apart, and the most recent vectors at once
-	// since the index opened.
-	BrakeWaits      int64         `json:"brakeWaits"`
-	BrakeWaitTime   time.Duration `json:"brakeWaitNs"`
-	BrakeHelped     int64         `json:"brakeBlocksCrossedByCallers"`
-	BrakeGaveWay    int64         `json:"brakeLetInPastB"`
-	BrakeOver       int64         `json:"brakeArrivalsPastB"`
-	BrakeCap        int           `json:"brakeB"`
-	BrakeBacklog    int           `json:"brakeBacklog"`
-	BrakeAdmitted   int           `json:"brakeLetInNotArrived"`
-	BrakeMostRecent int           `json:"brakeMostRecent"`
+	// to wait for, the vectors let in past B because nothing could heal, the
+	// arrivals that left more recent vectors than B but for what the merges
+	// brought, and the merges whose members, made recent again with no wait,
+	// took the backlog past B. Then what it reads now: B, and the backlog, the
+	// recent vectors and those let in that have not arrived, those let in
+	// apart, and the most recent vectors at once since the index opened.
+	BrakeWaits       int64         `json:"brakeWaits"`
+	BrakeWaitTime    time.Duration `json:"brakeWaitNs"`
+	BrakeHelped      int64         `json:"brakeBlocksCrossedByCallers"`
+	BrakeGaveWay     int64         `json:"brakeLetInPastB"`
+	BrakeOver        int64         `json:"brakeArrivalsPastB"`
+	BrakeMergesPastB int64         `json:"brakeMergesPastB"`
+	BrakeCap         int           `json:"brakeB"`
+	BrakeBacklog     int           `json:"brakeBacklog"`
+	BrakeAdmitted    int           `json:"brakeLetInNotArrived"`
+	BrakeMostRecent  int           `json:"brakeMostRecent"`
 
 	// What waits now: the recent vectors, the open postings, the notices held
 	// in memory, the recent vectors that keep their nearest in memory, the
@@ -1547,7 +1549,7 @@ func (h *growHeal) snapshot() growHealStats {
 	if h.brake != nil {
 		b := h.brake.snapshot()
 		stats.BrakeWaits, stats.BrakeWaitTime, stats.BrakeHelped = b.waits, b.waited, b.helped
-		stats.BrakeGaveWay, stats.BrakeOver = b.gaveWay, b.over
+		stats.BrakeGaveWay, stats.BrakeOver, stats.BrakeMergesPastB = b.gaveWay, b.over, b.mergesPast
 		stats.BrakeCap, stats.BrakeBacklog, stats.BrakeAdmitted = b.cap, b.recent+b.admitted, b.admitted
 		stats.BrakeMostRecent = b.mostSeen
 	}

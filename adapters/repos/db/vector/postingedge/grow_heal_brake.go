@@ -48,16 +48,23 @@ type healBrake struct {
 	// index is closing.
 	changed chan struct{}
 
+	// past is how far past B the members the merges made recent again took
+	// the backlog, while it has not fallen back: room nobody was let in for,
+	// which a vector let in before them takes when it arrives.
+	past int
+
 	// What it counts: the callers that waited, how long in all, the blocks
 	// crossed by callers that waited with no worker to wait for, the vectors
 	// let in past B because nothing could heal, the most recent vectors at
-	// once, and the arrivals that left more recent vectors than B.
-	waits    int64
-	waited   time.Duration
-	helped   int64
-	gaveWay  int64
-	mostSeen int
-	over     int64
+	// once, the arrivals that left more recent vectors than B but for what the
+	// merges brought, and the merges that took the backlog past B.
+	waits      int64
+	waited     time.Duration
+	helped     int64
+	gaveWay    int64
+	mostSeen   int
+	over       int64
+	mergesPast int64
 }
 
 // newHealBrake returns the brake of an index with the given live postings and
@@ -78,6 +85,12 @@ func healBrakeCap(live, every int) int {
 func (b *healBrake) signal() {
 	close(b.changed)
 	b.changed = make(chan struct{})
+}
+
+// fall has what the merges took past B follow the backlog down: it is never
+// more than what the backlog is past B now. The caller holds mu.
+func (b *healBrake) fall() {
+	b.past = min(b.past, max(b.recent+b.admitted-b.cap, 0))
 }
 
 // take lets in up to n vectors, as many as the backlog has room for, and
@@ -122,11 +135,14 @@ func (b *healBrake) release(n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.admitted = max(b.admitted-n, 0)
+	b.fall()
 	b.signal()
 }
 
 // arrived notes that a vector arrived and is recent, with the recent vectors
-// now: one let in (admitted) arrives out of what was let in.
+// now: one let in (admitted) arrives out of what was let in. One that leaves
+// more recent vectors than B, and than what the merges took past it, is
+// counted: one let in before a merge arrives with the room it was let in for.
 func (b *healBrake) arrived(admitted bool, recent int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -135,20 +151,27 @@ func (b *healBrake) arrived(admitted bool, recent int) {
 	}
 	b.recent = recent
 	b.mostSeen = max(b.mostSeen, recent)
-	if recent > b.cap {
+	if recent > b.cap+b.past {
 		b.over++
 	}
+	b.fall()
 }
 
 // requeued notes the recent vectors now, once a merge made some recent again
-// (growHeal.merged): nobody let them in, and they are no arrivals. They are
-// what the backlog the brake reads holds, as many as the merges bring: the
-// postings merged away are small.
+// (growHeal.merged). The cleanup that merges never waits for the brake: it
+// holds the locks the workers, and the callers that help, need to heal the
+// backlog (the user's order of 3 December). So they count in the backlog at
+// once, past B if they are more than its room, and nobody is let in until it
+// is under B again; the merge is counted if it took the backlog past B.
 func (b *healBrake) requeued(recent int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.recent = recent
 	b.mostSeen = max(b.mostSeen, recent)
+	if over := b.recent + b.admitted - b.cap; over > 0 {
+		b.mergesPast++
+		b.past = max(b.past, over)
+	}
 }
 
 // healed notes the recent vectors now, once some became old.
@@ -157,6 +180,7 @@ func (b *healBrake) healed(recent int) {
 	defer b.mu.Unlock()
 	fell := recent < b.recent
 	b.recent = recent
+	b.fall()
 	if fell {
 		b.signal()
 	}
@@ -168,6 +192,7 @@ func (b *healBrake) postings(live int) {
 	defer b.mu.Unlock()
 	was := b.cap
 	b.cap = healBrakeCap(live, b.every)
+	b.fall()
 	if b.cap > was {
 		b.signal()
 	}
@@ -200,9 +225,9 @@ func (b *healBrake) helpedWith(blocks int) {
 
 // healBrakeStats is what the brake tells of itself.
 type healBrakeStats struct {
-	cap, recent, admitted, mostSeen int
-	waits, helped, gaveWay, over    int64
-	waited                          time.Duration
+	cap, recent, admitted, mostSeen          int
+	waits, helped, gaveWay, over, mergesPast int64
+	waited                                   time.Duration
 }
 
 // snapshot returns what the brake counts.
@@ -211,6 +236,6 @@ func (b *healBrake) snapshot() healBrakeStats {
 	defer b.mu.Unlock()
 	return healBrakeStats{
 		cap: b.cap, recent: b.recent, admitted: b.admitted, mostSeen: b.mostSeen,
-		waits: b.waits, helped: b.helped, gaveWay: b.gaveWay, over: b.over, waited: b.waited,
+		waits: b.waits, helped: b.helped, gaveWay: b.gaveWay, over: b.over, mergesPast: b.mergesPast, waited: b.waited,
 	}
 }
