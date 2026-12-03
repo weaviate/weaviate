@@ -23,16 +23,13 @@ import (
 	"github.com/go-openapi/swag"
 )
 
-// DistributedTaskUnitSummary The task's unit totals. A caller without read permission on the collection's tenants sees the counts but not the errors.
+// DistributedTaskUnitSummary The task's unit totals.
 //
 // swagger:model DistributedTaskUnitSummary
 type DistributedTaskUnitSummary struct {
 
 	// The number of units per unit status.
 	Counts map[string]int64 `json:"counts,omitempty"`
-
-	// The errors of the first 20 failed units, ordered by unit ID.
-	Errors []string `json:"errors,omitempty"`
 
 	// The number of unit groups (tenants) the task has.
 	Groups int64 `json:"groups,omitempty"`

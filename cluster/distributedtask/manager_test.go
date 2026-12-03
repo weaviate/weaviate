@@ -477,7 +477,7 @@ func TestManager_TaskHeadersCarryUnitTotals(t *testing.T) {
 
 	want := UnitSummary{Groups: 1, Counts: map[UnitStatus]int{
 		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
-	}, Errors: []string{"su-3: boom"}}
+	}}
 	for _, u := range h.manager.tasks["ns"]["T"].Units {
 		want.Counts[u.Status]++
 	}

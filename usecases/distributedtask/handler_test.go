@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -112,30 +111,6 @@ func TestHandler_ListTasks(t *testing.T) {
 			wantJSON: `"unitSummary":{"counts":{`,
 		},
 		{
-			name: "failed task lists the first 20 unit errors by unit ID",
-			task: &distributedtask.Task{
-				Namespace:      namespace,
-				TaskDescriptor: distributedtask.TaskDescriptor{ID: "test-task-4", Version: 13},
-				Payload:        []byte(`{}`),
-				Status:         distributedtask.TaskStatusFailed,
-				StartedAt:      anHourGo,
-				FinishedAt:     now,
-				Units:          failedUnits(25),
-			},
-			want: models.DistributedTask{
-				ID:         "test-task-4",
-				Version:    13,
-				Status:     "FAILED",
-				StartedAt:  strfmt.DateTime(anHourGo),
-				FinishedAt: dt(now),
-				Payload:    map[string]interface{}{},
-				UnitSummary: &models.DistributedTaskUnitSummary{
-					Groups: 1, Counts: map[string]int64{"PENDING": 0, "IN_PROGRESS": 0, "COMPLETED": 0, "FAILED": 25},
-					Errors: unitErrors(20),
-				},
-			},
-		},
-		{
 			// The lister holds a task, so a refusal that logged and fell
 			// through would hand it to a caller without permission.
 			name: "a refused caller gets the error and no tasks",
@@ -220,8 +195,8 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 	}
 
 	type visibleTask struct {
-		payload          map[string]interface{}
-		taskErr, unitErr string
+		payload map[string]interface{}
+		taskErr string
 	}
 	tests := []struct {
 		name        string
@@ -233,15 +208,15 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 			name:        "read on collection A only hides B's tasks",
 			collections: []string{"A", "B"},
 			permissions: []*models.Permission{readCollection("A"), readTenants("A")},
-			want:        map[string]visibleTask{"A": {fullPayload("A"), failed, "tenant1__node1: " + failed}},
+			want:        map[string]visibleTask{"A": {fullPayload("A"), failed}},
 		},
 		{
 			name:        "collection read without tenant read redacts tenant and shard names",
 			collections: []string{"A", "B"},
 			permissions: []*models.Permission{readCollection("A"), readCollection("B")},
 			want: map[string]visibleTask{
-				"A": {redactedPayload("A"), redactedError, redactedError},
-				"B": {redactedPayload("B"), redactedError, redactedError},
+				"A": {redactedPayload("A"), redactedError},
+				"B": {redactedPayload("B"), redactedError},
 			},
 		},
 		{
@@ -280,12 +255,12 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 
 			got := map[string]visibleTask{}
 			for _, task := range tasks[boundNamespace] {
-				got[task.ID] = visibleTask{task.Payload.(map[string]interface{}), task.Error, task.UnitSummary.Errors[0]}
+				got[task.ID] = visibleTask{task.Payload.(map[string]interface{}), task.Error}
 			}
 			require.Equal(t, tt.want, got)
 			noCollection := tasks[noCollectionNamespace][0]
-			require.Equal(t, visibleTask{map[string]interface{}{}, "", ""},
-				visibleTask{noCollection.Payload.(map[string]interface{}), noCollection.Error, strings.Join(noCollection.UnitSummary.Errors, "")},
+			require.Equal(t, visibleTask{map[string]interface{}{}, ""},
+				visibleTask{noCollection.Payload.(map[string]interface{}), noCollection.Error},
 				"a payload with no header shows no fields, and a healthy task must not read as failed")
 			require.Len(t, tasks[unboundNamespace], 1, "a task bound to no collection stays visible to cluster readers")
 			require.Equal(t, map[string]interface{}{"targets": []interface{}{"t"}}, tasks[unboundNamespace][0].Payload)
@@ -385,23 +360,6 @@ type headerListerStub map[string][]*distributedtask.Task
 
 func (s headerListerStub) ListDistributedTaskHeaders(context.Context) (map[string][]*distributedtask.Task, error) {
 	return s, nil
-}
-
-func failedUnits(n int) map[string]*distributedtask.Unit {
-	units := make(map[string]*distributedtask.Unit, n)
-	for i := range n {
-		id := fmt.Sprintf("u%02d", i)
-		units[id] = &distributedtask.Unit{ID: id, Status: distributedtask.UnitStatusFailed, Error: "boom"}
-	}
-	return units
-}
-
-func unitErrors(n int) []string {
-	errs := make([]string, n)
-	for i := range n {
-		errs[i] = fmt.Sprintf("u%02d: boom", i)
-	}
-	return errs
 }
 
 // collectionDecoder gives a payload naming a collection a header showing its collection and migration type.

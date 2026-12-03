@@ -9272,7 +9272,7 @@ func init() {
       }
     },
     "DistributedTaskUnitSummary": {
-      "description": "The task's unit totals. A caller without read permission on the collection's tenants sees the counts but not the errors.",
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
         "counts": {
@@ -9281,14 +9281,6 @@ func init() {
           "additionalProperties": {
             "type": "integer"
           }
-        },
-        "errors": {
-          "description": "The errors of the first 20 failed units, ordered by unit ID.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "x-omitempty": true
         },
         "groups": {
           "description": "The number of unit groups (tenants) the task has.",
@@ -22193,7 +22185,7 @@ func init() {
       }
     },
     "DistributedTaskUnitSummary": {
-      "description": "The task's unit totals. A caller without read permission on the collection's tenants sees the counts but not the errors.",
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
         "counts": {
@@ -22202,14 +22194,6 @@ func init() {
           "additionalProperties": {
             "type": "integer"
           }
-        },
-        "errors": {
-          "description": "The errors of the first 20 failed units, ordered by unit ID.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "x-omitempty": true
         },
         "groups": {
           "description": "The number of unit groups (tenants) the task has.",

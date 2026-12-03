@@ -77,9 +77,6 @@ func TestUnitTaskLifecycle_Failure(t *testing.T) {
 	assert.Contains(t, task.Error, "dummy failure")
 	require.NotNil(t, task.UnitSummary)
 	assert.Equal(t, int64(1), task.UnitSummary.Counts["FAILED"])
-	require.Len(t, task.UnitSummary.Errors, 1)
-	assert.Contains(t, task.UnitSummary.Errors[0], "su-2: ")
-	assert.Contains(t, task.UnitSummary.Errors[0], "dummy failure")
 }
 
 func TestTask_NoUnits_Rejected(t *testing.T) {

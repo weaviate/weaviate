@@ -1293,19 +1293,16 @@ type taskHeaderEntry struct {
 	Summary UnitSummary `json:"summary"`
 }
 
-const maxSummaryErrors = 20
-
 type UnitSummary struct {
 	Groups int                `json:"groups"`
 	Counts map[UnitStatus]int `json:"counts"`
-	Errors []string           `json:"errors,omitempty"`
 }
 
 func (t *Task) UnitSummary() *UnitSummary {
 	return t.summary
 }
 
-// summarize walks units only for failed ones, which fail the task at once, so a running task costs one step per node.
+// summarize reads the running counts, not the units, so it costs one step per node.
 func (t *Task) summarize() UnitSummary {
 	s := UnitSummary{Groups: t.groupCount, Counts: map[UnitStatus]int{
 		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
@@ -1315,19 +1312,6 @@ func (t *Task) summarize() UnitSummary {
 		s.Counts[UnitStatusInProgress] += c.notTerminal - c.pending
 		s.Counts[UnitStatusCompleted] += c.total - c.notTerminal - c.failed
 		s.Counts[UnitStatusFailed] += c.failed
-	}
-	if s.Counts[UnitStatusFailed] == 0 {
-		return s
-	}
-	failed := make([]string, 0, s.Counts[UnitStatusFailed])
-	for id, u := range t.Units {
-		if u.Status == UnitStatusFailed {
-			failed = append(failed, id)
-		}
-	}
-	slices.Sort(failed)
-	for _, id := range failed[:min(len(failed), maxSummaryErrors)] {
-		s.Errors = append(s.Errors, id+": "+t.Units[id].Error)
 	}
 	return s
 }

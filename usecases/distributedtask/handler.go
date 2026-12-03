@@ -178,12 +178,6 @@ func redactTenants(dt *models.DistributedTask) {
 	if dt.Error != "" {
 		dt.Error = redactedError
 	}
-	// A unit error embeds its unit's ID, which names the tenant.
-	if dt.UnitSummary != nil {
-		for i := range dt.UnitSummary.Errors {
-			dt.UnitSummary.Errors[i] = redactedError
-		}
-	}
 }
 
 func mapSummary(s *distributedtask.UnitSummary) *models.DistributedTaskUnitSummary {
@@ -194,7 +188,7 @@ func mapSummary(s *distributedtask.UnitSummary) *models.DistributedTaskUnitSumma
 	for status, n := range s.Counts {
 		counts[string(status)] = int64(n)
 	}
-	return &models.DistributedTaskUnitSummary{Groups: int64(s.Groups), Counts: counts, Errors: slices.Clone(s.Errors)}
+	return &models.DistributedTaskUnitSummary{Groups: int64(s.Groups), Counts: counts}
 }
 
 // optionalDateTime nils out a zero time so the JSON response omits it — a
