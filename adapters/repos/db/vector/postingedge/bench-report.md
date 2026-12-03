@@ -10150,6 +10150,31 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
   - Lo porta el subagente, con una auditoría añadida para lo que ese árbol tiene de más: tablas de miembros, búferes, centroides guardados y precarga.
   - Después: el rojo, el paquete con `-race`, los linters y una prueba en pequeño de la invocación exacta.
 
+**El hueco de `p.failed`, arreglado, y el binario de la medida, listo** (3 de diciembre, de 08:10 a 08:30, subagente; escrito a las 08:33).
+- **El rojo** (`TestPersistentHealFailedApplyStopsItsReaders`), 3 de 3. Con un apply retenido y su paso fallando al escribir el diario:
+  - si el apply solo cambió listas en memoria, las dos búsquedas que esperaban sus franjas devolvieron 10 resultados y ningún error;
+  - si reescribía una fila, fallaron con «no tiene lista de aristas» en vez de con el error de índice parado.
+- **El arreglo:** una marca atómica del fallo (`growIndex.broken`).
+  - La pone el apply que falla mientras aún tiene sus franjas.
+  - Quien lee la mira al tomar una franja, y `SearchByVector` otra vez antes de devolver.
+  - Una marca puesta es el error de índice parado.
+
+  Después, 3 de 3 en verde con `-race`: cada búsqueda retenida recibe ese error y ningún resultado. La llegada no se pudo enseñar en rojo: su apply necesita `writeMu`, que el escritor que falla tiene hasta anotar `p.failed`.
+- **Queda un hueco, por diseño:** `growHeal.mu` se suelta antes de que el paso escriba su registro. Una búsqueda que devolvió antes del fallo pudo leer la memoria del sanado mientras cambiaba, pero devolvió antes de que hubiera ningún fallo. Las filas y las listas las cubren las franjas.
+- **Los cerrojos, llevados al árbol de la noche:** rama local `local/posting-locks-night4`, desde `2786717896`, sin los commits del merge.
+  - La auditoría añadida (sección 9 de `audit.md`) protege:
+    - las cuentas de escrituras por fila del arreglo 1, ahora dimensionadas al abrir;
+    - la cuenta de las filas de votos, leída bajo su franja al planear y al usar;
+    - otras dos lecturas sueltas.
+  - Lo demás del árbol de la noche ya tenía su cerrojo.
+  - El rojo muerde también ahí: con las franjas anuladas, 3 de 3 con `-race` y 2 de 2 sin él.
+  - El paquete pasa con `-race` en los dos árboles (172.3 y 182.0 s, ninguna carrera). Los dos linters, limpios.
+- **El binario:** `heal1m/diag/postingedge-locks.test`, de `bb5121c49b`. El arnés es el de `postingedge-nightb.test`.
+  - Respecto al de `nightc4` cambia un fichero: el interruptor `PE_HEAL_BRAKE_EVERY`, que sin ponerlo no hace nada.
+  - Su prueba en pequeño, con la invocación de la medida, sale con 0, y su informe trae las dos casillas nuevas.
+- **El lector `read300k.py`** cuenta ahora las dos casillas nuevas entre las esperas de cerrojo. El informe de `d1m` sale igual.
+- **Espacio:** quedan 16 GiB libres en `/Volumes/v40bench`, justo el mínimo del guion. Antes de las corridas borro la caché de Go, con el permiso que el usuario dejó en pie.
+
 #### La palanca siguiente: tomar la lectura de `p.mu` una o dos veces por bloque en vez de 21 (pre-registro, 3 de diciembre, escrito a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de escribir el código; se mide después de los cerrojos)
 
 **De dónde sale** (el diagnóstico de hoy, `d1m`):
