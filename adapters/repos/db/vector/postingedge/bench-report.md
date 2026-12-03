@@ -10256,7 +10256,7 @@ Si no, se dice qué bajó y qué no.
 
 **Cuándo.** Las dos corridas, una detrás de otra, cuando el usuario diga que la Mac está libre: unos 40 minutos cada una. Los binarios quedan construidos y probados antes, para lanzarlas sin esperar.
 
-**Enmienda 1: el código, su auditoría y lo que da la prueba en pequeño** (3 de diciembre, de 08:50 a 09:04, subagente; escrita a las 09:12, antes de medir). Rama local `local/posting-holds-night4`, sobre los cerrojos del árbol de la noche:
+**Enmienda 1: el código, su auditoría y lo que da la prueba en pequeño** (3 de diciembre, de 08:50 a 09:04, subagente; escrita a las 09:07, antes de medir). Rama local `local/posting-holds-night4`, sobre los cerrojos del árbol de la noche:
 - `150700ff8c` y `f56b142a64`: el defecto de abajo;
 - `466cc6ef46`: el interruptor.
 
