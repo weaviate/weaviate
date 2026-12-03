@@ -1036,6 +1036,11 @@ func (l *LazyLoadShard) updateMultiVectorIndexesIgnoreDelete(ctx context.Context
 	return l.shard.updateMultiVectorIndexesIgnoreDelete(ctx, multiVectors, status)
 }
 
+func (l *LazyLoadShard) deleteDocIDIfRetired(idBytes []byte, object *storobj.Object, status objectInsertStatus) error {
+	l.mustLoad()
+	return l.shard.deleteDocIDIfRetired(idBytes, object, status)
+}
+
 func (l *LazyLoadShard) hasGeoIndex() bool {
 	l.mustLoad()
 	return l.shard.hasGeoIndex()
