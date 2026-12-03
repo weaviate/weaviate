@@ -10076,7 +10076,7 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 
 **Lo siguiente:** compilar, enseñar el rojo con las franjas anuladas, el paquete con `-race` y los dos linters. Lo hace el subagente; no es cronometrado. La medida sigue esperando a que la Mac esté libre.
 
-**Compilado y probado** (3 de diciembre, de 07:50 a 07:58; escrito a las 08:05). Rama local `local/posting-locks`: `0a86c62bc5`, `bd0d910b00` y `f0905121d0`, este último el arreglo de un test que se colgaba.
+**Compilado y probado** (3 de diciembre, de 07:50 a 07:58; escrito a las 08:00). Rama local `local/posting-locks`: `0a86c62bc5`, `bd0d910b00` y `f0905121d0`, este último el arreglo de un test que se colgaba.
 - **El código compiló a la primera,** con `go vet` y `gofumpt` limpios. Lo único que hubo que arreglar fue un test: su gancho mandaba por un canal de 8 huecos y se colgaba al sanar el resto.
 - **El rojo muerde.** Con las franjas anuladas, `TestPersistentHealAppliesNextToTheReaders` falla en los dos casos en 1.1 s:
   - **con `-race`:** «doc 1039, miembro del posting 6, no tiene lista de aristas: ni en su fila ni esperando», que es justo la ventana a medio escribir. Además, 95 informes de carrera del detector.
