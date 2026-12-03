@@ -9858,7 +9858,7 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Lanzado a las 07:03:53** (`heal1m/diag/d1m.sh`, que la corta a las 09:15 si sigue).
 
-#### Cerrojos por posting en el apply del sanado (pre-registro, 3 de diciembre, escrito a las 07:20, antes de escribir el código y antes de compilar nada, por orden del usuario)
+#### Cerrojos por posting en el apply del sanado (pre-registro, 3 de diciembre, escrito a las 07:05, antes de escribir el código y antes de compilar nada, por orden del usuario)
 
 **La orden del usuario** (06:57): «Mientras corre, escribe sin compilar los cerrojos por posting, con su pre-registro. Si están compilados y probados a tiempo, mídelos a 1M solo si la corrida puede acabar antes de las 9:20. Si no, la medida va después de la presentación.» Corrección de las 07:02: todo lo cronometrado tiene que acabar antes de las 9:30; lo que no llegue espera a que el usuario diga que la Mac está libre.
 
