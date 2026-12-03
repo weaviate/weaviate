@@ -457,3 +457,52 @@ func TestPersistentHealBrakeTakesTheVectorsKeptAside(t *testing.T) {
 	f.healChecked(t, "settled")
 	assert.Greater(t, f.recall(t, total, 10, nil), 0.8)
 }
+
+// The vectors kept aside while the base was built are taken in by what runs
+// in the background, one after another, through the brake, with the workers
+// of the healing in the background: a vector that finds no room in the
+// backlog waits for the workers to make it. They must be told: asleep, they
+// look by themselves once every healCheckEvery, and the vectors kept aside
+// came in at one a second with the brake at its default B, one at this size,
+// however fast the workers heal.
+func TestPersistentHealKeptAsideComeInAtThePaceOfTheWorkers(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const (
+		aside = 40
+		total = brakeBase + aside
+	)
+	steps := newBaseSteps()
+	f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
+		cfg.BaseSize = brakeBase
+		cfg.baseHook = steps.hook
+		cfg.blockHeal = &healConfig{workers: 2}
+	})
+	for start := 0; start < brakeBase; start += 50 {
+		require.NoError(t, f.index.AddBatch(ctx, sequentialIDs(50, uint64(start)), f.vectors[start:start+50]))
+	}
+	steps.at(t, "the vectors of the base are read")
+	require.NoError(t, f.index.AddBatch(ctx, sequentialIDs(aside, brakeBase), f.vectors[brakeBase:total]))
+	f.index.mu.RLock()
+	require.Len(t, f.index.staged, total, "the base and the vectors that came while it was built are aside")
+	f.index.mu.RUnlock()
+	began := time.Now()
+	steps.stopping.Store(false)
+	steps.proceed <- struct{}{}
+	require.Eventually(t, func() bool {
+		f.index.mu.RLock()
+		left := len(f.index.staged)
+		f.index.mu.RUnlock()
+		stats, healing := f.index.healStats()
+		return healing && left == 0 && stats.RecentVectors == 0
+	}, 2*time.Minute, time.Millisecond, "the vectors kept aside come in and heal")
+	took := time.Since(began)
+	stats, _ := f.index.healStats()
+	t.Logf("%d vectors kept aside came in and healed in %s with B %d: %s a vector", aside, took, stats.BrakeCap,
+		took/aside)
+	require.Equal(t, 1, stats.BrakeCap)
+	assert.Less(t, took, aside*healCheckEvery/4,
+		"the vectors kept aside come in at the pace the workers heal them, not at one a look of theirs")
+	f.healChecked(t, "settled")
+}
+
