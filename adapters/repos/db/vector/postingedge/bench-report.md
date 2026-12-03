@@ -10442,7 +10442,7 @@ Queda fuera la palanca de las 21 tomas, y el brazo de 256 va apagado.
 | recall a ef 160 | | 0.9893 | 0.9877 | 0.9868 |
 | p50 / p99 a 0.95, ms | 24.34 / 29.58 | 2.34 / 11.92 | 1.90 / 12.58 | |
 
-#### Limpieza del disco (3 de diciembre, de 15:39 a 15:45, con el visto bueno del usuario; escrito a las 15:45)
+#### Limpieza del disco (3 de diciembre, de 15:35 a 15:39, con el visto bueno del usuario; escrito a las 15:39)
 
 El contenedor APFS estaba al 98.7 %: 12.9 GB libres. Se borró lo propuesto, y antes de cada borrado se comprobó que su archivo está en git, sin cambios sin commitear y subido:
 
