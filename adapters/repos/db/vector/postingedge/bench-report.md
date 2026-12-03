@@ -10321,7 +10321,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
   - **La validación por `listSeq`:** se hace en el mismo apply que escribe, pero antes de tomar las franjas. Desde la comprobación hasta la escritura, el apply tiene `writeMu` y `p.mu` en lectura, y todo escritor de listas toma `writeMu` o `p.mu` en exclusiva. Ningún escritor toma solo franjas: las franjas solo apartan a los lectores. Por eso entre la comprobación y la escritura no entra nada.
 - **Antes de lanzarlo,** la caché de Go borrada a las 12:56:01: quedan 20 GiB.
 
-#### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 13:00, antes de lanzarlas)
+#### Las rondas de borrados v6.x con y sin el arreglo de la limpieza (pre-registro del paso 4, 3 de diciembre, escrito a las 12:57, antes de lanzarlas)
 
 **Qué ejercen las rondas** (lectura de un subagente, con `file:line` en su informe; en `pe-work/scratch/delrerun-runs/`):
 - **Corren sobre el gemelo en memoria del código de borrados** (`deleteIndex` sobre `streamIndex`), nunca sobre `grow_clean.go`.
