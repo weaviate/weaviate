@@ -67,9 +67,11 @@ func (m *Manager) getAuthorizedFromClass(ctx context.Context, principal *models.
 // refTargetScope returns the collections a reference target may live in and
 // the tenant to authorize them with. A beacon without a class may point into
 // any collection the property targets, across all of their tenants.
-func refTargetScope(class *models.Class, property, targetClass, tenant string) ([]string, string, error) {
+func refTargetScope(class *models.Class, property, targetClass, tenant string,
+	readClass func(string) *models.Class,
+) ([]string, string, error) {
 	if targetClass != "" {
-		return []string{targetClass}, tenant, nil
+		return []string{targetClass}, schema.EffectiveTenant(readClass(targetClass), tenant), nil
 	}
 	prop, err := schema.GetPropertyByName(class, schema.LowercaseFirstLetter(property))
 	if err != nil {

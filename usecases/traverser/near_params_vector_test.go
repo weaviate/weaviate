@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 func Test_nearParamsVector_validateNearParams(t *testing.T) {
@@ -710,6 +711,91 @@ func Test_nearParamsVector_findVectorForNearObject(t *testing.T) {
 				require.NotNil(t, repl, "replication properties")
 				assert.Equal(t, string(types.ConsistencyLevelOne), repl.ConsistencyLevel)
 			}
+		})
+	}
+}
+
+// tenantScriptedSearcher sees two lookups per attempt: findVectorForNearObject tries the multi-vector read first.
+type tenantScriptedSearcher struct {
+	fixedObjectSearcher
+	errs    map[string]error // by tenant
+	tenants []string
+}
+
+func (s *tenantScriptedSearcher) Object(ctx context.Context, className string, id strfmt.UUID,
+	props search.SelectProperties, additional additional.Properties,
+	repl *additional.ReplicationProperties, tenant string,
+) (*search.Result, error) {
+	s.tenants = append(s.tenants, tenant)
+	if err := s.errs[tenant]; err != nil {
+		return nil, err
+	}
+	return s.res, nil
+}
+
+// A multi-tenant collection may reference an object in a single-tenant one.
+func Test_nearParamsVector_beaconToSingleTenantCollection(t *testing.T) {
+	const beacon = "weaviate://localhost/Target/73f2eb5f-5abf-447a-81ca-74b1dd168247"
+	const sameClassBeacon = "weaviate://localhost/Source/73f2eb5f-5abf-447a-81ca-74b1dd168247"
+	mtErr := objects.NewErrMultiTenancy(errors.New("class Target has multi-tenancy disabled, but request was with tenant"))
+	otherErr := errors.New("boom")
+	retryErr := errors.New("retry failed")
+	vec := []float32{1, 2, 3}
+
+	for _, tt := range []struct {
+		name        string
+		beacon      string
+		tenant      string
+		errs        map[string]error
+		wantErr     error
+		wantTenants []string
+	}{
+		{
+			name: "multi-tenancy error on another class retries without tenant", beacon: beacon, tenant: "t1",
+			errs: map[string]error{"t1": mtErr}, wantTenants: []string{"t1", "t1", "", ""},
+		},
+		{
+			name: "failed retry returns the original error", beacon: beacon, tenant: "t1",
+			errs: map[string]error{"t1": mtErr, "": retryErr}, wantErr: mtErr, wantTenants: []string{"t1", "t1", "", ""},
+		},
+		{
+			name: "same class does not retry", beacon: sameClassBeacon, tenant: "t1",
+			errs: map[string]error{"t1": mtErr}, wantErr: mtErr, wantTenants: []string{"t1", "t1"},
+		},
+		{
+			name: "same class in another casing does not retry", beacon: "weaviate://localhost/SOURCE/73f2eb5f-5abf-447a-81ca-74b1dd168247", tenant: "t1",
+			errs: map[string]error{"t1": mtErr}, wantErr: mtErr, wantTenants: []string{"t1", "t1"},
+		},
+		{
+			name: "no tenant does not retry", beacon: beacon, tenant: "",
+			errs: map[string]error{"": mtErr}, wantErr: mtErr, wantTenants: []string{"", ""},
+		},
+		{
+			name: "other error does not retry", beacon: beacon, tenant: "t1",
+			errs: map[string]error{"t1": otherErr}, wantErr: otherErr, wantTenants: []string{"t1", "t1"},
+		},
+		{
+			name: "no error does not retry", beacon: beacon, tenant: "t1",
+			wantTenants: []string{"t1", "t1"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			searcher := &tenantScriptedSearcher{
+				fixedObjectSearcher: fixedObjectSearcher{res: &search.Result{Vector: vec}},
+				errs:                tt.errs,
+			}
+			v := newNearParamsVector(&fakeModulesProvider{}, searcher)
+
+			got, _, err := v.vectorFromNearObjectParams(context.Background(), "Source",
+				&searchparams.NearObject{Beacon: tt.beacon}, tt.tenant, "")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.NotErrorIs(t, err, retryErr)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, vec, got)
+			}
+			assert.Equal(t, tt.wantTenants, searcher.tenants)
 		})
 	}
 }

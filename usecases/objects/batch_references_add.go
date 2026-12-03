@@ -154,7 +154,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 				continue
 			}
 			targetClasses, _, err := refTargetScope(fetchedClasses[ref.From.Class.String()].Class,
-				ref.From.Property.String(), "", "")
+				ref.From.Property.String(), "", "", b.schemaManager.ReadOnlyClass)
 			if err != nil {
 				refs[i].Err = err
 				continue
