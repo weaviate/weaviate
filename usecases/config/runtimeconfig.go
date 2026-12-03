@@ -104,6 +104,7 @@ type WeaviateRuntimeConfig struct {
 	// Backup settings
 	BackupMaxIndividualFiles       *runtime.DynamicValue[int]           `json:"backup_max_individual_files" yaml:"backup_max_individual_files"`
 	BackupDedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"backup_dedupe_convergence_timeout" yaml:"backup_dedupe_convergence_timeout"`
+	BackupDedupeEnabled            *runtime.DynamicValue[bool]          `json:"backup_dedupe_enabled" yaml:"backup_dedupe_enabled"`
 
 	// Export settings
 	ExportEnabled       *runtime.DynamicValue[bool]   `json:"export_enabled" yaml:"export_enabled"`
@@ -487,6 +488,7 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.MCPWriteAccessEnabled = cfg.MCP.WriteAccessEnabled
 	registered.BackupMaxIndividualFiles = cfg.Backup.MaxIndividualFiles
 	registered.BackupDedupeConvergenceTimeout = cfg.Backup.DedupeConvergenceTimeout
+	registered.BackupDedupeEnabled = cfg.Backup.DedupeEnabled
 	registered.DebugEndpointsEnabled = cfg.Profiling.DebugEndpointsEnabled
 	registered.GRPCWebEnabled = cfg.GRPC.GrpcWebEnabled
 	registered.DisableGraphQL = cfg.DisableGraphQL

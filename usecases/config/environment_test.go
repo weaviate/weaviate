@@ -3200,6 +3200,43 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 	}
 }
 
+func TestEnvironmentBackupDedupeEnabled(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+	tests := []struct {
+		name     string
+		env      *string
+		fromFile *bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "unset keeps the config file value", fromFile: boolPtr(true), expected: true},
+		{name: "empty is off", env: strPtr(""), expected: false},
+		{name: "false is off", env: strPtr("false"), expected: false},
+		{name: "true is on", env: strPtr("true"), expected: true},
+		{name: "on is on", env: strPtr("on"), expected: true},
+		{name: "env overrides the config file value", env: strPtr("false"), fromFile: boolPtr(true), expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", "")
+			if tc.env == nil {
+				require.NoError(t, os.Unsetenv("BACKUP_DEDUPE_ENABLED"))
+			} else {
+				t.Setenv("BACKUP_DEDUPE_ENABLED", *tc.env)
+			}
+
+			conf := Config{}
+			if tc.fromFile != nil {
+				conf.Backup.DedupeEnabled = configRuntime.NewDynamicValue(*tc.fromFile)
+			}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+}
+
 func TestEnvironmentBackupDedupeConvergenceTimeout(t *testing.T) {
 	tests := []struct {
 		name     string
