@@ -9941,7 +9941,7 @@ No es una medida de veredicto: los perfiles la frenan. La CPU por vector de la n
 
 **Archivo:** `testdata/bench/block-healing/heal1m/diag/d1m/`, con el informe, los tres perfiles, el resultado, el log y los guiones. `sample.txt` (1.8 MB) queda en `heal1m/diag/d1m/`.
 
-#### El merge: las condiciones del usuario, con sus tests (3 de diciembre, escrito a las 07:46)
+#### El merge: las condiciones del usuario, con sus tests (3 de diciembre, escrito a las 07:45)
 
 **Las órdenes del usuario de esta mañana:**
 - El test del resultado a través del índice vale; el rojo original se retira, porque comprobaba el mecanismo de la variante y no el requisito. Ya no estaba en el árbol desde `5abeb9f681`.
