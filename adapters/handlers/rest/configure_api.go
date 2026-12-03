@@ -1695,8 +1695,8 @@ func startBackupScheduler(appState *state.State) *backup.Scheduler {
 		roleLister = appState.RBAC
 	}
 	dedupeMode := dedupeModeFor(appState.ServerConfig.Config)
-	logUnlicensedDedupe(appState.Logger, dedupeMode)
-	dedupePlanner, err := dedupePlannerFor(dedupeMode, func() (backup.DedupePlanner, error) {
+	logUnlicensedDedupe(appState.Logger, dedupeMode())
+	dedupePlanner, err := dedupePlannerFor(dedupePlannerModeFor(appState.ServerConfig.Config), func() (backup.DedupePlanner, error) {
 		p, err := backupdedupe.New(backupdedupe.Config{
 			Checkpointer:  appState.DB,
 			Logger:        appState.Logger,

@@ -1190,6 +1190,56 @@ func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
 	})
 }
 
+func TestBackupDedupeEnabledRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	tests := []struct {
+		name     string
+		env      string
+		override string
+		expected bool
+	}{
+		{name: "override turns an off env on", env: "false", override: "backup_dedupe_enabled: true", expected: true},
+		{name: "override turns an on env off", env: "true", override: "backup_dedupe_enabled: false", expected: false},
+		{name: "absent key keeps an on env", env: "true", override: "autoschema_enabled: true", expected: true},
+		{name: "absent key keeps an off env", env: "false", override: "autoschema_enabled: true", expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.env)
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+
+			registered := BuildRegisteredRuntimeConfig(&conf)
+			require.Same(t, conf.Backup.DedupeEnabled, registered.BackupDedupeEnabled)
+
+			parsed, err := ParseRuntimeConfig([]byte(tc.override))
+			require.NoError(t, err)
+			require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+
+	t.Run("removing the key falls back to the env value", func(t *testing.T) {
+		t.Setenv("BACKUP_DEDUPE_ENABLED", "false")
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+		registered := BuildRegisteredRuntimeConfig(&conf)
+
+		on, err := ParseRuntimeConfig([]byte("backup_dedupe_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, on, nil, nil))
+		require.True(t, conf.Backup.DedupeEnabled.Get())
+
+		without, err := ParseRuntimeConfig([]byte("autoschema_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, without, nil, nil))
+		assert.False(t, conf.Backup.DedupeEnabled.Get())
+	})
+}
+
 func TestAsyncReplicationInMaintenanceEnabledRuntimeOverride(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)

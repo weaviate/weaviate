@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -3125,7 +3126,7 @@ type fakeScheduler struct {
 	nilListers    bool
 	rolesAndUsers rolesAndUsersRestorer
 	namespaces    namespaces.Exister
-	dedupeMode    license.Mode
+	dedupeMode    DedupeModeFunc
 	dedupePlanner DedupePlanner
 }
 
@@ -5457,7 +5458,7 @@ func TestRestoreIgnoresNodeMappingForUnknownNode(t *testing.T) {
 }
 
 // newDedupeGateScheduler wires a one-node scheduler whose create request can run to a successful commit.
-func newDedupeGateScheduler(t *testing.T, id string, mode license.Mode, planner DedupePlanner) (*Scheduler, *fakeScheduler) {
+func newDedupeGateScheduler(t *testing.T, id string, mode DedupeModeFunc, planner DedupePlanner) (*Scheduler, *fakeScheduler) {
 	t.Helper()
 	const cls, node = "Class-A", "N1"
 	any := mock.Anything
@@ -5515,7 +5516,7 @@ func TestSchedulerBackupDedupeGate(t *testing.T) {
 			if tc.withPlanner {
 				planner = fake
 			}
-			s, fs := newDedupeGateScheduler(t, id, tc.mode, planner)
+			s, fs := newDedupeGateScheduler(t, id, fixedDedupeMode(tc.mode), planner)
 
 			resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: tc.option})
 
@@ -5578,7 +5579,7 @@ func TestSchedulerBackupDedupeGateAfterAuthorization(t *testing.T) {
 				if tc.withPlanner {
 					planner = fake
 				}
-				s, fs := newDedupeGateScheduler(t, id, tc.mode, planner)
+				s, fs := newDedupeGateScheduler(t, id, fixedDedupeMode(tc.mode), planner)
 				principal := &models.Principal{Username: "intruder"}
 				fs.auth.(*mocks.FakeAuthorizer).SetErr(authzerrors.NewForbidden(principal, authorization.CREATE, authorization.Backups()...))
 
@@ -5599,16 +5600,83 @@ func TestSchedulerBackupDedupeGateAfterAuthorization(t *testing.T) {
 	}
 }
 
-func TestDedupeEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want bool
-	}{{"", false}, {"false", false}, {"true", true}, {"on", true}} {
-		t.Run(tc.env, func(t *testing.T) {
-			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.env)
-			assert.Equal(t, tc.want, DedupeEnabled())
+func fixedDedupeMode(mode license.Mode) DedupeModeFunc {
+	return func() license.Mode { return mode }
+}
+
+func TestSchedulerBackupDedupeGateFollowsRuntimeMode(t *testing.T) {
+	const id = "gate-runtime"
+	var mode atomic.Int32
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}}
+	s, fs := newDedupeGateScheduler(t, id, func() license.Mode { return license.Mode(mode.Load()) }, planner)
+
+	isUnprocessable := func(t *testing.T, err error) { assert.IsType(t, backup.ErrUnprocessable{}, err) }
+	isLicenseRequired := func(t *testing.T, err error) { assert.ErrorIs(t, err, license.ErrRequired) }
+	steps := []struct {
+		name      string
+		mode      license.Mode
+		wantErrIs func(t *testing.T, err error)
+	}{
+		{name: "off refuses", mode: license.FeatureOff, wantErrIs: isUnprocessable},
+		{name: "turned on proceeds", mode: license.FeatureLicensed},
+		{name: "unlicensed refuses", mode: license.FeatureUnlicensed, wantErrIs: isLicenseRequired},
+		{name: "turned off refuses again", mode: license.FeatureOff, wantErrIs: isUnprocessable},
+		{name: "turned on again proceeds", mode: license.FeatureLicensed},
+	}
+	planned := 0
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			mode.Store(int32(step.mode))
+
+			resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+			if step.wantErrIs != nil {
+				require.Error(t, err)
+				assert.Nil(t, resp)
+				step.wantErrIs(t, err)
+				assert.Len(t, planner.recordedCalls(), planned)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			require.Eventually(t, func() bool { return s.backupper.lastOp.get().ID == "" }, 5*time.Second, 10*time.Millisecond)
+			assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
+			planned++
+			assert.Len(t, planner.recordedCalls(), planned)
 		})
 	}
+}
+
+func TestSchedulerBackupDedupeNilModeIsOff(t *testing.T) {
+	const id = "gate-nil-mode"
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}}
+	s, fs := newDedupeGateScheduler(t, id, nil, planner)
+
+	resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.IsType(t, backup.ErrUnprocessable{}, err)
+	assert.ErrorContains(t, err, "backup_dedupe_enabled")
+	assert.Empty(t, planner.recordedCalls())
+	fs.backend.AssertNotCalled(t, "Initialize", mock.Anything, mock.Anything)
+}
+
+func TestSchedulerBackupDedupeInFlightSurvivesFlagOff(t *testing.T) {
+	const id = "gate-in-flight"
+	var mode atomic.Int32
+	mode.Store(int32(license.FeatureLicensed))
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}, onPlan: func() { mode.Store(int32(license.FeatureOff)) }}
+	s, fs := newDedupeGateScheduler(t, id, func() license.Mode { return license.Mode(mode.Load()) }, planner)
+
+	resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, license.FeatureOff, license.Mode(mode.Load()))
+	require.Eventually(t, func() bool { return s.backupper.lastOp.get().ID == "" }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
+	assert.Len(t, planner.recordedCalls(), 1)
 }
 
 // startPlanningBackup drives a dedupe create into its convergence wait and returns its result channel.
@@ -5626,7 +5694,7 @@ func startPlanningBackup(t *testing.T, id string) (*Scheduler, *fakeScheduler, *
 	fs.backend.On("PutObject", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	fs.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	planner := &fakeDedupePlanner{plan: &DedupePlan{}, blockUntilCancelled: true}
-	fs.dedupeMode = license.FeatureLicensed
+	fs.dedupeMode = fixedDedupeMode(license.FeatureLicensed)
 	fs.dedupePlanner = planner
 	s := fs.scheduler()
 
