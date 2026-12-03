@@ -10300,7 +10300,7 @@ Las filas de votos y la de miembros de la semilla se leen dentro de la primera t
 - **Llevado a:**
   - `feat/posting-edge-heal` (`bb56939806` el rojo, `e98a59b466` el arreglo): rojo con 8 avisos de carrera, verde 3 de 3;
   - `local/posting-locks-night4` (`2c5f33ed59`, `d2fcfc95a7`).
-  - El paquete y los linters de las dos ramas corren ahora.
+  - Verificado a las 09:13: el paquete con `-race` (174.2 y 180.1 s) y los dos linters, limpios en las dos ramas.
 - **No llevado** a `local/heal-night4`, que es la foto de la medida de la noche, ni a `local/posting-locks`, que sustituye `local/posting-locks-night4`.
 - **Comparabilidad:**
   - el binario de los cerrojos se construyó antes del arreglo, igual que el de `d1m`: entre los dos solo cambian los cerrojos, como se pre-registró;
