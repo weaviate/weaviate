@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,6 +82,73 @@ func textFilter(op filters.Operator, value any, prop string, dt schema.DataType)
 		Operator: op, On: &filters.Path{Class: "ViewTest", Property: schema.PropertyName(prop)},
 		Value: &filters.Value{Value: value, Type: dt},
 	}}
+}
+
+func viewCount(s *Shard, filter *filters.LocalFilter) string {
+	v := s.acquireView()
+	defer v.release()
+	list, err := s.buildAllowList(context.Background(), v, filter, additional.Properties{})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	defer list.Close()
+	return fmt.Sprint(list.Len())
+}
+
+// Before v1.35.20 a property could be named like another property's index folder.
+func TestReindexShardViewLegacySuffixNames(t *testing.T) {
+	off := false
+	text := func(name string) *models.Property {
+		return &models.Property{Name: name, DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace}
+	}
+	number := func(name string) *models.Property {
+		return &models.Property{Name: name, DataType: schema.DataTypeInt.PropString(), IndexRangeFilters: &off}
+	}
+	noSearchable := text("cat")
+	noSearchable.IndexSearchable = &off
+	tests := []struct {
+		name       string
+		off, owner *models.Property
+		tasks      []distributedtask.ShardTaskState
+		shared     string
+	}{
+		{name: "searchable off", off: noSearchable, owner: text("cat_searchable"), shared: "property_cat_searchable"},
+		{name: "an int has no searchable index", off: number("x"), owner: text("x_searchable"), shared: "property_x_searchable"},
+		{name: "rangeable off", off: number("y"), owner: text("y_rangeable"), shared: "property_y_rangeable"},
+		{
+			name: "rangeable off, both properties under a run", off: number("y"), owner: text("y_rangeable"),
+			tasks: []distributedtask.ShardTaskState{
+				propTask("range", "y", ReindexTypeEnableRangeable, false),
+				propTask("repair", "y_rangeable", ReindexTypeRepairFilterable, false),
+			},
+			shared: "property_y_rangeable",
+		},
+		{name: "no shared name", off: number("z"), owner: text("w"), shared: "property_w"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newViewFixture(t, "ViewTest", tc.off, tc.owner)
+			f.refreshTo(tc.tasks...)
+			stored, offValue, offType := any(int64(1)), any(1), schema.DataTypeInt
+			if tc.off.DataType[0] == schema.DataTypeText.String() {
+				stored, offValue, offType = "hello", "hello", schema.DataTypeText
+			}
+			for range 5 {
+				obj := testObject(f.class.Class)
+				obj.Object.Properties = map[string]any{tc.off.Name: stored, tc.owner.Name: "hello"}
+				require.NoError(t, f.shard.PutObject(context.Background(), obj))
+			}
+			reads := func(msg string) {
+				require.Equal(t, "5", viewCount(f.shard, textFilter(filters.OperatorEqual, "hello", tc.owner.Name, schema.DataTypeText)), msg)
+				require.Equal(t, "5", viewCount(f.shard, textFilter(filters.OperatorEqual, offValue, tc.off.Name, offType)), msg)
+			}
+			reads("before a reload")
+			f.reload()
+			require.NoError(t, f.shard.refreshView(context.Background()))
+			reads("after a reload and a refresh")
+			require.DirExists(t, filepath.Join(f.shard.pathLSM(), tc.shared))
+		})
+	}
 }
 
 func TestReindexViewReads(t *testing.T) {

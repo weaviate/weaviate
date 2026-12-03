@@ -382,12 +382,13 @@ func (s *Shard) refreshViewLocked(ctx context.Context) error {
 }
 
 func (s *Shard) resolveServed(ctx context.Context, class *models.Class, next *shardView, opened *[]string) error {
+	owned := ownedPlainNames(class, next.props)
 	for _, prop := range class.Properties {
 		pv, governed := next.props[prop.Name]
 		if !governed {
 			for _, t := range reindexIndexTypes {
-				if !classIndexOn(prop, t) {
-					next.served[reindexBucketName(prop.Name, t, 0)] = nil
+				if plain := reindexBucketName(prop.Name, t, 0); !classIndexOn(prop, t) && !owned[plain] {
+					next.served[plain] = nil
 				}
 			}
 			if err := s.openBucketNeeds(ctx, s.propertyBucketNeeds(prop, nil, s.makeDefaultBucketOptions), opened); err != nil {
@@ -398,7 +399,9 @@ func (s *Shard) resolveServed(ctx context.Context, class *models.Class, next *sh
 		for _, t := range reindexIndexTypes {
 			plain := reindexBucketName(prop.Name, t, 0)
 			if !pv.on[t] {
-				next.served[plain] = nil
+				if !owned[plain] {
+					next.served[plain] = nil
+				}
 				continue
 			}
 			name := reindexBucketName(prop.Name, t, pv.gen[t])
@@ -421,6 +424,20 @@ func (s *Shard) resolveServed(ctx context.Context, class *models.Class, next *sh
 		}
 	}
 	return nil
+}
+
+// Before v1.35.20 a property's index folder could be another property's plain name, which an off index must not hide.
+func ownedPlainNames(class *models.Class, props map[string]reindexPropView) map[string]bool {
+	owned := map[string]bool{}
+	for _, prop := range class.Properties {
+		pv, governed := props[prop.Name]
+		for _, t := range reindexIndexTypes {
+			if (governed && pv.on[t]) || (!governed && classIndexOn(prop, t)) {
+				owned[reindexBucketName(prop.Name, t, 0)] = true
+			}
+		}
+	}
+	return owned
 }
 
 func (s *Shard) openBucketNeeds(ctx context.Context, needs []bucketNeed, opened *[]string) error {
