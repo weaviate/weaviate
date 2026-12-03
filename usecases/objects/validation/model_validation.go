@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -138,6 +139,9 @@ type Validator struct {
 	authorizer       authorization.Authorizer
 	qualifier        namespacing.Qualifier
 	refCounter       MultiTargetRefCounter
+
+	authorizedMu      sync.Mutex
+	authorizedTargets map[string]struct{}
 }
 
 // New constructs a Validator. principal and qualifier qualify the target class
@@ -202,15 +206,46 @@ func (v *Validator) ValidateExistence(ctx context.Context, ref *crossref.Ref, er
 	return nil
 }
 
+// authorizeTargets checks READ on the given target classes in one Authorize
+// call, skipping pairs this Validator already authorized. Only successes are
+// remembered, so a denied or failed check is repeated.
+func (v *Validator) authorizeTargets(ctx context.Context, classes []string, tenant string) error {
+	remaining := make([]string, 0, len(classes))
+	v.authorizedMu.Lock()
+	for _, class := range classes {
+		if _, ok := v.authorizedTargets[class+"#"+tenant]; !ok {
+			remaining = append(remaining, class)
+		}
+	}
+	v.authorizedMu.Unlock()
+	if len(remaining) == 0 {
+		return nil
+	}
+
+	if err := v.authorizer.Authorize(ctx, v.principal, authorization.READ,
+		ReferenceTargetResources(remaining, tenant)...); err != nil {
+		return wrapReferenceAuthorizationError(err)
+	}
+
+	v.authorizedMu.Lock()
+	if v.authorizedTargets == nil {
+		v.authorizedTargets = make(map[string]struct{}, len(remaining))
+	}
+	for _, class := range remaining {
+		v.authorizedTargets[class+"#"+tenant] = struct{}{}
+	}
+	v.authorizedMu.Unlock()
+	return nil
+}
+
 func (v *Validator) targetExists(ctx context.Context, ref *crossref.Ref, tenant string) (bool, error) {
 	ok, err := v.exists(ctx, ref.Class, ref.TargetID, v.replicationProps, tenant)
 	if err != nil {
 		if tenant == "" || !errors.Is(err, enterrors.ErrTenantForNonMultiTenantClass) {
 			return false, err
 		}
-		if authErr := v.authorizer.Authorize(ctx, v.principal, authorization.READ,
-			authorization.ShardsData(ref.Class, "")...); authErr != nil {
-			return false, wrapReferenceAuthorizationError(authErr)
+		if authErr := v.authorizeTargets(ctx, []string{ref.Class}, ""); authErr != nil {
+			return false, authErr
 		}
 		ok2, err2 := v.exists(ctx, ref.Class, ref.TargetID, v.replicationProps, "")
 		if err2 != nil {

@@ -22,7 +22,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
-	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -627,9 +626,8 @@ func (v *Validator) parseAndValidateSingleRef(ctx context.Context, propertyName 
 		refForValidation = &refQualified
 	}
 	targetClasses, targetTenant := ReferenceTargetScope(refForValidation.Class, refTargets, tenant)
-	if err := v.authorizer.Authorize(ctx, v.principal, authorization.READ,
-		ReferenceTargetResources(targetClasses, targetTenant)...); err != nil {
-		return nil, wrapReferenceAuthorizationError(err)
+	if err := v.authorizeTargets(ctx, targetClasses, targetTenant); err != nil {
+		return nil, err
 	}
 	if err = v.ValidateExistenceIn(ctx, refForValidation, targetClasses, errVal, tenant); err != nil {
 		return nil, err

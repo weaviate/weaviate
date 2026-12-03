@@ -27,6 +27,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	authzmocks "github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
@@ -264,6 +265,138 @@ func TestParseAndValidateSingleRefAuthorizesTarget(t *testing.T) {
 			require.Equal(t, tc.wantAuth, gotAuth)
 		})
 	}
+}
+
+func TestParseAndValidateSingleRefAuthorizesEachTargetOnce(t *testing.T) {
+	const refID = "8e555f0d-8590-48c2-a9a6-70772ed14c0a"
+	type step struct {
+		beacon     string
+		tenant     string
+		refTargets []string
+		wantForbid bool
+	}
+	animal := "weaviate://localhost/Animal/" + refID
+	plant := "weaviate://localhost/Plant/" + refID
+	classless := "weaviate://localhost/" + refID
+
+	tests := []struct {
+		name     string
+		deny     []string
+		steps    []step
+		wantAuth [][]string
+	}{
+		{
+			name:     "same target twice",
+			steps:    []step{{beacon: animal, tenant: "t"}, {beacon: animal, tenant: "t"}},
+			wantAuth: [][]string{authorization.ShardsData("Animal", "t")},
+		},
+		{
+			name:  "different targets",
+			steps: []step{{beacon: animal, tenant: "t"}, {beacon: plant, tenant: "t"}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Plant", "t"),
+			},
+		},
+		{
+			name:  "different tenants",
+			steps: []step{{beacon: animal, tenant: "t1"}, {beacon: animal, tenant: "t2"}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t1"),
+				authorization.ShardsData("Animal", "t2"),
+			},
+		},
+		{
+			name: "classless targets authorize only the classes not yet authorized",
+			steps: []step{
+				{beacon: animal},
+				{beacon: classless, refTargets: []string{"Animal", "Plant"}},
+				{beacon: classless, refTargets: []string{"Animal", "Plant"}},
+			},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", ""),
+				authorization.ShardsData("Plant", ""),
+			},
+		},
+		{
+			name:  "denied target is checked and denied again",
+			deny:  authorization.ShardsData("Animal", "t"),
+			steps: []step{{beacon: animal, tenant: "t", wantForbid: true}, {beacon: animal, tenant: "t", wantForbid: true}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Animal", "t"),
+			},
+		},
+		{
+			name: "denial of one target does not discard another's authorization",
+			deny: authorization.ShardsData("Plant", "t"),
+			steps: []step{
+				{beacon: animal, tenant: "t"},
+				{beacon: plant, tenant: "t", wantForbid: true},
+				{beacon: animal, tenant: "t"},
+			},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Plant", "t"),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := authzmocks.NewMockAuthorizer()
+			authorizer.Deny(tc.deny...)
+			validator := &Validator{
+				qualifier:  namespacing.Disabled,
+				authorizer: authorizer,
+				exists: func(context.Context, string, strfmt.UUID, *additional.ReplicationProperties, string) (bool, error) {
+					return true, nil
+				},
+			}
+			for _, st := range tc.steps {
+				_, err := validator.parseAndValidateSingleRef(context.Background(), "hasTarget",
+					map[string]interface{}{"beacon": st.beacon}, "Source", st.tenant, st.refTargets)
+				if st.wantForbid {
+					require.ErrorAs(t, err, &authzerrors.Forbidden{})
+				} else {
+					require.NoError(t, err)
+				}
+			}
+
+			var gotAuth [][]string
+			for _, call := range authorizer.Calls() {
+				require.Equal(t, authorization.READ, call.Verb)
+				gotAuth = append(gotAuth, call.Resources)
+			}
+			require.Equal(t, tc.wantAuth, gotAuth)
+		})
+	}
+}
+
+func TestTargetExistsAuthorizesTenantlessRetryOnce(t *testing.T) {
+	authorizer := authzmocks.NewMockAuthorizer()
+	validator := &Validator{
+		qualifier:  namespacing.Disabled,
+		authorizer: authorizer,
+		exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, tenant string) (bool, error) {
+			if tenant != "" {
+				return false, fmt.Errorf("class %s %w", class, enterrors.ErrTenantForNonMultiTenantClass)
+			}
+			return true, nil
+		},
+	}
+	ref := &crossref.Ref{Class: "Animal", TargetID: "8e555f0d-8590-48c2-a9a6-70772ed14c0a"}
+	for range 3 {
+		ok, err := validator.targetExists(context.Background(), ref, "t")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	var gotAuth [][]string
+	for _, call := range authorizer.Calls() {
+		gotAuth = append(gotAuth, call.Resources)
+	}
+	require.Equal(t, [][]string{authorization.ShardsData("Animal", "")}, gotAuth)
 }
 
 func TestProperties(t *testing.T) {
