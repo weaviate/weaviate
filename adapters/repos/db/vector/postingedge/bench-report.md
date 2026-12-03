@@ -10096,7 +10096,7 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
 - **Para que la comparación valga, primero hay que llevar los cerrojos al árbol de la noche:** fundir `local/heal-night4` en `feat/posting-edge-heal`, con el arreglo de la compleción, y los cerrojos encima. Es trabajo de código, no cronometrado, y la decisión es del usuario, que dejó lo de la compleción para después de la presentación.
 - **Hoy no se mide.**
 
-**Enmienda 2** (3 de diciembre, escrita a las 08:10, por orden del usuario de las 08:02, antes de construir el binario de la medida):
+**Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
   - Cuando un apply falla, suelta la lectura de `p.mu` y sus franjas, y solo después toma `p.mu` en exclusiva para anotar el fallo.
@@ -10112,7 +10112,7 @@ Con una sola corrida no hay veredicto contra el criterio de tiempo (1.5 veces HF
   - Lo porta el subagente, con una auditoría añadida para lo que ese árbol tiene de más: tablas de miembros, búferes, centroides guardados y precarga.
   - Después: el rojo, el paquete con `-race`, los linters y una prueba en pequeño de la invocación exacta.
 
-#### La palanca siguiente: tomar la lectura de `p.mu` una o dos veces por bloque en vez de 21 (pre-registro, 3 de diciembre, escrito a las 08:10, por orden del usuario de las 08:02, antes de escribir el código; se mide después de los cerrojos)
+#### La palanca siguiente: tomar la lectura de `p.mu` una o dos veces por bloque en vez de 21 (pre-registro, 3 de diciembre, escrito a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de escribir el código; se mide después de los cerrojos)
 
 **De dónde sale** (el diagnóstico de hoy, `d1m`):
 - los trabajadores tomaron la lectura de `p.mu` 80 184 108 veces para 3 725 771 bloques aplicados: **21.5 tomas por bloque**;
