@@ -35,11 +35,20 @@ type reindexRefresh struct {
 	stop context.CancelFunc
 	done chan struct{}
 
-	mu       sync.Mutex
-	pending  map[string]map[string]struct{} // collection -> shards; a nil set means all
-	retry    map[shardKey]*retryEntry
-	due      retryHeap
-	lastWarn map[string]time.Time
+	mu        sync.Mutex
+	pending   map[string]map[string]struct{} // collection -> shards; a nil set means all
+	retry     map[shardKey]*retryEntry
+	due       retryHeap
+	lastWarn  map[string]time.Time
+	afterPass func()
+}
+
+func (db *DB) SetReindexRefreshListener(afterPass func()) {
+	if r := db.reindexRefresher(); r != nil {
+		r.mu.Lock()
+		r.afterPass = afterPass
+		r.mu.Unlock()
+	}
 }
 
 type shardKey struct{ collection, shard string }
@@ -108,8 +117,17 @@ func (r *reindexRefresh) start() {
 			case <-r.wake:
 			case <-timer.C:
 			}
-			for coll, shards := range r.takeWork(time.Now()) {
+			work := r.takeWork(time.Now())
+			for coll, shards := range work {
 				r.refreshCollection(ctx, coll, shards)
+			}
+			if len(work) > 0 {
+				r.mu.Lock()
+				afterPass := r.afterPass
+				r.mu.Unlock()
+				if afterPass != nil {
+					afterPass()
+				}
 			}
 			timer.Reset(r.nextWake())
 		}
@@ -279,8 +297,8 @@ func (r *reindexRefresh) warn(coll string, sh *Shard, err error) {
 	r.mu.Unlock()
 	r.db.logger.WithField("action", "reindex_refresh").WithField("collection", coll).WithField("shard", sh.name).
 		WithField("more_pending", max(more, 0)).WithField("waiting_tasks", sh.view.wait.waitingTasks()).
-		Warnf("cannot make shard %q serve what the cluster state says, retrying; cancel the task or restart the node "+
-			"if this persists: %v", sh.name, err)
+		Warnf("cannot make shard %q serve what the cluster state says, retrying; restart the node if this persists "+
+			"(a swapping task waits for this node and cannot be cancelled): %v", sh.name, err)
 }
 
 type retryHeap []*retryEntry

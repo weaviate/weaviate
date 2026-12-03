@@ -662,7 +662,7 @@ type Task struct {
 
 	NodePreparationAcks map[string]PostCompletionAck `json:"preparationCompletionAcks,omitempty"`
 
-	// PostCompletionAcks records a non-barrier task's per-node completion acks.
+	// PostCompletionAcks records per-node completion acks.
 	//
 	// Nil for tasks whose provider does not implement [UnitAwareProvider]
 	// (no OnGroupCompleted to ack).

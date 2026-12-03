@@ -571,7 +571,8 @@ func (s *Scheduler) tick() {
 		suProvider, providerIsUnitAware := provider.(UnitAwareProvider)
 		if providerIsUnitAware {
 			for desc, task := range tasks {
-				if !task.NeedsPreparationBarrier && task.Status != TaskStatusCancelled {
+				if (!task.NeedsPreparationBarrier && task.Status != TaskStatusCancelled) ||
+					(task.NeedsPreparationBarrier && task.Status == TaskStatusSwapping) {
 					s.runSwapPhase(namespace, desc, task, suProvider)
 				}
 
@@ -931,7 +932,20 @@ func (s *Scheduler) runSwapPhase(
 		if state == nil {
 			return swapAckSnapshot{}
 		}
+		notServed := 0
+		defer func() {
+			if notServed > 0 {
+				s.loggerWithTask(namespace, desc).WithField("group_count", notServed).
+					Debug("groups do not serve the task's result yet; a later tick or wake re-checks them")
+			}
+		}()
 		for i, w := range worklist {
+			if errors.Is(groupErrors[i], ErrGroupNotYetServed) {
+				state.swapPending[w.groupID] = struct{}{}
+				state.swapCheck.add(w.groupID)
+				notServed++
+				continue
+			}
 			if errors.Is(groupErrors[i], context.Canceled) {
 				state.swapPending[w.groupID] = struct{}{}
 				state.swapCheck.add(w.groupID)
@@ -1020,7 +1034,7 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		return
 	}
 	if s.ackRecorder != nil && task.Status == TaskStatusSwapping &&
-		!task.NeedsPreparationBarrier && len(task.MissingPostCompletionAckNodes()) > 0 {
+		len(task.MissingPostCompletionAckNodes()) > 0 {
 		return
 	}
 
@@ -1238,7 +1252,7 @@ func (s *Scheduler) loggerWithTask(namespace string, taskDesc TaskDescriptor) *l
 	})
 }
 
-// allLocalGroupsReturnedLocked builds localGroupsOut once per task version. A non-barrier task loses no group, so the set only shrinks.
+// allLocalGroupsReturnedLocked builds localGroupsOut once per task version; an active task loses no group, so it only shrinks.
 func (s *Scheduler) allLocalGroupsReturnedLocked(task *Task, state *taskSchedulerState) bool {
 	if state.localGroupsOut == nil {
 		state.localGroupsOut = map[string]struct{}{}

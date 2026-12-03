@@ -857,3 +857,27 @@ func TestBarrier_FailedGroupAcksWhileOtherGroupRetryable(t *testing.T) {
 	require.Equal(t, TaskStatusFailed, task.Status, "group-b's failure must be acked without waiting for group-a")
 	require.Contains(t, task.Error, `"group-b"`)
 }
+
+func TestBarrier_FlipWaitsForEveryNodesAck(t *testing.T) {
+	defer leaktest.Check(t)()
+
+	h := newBarrierHarness(t, []string{"node-1", "node-2"})
+	defer h.close()
+
+	barrierAddTaskOneUnitPerNode(t, h, "T")
+	barrierDriveToPreparing(t, h, "T")
+	barrierDriveAllAcksAndAssertSwapping(t, h, "T")
+
+	h.nodes[1].provider.SetGroupCompletedError(fmt.Errorf("view behind: %w", ErrGroupNotYetServed))
+	h.tickAll()
+	h.tickAll()
+	task := h.getTask(t, "T")
+	require.Equal(t, TaskStatusSwapping, task.Status, "node-2 has not acked, so nobody may flip")
+	require.Equal(t, []string{"node-2"}, task.MissingPostCompletionAckNodes())
+	require.Zero(t, h.nodes[0].provider.taskCount("T")+h.nodes[1].provider.taskCount("T"))
+
+	h.nodes[1].provider.SetGroupCompletedError(nil)
+	h.tick(1)
+	require.Equal(t, TaskStatusFinished, h.getTask(t, "T").Status)
+	require.Equal(t, 1, h.nodes[1].provider.taskCount("T"), "the last node to ack runs the flip")
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 )
 
 const (
@@ -215,6 +216,53 @@ func (s *Shard) readReindexView() (*models.Class, map[string]reindexPropView, er
 func sameView(cur, next *shardView) bool {
 	return maps.Equal(cur.served, next.served) && slices.Equal(cur.staged, next.staged) &&
 		reflect.DeepEqual(cur.props, next.props)
+}
+
+func (db *DB) reindexServesRun(task *distributedtask.Task, h ReindexTaskHeader, unitIDs []string) bool {
+	if !db.StartupComplete() {
+		return false
+	}
+	idx := db.registeredIndex(schema.ClassName(h.Collection()))
+	if idx == nil {
+		return true
+	}
+	types, _ := ReindexIndexTypes(h.MigrationType)
+	for _, id := range unitIDs {
+		if u := task.Units[id]; u != nil && !idx.shardServesGeneration(u.Shard, h.Properties, types, h.Generation) {
+			return false
+		}
+	}
+	return true
+}
+
+func (i *Index) shardServesGeneration(name string, props, indexTypes []string, gen uint64) bool {
+	sl := i.shards.Load(name)
+	if sl == nil {
+		// A load in flight may have read the state before the swap.
+		if !i.shardCreateLocks.TryRLock(name) {
+			return false
+		}
+		defer i.shardCreateLocks.RUnlock(name)
+		if sl = i.shards.Load(name); sl == nil {
+			return true
+		}
+	}
+	sh, busy := loadedShardNoWait(sl)
+	if busy {
+		return false
+	}
+	if sh == nil || sh.shut.Load() {
+		return true
+	}
+	view := sh.loadView()
+	for _, p := range props {
+		for _, t := range indexTypes {
+			if view.props[p].gen[t] < gen {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (db *DB) ReindexTaskStateListener(namespace string, header distributedtask.TaskHeader, groups []string) {

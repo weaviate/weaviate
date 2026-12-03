@@ -205,6 +205,34 @@ func TestReindexGenerationRuns_PartialRun(t *testing.T) {
 	}
 }
 
+func TestReindexGenerationRuns_FlipWaitsForEveryView(t *testing.T) {
+	c := newGenCluster(t, genClassOpts{searchable: true, tokenization: models.PropertyTokenizationWord}, 2)
+	c.addTenants("t1")
+	c.write("t1", 5)
+	prepAck := api.ApplyRequest_TYPE_DISTRIBUTED_TASK_RECORD_PREPARATION_COMPLETE_ACK
+	anyAck := func([]byte) bool { return true }
+	release := c.hold(prepAck, anyAck)
+	id, err := c.submit(ReindexTypeEnableFilterable, "")
+	require.NoError(t, err)
+	c.awaitHeld(prepAck, anyAck, 2)
+
+	// Holding the lock stalls node2's refresh, so its published view stays behind the swap.
+	lagging := c.nodes[1].shard("t1")
+	lagging.view.mu.Lock()
+	var unlock sync.Once
+	t.Cleanup(func() { unlock.Do(lagging.view.mu.Unlock) })
+	release()
+	c.waitStatus(id, distributedtask.TaskStatusSwapping)
+	require.Never(t, func() bool {
+		task := c.task(id)
+		return *c.classProp(genProp).IndexFilterable || task == nil || task.Status != distributedtask.TaskStatusSwapping
+	}, time.Second, 10*time.Millisecond, "the run flipped before node2 served it")
+	unlock.Do(lagging.view.mu.Unlock)
+
+	c.waitGone(id)
+	c.requireReads("t1", genWordReads, "as the run finished")
+}
+
 func TestReindexGenerationRuns_IndexOff(t *testing.T) {
 	c := newGenCluster(t, genClassOpts{searchable: true, tokenization: models.PropertyTokenizationWord}, 1)
 	n := c.nodes[0]
@@ -854,7 +882,7 @@ func TestReindexGenerationRuns_QueriesThroughTokenizationChange(t *testing.T) {
 	c.requireReads("t1", genFieldReads, "t1 switched")
 	c.requireReads("t2", genWordReads, "t2 building")
 
-	// node3's view of t2 misses the switch and the flip until the lock goes.
+	// node3's view of t2 misses the switch until the lock goes, which holds the flip.
 	lagging := c.nodes[2].shard("t2")
 	lagging.view.mu.Lock()
 	unlock := sync.OnceFunc(lagging.view.mu.Unlock)
@@ -866,17 +894,17 @@ func TestReindexGenerationRuns_QueriesThroughTokenizationChange(t *testing.T) {
 		return slices.Equal(c.servedFolders("t2", genProp, indexTypeFilterable)[:2], []string{gen1, gen1})
 	})
 	holdFlip()
-	c.waitFor("the flip on every node", func() bool {
-		return !slices.ContainsFunc(c.nodes, func(n *genNode) bool {
-			return n.sr.ReadOnlyClass(c.class).Properties[0].Tokenization != models.PropertyTokenizationField
+	require.Never(t, func() bool {
+		return slices.ContainsFunc(c.nodes, func(n *genNode) bool {
+			return n.sr.ReadOnlyClass(c.class).Properties[0].Tokenization != models.PropertyTokenizationWord
 		})
-	})
+	}, time.Second, 10*time.Millisecond, "the run flipped before node3 served t2")
 	for _, tenant := range tenants {
 		want := []genReads{genFieldReads, genFieldReads, genFieldReads}
 		if tenant == "t2" {
 			want[2] = genWordReads
 		}
-		require.Equal(t, want, c.reads(tenant, "at the flip"), tenant)
+		require.Equal(t, want, c.reads(tenant, "while node3 lags"), tenant)
 	}
 
 	unlock()

@@ -814,7 +814,8 @@ func (m *Manager) RecordPostCompletionAck(c *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
-	if task.NeedsPreparationBarrier {
+	// A barrier task's ack only confirms the replica serves the decided swap; its prep acks carry failures.
+	if task.NeedsPreparationBarrier && (task.Status != TaskStatusSwapping || !r.Success) {
 		return nil
 	}
 	change := m.markWithLock(r.Namespace, r.Id)

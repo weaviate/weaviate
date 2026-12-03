@@ -2319,6 +2319,36 @@ func TestManager_RecordPreparationCompleteAck_Success(t *testing.T) {
 	require.Empty(t, task.PreparedGroups, "a decided group's acks are dropped")
 }
 
+func TestManager_RecordPostCompletionAck_BarrierTaskRecordsOnlySwappingSuccess(t *testing.T) {
+	h := newTestHarness(t).init(t)
+	var version uint64 = 10
+	nodes := []string{"node-1", "node-2"}
+	addBarrierTaskWithUnits(t, h, "ns", "task1", version, []string{"u-node-1", "u-node-2"})
+	drivePreparing(t, h, "ns", "task1", version, nodes)
+	acks := func() *Task {
+		tasks, _ := h.manager.ListDistributedTasks(context.Background())
+		return tasks["ns"][0]
+	}
+
+	ackSwap(t, h, "ns", "task1", version, "node-1", true)
+	require.Empty(t, acks().PostCompletionAcks, "an ack before the swap is decided confirms nothing")
+
+	for _, n := range nodes {
+		ackPrep(t, h, "ns", "task1", version, n, true)
+	}
+	ackSwap(t, h, "ns", "task1", version, "node-2", false)
+	task := acks()
+	require.Equal(t, TaskStatusSwapping, task.Status, "a decided swap cannot fail")
+	require.Empty(t, task.PostCompletionAcks)
+
+	ackSwap(t, h, "ns", "task1", version, "node-1", true)
+	require.ElementsMatch(t, []string{"node-2"}, acks().MissingPostCompletionAckNodes())
+	ackSwap(t, h, "ns", "task1", version, "node-2", true)
+	task = acks()
+	require.Empty(t, task.MissingPostCompletionAckNodes())
+	require.Equal(t, TaskStatusSwapping, task.Status, "the scheduler finalizes, not the ack")
+}
+
 // TestManager_RecordPreparationCompleteAck_FailureTransitionsToFailed pins
 // the primary safety property of the PREP barrier: a single Success=false
 // ack immediately flips PREPARING → FAILED, so no node proceeds to

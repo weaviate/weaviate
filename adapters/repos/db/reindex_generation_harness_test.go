@@ -291,6 +291,7 @@ func (c *genCluster) newNode(name, root string) *genNode {
 		Logger: logger, LocalNode: name, CompletedTaskTTL: time.Hour, TickInterval: 20 * time.Millisecond,
 	})
 	n.dtm.SetSchedulerNotifier(n.sched)
+	db.SetReindexRefreshListener(n.sched.Wake)
 	ctx, cancel := context.WithCancel(c.ctx)
 	var once sync.Once
 	n.stop = func() {

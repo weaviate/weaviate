@@ -136,7 +136,15 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	return p.startGenerationRun(task, h)
 }
 
-func (p *ReindexProvider) OnGroupCompleted(*distributedtask.Task, string, []string) error {
+// OnGroupCompleted holds this node's ack, and so the flip, until its views serve the run.
+func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, _ string, localUnitIDs []string) error {
+	h, ok := ReindexHeaderOf(task)
+	if task.Status != distributedtask.TaskStatusSwapping || !ok || !h.SwitchedByView() {
+		return nil
+	}
+	if !p.db.reindexServesRun(task, h, localUnitIDs) {
+		return distributedtask.ErrGroupNotYetServed
+	}
 	return nil
 }
 

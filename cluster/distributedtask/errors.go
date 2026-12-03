@@ -158,6 +158,9 @@ func NewCollectionGoneError(collection string) error {
 // rejections crossing the RAFT/gRPC boundary).
 var ErrTaskCompletionPermanent = errors.New("permanent task-completion failure")
 
+// ErrGroupNotYetServed asks the [Scheduler] to re-run OnGroupCompleted later instead of acking.
+var ErrGroupNotYetServed = errors.New("group does not serve the task's result yet")
+
 // PermanentRejectionRPCCode is the gRPC status code used to discriminate
 // permanent FSM rejections from generic Internal errors on the wire. It
 // is intentionally codes.FailedPrecondition: the FSM is internally

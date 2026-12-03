@@ -1122,6 +1122,7 @@ func initReindexAndDistributedTasks(
 	// Reactive notifier: without this, barriers stagger by up to the tick
 	// interval across nodes. See [distributedtask.SchedulerNotifier].
 	appState.ClusterService.SetDistributedTaskSchedulerNotifier(appState.DistributedTaskScheduler)
+	repo.SetReindexRefreshListener(appState.DistributedTaskScheduler.Wake)
 }
 
 // enforceNamespaceStartupInvariants decides whether the current cluster state
