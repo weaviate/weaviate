@@ -974,8 +974,8 @@ names it and the next load sweeps it.
 - At most one warning per collection per minute names the first failing
   shard, its error, how many more are pending, and the tasks waiting on
   its staging.
-- A unit waiting for its build folder fails once opening that folder kept
-  failing for `REINDEX_STAGING_FAILURE_TIMEOUT` (default 30 minutes, a
+- A unit waiting for its build folder fails once opening that folder, or
+  the property length and null-state folders the build adds, kept failing for `REINDEX_STAGING_FAILURE_TIMEOUT` (default 30 minutes, a
   guess, not a measurement). A folder still being retired never counts,
   and any other refresh outcome restarts the clock.
 

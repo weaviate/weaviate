@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -532,8 +533,10 @@ func TestReindexShardViewLoadSweep(t *testing.T) {
 
 func TestReindexShardViewStagingLimit(t *testing.T) {
 	const limit = 2 * time.Second
+	off := false
 	tests := []struct {
 		name         string
+		props        []*models.Property
 		run          func(f *viewFixture)
 		failsAfter   time.Duration
 		returnsBuild bool
@@ -543,6 +546,21 @@ func TestReindexShardViewStagingLimit(t *testing.T) {
 			run: func(f *viewFixture) {
 				lockFolder(f.t, f.shard.pathLSM())
 				f.tasks.set(stagedTask("a"))
+			},
+			failsAfter: limit,
+		},
+		{
+			name: "a null-state folder of an enable build that keeps failing to open fails the waiting unit",
+			props: []*models.Property{{
+				Name: "title", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWord,
+				IndexFilterable: &off, IndexSearchable: &off,
+			}},
+			run: func(f *viewFixture) {
+				null := filepath.Join(f.shard.pathLSM(), helpers.BucketFromPropNameNullLSM("title"))
+				require.NoError(f.t, os.MkdirAll(null, 0o755))
+				lockFolder(f.t, null)
+				require.NoError(f.t, os.Chmod(null, 0o000))
+				f.tasks.set(viewTaskState("a", 1, ReindexTypeEnableFilterable, distributedtask.TaskStatusStarted, false, true))
 			},
 			failsAfter: limit,
 		},
@@ -575,7 +593,7 @@ func TestReindexShardViewStagingLimit(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newViewFixture(t, "ViewTest")
+			f := newViewFixture(t, "ViewTest", tc.props...)
 			f.idx.db.config.ReindexStagingFailureTimeout = limit
 
 			ctx, cancel := context.WithCancel(context.Background())

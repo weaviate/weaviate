@@ -521,7 +521,7 @@ func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, nex
 					*opened = append(*opened, b.name)
 					next.staged = append(next.staged, b)
 					if err := s.openBuildLengthAndNull(ctx, prop, t, opened); err != nil {
-						return false, err
+						return false, &stagingError{taskID: st.taskID, err: err}
 					}
 				}
 			}
