@@ -10266,6 +10266,22 @@ Las cargas a 0.99 se dan siempre, pero no deciden: en la base saltan de 65.53 a 
 
 Es lectura de código. Si hace falta un contador, se escribe y se compila entre corridas.
 
+**Enmienda 1: la banda de recall, medida con los tres crecimientos de la base** (3 de diciembre, escrita a las 12:39, por orden del usuario, con b) aún corriendo y sin haber mirado ningún dato suyo):
+
+| base, 1M | recall a ef 160 | cargas a 0.95 |
+|---|---:|---:|
+| `base-a` | 0.9901 | 18.95 |
+| `base-b` | 0.9907 | 18.87 |
+| la de la noche (`night/base`) | 0.9893 | 18.59 |
+| mayor diferencia entre dos crecimientos | 0.0014 | 0.36 (1.9 %) |
+
+- **El recall varía más que la banda pre-registrada:** dos crecimientos del mismo código difieren hasta 0.0014, y la banda admitía ±0.0010.
+  - La banda de recall pasa a ±0.0014 alrededor de la noche: de 0.9863 a 0.9891.
+  - Con tres crecimientos, la variación real puede ser mayor.
+- **Las cargas a 0.95 caben:** 1.9 %, dentro de los ±2 %. Esa banda no cambia: de 19.90 a 20.72.
+- **Repetir la bajada** pasa a ser quedar por debajo de 0.9863 de recall a ef 160.
+- La primera corrida de los cerrojos (0.9860) queda fuera también con la banda nueva, por 0.0003.
+
 **Enmienda 2** (3 de diciembre, escrita a las 08:08, por orden del usuario recibida poco después de las 08:00, antes de construir el binario de la medida):
 - **Las franjas son 4 096.** Su espera tiene casilla propia en el reparto, `waitPostingLocks`: la de los trabajadores, tanto en el apply como en las lecturas de un bloque. Las búsquedas no están en el reparto, que es de los trabajadores.
 - **El hueco de `p.failed`.**
