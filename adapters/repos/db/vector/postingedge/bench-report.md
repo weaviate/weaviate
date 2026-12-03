@@ -10375,7 +10375,7 @@ Es lectura de código. Si hace falta un contador, se escribe y se compila entre 
 - **Duración en una máquina libre:** estimada en una hora, entre 45 y 90 minutos. Pico de disco de unos 15.3 GiB. Quedan 19 libres, y el guion no arranca por debajo de 17.
 - **Guion:** `pe-work/scratch/churnfix/run.sh with`. Pone el marcador, anota el teclado y borra los índices al acabar.
 
-#### El churn del índice integrado con el arreglo de la limpieza: confirma el −0.0011 del 21 de noviembre, y las cargas quedan algo mejor (3 de diciembre, corrida de 15:12:17 a 15:55:02, con trabajo al lado; escrito a las 15:57)
+#### El churn del índice integrado con el arreglo de la limpieza: confirma el −0.0011 del 21 de noviembre, y las cargas quedan algo mejor (3 de diciembre, corrida de 15:12:17 a 15:55:02, con trabajo al lado; escrito a las 15:55)
 
 | churn de 10 rondas del 3 %, frente a un lote de los vivos | 21 de noviembre, sin el arreglo (otras corridas al lado) | hoy, con el arreglo (trabajo al lado) |
 |---|---:|---:|
