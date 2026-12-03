@@ -507,6 +507,52 @@ func modelOperatorEnum(t *testing.T) []string {
 	return ops
 }
 
+func newAuthzSearcher(t *testing.T, authorizer authorization.Authorizer, classes map[string]*models.Class) (*WeaviateSearcher, *recordingTraverser) {
+	t.Helper()
+	composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
+	trav := &recordingTraverser{}
+	logger, _ := test.NewNullLogger()
+	return NewWeaviateSearcher(auth.NewAuth(false, composer, authorizer, nil), trav,
+		stubSchemaReader{classes: classes}, stubSchemaManager{}, false, logger), trav
+}
+
+// orOf returns an Or filter with n copies of operand.
+func orOf(n int, operand map[string]any) map[string]any {
+	operands := make([]any, n)
+	for i := range operands {
+		operands[i] = operand
+	}
+	return map[string]any{"operator": "Or", "operands": operands}
+}
+
+// TestHybrid_FilterAuthorizationCallCount pins that each filter class is
+// authorized once per call, however many conditions read it.
+func TestHybrid_FilterAuthorizationCallCount(t *testing.T) {
+	title := map[string]any{"path": []any{"title"}, "operator": "Equal", "valueText": "x"}
+	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
+	cases := []struct {
+		name      string
+		filters   map[string]any
+		tenant    string
+		wantCalls int // read_mcp + root + filter checks
+	}{
+		{name: "root only, no tenant", filters: orOf(50, title), wantCalls: 2},
+		{name: "root only, non-multi-tenant root with tenant", filters: orOf(50, title), tenant: "t1", wantCalls: 4},
+		{name: "reference path, no tenant", filters: orOf(50, authorName), wantCalls: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := mocks.NewMockAuthorizer()
+			s, _ := newAuthzSearcher(t, authorizer, nil)
+			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
+				CollectionName: "Movies", Query: "x", Filters: tc.filters, TenantName: tc.tenant,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCalls, len(authorizer.Calls()))
+		})
+	}
+}
+
 func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
 	mt := &models.MultiTenancyConfig{Enabled: true}
@@ -546,16 +592,20 @@ func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
 				"Author": {Class: "Author", MultiTenancyConfig: mt},
 			},
 		},
+		{
+			name: "tenant, multi-tenant Author denied for the tenant", filters: authorName,
+			deny: authorization.ShardsData("Author", "t1"), tenant: "t1",
+			classes: map[string]*models.Class{
+				"Movies": {Class: "Movies", MultiTenancyConfig: mt},
+				"Author": {Class: "Author", MultiTenancyConfig: mt},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			authorizer := mocks.NewMockAuthorizer()
 			authorizer.Deny(tc.deny...)
-			composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
-			trav := &recordingTraverser{}
-			logger, _ := test.NewNullLogger()
-			s := NewWeaviateSearcher(auth.NewAuth(false, composer, authorizer, nil), trav,
-				stubSchemaReader{classes: tc.classes}, stubSchemaManager{}, false, logger)
+			s, trav := newAuthzSearcher(t, authorizer, tc.classes)
 
 			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
 				CollectionName: "Movies", Query: "x", Filters: tc.filters, TenantName: tc.tenant,

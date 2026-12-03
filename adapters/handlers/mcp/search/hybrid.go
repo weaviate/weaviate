@@ -114,7 +114,12 @@ func (s *WeaviateSearcher) Hybrid(ctx context.Context, req mcp.CallToolRequest, 
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse filters: %w", err)
 		}
-		if err := s.authorizeFilterClasses(ctx, principal, localFilter.Root, args.TenantName); err != nil {
+		// The root check above covers both filter checks, except for a tenant on a non-multi-tenant root.
+		checked := map[string]struct{}{}
+		if args.TenantName == "" || schema.MultiTenancyEnabled(s.schemaReader.ReadOnlyClass(args.CollectionName)) {
+			checked[args.CollectionName] = struct{}{}
+		}
+		if err := s.authorizeFilterClasses(ctx, principal, localFilter.Root, args.TenantName, checked); err != nil {
 			return nil, err
 		}
 	}
@@ -152,23 +157,31 @@ func (s *WeaviateSearcher) Hybrid(ctx context.Context, req mcp.CallToolRequest, 
 }
 
 // authorizeFilterClasses requires read_data on every class each filter path crosses.
-func (s *WeaviateSearcher) authorizeFilterClasses(ctx context.Context, principal *models.Principal, clause *filters.Clause, tenant string) error {
+// checked holds the classes already authorized in this call, so each is checked once.
+func (s *WeaviateSearcher) authorizeFilterClasses(ctx context.Context, principal *models.Principal,
+	clause *filters.Clause, tenant string, checked map[string]struct{},
+) error {
 	if clause == nil {
 		return nil
 	}
 	for path := clause.On; path != nil; path = path.Child {
-		if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, path.Class.String(), tenant); err != nil {
+		class := path.Class.String()
+		if _, ok := checked[class]; ok {
+			continue
+		}
+		if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, class, tenant); err != nil {
 			return err
 		}
 		// Storage ignores the tenant on a non-multi-tenant class and searches all of it.
-		if tenant != "" && !schema.MultiTenancyEnabled(s.schemaReader.ReadOnlyClass(path.Class.String())) {
-			if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, path.Class.String(), ""); err != nil {
+		if tenant != "" && !schema.MultiTenancyEnabled(s.schemaReader.ReadOnlyClass(class)) {
+			if err := s.AuthorizeCollectionData(ctx, principal, authorization.READ, class, ""); err != nil {
 				return err
 			}
 		}
+		checked[class] = struct{}{}
 	}
 	for i := range clause.Operands {
-		if err := s.authorizeFilterClasses(ctx, principal, &clause.Operands[i], tenant); err != nil {
+		if err := s.authorizeFilterClasses(ctx, principal, &clause.Operands[i], tenant, checked); err != nil {
 			return err
 		}
 	}
