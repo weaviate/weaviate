@@ -172,7 +172,6 @@ func TestRepoErrStaysClassifiable(t *testing.T) {
 		{
 			name: "delete object of a class",
 			arrange: func(repo *fakeObjectFinder, _ *fakeModulesProvider, repoErr error) {
-				repo.On("Exists", class, id).Return(true, nil).Once()
 				repo.On("DeleteObject", class, id, mock.Anything).Return(repoErr).Once()
 			},
 			call: func(m *Manager, _ *BatchManager) error {

@@ -3583,12 +3583,26 @@ func (i *Index) deleteObject(ctx context.Context, id strfmt.UUID,
 		func(shard ShardLike) error {
 			i.backupLock.RLock(shardName)
 			defer i.backupLock.RUnlock(shardName)
+			exists, err := shard.Exists(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check local object existence: shard=%q: %w", shardName, err)
+			}
+			if !exists {
+				return objects.NewErrNotFound("object %s could not be found", id)
+			}
 			if err := shard.DeleteObject(ctx, id, deletionTime); err != nil {
 				return fmt.Errorf("delete local object: shard=%q: %w", shardName, err)
 			}
 			return nil
 		},
 		func() error {
+			exists, err := i.remote.Exists(ctx, shardName, id)
+			if err != nil {
+				return fmt.Errorf("check remote object existence: shard=%q: %w", shardName, err)
+			}
+			if !exists {
+				return objects.NewErrNotFound("object %s could not be found", id)
+			}
 			if err := i.remote.DeleteObject(ctx, shardName, id, deletionTime, schemaVersion); err != nil {
 				return fmt.Errorf("delete remote object: shard=%q: %w", shardName, err)
 			}

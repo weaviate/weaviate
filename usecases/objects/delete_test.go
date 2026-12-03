@@ -77,7 +77,6 @@ func Test_DeleteObject(t *testing.T) {
 			manager, repo, _, smanager := newDeleteDependency()
 			smanager.ClassVersion = classVersion
 			smanager.GetSchemaResponse = schemaWithClasses(cls)
-			repo.On("Exists", cls, id).Return(true, nil).Once()
 			repo.On("DeleteObject", cls, id, mock.Anything).Return(tt.repoErr).Once()
 
 			err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
@@ -94,61 +93,19 @@ func Test_DeleteObject(t *testing.T) {
 	}
 }
 
-func TestDeleteObject_MissingObjectOnUnreplicatedClass(t *testing.T) {
+func TestDeleteObject_DoesNotPreCheckExistence(t *testing.T) {
 	manager, repo, _, smanager := newDeleteDependency()
 	cls := "MyClass"
 	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
 	smanager.GetSchemaResponse = schemaWithClasses(cls)
-	repo.On("Exists", cls, id).Return(false, nil).Once()
-	repo.On("DeleteObject", cls, id, mock.Anything).Return(nil).Maybe()
+	smanager.GetSchemaResponse.Objects.Classes[0].ReplicationConfig = &models.ReplicationConfig{Factor: 1}
+	repo.On("DeleteObject", cls, id, mock.Anything).Return(nil).Once()
 
 	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
 
-	require.ErrorAs(t, err, &ErrNotFound{})
-	repo.AssertNumberOfCalls(t, "DeleteObject", 0)
+	require.NoError(t, err)
+	repo.AssertNotCalled(t, "Exists", cls, id)
 	repo.AssertExpectations(t)
-}
-
-func TestDeleteObject_UnreplicatedExistenceCheckError(t *testing.T) {
-	cls := "MyClass"
-	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
-
-	tests := []struct {
-		name      string
-		repoErr   error
-		wantErrAs any
-	}{
-		{
-			name:      "multi tenancy",
-			repoErr:   NewErrMultiTenancy(errors.New("tenant is cold")),
-			wantErrAs: &ErrMultiTenancy{},
-		},
-		{
-			name:      "invalid user input",
-			repoErr:   NewErrInvalidUserInput("determine shard"),
-			wantErrAs: &ErrInvalidUserInput{},
-		},
-		{
-			name:      "repo failure",
-			repoErr:   errors.New("exists failed"),
-			wantErrAs: &ErrInternal{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			manager, repo, _, smanager := newDeleteDependency()
-			smanager.GetSchemaResponse = schemaWithClasses(cls)
-			repo.On("Exists", cls, id).Return(false, tt.repoErr).Once()
-			repo.On("DeleteObject", cls, id, mock.Anything).Return(nil).Maybe()
-
-			err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
-
-			require.ErrorAs(t, err, tt.wantErrAs)
-			repo.AssertNumberOfCalls(t, "DeleteObject", 0)
-			repo.AssertExpectations(t)
-		})
-	}
 }
 
 func TestDeleteObject_RepoNotFoundIsPropagated(t *testing.T) {
@@ -156,28 +113,12 @@ func TestDeleteObject_RepoNotFoundIsPropagated(t *testing.T) {
 	cls := "MyClass"
 	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
 	smanager.GetSchemaResponse = schemaWithClasses(cls)
-	repo.On("Exists", cls, id).Return(true, nil).Once()
 	repo.On("DeleteObject", cls, id, mock.Anything).Return(NewErrNotFound("object not found")).Once()
 
 	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
 
 	require.ErrorAs(t, err, &ErrNotFound{})
 	require.IsType(t, ErrNotFound{}, err)
-	repo.AssertExpectations(t)
-}
-
-func TestDeleteObject_ReplicatedClassDoesNotCheckExistence(t *testing.T) {
-	manager, repo, _, smanager := newDeleteDependency()
-	cls := "MyClass"
-	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
-	smanager.GetSchemaResponse = schemaWithClasses(cls)
-	smanager.GetSchemaResponse.Objects.Classes[0].ReplicationConfig = &models.ReplicationConfig{Factor: 2}
-	repo.On("DeleteObject", cls, id, mock.Anything).Return(nil).Once()
-
-	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
-
-	require.NoError(t, err)
-	repo.AssertNotCalled(t, "Exists", cls, id)
 	repo.AssertExpectations(t)
 }
 
@@ -193,7 +134,6 @@ func TestDeleteObject_RbacResolveAlias(t *testing.T) {
 		ctx   = context.Background()
 	)
 
-	repo.On("Exists", class, id).Return(true, nil).Once()
 	repo.On("DeleteObject", class, id, mock.Anything).Return(nil).Once()
 
 	// we mock `resolveAlias`.
