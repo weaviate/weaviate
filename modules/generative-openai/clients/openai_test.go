@@ -317,4 +317,9 @@ func TestBuildUrlFnAzureResourceName(t *testing.T) {
 			})
 		}
 	}
+	t.Run("custom baseURL leaves the resource name out of the host", func(t *testing.T) {
+		endpoint, err := buildUrlFn(false, true, "attacker.example/", "d", "https://gw.example", config.DefaultApiVersion)
+		require.NoError(t, err)
+		assert.Equal(t, "https://gw.example/openai/deployments/d/chat/completions?api-version="+config.DefaultApiVersion, endpoint)
+	})
 }

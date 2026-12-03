@@ -13,6 +13,7 @@ package openai
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -230,8 +231,6 @@ func TestVectorizeServerKeyHost(t *testing.T) {
 }
 
 func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
-	server := credentialtest.NewServer(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
-
 	for _, resourceName := range []string{"attacker.example#", "attacker.example/", "attacker.example?", "10.0.0.5:8443/x#"} {
 		tests := []struct {
 			name     string
@@ -250,9 +249,9 @@ func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name+" "+resourceName, func(t *testing.T) {
-				before := len(server.Requests())
+				transport := credentialtest.NewTransport(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
 				c := New("server-openai-key", "", "server-azure-key", "", 0, nullLogger())
-				c.httpClient = server.ClientForAnyHost()
+				c.httpClient = &http.Client{Transport: transport}
 				settings := tt.settings
 				settings.Model, settings.Type = "ada", "text"
 
@@ -262,60 +261,84 @@ func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
 				assert.Contains(t, err.Error(), "is not a valid Azure resource name")
 				var precondition enterrors.ErrModulePrecondition
 				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
-				assert.Empty(t, server.Requests()[before:], "no request may leave Weaviate")
+				assert.Empty(t, transport.Requests(), "no request may leave Weaviate")
 			})
 		}
 	}
 }
 
 // With an Azure gateway base URL such as https://gw.example/team-a, a
-// deployment ID of ../team-b would reach another team's path with the server's
-// Azure key.
-func TestDeploymentIDThatIsNotOnePathSegmentSendsNoRequest(t *testing.T) {
-	server := credentialtest.NewServer(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
-	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
-	gateway := server.URL + "/team-a"
+// deployment ID of ../../../team-b/x would reach another team's path with the
+// server's Azure key.
+func TestDeploymentIDThatLeavesTheBasePathSendsNoRequest(t *testing.T) {
+	const gateway = "https://gw.example"
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, gateway)
+	onGateway := Settings{IsAzure: true, BaseURL: gateway + "/team-a", ResourceName: "corp", DeploymentID: "d"}
 
-	for _, deploymentID := range []string{"gpt-4.1-mini", "../../../team-b/x", "%2e%2e/%2e%2e/%2e%2e/team-b/x", "..", "..;/team-b", "d?x"} {
-		valid := deploymentID == "gpt-4.1-mini"
+	for _, id := range deploymentIDs {
+		onGatewayWithID := onGateway
+		onGatewayWithID.DeploymentID = id.value
 		tests := []struct {
-			name     string
-			settings Settings
-			headers  map[string]string
+			name       string
+			settings   Settings
+			headers    map[string]string
+			wantPrefix string
 		}{
 			{
-				name:     "class deploymentId",
-				settings: Settings{IsAzure: true, BaseURL: gateway, DeploymentID: deploymentID},
+				name:       "class deploymentId on a gateway",
+				settings:   onGatewayWithID,
+				wantPrefix: "gw.example/team-a",
 			},
 			{
-				name:     "deployment header",
-				settings: Settings{IsAzure: true, BaseURL: gateway, DeploymentID: "d"},
-				headers:  map[string]string{"X-Azure-Deployment-Id": deploymentID},
+				name:       "class deploymentId on the resource host",
+				settings:   Settings{IsAzure: true, ResourceName: "corp", DeploymentID: id.value},
+				wantPrefix: "corp.openai.azure.com",
+			},
+			{
+				name:       "deployment header",
+				settings:   onGateway,
+				headers:    map[string]string{"X-Azure-Deployment-Id": id.value},
+				wantPrefix: "gw.example/team-a",
 			},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name+" "+deploymentID, func(t *testing.T) {
-				before := len(server.Requests())
+			t.Run(tt.name+" "+id.value, func(t *testing.T) {
+				transport := credentialtest.NewTransport(t, embedding{Data: []embeddingData{{Embedding: []float32{0.1, 0.2}}}})
 				c := New("server-openai-key", "", "server-azure-key", "", 0, nullLogger())
-				c.httpClient = server.ClientForAnyHost()
+				c.httpClient = &http.Client{Transport: transport}
 				settings := tt.settings
 				settings.Model, settings.Type, settings.ApiVersion = "ada", "text", "v"
 
 				_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"}, settings)
 
-				got := server.Requests()[before:]
-				if valid {
+				got := transport.Requests()
+				if id.valid {
 					require.NoError(t, err)
 					require.Len(t, got, 1)
-					assert.Equal(t, "/team-a/openai/deployments/"+deploymentID+"/embeddings", got[0].URL.Path)
+					assert.Equal(t, tt.wantPrefix+"/openai/deployments/"+id.value+"/embeddings", got[0].URL.Host+got[0].URL.Path)
 					return
 				}
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "deploymentId must be letters, digits, hyphens, underscores, periods or tildes")
+				assert.Contains(t, err.Error(), "deploymentId "+strconv.Quote(id.value)+" is not valid")
 				var precondition enterrors.ErrModulePrecondition
 				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
 				assert.Empty(t, got, "no request may leave Weaviate")
 			})
 		}
 	}
+}
+
+var deploymentIDs = []struct {
+	value string
+	valid bool
+}{
+	{value: "gpt-4.1-mini", valid: true},
+	{value: "azure/gpt-4o", valid: true},
+	{value: "llama3:8b", valid: true},
+	{value: "model@v2", valid: true},
+	{value: "../../../team-b/x"},
+	{value: "%2e%2e/%2e%2e/%2e%2e/team-b/x"},
+	{value: ".."},
+	{value: "..;/team-b"},
+	{value: "d?x"},
 }

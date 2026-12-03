@@ -26,6 +26,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/qna-openai/config"
 	"github.com/weaviate/weaviate/modules/qna-openai/ent"
@@ -37,10 +38,10 @@ func buildUrl(baseURL, resourceName, deploymentID string, isAzure bool) (string,
 	///X update with base url
 	if isAzure {
 		if err := modulecomponents.ValidateAzureResourceName(resourceName); err != nil {
-			return "", err
+			return "", enterrors.NewErrModulePrecondition(err)
 		}
 		if err := modulecomponents.ValidateAzureDeploymentID(deploymentID); err != nil {
-			return "", err
+			return "", enterrors.NewErrModulePrecondition(err)
 		}
 		host := "https://" + resourceName + ".openai.azure.com"
 		path := "openai/deployments/" + deploymentID + "/completions"

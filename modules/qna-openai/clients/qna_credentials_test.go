@@ -13,6 +13,7 @@ package clients
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -28,35 +29,39 @@ func TestServerCredentialsOnlyGoToTheConfiguredHost(t *testing.T) {
 		serverKey      = "server-openai-key"
 		serverAzureKey = "server-azure-key"
 		callerKey      = "caller-key"
+		gateway        = "https://gw.example"
 	)
-	server := credentialtest.NewServer(t, answersResponse{Choices: []choice{{Text: "John"}}})
-	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, gateway)
 
 	tests := []struct {
 		name         string
 		classConfig  map[string]any
 		headers      map[string]string
 		wantErr      string
+		wantHost     string
 		wantAuth     string
 		wantAzureKey string
 	}{
 		{
 			name:    "baseURL header without a request key",
-			headers: map[string]string{"X-Openai-Baseurl": server.URL},
+			headers: map[string]string{"X-Openai-Baseurl": gateway},
 			wantErr: "X-Openai-Baseurl needs X-Openai-Api-Key",
 		},
 		{
 			name:     "baseURL header with a request key",
-			headers:  map[string]string{"X-Openai-Baseurl": server.URL, "X-Openai-Api-Key": callerKey},
+			wantHost: "gw.example",
+			headers:  map[string]string{"X-Openai-Baseurl": gateway, "X-Openai-Api-Key": callerKey},
 			wantAuth: "Bearer " + callerKey,
 		},
 		{
 			name:        "class baseURL gets the server key",
-			classConfig: map[string]any{"baseURL": server.URL},
+			wantHost:    "gw.example",
+			classConfig: map[string]any{"baseURL": gateway},
 			wantAuth:    "Bearer " + serverKey,
 		},
 		{
 			name:         "Azure ignores the baseURL header, which its URL does not use",
+			wantHost:     "corp.openai.azure.com",
 			classConfig:  map[string]any{"resourceName": "corp", "deploymentId": "d"},
 			headers:      map[string]string{"X-Openai-Baseurl": "https://elsewhere.example.com"},
 			wantAzureKey: serverAzureKey,
@@ -64,13 +69,13 @@ func TestServerCredentialsOnlyGoToTheConfiguredHost(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before := len(server.Requests())
+			transport := credentialtest.NewTransport(t, answersResponse{Choices: []choice{{Text: "John"}}})
 			c := New(serverKey, "", serverAzureKey, 0, nullLogger())
-			c.httpClient = server.ClientForAnyHost()
+			c.httpClient = &http.Client{Transport: transport}
 
 			_, err := c.Answer(credentialtest.Context(tt.headers), "My name is John", "What is my name?", credentialtest.ClassConfig(tt.classConfig))
 
-			got := server.Requests()[before:]
+			got := transport.Requests()
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
@@ -79,6 +84,7 @@ func TestServerCredentialsOnlyGoToTheConfiguredHost(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
 			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 			assert.Equal(t, tt.wantAzureKey, got[0].Header.Get("api-key"))
 		})
@@ -177,8 +183,6 @@ func TestAnswerServerKeyHost(t *testing.T) {
 }
 
 func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
-	server := credentialtest.NewServer(t, answersResponse{Choices: []choice{{Text: "John"}}})
-
 	for _, resourceName := range []string{"attacker.example#", "attacker.example/", "attacker.example?", "10.0.0.5:8443/x#"} {
 		tests := []struct {
 			name        string
@@ -197,30 +201,27 @@ func TestResourceNameThatIsNotAHostLabelSendsNoRequest(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name+" "+resourceName, func(t *testing.T) {
-				before := len(server.Requests())
+				transport := credentialtest.NewTransport(t, answersResponse{Choices: []choice{{Text: "John"}}})
 				c := New("server-openai-key", "", "server-azure-key", 0, nullLogger())
-				c.httpClient = server.ClientForAnyHost()
+				c.httpClient = &http.Client{Transport: transport}
 
 				_, err := c.Answer(credentialtest.Context(tt.headers), "My name is John", "What is my name?", credentialtest.ClassConfig(tt.classConfig))
 
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "is not a valid Azure resource name")
 				var precondition enterrors.ErrModulePrecondition
-				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
-				assert.Empty(t, server.Requests()[before:], "no request may leave Weaviate")
+				assert.ErrorAs(t, err, &precondition)
+				assert.Empty(t, transport.Requests(), "no request may leave Weaviate")
 			})
 		}
 	}
 }
 
 // The qna-openai Azure URL always uses <resourceName>.openai.azure.com, so a
-// deployment ID that leaves its path segment stays on the resource that owns
-// the key. It is rejected like in the other OpenAI clients.
-func TestDeploymentIDThatIsNotOnePathSegmentSendsNoRequest(t *testing.T) {
-	server := credentialtest.NewServer(t, answersResponse{Choices: []choice{{Text: "John"}}})
-
-	for _, deploymentID := range []string{"gpt-4.1-mini", "../../../team-b/x", "%2e%2e/%2e%2e/%2e%2e/team-b/x", "..", "..;/team-b", "d?x"} {
-		valid := deploymentID == "gpt-4.1-mini"
+// deployment ID that leaves the deployments path stays on the resource that
+// owns the key. It is rejected like in the other OpenAI clients.
+func TestDeploymentIDThatLeavesTheBasePathSendsNoRequest(t *testing.T) {
+	for _, id := range deploymentIDs {
 		tests := []struct {
 			name        string
 			classConfig map[string]any
@@ -228,35 +229,50 @@ func TestDeploymentIDThatIsNotOnePathSegmentSendsNoRequest(t *testing.T) {
 		}{
 			{
 				name:        "class deploymentId",
-				classConfig: map[string]any{"resourceName": "corp", "deploymentId": deploymentID},
+				classConfig: map[string]any{"resourceName": "corp", "deploymentId": id.value},
 			},
 			{
 				name:        "deployment header",
 				classConfig: map[string]any{"resourceName": "corp", "deploymentId": "d"},
-				headers:     map[string]string{"X-Azure-Deployment-Id": deploymentID},
+				headers:     map[string]string{"X-Azure-Deployment-Id": id.value},
 			},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name+" "+deploymentID, func(t *testing.T) {
-				before := len(server.Requests())
+			t.Run(tt.name+" "+id.value, func(t *testing.T) {
+				transport := credentialtest.NewTransport(t, answersResponse{Choices: []choice{{Text: "John"}}})
 				c := New("server-openai-key", "", "server-azure-key", 0, nullLogger())
-				c.httpClient = server.ClientForAnyHost()
+				c.httpClient = &http.Client{Transport: transport}
 
 				_, err := c.Answer(credentialtest.Context(tt.headers), "My name is John", "What is my name?", credentialtest.ClassConfig(tt.classConfig))
 
-				got := server.Requests()[before:]
-				if valid {
+				got := transport.Requests()
+				if id.valid {
 					require.NoError(t, err)
 					require.Len(t, got, 1)
-					assert.Equal(t, "/openai/deployments/"+deploymentID+"/completions", got[0].URL.Path)
+					assert.Equal(t, "corp.openai.azure.com/openai/deployments/"+id.value+"/completions", got[0].URL.Host+got[0].URL.Path)
 					return
 				}
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "deploymentId must be letters, digits, hyphens, underscores, periods or tildes")
+				assert.Contains(t, err.Error(), "deploymentId "+strconv.Quote(id.value)+" is not valid")
 				var precondition enterrors.ErrModulePrecondition
-				assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
+				assert.ErrorAs(t, err, &precondition)
 				assert.Empty(t, got, "no request may leave Weaviate")
 			})
 		}
 	}
+}
+
+var deploymentIDs = []struct {
+	value string
+	valid bool
+}{
+	{value: "gpt-4.1-mini", valid: true},
+	{value: "azure/gpt-4o", valid: true},
+	{value: "llama3:8b", valid: true},
+	{value: "model@v2", valid: true},
+	{value: "../../../team-b/x"},
+	{value: "%2e%2e/%2e%2e/%2e%2e/team-b/x"},
+	{value: ".."},
+	{value: "..;/team-b"},
+	{value: "d?x"},
 }

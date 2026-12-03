@@ -301,6 +301,7 @@ func Test_classSettings_ValidateAzureDeploymentID(t *testing.T) {
 		wantErr      bool
 	}{
 		{name: "model name", deploymentID: "gpt-4.1-mini"},
+		{name: "model name with a slash", deploymentID: "azure/gpt-4o"},
 		{name: "parent directories", deploymentID: "../team-b/x", wantErr: true},
 		{name: "percent-encoded parent directory", deploymentID: "%2e%2e", wantErr: true},
 		{name: "parent directory", deploymentID: "..", wantErr: true},
@@ -313,7 +314,7 @@ func Test_classSettings_ValidateAzureDeploymentID(t *testing.T) {
 			err := ic.Validate(nil)
 			if tt.wantErr {
 				assert.EqualError(t, err, fmt.Sprintf(
-					`deploymentId must be letters, digits, hyphens, underscores, periods or tildes, and not "." or "..", got %q`, tt.deploymentID))
+					`deploymentId %q is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`, tt.deploymentID))
 				return
 			}
 			assert.NoError(t, err)

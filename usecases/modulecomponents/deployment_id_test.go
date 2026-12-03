@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func TestValidateAzureDeploymentID(t *testing.T) {
@@ -29,20 +28,25 @@ func TestValidateAzureDeploymentID(t *testing.T) {
 		{name: "model name with periods and hyphens", value: "gpt-4.1-mini", valid: true},
 		{name: "underscore", value: "my_deployment", valid: true},
 		{name: "tilde", value: "team~1", valid: true},
-		{name: "two periods inside a name", value: "..d", valid: true},
+		{name: "leading periods", value: "..d", valid: true},
+		{name: "gateway model name with a slash", value: "azure/gpt-4o", valid: true},
+		{name: "gateway model name with a colon", value: "llama3:8b", valid: true},
+		{name: "at sign", value: "model@v2", valid: true},
 		{name: "empty", value: "", valid: true},
 		{name: "current directory", value: "."},
 		{name: "parent directory", value: ".."},
 		{name: "parent directories and a path", value: "../../../team-b/x"},
+		{name: "parent directory after a part", value: "a/../../x"},
+		{name: "current directory after a part", value: "a/./x"},
+		{name: "leading slash", value: "/x"},
+		{name: "trailing slash", value: "x/"},
+		{name: "empty part", value: "a//x"},
 		{name: "percent-encoded parent directory", value: "%2e%2e"},
-		{name: "slash", value: "team-b/x"},
 		{name: "backslash", value: `..\x`},
 		{name: "query", value: "d?x"},
 		{name: "fragment", value: "d#"},
 		{name: "parent directory with a semicolon", value: "..;"},
 		{name: "space", value: "d x"},
-		{name: "userinfo", value: "x@y"},
-		{name: "colon", value: "x:y"},
 		{name: "trailing newline", value: "d\n"},
 		{name: "non-ASCII letter", value: "dé"},
 	}
@@ -53,11 +57,8 @@ func TestValidateAzureDeploymentID(t *testing.T) {
 				assert.NoError(t, err)
 				return
 			}
-			assert.EqualError(t, err,
-				`deploymentId must be letters, digits, hyphens, underscores, periods or tildes, and not "." or "..", got `+
-					strconv.Quote(tt.value))
-			var precondition enterrors.ErrModulePrecondition
-			assert.ErrorAs(t, err, &precondition, "REST search returns the reason with a 422 only for this type")
+			assert.EqualError(t, err, "deploymentId "+strconv.Quote(tt.value)+
+				` is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`)
 		})
 	}
 }
