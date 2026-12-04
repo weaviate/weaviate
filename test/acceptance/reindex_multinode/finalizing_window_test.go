@@ -43,31 +43,15 @@ func partialWindowBudget() time.Duration {
 }
 
 // TestLiveQueriesDuringChangeTokenization pins that a query never
-// reads one tokenization's index with the other tokenization. A
-// mismatch returns wrong-tokenized lookups, so counts fall OUTSIDE the
-// valid steady-state range (seen as a `7→4→1→7→3→2` count flap on a
-// steady BM25 probe across replicas;
-// https://github.com/weaviate/0-weaviate-issues/issues/216, Gap B).
+// reads one tokenization's index with the other tokenization. Such a
+// read returns a count outside [min(baseline, expectedAfter),
+// max(baseline, expectedAfter)] (seen as a `7→4→1→7→3→2` flap on a
+// steady BM25 probe; https://github.com/weaviate/0-weaviate-issues/issues/216,
+// Gap B). A shard's view switches index and tokenization together.
 //
-// The strongest direction-symmetric assertion: every probe sample
-// during the migration must lie within [min(baseline, expectedAfter),
-// max(baseline, expectedAfter)]. A shard's view carries both the
-// served index and its tokenization (shardView.Tokenization), so a
-// replica switches both at once and no sample should be out of range:
-//
-//   - Before the shard's view switches: old index, old tokenization →
-//     baseline.
-//   - After: new index, new tokenization → expectedAfter.
-//   - After the flip: the class names the new tokenization too →
-//     still expectedAfter.
-//
-// In-range partials ARE still expected: each replica's refresh loop
-// publishes its new view on its own, so the cutover has a real
-// cross-replica spread. The partial window bound here matches the
-// looser cluster-wide ceiling pinned by
-// TestPartialResultsDuringChangeTokenization (15 samples / 700ms);
-// the view does not shrink that window, it removes out-of-range
-// counts within it.
+// In-range partials are still expected, since each replica publishes
+// its new view on its own. Their window gets the ceiling of
+// TestPartialResultsDuringChangeTokenization (700ms).
 //
 // Coverage: forward (word→field), reverse (field→word), filterable
 // variant. Each subtest creates a fresh collection on the shared
@@ -239,12 +223,9 @@ func runLiveQueryDuringChangeTokenizationCase(
 	assert.Equal(t, expectedAfter, postCount,
 		"post-migration (%s tokenization) probe count should equal %d", targetTok, expectedAfter)
 
-	// The alignment assertion (strongest, direction-symmetric): no
-	// sample is ever OUT OF RANGE — i.e. outside [min(baseline,
-	// expectedAfter), max(baseline, expectedAfter)]. A replica that read
-	// the new index with the old tokenization would return a count
-	// outside that range; the shard's view switches both together.
-	// Reverse direction (field→word)
+	// No sample is outside [min(baseline, expectedAfter), max(baseline,
+	// expectedAfter)], where a replica reading the new index with the old
+	// tokenization would land. Reverse direction (field→word)
 	// is the clean test: 0 is not a valid steady state, so any 0
 	// sample is necessarily an alignment failure. Forward direction
 	// (word→field) is degenerate (0 is also expectedAfter, so
@@ -336,19 +317,9 @@ func buildTokenizationIndexUpdate(t *testing.T, indexType, targetTok string) str
 // partial-results window during a change-tokenization reindex across
 // multiple shards / nodes.
 //
-// Cutover sequence:
-//
-//  1. All shards finish building the new generation, and the
-//     preparation barrier decides the run's group.
-//  2. Each replica's refresh loop publishes a view that serves the new
-//     generation. In SWAPPING, each node with units acks once its views
-//     serve the run.
-//  3. Every node proposes one TYPE_REINDEX_FLIP per property; the
-//     first commit changes the class and the rest change nothing.
-//
-// The partial-results window is the cross-replica spread of step 2,
-// dominated by RAFT replication latency (low tens of ms on a healthy
-// cluster).
+// The window is how far apart the replicas publish views serving the
+// new generation, mostly RAFT replication latency (low tens of ms on a
+// healthy cluster).
 //
 // The window is small enough that production queries during a
 // change-tokenization migration may observe partial results, but the
