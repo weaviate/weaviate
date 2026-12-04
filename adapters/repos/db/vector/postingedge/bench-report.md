@@ -2012,6 +2012,53 @@ Comprueba antes que hay disco suficiente y dime cuánto calculas que dura cada u
 - se dan las cifras, sin veredicto;
 - un fallo de las reglas pre-registradas (una respuesta distinta en B o en el cambio, o un vector perdido en b) es un defecto, con su test rojo.
 
+**La preparación** (anotada a las 21:18, antes de lanzar nada). Informe del subagente: `memedges-diag/tenm/report-10m-prep.md`.
+
+**Qué hay en `memedges-diag/tenm/`:**
+- un guion, `run10m.sh <etiqueta> ram|kill|hfresh|base`;
+- los binarios:
+  - en RAM, de `082fd77cf3` en un worktree separado y limpio;
+  - la base y HFresh, los mismos bytes que a 1M;
+- la verdad de las 1 000 consultas: su top 10 coincide con el `neighbors.i32` del conjunto en el 0.9998 de los ids;
+- los lectores.
+
+**Los humos a 50 000,** con la invocación exacta, pasan:
+- **a):** B y el cambio, con 0 respuestas distintas y 0 bloques retenidos;
+- **b):** se mata a los 25 200 y repara 1 383 en 0.38 s;
+- **c)** y **d)** pasan.
+
+**Lo que se añadió al arnés:**
+- `PE_REOPEN_SWITCH`: B y después el cambio sobre el índice que B reabrió, todo en un proceso;
+- el heap justo antes del cambio;
+- antes de cada medida del heap tras asentar, se vacían las memtables, anotando aparte el heap sin vaciar y los bytes de los WAL.
+
+**El disco:**
+- **a), b) y d) terminan con una pasada de reordenación en reposo,** fuera del reloj, que a 1M no tocaba y a 10M sí: tras la última a 2.56M, 7.44M vectores nuevos la disparan. Reescribe los 28.6 GiB de vectores.
+- **Picos estimados:** 69 GiB para a) y b), 68 GiB para d) y 59 GiB para c). Cada guion exige el pico más 10 GiB libres. Un `du` cada 20 s los medirá.
+- **Libres ahora:** 76–78 GiB. Solo cabe c).
+- **Así que antes de a) se borra la caché de compilación de Go** (20 GB), con el permiso de siempre del usuario, entre corridas. Se borra después de que el subagente de Rodrigo termine su verificación, que la vuelve a llenar.
+
+**Las duraciones calculadas por el subagente:**
+
+| corrida | duración | pre-registrada |
+|---|---:|---:|
+| a) | 2.0–3.5 h (unas 2.7) | |
+| b) | 1.9–3.3 h | |
+| c) | 1.2–2.3 h | |
+| d) | **6.5–8 h** | 4–5.5 h |
+
+La de d) es más larga de lo pre-registrado: la base de 10M de noviembre, con efConstruction 160, tardó 31 786 s. Se escala por la razón 96/160 de 1M.
+
+**Decisiones** (*mías*, sobre lo que el subagente dejó abierto):
+- **HFresh con `GOMEMLIMIT=40GiB`, como propone el subagente:**
+  - su arnés guarda en el heap el conjunto de entrenamiento entero (28.6 GiB), y sin límite el heap llega al doble;
+  - la máquina tiene 10.2 de sus 11 GB de intercambio en uso;
+  - el conjunto son floats sin punteros, así que el límite apenas encarece el GC.
+  - **No es comparable con la HFresh 10M de noviembre,** que corrió sin límite, y se dirá.
+- **HFresh con su configuración de la noche,** rescore 350, aunque a 768d el humo no llega a 0.99 (se estanca en 0.9859). Si a 10M no llega, se da como «no alcanzado».
+- **La espera por máquina ocupada se topa en 15 minutos** y se anota como ruido; no hay espera de inactividad.
+- **El orden:** a), b), c), d).
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
