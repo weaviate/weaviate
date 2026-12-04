@@ -279,16 +279,31 @@ func TestReindexShardViewFailedRefreshRetries(t *testing.T) {
 }
 
 func TestReindexShardViewRefusesMissingFolderOnRefresh(t *testing.T) {
-	f := newViewFixture(t, "ViewTest")
-	f.putObjects(5)
-	loop := f.startLoop()
+	for _, tc := range []struct {
+		name              string
+		unreadableObjects bool
+	}{
+		{name: "objects on disk"},
+		{name: "an objects folder that cannot be read", unreadableObjects: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newViewFixture(t, "ViewTest")
+			f.putObjects(5)
+			if tc.unreadableObjects {
+				objects := filepath.Join(f.shard.pathLSM(), helpers.ObjectsBucketLSM)
+				require.NoError(t, os.Chmod(objects, 0o300))
+				t.Cleanup(func() { _ = os.Chmod(objects, 0o755) })
+			}
+			loop := f.startLoop()
 
-	f.setLive(map[string]uint64{indexTypeFilterable: 1})
-	loop.notify(f.class.Class, nil)
-	require.Eventually(t, func() bool { return refreshPending() == 1 }, 5*time.Second, 10*time.Millisecond)
-	time.Sleep(200 * time.Millisecond)
-	require.Equal(t, 1.0, refreshPending(), "the shard stays queued")
-	require.NoDirExists(t, filepath.Join(f.shard.pathLSM(), gen1Title))
+			f.setLive(map[string]uint64{indexTypeFilterable: 1})
+			loop.notify(f.class.Class, nil)
+			require.Eventually(t, func() bool { return refreshPending() == 1 }, 5*time.Second, 10*time.Millisecond)
+			time.Sleep(200 * time.Millisecond)
+			require.Equal(t, 1.0, refreshPending(), "the shard stays queued")
+			require.NoDirExists(t, filepath.Join(f.shard.pathLSM(), gen1Title))
+		})
+	}
 }
 
 func TestReindexShardViewNoticeLoadsNoShard(t *testing.T) {

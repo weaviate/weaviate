@@ -342,17 +342,32 @@ func (s *Shard) refuseMissingServedFolder(prop, indexType string, pv reindexProp
 		return nil
 	}
 	name := reindexBucketName(prop, indexType, pv.gen[indexType])
-	if _, err := os.Stat(filepath.Join(s.pathLSM(), name)); !errors.Is(err, os.ErrNotExist) || !s.holdsObjects() {
+	if _, err := os.Stat(filepath.Join(s.pathLSM(), name)); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	holds, err := s.holdsObjects()
+	if err != nil {
+		return fmt.Errorf("property %q %s index: served folder %q is missing and the shard's objects cannot be listed: %w",
+			prop, indexType, name, err)
+	}
+	if !holds {
 		return nil
 	}
 	return fmt.Errorf("property %q %s index: served folder %q is missing", prop, indexType, name)
 }
 
-func (s *Shard) holdsObjects() bool {
+// Only a missing objects folder means no objects: any other read error could hide objects an empty index would miss.
+func (s *Shard) holdsObjects() (bool, error) {
 	entries, err := os.ReadDir(filepath.Join(s.pathLSM(), helpers.ObjectsBucketLSM))
-	return err == nil && slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
 		return filepath.Ext(e.Name()) == ".db" || filepath.Ext(e.Name()) == ".wal"
-	})
+	}), nil
 }
 
 var errViewNotReady = errors.New("a folder the view names is still being retired")
