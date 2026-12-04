@@ -104,6 +104,6 @@ func TestShardDrop_UnregistersEveryQueueWhenOneDropFails(t *testing.T) {
 	require.NoError(t, os.Chmod(shard.path(), 0o555))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(shard.path(), 0o755)) })
 
-	require.Error(t, shard.drop(false))
+	require.Error(t, shard.drop())
 	require.Zero(t, idx.scheduler.QueueCount())
 }
