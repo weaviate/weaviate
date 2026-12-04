@@ -1298,6 +1298,60 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
   - 1.72 ms de CPU por vector, frente a 1.98;
   - recall a ef 160 de 0.9994.
 
+### efConstruction 128 a 1M (`m1m-efc128`, de 16:41:10 a 16:50:4x; escrito a las 16:52)
+
+**Las condiciones:**
+- binario `postingedge-mem-m6.test`, la invocación del control con `PE_EFC=128`; el resultado dice `efConstruction` 128;
+- el usuario fue avisado antes;
+- nadie tocó la Mac: la inactividad crece de 21 684 s a 22 256 s.
+
+| | 128 | 160 (media de las tres tiradas) |
+|---|---:|---:|
+| asentado, s | **523.9** | 584 (bloques; el control con páginas, 901.5) |
+| CPU por vector, ms | **3.07** | 3.42 (bloques) |
+| núcleos | 5.74 | 5.73 |
+| cargas por insert | 53.0 | 61.8 |
+| búsqueda, µs de CPU por posting | 44.7 | 44.4 |
+| cargas a 0.95 | **18.35** (ef 20) | 18.57; banda [17.44, 19.70] |
+| cargas a 0.99 | **77.32** (ef 180) | 78.93; banda [73.13, 84.73] |
+| recall a ef 160 | **0.9891** | 0.98927; banda [0.98787, 0.99067] |
+| huella máxima, GB | 1.99 | 2.02 |
+
+- **Las tres métricas quedan dentro de las bandas nuevas.**
+- **El asentado baja un 10 %** frente a los bloques con 160. El coste por posting no cambia; lo que baja es el número de postings que carga cada insert.
+- **Frente a lo esperado** (*mío*: ~48 cargas, ~2.9 ms, ~500 s): las cargas por insert bajan menos (53) y el tiempo con ellas.
+
+### efConstruction 96 a 1M (`m1m-efc96`, de 16:51:15 a 16:59:5x; escrito a las 17:01), y el veredicto del barrido
+
+**Las condiciones:** el mismo binario con `PE_EFC=96`; el usuario fue avisado antes; nadie tocó la Mac (la inactividad crece de 22 290 s a 22 801 s).
+
+| | 96 | 128 | 160 (media) | banda |
+|---|---:|---:|---:|---:|
+| asentado, s | **463.1** | 523.9 | 584 | |
+| CPU por vector, ms | **2.70** | 3.07 | 3.42 | |
+| núcleos | 5.71 | 5.74 | 5.73 | |
+| cargas por insert | 43.6 | 53.0 | 61.8 | |
+| búsqueda, µs de CPU por posting | 45.3 | 44.7 | 44.4 | |
+| cargas a 0.95 | 18.26 (ef 20) | 18.35 | 18.57 | [17.44, 19.70] |
+| cargas a 0.99 | **69.36** (ef 155) | 77.32 | 78.93 | **[73.13, 84.73]** |
+| recall a ef 160 | 0.9903 | 0.9891 | 0.98927 | [0.98787, 0.99067] |
+| huella máxima, GB | 2.14 | 1.99 | 2.02 | |
+
+- **Frente a los bloques con 160:** el asentado baja un 21 % y la CPU por vector un 21 %.
+- **La calidad de 96 no empeora: mejora.**
+  - Las cargas a 0.99 (69.36) caen **por debajo** de la banda, un 12 % menos que la media de 160 y 3.8 cargas por debajo del límite bajo.
+  - El recall a ef 160 (0.9903) es el más alto de todas las tiradas, aunque dentro de la banda.
+- **Frente a lo esperado** (*mío*: 96 fuera de las bandas por peor calidad): está fuera, pero por mejor.
+
+**El veredicto del barrido, tal como está escrita la regla** («vale el valor más bajo cuya calidad quede dentro de las bandas nuevas»):
+- **96 no queda dentro:** las cargas a 0.99 se salen de la banda por abajo.
+- **128 sí queda dentro.** Así que, tal como está escrita, **vale 128**.
+
+**Lo que no ajusto:**
+- A diferencia de los bloques, aquí no hay test de identidad, porque efConstruction cambia el algoritmo. No puedo decir si la mejora de 96 es real o es la tirada.
+- Que un efConstruction más bajo mejore a 0.99 no lo esperaba. Solo una repetición de 96 lo separaría del ruido.
+- **Si una mejora fuera de banda vale, como en los bloques, lo decide el usuario.**
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
