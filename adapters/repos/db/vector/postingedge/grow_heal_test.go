@@ -202,6 +202,9 @@ func (g *growIndex) checkHeal() error {
 	if err := checkHolders(h); err != nil {
 		return err
 	}
+	if n := h.recentN.Load(); n != int64(len(h.recents)) {
+		return errors.Errorf("the healing counts %d recent vectors, there are %d", n, len(h.recents))
+	}
 	for _, c := range h.completions {
 		for _, docID := range c.docs {
 			if !g.live[docID] {

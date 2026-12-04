@@ -2014,6 +2014,7 @@ func (h *growHeal) done(b *healBlock) {
 	h.stats.add(&b.stats)
 	h.statsMu.Unlock()
 	h.putBlock(b)
+	h.letGoOfBlocks()
 	// Its postings are free: what waits may have ended with it.
 	h.cfg.watch.poke()
 }
