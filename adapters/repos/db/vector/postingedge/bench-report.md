@@ -2057,7 +2057,71 @@ La de d) es más larga de lo pre-registrado: la base de 10M de noviembre, con ef
   - **No es comparable con la HFresh 10M de noviembre,** que corrió sin límite, y se dirá.
 - **HFresh con su configuración de la noche,** rescore 350, aunque a 768d el humo no llega a 0.99 (se estanca en 0.9859). Si a 10M no llega, se da como «no alcanzado».
 - **La espera por máquina ocupada se topa en 15 minutos** y se anota como ruido; no hay espera de inactividad.
-- **El orden:** a), b), c), d).
+- **El orden:** a), b), c), d). Lo cambió el usuario a las 21:2x; ver abajo.
+
+**Ajustes del usuario** (21:2x; anotados a las 21:30):
+1. «Disco: nunca dos índices de 10M a la vez. Al acabar cada corrida, archiva sus resultados en testdata, commitea y borra su índice. Antes de lanzar la siguiente, comprueba que el espacio libre cubre su pico con al menos 10 GB de margen; si no, borra la caché de Go y, si aun así no cabe, sáltala y anótalo.»
+2. «Orden: a) RAM con volcado y cambio a filas, c) HFresh, b) matar el proceso y seguir, d) la base en filas. Así la comparación RAM frente a HFresh queda medida primero.»
+
+**Cómo se cumple** (*mío*):
+- **El orden es a), c), b), d).**
+- **Al acabar cada corrida:**
+  - se comprueba que su índice en `/Volumes/v40bench/memedges/t10-<etiqueta>` se ha borrado (el guion lo hace) y, si no, se borra por su ruta literal;
+  - se archiva en `testdata/bench/memedges/10m/<etiqueta>/`: `report.txt`, `result.json` (y la parte 1 en b), los ajustes, `disk.txt` y el registro de inactividad, sin perfiles ni registros grandes;
+  - se commitea y se sube.
+- **Antes de la siguiente:**
+  - el guion ya exige el pico más 10 GiB libres y se niega si no los hay;
+  - si se niega, se borra la caché de Go y se vuelve a lanzar;
+  - si aun así no cabe, se salta y se anota.
+
+### La rama nueva para Rodrigo (anotado a las 21:34)
+
+**`feat/posting-edge-ram-switch`, subida sin PR, en `6904ba7c75`.** Sale de `082fd77cf3`. Informe del subagente: `memedges-diag/agent-report-rodrigo2.md`. La rama actual de Rodrigo (`feat/posting-edge-heal-consolidated`) sigue en `3446c2e9ad`.
+
+| commit | qué |
+|---|---|
+| `5a5c86be02` | los valores por defecto del nodo y la línea de arranque `postingedge_mode` |
+| `5d85eba853` | el cambio de modo desde el nodo |
+| `4717a0e7b1` | el test de vectores con nombre, ajustado al nuevo modo por defecto |
+| `6904ba7c75` | el documento de entrega |
+
+**Los valores por defecto del nodo:**
+- efConstruction 96, solo para posting-edge;
+- `POSTINGEDGE_BLOCK_HEAL` apagado por defecto, así que el índice abre en RAM con bloques y volcado de fondo (5 % y 60 s, configurables);
+- encender el sanado se acepta y se documenta: abre en páginas, sin volcado y sin cambio;
+- la línea de arranque `postingedge_mode` dice el modo, los volcados, la regla y efConstruction.
+
+**El cambio de modo desde el nodo:** `POST /debug/index/switch-to-rows/vector?collection=…[&shard=…][&vector=…]`, en el puerto de depuración (`DEBUG_ENDPOINTS_ENABLED=true`). Devuelve JSON con los pasos y los bytes soltados.
+
+**El test de vectores con nombre:** `TestPostingEdge_NamedVectors` fallaba por diseño desde el volcado, porque esperaba el bucket de pendientes del modo de filas. Ahora espera que no esté en RAM, cambia cada vector con nombre y entonces lo espera, con las mismas respuestas. No había defecto de producto.
+
+**El documento de entrega,** `ram-switch-handoff.md`, incluye la nota del formato 3.
+
+**La prueba por el nodo:**
+- importa 100 000 vectores por REST en 144.6 s;
+- el cambio por el endpoint tarda 0.195 s (volcado final de 411 postings y giro de 0.19 ms); 0 de 100 consultas cambian;
+- tras reiniciar, abre como filas cambiadas, 0 consultas cambian, y un segundo cambio se rechaza;
+- **en otra clase, SIGKILL a los 60 000:**
+  - al reiniciar están los 60 000;
+  - hay tres errores de recuperación de los WAL de lsmkv, los de siempre tras matar el proceso;
+  - el volcado carga 57 569 listas y repara 2 431 vectores en 0.44 s;
+  - la importación sigue hasta 100 000.
+
+**La verificación:**
+- el paquete con `-race`, en verde (199.6 s);
+- `TestPostingEdge_` con `-race`, en verde;
+- `usecases/config`, `entities/vectorindex/postingedge` y los tests del endpoint;
+- golangci, con 0 avisos;
+- el linter de goroutines.
+
+### Corrida a) de 10M: salida (anotado a las 21:34)
+
+- **Sale a las 21:34.** `run10m.sh t10-a ram postingedge-mem10m-082fd77cf3.test`.
+- **Calculo 2.0–3.5 h, unas 2.7 h,** así que acabaría hacia las 0:15.
+- **El disco:**
+  - antes, se borró la caché de Go a las 21:33, con el permiso de siempre;
+  - quedan 97 GB libres, frente a un pico de 69 GiB más 10.
+- **La máquina:** el subagente de Rodrigo ha terminado y no queda ninguna compilación ni servidor suyo.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
