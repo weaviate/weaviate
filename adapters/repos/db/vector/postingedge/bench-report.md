@@ -1727,7 +1727,7 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 - **el modo RAM ocupa 3.3 veces más**, 488 MB, por los códigos de escaneo (201 MB) y las aristas (130 MB) en memoria;
 - con la huella del proceso pasa al revés: el modo RAM es el más bajo.
 
-## El cambio de modo de RAM a filas (pre-registro, escrito a las 19:36, antes de escribir el código)
+## El cambio de modo de RAM a filas (pre-registro, escrito a las 19:35, antes de escribir el código)
 
 **La orden** (17:4x, punto 4): «Cuando el volcado esté hecho, mide el cambio de modo: indexar 1M en RAM, volcar a filas, soltar lo de RAM y servir en filas. Da el tiempo del cambio, el heap antes y después, y la calidad y la latencia después.» El diseño, sin código, es del subagente: `memedges-diag/design-switch.md`.
 
@@ -1785,6 +1785,79 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 **Cómo lo leo** (*mío*):
 - **El cambio falla** si cambia una sola respuesta, si se pierde un vector o si el heap no baja.
 - Lo demás se da como cifras.
+
+## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
+
+**La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
+
+**Primero, qué reparto.**
+- El que cita la orden se midió en el diagnóstico del sanado por bloques en filas, el 2 de diciembre: GC y asignaciones 33 %, leer y decodificar filas 18 %, mapas 10 %. Es el reparto del sanado, no el de la búsqueda del insert.
+- La base con efConstruction 160 dio hoy **el de la búsqueda del insert en filas** (arriba): 78.1 µs de CPU por posting. La cuenta va con los dos, y el de hoy es el que vale para el insert.
+
+**Qué hace hoy la búsqueda del insert en filas, por posting:**
+1. **lee dos filas de lsmkv** (22.1 µs): la de miembros, un Set con un valor por miembro, repartido entre segmentos y memtable, y la de aristas (un valor). Cada `Get`/`SetList` busca en cada segmento (bloom e índice) y **copia** los valores a slices nuevos;
+2. **decodifica los miembros** a doc ids y códigos (6.7 µs);
+3. **compone las listas** (`joinRows`, 12.1 µs): decodifica la fila de aristas (`growBlock.decode`) y la cruza con los miembros por doc id, por posición o con un mapa, junto con lo que espera en RAM;
+4. luego hace lo mismo que los bloques: recoger extremos (13.3), distancias de ruta (7.7), escaneo (4.1) y montículo (0.9);
+5. **por todo el camino,** mapas (10.0 µs) y asignaciones (9.2 µs). Fuera de la búsqueda, los trabajadores del GC son el 18.4 % del código Go.
+
+**La propuesta:**
+- **1. Una vista de lsmkv sin copia.** Una llamada nueva del bucket, del tipo `SetRawView(key, func(value []byte) error)`, que entrega cada valor como un slice del segmento mapeado o de la memtable, válido solo durante la llamada.
+  - **El reto es que el segmento siga mapeado mientras dura:** la llamada se hace con el cerrojo de lectura del grupo de segmentos que ya toman las lecturas, o con una referencia al segmento que la compactación respete antes de desmapear.
+  - **Sin asignar:** los slices apuntan al mapeo, y el estado de la llamada vive en un búfer del buscador que se reutiliza.
+  - Es un cambio en lsmkv, el almacén de todo Weaviate, así que es una decisión de producto.
+- **2. Escanear sobre los bytes de la fila,** sin decodificar.
+  - El valor de un miembro es su doc id seguido de su código de escaneo. El núcleo del estimador lee el código en su sitio: hace falta que acepte direcciones sin alinear o con la alineación del valor, y se dice.
+  - El doc id se lee con `byteops`, sin estructura intermedia.
+- **3. Las aristas por posición, sin mapa.**
+  - La fila de aristas guarda a los miembros en el orden de la fila de miembros; así la escribe hoy el volcado y así la escribe el modo de filas al reescribirla. Se recorre a la par, sin cruzar por doc id.
+  - Si el orden no casa (un miembro llegó después de la última reescritura de la fila), se marca y solo ese miembro cae al camino lento.
+- **4. Lo que espera en RAM** (`g.pending`, las listas cambiadas aún sin escribir):
+  - hoy es un mapa por miembro;
+  - pasaría a un slice ordenado por posting, que se recorre a la par con la fila;
+  - el número de miembros con algo pendiente es pequeño (113 000 de 990 000 al asentar).
+- **5. Los extremos y sus distancias no cambian:** ya están en RAM (`postingOf` y los códigos de ruta) y cuestan lo mismo que en los bloques.
+
+**Cuánto bajaría la CPU por vector:**
+- **El techo de esta propuesta son los bloques en RAM:** 44.3 µs por posting, sin leer filas, sin decodificar y sin asignar.
+- **Leer en su sitio no llega a ese techo,** porque cada fila sigue buscándose en sus segmentos (bloom e índice, unos µs) y el valor de un Set está repartido entre segmentos.
+
+| casilla, µs por posting | hoy en filas | leyendo en su sitio (*mío*) |
+|---|---:|---:|
+| leer filas | 22.1 | 4–8: la búsqueda en los segmentos se queda; la copia y la asignación se van |
+| decodificar miembros | 6.7 | ~0 |
+| componer las listas | 12.1 | 1–3 |
+| recoger, ruta, escaneo, montículo, recálculo | 27.0 | 27 (igual que hoy) |
+| el resto de la búsqueda | 10.3 | 6–10 |
+| **total** | **78.1** | **40–48** |
+
+- Y el GC, que hoy es el 18.4 % del código Go, bajaría entre un 60 % y un 80 %, porque la búsqueda deja de asignar el grueso de los bytes (unos 70 KB por posting cargado).
+
+**Lo que daría, sobre las bases medidas:**
+
+| | CPU por vector hoy | leyendo en su sitio | asentado estimado |
+|---|---:|---:|---:|
+| base, efConstruction 160 | 9.89 ms | **6.2–7.0 ms (−29 a −37 %)** | 940–1 060 s (hoy 1 500) |
+| base, efConstruction 96 | 7.45 ms | **4.8–5.4 ms (−28 a −35 %)** | 750–840 s (hoy 1 161) |
+| bloques en RAM, efConstruction 96 (comparación) | 2.70 ms | | 463 s |
+
+**Cómo salen esas cifras:**
+- con efConstruction 160 la búsqueda es 4.86 ms por vector (62.2 postings × 78.1 µs) y el GC 1.68 ms;
+- se quitan 2.0–2.4 ms de búsqueda y 1.0–1.3 ms de GC;
+- el asentado se calcula con los núcleos medidos de cada base (6.46 y 6.29).
+
+**Con el reparto que cita la orden** (el del sanado):
+- quitar leer y decodificar (18 %), los mapas (10 %) y dos tercios de GC y asignaciones (22 %) daría en torno a −50 %;
+- **pero eso vale para el sanado, no para el insert,** cuya búsqueda es solo el 53 % de su código Go.
+
+**Lo que no se lleva:** lo que no es búsqueda en el insert en filas (2.6 ms por vector con 160: el apply, las escrituras de filas, el diario y lo pendiente). Por eso las filas leídas en su sitio quedarían en el doble de CPU que los bloques en RAM.
+
+**Los riesgos:**
+- **la vida del mapeo** durante la vista. Es lo más delicado: un desmapeo con una vista viva es un fallo de segmentación;
+- en frío, leer en su sitio no cambia la E/S: las mismas páginas se leen igual;
+- **el cambio en lsmkv,** compartido por todos los buckets del servidor.
+
+**El orden que propongo** (*mío*): la vista de lsmkv con su test de compactación concurrente primero, después el escaneo y las aristas por posición, y cada paso medido a 30k.
 
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
