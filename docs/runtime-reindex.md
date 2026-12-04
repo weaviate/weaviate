@@ -378,8 +378,7 @@ preceding a transition on the per-task field. Annotations
         │   • TaskRules.Units: one unit per shard replica, from the     │
         │     sharding state at this log index                          │
         │   • Task stored at STARTED (a takeover with nothing to build  │
-        │     goes straight to SWAPPING; scoped with no HOT switched    │
-        │     tenant, to FINISHED)                                      │
+        │     goes straight to SWAPPING)                                │
         └──────────────────────────────────┬─────────────────────────────┘
                  task-state notice to each node's refresh loop
         ┌──────────────────────────────────▼─────────────────────────────┐
@@ -907,7 +906,7 @@ enable-filterable                ✓              ✓
 enable-searchable                ✓              ✓
 change-algorithm                 ✓
 enable-rangeable                 ✓              ✓
-repair-rangeable                                ✓
+repair-rangeable
 repair-filterable
 rebuild-searchable
 ```
@@ -1241,9 +1240,7 @@ a way out. The exits, in the order to try them:
    for a scoped run, all tenants for a full one. When
    nothing is left to build, the run goes straight to `SWAPPING` and ends
    once the replicas of its switched tenants serve it (a full run's flip
-   lands as usual). A tenant-scoped run with no unit at all, because
-   every tenant it switched is not `HOT`, is marked `FINISHED` with the
-   submit time as its end time and is compacted at once.
+   lands as usual).
 2. **Then the new target.** Once the migration reads `ready`, a run of
    another target is admitted. A different target, or a resubmit that
    does not cover the old run's tenants, submitted *before* that is
