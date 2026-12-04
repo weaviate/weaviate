@@ -135,14 +135,16 @@ func (s *Scheduler) RegisterQueue(q Queue) error {
 	return nil
 }
 
-func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
+// UnregisterQueue does nothing if another queue holds the ID.
+func (s *Scheduler) UnregisterQueue(ctx context.Context, queue Queue) {
 	if s.ctx == nil {
 		// scheduler not started
 		return
 	}
 
+	id := queue.ID()
 	q := s.getQueue(id)
-	if q == nil {
+	if q == nil || !sameQueue(q.q, queue) {
 		return
 	}
 
@@ -155,10 +157,26 @@ func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
 
 	// the queue is paused, so it's safe to remove it
 	s.queues.Lock()
-	delete(s.queues.m, id)
+	if s.queues.m[id] == q {
+		delete(s.queues.m, id)
+	}
 	s.queues.Unlock()
 
 	s.updateQueueCountMetric()
+}
+
+// sameQueue also matches a DiskQueue with the wrapper that embeds it.
+func sameQueue(a, b Queue) bool {
+	if a == b {
+		return true
+	}
+	type diskBacked interface{ disk() *DiskQueue }
+	da, ok := a.(diskBacked)
+	if !ok {
+		return false
+	}
+	db, ok := b.(diskBacked)
+	return ok && da.disk() == db.disk()
 }
 
 func (s *Scheduler) Start() {
