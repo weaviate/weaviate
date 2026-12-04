@@ -93,6 +93,10 @@ type searchScratch struct {
 	// skipEndpoints, when set, marks the endpoints that are not to be
 	// scored: the deleted vectors (state.skipDeletedEndpoints).
 	skipEndpoints []bool
+	// edgesOut and postingsOut are the endpoints of the sources of a posting
+	// laid out by posting, in order, and their postings (collectStrided).
+	edgesOut    []uint32
+	postingsOut []uint32
 }
 
 func newSearchScratch(postings int) *searchScratch {
@@ -564,25 +568,38 @@ func (sc *searchScratch) collectEndpoints(postingOf []uint32, post *posting, cut
 }
 
 // collectStrided is collectEndpoints over a posting whose edges are laid out
-// memDegree a member (posting.deg): the same endpoints, in the same order.
+// memDegree a member (posting.deg): the same endpoints, in the same order,
+// each checked as there, and the visited set changed by the same calls in the
+// same order. It goes in three passes: the endpoints of the sources, read in
+// a row from the block; the posting of each, from the posting map, whose
+// reads are at random and depend on nothing but the endpoint, so that they
+// overlap instead of each waiting behind the checks of the one before; and
+// the checks, over what the two passes left.
 func (sc *searchScratch) collectStrided(postingOf []uint32, post *posting, cut float32) {
 	skip := sc.skipEndpoints
 	edges, deg := post.edges, post.deg
+	out := sc.edgesOut[:0]
 	for i, dist := range sc.memberDist {
 		if !(dist <= cut) {
 			continue
 		}
 		from := i * memDegree
-		for _, endpoint := range edges[from : from+int(deg[i])] {
-			if skip != nil && skip[endpoint] {
-				continue
-			}
-			if sc.loaded[postingOf[endpoint]] || sc.endpoints.CheckAndVisit(uint64(endpoint)) {
-				continue
-			}
-			sc.unscored = append(sc.unscored, endpoint)
-		}
+		out = append(out, edges[from:from+int(deg[i])]...)
 	}
+	targets := resized(sc.postingsOut, len(out))
+	for j, endpoint := range out {
+		targets[j] = postingOf[endpoint]
+	}
+	for j, endpoint := range out {
+		if skip != nil && skip[endpoint] {
+			continue
+		}
+		if sc.loaded[targets[j]] || sc.endpoints.CheckAndVisit(uint64(endpoint)) {
+			continue
+		}
+		sc.unscored = append(sc.unscored, endpoint)
+	}
+	sc.edgesOut, sc.postingsOut = out, targets
 }
 
 // rankPostings folds the estimates of the endpoints in sc.unscored into the
