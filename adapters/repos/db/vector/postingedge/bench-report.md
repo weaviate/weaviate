@@ -577,7 +577,7 @@ El resto se reparte así:
 - El usuario no dio valor para el tope: elijo 1 GiB (*mío*, ajustable).
 - **La huella de antes:** la medida 1 tuvo un pico de 21.7 GB (rusage, de todo el proceso). Las muestras de ps lo sitúan a los 1 313 s, unos 200 s dentro del re-sanado del reabrir; el crecimiento acabó con 1.3 GB.
 
-### Medida 3 de 3: el modo de filas a 1M, con la misma copia del arnés (`m1m-rows`, de 13:07:53 a 13:37:4x; escrito a las 13:40)
+### Medida 3 de 3: el modo de filas a 1M, con la misma copia del arnés (`m1m-rows`, de 13:07:53 a 13:37:4x; escrito a las 13:38)
 
 **Las condiciones:**
 - mismo binario e invocación, con `PE_ROW_EDGES=1`, que es el código de b) medido como el prototipo;
@@ -636,7 +636,7 @@ Los puntos medidos en el proceso del crecimiento dan lo mismo que los de b), med
 - Pero, con el almacén en igualdad, **el insert de siempre (control) se asienta antes y busca mejor que el sanado por bloques.**
 - **El sanado solo gana al reabrir o en una carga masiva,** donde rehace todo junto y sale mejor que creciendo (cargas a 0.99 de 61.7 tras el re-sanado). Lo mide la medida 4.
 
-### Medida 4: carga masiva a 1M en modo RAM (pre-registro, escrito a las 13:40, antes de escribir el código)
+### Medida 4: carga masiva a 1M en modo RAM (pre-registro, escrito a las 13:38, antes de escribir el código)
 
 **La orden del usuario** (13:2x): «Después de la medida 3, pre-registra una medida 4 a 1M, en modo RAM: carga masiva.»
 - Durante la ingesta, sin freno y con el sanado en pausa: solo llegadas.
