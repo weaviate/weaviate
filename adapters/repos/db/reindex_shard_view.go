@@ -65,6 +65,7 @@ type stagedBuild struct {
 	add      onAddToPropertyValueIndex
 	del      onDeleteFromPropertyValueIndex
 	scanned  atomic.Bool
+	dirty    atomic.Bool // the folder may hold an earlier attempt's scan, which a new scan would stack on
 }
 
 var _ inverted.IndexView = (*shardView)(nil)
@@ -518,6 +519,7 @@ func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Propert
 func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, next *shardView, opened *[]string,
 ) (ready bool, err error) {
 	ready = true
+	named := map[string]bool{}
 	for _, prop := range class.Properties {
 		for _, st := range next.props[prop.Name].staged {
 			for _, t := range st.target.indexTypes {
@@ -525,9 +527,10 @@ func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, nex
 					taskID: st.taskID, gen: st.gen, prop: prop.Name, indexType: t,
 					name: reindexBucketName(prop.Name, t, st.gen),
 				}
+				named[b.name] = true
 				i := slices.IndexFunc(cur.staged, func(o *stagedBuild) bool { return o.name == b.name })
 				switch {
-				case i >= 0 && cur.staged[i].taskID == b.taskID:
+				case i >= 0 && cur.staged[i].taskID == b.taskID && !s.view.emptying[b.name]:
 					next.staged = append(next.staged, cur.staged[i])
 				case i >= 0 || s.retirePending(b.name):
 					ready = false
@@ -544,7 +547,22 @@ func (s *Shard) resolveStaged(ctx context.Context, class *models.Class, cur, nex
 			}
 		}
 	}
+	s.dropUnstagedResets(named)
 	return ready, nil
+}
+
+// A reset build no longer staged is never reopened, so once its retire shut it down nothing else empties its folder.
+func (s *Shard) dropUnstagedResets(named map[string]bool) {
+	for name := range s.view.emptying {
+		if named[name] || s.retirePending(name) || s.store.Bucket(name) != nil {
+			continue
+		}
+		if err := s.emptyBuildFolder(name, true); err != nil {
+			s.index.logger.WithField("action", "reindex_reset").WithField("bucket", name).
+				Errorf("cannot delete a build no longer staged, the next load deletes it: %v", err)
+		}
+		delete(s.view.emptying, name)
+	}
 }
 
 func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next *shardView, st reindexStaged,
@@ -553,10 +571,14 @@ func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next
 	if s.store.Bucket(b.name) != nil {
 		return fmt.Errorf("build folder %q is open outside the view", b.name)
 	}
-	if !st.unitStarted {
-		if err := os.RemoveAll(filepath.Join(s.pathLSM(), b.name)); err != nil {
-			return fmt.Errorf("empty build folder %q: %w", b.name, err)
+	switch reset := s.view.emptying[b.name]; {
+	case reset || !st.unitStarted:
+		if err := s.emptyBuildFolder(b.name, reset); err != nil {
+			return err
 		}
+		delete(s.view.emptying, b.name)
+	default:
+		b.dirty.Store(true)
 	}
 	target := viewProperty(prop, next.props[prop.Name], true)
 	if st.target.tokenization != "" {
@@ -581,6 +603,26 @@ func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next
 	namer := func(string) string { return b.name }
 	armed := armedMirror{props: map[string]struct{}{prop.Name: {}}, buckets: map[string]*lsmkv.Bucket{prop.Name: b.bucket}}
 	b.add, b.del = strategy.MakeAddCallback(namer, armed), strategy.MakeDeleteCallback(namer, armed)
+	return nil
+}
+
+// A reset moves the folder aside first, as a load keeps a started unit's folder and must never find it half deleted.
+func (s *Shard) emptyBuildFolder(name string, reset bool) error {
+	dir := filepath.Join(s.pathLSM(), name)
+	if !reset {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("empty build folder %q: %w", name, err)
+		}
+		return nil
+	}
+	gone := dir + ".gone"
+	if err := os.Rename(dir, gone); err != nil {
+		return fmt.Errorf("move aside build folder %q: %w", name, err)
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		s.index.logger.WithField("action", "reindex_reset").WithField("dir", gone).
+			Errorf("cannot delete a reset build folder, the next load deletes it: %v", err)
+	}
 	return nil
 }
 
@@ -680,6 +722,9 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 	if err := started(ctx); err != nil {
 		return err
 	}
+	if builds, err = s.resetDirtyBuilds(ctx, builds, taskID, gen, prop); err != nil {
+		return err
+	}
 	v := s.acquireView()
 	defer v.release()
 	for _, b := range builds {
@@ -714,6 +759,27 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 		b.scanned.Store(true)
 	}
 	return nil
+}
+
+// It runs before the scan acquires a view, which the retire would wait for. It relies on the scheduler running at most
+// one attempt of a task per process, so no other attempt scans into these builds meanwhile.
+func (s *Shard) resetDirtyBuilds(ctx context.Context, builds []*stagedBuild, taskID string, gen uint64, prop string,
+) ([]*stagedBuild, error) {
+	s.view.mu.Lock()
+	reset := false
+	for _, b := range builds {
+		if b.dirty.Load() && !b.scanned.Load() {
+			if s.view.emptying == nil {
+				s.view.emptying = map[string]bool{}
+			}
+			s.view.emptying[b.name], reset = true, true
+		}
+	}
+	s.view.mu.Unlock()
+	if !reset {
+		return builds, nil
+	}
+	return s.awaitStagedBuilds(ctx, taskID, gen, prop)
 }
 
 func (s *Shard) scanIntoBuild(ctx context.Context, b *stagedBuild) error {
@@ -756,6 +822,7 @@ func (s *Shard) scanIntoBuild(ctx context.Context, b *stagedBuild) error {
 	if err := s.store.ShutdownBucket(context.Background(), name); err != nil {
 		return fmt.Errorf("close scratch: %w", err)
 	}
+	b.dirty.Store(true)
 	if err := b.bucket.PrependSegmentsFromBucket(ctx, dir); err != nil {
 		return fmt.Errorf("place the scan under live writes: %w", err)
 	}
@@ -875,6 +942,12 @@ func (s *Shard) retireBucket(b *lsmkv.Bucket) {
 		log.Errorf("cannot shut down a replaced index: %v", err)
 		return
 	}
+	s.view.mu.Lock()
+	reset := s.view.emptying[filepath.Base(dir)]
+	s.view.mu.Unlock()
+	if reset {
+		return
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		log.Errorf("cannot delete a replaced index: %v", err)
 	}
@@ -894,8 +967,9 @@ func (s *Shard) notifyViewRefresh() {
 type shardViewState struct {
 	current atomic.Pointer[shardView]
 
-	mu     sync.Mutex
-	closed bool
+	mu       sync.Mutex
+	closed   bool
+	emptying map[string]bool
 
 	retireMu sync.Mutex
 	retiring map[string]struct{}
@@ -977,11 +1051,13 @@ func (s *Shard) awaitStagedBuilds(ctx context.Context, taskID string, gen uint64
 	for {
 		changed, stagingErr := s.view.wait.check(taskID, limit)
 		var builds []*stagedBuild
+		s.view.mu.Lock()
 		for _, b := range s.loadView().staged {
-			if b.taskID == taskID && b.gen == gen && b.prop == prop {
+			if b.taskID == taskID && b.gen == gen && b.prop == prop && !s.view.emptying[b.name] {
 				builds = append(builds, b)
 			}
 		}
+		s.view.mu.Unlock()
 		if len(builds) > 0 {
 			return builds, nil
 		}

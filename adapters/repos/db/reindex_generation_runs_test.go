@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -316,6 +315,34 @@ func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	require.True(t, serves(n))
 	n.sm.ReloadDBFromSchema()
 	require.False(t, c.folderExists(n, "t1", plain), "the reload added the property again")
+}
+
+// A reload after the build returned keeps the build: the attempt goes on to its completion, and nothing scans again.
+func TestReindexGenerationRuns_ReloadAroundUnitCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		typ   api.ApplyRequest_Type
+		match func(raw []byte) bool
+	}{
+		{name: "after the completion applied", typ: genPrepAck, match: anyEntry},
+		{name: "before the completion applied", typ: genCompleted, match: aboutUnit(MigrationUnitID("t1", "node1"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newGenCluster(t, genDefaultOpts(), 1)
+			n := c.nodes[0]
+			c.addTenants("t1")
+			c.write("t1", 5)
+			release := c.hold(tc.typ, tc.match)
+			id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
+			require.NoError(t, err)
+			c.awaitHeld(tc.typ, tc.match, 1)
+			n.reload("t1")
+			release()
+			c.waitGone(id)
+			c.waitServed("t1", genProp, 1, indexTypeFilterable, indexTypeSearchable)
+			c.requireReads("t1", genFieldReads, "after the reload")
+		})
+	}
 }
 
 // A taken-over switched tenant gets completed units, so the run still waits for its replicas to serve it.
@@ -707,80 +734,6 @@ func TestReindexGenerationRuns_CancelDuringScan(t *testing.T) {
 	c.requireReads("t2", genReads{0, 5000, 0, 3}, "t2 after the resubmit")
 }
 
-func TestReindexGenerationRuns_DuplicateScanLayer(t *testing.T) {
-	ctx := context.Background()
-	rangeable, mapSearchable := genDefaultOpts(), genDefaultOpts()
-	rangeable.rangeable, mapSearchable.mapSearchable = true, true
-	word := genReads{filterHello: 80, filterValue: 80, bm25Hello: 80, numBelow3: 1}
-	for _, tc := range []struct {
-		name    string
-		mt      ReindexMigrationType
-		tok     string
-		opts    genClassOpts
-		want    genReads
-		queries []string
-	}{
-		{name: "filterable", mt: ReindexTypeRepairFilterable, opts: genDefaultOpts(), want: word},
-		{name: "rangeable", mt: ReindexTypeRepairRangeable, opts: rangeable, want: word},
-		{
-			name: "map searchable", mt: ReindexTypeChangeTokenization, tok: models.PropertyTokenizationField,
-			opts: mapSearchable, want: genReads{filterValue: 20, numBelow3: 1},
-			queries: []string{"hello world", "hello hello world", "other words"},
-		},
-		{
-			name: "blockmax searchable", mt: ReindexTypeRebuildSearchable, opts: genDefaultOpts(), want: word,
-			queries: []string{"hello", "world", "other"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newGenCluster(t, tc.opts, 1)
-			n := c.nodes[0]
-			c.addTenants("t1", "t2")
-			objs := map[string][]*storobj.Object{}
-			for _, tenant := range []string{"t1", "t2"} {
-				for i := range 100 {
-					obj := genObject(c.class, tenant, strings.Repeat("hello ", i%4+1)+"world", int64(i))
-					c.put(tenant, obj)
-					objs[tenant] = append(objs[tenant], obj)
-				}
-			}
-			release := c.holdUnitsOf("")
-			id, err := c.submit(tc.mt, tc.tok)
-			require.NoError(t, err)
-			c.awaitHeld(genCompleted, anyEntry, 2)
-			for tenant, list := range objs {
-				for i, obj := range list[:20] {
-					if i%2 == 0 {
-						require.NoError(t, n.shard(tenant).DeleteObject(ctx, obj.ID(), time.Now()))
-						continue
-					}
-					upd := genObject(c.class, tenant, "other words", int64(i))
-					upd.Object.ID = obj.ID()
-					require.NoError(t, n.shard(tenant).PutObject(ctx, upd))
-				}
-			}
-			s1 := n.shard("t1")
-			for _, b := range s1.loadView().staged {
-				require.NoError(t, s1.scanIntoBuild(ctx, b))
-			}
-			release()
-			c.waitGone(id)
-			types, _ := ReindexIndexTypes(tc.mt)
-			for _, tenant := range []string{"t1", "t2"} {
-				c.waitServed(tenant, genPropFor(tc.mt), 1, types...)
-				require.Equal(t, tc.want, c.reads(tenant, "")[0], tenant)
-			}
-			for _, query := range tc.queries {
-				dup, single := genScores(t, n, "t1", query), genScores(t, n, "t2", query)
-				require.Len(t, dup, len(single), query)
-				for num, score := range single {
-					require.InEpsilon(t, score, dup[num], 0.01, "%q object %v", query, num)
-				}
-			}
-		})
-	}
-}
-
 // A takeover of the same generation reuses the cancelled scan's folder name.
 func TestReindexGenerationRuns_ScanAfterCancelledScan(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
@@ -824,7 +777,6 @@ func (c *cancelAfterCheck) Err() error {
 	return nil
 }
 
-// genScores compares relative scores: stale entries weigh in until each tenant's own compaction.
 func genScores(t *testing.T, n *genNode, tenant, query string) map[float64]float32 {
 	objs, scores, err := n.shard(tenant).ObjectSearch(context.Background(), 1000, nil,
 		&searchparams.KeywordRanking{Type: "bm25", Query: query, Properties: []string{genProp}}, nil, nil,
@@ -833,7 +785,7 @@ func genScores(t *testing.T, n *genNode, tenant, query string) map[float64]float
 	require.NotEmpty(t, objs, query)
 	out := map[float64]float32{}
 	for i, o := range objs {
-		out[o.Properties().(map[string]any)[genNum].(float64)] = scores[i] / scores[0]
+		out[o.Properties().(map[string]any)[genNum].(float64)] = scores[i]
 	}
 	return out
 }

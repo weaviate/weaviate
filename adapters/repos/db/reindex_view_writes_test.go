@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -188,6 +189,45 @@ func TestReindexViewWrites(t *testing.T) {
 			want: "1",
 		},
 		{
+			name: "a relaunch replaces the reloaded build during writes, losing no write or delete",
+			run: func(f *viewFixture) string {
+				f.refreshTo(withUnitStarted(stagedTask("a")))
+				f.reload()
+				require.NoError(f.t, stagedTitle(f).RoaringSetAddOne([]byte("ghost"), 1<<40)) // an earlier scan's entry
+				defer keepRefreshing(f)()
+				lost, stray := f.writeDuring(func() {
+					require.NoError(f.t, f.shard.ReindexBuild(context.Background(), "a", 1, "title",
+						func(context.Context) error { return nil }))
+				})
+				return fmt.Sprint(cardinality(f.t, stagedTitle(f), []byte("ghost")), lost, stray)
+			},
+			want: "0 0 0",
+		},
+		{
+			name: "a build whose task ends while it is reset is deleted",
+			run: func(f *viewFixture) string {
+				f.refreshTo(withUnitStarted(stagedTask("a")))
+				f.reload()
+				held := f.shard.acquireView()
+				ctx, cancel := context.WithCancel(context.Background())
+				built := make(chan error, 1)
+				go func() {
+					built <- f.shard.ReindexBuild(ctx, "a", 1, "title", func(context.Context) error { return nil })
+				}()
+				require.Eventually(f.t, func() bool { return f.shard.resetting(gen1Title) }, 5*time.Second, 10*time.Millisecond)
+				f.refreshTo()
+				held.release()
+				defer keepRefreshing(f)()
+				require.Eventually(f.t, func() bool {
+					_, err := os.Stat(filepath.Join(f.shard.pathLSM(), gen1Title))
+					return errors.Is(err, os.ErrNotExist) && !f.shard.resetting(gen1Title)
+				}, 5*time.Second, 10*time.Millisecond)
+				cancel()
+				return fmt.Sprint(<-built)
+			},
+			want: context.Canceled.Error(),
+		},
+		{
 			name: "a length or null write after a switch lands in the plain length and null folders",
 			run: func(f *viewFixture) string {
 				f.refreshTo(stagedTask("a"))
@@ -244,6 +284,72 @@ func TestReindexViewWrites(t *testing.T) {
 			require.Equal(t, tc.want, tc.run(newViewFixture(t, "ViewTest", tc.props...)))
 		})
 	}
+}
+
+func (s *Shard) resetting(name string) bool {
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
+	return s.view.emptying[name]
+}
+
+func keepRefreshing(f *viewFixture) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_ = f.shard.refreshView(ctx)
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// writeDuring writes and deletes objects before, during and after run, then counts the values the staged build lost
+// or still holds after their delete.
+func (f *viewFixture) writeDuring(run func()) (lost, stray int) {
+	var mu sync.Mutex
+	live := map[string]bool{}
+	written := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(live)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ctx.Err() == nil; i++ {
+			obj, value := testObject(f.class.Class), fmt.Sprintf("v%d", i)
+			obj.Object.Properties = map[string]any{"title": value}
+			err := f.shard.PutObject(context.Background(), obj)
+			if err == nil && i%3 == 0 {
+				err = f.shard.DeleteObject(context.Background(), obj.ID(), time.Now())
+			}
+			if err != nil {
+				f.t.Errorf("write %s: %v", value, err)
+				return
+			}
+			mu.Lock()
+			live[value] = i%3 != 0
+			mu.Unlock()
+		}
+	}()
+	require.Eventually(f.t, func() bool { return written() >= 20 }, 5*time.Second, time.Millisecond)
+	run()
+	after := written()
+	require.Eventually(f.t, func() bool { return written() >= after+20 }, 5*time.Second, time.Millisecond)
+	cancel()
+	<-done
+	for value, isLive := range live {
+		switch got := cardinality(f.t, stagedTitle(f), []byte(value)); {
+		case isLive && got != 1:
+			lost++
+		case !isLive && got != 0:
+			stray++
+		}
+	}
+	return lost, stray
 }
 
 func withUnitStarted(st distributedtask.ShardTaskState) distributedtask.ShardTaskState {

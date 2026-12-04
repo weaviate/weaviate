@@ -1083,10 +1083,10 @@ Its order is fixed, because a crash can interrupt it anywhere:
    `ErrUnitAlreadyTerminal` counts as success: an earlier attempt's
    completion landed.
 
-**A build folder belongs to its unit, not to one attempt.** After a crash,
-a unit reopens its folder as it is and prepends one more scan layer; a
-replica empties the folder only while its unit is `PENDING` in its own
-log. A unit relaunched in the same process after its completion reply was
+**A build folder belongs to its unit, not to one attempt.** A load keeps a
+started unit's folder; its relaunch replaces the earlier scan instead of
+stacking on it (the folder is moved aside, deleted and reopened empty).
+A unit relaunched in the same process after its completion reply was
 lost finds its builds already scanned and proposes the completion again.
 A late completion from a run that was cancelled meanwhile is refused by
 the FSM.

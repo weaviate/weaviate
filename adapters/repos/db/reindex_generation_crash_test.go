@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
@@ -106,6 +107,18 @@ func unitFailures(c *genCluster, unit string) int {
 	return n
 }
 
+func unitError(c *genCluster, unit string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.log {
+		var r api.RecordDistributedTaskUnitCompletionRequest
+		if e.Type == genCompleted && json.Unmarshal(e.SubCommand, &r) == nil && r.UnitId == unit && r.Error != "" {
+			return r.Error
+		}
+	}
+	return ""
+}
+
 func unitStatus(t *testing.T, c *genCluster, unit string) distributedtask.UnitStatus {
 	tasks, err := c.leader().dtm.ListDistributedTasks(c.ctx)
 	require.NoError(t, err)
@@ -133,6 +146,15 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "while its build is moved aside", typ: genCompleted, match: aboutUnit(unit2),
+			edit: func(t *testing.T, c *genCluster, root string, types []string) {
+				for _, it := range types {
+					dir := c.buildFolder(root, "t1", it, 1)
+					require.NoError(t, os.Rename(dir, dir+".gone"))
+				}
+			},
+		},
 		{name: "its unit done, before the decision", typ: genPrepAck, match: fromNode("node2")},
 		{
 			name: "decided, the flip missing from its log", typ: api.ApplyRequest_TYPE_REINDEX_FLIP, match: anyEntry,
@@ -156,6 +178,9 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 				c := newGenCluster(t, tc.opts, 2)
 				c.addTenants("t1")
 				c.write("t1", 5)
+				for i := range 15 {
+					c.put("t1", genObject(c.class, "t1", "other words", int64(100+i)))
+				}
 				types, _ := ReindexIndexTypes(tc.mt)
 				release := func() {}
 				if point.match != nil {
@@ -182,7 +207,145 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 				c.waitGone(id)
 				c.waitServed("t1", genProp, 1, types...)
 				c.requireReads("t1", tc.want, "after the restart")
+				requireSameScores(t, c)
+				for _, it := range types {
+					require.NoDirExists(t, c.buildFolder(c.nodes[1].root, "t1", it, 1)+".gone")
+				}
 			})
+		}
+	}
+}
+
+// A view held since the load holds up the reset's retire, so each row starts after the relaunch marked its reset.
+func TestReindexGenerationCrash_Reset(t *testing.T) {
+	unit2 := MigrationUnitID("t1", "node2")
+	types := []string{indexTypeFilterable, indexTypeSearchable}
+	for _, tc := range []struct {
+		name string
+		// run ends with node2's reset recovered, or returns false when the unit must fail
+		run func(t *testing.T, c *genCluster, n *genNode, held *shardView, lsm string) bool
+	}{
+		{
+			name: "crash after the reset was marked, before the retire",
+			run: func(t *testing.T, c *genCluster, n *genNode, held *shardView, _ string) bool {
+				c.crash(1)
+				c.restart(1, genRestart{})
+				held.release()
+				return true
+			},
+		},
+		{
+			name: "the folder cannot be moved aside once",
+			run: func(t *testing.T, c *genCluster, n *genNode, held *shardView, lsm string) bool {
+				reopened := sampleReopenedBuilds(n.shard("t1"), held)
+				lockFolder(t, lsm)
+				held.release()
+				c.waitFor("the move aside to fail", func() bool { return stagingFails(n) })
+				require.NoError(t, os.Chmod(lsm, 0o755))
+				c.waitFor("the builds to reopen", func() bool { return len(n.shard("t1").loadView().staged) == len(types) })
+				for name, count := range reopened() {
+					require.LessOrEqual(t, count, 1, "%s was retired more than once", name)
+				}
+				return true
+			},
+		},
+		{
+			name: "the folder cannot be moved aside at all",
+			run: func(t *testing.T, c *genCluster, n *genNode, held *shardView, lsm string) bool {
+				reopened := sampleReopenedBuilds(n.shard("t1"), held)
+				lockFolder(t, lsm)
+				held.release()
+				c.waitFor("the unit to fail", func() bool { return unitError(c, unit2) != "" })
+				require.Contains(t, unitError(c, unit2), "permission denied")
+				require.Empty(t, reopened(), "a build was reopened over a folder it could not move aside")
+				return false
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newGenCluster(t, genDefaultOpts(), 2)
+			c.addTenants("t1")
+			c.write("t1", 5)
+			for i := range 15 {
+				c.put("t1", genObject(c.class, "t1", "other words", int64(100+i)))
+			}
+			release := c.holdUnit(genCompleted, unit2)
+			id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
+			require.NoError(t, err)
+			c.awaitHeld(genCompleted, aboutUnit(unit2), 1)
+			c.crash(1)
+			var held *shardView
+			n := c.restart(1, genRestart{loaded: func(n *genNode) {
+				n.db.config.ReindexStagingFailureTimeout = 2 * time.Second
+				held = n.shard("t1").acquireView()
+			}})
+			release()
+			c.waitFor("the relaunch to mark its reset", func() bool {
+				return !slices.ContainsFunc(types, func(it string) bool {
+					return !n.shard("t1").resetting(reindexBucketName(genProp, it, 1))
+				})
+			})
+			if !tc.run(t, c, n, held, n.shard("t1").pathLSM()) {
+				return
+			}
+			c.waitGone(id)
+			c.waitServed("t1", genProp, 1, types...)
+			c.requireReads("t1", genFieldReads, "after the reset")
+			requireSameScores(t, c)
+		})
+	}
+}
+
+func stagingFails(n *genNode) bool {
+	w := &n.shard("t1").view.wait
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failingErr != nil
+}
+
+// sampleReopenedBuilds counts the buckets each build of s is served from, other than the ones held serves, until the
+// returned call.
+func sampleReopenedBuilds(s *Shard, held *shardView) func() map[string]int {
+	seen := map[string]map[*lsmkv.Bucket]bool{}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			for _, b := range s.loadView().staged {
+				if slices.Contains(held.staged, b) {
+					continue
+				}
+				if seen[b.name] == nil {
+					seen[b.name] = map[*lsmkv.Bucket]bool{}
+				}
+				seen[b.name][b.bucket] = true
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	return func() map[string]int {
+		close(stop)
+		<-done
+		out := map[string]int{}
+		for name, buckets := range seen {
+			out[name] = len(buckets)
+		}
+		return out
+	}
+}
+
+// requireSameScores compares absolute scores, where a second scan layer on node2 skews the idf.
+func requireSameScores(t *testing.T, c *genCluster) {
+	t.Helper()
+	for _, query := range []string{genValue, "other words"} {
+		want, got := genScores(t, c.nodes[0], "t1", query), genScores(t, c.nodes[1], "t1", query)
+		require.Len(t, got, len(want), query)
+		for num, score := range want {
+			require.InEpsilon(t, score, got[num], 0.01, "%q object %v on node2", query, num)
 		}
 	}
 }
