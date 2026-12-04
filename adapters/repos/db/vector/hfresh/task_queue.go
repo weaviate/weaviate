@@ -60,6 +60,16 @@ type TaskQueue struct {
 	reassignList *common.PagedBitset // Prevents duplicate reassign operations
 }
 
+// queueID names one of the index's task queues for the scheduler. All indexes
+// of a node share one scheduler, which keys its queues by ID, so the ID must
+// be unique node-wide: tenants of different collections commonly share a
+// shard name, hence the class name is part of it. Queues with equal IDs
+// overwrite each other in the scheduler and only the last registered one is
+// ever processed.
+func queueID(cfg *Config, op string) string {
+	return fmt.Sprintf("hfresh_%s_queue_%s_%s_%s", op, cfg.ClassName, cfg.ShardName, cfg.ID)
+}
+
 func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	var err error
 
@@ -75,7 +85,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for analyze operations
 	aq, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_analyze_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queueID(index.config, "analyze"),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "analyze.queue.d"),
@@ -96,7 +106,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for split operations
 	tq.splitQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_split_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queueID(index.config, "split"),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "split.queue.d"),
@@ -117,7 +127,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for reassign operations
 	tq.reassignQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_reassign_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queueID(index.config, "reassign"),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "reassign.queue.d"),
@@ -140,7 +150,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for merge operations
 	tq.mergeQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_merge_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queueID(index.config, "merge"),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "merge.queue.d"),

@@ -124,6 +124,14 @@ func (s *Scheduler) RegisterQueue(q Queue) {
 	s.queues.Lock()
 	defer s.queues.Unlock()
 
+	// Queues are keyed by ID, so a second queue with the same ID replaces the
+	// first one, which is then never scheduled again. IDs must be unique
+	// across everything that shares this scheduler.
+	if prev, ok := s.queues.m[q.ID()]; ok && prev.q != q {
+		s.Logger.WithField("queue_id", q.ID()).
+			Errorf("a different queue is already registered with this id, it will no longer be processed")
+	}
+
 	s.queues.m[q.ID()] = newQueueState(s.ctx, q)
 
 	s.updateQueueCountMetric()

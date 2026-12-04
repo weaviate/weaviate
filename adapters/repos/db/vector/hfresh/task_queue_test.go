@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 )
 
 func TestTaskQueueRegisterIsExplicit(t *testing.T) {
@@ -342,6 +343,78 @@ func BenchmarkTaskQueueEnqueue(b *testing.B) {
 				id++
 			}
 			require.EqualValues(b, id, tq.Size())
+		})
+	}
+}
+
+// TestTaskQueuesOfSameNamedShardsDoNotCollide pins the fix for same-named
+// tenants in different collections: all indexes of a node share one
+// scheduler, which keys queues by ID, so two indexes whose queue IDs are
+// equal overwrite each other and only the last registered one is ever
+// processed. The other index's analyze tasks then stay on disk forever, its
+// posting sizes are never persisted, and after a restart vector search
+// skips its postings and returns nothing.
+func TestTaskQueuesOfSameNamedShardsDoNotCollide(t *testing.T) {
+	logger := logrus.New()
+	scheduler := queue.NewScheduler(queue.SchedulerOptions{
+		Logger:           logger,
+		ScheduleInterval: testScheduleInterval,
+	})
+	scheduler.Start()
+	t.Cleanup(func() {
+		require.NoError(t, scheduler.Close(t.Context()))
+	})
+
+	tests := []struct {
+		name             string
+		classA, classB   string
+		shardA, shardB   string
+		targetA, targetB string
+	}{
+		{name: "same tenant name in two collections", classA: "DocsA", classB: "DocsB", shardA: "t0", shardB: "t0", targetA: "main", targetB: "main"},
+		{name: "two tenants of one collection", classA: "Docs", classB: "Docs", shardA: "t0", shardB: "t1", targetA: "main", targetB: "main"},
+		{name: "two named vectors of one tenant", classA: "Docs", classB: "Docs", shardA: "t0", shardB: "t0", targetA: "first", targetB: "second"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			shared := func(class, shard, id string) testIndexOption {
+				return func(cfg *Config) {
+					cfg.Scheduler = scheduler
+					cfg.ClassName = class
+					cfg.ShardName = shard
+					cfg.ID = id
+				}
+			}
+
+			// both indexes exist before any task is pushed, as after a restart
+			a := newTestIndex(t, ent.NewDefaultUserConfig(), nil, shared(tt.classA, tt.shardA, tt.targetA)).Index
+			b := newTestIndex(t, ent.NewDefaultUserConfig(), nil, shared(tt.classB, tt.shardB, tt.targetB)).Index
+
+			// a task pushed to each index must be processed for both: the
+			// posting does not exist, so the analyze is a no-op that only
+			// leaves the queue once a worker ran it
+			require.NoError(t, a.taskQueue.EnqueueAnalyze(1))
+			require.NoError(t, b.taskQueue.EnqueueAnalyze(1))
+			require.Eventually(t, func() bool {
+				return a.taskQueue.analyzeQueue.Size() == 0 && b.taskQueue.analyzeQueue.Size() == 0
+			}, 10*time.Second, 20*time.Millisecond,
+				"a task is still queued: one of the two analyze queues is not being processed")
+
+			idsA := []string{
+				a.taskQueue.analyzeQueue.ID(), a.taskQueue.splitQueue.ID(),
+				a.taskQueue.reassignQueue.ID(), a.taskQueue.mergeQueue.ID(),
+			}
+			idsB := []string{
+				b.taskQueue.analyzeQueue.ID(), b.taskQueue.splitQueue.ID(),
+				b.taskQueue.reassignQueue.ID(), b.taskQueue.mergeQueue.ID(),
+			}
+			seen := map[string]struct{}{}
+			for _, id := range append(idsA, idsB...) {
+				_, dup := seen[id]
+				require.Falsef(t, dup, "queue id %q is used by more than one queue", id)
+				seen[id] = struct{}{}
+			}
 		})
 	}
 }
