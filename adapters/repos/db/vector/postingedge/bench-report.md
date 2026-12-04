@@ -97,7 +97,7 @@ Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta
   - verificada con una importación de 100 000 por el servidor.
 - `fix/monitoring-delete-shard-background-ops-count` sobre `main` (`a43365c671`), subida y sin PR.
 
-## Prototipo: las aristas en memoria (pre-registro, 4 de diciembre, escrito a las 10:45, antes de escribir código y de medir)
+## Prototipo: las aristas en memoria (pre-registro, 4 de diciembre, escrito a las 10:41, antes de escribir código y de medir)
 
 **La orden** (4 de diciembre): «Nuevo prototipo: aristas en memoria. Rama nueva desde feat/posting-edge-heal-consolidated. Pre-regístralo en el informe antes de medir.» Rama local `feat/posting-edge-memedges`, desde `3446c2e9ad`, en el worktree `pe-work/scratch/memedges`.
 
