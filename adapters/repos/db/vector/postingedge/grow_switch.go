@@ -79,9 +79,9 @@ func (g *growIndex) becomeRows(rows growRowsAfterSwitch) error {
 		return errors.New("the index is not in memory laid out by posting, with its lists dumped")
 	case g.heal != nil:
 		return errors.New("the index heals by blocks: its lists are not dumped")
-	case m.dirtyN > 0 || len(m.gone) > 0 || m.freshN > 0 || !g.dumpWhole.Load():
+	case m.dirtyN.Load() > 0 || len(m.gone) > 0 || m.freshN > 0 || !g.dumpWhole.Load():
 		return errors.Errorf("the lists are not all dumped: %d postings dirty, %d doc ids gone, %d postings never dumped",
-			m.dirtyN, len(m.gone), m.freshN)
+			m.dirtyN.Load(), len(m.gone), m.freshN)
 	}
 	g.meta.Version, g.meta.MemEdges, g.meta.EdgesDumped = growFormatRowsDumped, false, false
 	g.meta.Consolidate, g.meta.RowsWithMembers = DefaultConsolidate, true

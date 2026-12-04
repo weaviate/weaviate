@@ -105,7 +105,7 @@ func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 				if g != seen {
 					seen, insertedAt = g, 0
 				}
-				due = g.mem.dirtyN > 0 && (time.Since(last) >= every ||
+				due = g.mem.dirtyN.Load() > 0 && (time.Since(last) >= every ||
 					float64(inserted-insertedAt) >= share*float64(max(g.meta.Live, 1)))
 				if due {
 					insertedAt = inserted

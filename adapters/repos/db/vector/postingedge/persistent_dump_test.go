@@ -41,7 +41,7 @@ func (f *persistentFixture) dumpState(t *testing.T) (growDumpStats, growDumpLoad
 	require.True(t, on, "the index dumps its lists")
 	f.index.mu.RLock()
 	defer f.index.mu.RUnlock()
-	return stats, load, f.index.g.mem.dirtyN
+	return stats, load, int(f.index.g.mem.dirtyN.Load())
 }
 
 // dumped checks that what the store holds of the dump is the index as it is,
@@ -56,7 +56,7 @@ func (f *persistentFixture) dumped(t *testing.T, at string) {
 	defer f.index.mu.Unlock()
 	g := f.index.g
 	m := g.mem
-	require.Zero(t, m.dirtyN, "%s: dirty postings", at)
+	require.Zero(t, m.dirtyN.Load(), "%s: dirty postings", at)
 	for p := range uint32(g.meta.Postings) {
 		values, err := g.postings.Bucket.SetList(diskKey(p, diskBlockEdges))
 		require.NoError(t, err)

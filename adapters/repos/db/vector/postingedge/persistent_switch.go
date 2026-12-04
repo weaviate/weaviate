@@ -131,7 +131,7 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		}
 		p.mu.RLock()
 		m := g.mem
-		left := p.g != g || m == nil || m.dirtyN > 0 || len(m.gone) > 0 || m.freshN > 0
+		left := p.g != g || m == nil || m.dirtyN.Load() > 0 || len(m.gone) > 0 || m.freshN > 0
 		p.mu.RUnlock()
 		if !left {
 			break

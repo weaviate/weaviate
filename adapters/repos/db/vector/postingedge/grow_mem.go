@@ -125,9 +125,12 @@ type memEdges struct {
 	// ids taken out of a block since the last dump, whose distances the
 	// next dump deletes. Laid out by posting only; changed with the lock of
 	// the index held for writing, and by the dump, which holds it for
-	// reading and is alone (Persistent.dumpMu).
+	// reading and is alone (Persistent.dumpMu). dirtyN is read by whoever
+	// looks whether a dump is due with the index held for reading alone,
+	// next to a dump that is not theirs (the one of a backup, or of a switch
+	// to rows): it is atomic.
 	dirty  []bool
-	dirtyN int
+	dirtyN atomic.Int64
 	gone   []uint32
 	// fresh has, by posting, whether a posting the index had when it opened
 	// with no dump it could read still waits for its first dump, and freshN
@@ -174,7 +177,7 @@ func (m *memEdges) touch(p uint32) {
 	}
 	if !m.dirty[p] {
 		m.dirty[p] = true
-		m.dirtyN++
+		m.dirtyN.Add(1)
 	}
 }
 

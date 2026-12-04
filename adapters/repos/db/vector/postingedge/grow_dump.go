@@ -319,7 +319,7 @@ func (g *growIndex) dumpRound(ctx context.Context, hold func(func() error) error
 				return nil
 			}
 			m.dirty[q] = false
-			m.dirtyN--
+			m.dirtyN.Add(-1)
 			took = true
 			return g.encodeDump(q, &enc)
 		})
