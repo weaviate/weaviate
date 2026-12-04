@@ -12,6 +12,7 @@
 package packedconn
 
 import (
+	"errors"
 	"fmt"
 	"math"
 )
@@ -78,6 +79,127 @@ func NewWithMaxLayer(maxLayer uint8) (*Connections, error) {
 	return &c, nil
 }
 
+// ValidateData returns an error when data has a layer that NewWithData drops
+// or misreads (a header or byte span past the end of the data, an unknown
+// scheme) or that panics when read (a count needing more bytes than are stored).
+func ValidateData(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+
+	layerCount := int(data[0])
+	offset := 1
+	for i := 0; i < layerCount; i++ {
+		h, err := readLayerHeader(data, offset)
+		if err == nil {
+			err = h.check()
+		}
+		if err != nil {
+			return fmt.Errorf("layer %d of %d: %w", i, layerCount, err)
+		}
+		offset += 6 + h.dataLen
+	}
+	return nil
+}
+
+// RepairData returns data whose layers can all be read, and an error naming
+// each layer it changed, or nil when data needed no change. A count past the
+// stored links keeps the stored links; an unknown scheme empties its layer; a
+// header or byte span past the end empties its layer and the ones after it.
+func RepairData(data []byte) ([]byte, error) {
+	if ValidateData(data) == nil {
+		return data, nil
+	}
+
+	layerCount := int(data[0])
+	out := make([]byte, 1, len(data)+6*layerCount)
+	out[0] = data[0]
+	var errs []error
+	offset := 1
+	for i := 0; i < layerCount; i++ {
+		h, err := readLayerHeader(data, offset)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("layer %d of %d: %w: emptied it and the layers after it", i, layerCount, err))
+			for ; i < layerCount; i++ {
+				out = appendLayer(out, 0, nil)
+			}
+			break
+		}
+		layerBytes := data[offset+6 : offset+6+h.dataLen]
+		offset += 6 + h.dataLen
+
+		err = h.check()
+		switch {
+		case err == nil:
+			out = appendLayer(out, h.packed, layerBytes)
+		case h.width == 0:
+			errs = append(errs, fmt.Errorf("layer %d of %d: %w: emptied it", i, layerCount, err))
+			out = appendLayer(out, 0, nil)
+		default:
+			stored := uint32(h.dataLen / h.width)
+			errs = append(errs, fmt.Errorf("layer %d of %d: %w: kept the %d stored", i, layerCount, err, stored))
+			out = appendLayer(out, packSchemeAndCount(unpackScheme(h.packed), stored), layerBytes)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+type layerHeader struct {
+	packed  uint16
+	dataLen int
+	width   int // bytes per link, 0 for an unknown scheme
+}
+
+// readLayerHeader reads the header of the layer at offset and checks that the
+// header and the bytes it names fit in data.
+func readLayerHeader(data []byte, offset int) (layerHeader, error) {
+	if offset+6 > len(data) {
+		return layerHeader{}, fmt.Errorf("header ends past the %d bytes of data", len(data))
+	}
+	packed := uint16(data[offset]) | uint16(data[offset+1])<<8
+	dataLen := uint64(data[offset+2]) | uint64(data[offset+3])<<8 |
+		uint64(data[offset+4])<<16 | uint64(data[offset+5])<<24
+	if left := len(data) - offset - 6; dataLen > uint64(left) {
+		return layerHeader{}, fmt.Errorf("%d bytes stored, only %d left in the data", dataLen, left)
+	}
+
+	h := layerHeader{packed: packed, dataLen: int(dataLen)}
+	switch unpackScheme(packed) {
+	case SCHEME_2BYTE:
+		h.width = 2
+	case SCHEME_3BYTE:
+		h.width = 3
+	case SCHEME_4BYTE:
+		h.width = 4
+	case SCHEME_5BYTE:
+		h.width = 5
+	case SCHEME_8BYTE:
+		h.width = 8
+	}
+	return h, nil
+}
+
+// check reports a scheme or count the stored bytes cannot back. A count below
+// the stored links is valid: the count stops at 4095.
+func (h layerHeader) check() error {
+	if h.width == 0 {
+		return fmt.Errorf("unknown scheme %d", unpackScheme(h.packed))
+	}
+	count := int(unpackCount(h.packed))
+	if count*h.width > h.dataLen {
+		return fmt.Errorf("%d links need %d bytes, %d stored", count, count*h.width, h.dataLen)
+	}
+	return nil
+}
+
+func appendLayer(out []byte, packed uint16, layerBytes []byte) []byte {
+	n := len(layerBytes)
+	out = append(out, byte(packed), byte(packed>>8), byte(n), byte(n>>8), byte(n>>16), byte(n>>24))
+	return append(out, layerBytes...)
+}
+
+// NewWithData does not check data: a reader of untrusted data calls
+// RepairData or ValidateData first.
 func NewWithData(data []byte) *Connections {
 	var c Connections
 	if len(data) == 0 {

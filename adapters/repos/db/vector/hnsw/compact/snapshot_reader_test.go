@@ -14,6 +14,7 @@ package compact
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"runtime"
 	"strings"
@@ -21,7 +22,10 @@ import (
 
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 )
 
 // TestValidateSnapshotBlockRanges pins the tolerance policy: interior gaps
@@ -271,4 +275,70 @@ func snapshotBlock(t *testing.T, blockSize int, startID uint64, count int) []byt
 	out = append(out, block.Bytes()...)
 	require.Equal(t, blockSize, len(out))
 	return out
+}
+
+func TestSnapshotReader_RepairsLayerCountPastStoredBytes(t *testing.T) {
+	// one layer that says 3 links (2-byte scheme) but stores the bytes of 1 and 2
+	badConns := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
+	good, err := packedconn.NewWithElements([][]uint64{{7, 8}})
+	require.NoError(t, err)
+	goodConns := good.Data()
+	require.Len(t, goodConns, len(badConns)) // so blocks hold the same nodes either way
+
+	tests := []struct {
+		name  string
+		badID uint64 // every other node is valid
+	}{
+		{name: "first node of the first block", badID: 0},
+		{name: "after valid nodes", badID: 1},
+		{name: "in a later block", badID: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// two nodes per block, written through the body streamer so each
+			// block checksum matches
+			lastID := tt.badID + 1
+			var buf bytes.Buffer
+			sw := NewSnapshotWriterWithBlockSize(&buf, 64).WithScratchDir(t.TempDir())
+			sw.SetEntrypoint(0, 0)
+			require.NoError(t, sw.ensureBody())
+			for id := uint64(0); id <= lastID; id++ {
+				connData := goodConns
+				if id == tt.badID {
+					connData = badConns
+				}
+				var entry bytes.Buffer
+				_ = writeByte(&entry, 2) // exists without tombstone
+				_ = writeUint32(&entry, 0)
+				_ = writeUint32(&entry, uint32(len(connData)))
+				_, _ = entry.Write(connData)
+				require.NoError(t, sw.body.addLiveNode(id, entry.Bytes()))
+			}
+			require.NoError(t, sw.Flush())
+
+			// the checksum confines the damage to one layer, so the node keeps the
+			// links it stores and the rest of the snapshot loads
+			logger, hook := logtest.NewNullLogger()
+			res, err := NewSnapshotReaderWithBlockSize(logger, 64).Read(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			for id := uint64(0); id <= lastID; id++ {
+				want := []uint64{7, 8}
+				if id == tt.badID {
+					want = []uint64{1, 2}
+				}
+				require.Equal(t, [][]uint64{want}, res.Graph.Nodes[id].Connections.GetAllLayers(), "node %d", id)
+			}
+
+			var errs []string
+			for _, e := range hook.AllEntries() {
+				if e.Level == logrus.ErrorLevel {
+					errs = append(errs, e.Message)
+				}
+			}
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], fmt.Sprintf("node %d", tt.badID))
+			assert.Contains(t, errs[0], "layer 0 of 1: 3 links need 6 bytes, 4 stored")
+		})
+	}
 }
