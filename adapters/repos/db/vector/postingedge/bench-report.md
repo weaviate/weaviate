@@ -85,6 +85,12 @@ Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta
   - Con el arreglo de las esperas solas no basta: la cuenta de la CPU de arriba ya pone el suelo en unos 900 s.
 - **La calidad necesita varias tiradas** antes de decidir nada: una sola no separa un efecto de 0.0025 de recall del ruido entre crecimientos.
 
+**Cerrado sin probar, por orden del usuario** (4 de diciembre a las 10:40: «Termina cualquier tarea que esté detenida esperando por decisiones, ya no probaremos nada de esos casos»):
+- **Las rondas de borrados del gemelo en memoria con y sin el arreglo de la limpieza.** El código y los binarios quedan en la rama local `local/deletes-placed-rerun`, sin correr a 1M.
+- **El churn integrado sin el arreglo.** No hizo falta: el brazo con el arreglo confirmó.
+- **El apply exclusivo de los inserts.** No empezado.
+- **Quitar el sesgo de ruta por consulta** queda como pre-registro, solo para una fase de 100M si llega a haberla.
+
 **Lo que queda listo para usar:**
 - `feat/posting-edge-heal-consolidated` (`b0bcb6344c`), subida para el barrido de Rodrigo frente a HFresh:
   - el sanado encendido por defecto, con la métrica `vector_index_pending_background_operations{operation="heal"}`;
