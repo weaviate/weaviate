@@ -41,7 +41,7 @@ type IndexStatus struct {
 	// progress
 	Progress float32 `json:"progress,omitempty"`
 
-	// `partial`: the latest reindex task failed or was cancelled after some tenants had migrated; those tenants answer queries with the new index, for a tokenization change and for an enabled index alike, while the other tenants keep the old one. The collection's schema changes only when a run over every tenant finishes. See `migratedTenants` and `totalTenants`.
+	// `partial`: the latest reindex task failed or was cancelled after some tenants had migrated. Those tenants serve the new index; the other tenants keep the index they had, or none if the task enabled it. The collection's schema changes only when a run over every tenant finishes, so until then keyword and hybrid searches that name no property skip an index the task enabled, and the REST search API refuses it. See `migratedTenants` and `totalTenants`.
 	// Enum: [ready indexing pending failed cancelled partial]
 	Status string `json:"status,omitempty"`
 

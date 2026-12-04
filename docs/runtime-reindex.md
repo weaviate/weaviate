@@ -336,7 +336,8 @@ surfaces** — keep the distinction in mind reading top-to-bottom:
     acked, a full run flips the class (below); a tenant-scoped run has
     nothing to flip. The wait has no timeout and can't be cancelled, so
     a node that is down, or keeps failing to refresh a shard's view,
-    holds the run until it recovers. Without the wait, a lagging
+    holds the run until it recovers; a node that never comes back holds
+    it for good, and this release has no exit. Without the wait, a lagging
     replica could answer from its old index after the flip.
   - `FINISHED`: the flip landed (full run) or every node acked (scoped
     run).
@@ -376,7 +377,8 @@ preceding a transition on the per-task field. Annotations
         │   • TaskRules.Units: one unit per shard replica, from the     │
         │     sharding state at this log index                          │
         │   • Task stored at STARTED (a takeover with nothing to build  │
-        │     goes straight to SWAPPING, or FINISHED when scoped)       │
+        │     goes straight to SWAPPING; scoped with no HOT switched    │
+        │     tenant, to FINISHED)                                      │
         └──────────────────────────────────┬─────────────────────────────┘
                  task-state notice to each node's refresh loop
         ┌──────────────────────────────────▼─────────────────────────────┐
@@ -403,6 +405,8 @@ preceding a transition on the per-task field. Annotations
                                   ┌────────▼────────┐
                                   │ SWAPPING        │ ← TaskStatus
                                   └────────┬────────┘
+                       Each node with units acks once its views serve
+                       the run's generation for every shard it builds
         ┌──────────────────────────────────▼─────────────────────────────┐
         │  Provider.OnTaskCompleted (full runs only)                    │
         │   proposes one TYPE_REINDEX_FLIP per property: Live = G and   │
@@ -724,7 +728,8 @@ update (§6.5).
 **`TYPE_REINDEX_FLIP`** (RAFT apply type 7;
 `ReindexFlipRequest{Prop, Gen, Tokenization, IndexTypes, Enable, Blockmax}`).
 Proposed by `ReindexProvider.OnTaskCompleted` once every group of a full
-run is decided, one entry per property. The apply
+run is decided and every node with units has acked that its views serve
+the run (the last step, §3), one entry per property. The apply
 (`applyReindexFlip`) sets `Live = Gen` for the built index types and the
 target settings: the tokenization, the index flags of an enable run, the
 property's blockmax stamp, and the class-level `UsingBlockMaxWAND` once
@@ -1033,8 +1038,9 @@ lost between staging and the scan.
 **The switch.** When the barrier decides a group, the task's switched
 set grows. Each replica of the tenant applies that entry and then
 publishes a view that serves the new generation when its refresh loop
-reaches the notice. There is no per-replica swap step that can fail or be
-owed: the switch is a function of state every replica has.
+reaches the notice. Each replica switches when its refresh publishes the
+new view. A refresh that cannot open the folder is retried, and the run's
+last step waits for it (§3).
 
 **Cross-replica window.** The replicas of one tenant switch at slightly
 different times (scheduler and refresh jitter). In that window a query
@@ -1088,7 +1094,8 @@ the FSM.
 
 **A cancelled run.** The view stops naming the build once the task is
 terminal, so the refresh loop retires its folder after the last reader
-releases it. A tenant that had not switched keeps serving generation 0;
+releases it. A tenant that had not switched keeps serving the generation
+it served before (the live one);
 a switched tenant keeps its generation.
 
 **Crash points.** The test matrix (§15) crashes a node while the unit
@@ -1193,14 +1200,18 @@ tenant class. The handler validates:
   `""` covering every shard.
 - `tenants` with a semantic migration → 400 ("all tenants must be
   targeted").
-- Any targeted tenant that is not HOT → 400, with a message that gives
+- Any targeted tenant that is neither HOT nor switched by the run it
+  takes over → 400, with a message that gives
   the count and names no tenant.
 
 A tenant switches once its own replicas have built the generation and
 acked (§6.3). After a tokenization change the tenant answers queries with
-the new index at once; an index a migration enables is read by the tenant
-at once as well, but the class flag that declares it (and the class
-tokenization) is written at the flip, after the last tenant.
+the new index at once. An index a migration enables is read at once by
+filters and by searches that name the property over GraphQL or gRPC. The
+class flag that declares it (and the class tokenization) is written only
+at the flip, after the last tenant. Until then, keyword or hybrid
+searches that name no property skip the index, and the REST search API
+refuses it, because both read that flag.
 
 **Tenants created during a run.** A tenant created while a full run is
 running starts switched, because it holds no data to build. It stays
@@ -1518,7 +1529,7 @@ A shard still holding v1.39.3-17 migration record files
 - Then every record is deleted, and the load sweep (§6.2) deletes every
   staged and sidecar folder the conversion left.
 
-Fixtures for the thirteen v1.39.17 layouts are under
+Fixtures for the fourteen v1.39.17 layouts are under
 `adapters/repos/db/testdata/reindex_legacy`. A partial run whose task is
 gone serves what the class names (the accepted limitation above).
 
@@ -1723,7 +1734,7 @@ fixture API: `SetupClass`, `SetupClassWithConfig`, `ImportObjects`,
   new one).
 - The rules — `reindex_task_rules_test.go`, `reindex_task_units_test.go`,
   `reindex_conflict_test.go`, `reindex_header_readers_test.go`.
-- Upgrade — `reindex_legacy_records_test.go` (the thirteen v1.39.17
+- Upgrade — `reindex_legacy_records_test.go` (the fourteen v1.39.17
   fixtures), `cluster/reindex_upgrade_check_test.go` (the boot check).
 - `failUnit` and the provider — `reindex_provider_failunit_test.go`,
   `reindex_provider_test.go`, `reindex_provider_unit_claim_test.go`.

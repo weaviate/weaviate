@@ -595,7 +595,8 @@ func resolveRangeableUpsert(class *models.Class, collection string, prop *models
 	return upsertPlan{migrationType: db.ReindexTypeEnableRangeable}, nil
 }
 
-var errRebuildPropertyPartlyMigrated = errors.New("cannot rebuild an index of a property some tenants already migrated")
+var errRebuildPropertyPartlyMigrated = errors.New("a failed or cancelled run on this property still has switched tenants, " +
+	"and this rebuild does not cover its target and tenants")
 
 // resolveRebuildPlan validates the rebuild preconditions for the internal
 // index-type token and returns the repair/rebuild migration to submit.

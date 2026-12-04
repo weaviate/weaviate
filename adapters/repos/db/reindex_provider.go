@@ -249,7 +249,7 @@ func ReindexResubmitCommand(payload *ReindexTaskPayload, propName string) string
 	rebuild := func(indexType string) string {
 		cmd := fmt.Sprintf("POST /v1/schema/%s/properties/%s/index/%s/rebuild", payload.Collection, propName, indexType)
 		if len(payload.Tenants) > 0 {
-			cmd += "?tenants=<tenants>"
+			cmd += ", naming in ?tenants= every tenant of that run (the task status, GET /v1/tasks, lists them) or no tenant"
 		}
 		return cmd
 	}

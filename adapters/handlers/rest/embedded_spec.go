@@ -9574,7 +9574,7 @@ func init() {
           "format": "float"
         },
         "status": {
-          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated; those tenants answer queries with the new index, for a tokenization change and for an enabled index alike, while the other tenants keep the old one. The collection's schema changes only when a run over every tenant finishes. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
+          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated. Those tenants serve the new index; the other tenants keep the index they had, or none if the task enabled it. The collection's schema changes only when a run over every tenant finishes, so until then keyword and hybrid searches that name no property skip an index the task enabled, and the REST search API refuses it. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
           "type": "string",
           "enum": [
             "ready",
@@ -22519,7 +22519,7 @@ func init() {
           "format": "float"
         },
         "status": {
-          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated; those tenants answer queries with the new index, for a tokenization change and for an enabled index alike, while the other tenants keep the old one. The collection's schema changes only when a run over every tenant finishes. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
+          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated. Those tenants serve the new index; the other tenants keep the index they had, or none if the task enabled it. The collection's schema changes only when a run over every tenant finishes, so until then keyword and hybrid searches that name no property skip an index the task enabled, and the REST search API refuses it. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
           "type": "string",
           "enum": [
             "ready",
