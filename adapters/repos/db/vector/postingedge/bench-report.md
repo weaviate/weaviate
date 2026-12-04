@@ -248,6 +248,58 @@ Cada una dura unos 30–40 minutos, más el re-sanado en la primera.
 
 **Lo que leo además:** parte de lo que se gane puede venir de que el apply ya no lee del disco mientras tiene las franjas, no solo de que desaparezcan las filas.
 
+### Enmienda 2: el techo, por orden del usuario (escrita a las 11:29, antes de compilar el prototipo)
+
+**Las órdenes** (4 de diciembre, hacia las 11:25 y las 11:28):
+- «Este prototipo mide el techo. Todo lo que consulta el índice va en RAM y sin fallos de caché: códigos de ruta, códigos de escaneo de todos los miembros, aristas con sus distancias y pertenencia. La llegada y el sanado no leen nada del store.»
+- «Lo único que se sigue leyendo del disco son los vectores exactos del rescore, como hace HNSW con los vectores en disco, para que la comparación sea justa.»
+- «No optimices memoria todavía: solo da el heap desglosado, para saber después qué volcar primero.»
+
+Sustituye al primer ajuste de las 11:25, que sacaba los códigos de la llegada de la caché del sanado y del disco en los fallos. Esta orden se dio antes de que el subagente compilara el prototipo.
+
+**Lo que cambia:**
+- **Los códigos de escaneo de todos los miembros van en RAM,** densos por doc id, en páginas sin punteros, como las aristas.
+  - Sustituyen a la caché de miembros del sanado, sin segunda copia.
+  - La búsqueda ya no lee filas de miembros: los códigos salen de RAM.
+- **La llegada y el sanado no leen nada del almacén lsmkv.**
+- **Las filas de miembros se siguen escribiendo,** para que la pertenencia y los códigos persistan, y solo se leen al abrir, para llenar la RAM.
+- **Lo que sigue saliendo del disco** (lectura *mía* de la orden): los vectores exactos del fichero de vectores, para el recálculo de la búsqueda y para las distancias exactas del sanado, como hoy. No son del almacén, y es lo que hace HNSW con los vectores en disco. Si el usuario quería también los del sanado en RAM, es otra medida.
+- **El tope de estimadores de la enmienda 1 (512 MB) se retira, porque era optimizar memoria.**
+  - Queda como un parámetro, por defecto 24 GiB: en esta Mac de 64 GiB no muerde a 1M.
+  - Se da el pico de los estimadores.
+- **El modo de filas y el test de equivalencia no cambian:** las listas y distancias tienen que salir idénticas.
+
+**Lo que se añade a la medida:**
+- **El heap desglosado,** en MB a 1M y en B por vector:
+  - los códigos de ruta;
+  - los códigos de escaneo de los miembros;
+  - las aristas y sus distancias;
+  - los estimadores, con sus vectores, en reposo y en el pico;
+  - el resto (el heap total menos lo anterior), con su reparto.
+- **La extrapolación** a 10M × 768d y a 100M (*mío*: también a 768d), frente a HNSW (4.8 GB a 10M) y HFresh (415 MB a 10M):
+  - la anchura de los códigos de ruta y de escaneo según la dimensión se toma del código, con fichero y línea, no se supone;
+  - lo demás, por vector y por posting, como se mida a 1M.
+- **Los bytes leídos del almacén,** con estos esperados:
+  - por llegada: unos 0;
+  - por vector asentado, del sanado: 0;
+  - los bytes de vectores exactos, por vector asentado y por consulta.
+- **En el reabrir, tres cifras:**
+  - **cuánto dura el re-sanado,** desde abrir hasta que los pendientes llegan a 0;
+  - **cuánto tiempo quedan retenidos los inserts:**
+    - nada más abrir, un insert de sonda con un vector sintético (la media normalizada de dos vectores de la base, con un doc id nuevo), cronometrado hasta que vuelve; después se borra, para que el conjunto de resultados no cambie (*mío*);
+    - además, el momento en que el freno admite por primera vez;
+  - **el recall a ef 160 a mitad del re-sanado:**
+    - cuando los pendientes bajan por primera vez a la mitad, las 1 000 consultas a ef 160 con 8 hilos, mientras el re-sanado sigue;
+    - el tiempo del re-sanado incluye esa interferencia, y se dice.
+
+**El frío:** la comprobación ya pasó. Hecha a las 11:24, sin otra cosa cronometrada en marcha, con el mapeo propio de lsmkv activo y en un fichero leído con pread:
+- `msync(MS_SYNC | MS_INVALIDATE)` deja las páginas residentes en 0, en el segmento de lsmkv y en el fichero leído con pread;
+- la lectura siguiente va al disco: unos 127 µs de mediana frente a 1 µs en caliente.
+
+El paso en frío entra en la medida como en la enmienda 1.
+
+**Orden de las tres medidas a 1M:** el prototipo, el control y el modo de filas, una detrás de otra, avisando al usuario antes de cada una.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
