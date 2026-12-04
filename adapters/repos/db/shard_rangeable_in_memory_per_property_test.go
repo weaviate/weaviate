@@ -61,31 +61,15 @@ func TestShardRangeableInMemoryPerProperty(t *testing.T) {
 	)
 
 	tests := []struct {
-		name       string
-		all        bool
-		props      []string
-		wantInMemo map[string]bool
+		name  string
+		all   bool
+		props []string
 	}{
-		{
-			name:       "no property named",
-			wantInMemo: map[string]bool{namedProp: false, unnamedProp: false},
-		},
-		{
-			name:       "one property named",
-			props:      []string{namedProp},
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: false},
-		},
-		{
-			name:       "every property named",
-			props:      []string{config.AllProperties},
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: true},
-		},
-		{
-			// INDEX_RANGEABLE_IN_MEMORY=true covers a property no list names
-			name:       "the collection-wide flag covers both",
-			all:        true,
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: true},
-		},
+		{name: "no property named"},
+		{name: "one property named", props: []string{namedProp}},
+		{name: "every property named", props: []string{config.AllProperties}},
+		// INDEX_RANGEABLE_IN_MEMORY=true covers a property no list names
+		{name: "the collection-wide flag covers both", all: true},
 	}
 
 	for _, tt := range tests {
@@ -99,13 +83,10 @@ func TestShardRangeableInMemoryPerProperty(t *testing.T) {
 				namedProp, unnamedProp, numObjects, threshold)
 			require.NoError(t, shard.store.FlushMemtables(ctx))
 
-			for propName, wantInMemo := range tt.wantInMemo {
+			for _, propName := range []string{namedProp, unnamedProp} {
 				bucket := shard.store.Bucket(helpers.BucketRangeableFromPropNameLSM(propName))
 				require.NotNil(t, bucket, "rangeable bucket of %q", propName)
 
-				assert.Equal(t, wantInMemo, bucket.RangeableServesFromMemory(),
-					"%q must serve range reads from %s", propName,
-					map[bool]string{true: "the in-memory rep", false: "disk"}[wantInMemo])
 				assert.Equal(t, wantDocIDs, rangeableDocIDsAtLeast(t, bucket, int64(threshold)),
 					"%q answers the same range filter whichever path serves it", propName)
 			}

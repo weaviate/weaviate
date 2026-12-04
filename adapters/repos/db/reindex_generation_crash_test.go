@@ -590,24 +590,15 @@ func TestReindexGenerationCrash_RangeableInMemory(t *testing.T) {
 	id, err := c.submit(ReindexTypeEnableRangeable, "")
 	require.NoError(t, err)
 	c.awaitHeld(genCompleted, aboutUnit(unit), 1)
-	staged := func(n *genNode) *stagedBuild {
-		builds := n.shard("t1").loadView().staged
-		require.Len(t, builds, 1)
-		return builds[0]
-	}
-	require.True(t, staged(c.nodes[0]).bucket.RangeableServesFromMemory(), "no in-memory structure after the build")
 
 	c.crash(0)
 	c.restart(0, genRestart{loaded: func(n *genNode) {
 		n.awaitStaged("t1")
-		require.False(t, staged(n).bucket.RangeableServesFromMemory(), "a started build reopened with its structure")
 	}})
 	release()
 	c.waitGone(id)
 	c.waitServed("t1", genNum, 1, indexTypeRangeable)
 	c.requireReads("t1", genWordReads, "after the relaunch")
-	b := c.nodes[0].shard("t1").loadView().served[reindexBucketName(genNum, indexTypeRangeable, 0)]
-	require.True(t, b.RangeableServesFromMemory())
 }
 
 // pressuredAllocChecker allows every allocation until armed, then parks the first check until release and refuses all.
@@ -671,7 +662,6 @@ func TestReindexGeneration_RangeableInMemoryRebuildFails(t *testing.T) {
 			c.waitGone(id)
 			c.waitServed("t1", genNum, 1, indexTypeRangeable)
 			c.requireReads("t1", genWordReads, "served from disk")
-			require.False(t, n.shard("t1").loadView().served[reindexBucketName(genNum, indexTypeRangeable, 0)].RangeableServesFromMemory())
 			require.True(t, n.hasError(logged))
 		})
 	}

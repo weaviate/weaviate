@@ -74,13 +74,6 @@ func (b *Bucket) rangeableServesFromMemory() bool {
 	return b.keepSegmentsInMemory || b.rangeableRepRebuilt.Load()
 }
 
-// RangeableServesFromMemory exports rangeableServesFromMemory so
-// out-of-package callers (e.g. reindex finalize logging) can report which
-// path is actually serving.
-func (b *Bucket) RangeableServesFromMemory() bool {
-	return b.rangeableServesFromMemory()
-}
-
 func (b *Bucket) ReaderRoaringSetRange() ReaderRoaringSetRange {
 	MustBeExpectedStrategy(b.strategy, StrategyRoaringSetRange)
 
