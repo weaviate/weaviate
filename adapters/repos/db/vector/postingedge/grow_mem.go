@@ -120,6 +120,29 @@ type memEdges struct {
 	blocks    []*memBlock
 	place     []uint32
 	postingOf func() []uint32
+	// dirty has, by posting, whether its lists changed since its rows were
+	// last dumped (grow_dump.go), and dirtyN how many have; gone has the doc
+	// ids taken out of a block since the last dump, whose distances the
+	// next dump deletes. Laid out by posting only; changed with the lock of
+	// the index held for writing, and by the dump, which holds it for
+	// reading and is alone (Persistent.dumpMu).
+	dirty  []bool
+	dirtyN int
+	gone   []uint32
+}
+
+// touch marks posting p dirty: its rows are dumped again.
+func (m *memEdges) touch(p uint32) {
+	if !m.byPosting {
+		return
+	}
+	for int(p) >= len(m.dirty) {
+		m.dirty = append(m.dirty, false)
+	}
+	if !m.dirty[p] {
+		m.dirty[p] = true
+		m.dirtyN++
+	}
 }
 
 func newMemEdges(keys, codeWords int) *memEdges {
@@ -260,6 +283,7 @@ func (m *memEdges) setIn(p, docID uint32, edges []uint32, dists []float32) error
 		return errors.Errorf("STOP: doc %d is not in the block of posting %d in memory", docID, p)
 	}
 	b.setList(at, edges, dists)
+	m.touch(p)
 	return nil
 }
 
@@ -443,6 +467,7 @@ func (m *memEdges) arrive(p, docID uint32, code []uint64) error {
 	}
 	m.place[docID] = uint32(b.len())
 	b.push(uint64(docID), code, nil, nil, m.codeWords)
+	m.touch(p)
 	return nil
 }
 
@@ -510,6 +535,7 @@ func (m *memEdges) splitMembers(from, p uint32, docIDs []uint64) error {
 		b.pushFrom(src, at, m.codeWords)
 	}
 	m.blocks[p] = b
+	m.touch(p)
 	return nil
 }
 
@@ -541,6 +567,8 @@ func (m *memEdges) moveMembers(from, to uint32, docIDs []uint64) error {
 		dst.pushFrom(src, at, m.codeWords)
 	}
 	m.blocks[from] = nil
+	m.touch(from)
+	m.touch(to)
 	return nil
 }
 
@@ -559,6 +587,8 @@ func (m *memEdges) removeMember(p, docID uint32) {
 			m.place[b.docIDs[i]] = uint32(i)
 		}
 		m.place[docID] = diskNoSlot
+		m.touch(p)
+		m.gone = append(m.gone, docID)
 		return
 	}
 	if int(p) >= len(m.members) {
@@ -575,6 +605,7 @@ func (m *memEdges) retire(p uint32) {
 		if int(p) < len(m.blocks) {
 			m.blocks[p] = nil
 		}
+		m.touch(p)
 		return
 	}
 	if int(p) < len(m.members) {
@@ -938,6 +969,41 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	// Nothing waits for a row: the changes to the edges are the edges.
 	g.pendingBudget, g.budgetRows = 0, 0
 	g.mem, g.memBase = m, base != nil
+	switch {
+	case !byPosting:
+		if g.meta.EdgesDumped {
+			// The lists the pages hold are not dumped: what was dumped before
+			// is not the index any more once it changes.
+			g.meta.EdgesDumped = false
+			if err := g.writeMeta(); err != nil {
+				return err
+			}
+		}
+	case base != nil:
+		// The lists of the base, which no dump has yet.
+		for p, b := range m.blocks {
+			if b != nil {
+				m.touch(uint32(p))
+			}
+		}
+	case g.meta.EdgesDumped:
+		// What the dump holds is the index, but for what it repairs.
+		g.dumpWhole.Store(true)
+		return g.loadDump(side)
+	default:
+		// No dump it can read: every live vector is repaired, and every
+		// posting dumped again (repairLists).
+		g.dumpLoad.Valid = false
+		for p, b := range m.blocks {
+			if b == nil {
+				continue
+			}
+			m.touch(uint32(p))
+			for _, docID := range b.docIDs {
+				g.dumpLoad.repair = append(g.dumpLoad.repair, uint32(docID))
+			}
+		}
+	}
 	return nil
 }
 

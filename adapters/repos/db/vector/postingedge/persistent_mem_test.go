@@ -393,8 +393,11 @@ func TestPersistentMemReadsNoStore(t *testing.T) {
 
 // An index in memory that opens again has every vector it holds recent, with
 // no list, and heals them all: what is pending is every vector, and nothing
-// once healed, with the recall of before. One opened without the healing,
-// which would build nothing, is refused, and opens with it.
+// once healed, with the recall of before. One opened without the healing is
+// laid out by posting and, with no dump of its lists that it can read (the
+// healing keeps none), repairs every vector with the search of the insert
+// (grow_dump.go): it was refused before the dump. Closed so, it opens with
+// the healing again as ever.
 func TestPersistentMemReopenHealsEverything(t *testing.T) {
 	t.Parallel()
 	const total = persistentBase + 300
@@ -415,8 +418,15 @@ func TestPersistentMemReopenHealsEverything(t *testing.T) {
 	noop := cyclemanager.NewCallbackGroupNoop()
 	store, err := lsmkv.New(filepath.Join(f.root, "lsm"), f.root, testLogger(), nil, nil, noop, noop, noop)
 	require.NoError(t, err)
-	_, err = Open(without, f.uc, store)
-	require.ErrorIs(t, err, ErrNotSupported, "an index in memory opens with the healing")
+	opened, err := Open(without, f.uc, store)
+	require.NoError(t, err, "an index in memory opens without the healing")
+	_, load, on := opened.dumpCounts()
+	require.True(t, on, "laid out by posting")
+	require.False(t, load.Valid, "no dump of the healing")
+	// The vectors marked deleted too: until the cleanup takes them out they
+	// lead to others.
+	require.EqualValues(t, total, load.Repaired, "every vector repaired")
+	require.NoError(t, opened.Shutdown(persistentCtx()))
 	require.NoError(t, store.Shutdown(persistentCtx()))
 
 	f.open(t)

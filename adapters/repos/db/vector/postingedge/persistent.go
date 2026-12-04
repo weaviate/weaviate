@@ -404,7 +404,24 @@ type PersistentConfig struct {
 	// id, in pages, as before its layout by posting (growOpen.memPages): for
 	// the tests, which compare the two.
 	memPages bool
+	// dumpEvery and dumpShare are when an index in memory laid out by posting
+	// dumps its lists in the background (grow_dump.go, startDump): once
+	// dumpEvery has passed since the last dump, or dumpShare of its live
+	// vectors were inserted since, whichever comes first, if any list
+	// changed. DefaultDumpEvery and DefaultDumpShare when zero; a negative
+	// dumpEvery dumps only at close and before a backup.
+	dumpEvery time.Duration
+	dumpShare float64
 }
+
+const (
+	// DefaultDumpEvery and DefaultDumpShare are when an index in memory laid
+	// out by posting dumps its lists in the background (PersistentConfig).
+	DefaultDumpEvery = 60 * time.Second
+	DefaultDumpShare = 0.05
+	// dumpCheckEvery is how often whoever dumps in the background looks.
+	dumpCheckEvery = time.Second
+)
 
 func (c *PersistentConfig) validate() error {
 	switch {
@@ -791,14 +808,41 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 	if err != nil {
 		return err
 	}
-	if g.mem != nil && g.heal == nil && base == nil {
-		// Nothing of its edges was kept, and nothing would build them again.
+	if g.mem != nil && !g.mem.byPosting && g.heal == nil && base == nil {
+		// In pages nothing of its edges was kept, and nothing would build
+		// them again.
 		_ = g.release(ctx)
 		return errors.Wrap(ErrNotSupported, "the edges of the index were in memory alone and it opens without healing "+
 			"by blocks, which would build them again: open it with BlockHeal")
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
+	if g.mem != nil && g.mem.byPosting && base == nil {
+		// Laid out by posting it opened from its dump: what has no list it
+		// can trust is repaired with the search of the insert, before any
+		// insert (grow_dump.go).
+		if err := g.repairLists(ctx); err != nil {
+			_ = g.release(ctx)
+			return errors.Wrap(err, "repair the lists the dump did not have")
+		}
+		load := g.dumpLoad
+		p.logger.WithFields(logrus.Fields{
+			"action":           "postingedge_dump_load",
+			"id":               p.cfg.ID,
+			"dump_valid":       load.Valid,
+			"lists_loaded":     load.ListsLoaded,
+			"lists_dropped":    load.ListsDropped(),
+			"edges_dropped":    load.EdgesNotLive + load.EdgesStale,
+			"vectors_repaired": load.Repaired,
+			"load_seconds":     load.LoadTime.Seconds(),
+			"repair_seconds":   load.RepairTime.Seconds(),
+			"rows_invalid":     load.RowsInvalid,
+			"edges_stale":      load.EdgesStale,
+			"edges_not_live":   load.EdgesNotLive,
+		}).Infof("the index in memory opened from the dump of its lists: %d lists loaded, %d dropped, %d edges dropped, "+
+			"%d vectors repaired with the search of the insert", load.ListsLoaded, load.ListsDropped(),
+			load.EdgesNotLive+load.EdgesStale, load.Repaired)
+	}
 	if g.heal != nil {
 		// A query that hands over what it loaded tells the workers.
 		g.heal.wake = p.wakeHeal
@@ -1719,8 +1763,14 @@ func (p *Persistent) ListFiles(ctx context.Context, basePath string) ([]string, 
 }
 
 // PrepareForBackup fails rather than let a backup complete without the files
-// of the index in it.
+// of the index in it. An index in memory laid out by posting dumps its lists
+// first (grow_dump.go), so that what is on disk is the index as it is: the
+// backup itself is not supported on this branch (feat/posting-edge-backup
+// has it).
 func (p *Persistent) PrepareForBackup(ctx context.Context) error {
+	if err := p.dumpNow(ctx); err != nil {
+		return errors.Wrap(err, "dump the lists before a backup")
+	}
 	return errors.Wrap(ErrNotSupported, "backup")
 }
 

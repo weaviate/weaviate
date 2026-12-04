@@ -128,6 +128,14 @@ func (p *Persistent) startMaintenance() {
 			p.wakeHeal()
 		}
 	}
+	// The dump of the lists of an index in memory laid out by posting
+	// (persistent_dump.go), which ends with the rest.
+	dumped := p.startDump(ctx)
+	stopDump := p.stopMaintenance
+	p.stopMaintenance = func() {
+		stopDump()
+		dumped()
+	}
 	if p.watch.heals {
 		// The watch of the healing (persistent_heal_watch.go) ends with the
 		// rest, and is waited for last.

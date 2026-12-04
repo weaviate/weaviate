@@ -210,6 +210,12 @@ type growMeta struct {
 	// (grow_mem.go): on disk its postings hold their members, and nothing of
 	// the edges. Such an index is of version growFormatMemEdges.
 	MemEdges bool `json:"memEdges,omitempty"`
+	// EdgesDumped tells that an index in memory laid out by posting has its
+	// lists dumped (grow_dump.go): the dumped rows of every posting were
+	// written by this index since it was last opened without them, and can
+	// be read again. An index in memory that heals by blocks, whose lists
+	// are not dumped, clears it when it opens.
+	EdgesDumped bool `json:"edgesDumped,omitempty"`
 }
 
 // growIO counts reads or writes: how many, and their bytes.
@@ -453,6 +459,17 @@ type growIndex struct {
 	// that it opened over the base just written, with its lists.
 	mem     *memEdges
 	memBase bool
+	// dumpDists is the bucket of distances of an index in memory, where the
+	// dump writes (grow_dump.go), nil for an index in rows. dumpMu is for one
+	// dump at a time and for dump, its counts; dumpLoad is what the open read
+	// of the dump and repaired; dumpWhole tells that every posting has been
+	// dumped since the index opened without a dump it could read
+	// (growMeta.EdgesDumped).
+	dumpDists *lsmkv.Bucket
+	dumpMu    sync.Mutex
+	dump      growDumpStats
+	dumpLoad  growDumpLoad
+	dumpWhole atomic.Bool
 	// edges is the bucket of the rows of edges, nil unless the edges are
 	// consolidated in a bucket of their own, and pending what waits of every
 	// posting. waiting is the bucket that holds what waits too, nil unless
@@ -1305,12 +1322,9 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 	if err := open(growBucketPostings, makeOptions(lsmkv.StrategySetCollection, postingOptions...)); err != nil {
 		return failed(err)
 	}
-	replace := []string{growBucketMap, growBucketRouting}
-	if !g.meta.MemEdges {
-		// The distances of the edges, which an index with its edges in memory
-		// keeps there with them.
-		replace = append(replace, growBucketDists)
-	}
+	// The distances of the edges: those of every list in rows, or, of an
+	// index in memory, those its dump writes (grow_dump.go).
+	replace := []string{growBucketMap, growBucketRouting, growBucketDists}
 	if opts.deletes {
 		replace = append(replace, growBucketDeleted)
 	}
@@ -1326,6 +1340,8 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 	g.routing = bucket(growTargetRouting, growBucketRouting)
 	if !g.meta.MemEdges {
 		g.dists = bucket(growTargetDists, growBucketDists)
+	} else {
+		g.dumpDists = store.Bucket(g.bucketName(growBucketDists))
 	}
 	if opts.deletes {
 		g.marks = bucket(growTargetDeleted, growBucketDeleted)
@@ -1384,6 +1400,9 @@ func (g *growIndex) buckets() []*lsmkv.Bucket {
 	buckets := []*lsmkv.Bucket{g.postings.Bucket, g.posts.Bucket, g.routing.Bucket}
 	if g.dists != nil {
 		buckets = append(buckets, g.dists.Bucket)
+	}
+	if g.dumpDists != nil {
+		buckets = append(buckets, g.dumpDists)
 	}
 	if g.marks != nil {
 		buckets = append(buckets, g.marks.Bucket)
@@ -1773,6 +1792,10 @@ func growScan(bucket *lsmkv.Bucket, visit func(key, value []byte) error) error {
 // commit log of the centroid graph and the meta. The store logs its writes
 // as they come.
 func (g *growIndex) sync() error {
+	if g.mem != nil && g.mem.byPosting {
+		// Whether the dump of the lists can be read again (grow_dump.go).
+		g.meta.EdgesDumped = g.dumpWhole.Load()
+	}
 	if err := g.st.centroids.graph.Flush(); err != nil {
 		return errors.Wrap(err, "flush the centroid graph")
 	}
@@ -1804,6 +1827,9 @@ func (g *growIndex) close(ctx context.Context) error {
 		}
 	}
 	if g.st != nil && g.st.centroids != nil && g.lsm != nil && g.ix != nil {
+		// The lists of an index in memory laid out by posting that changed
+		// since their last dump (grow_dump.go).
+		keep(g.dumpAtClose(ctx))
 		if g.waiting == nil {
 			// What waits in memory of the edges is nowhere else. Where it
 			// is kept in a bucket it goes on waiting there, as it does
