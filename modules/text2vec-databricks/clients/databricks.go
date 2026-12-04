@@ -103,6 +103,10 @@ func (v *client) vectorize(ctx context.Context, input []string, config ent.Vecto
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Databricks-Token", endpoint,
+		[]string{v.databricksToken}); err != nil {
+		return nil, nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey))
 	req.Header.Add("Content-Type", "application/json")
 	if userAgent := modulecomponents.GetValueFromContext(ctx, "X-Databricks-User-Agent"); userAgent != "" {

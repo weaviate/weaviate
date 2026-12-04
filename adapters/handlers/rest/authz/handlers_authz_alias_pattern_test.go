@@ -89,46 +89,80 @@ type rbacController struct{ *rbac.Manager }
 
 func (rbacController) GetUsers(...string) (map[string]apikey.UserView, error) { return nil, nil }
 
-// TestLookupsReachUnreadableAliasRow checks that has-permission finds and
-// remove-permissions deletes "Ã\xa5lias.*", the row conv stores for "ålias.*".
-// JSON can't carry those bytes, so conv rebuilds them from the pattern as sent.
-func TestLookupsReachUnreadableAliasRow(t *testing.T) {
-	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger)
-	require.NoError(t, err)
-
-	stored := authorization.Policy{Resource: "aliases/collections/.*/aliases/\u00c3\xa5lias..*", Verb: authorization.READ, Domain: authorization.AliasesDomain}
-	other := authorization.Policy{Resource: "aliases/collections/.*/aliases/Other", Verb: authorization.READ, Domain: authorization.AliasesDomain}
-	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{"legacy": {stored, other}}))
-
-	principal := &models.Principal{Username: "user1"}
-	authorizer := authorization.NewMockAuthorizer(t)
-	for _, verb := range []string{authorization.READ, authorization.UPDATE} {
-		authorizer.On("Authorize", mock.Anything, principal, authorization.VerbWithScope(verb, authorization.ROLE_SCOPE_ALL), authorization.Roles("legacy")[0]).Return(nil)
+// TestLookupsReachStoredRow checks which stored row has-permission finds and
+// remove-permissions deletes for a permission as sent, and that the role's other
+// rows stay.
+func TestLookupsReachStoredRow(t *testing.T) {
+	collection := func(c string) *models.Permission {
+		return &models.Permission{Action: String(authorization.ReadCollections), Collections: &models.PermissionCollections{Collection: String(c)}}
 	}
-	h := &authZHandlers{authorizer: authorizer, controller: rbacController{m}, logger: logger}
-	perm := &models.Permission{
-		Action:  String(authorization.ReadAliases),
-		Aliases: &models.PermissionAliases{Collection: String("*"), Alias: String("\u00e5lias.*")},
+	schemaRow := func(resource string) authorization.Policy {
+		return authorization.Policy{Resource: resource, Verb: authorization.READ, Domain: authorization.SchemaDomain}
 	}
+	tests := []struct {
+		name   string
+		stored authorization.Policy
+		perm   *models.Permission
+		missed bool
+	}{
+		{
+			// JSON can't carry the row's bytes, so conv rebuilds them from "ålias.*" as sent.
+			name:   "unreadable alias row",
+			stored: authorization.Policy{Resource: "aliases/collections/.*/aliases/\u00c3\xa5lias.*", Verb: authorization.READ, Domain: authorization.AliasesDomain},
+			perm:   &models.Permission{Action: String(authorization.ReadAliases), Aliases: &models.PermissionAliases{Collection: String("*"), Alias: String("\u00e5lias.*")}},
+		},
+		{
+			name:   "dot-star target finds its row",
+			stored: schemaRow("schema/collections/M.*/shards/#"),
+			perm:   collection("M.*"),
+		},
+		{
+			name:   "dot-star target finds the row that expands every star",
+			stored: schemaRow("schema/collections/M..*/shards/#"),
+			perm:   collection("M.*"),
+		},
+		{
+			name:   "glob star target misses the row that expands a dot-star",
+			stored: schemaRow("schema/collections/M..*/shards/#"),
+			perm:   collection("M*"),
+			missed: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
+				config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger)
+			require.NoError(t, err)
 
-	res := h.hasPermission(authz.HasPermissionParams{ID: "legacy", HTTPRequest: req, Body: perm}, principal)
-	parsed, ok := res.(*authz.HasPermissionOK)
-	require.True(t, ok, "got %T", res)
-	assert.True(t, parsed.Payload, "has-permission must find the unreadable row")
+			other := schemaRow("schema/collections/Other/shards/#")
+			require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{"role": {tt.stored, other}}))
 
-	res = h.removePermissions(authz.RemovePermissionsParams{
-		ID:          "legacy",
-		HTTPRequest: req,
-		Body:        authz.RemovePermissionsBody{Permissions: []*models.Permission{perm}},
-	}, principal)
-	require.IsType(t, &authz.RemovePermissionsOK{}, res)
+			principal := &models.Principal{Username: "user1"}
+			authorizer := authorization.NewMockAuthorizer(t)
+			for _, verb := range []string{authorization.READ, authorization.UPDATE} {
+				authorizer.On("Authorize", mock.Anything, principal, authorization.VerbWithScope(verb, authorization.ROLE_SCOPE_ALL), authorization.Roles("role")[0]).Return(nil)
+			}
+			h := &authZHandlers{authorizer: authorizer, controller: rbacController{m}, logger: logger}
 
-	has, err := m.HasPermission("legacy", &stored)
-	require.NoError(t, err)
-	assert.False(t, has, "the unreadable row must be gone")
-	has, err = m.HasPermission("legacy", &other)
-	require.NoError(t, err)
-	assert.True(t, has, "the role's other rows must stay")
+			res := h.hasPermission(authz.HasPermissionParams{ID: "role", HTTPRequest: req, Body: tt.perm}, principal)
+			parsed, ok := res.(*authz.HasPermissionOK)
+			require.True(t, ok, "got %T", res)
+			assert.Equal(t, !tt.missed, parsed.Payload, "has-permission")
+
+			res = h.removePermissions(authz.RemovePermissionsParams{
+				ID:          "role",
+				HTTPRequest: req,
+				Body:        authz.RemovePermissionsBody{Permissions: []*models.Permission{tt.perm}},
+			}, principal)
+			require.IsType(t, &authz.RemovePermissionsOK{}, res)
+
+			has, err := m.HasPermission("role", &tt.stored)
+			require.NoError(t, err)
+			assert.Equal(t, tt.missed, has, "the row stays exactly when has-permission missed it")
+			has, err = m.HasPermission("role", &other)
+			require.NoError(t, err)
+			assert.True(t, has, "the role's other rows must stay")
+		})
+	}
 }

@@ -110,8 +110,10 @@ func newPolicy(policy []string) *authorization.Policy {
 	}
 }
 
+// fromCasbinResource reverses ExpandStars, so a stored row reads back as text
+// that stores the same row again. "M.*" reads back as "M*", and "M..*" as "M..*".
 func fromCasbinResource(resource string) string {
-	return strings.ReplaceAll(resource, ".*", "*")
+	return doubleDotStar(strings.ReplaceAll(resource, ".*", "*"))
 }
 
 func CasbinClusters() string {
@@ -139,7 +141,7 @@ func CasbinBackups(class string) string {
 	return fmt.Sprintf("%s/collections/%s", authorization.BackupsDomain, class)
 }
 
-// casbinSegment expands '*' to '.*' and wraps the value in a group when it could
+// casbinSegment expands '*' with ExpandStars and wraps the value in a group when it could
 // break out of its casbin path segment. Casbin anchors the stored pattern, so an
 // unwrapped "users/z|.*" becomes "(^users/z)|(.*$)" — the second branch drops the
 // "users/" anchor and matches every resource, letting a read_users grant reach
@@ -148,11 +150,44 @@ func CasbinBackups(class string) string {
 // leading '<ns>:' qualifier stays outside the group, where the matcher reads it.
 func casbinSegment(name string) string {
 	prefix, body := namespaceQualifier(name)
-	body = strings.ReplaceAll(body, "*", ".*")
+	body = ExpandStars(body)
 	if !strings.ContainsAny(body, "|^$") {
 		return prefix + body
 	}
 	return prefix + "(" + body + ")"
+}
+
+// ExpandStars rewrites each '*' in a permission target to ".*". A '*' after an
+// unescaped '.' is already the regex "anything" and stays, so "M.*" matches "M".
+func ExpandStars(target string) string {
+	return rewriteStars(target, "*", ".*")
+}
+
+// doubleDotStar writes each ".*" in target as "..*", which ExpandStars keeps, so
+// ExpandStars of the result is what expanding every '*' in target gives.
+func doubleDotStar(target string) string {
+	return rewriteStars(target, ".*", "*")
+}
+
+// rewriteStars writes each '*' in target as afterDot where an unescaped '.'
+// precedes it, and as other everywhere else.
+func rewriteStars(target, afterDot, other string) string {
+	var b strings.Builder
+	dot, escaped := false, false
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		switch {
+		case c != '*':
+			b.WriteByte(c)
+		case dot:
+			b.WriteString(afterDot)
+		default:
+			b.WriteString(other)
+		}
+		dot = c == '.' && !escaped
+		escaped = c == '\\' && !escaped
+	}
+	return b.String()
 }
 
 // unwrapCasbinSegment reverses casbinSegment for read-back: it strips the
@@ -327,6 +362,12 @@ func casbinPolicyDomains(domain string) string {
 }
 
 func policy(permission *models.Permission) (*authorization.Policy, error) {
+	return rewrittenPolicy(permission, func(target string) string { return target })
+}
+
+// rewrittenPolicy builds permission's policy from its targets, each passed
+// through rewrite first.
+func rewrittenPolicy(permission *models.Permission, rewrite func(string) string) (*authorization.Policy, error) {
 	if permission.Action == nil {
 		return &authorization.Policy{Resource: InternalPlaceHolder}, nil
 	}
@@ -342,7 +383,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		group := "*"
 		if permission.Groups != nil {
 			if permission.Groups.Group != nil {
-				group = *permission.Groups.Group
+				group = rewrite(*permission.Groups.Group)
 			}
 			if permission.Groups.GroupType != models.GroupTypeOidc {
 				return nil, fmt.Errorf("invalid groups type: %v", permission.Groups.GroupType)
@@ -354,7 +395,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 	case authorization.UsersDomain:
 		user := "*"
 		if permission.Users != nil && permission.Users.Users != nil {
-			user = *permission.Users.Users
+			user = rewrite(*permission.Users.Users)
 		}
 		resource = CasbinUsers(user)
 	case authorization.RolesDomain:
@@ -363,7 +404,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		origVerb := verb
 		verb = authorization.VerbWithScope(verb, authorization.ROLE_SCOPE_MATCH)
 		if permission.Roles != nil && permission.Roles.Role != nil {
-			role = *permission.Roles.Role
+			role = rewrite(*permission.Roles.Role)
 			if permission.Roles.Scope != nil {
 				verb = authorization.VerbWithScope(origVerb, strings.ToUpper(*permission.Roles.Scope))
 			}
@@ -375,7 +416,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		collection := "*"
 		tenant := "#"
 		if permission.Collections != nil && permission.Collections.Collection != nil {
-			collection = schema.UppercaseClassName(*permission.Collections.Collection)
+			collection = rewrite(schema.UppercaseClassName(*permission.Collections.Collection))
 		}
 		resource = CasbinSchema(collection, tenant)
 
@@ -384,11 +425,11 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		tenant := "*"
 		if permission.Tenants != nil {
 			if permission.Tenants.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Tenants.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Tenants.Collection))
 			}
 
 			if permission.Tenants.Tenant != nil {
-				tenant = *permission.Tenants.Tenant
+				tenant = rewrite(*permission.Tenants.Tenant)
 			}
 		}
 		resource = CasbinSchema(collection, tenant)
@@ -396,17 +437,17 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		collection := "*"
 		tenant := "*"
 		if permission.Data != nil && permission.Data.Collection != nil {
-			collection = schema.UppercaseClassName(*permission.Data.Collection)
+			collection = rewrite(schema.UppercaseClassName(*permission.Data.Collection))
 		}
 		if permission.Data != nil && permission.Data.Tenant != nil {
-			tenant = *permission.Data.Tenant
+			tenant = rewrite(*permission.Data.Tenant)
 		}
 		resource = CasbinData(collection, tenant)
 	case authorization.BackupsDomain:
 		collection := "*"
 		if permission.Backups != nil {
 			if permission.Backups.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Backups.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Backups.Collection))
 			}
 		}
 		resource = CasbinBackups(collection)
@@ -415,7 +456,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		verbosity := "minimal"
 		if permission.Nodes != nil {
 			if permission.Nodes.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Nodes.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Nodes.Collection))
 			}
 			if permission.Nodes.Verbosity != nil {
 				verbosity = *permission.Nodes.Verbosity
@@ -427,10 +468,10 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		shard := "*"
 		if permission.Replicate != nil {
 			if permission.Replicate.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Replicate.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Replicate.Collection))
 			}
 			if permission.Replicate.Shard != nil {
-				shard = *permission.Replicate.Shard
+				shard = rewrite(*permission.Replicate.Shard)
 			}
 		}
 		resource = CasbinReplicate(collection, shard)
@@ -439,10 +480,10 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		alias := "*"
 		if permission.Aliases != nil {
 			if permission.Aliases.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Aliases.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Aliases.Collection))
 			}
 			if permission.Aliases.Alias != nil {
-				alias = schema.UppercaseClassName(*permission.Aliases.Alias)
+				alias = rewrite(schema.UppercaseClassName(*permission.Aliases.Alias))
 			}
 		}
 		resource = CasbinAliases(collection, alias)
@@ -451,7 +492,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 	case authorization.NamespacesDomain:
 		name := "*"
 		if permission.Namespaces != nil && permission.Namespaces.Namespace != nil {
-			name = *permission.Namespaces.Namespace
+			name = rewrite(*permission.Namespaces.Namespace)
 		}
 		resource = CasbinNamespaces(name)
 	default:

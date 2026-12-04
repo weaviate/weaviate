@@ -94,6 +94,10 @@ func (v *friendliai) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 	if err != nil {
 		return nil, errors.Wrapf(err, "FriendliAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Friendli-Token", friendliUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
