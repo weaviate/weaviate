@@ -26,9 +26,8 @@ import (
 // New searchable buckets are created directly as blockmax; no map→blockmax
 // transition is ever needed for a from-scratch enable.
 type EnableSearchableStrategy struct {
-	propNames    []string
-	tokenization string
-	generation   int // see genSuffix godoc
+	propNames  []string
+	generation int // see genSuffix godoc
 }
 
 func (s *EnableSearchableStrategy) SourceBucketName(propName string) string {
@@ -55,18 +54,4 @@ func (s *EnableSearchableStrategy) MakeDeleteCallback(bucketNamer func(string) s
 	armed armedMirror,
 ) onDeleteFromPropertyValueIndex {
 	return blockmaxSearchableDeleteCallback(bucketNamer, armed, s.SourceBucketName)
-}
-
-func (s *EnableSearchableStrategy) AnalyzerOverlay(props []string) map[string]inverted.PropertyOverlay {
-	if len(props) == 0 {
-		return nil
-	}
-	out := make(map[string]inverted.PropertyOverlay, len(props))
-	for _, p := range props {
-		out[p] = inverted.PropertyOverlay{
-			ForceSearchable: true,
-			Tokenization:    s.tokenization,
-		}
-	}
-	return out
 }

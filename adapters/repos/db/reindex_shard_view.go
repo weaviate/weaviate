@@ -61,7 +61,6 @@ type stagedBuild struct {
 
 	target   *models.Property
 	strategy MigrationStrategy
-	overlay  map[string]inverted.PropertyOverlay
 	add      onAddToPropertyValueIndex
 	del      onDeleteFromPropertyValueIndex
 	scanned  atomic.Bool
@@ -502,7 +501,7 @@ func (s *Shard) openBucketNeeds(ctx context.Context, needs []bucketNeed, opened 
 	return nil
 }
 
-func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Property, indexType string, opened *[]string) error {
+func withIndexOn(prop *models.Property, indexType string) *models.Property {
 	on := true
 	q := *prop
 	switch indexType {
@@ -513,7 +512,11 @@ func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Propert
 	default:
 		q.IndexFilterable = &on
 	}
-	needs := slices.DeleteFunc(s.propertyBucketNeeds(&q, nil, s.makeDefaultBucketOptions), func(n bucketNeed) bool {
+	return &q
+}
+
+func (s *Shard) openBuildLengthAndNull(ctx context.Context, prop *models.Property, indexType string, opened *[]string) error {
+	needs := slices.DeleteFunc(s.propertyBucketNeeds(withIndexOn(prop, indexType), nil, s.makeDefaultBucketOptions), func(n bucketNeed) bool {
 		return n.kind != bucketNeedNull && n.kind != bucketNeedLength
 	})
 	return s.openBucketNeeds(ctx, needs, opened)
@@ -602,7 +605,8 @@ func (s *Shard) openStagedBuild(ctx context.Context, prop *models.Property, next
 	if err != nil {
 		return err
 	}
-	b.target, b.strategy, b.overlay = target, strategy, strategy.AnalyzerOverlay([]string{prop.Name})
+	// The class flag stays off until the flip, and the analyzer skips an index whose flag is off.
+	b.target, b.strategy = withIndexOn(target, b.indexType), strategy
 	namer := func(string) string { return b.name }
 	armed := armedMirror{props: map[string]struct{}{prop.Name: {}}, buckets: map[string]*lsmkv.Bucket{prop.Name: b.bucket}}
 	b.add, b.del = strategy.MakeAddCallback(namer, armed), strategy.MakeDeleteCallback(namer, armed)
@@ -647,7 +651,7 @@ func stagedStrategy(className string, target *models.Property, st reindexStaged,
 	case ReindexTypeEnableFilterable:
 		return &EnableFilterableStrategy{propNames: props, generation: gen}, nil
 	case ReindexTypeEnableSearchable:
-		return &EnableSearchableStrategy{propNames: props, tokenization: target.Tokenization, generation: gen}, nil
+		return &EnableSearchableStrategy{propNames: props, generation: gen}, nil
 	case ReindexTypeEnableRangeable, ReindexTypeRepairRangeable:
 		return &FilterableToRangeableStrategy{propNames: props, generation: gen}, nil
 	case ReindexTypeChangeAlgorithm:
@@ -703,7 +707,7 @@ func (s *Shard) analyzeForBuild(b *stagedBuild, obj *storobj.Object) ([]inverted
 	if err != nil {
 		return nil, fmt.Errorf("analyze for build %q: %w", b.name, err)
 	}
-	analyzer := inverted.NewAnalyzerWithRawValues(s.isFallbackToSearchable, className).WithSchemaOverlay(b.overlay)
+	analyzer := inverted.NewAnalyzerWithRawValues(s.isFallbackToSearchable, className)
 	props, _, err := analyzer.Object(schemaMap, []*models.Property{b.target}, obj.ID())
 	if err != nil {
 		return nil, fmt.Errorf("analyze for build %q: %w", b.name, err)

@@ -32,16 +32,6 @@ import (
 // numeric property created with IndexFilterable=false explicitly). The
 // "FilterableToRangeable" name is historical; treat it as "build rangeable
 // from objects".
-//
-// Schema-flag gating. During the backfill scan, IndexRangeFilters is still
-// false on the target property until the cluster-wide flip. Without
-// an AnalyzerOverlay forcing the rangeable flag on, the analyzer would
-// either drop the property entirely (HasAnyInvertedIndex=false when the
-// property is also IndexFilterable=false) or emit it with
-// HasRangeableIndex=false. Either way the new rangeable bucket would end
-// up empty and the task would still report FINISHED — the silent
-// data-loss bug pinned by the int__filt=false_range=nil/false matrix
-// cells.
 type FilterableToRangeableStrategy struct {
 	propNames  []string
 	generation int // see genSuffix godoc
@@ -109,15 +99,4 @@ func (s *FilterableToRangeableStrategy) MakeDeleteCallback(bucketNamer func(stri
 		}
 		return nil
 	}
-}
-
-func (s *FilterableToRangeableStrategy) AnalyzerOverlay(props []string) map[string]inverted.PropertyOverlay {
-	if len(props) == 0 {
-		return nil
-	}
-	out := make(map[string]inverted.PropertyOverlay, len(props))
-	for _, p := range props {
-		out[p] = inverted.PropertyOverlay{ForceRangeable: true}
-	}
-	return out
 }

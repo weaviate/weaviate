@@ -23,7 +23,6 @@ import (
 // searchable (BM25) index for a text property with a different tokenization
 // strategy (e.g. WORD → FIELD).
 type SearchableRetokenizeStrategy struct {
-	noAnalyzerOverlay
 	propName           string
 	targetTokenization string
 	className          string

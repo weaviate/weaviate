@@ -22,7 +22,6 @@ import (
 // MapToBlockmaxStrategy implements MigrationStrategy for the
 // MapCollection → Inverted (blockmax WAND) migration of searchable properties.
 type MapToBlockmaxStrategy struct {
-	noAnalyzerOverlay
 	generation int
 }
 

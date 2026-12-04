@@ -23,7 +23,6 @@ import (
 // filterable (RoaringSet) index for a text property with a different tokenization
 // strategy (e.g. WORD → FIELD).
 type FilterableRetokenizeStrategy struct {
-	noAnalyzerOverlay
 	propName           string
 	targetTokenization string
 	className          string

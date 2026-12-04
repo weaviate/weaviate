@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -443,6 +444,36 @@ func TestReindexViewWritesEnableFirstIndex(t *testing.T) {
 			f.tasks.set()
 			f.reload()
 			require.Equal(t, titleBuckets(f.shard), afterSwitch, "a load opens the same buckets")
+		})
+	}
+}
+
+func TestReindexBuildAnalyzesItsOwnIndex(t *testing.T) {
+	off := false
+	for _, tc := range []struct {
+		mt       ReindexMigrationType
+		dataType []string
+		value    any
+		has      func(p inverted.Property) bool
+	}{
+		{ReindexTypeEnableFilterable, schema.DataTypeText.PropString(), "hi", func(p inverted.Property) bool { return p.HasFilterableIndex }},
+		{ReindexTypeEnableSearchable, schema.DataTypeText.PropString(), "hi", func(p inverted.Property) bool { return p.HasSearchableIndex }},
+		{ReindexTypeEnableRangeable, schema.DataTypeInt.PropString(), float64(2), func(p inverted.Property) bool { return p.HasRangeableIndex }},
+	} {
+		t.Run(string(tc.mt), func(t *testing.T) {
+			f := newViewFixture(t, "ViewTest", &models.Property{
+				Name: "title", DataType: tc.dataType, Tokenization: models.PropertyTokenizationWord,
+				IndexFilterable: &off, IndexSearchable: &off, IndexRangeFilters: &off,
+			})
+			f.refreshTo(viewTaskState("en", 1, tc.mt, distributedtask.TaskStatusStarted, false, true))
+			staged := f.shard.loadView().staged
+			require.Len(t, staged, 1)
+			obj := testObject(f.class.Class)
+			obj.Object.Properties = map[string]any{"title": tc.value}
+			props, err := f.shard.analyzeForBuild(staged[0], obj)
+			require.NoError(t, err)
+			require.Len(t, props, 1)
+			require.True(t, tc.has(props[0]))
 		})
 	}
 }

@@ -803,10 +803,10 @@ build proposes no such update; its own flip is `TYPE_REINDEX_FLIP`.
 
 **`MigrationStrategy`** ([`inverted_reindex_strategy.go`](../adapters/repos/db/inverted_reindex_strategy.go))
 — the per-migration extension surface. Each strategy supplies bucket
-naming, the per-key transform, source/target LSM strategies, the
-Add/Delete double-write callbacks, and the optional `AnalyzerOverlay`
-(§10). A staged build calls the strategy's double-write callbacks, given
-the staged bucket, for every write on a view that stages it.
+naming, the per-key transform, source/target LSM strategies, and the
+Add/Delete double-write callbacks. A staged build calls the strategy's
+double-write callbacks, given the staged bucket, for every write on a
+view that stages it.
 
 **`reindex_conflict.go`** — `ReindexDetector`: `CheckConflict` (FSM-deterministic),
 `CheckPropertyUpdate`, `CheckClassMutation`, `CheckTenantMutation`,
@@ -850,7 +850,7 @@ Eight strategy implementations, one file each:
 A strategy owns no swap, record or completion hook: the view switches
 the tenant, and the flip writes the class settings. A strategy
 contributes to a staged build its target bucket kind, its per-object
-transform, its double-write callbacks and its analyzer overlay.
+transform and its double-write callbacks.
 
 `change-tokenization` builds TWO strategy instances per property
 (`SearchableRetokenizeStrategy` + `FilterableRetokenizeStrategy`) so the
@@ -899,7 +899,7 @@ opened under their generation's name and never renamed while loaded.
 ## 5. Migration strategies — quick map
 
 ```
-                               semantic?   analyzer overlay (§10)
+                               semantic?   builds an index whose flag is off (§10)
 change-tokenization              ✓
 change-tokenization-filterable   ✓
 change-tokenization-searchable   ✓
@@ -914,10 +914,6 @@ rebuild-searchable
 
 All ten take the preparation barrier and the per-tenant switch. The seven
 semantic ones also write their target settings at the flip of a full run.
-The analyzer overlay lets a from-scratch build see a property whose
-schema flag is still false (`MigrationStrategy.AnalyzerOverlay`), and
-lets a staged write analyze the same way.
-
 While a run builds, the view analyzes a staged write with the settings
 the view serves once the build switches: the view's settings with the
 build's target applied (the winning task's target, else the class). That
@@ -1327,36 +1323,20 @@ release them. Everything else is deleted:
   cluster state; a file that disagrees with it is deleted at the next
   load.
 
-## 10. The analyzer overlay
+## 10. The build's own index flag
 
-Defined per-strategy via
-`MigrationStrategy.AnalyzerOverlay(props) → map[string]inverted.PropertyOverlay`
-([`inverted/analyzer.go`](../adapters/repos/db/inverted/analyzer.go)).
+An enable run builds an index whose flag stays off in the class until the
+flip, and the analyzer skips an index whose flag is off
+(`HasAnyInvertedIndex` in `inverted/objects.go`). So when a build is
+opened (`openStagedBuild`), its property copy `target` gets the build's
+own index type turned on, for every index type alike. The scan and every
+staged write analyze that copy (`analyzeForBuild`), so the new index
+never comes out empty.
 
-A staged build asks its strategy for the overlay when the build is
-opened (`stagedStrategy`) and attaches it to the analyzer
-(`WithSchemaOverlay`) for the scan and for every staged write
-(`analyzeForBuild`). Used by "from-scratch" strategies
-(`EnableFilterableStrategy`, `EnableSearchableStrategy`,
-`FilterableToRangeableStrategy` for both `enable-rangeable` and
-`repair-rangeable`) that build a brand-new inverted index while the
-corresponding schema flag is still false in the RAFT-stored schema.
-Without this override the analyzer would skip the targeted property (see
-`HasAnyInvertedIndex` in `inverted/objects.go`) and the new index would
-come out empty.
-
-Strategies that don't need an overlay embed `noAnalyzerOverlay` to get
-the nil-return default: both retokenize strategies,
-`MapToBlockmaxStrategy`, and `RoaringSetRefreshStrategy`. The live
-schema flag is already true for the properties they target.
-`RebuildSearchableStrategy` returns nil directly, for a different
-reason: a rebuild must not change tokenization, which is a separate
-verb.
-
-The overlay is a pure function of the strategy and lives only as long as
-the staged build. What the *served* index uses is not an overlay: the
-view's settings (tokenization, rangeable readiness) are the winning run's
-target while its switched tenants serve it, and the class's after the flip.
+The copy lives only as long as the staged build. What the *served* index
+uses is the view's settings (tokenization, rangeable readiness): the
+winning run's target while its switched tenants serve it, and the
+class's after the flip.
 
 ## 11. Cancel + DELETE-property-index
 
@@ -1608,10 +1588,6 @@ WAND on the older binary until a re-migration.
 - [`adapters/repos/db/inverted_reindex_strategy_*.go`](../adapters/repos/db/) — one per strategy.
 - [`adapters/repos/db/inverted_reindex_legacy_finalize.go`](../adapters/repos/db/inverted_reindex_legacy_finalize.go) — the frozen v1.39.0-2 finalizer.
 - [`adapters/repos/db/inverted_reindexer*.go`](../adapters/repos/db/) — the startup reindexers.
-
-**Inverted analyzer**
-
-- [`adapters/repos/db/inverted/analyzer.go`](../adapters/repos/db/inverted/analyzer.go) — `PropertyOverlay`, `WithSchemaOverlay`.
 
 **DTM**
 

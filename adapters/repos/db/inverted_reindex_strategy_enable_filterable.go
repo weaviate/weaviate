@@ -90,14 +90,3 @@ func (s *EnableFilterableStrategy) MakeDeleteCallback(bucketNamer func(string) s
 		return nil
 	}
 }
-
-func (s *EnableFilterableStrategy) AnalyzerOverlay(props []string) map[string]inverted.PropertyOverlay {
-	if len(props) == 0 {
-		return nil
-	}
-	out := make(map[string]inverted.PropertyOverlay, len(props))
-	for _, p := range props {
-		out[p] = inverted.PropertyOverlay{ForceFilterable: true}
-	}
-	return out
-}

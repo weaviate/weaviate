@@ -55,20 +55,4 @@ type MigrationStrategy interface {
 	// MakeDeleteCallback creates a double-write callback for property deletions.
 	MakeDeleteCallback(bucketNamer func(string) string, armed armedMirror,
 	) onDeleteFromPropertyValueIndex
-
-	// AnalyzerOverlay returns a per-property override map applied by the
-	// analyzer; without it a property whose schema flag is false is skipped.
-	AnalyzerOverlay(props []string) map[string]inverted.PropertyOverlay
-}
-
-// noAnalyzerOverlay supplies the default "no overlay" implementation of
-// AnalyzerOverlay for strategies whose target properties already have the
-// relevant schema flag set (retokenize, map→blockmax, roaring-set refresh).
-// Embed this struct to get the nil-return default; strategies that need a
-// real overlay (enable-filterable, enable-searchable, enable-rangeable)
-// define their own method which shadows the embed.
-type noAnalyzerOverlay struct{}
-
-func (noAnalyzerOverlay) AnalyzerOverlay(_ []string) map[string]inverted.PropertyOverlay {
-	return nil
 }

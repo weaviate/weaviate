@@ -24,7 +24,6 @@ import (
 // index from the objects bucket without changing the storage format, useful for
 // corruption recovery.
 type RoaringSetRefreshStrategy struct {
-	noAnalyzerOverlay
 	generation int // see genSuffix godoc
 }
 

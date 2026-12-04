@@ -49,9 +49,3 @@ func (s *RebuildSearchableStrategy) MakeDeleteCallback(bucketNamer func(string) 
 ) onDeleteFromPropertyValueIndex {
 	return blockmaxSearchableDeleteCallback(bucketNamer, armed, s.SourceBucketName)
 }
-
-// AnalyzerOverlay returns nil — rebuild MUST NOT change tokenization
-// (that's a separate operation: PUT .../index/searchable {"tokenization":X}).
-func (s *RebuildSearchableStrategy) AnalyzerOverlay(_ []string) map[string]inverted.PropertyOverlay {
-	return nil
-}
