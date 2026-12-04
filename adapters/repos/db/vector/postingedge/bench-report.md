@@ -1471,7 +1471,7 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 
 **B. Cierre ordenado y reabrir, en el mismo proceso:**
 - **cerrar:** 0.48 s; el volcado al cerrar no tenía nada que escribir;
-- **el heap del índice:** 565.5 MB asentado menos 77.2 MB cerrado, **488.3 MB, 493 B por vector**, medido tras dos GC en cada lado;
+- **el heap del índice:** 565.5 MB asentado menos 77.2 MB cerrado, **488.3 MB, 517 B por vector**, medido tras dos GC en cada lado. Los MB de los arneses son MiB. Corregido a las 19:35: decía 493 B, contados con 10⁶;
 - **abrir hasta poder buscar: 3.88 s,** de ellos 2.96 s de cargar las filas:
   - se leen 4 258 filas, 224 de ellas de postings retirados, en total 93.2 MB;
   - se cargan 990 000 listas, una por vector;
@@ -1660,6 +1660,72 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 | recall a ef 160 | 0.9901 | 0.9907 | 0.9893 | 0.9889 | 0.98975 | **[0.98795, 0.99155]** (±0.0018) |
 
 - **Las cargas a 0.99 de la base varían mucho más que las del modo RAM** (17 % frente a 7 %). Ya se había visto que las tiradas de un índice crecido saltan a 0.99.
+
+### La base congelada a 1M con efConstruction 96 (`base1m-efc96`, de 19:04:37 a 19:25:2x; escrito a las 19:26)
+
+**Las condiciones:** las mismas que con 160, con `PE_EFC=96`; el usuario fue avisado antes; nadie tocó la Mac (la inactividad crece de 30 291 s a 31 524 s).
+
+| | 96 | 160 | diferencia | banda de filas |
+|---|---:|---:|---:|---:|
+| asentado, s | **1 160.9** | 1 500.0 | **−22.6 %** | |
+| inserts por segundo | 844.2 | 653.3 | +29 % | |
+| CPU por vector, ms | **7.45** | 9.89 | **−24.7 %** | |
+| núcleos | 6.29 | 6.46 | | |
+| cargas por insert | 43.5 | 62.2 | −30 % | |
+| búsqueda, µs de CPU por posting (leer filas 22.1, componer 11.4, decodificar 6.5) | ~78 | 78.1 | = | |
+| cargas a 0.95 | **18.43** (ef 20) | 19.04 | | [18.41, 19.31] |
+| cargas a 0.99 | **74.05** (ef 168) | 78.07 | | [60.14, 85.22] |
+| recall a ef 160 | **0.9896** | 0.9889 | | [0.98795, 0.99155] |
+| heap del índice, MB | 147.9 | 148.2 | | |
+| huella máxima, GB | 3.56 | 4.21 | | |
+
+- **Las tres métricas de calidad quedan dentro de las bandas del modo de filas:** 96 mantiene la calidad en filas, como en RAM.
+- **Frente a lo esperado** (*mío*: de unos 1 500 a unos 1 250 s): baja más, a 1 161 s. Las cargas por insert caen un 30 % y el coste por posting no cambia, igual que en RAM.
+- **La extrapolación del heap a 10M × 768d:** 1.57 GB, como con 160. efConstruction no cambia la memoria.
+
+### HFresh a 1M con el heap medido (`hfresh1m-heap`, de 19:25:45 a 19:34:1x; escrito a las 19:35), y el heap de los tres
+
+**Las condiciones:**
+- `hfresh-heap.test` con la configuración e invocación de la noche: 8 llamadores de 1 en 1, maxPostingSizeKB 48, réplicas 4, RQ de 1 bit, rescore 350;
+- el usuario fue avisado antes;
+- nadie tocó la Mac: la inactividad crece de 31 559 s a 32 070 s.
+
+**El crecimiento, como el de la noche:**
+- **asentado en 215.0 s** (la noche, 215.1), 7 182 inserts por segundo, 1.64 ms por vector;
+- 0.95 en searchProbe 137 y 0.99 en 917 (la noche, 129 y 914);
+- p50 de 25.5 y 145.5 ms con 8 hilos.
+
+**El heap medido, los tres con el mismo método** (abierto y asentado menos cerrado, tras dos GC; MB son MiB):
+
+| | heap del índice | B por vector | huella máxima del proceso | extrapolado a 10M × 768d |
+|---|---:|---:|---:|---:|
+| base congelada en filas, efConstruction 160 | **148.2 MB** | 157 | 4.21 GB | 1.57 GB |
+| base congelada en filas, efConstruction 96 | 147.9 MB | 157 | 3.56 GB | 1.57 GB |
+| **modo RAM con bloques** (A+B, efConstruction 96) | **488.3 MB** | 517 | **2.68 GB** | **4.15 GB** |
+| HFresh | **146.3 MB** | 155 | 13.65 GB (con 6.08 GB del arnés) | 1.55 GB, por vector (ver abajo) |
+
+**El modo RAM, por partes,** y su extrapolación con las reglas de anchura:
+
+| parte | MB | B por vector | a 10M × 768d |
+|---|---:|---:|---:|
+| códigos de ruta | 85.0 | 90.0 | 0.90 GB |
+| códigos de escaneo | 200.7 | 212.6 | 1.11 GB (×0.52 por la anchura) |
+| aristas, distancias y grado | 129.5 | 137.1 | 1.37 GB |
+| el resto | 73.2 | 77.5 | 0.78 GB |
+
+- Total: 0.86 veces HNSW (4.8 GB) y 10 veces HFresh (415 MB).
+
+**Lo que no es comparable:**
+- **HFresh, a 10M:** la cifra conocida (415 MB a 10M) es mucho menor que su extrapolación por vector desde 1M (1.55 GB). Su heap no crece en proporción a los vectores: a 1M pesan partes fijas o cachés.
+  - La extrapolación por vector no vale para HFresh. La comparación a 10M se hace con los 415 MB medidos.
+  - Si eso también pasa con la base (partes fijas que no crecen), su extrapolación también estaría alta. Solo una medida a 10M lo diría.
+- **La huella máxima de HFresh** incluye el conjunto de entrenamiento que guarda su arnés (6.08 GB) y los objetos de la ingesta. No es la del índice.
+- **La huella de la base** (3.6–4.2 GB) es mayor que la del modo RAM (2.7 GB), aunque su heap es la tercera parte. *Mío*, sin medir aparte: el resto son lecturas y memtables de lsmkv y el mapeo de los segmentos, fuera del heap de Go.
+
+**Lo que dicen, a 1M:**
+- la base y HFresh ocupan lo mismo de heap, unos 147 MB;
+- **el modo RAM ocupa 3.3 veces más**, 488 MB, por los códigos de escaneo (201 MB) y las aristas (130 MB) en memoria;
+- con la huella del proceso pasa al revés: el modo RAM es el más bajo.
 
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
