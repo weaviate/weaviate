@@ -1770,7 +1770,10 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 				r.cand = b.cand[place]
 			}
 			if keeps && r.est == nil && b.estVec[place] != nil {
-				r.est, r.vec = b.est[place], b.estVec[place]
+				size := healEstimatorBytes(len(b.estVec[place]), b.words)
+				r.est, r.vec, r.estBytes = b.est[place], b.estVec[place], size
+				h.estBytes += size
+				h.estPeak = max(h.estPeak, h.estBytes)
 			}
 		case flag&healIsRecent == 0:
 			if work := b.work[place]; work != nil && work.filled > 0 {

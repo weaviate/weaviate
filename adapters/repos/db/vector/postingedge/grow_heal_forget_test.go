@@ -26,7 +26,7 @@ func TestHealHolders(t *testing.T) {
 	require.EqualValues(t, healHolderBytes, unsafe.Sizeof(healHolder{}))
 	// The first node of a recent vector sits where healRecent padded keeps:
 	// nothing more a recent vector.
-	require.EqualValues(t, 104, unsafe.Sizeof(healRecent{}))
+	require.EqualValues(t, 112, unsafe.Sizeof(healRecent{}))
 	h := &growHeal{recents: map[uint32]*healRecent{}, state: make([]uint8, 10)}
 	h.holders.grow(len(h.state))
 	dep := func(ids ...uint32) *healDeposit {

@@ -241,6 +241,10 @@ type growHealStats struct {
 	Kept              int64 `json:"candidatesKept"`
 	EstimatorsMade    int64 `json:"estimatorsMade"`
 	EstimatorsReused  int64 `json:"estimatorsReused"`
+	// EstimatorsNotKept counts the estimators made for a recent vector in its
+	// first crossing that were not kept because the cap was reached
+	// (healConfig.estimatorBudget): they are made again in its next blocks.
+	EstimatorsNotKept int64 `json:"estimatorsNotKept"`
 	// The distances by code of the completions (of CodeDistances), and the
 	// distances of two centroids the order of the votes took. The exact
 	// distances (ExactDistances) by where: the offers of a crossing, the
@@ -371,6 +375,11 @@ type growHealStats struct {
 	KeptBytes     int64 `json:"keptBytes"`
 	KeptPeakBytes int64 `json:"keptPeakBytes"`
 	KeptPostings  int   `json:"keptPostings"`
+	// The heap of the estimators the recent vectors keep, with their vectors,
+	// now and the most it was since the index opened, and the cap.
+	KeptEstimatorBytes     int64 `json:"keptEstimatorBytes"`
+	KeptEstimatorPeakBytes int64 `json:"keptEstimatorPeakBytes"`
+	EstimatorBudget        int64 `json:"estimatorBudget"`
 	// The index of the deposits by member (healHolders): its heap now, and
 	// the entries of deposits it holds.
 	DepositIndexBytes   int64 `json:"depositIndexBytes"`
@@ -459,6 +468,7 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.Kept += o.Kept
 	s.EstimatorsMade += o.EstimatorsMade
 	s.EstimatorsReused += o.EstimatorsReused
+	s.EstimatorsNotKept += o.EstimatorsNotKept
 	s.CompleteCodeDistances += o.CompleteCodeDistances
 	s.VoteCentroidDistances += o.VoteCentroidDistances
 	s.OfferExact += o.OfferExact
@@ -607,6 +617,11 @@ type growHeal struct {
 	keptBytes    int64
 	keptPeak     int64
 	keptPostings int
+
+	// estBytes is the heap of the estimators the recent vectors keep, with
+	// their vectors (healRecent.estBytes), and estPeak the most it was: under
+	// mu.
+	estBytes, estPeak int64
 
 	// holders indexes the deposits the recent vectors keep by member
 	// (grow_heal_holders.go): whose deposit holds a doc id. Changed by the
@@ -1141,6 +1156,7 @@ func (h *growHeal) cameIn(p, docID uint32, now int64, edges []uint32) {
 		// notices and the deposits by member.
 		h.dropNotices(docID, old)
 		h.holders.set(docID, old, nil)
+		h.estBytes -= old.estBytes
 	}
 	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges), since: hp.change}
 	h.recentN.Store(int64(len(h.recents)))
@@ -1162,8 +1178,10 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 	}
 	h.dropNotices(docID, r)
 	if r != nil {
-		// One recent vector less: it settled, or left as it was. Its deposit
-		// goes out of the index by member.
+		// One recent vector less: it settled, or left as it was. Its estimator
+		// goes, or goes to its completion, out of the cap, and its deposit out
+		// of the index by member.
+		h.estBytes -= r.estBytes
 		h.holders.set(docID, r, nil)
 		delete(h.recents, docID)
 		h.recentN.Store(int64(len(h.recents)))
@@ -1625,6 +1643,8 @@ func (h *growHeal) snapshot() growHealStats {
 		stats.HoledLists += n
 	}
 	stats.DepositIndexBytes, stats.DepositIndexEntries = h.holders.bytes(), h.holders.used
+	stats.KeptEstimatorBytes, stats.KeptEstimatorPeakBytes = h.estBytes, h.estPeak
+	stats.EstimatorBudget = h.cfg.estimatorBudget
 	h.mu.RUnlock()
 	stats.RecordsWaiting = len(h.records)
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()

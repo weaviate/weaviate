@@ -203,6 +203,10 @@ type healConfig struct {
 	// vector, from its first crossing to its settling: on in the form that
 	// worked, off in the first one; negative turns it off, positive on.
 	keepEstimators int
+	// estimatorBudget is the cap on the heap the kept estimators may take,
+	// with their vectors (healEstimatorBytes). Counted, not applied yet: the
+	// red test of the cap (TestPersistentHealEstimatorCap).
+	estimatorBudget int64
 	// brakeEvery is the D of the brake on the arrivals (grow_heal_brake.go):
 	// they wait while the recent vectors are ceil(live postings / D) or more.
 	// DefaultHealBrakeEvery in the form that worked, where the workers heal by
@@ -603,8 +607,11 @@ type healRecent struct {
 	dep *healDeposit
 	// est and vec are its estimator and its exact vector, kept from its first
 	// crossing to its settling (healConfig.keepEstimators): nil until then.
-	est codeEstimator
-	vec []float32
+	// estBytes is what the two take (healEstimatorBytes), counted against the
+	// cap of the estimators kept.
+	est      codeEstimator
+	vec      []float32
+	estBytes int64
 	// since is the change its posting had once it came into it
 	// (healPosting.change): what its posting crossed at that change or after
 	// is true of it, what it crossed before is not. One a merge moved came at
@@ -881,4 +888,12 @@ func healWaits(b uint8) bool {
 // and its holes.
 func healBadly(edges, holes int) bool {
 	return edges == 0 || 4*holes >= edges+holes
+}
+
+// healEstimatorBytes is the heap an estimator kept with its vector takes: the
+// vector, the five planes of bits of the query the estimator of a scan code
+// holds, a word for every 64 rotated dimensions each (CenteredBinaryRQDistancer,
+// compressionhelpers/binary_rq_centered.go), and its fields.
+func healEstimatorBytes(dims, scanCodeWords int) int64 {
+	return int64(4*dims + 5*8*(scanCodeWords-1) + 96)
 }
