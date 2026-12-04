@@ -1892,9 +1892,9 @@ func TestEnvironmentPostingEdgeDumpRule(t *testing.T) {
 	}
 }
 
-// The posting-edge indexes heal by blocks unless POSTINGEDGE_BLOCK_HEAL turns
-// it off; a value that is neither on nor off is refused, not taken for
-// either.
+// The posting-edge indexes do not heal by blocks unless POSTINGEDGE_BLOCK_HEAL
+// turns it on (off by default on this branch); a value that is neither on nor
+// off is refused, not taken for either.
 func TestEnvironmentPostingEdgeBlockHeal(t *testing.T) {
 	factors := []struct {
 		name        string
@@ -1902,8 +1902,8 @@ func TestEnvironmentPostingEdgeBlockHeal(t *testing.T) {
 		expected    bool
 		expectedErr bool
 	}{
-		{"not given", []string{}, true, false},
-		{"empty", []string{""}, true, false},
+		{"not given", []string{}, false, false},
+		{"empty", []string{""}, false, false},
 		{"false", []string{"false"}, false, false},
 		{"FALSE", []string{"FALSE"}, false, false},
 		{"0", []string{"0"}, false, false},

@@ -45,9 +45,15 @@ const (
 	DefaultRaftBootstrapExpect          = 1
 	DefaultRaftDir                      = "raft"
 	DefaultHNSWAcornFilterRatio         = 0.4
-	DefaultPostingEdgeBlockHeal         = true // POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks
-	DefaultPostingEdgeHealWorkers       = 8    // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
+	DefaultPostingEdgeHealWorkers       = 8 // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
 	DefaultBM25FilterTombMergeGateRatio = 1.0
+
+	// POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks. Off on
+	// this branch: an index in memory is laid out by posting and dumps its
+	// lists (feat/posting-edge-ram-switch, ram-switch-handoff.md). On, it
+	// keeps its lists in pages by doc id and heals them, with no dump and no
+	// switch to rows.
+	DefaultPostingEdgeBlockHeal = false
 
 	// POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS: an index
 	// in memory dumps its lists in the background once so many percent of

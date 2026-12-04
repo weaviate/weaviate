@@ -517,7 +517,7 @@ type Config struct {
 	PostingEdgeBaseSize int
 	// PostingEdgeBlockHeal has a posting-edge index heal its edges by blocks
 	// in the background (postingedge.PersistentConfig.BlockHeal). The server
-	// sets it from POSTINGEDGE_BLOCK_HEAL, on by default.
+	// sets it from POSTINGEDGE_BLOCK_HEAL, off by default on this branch.
 	PostingEdgeBlockHeal bool
 	// PostingEdgeHealWorkers is how many goroutines of a posting-edge index
 	// heal by blocks (postingedge.PersistentConfig.HealWorkers). The server

@@ -47,7 +47,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "the defaults are the agreed ones",
 			want: UserConfig{
-				Distance: "cosine", EF: 20, EFConstruction: 160, MaxPostingSizeKB: 0,
+				Distance: "cosine", EF: 20, EFConstruction: 96, MaxPostingSizeKB: 0,
 				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
 			},
 		},
@@ -223,7 +223,7 @@ func TestValidateUserConfigUpdate(t *testing.T) {
 		})},
 		{
 			name: "efConstruction", initial: initial, updated: with(func(u *UserConfig) { u.EFConstruction = 80 }),
-			wantErr: `efConstruction is immutable: attempted change from "160" to "80"`,
+			wantErr: `efConstruction is immutable: attempted change from "96" to "80"`,
 		},
 		{
 			name: "the posting size", initial: initial, updated: with(func(u *UserConfig) { u.MaxPostingSizeKB = 48 }),

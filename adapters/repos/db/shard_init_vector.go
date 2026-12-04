@@ -409,8 +409,9 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			CommitLogCallbacks: s.cycleCallbacks.vectorCommitLoggerCallbacks,
 			CommitLogThreshold: s.index.Config.HNSWMaxLogSize / 5,
 			PrometheusMetrics:  s.promMetrics,
-			// The healing by blocks, on unless the node turns it off; the
-			// index says in the log that it heals, and how.
+			// The healing by blocks, off unless the node turns it on: the
+			// index is then in memory laid out by posting, and dumps its
+			// lists. The index says its mode in the log (postingedge_mode).
 			BlockHeal:   s.index.Config.PostingEdgeBlockHeal,
 			HealWorkers: s.index.Config.PostingEdgeHealWorkers,
 			// When an index in memory dumps its lists in the background; the

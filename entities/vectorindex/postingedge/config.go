@@ -31,8 +31,14 @@ const (
 	// and its limit.
 	DefaultEF = 20
 	// DefaultEFConstruction is the ef of the search an insert finds its edges
-	// with. MinimumEFConstruction is the number of edges a vector gets.
-	DefaultEFConstruction = 160
+	// with. MinimumEFConstruction is the number of edges a vector gets. 96,
+	// not the 160 of before, by the user's decision of 4 December: at 1M
+	// dbpedia (1 536d), the index in memory laid out by posting settles about
+	// 20 % sooner with it, and its recall at ef 160 and its loads at 0.95 and
+	// 0.99 stay within the bands of 160 (bench-report.md of
+	// feat/posting-edge-index). Of the posting-edge index alone: no other
+	// index type changes.
+	DefaultEFConstruction = 96
 	MinimumEFConstruction = 16
 	// RescoreLimitAuto asks the index for the rescore limit that fits the
 	// width of its codes. It is the default.
