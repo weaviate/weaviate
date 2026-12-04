@@ -211,7 +211,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 
 func TestProvider_UpdateRefVector(t *testing.T) {
 	logger, _ := test.NewNullLogger()
-	findObject := func(ctx context.Context, class string, id strfmt.UUID,
+	findObject := func(ctx context.Context, class, _ string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, tenant string,
 	) (*search.Result, error) {
 		return &search.Result{Vector: []float32{2, 4, 6}}, nil
@@ -685,7 +685,7 @@ func newSourcePropsTestClass(moduleName, targetVector string, sourceProperties a
 }
 
 func staticFindObject(targetVector string, oldProps map[string]any, oldVector models.Vector) modulecapabilities.FindObjectFn {
-	return func(ctx context.Context, className string, oid strfmt.UUID,
+	return func(ctx context.Context, className, _ string, oid strfmt.UUID,
 		props search.SelectProperties, adds additional.Properties, tenant string,
 	) (*search.Result, error) {
 		return &search.Result{
@@ -836,7 +836,7 @@ func TestBatchUpdateVector_MixedSkipAndRevectorize(t *testing.T) {
 		changedID:   {1, 1, 1},
 		unchangedID: {2, 2, 2},
 	}
-	findObject := func(ctx context.Context, className string, oid strfmt.UUID,
+	findObject := func(ctx context.Context, className, _ string, oid strfmt.UUID,
 		props search.SelectProperties, adds additional.Properties, tenant string,
 	) (*search.Result, error) {
 		return &search.Result{

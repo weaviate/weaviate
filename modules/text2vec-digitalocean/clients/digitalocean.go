@@ -128,6 +128,10 @@ func (c *Client) vectorize(ctx context.Context, input []string, cfg moduletools.
 	if err != nil {
 		return nil, nil, 0, errors.Wrap(err, "API key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Digitalocean-Api-Key", endpoint,
+		[]string{c.apiKey}, ent.DefaultBaseURL); err != nil {
+		return nil, nil, 0, err
+	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Set("Content-Type", "application/json")
 	if weaviateUUID := settings.WeaviateUUID(); weaviateUUID != "" {

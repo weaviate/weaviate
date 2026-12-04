@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/entities/backup"
-	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -52,10 +50,10 @@ var (
 // DedupeFeature names deduplicated backups in the license refusal and the startup warning.
 const DedupeFeature = "deduplicated backups"
 
-// DedupeEnabled reports the BACKUP_DEDUPE_ENABLED flag; startup folds it into the dedupe license.Mode.
-func DedupeEnabled() bool {
-	return entcfg.Enabled(os.Getenv("BACKUP_DEDUPE_ENABLED"))
-}
+// DedupeModeFunc reports the current dedupe license.Mode; called once per dedupeReplicas create request.
+type DedupeModeFunc func() license.Mode
+
+func dedupeOff() license.Mode { return license.FeatureOff }
 
 const (
 	errMsgHigherVersion = "unable to restore backup as it was produced by a higher version"
@@ -76,8 +74,8 @@ type Scheduler struct {
 	backupper  *coordinator
 	restorer   *coordinator
 	backends   BackupBackendProvider
-	// dedupeMode gates dedupeReplicas create requests; backupper.dedupePlanner is set only in FeatureLicensed.
-	dedupeMode license.Mode
+	// dedupeMode gates dedupeReplicas create requests; backupper.dedupePlanner is set only on licensed nodes.
+	dedupeMode DedupeModeFunc
 	// nil when dynamic DB users are not enabled.
 	userLister UserLister
 	// nil when RBAC is not enabled.
@@ -97,7 +95,7 @@ func NewScheduler(
 	authorizer authorization.Authorizer,
 	client client,
 	sourcer Selector,
-	dedupeMode license.Mode,
+	dedupeMode DedupeModeFunc,
 	dedupePlanner DedupePlanner,
 	userLister UserLister,
 	roleLister RoleLister,
@@ -109,6 +107,9 @@ func NewScheduler(
 	namespaces usecasesNamespaces.Exister,
 	logger logrus.FieldLogger,
 ) *Scheduler {
+	if dedupeMode == nil {
+		dedupeMode = dedupeOff
+	}
 	m := &Scheduler{
 		logger:            logger,
 		authorizer:        authorizer,
@@ -251,9 +252,9 @@ func (s *Scheduler) Backup(ctx context.Context, pr *models.Principal, req *Backu
 
 // dedupeGate refuses a dedupeReplicas create request unless this node runs the feature licensed and wired.
 func (s *Scheduler) dedupeGate() error {
-	switch s.dedupeMode {
+	switch s.dedupeMode() {
 	case license.FeatureOff:
-		return backup.NewErrUnprocessable(fmt.Errorf("dedupeReplicas is not enabled on this cluster; set BACKUP_DEDUPE_ENABLED=true or retry without the option"))
+		return backup.NewErrUnprocessable(fmt.Errorf("dedupeReplicas is not enabled on this cluster; set BACKUP_DEDUPE_ENABLED=true (runtime config: backup_dedupe_enabled) or retry without the option"))
 	case license.FeatureLicensed:
 		if s.backupper.dedupePlanner == nil {
 			return errDedupePlannerMissing

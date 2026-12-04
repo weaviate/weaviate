@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -917,4 +919,80 @@ func TestGetOneNodeStatusSendsTheLocalClassVersion(t *testing.T) {
 			require.Equal(t, tt.want, client.got.Load())
 		})
 	}
+}
+
+func TestNodeStatusScanDoesNotDeadlockAPendingCloseLockWriter(t *testing.T) {
+	repo, migrator, schemaGetter := newLazyLoadRepo(t, multiShardState(), withShardUnloader(newFakeShardUnloader()))
+	selector, ok := repo.nodeSelector.(*cluster.MockNodeSelector)
+	require.True(t, ok)
+	selector.EXPECT().ClusterHealthScore().Return(0).Maybe()
+	var deadlocked atomic.Bool
+	t.Cleanup(func() {
+		if !deadlocked.Load() {
+			require.NoError(t, repo.Shutdown(context.Background()))
+		}
+	})
+	class := newClassWithWarmProp("NodesCloseLock")
+	require.NoError(t, migrator.AddClass(testCtx(), class))
+	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
+	idx := repo.GetIndex(testCtx(), schema.ClassName(class.Class))
+	var names []string
+	require.NoError(t, idx.shards.Range(func(name string, _ ShardLike) error {
+		_, release, err := idx.GetShard(testCtx(), name)
+		release()
+		names = append(names, name)
+		return err
+	}))
+	slices.Sort(names)
+	require.Greater(t, len(names), 1)
+
+	idx.shardCreateLocks.Lock(names[0])
+	var unlock sync.Once
+	release := func() { unlock.Do(func() { idx.shardCreateLocks.Unlock(names[0]) }) }
+	defer release()
+	scanDone, writeDone := make(chan error, 1), make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		_, err := repo.LocalNodeStatus(testCtx(), "", "", verbosity.OutputVerbose)
+		scanDone <- err
+	}, idx.logger)
+	require.Eventually(t, func() bool {
+		return goroutineParkedIn("(*Index).nodeStatusShard(", "(*KeyRWLocker).RLock(")
+	}, 10*time.Second, time.Millisecond)
+	enterrors.GoWrapper(func() { writeDone <- idx.IncomingReinitShard(testCtx(), names[len(names)-1]) }, idx.logger)
+	require.Eventually(t, func() bool {
+		if idx.closeLock.TryRLock() {
+			idx.closeLock.RUnlock()
+			return false
+		}
+		return true
+	}, 10*time.Second, time.Millisecond)
+
+	release()
+	for name, done := range map[string]chan error{"scan": scanDone, "writer": writeDone} {
+		select {
+		case err := <-done:
+			require.NoError(t, err, name)
+		case <-time.After(10 * time.Second):
+			deadlocked.Store(true)
+			t.Fatalf("%s deadlocked on closeLock", name)
+		}
+	}
+}
+
+func goroutineParkedIn(frames ...string) bool {
+	buf := make([]byte, 1<<22)
+	n := runtime.Stack(buf, true)
+	for ; n == len(buf); n = runtime.Stack(buf, true) {
+		buf = make([]byte, 2*len(buf))
+	}
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		parked := true
+		for _, frame := range frames {
+			parked = parked && strings.Contains(g, frame)
+		}
+		if parked {
+			return true
+		}
+	}
+	return false
 }

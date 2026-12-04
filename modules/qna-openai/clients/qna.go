@@ -109,6 +109,11 @@ func (v *qna) Answer(ctx context.Context, text, question string, cfg moduletools
 	if err != nil {
 		return nil, errors.Wrapf(err, "OpenAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(settings.IsAzure()), oaiUrl,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(settings.IsAzure(), settings.ResourceName(), config.DefaultOpenAIBaseURL)...); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, settings.IsAzure()))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {
 		req.Header.Add("OpenAI-Organization", openAIOrganization)

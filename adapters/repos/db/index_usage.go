@@ -260,7 +260,11 @@ func (i *Index) usageForShard(ctx context.Context, shardName string, exactObject
 						err2 = fmt.Errorf("loaded lazy shard %s: %w", shardName, err2)
 					}
 				} else {
-					shardUsage, err2 = i.calculateUnloadedShardUsage(ctx, shardName, activeVectorConfigs, vectorConfigsFingerprint)
+					savedCount, ok := lazyShard.idleUnloadedCount()
+					if !ok {
+						savedCount = -1
+					}
+					shardUsage, err2 = i.calculateUnloadedShardUsage(ctx, shardName, activeVectorConfigs, vectorConfigsFingerprint, savedCount)
 					if err2 != nil {
 						err2 = fmt.Errorf("unloaded lazy shard %s: %w", shardName, err2)
 					}
@@ -277,7 +281,7 @@ func (i *Index) usageForShard(ctx context.Context, shardName string, exactObject
 			}
 		}
 	case models.TenantActivityStatusINACTIVE, models.TenantActivityStatusCOLD:
-		shardUsage, err2 = i.calculateUnloadedShardUsage(ctx, shardName, activeVectorConfigs, vectorConfigsFingerprint)
+		shardUsage, err2 = i.calculateUnloadedShardUsage(ctx, shardName, activeVectorConfigs, vectorConfigsFingerprint, -1)
 		if err2 != nil {
 			err2 = fmt.Errorf("inactive shard %s: %w", shardName, err2)
 		}
@@ -512,7 +516,9 @@ func unloadedVectorUsage(targetVector string, vectorConfig models.VectorConfig,
 // contain only active vectors — a dropped vector's entry carries a nil VectorIndexConfig —
 // and vectorConfigsFingerprint must be their [shardusage.VectorConfigsFingerprint]. The result
 // carries no tenant status: it is saved to disk and served when the tenant may have changed.
-func (i *Index) calculateUnloadedShardUsage(ctx context.Context, shardName string, vectorConfigs map[string]models.VectorConfig, vectorConfigsFingerprint string) (*types.ShardUsage, error) {
+// savedCount, unless -1, is the exact count an idle unload took before its teardown, whose
+// flushed segment gets the count sidecar the disk count reads only at the next load.
+func (i *Index) calculateUnloadedShardUsage(ctx context.Context, shardName string, vectorConfigs map[string]models.VectorConfig, vectorConfigsFingerprint string, savedCount int64) (*types.ShardUsage, error) {
 	if shardusage.ComputedUsageDataExists(i.path(), shardName) {
 		// usage has been pre-calculated and can be read from disk
 		saved, err := shardusage.LoadComputedUsageData(i.path(), shardName)
@@ -546,6 +552,9 @@ func (i *Index) calculateUnloadedShardUsage(ctx context.Context, shardName strin
 	objectUsage, err := shardusage.CalculateUnloadedObjectsMetrics(i.logger, i.path(), shardName, true)
 	if err != nil {
 		return nil, err
+	}
+	if savedCount >= 0 {
+		objectUsage.Count = savedCount
 	}
 
 	vectorMetrics, err := shardusage.CalculateUnloadedVectorsMetrics(lsmPath, directories)

@@ -201,7 +201,9 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 					m.db.config.LazyLoadShardSizeThresholdGB,
 				)
 				return lazyLoadShardEnabled
-			}(),
+			}() || m.db.config.wrapsShardsForUnloading(),
+			// A call, so it reads lazyLoadShardEnabled after the closure above sets it.
+			EagerShardLoads:                     func() bool { return m.db.config.wrapsShardsForUnloading() && !lazyLoadShardEnabled }(),
 			LazyLoadShardWarmupMinObjects:       m.db.config.LazyLoadShardWarmupMinObjects,
 			ForceFullReplicasSearch:             m.db.config.ForceFullReplicasSearch,
 			HaltForTransferTimeout:              m.db.config.HaltForTransferTimeout,
@@ -236,6 +238,7 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			MaintenanceModeEnabled:       m.db.config.MaintenanceModeEnabled,
 			AutoTenantActivation:         schema.AutoTenantActivationEnabled(class),
 			SelfRecoveryOrchestrator:     m.db.selfRecoveryOrchestrator,
+			ShardUnloader:                m.db.config.ShardUnloader,
 			ReplicationFSM:               m.db.replicationFSM,
 		},
 		// no backward-compatibility check required, since newly added classes will
@@ -1199,10 +1202,21 @@ func (m *Migrator) doInvertedReindex(ctx context.Context, taskNamesWithArgs map[
 	eg := enterrors.NewErrorGroupWrapper(m.logger)
 	eg.SetLimit(_NUMCPU)
 	for _, index := range m.db.indices {
+		indexTasks := reindexTasksFor(tasks, index.Config.ClassName.String())
+		if len(indexTasks) == 0 {
+			continue
+		}
 		index.forEachShardSkipRecovering(func(name string, shard ShardLike) error {
 			eg.Go(func() error {
+				// Pinned for the whole scan: a teardown waits for the pin instead of holding the wrapper's mutex the scan needs.
+				release, err := pinShard(shard, true)
+				if err != nil {
+					m.logInvertedReindexShard(shard).Errorf("failed pinning shard for reindexing: %v", err)
+					return errors.Wrapf(err, "failed reindexing shard '%s'", shard.ID())
+				}
+				defer release()
 				reindexer := NewShardInvertedReindexer(shard, m.logger)
-				for taskName, task := range tasks {
+				for taskName, task := range indexTasks {
 					reindexer.AddTask(task)
 					m.logInvertedReindexShard(shard).
 						WithField("task", taskName).
@@ -1258,6 +1272,14 @@ func (m *Migrator) doInvertedIndexMissingTextFilterable(ctx context.Context, tas
 				errgrpShards.Go(func() error {
 					m.logMissingFilterableShard(shard).
 						Info("starting filterable indexing on shard, this may take a while")
+
+					release, err := pinShard(shard, true)
+					if err != nil {
+						m.logMissingFilterableShard(shard).Errorf("failed pinning shard for filterable indexing: %v", err)
+						return errors.Wrapf(err, "failed filterable indexing for shard '%s' of index '%s'",
+							shard.ID(), index.ID())
+					}
+					defer release()
 
 					reindexer := NewShardInvertedReindexer(shard, m.logger)
 					reindexer.AddTask(task)

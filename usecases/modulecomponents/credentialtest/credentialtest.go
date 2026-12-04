@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +26,18 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
+
+// AllowBaseURL adds baseURL to modulecomponents.AllowedBaseURLsEnv for the rest
+// of the test, so the server's key may reach a fake provider.
+func AllowBaseURL(t *testing.T, baseURL string) {
+	t.Helper()
+	if listed := os.Getenv(modulecomponents.AllowedBaseURLsEnv); listed != "" {
+		baseURL = listed + "," + baseURL
+	}
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, baseURL)
+}
 
 // Server is a TLS test server that records every request it receives and
 // answers each one with the JSON encoding of a fixed response.

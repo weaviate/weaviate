@@ -52,7 +52,7 @@ func newFilesystemScheduler(t *testing.T, authorizer *mocks.FakeAuthorizer, sele
 	nodes := ubak.NewMockNodeResolver(t)
 	nodes.EXPECT().NodeCount().Return(1).Maybe()
 	logger, logs := test.NewNullLogger()
-	return ubak.NewScheduler(authorizer, nil, selector, license.FeatureOff, nil, nil, nil, backends, nodes, nil, nil, nil, nil, logger), logs
+	return ubak.NewScheduler(authorizer, nil, selector, func() license.Mode { return license.FeatureOff }, nil, nil, nil, backends, nodes, nil, nil, nil, nil, logger), logs
 }
 
 // A create whose path leaves the backup root is refused before any node is asked to write.

@@ -80,9 +80,10 @@ type embeddingsErrorResponse struct {
 }
 
 type Client struct {
-	apiKey     string
-	httpClient *http.Client
-	logger     logrus.FieldLogger
+	apiKey         string
+	defaultBaseURL string
+	httpClient     *http.Client
+	logger         logrus.FieldLogger
 }
 
 type Settings struct {
@@ -92,11 +93,12 @@ type Settings struct {
 	Truncate  *string
 }
 
-func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *Client {
+func New(apiKey, defaultBaseURL string, timeout time.Duration, logger logrus.FieldLogger) *Client {
 	return &Client{
-		apiKey:     apiKey,
-		httpClient: modulecomponents.NewBaseHttpClient(timeout),
-		logger:     logger,
+		apiKey:         apiKey,
+		defaultBaseURL: defaultBaseURL,
+		httpClient:     modulecomponents.NewBaseHttpClient(timeout),
+		logger:         logger,
 	}
 }
 
@@ -120,6 +122,9 @@ func (c *Client) Vectorize(ctx context.Context,
 	apiKey, err := c.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Nvidia API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Nvidia-Api-Key", url, []string{c.apiKey}, c.defaultBaseURL); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Accept", "application/json")
