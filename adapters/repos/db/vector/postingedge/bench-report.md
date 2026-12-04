@@ -1786,6 +1786,55 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 - **El cambio falla** si cambia una sola respuesta, si se pierde un vector o si el heap no baja.
 - Lo demás se da como cifras.
 
+### El cambio de modo, escrito y verificado (anotado a las 20:20, antes de su medida)
+
+Informe del subagente: `memedges-diag/agent-report-switch.md`. La rama es `feat/posting-edge-byposting`, en `2b574410fc`, local.
+
+**Lo construido:**
+- **El cambio** (`switchToRows`, `persistent_switch.go:88` y `grow_switch.go`), con la secuencia y los rechazos del diseño.
+- **El lector de filas** acepta los dos formatos de distancias (`growDecodeDists`, `grow.go:3574`).
+- **El formato 3** (`grow.go:128`) lleva en su comentario la nota del usuario: un binario anterior no puede abrir el índice, y es una decisión de producto para la integración.
+- **Un índice cambiado reabre como filas,** sin reparar nada.
+- **Los ajustes del volcado:**
+  - `DumpInsertsPercent` y `DumpSeconds`, 5 % y 60 s por defecto;
+  - las variables `POSTINGEDGE_DUMP_INSERTS_PERCENT` y `POSTINGEDGE_DUMP_SECONDS`; un valor no válido para el arranque;
+  - la línea de arranque `postingedge_dump` dice la regla en uso.
+
+**Lo añadido al diseño:**
+- **los lotes de inserts esperan durante el cambio,** porque un plan hecho en RAM podría aplicarse ya en filas;
+- se rechaza el cambio con una pasada de limpieza en marcha;
+- al pasar a filas se repone el presupuesto de lo que espera, que en RAM vale 0.
+
+**Los defectos, cada uno con su test rojo primero:**
+
+| defecto | rojo | arreglo |
+|---|---|---|
+| el lector de filas fallaba con las distancias del volcado | `f2f361d257` | `a77d8d939a` |
+| la regla del 5 % no contaba los inserts hechos antes de la primera comprobación del bucle | `03446feb04` | `69a3078495` |
+| una carrera de datos en la cuenta de postings cambiados, entre el volcado de fondo y el de una copia o un cambio (existía desde el volcado; ahora es atómica) | `8f47e47c88` | `9dd9d22802` |
+| reintentar un cambio interrumpido tras abrir el bucket de pendientes fallaba | `616ef01c5a` | `2b574410fc` |
+
+- El segundo y el tercero estaban ya en el binario m7.
+- **El segundo** pudo retrasar hasta 1 s de inserts el primer volcado por el 5 % en las medidas A+B y C.
+- **El tercero** no se dio en ellas, porque nunca corrieron dos volcados a la vez.
+- No cambian sus conclusiones.
+
+**La verificación:**
+- el paquete con `-race` en verde (194.5 s, 0 carreras);
+- los linters limpios, también en los ficheros del servidor;
+- los tests de `usecases/config`, en verde;
+- la integración: solo falla `NamedVectors`, por diseño, como antes.
+
+**El humo a 30k,** con la invocación exacta:
+- el cambio tarda 0.002 s, con un giro de 0.29 ms;
+- 0 de las 1 000 respuestas cambian;
+- el heap pasa de 124.1 a 108.4 MB; a 30k los códigos de ruta ocupan 85 MB por el hueco de doc ids.
+- **Lo que no prueba:** el volcado final no tenía nada que escribir, porque el de fondo ya lo había hecho. El volcado final con trabajo lo cubren los tests.
+
+**El binario:** `postingedge-mem-m8.test`, de `2b574410fc` con el árbol limpio.
+
+**La invocación:** `m1m-run.sh m1m-switch switch postingedge-mem-m8.test <árbol> PE_EFC=96`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
