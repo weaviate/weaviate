@@ -32,9 +32,9 @@ property while the class stays open for reads and writes. The typical
 journeys it unlocks:
 
 - Change a text property's tokenization (`word` → `trigram`, etc.)
-  with no downtime — the searchable and filterable indexes are both
-  rebuilt into a new generation, each tenant switches to it once its
-  build is done, and the class's `tokenization` field and live
+  with no downtime — the searchable index, and the filterable one where
+  the property has it, are rebuilt into a new generation, each tenant
+  switches to it once its build is done, and the class's `tokenization` field and live
   generation are written when every tenant has switched.
 - Add a missing inverted index after the fact: `enable-filterable`,
   `enable-searchable`, `enable-rangeable`.
@@ -47,7 +47,7 @@ journeys it unlocks:
   Tenants already switched keep their new index, which can leave the
   collection partly migrated (§8, §11).
 
-All nine migration types are generation runs: they build a new
+All ten migration types are generation runs: they build a new
 generation of the index and switch tenant by tenant. The whole feature
 is built on three substrates:
 
@@ -176,13 +176,14 @@ Response shapes (PUT / rebuild / cancel):
   tokenization to add one first"). Also a submit that names a tenant that
   is not `HOT`, or on a collection with no shards (§4.2).
 - `404 Not Found` — class or property doesn't exist.
-- `409 Conflict` — five distinct meanings. On PUT / rebuild, an in-flight
+- `409 Conflict` — six distinct meanings. On PUT / rebuild, an in-flight
   task already touches this property; the error names the offending task
   ID unless another submit won the race. On PUT / rebuild, a replica
   movement is in flight on the collection. On PUT / rebuild, a partial run
   stands on the property (§8); the error names the resubmit that finishes it.
   On PUT / rebuild, the collection was deleted between the request and the
-  apply. On cancel, either arm can refuse. The pre-flight refuses a status this
+  apply. On PUT / rebuild, the property's indexes changed between the
+  request and the apply; retry. On cancel, either arm can refuse. The pre-flight refuses a status this
   build does not recognize and names the task ID and that status. The
   apply refuses a target that reached such a status or a terminal one
   after that read, and names no status, since it cannot tell which. Neither refusal cancelled anything, but the
@@ -342,7 +343,7 @@ surfaces** — keep the distinction in mind reading top-to-bottom:
   - `FINISHED`: the flip landed (full run) or every node acked (scoped
     run).
 
-  All nine migration types take this path, `repair-*` and
+  All ten migration types take this path, `repair-*` and
   `rebuild-searchable` included: they build a new generation and switch
   per tenant like the rest. `FINISHED` is not the signal that the class
   serves the new generation for a full run, because its task is removed
@@ -406,7 +407,7 @@ preceding a transition on the per-task field. Annotations
                                   │ SWAPPING        │ ← TaskStatus
                                   └────────┬────────┘
                        Each node with units acks once its views serve
-                       the run's generation for every shard it builds
+                       the run's generation for every shard it holds a unit for
         ┌──────────────────────────────────▼─────────────────────────────┐
         │  Provider.OnTaskCompleted (full runs only)                    │
         │   proposes one TYPE_REINDEX_FLIP per property: Live = G and   │
@@ -911,7 +912,7 @@ repair-filterable
 rebuild-searchable
 ```
 
-All nine take the preparation barrier and the per-tenant switch. The six
+All ten take the preparation barrier and the per-tenant switch. The seven
 semantic ones also write their target settings at the flip of a full run.
 The analyzer overlay lets a from-scratch build see a property whose
 schema flag is still false (`MigrationStrategy.AnalyzerOverlay`), and
@@ -1069,6 +1070,8 @@ Its order is fixed, because a crash can interrupt it anywhere:
    `PENDING` in its own log**. It is staged: live writes reach it.
 2. **Record the start.** The unit proposes its start and waits until this
    node applied it. From then on a refresh keeps the folder as it is.
+   A relaunch then resets a build that may hold an earlier attempt's
+   scan, so the new scan never stacks on it.
 3. **Wait for old writers.** The scan starts only when no write that
    loaded a view without the build still runs.
 4. **Scan.** Every object is scanned into a **scratch bucket**
@@ -1212,7 +1215,8 @@ filters and by searches that name the property over GraphQL or gRPC. The
 class flag that declares it (and the class tokenization) is written only
 at the flip, after the last tenant. Until then, keyword or hybrid
 searches that name no property skip the index, and the REST search API
-refuses it, because both read that flag.
+refuses a search naming the property (searchable) or an IsNull filter
+on it (filterable), because both read that flag.
 
 **Tenants created during a run.** A tenant created while a full run is
 running starts switched, because it holds no data to build. It stays
@@ -1718,7 +1722,7 @@ fixture API: `SetupClass`, `SetupClassWithConfig`, `ImportObjects`,
 
 - Generation harness — `reindex_generation_harness_test.go` runs the real
   schema and task FSMs, scheduler, provider and DB on every node over an
-  in-process log. `reindex_generation_runs_test.go`: each of the nine
+  in-process log. `reindex_generation_runs_test.go`: each of the ten
   types on 3 nodes at RF 3, takeover, cancel, born-switched tenants,
   deletes and updates during a build, single-tenant runs, the empty
   takeover, index-off, and reload after a snapshot install.

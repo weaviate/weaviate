@@ -139,7 +139,7 @@ func (p *ReindexProvider) runGenerationUnit(ctx context.Context, task *distribut
 	return nil
 }
 
-// Waits until this node applied the start, so the next refresh keeps the folder instead of emptying it.
+// Waits until this node applied the start, so the next refresh keeps the folder; a relaunch then resets a build it did not scan.
 func (p *ReindexProvider) recordUnitStarted(ctx context.Context, task *distributedtask.Task, shard *Shard,
 	u *distributedtask.Unit,
 ) error {

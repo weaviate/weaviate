@@ -172,10 +172,6 @@ var sidecarRoleWords = schema.SidecarRoleWords
 // mainBucketName. "__" alone isn't enough: property names may contain "__"
 // too, so "property_a__b" is "a__b"'s own main bucket, not a sidecar of "a"
 // — the trailing role word decides instead.
-//
-// Still too weak: a property named "a__<word>_<role>" (or "a___del") reads as
-// a sidecar of "a" on all three index types, so sweeping "a" deletes that
-// property's live bucket. weaviate/weaviate#12621
 func isSidecarDirOf(name, mainBucketName string) bool {
 	if name == mainBucketName+lsmkv.ReplacedBucketDirSuffix {
 		return true

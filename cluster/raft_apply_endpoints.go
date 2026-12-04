@@ -132,7 +132,8 @@ func (s *Raft) AddProperty(ctx context.Context, class string, props ...*models.P
 // schema handlers. The cluster-side MutationGuard at apply time blocks
 // updates while a reindex on the same (collection, property) runs
 // (STARTED, PREPARING or SWAPPING), or while a failed or cancelled run
-// left it partly switched.
+// left it partly switched, unless the update turns off an index type
+// that run built.
 func (s *Raft) UpdateProperty(ctx context.Context, class string, property *models.Property, fields ...string) (uint64, error) {
 	if class == "" || property == nil {
 		return 0, fmt.Errorf("empty property or empty class name: %w", schema.ErrBadRequest)

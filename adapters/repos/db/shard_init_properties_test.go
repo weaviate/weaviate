@@ -133,7 +133,6 @@ func TestIsSidecarDirOfRejectsOtherPropertiesBuckets(t *testing.T) {
 			name: "the dir a crashed bucket replacement left behind",
 			dir:  main + lsmkv.ReplacedBucketDirSuffix, want: true,
 		},
-		// weaviate/weaviate#12621: sweeping "category" deletes this property's own main bucket.
 		{name: "a property whose name ends in a role word", dir: main + "__ingest", want: true},
 	}
 

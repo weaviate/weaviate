@@ -713,7 +713,7 @@ func (s *Shard) analyzeForBuild(b *stagedBuild, obj *storobj.Object) ([]inverted
 
 const reindexBuildSuffix = ".build"
 
-// started runs before the scan, so a unit records its start only over an emptied folder. The scan
+// started runs before the scan; after it, a relaunch resets builds that may hold an earlier attempt's scan. The scan
 // waits until no write that loaded a view without the builds still runs.
 func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, prop string,
 	started func(context.Context) error,

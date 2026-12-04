@@ -267,8 +267,7 @@ type Config struct {
 	ReplicaMovementEnabled bool `json:"replica_movement_enabled" yaml:"replica_movement_enabled"`
 
 	// RuntimeReindexEnabled gates runtime reindex (RUNTIME_REINDEX_ENABLED),
-	// off by default. With it off, new reindex submissions are refused and
-	// the backup path performs no reindex check.
+	// off by default. With it off, new reindex submissions are refused.
 	RuntimeReindexEnabled bool `json:"runtime_reindex_enabled" yaml:"runtime_reindex_enabled"`
 
 	// TenantActivityReadLogLevel is 'debug' by default as every single READ

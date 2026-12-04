@@ -625,9 +625,8 @@ func TestMultiScheduler_OnGroupCompletedFiresPerNodeOnlyForLocalUnits(t *testing
 // https://github.com/weaviate/0-weaviate-issues/issues/214 Gap A: with the post-completion ack recorder
 // wired, MarkDistributedTaskFinalized (and therefore OnTaskCompleted's
 // cluster-wide schema flip) must NOT commit until every node with local
-// units has recorded a success ack. A node that crashed before acking,
-// or whose OnGroupCompleted failed, keeps the task in SWAPPING until it
-// records a success ack.
+// units has recorded a success ack. A node that crashed before acking
+// keeps the task in SWAPPING until it records a success ack.
 func TestMultiScheduler_AckBarrier_BlocksFinalizeUntilEveryNodeAcks(t *testing.T) {
 	defer leaktest.Check(t)()
 
