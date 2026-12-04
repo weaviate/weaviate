@@ -522,11 +522,11 @@ func TestReindexShardViewLoadSweep(t *testing.T) {
 			name: "a staged build keeps its folder, not its scratch",
 			prepare: func(f *viewFixture, lsm string) {
 				f.tasks.set(stagedTask("a"))
-				for _, dir := range []string{gen1Title, gen1Title + ".build"} {
+				for _, dir := range []string{gen1Title, gen1Title + reindexBuildSuffix} {
 					require.NoError(f.t, os.Mkdir(filepath.Join(lsm, dir), 0o755))
 				}
 			},
-			gone: []string{gen1Title + ".build"}, kept: []string{plainTitle, gen1Title, otherPlain}, hello: 5, others: 7,
+			gone: []string{gen1Title + reindexBuildSuffix}, kept: []string{plainTitle, gen1Title, otherPlain}, hello: 5, others: 7,
 		},
 		{
 			name: "unnamed generations and sidecars of a class property, not other folders",
