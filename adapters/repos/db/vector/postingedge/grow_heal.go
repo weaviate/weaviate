@@ -659,6 +659,8 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		return errors.Wrap(ErrNotSupported, "healing by blocks of an index whose postings carry their halo")
 	case g.frozen:
 		return errors.New("the index was laid out again to be searched: it does not grow, nor heal")
+	case g.mem != nil && g.mem.byPosting:
+		return errors.New("the index in memory is laid out by posting: the healing by blocks reads and writes it by doc id")
 	}
 	h := &growHeal{
 		g: g, cfg: *cfg,

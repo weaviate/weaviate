@@ -659,6 +659,60 @@ func sizeOnDisk(dir string) (int64, error) {
 // it; nothing for the postings that are retired; a page for every doc it
 // holds; no list, and no code, for a doc it does not hold; no list longer
 // than the meta allows. An index with its edges in rows has nothing to check.
+// checkBlocks checks the index in memory laid out by posting, past what
+// checkMem checks of every layout: the arrays of every block of a length of
+// its members, no block for a retired posting, every live doc in the block
+// of its posting at its place, with no more edges than a list holds, and no
+// doc that is not live in a block.
+func (g *growIndex) checkBlocks() error {
+	m := g.mem
+	words := m.codeWords
+	inBlocks := 0
+	for p, b := range m.blocks {
+		if b == nil {
+			continue
+		}
+		if p >= len(g.retired) || g.retired[p] {
+			return errors.Errorf("posting %d is retired and has a block of %d members", p, b.len())
+		}
+		n := b.len()
+		if len(b.codes) != n*words || len(b.deg) != n || len(b.edges) != n*memDegree || len(b.dists) != n*memDegree {
+			return errors.Errorf("the block of posting %d has %d members, %d words of codes, %d degrees, %d and %d places "+
+				"of edges and distances", p, n, len(b.codes), len(b.deg), len(b.edges), len(b.dists))
+		}
+		if cap(b.docIDs)%memBlockStep != 0 {
+			return errors.Errorf("the block of posting %d has room for %d members, not a step of %d", p, cap(b.docIDs),
+				memBlockStep)
+		}
+		for i, docID := range b.docIDs {
+			if int(docID) >= len(m.place) || int(m.place[docID]) != i {
+				return errors.Errorf("doc %d is member %d of the block of posting %d, and its place says otherwise", docID, i, p)
+			}
+			if int(docID) >= len(g.live) || !g.live[docID] || g.st.side.postingOf[docID] != uint32(p) {
+				return errors.Errorf("doc %d is in the block of posting %d, and the index does not hold it there", docID, p)
+			}
+			if int(b.deg[i]) > g.meta.Neighbors {
+				return errors.Errorf("doc %d has %d edges in memory, a list holds %d", docID, b.deg[i], g.meta.Neighbors)
+			}
+		}
+		inBlocks += n
+	}
+	live := 0
+	for docID, held := range g.live {
+		if !held {
+			continue
+		}
+		live++
+		if b, _ := m.where(uint32(docID)); b == nil {
+			return errors.Errorf("doc %d is live and in no block in memory", docID)
+		}
+	}
+	if inBlocks != live {
+		return errors.Errorf("the blocks hold %d members, the index %d live vectors", inBlocks, live)
+	}
+	return nil
+}
+
 func (g *growIndex) checkMem() error {
 	m := g.mem
 	if m == nil {
@@ -693,6 +747,9 @@ func (g *growIndex) checkMem() error {
 				return errors.Errorf("doc %d has another scan code in memory than in the row of posting %d", docID, p)
 			}
 		}
+	}
+	if m.byPosting {
+		return g.checkBlocks()
 	}
 	for docID, live := range g.live {
 		edges, dists := m.list(uint32(docID))

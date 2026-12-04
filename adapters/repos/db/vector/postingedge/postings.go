@@ -107,11 +107,20 @@ type posting struct {
 	// byDocID tells that the posting comes from an index keyed by doc id:
 	// its edges hold doc ids, and a member's key is its doc id.
 	byDocID bool
+	// deg, when set, has the edges laid out memDegree a member, the edges of
+	// member i the first deg[i] of edges[i*memDegree:], and edgeStart unused:
+	// a posting of the index in memory laid out by posting, read in place
+	// (memBlock).
+	deg []uint8
 }
 
 // edgesOf returns the endpoint keys of the edges leaving member i: slots, or
 // doc ids in an index keyed by doc id.
 func (p *posting) edgesOf(i int) []uint32 {
+	if p.deg != nil {
+		from := i * memDegree
+		return p.edges[from : from+int(p.deg[i])]
+	}
 	base := p.edgeStart[0]
 	return p.edges[p.edgeStart[i]-base : p.edgeStart[i+1]-base]
 }

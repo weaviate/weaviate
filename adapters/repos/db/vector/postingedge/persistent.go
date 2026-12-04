@@ -400,6 +400,10 @@ type PersistentConfig struct {
 	// meet no brake. resumeHeal ends the pause. For the experiments and the
 	// tests only.
 	healPaused bool
+	// memPages keeps an index in memory that does not heal by blocks by doc
+	// id, in pages, as before its layout by posting (growOpen.memPages): for
+	// the tests, which compare the two.
+	memPages bool
 }
 
 func (c *PersistentConfig) validate() error {
@@ -627,6 +631,7 @@ func (p *Persistent) growOpen() growOpen {
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
 		heal:          p.cfg.blockHeal,
+		memPages:      p.cfg.memPages,
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,

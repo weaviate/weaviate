@@ -746,9 +746,21 @@ func (p *growPlan) keep(q uint32, dp *diskPosting) {
 		p.kept = append(p.kept, growKept{})
 	}
 	kept := &p.kept[at]
-	kept.docIDs = append(kept.docIDs[:0], dp.docIDs...)
-	kept.edgeStart = append(kept.edgeStart[:0], dp.edgeStart...)
-	kept.edges = append(kept.edges[:0], dp.edges...)
+	if dp.post.deg != nil {
+		// A posting of an index laid out by posting, read in place: its edges
+		// are memDegree a member, and kept as every other posting's are.
+		post := &dp.post
+		kept.docIDs = append(kept.docIDs[:0], post.docIDs...)
+		kept.edgeStart, kept.edges = append(kept.edgeStart[:0], 0), kept.edges[:0]
+		for i := range post.docIDs {
+			kept.edges = append(kept.edges, post.edgesOf(i)...)
+			kept.edgeStart = append(kept.edgeStart, uint32(len(kept.edges)))
+		}
+	} else {
+		kept.docIDs = append(kept.docIDs[:0], dp.docIDs...)
+		kept.edgeStart = append(kept.edgeStart[:0], dp.edgeStart...)
+		kept.edges = append(kept.edges[:0], dp.edges...)
+	}
 	p.keptAt[q] = at
 	if p.wantHalo && q == p.haloOf {
 		p.halo.copyFrom(&dp.halo)
@@ -939,6 +951,11 @@ type growOpen struct {
 	// them, and its vectors are not recent. Without them every vector of such
 	// an index opens recent, with no list, for its healing to build.
 	baseEdges *growBaseEdges
+	// memPages keeps the index in memory by doc id, in pages, as before the
+	// layout by posting, also where it does not heal by blocks: for the
+	// tests, which compare the two. An index that heals keeps the pages
+	// anyway (openMem).
+	memPages bool
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -1627,7 +1644,9 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	// postings, with the index held for writing.
 	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
 	if meta.MemEdges {
-		if err := g.openMem(side, opts.baseEdges); err != nil {
+		// Laid out by posting unless it heals by blocks: the healing writes
+		// the lists next to the searches, and keeps the pages by doc id.
+		if err := g.openMem(side, opts.baseEdges, opts.heal == nil && !opts.memPages); err != nil {
 			return nil, err
 		}
 	}
@@ -3374,10 +3393,13 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 		g.stats.SplitRowsW.add(len(values), bytes)
 	}
 	if g.mem != nil {
-		// The members of the halves, in the order of their rows. Their lists
-		// and codes are by doc id, and stay where they are.
+		// The members of the halves, in the order of their rows. In pages,
+		// their lists and codes are by doc id, and stay where they are; by
+		// posting, they are copied into the blocks of the halves.
 		for c := range uint32(2) {
-			g.mem.setMembers(first+c, halfIDs[c])
+			if err := g.mem.splitMembers(p, first+c, halfIDs[c]); err != nil {
+				return err
+			}
 		}
 		g.mem.retire(p)
 	}

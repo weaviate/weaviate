@@ -116,14 +116,15 @@ func TestMemEdgesPages(t *testing.T) {
 	assert.Equal(t, []uint64{0, 0, 0}, m.code(5))
 
 	// The members, in the order of the row.
-	m.addMember(3, 9)
-	m.addMember(3, 4)
-	m.addMember(3, 11)
+	require.NoError(t, m.arrive(3, 9, []uint64{9, 9, 9}))
+	require.NoError(t, m.arrive(3, 4, []uint64{4, 4, 4}))
+	require.NoError(t, m.arrive(3, 11, []uint64{11, 11, 11}))
 	assert.Equal(t, []uint32{9, 4, 11}, m.membersOf(3))
+	assert.Equal(t, []uint64{4, 4, 4}, m.code(4))
 	m.removeMember(3, 4)
 	assert.Equal(t, []uint32{9, 11}, m.membersOf(3))
 	m.setMembers(7, []uint64{2, 1})
-	m.moveMembers(7, 3, []uint64{2, 1})
+	require.NoError(t, m.moveMembers(7, 3, []uint64{2, 1}))
 	assert.Equal(t, []uint32{9, 11, 2, 1}, m.membersOf(3))
 	assert.Empty(t, m.membersOf(7))
 	m.retire(3)
@@ -133,6 +134,112 @@ func TestMemEdgesPages(t *testing.T) {
 	assert.Equal(t, 1, heap.Pages)
 	assert.EqualValues(t, memListBytes, heap.ListBytes)
 	assert.EqualValues(t, memPageSlots*8*words, heap.CodeBytes)
+}
+
+// The index in memory laid out by posting (memBlock): what the pages do by doc
+// id, the blocks do by posting, with a doc found by its posting and its place
+// in the block; a split and a merge copy the members that move, a member taken
+// out moves those after it up, and a search reads a block as it is.
+func TestMemEdgesBlocks(t *testing.T) {
+	t.Parallel()
+	const words = 3
+	postingOf := make([]uint32, 40)
+	for i := range postingOf {
+		postingOf[i] = unplaced
+	}
+	m := newMemBlocks(20, words, func() []uint32 { return postingOf })
+	code := func(docID uint64) []uint64 { return []uint64{docID, docID + 100, docID + 200} }
+	arrive := func(p uint32, docIDs ...uint64) {
+		for _, docID := range docIDs {
+			require.NoError(t, m.arrive(p, uint32(docID), code(docID)))
+			postingOf[docID] = p
+		}
+	}
+	// Nothing for a doc in no block.
+	edges, dists := m.list(5)
+	assert.Nil(t, edges)
+	assert.Nil(t, dists)
+	assert.Zero(t, m.degree(5))
+	require.Error(t, m.setIn(2, 5, []uint32{1}, []float32{1}), "a doc in no block has no list")
+
+	// Past the step of the capacity, and past the places it has room for.
+	var docs []uint64
+	for d := range uint64(memBlockStep + 3) {
+		docs = append(docs, d)
+	}
+	arrive(2, docs...)
+	require.Equal(t, 2*memBlockStep, cap(m.block(2).docIDs), "the capacity grows by steps")
+	require.Len(t, m.place, memBlockStep+3)
+	for _, d := range docs {
+		require.NoError(t, m.set(uint32(d), []uint32{uint32(d) + 1, uint32(d) + 2}, []float32{float32(d), 0.5}))
+	}
+	// The arrival gives its list by its posting, before the map has it.
+	require.NoError(t, m.arrive(2, 36, code(36)))
+	require.NoError(t, m.setIn(2, 36, []uint32{1}, []float32{0.25}))
+	require.Error(t, m.set(36, []uint32{1}, []float32{0.25}), "not in the map yet")
+	postingOf[36] = 2
+	edges, dists = m.list(36)
+	assert.Equal(t, []uint32{1}, edges)
+	assert.Equal(t, []float32{0.25}, dists)
+	require.Error(t, m.setIn(2, 7, make([]uint32, memDegree+1), make([]float32, memDegree+1)), "a list holds memDegree")
+	require.Error(t, m.setIn(2, 7, []uint32{1}, nil), "an edge needs its distance")
+	assert.Equal(t, code(7), m.code(7))
+
+	// The view of the search is the block itself.
+	var post posting
+	require.NoError(t, m.view(2, len(docs)+1, &post))
+	require.Error(t, m.view(2, 3, &post), "the size the index counts")
+	require.NoError(t, m.view(2, len(docs)+1, &post))
+	assert.Same(t, &m.block(2).docIDs[0], &post.docIDs[0], "no copy")
+	assert.Equal(t, []uint32{8, 9}, post.edgesOf(7))
+	assert.Equal(t, code(7), post.codes[7*words:8*words])
+
+	// A member taken out: those after it move up a place, in the order of
+	// the row.
+	m.clear(4)
+	m.removeMember(2, 4)
+	postingOf[4] = unplaced
+	assert.Nil(t, m.code(4))
+	edges, _ = m.list(5)
+	assert.Equal(t, []uint32{6, 7}, edges)
+	assert.Equal(t, code(5), m.code(5))
+	assert.Equal(t, []uint32{0, 1, 2, 3, 5}, m.membersOf(2)[:5])
+
+	// A split: the halves get copies of the members, by their row.
+	half := [2][]uint64{{0, 2, 36}, {1, 3, 5}}
+	for c, ids := range half {
+		require.NoError(t, m.splitMembers(2, 10+uint32(c), ids))
+	}
+	m.retire(2)
+	for c, ids := range half {
+		for _, d := range ids {
+			postingOf[d] = 10 + uint32(c)
+		}
+	}
+	assert.Equal(t, []uint32{0, 2, 36}, m.membersOf(10))
+	assert.Equal(t, []uint32{1, 3, 5}, m.membersOf(11))
+	edges, dists = m.list(3)
+	assert.Equal(t, []uint32{4, 5}, edges)
+	assert.Equal(t, []float32{3, 0.5}, dists)
+	assert.Equal(t, code(36), m.code(36))
+	require.Error(t, m.splitMembers(2, 12, []uint64{0}), "a retired posting has no member")
+
+	// A merge: the members of 10 go last in 11, with their codes and lists.
+	require.NoError(t, m.moveMembers(10, 11, []uint64{0, 2, 36}))
+	for _, d := range []uint64{0, 2, 36} {
+		postingOf[d] = 11
+	}
+	assert.Equal(t, []uint32{1, 3, 5, 0, 2, 36}, m.membersOf(11))
+	assert.Empty(t, m.membersOf(10))
+	edges, _ = m.list(36)
+	assert.Equal(t, []uint32{1}, edges)
+	assert.Equal(t, code(2), m.code(2))
+
+	heap := m.heap()
+	assert.True(t, heap.ByPosting)
+	assert.Equal(t, 1, heap.Blocks)
+	assert.EqualValues(t, 6, heap.Members)
+	assert.EqualValues(t, memBlockStep, heap.BlockRoom)
 }
 
 // memArms are the indexes the tests of equivalence grow side by side: the

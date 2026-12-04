@@ -868,6 +868,14 @@ func (c *growClean) join(p, target uint32) error {
 			return err
 		}
 	}
+	if g.mem != nil {
+		// In memory the members move: in pages their lists stay where they
+		// are; by posting, they are copied with their codes into the block of
+		// target, before p is retired and its block with it.
+		if err := g.mem.moveMembers(p, target, c.dp.docIDs); err != nil {
+			return err
+		}
+	}
 	// What waited of p has its distances written and leaves with its row.
 	if err := g.retirePosting(p); err != nil {
 		return err
@@ -876,10 +884,7 @@ func (c *growClean) join(p, target uint32) error {
 	if err := g.postings.SetAdd(diskKey(target, diskBlockMembers), members); err != nil {
 		return errors.Wrapf(err, "write the members of posting %d", target)
 	}
-	if g.mem != nil {
-		// In memory the lists stay where they are: the members move.
-		g.mem.moveMembers(p, target, c.dp.docIDs)
-	} else {
+	if g.mem == nil {
 		if err := g.rewriteRow(target, old, intoIDs, intoLists); err != nil {
 			return err
 		}

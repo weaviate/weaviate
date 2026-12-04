@@ -538,6 +538,12 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 // cut, whose estimates are in sc.memberDist.
 func (sc *searchScratch) collectEndpoints(postingOf []uint32, post *posting, cut float32) {
 	sc.unscored = sc.unscored[:0]
+	if post.deg != nil {
+		// A posting laid out by posting, read in place: its edges memDegree a
+		// member, walked in the order of the members, as below.
+		sc.collectStrided(postingOf, post, cut)
+		return
+	}
 	skip := sc.skipEndpoints
 	for i, dist := range sc.memberDist {
 		// Not within the cut: beyond it, or a deleted member, whose
@@ -546,6 +552,28 @@ func (sc *searchScratch) collectEndpoints(postingOf []uint32, post *posting, cut
 			continue
 		}
 		for _, endpoint := range post.edgesOf(i) {
+			if skip != nil && skip[endpoint] {
+				continue
+			}
+			if sc.loaded[postingOf[endpoint]] || sc.endpoints.CheckAndVisit(uint64(endpoint)) {
+				continue
+			}
+			sc.unscored = append(sc.unscored, endpoint)
+		}
+	}
+}
+
+// collectStrided is collectEndpoints over a posting whose edges are laid out
+// memDegree a member (posting.deg): the same endpoints, in the same order.
+func (sc *searchScratch) collectStrided(postingOf []uint32, post *posting, cut float32) {
+	skip := sc.skipEndpoints
+	edges, deg := post.edges, post.deg
+	for i, dist := range sc.memberDist {
+		if !(dist <= cut) {
+			continue
+		}
+		from := i * memDegree
+		for _, endpoint := range edges[from : from+int(deg[i])] {
 			if skip != nil && skip[endpoint] {
 				continue
 			}
