@@ -723,6 +723,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		MetadataOnlyVoters:          appState.ServerConfig.Config.Raft.MetadataOnlyVoters,
 		EnableOneNodeRecovery:       appState.ServerConfig.Config.Raft.EnableOneNodeRecovery,
 		ForceOneNodeRecovery:        appState.ServerConfig.Config.Raft.ForceOneNodeRecovery,
+		RaftAuthSecret:              appState.ServerConfig.Config.Raft.AuthSecret,
+		RaftAuthMaxLevel:            appState.ServerConfig.Config.Raft.AuthMaxLevel,
 		SelfRecoveryEnabled:         appState.ServerConfig.Config.Replication.SelfRecoveryEnabled,
 		WipedJoinerBarrierTimeout:   appState.ServerConfig.Config.Replication.SelfRecoveryBarrierTimeout,
 		DB:                          nil,
@@ -834,9 +836,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		}
 		srhandlers.SetupHandlers(mux, appState.Logger, orch)
 	})
-	if selfRecoveryMode != license.FeatureOff {
-		setupRaftDebugHandlers(appState, appState.ClusterService.Raft)
-	}
+	setupRaftDebugHandlers(http.DefaultServeMux, selfRecoveryMode, appState.ClusterService.Raft,
+		appState.ClusterService.RaftAuth, appState.Logger.WithField("handler", "raft_debug"))
 
 	executor := schema.NewExecutor(
 		migrator,

@@ -1,0 +1,1390 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/raft"
+	raftbolt "github.com/hashicorp/raft-boltdb/v2"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	googleproto "google.golang.org/protobuf/proto"
+
+	"github.com/weaviate/weaviate/cluster/fsm"
+	"github.com/weaviate/weaviate/cluster/mocks"
+	api "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
+	"github.com/weaviate/weaviate/cluster/replication"
+	replicationmetrics "github.com/weaviate/weaviate/cluster/replication/metrics"
+	"github.com/weaviate/weaviate/cluster/resolver"
+	"github.com/weaviate/weaviate/cluster/rpc"
+	"github.com/weaviate/weaviate/cluster/utils"
+	clustermocks "github.com/weaviate/weaviate/usecases/cluster/mocks"
+)
+
+const testRaftAuthSecret = "test-raft-auth-secret-0123456789abcdef"
+
+func TestRaftAuthLevelApply(t *testing.T) {
+	t.Run("a raise writes raft.db and then publishes", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := ms.store
+		openTestLogStore(t, st)
+		// The guard logs the raise right after it publishes it. The hook reads
+		// raft.db at that moment, on the apply goroutine. A missing key reads
+		// as 0.
+		var onDisk []uint64
+		ms.logger.AddHook(&raiseHook{onRaise: func() {
+			level, _ := st.logStore.GetUint64(raftAuthLevelKey)
+			onDisk = append(onDisk, level)
+		}})
+
+		require.NoError(t, applyAuthLevel(t, st, 1).Error)
+		require.Equal(t, []uint64{1}, onDisk)
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("the weaviate_raft_auth_level gauge follows the seeded and raised level", func(t *testing.T) {
+		dir := t.TempDir()
+		writeStoredAuthLevel(t, dir, 1)
+		ms, reg := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		openTestLogStore(t, ms.store)
+		requireLevelGauges(t, reg, 1, 1)
+
+		require.NoError(t, applyAuthLevel(t, ms.store, 2).Error)
+		requireLevelGauges(t, reg, 2, 2)
+	})
+
+	t.Run("with cap 1, a raise to 2 writes 2 and sets only the agreed gauge to 2, and no legacy connection closes", func(t *testing.T) {
+		ms, reg := newRaftAuthStore(t, testRaftAuthSecret, 1)
+		st := ms.store
+		initTestStore(t, st)
+		legacy, err := net.Dial("tcp", string(st.raftTransport.LocalAddr()))
+		require.NoError(t, err)
+		defer legacy.Close()
+		_, err = legacy.Write([]byte{0}) // raft's AppendEntries type byte
+		require.NoError(t, err)
+
+		require.NoError(t, applyAuthLevel(t, st, 2).Error)
+		require.Equal(t, uint64(2), storedAuthLevel(t, st))
+		requireLevelGauges(t, reg, 2, 1)
+
+		require.NoError(t, legacy.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+		_, err = legacy.Read(make([]byte, 1))
+		var ne net.Error
+		require.True(t, errors.As(err, &ne) && ne.Timeout(), "the legacy connection is still open: %v", err)
+	})
+
+	t.Run("a failed write leaves the level unraised and returns the error in ret.Error", func(t *testing.T) {
+		ms, reg := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := ms.store
+		require.NoError(t, st.openLogStore())
+		require.NoError(t, st.logStore.Close())
+
+		err := applyAuthLevel(t, st, 1).Error
+		require.ErrorContains(t, err, "write raft auth level 1 to raft.db")
+		require.ErrorContains(t, err, "database not open")
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+		requireLevelGauges(t, reg, 0, 0)
+	})
+
+	t.Run("a lower or equal level is a no-op", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := ms.store
+		require.NoError(t, st.openLogStore())
+		require.NoError(t, applyAuthLevel(t, st, 2).Error)
+		// A write would fail now, so no error means nothing was written.
+		require.NoError(t, st.logStore.Close())
+
+		for _, level := range []uint32{1, 2} {
+			require.NoError(t, applyAuthLevel(t, st, level).Error, "level %d", level)
+			require.Equal(t, uint32(2), st.authGuard.Agreed())
+		}
+	})
+
+	t.Run("a level above 2 is refused", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := ms.store
+		openTestLogStore(t, st)
+
+		require.EqualError(t, applyAuthLevel(t, st, 3).Error, "raft auth level 3 is above the highest level 2")
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+		_, err := st.logStore.GetUint64(raftAuthLevelKey)
+		require.ErrorIs(t, err, raftbolt.ErrKeyNotFound)
+	})
+
+	t.Run("a nil log store (the recovery FSM) does not panic", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		require.Nil(t, ms.store.logStore)
+
+		require.NoError(t, applyAuthLevel(t, ms.store, 1).Error)
+		require.Equal(t, uint32(1), ms.store.authGuard.Agreed())
+	})
+
+	t.Run("reopening the store reads the written level", func(t *testing.T) {
+		dir := t.TempDir()
+		first, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		require.NoError(t, first.store.openLogStore())
+		require.NoError(t, applyAuthLevel(t, first.store, 2).Error)
+		require.NoError(t, first.store.logStore.Close())
+
+		second, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		openTestLogStore(t, second.store)
+		require.Equal(t, uint32(2), second.store.authGuard.Agreed())
+	})
+}
+
+func TestRaftAuthLevelSnapshot(t *testing.T) {
+	t.Run("a snapshot carries the agreed level", func(t *testing.T) {
+		// With cap 1 the working level is 1; the snapshot still carries 2.
+		for _, maxLevel := range []uint32{2, 1} {
+			ms, _ := newRaftAuthStore(t, testRaftAuthSecret, maxLevel)
+			require.NoError(t, ms.store.raiseAuthLevel(2))
+
+			var snap map[string]any
+			require.NoError(t, json.Unmarshal(persistSnapshot(t, ms.store), &snap))
+			require.Equal(t, 2.0, snap["raft_auth_level"], "cap %d", maxLevel)
+		}
+	})
+
+	t.Run("restore raises the level", func(t *testing.T) {
+		source, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		require.NoError(t, source.store.raiseAuthLevel(2))
+		target := newRestoreTarget(t)
+
+		require.NoError(t, target.store.Restore(io.NopCloser(bytes.NewReader(persistSnapshot(t, source.store)))))
+		require.Equal(t, uint32(2), target.store.authGuard.Agreed())
+		require.Equal(t, uint64(2), storedAuthLevel(t, target.store))
+	})
+
+	t.Run("restoring a snapshot without the field, or with a lower level, does not lower it", func(t *testing.T) {
+		target := newRestoreTarget(t)
+		require.NoError(t, target.store.raiseAuthLevel(2))
+
+		for _, level := range []uint32{0, 1} {
+			source, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+			require.NoError(t, source.store.raiseAuthLevel(level))
+
+			require.NoError(t, target.store.Restore(io.NopCloser(bytes.NewReader(persistSnapshot(t, source.store)))))
+			require.Equal(t, uint32(2), target.store.authGuard.Agreed(), "snapshot level %d", level)
+			require.Equal(t, uint64(2), storedAuthLevel(t, target.store), "snapshot level %d", level)
+		}
+	})
+
+	t.Run("a new snapshot decodes into the old struct", func(t *testing.T) {
+		newSnap, err := json.Marshal(fsm.Snapshot{NodeID: "n1", RaftAuthLevel: 2})
+		require.NoError(t, err)
+		require.Contains(t, string(newSnap), `"raft_auth_level":2`)
+		var old struct {
+			NodeID string `json:"node_id"`
+		}
+		require.NoError(t, json.Unmarshal(newSnap, &old))
+		require.Equal(t, "n1", old.NodeID)
+	})
+}
+
+func TestStoreOpenLogStore(t *testing.T) {
+	t.Run("a fresh directory reads level 0", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "raft")
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		openTestLogStore(t, ms.store)
+
+		require.FileExists(t, filepath.Join(dir, raftDBName))
+		require.Equal(t, uint32(0), ms.store.authGuard.Agreed())
+		require.Equal(t, uint32(0), ms.store.authGuard.Working())
+	})
+
+	t.Run("a stored level 2 seeds the guard before init builds the transport, which refuses a stock-transport peer", func(t *testing.T) {
+		dir := t.TempDir()
+		writeStoredAuthLevel(t, dir, 2)
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		st := ms.store
+		initTestStore(t, st) // raft.NewRaft is not called; the test answers RPCs itself
+		grantPreVotes(t, st.raftTransport)
+		require.Equal(t, uint32(2), st.authGuard.Working())
+
+		require.Error(t, testPreVote(t, newStockTransport(t), st.raftTransport.LocalAddr()))
+
+		// A dialler that sends the handshake is served, so the refusal above
+		// comes from the level, not from a dead transport.
+		logger, _ := logrustest.NewNullLogger()
+		g := raftauth.NewGuard(testRaftAuthSecret, 2, "dialler", prometheus.NewPedanticRegistry(), logger)
+		g.Seed(2)
+		trans, err := raftauth.NewTransport(g, "127.0.0.1:0", nil, nil, 2, time.Second, logger)
+		require.NoError(t, err)
+		defer trans.Close()
+		require.NoError(t, testPreVote(t, trans, st.raftTransport.LocalAddr()))
+	})
+
+	t.Run("a stored level of 1 or more with no secret returns the start-up error", func(t *testing.T) {
+		for _, level := range []uint64{1, 2} {
+			dir := t.TempDir()
+			writeStoredAuthLevel(t, dir, level)
+			ms, _ := newRaftAuthStore(t, "", 2, func(c *Config) { c.WorkDir = dir })
+
+			err := ms.store.openLogStore()
+			require.ErrorContains(t, err, fmt.Sprintf("raft auth level is %d, read from raft.db", level))
+			require.ErrorContains(t, err, "RAFT_AUTH_SECRET is not set")
+			require.ErrorContains(t, err, "set RAFT_AUTH_SECRET to the cluster's raft auth secret")
+			// RAFT_AUTH_MAX_LEVEL=0 appears only after the condition that
+			// every node already runs at 0, never as an equal choice.
+			qualifier := strings.Index(err.Error(), "only if every node in the cluster already runs with RAFT_AUTH_MAX_LEVEL=0")
+			require.GreaterOrEqual(t, qualifier, 0, err.Error())
+			require.Greater(t, strings.Index(err.Error(), "RAFT_AUTH_MAX_LEVEL=0"), qualifier, err.Error())
+			require.Nil(t, ms.store.logStore)
+		}
+	})
+
+	t.Run("with a secret, init's transport resolves a server ID through the store's resolver", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := ms.store
+		initTestStore(t, st)
+		grantPreVotes(t, st.raftTransport)
+
+		// The resolver maps this node's own ID to its Raft address. Nothing
+		// listens on 127.0.0.1:1, so the call succeeds only if the transport
+		// dials the resolved address.
+		var resp raft.RequestPreVoteResponse
+		require.NoError(t, st.raftTransport.RequestPreVote(raft.ServerID(ms.cfg.NodeID), "127.0.0.1:1", &raft.RequestPreVoteRequest{
+			RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax},
+			Term:      1,
+		}, &resp))
+	})
+
+	t.Run("a stored level 2 with no secret and a cap of 0 starts at working level 0", func(t *testing.T) {
+		dir := t.TempDir()
+		writeStoredAuthLevel(t, dir, 2)
+		ms, _ := newRaftAuthStore(t, "", 0, func(c *Config) { c.WorkDir = dir })
+
+		openTestLogStore(t, ms.store)
+		require.Equal(t, uint32(2), ms.store.authGuard.Agreed())
+		require.Equal(t, uint32(0), ms.store.authGuard.Working())
+	})
+
+	t.Run("a second call is a no-op", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		openTestLogStore(t, ms.store)
+		first := ms.store.logStore
+
+		// A second open of raft.db would block on bbolt's file lock.
+		done := make(chan error, 1)
+		go func() { done <- ms.store.openLogStore() }()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the second openLogStore call blocked")
+		}
+		require.Same(t, first, ms.store.logStore)
+	})
+
+	t.Run("Open, Close and Open again on one store reopens raft.db and keeps the stored level", func(t *testing.T) {
+		ctx := context.Background()
+		for _, secret := range []string{"", testRaftAuthSecret} {
+			dir := t.TempDir()
+			var level uint32
+			if secret != "" {
+				level = 2
+				writeStoredAuthLevel(t, dir, uint64(level))
+			}
+			ms, _ := newRaftAuthStore(t, secret, 2, func(c *Config) { c.WorkDir = dir })
+			ms.indexer.On("Open", mock.Anything).Return(nil)
+			ms.indexer.On("Close", mock.Anything).Return(nil)
+			ms.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+			srv := NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil)
+
+			for open := 1; open <= 2; open++ {
+				require.NoError(t, srv.Open(ctx, ms.indexer), "open %d, secret set %t", open, secret != "")
+				require.Equal(t, level, ms.store.authGuard.Agreed(), "open %d", open)
+				require.Equal(t, level, ms.store.authGuard.Working(), "open %d", open)
+				// A peer using raft's stock transport is served when no secret
+				// is set and refused at level 2. This checks the reopened
+				// transport is the right one.
+				err := testPreVote(t, newStockTransport(t), ms.store.raftTransport.LocalAddr())
+				if secret == "" {
+					require.NoError(t, err, "open %d", open)
+				} else {
+					require.Error(t, err, "open %d", open)
+				}
+				require.NoError(t, srv.Close(ctx), "close %d", open)
+			}
+		}
+	})
+}
+
+func TestServiceOpen(t *testing.T) {
+	t.Run("the raft auth start-up check runs before the RPC server opens", func(t *testing.T) {
+		dir := t.TempDir()
+		writeStoredAuthLevel(t, dir, 2)
+		ms, _ := newRaftAuthStore(t, "", 2, func(c *Config) { c.WorkDir = dir })
+		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+		rpcServer := rpc.NewServer(ms.store, nil, rpcAddr, 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		t.Cleanup(rpcServer.Close)
+		svc := &Service{
+			Raft:      NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil),
+			rpcServer: rpcServer,
+			config:    &ms.cfg,
+			logger:    ms.logger,
+		}
+
+		require.ErrorContains(t, svc.Open(context.Background(), ms.indexer), "RAFT_AUTH_SECRET is not set")
+		_, err := net.DialTimeout("tcp", rpcAddr, time.Second)
+		require.Error(t, err, "port 8301 is not listening")
+	})
+
+	t.Run("an RPC server that fails to open leaves raft.db closed", func(t *testing.T) {
+		dir := t.TempDir()
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
+		svc := &Service{
+			Raft:      NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil),
+			rpcServer: rpc.NewServer(ms.store, nil, "", 1<<20, false, nil, ms.store.authGuard, ms.logger),
+			config:    &ms.cfg,
+			logger:    ms.logger,
+		}
+
+		require.ErrorContains(t, svc.Open(context.Background(), ms.indexer), "start rpc service")
+		require.Nil(t, ms.store.logStore)
+		// This open succeeds only if bbolt's file lock was released.
+		db, err := bolt.Open(filepath.Join(dir, raftDBName), 0o600, &bolt.Options{Timeout: time.Second})
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+	})
+
+	t.Run("Open starts the raft auth level proposer loop, and Close stops it", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.BootstrapTimeout = 10 * time.Second })
+		ms.indexer.On("Open", mock.Anything).Return(nil)
+		ms.indexer.On("Close", mock.Anything).Return(nil)
+		ms.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+		st := ms.store
+		newFakeProbe(st, 0, nil)
+		raftNode := NewRaft(clustermocks.NewMockNodeSelector(), st, nil)
+		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+		svc := &Service{
+			Raft: raftNode,
+			replicationEngine: replication.NewShardReplicationEngine(ms.logger, ms.cfg.NodeID, idleOpProducer{}, idleOpConsumer{},
+				1, 1, time.Second, replicationmetrics.NewReplicationEngineCallbacksBuilder().Build()),
+			raftAddr:           fmt.Sprintf("%s:%d", ms.cfg.Host, ms.cfg.RaftPort),
+			config:             &ms.cfg,
+			rpcClient:          rpc.NewClient(fixedRPCAddr(rpcAddr), 1<<20, false, st.authGuard, ms.logger),
+			rpcServer:          rpc.NewServer(st, raftNode, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger),
+			logger:             ms.logger,
+			closeBootstrapper:  make(chan struct{}, 1),
+			closeOnFSMCaughtUp: make(chan struct{}, 1),
+			closeWaitForDB:     make(chan struct{}, 1),
+		}
+		// The bootstrapper returns at once; the test makes the node leader.
+		svc.closeBootstrapper <- struct{}{}
+		loopsBefore := proposerLoops()
+
+		require.NoError(t, svc.Open(context.Background(), ms.indexer))
+		require.NoError(t, st.Notify(ms.cfg.NodeID, svc.raftAddr))
+		// The loop's first tick comes 10 seconds after Open. A sole leader
+		// has no member to probe, so that tick proposes level 1.
+		require.Eventually(t, func() bool { return st.authGuard.Agreed() >= 1 }, 20*time.Second, 100*time.Millisecond)
+
+		cancelLoop := svc.cancelAuthProposer
+		var cancelled bool
+		svc.cancelAuthProposer = func() {
+			cancelled = true
+			cancelLoop()
+		}
+		require.NoError(t, svc.Close(context.Background()))
+		require.True(t, cancelled, "Close cancels the proposer loop")
+		require.Eventually(t, func() bool { return proposerLoops() == loopsBefore }, 5*time.Second, 10*time.Millisecond,
+			"the proposer loop's goroutine exits after Close")
+	})
+}
+
+// proposerLoops counts the goroutines running a raft auth proposer loop.
+func proposerLoops() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), "cluster.(*Store).runAuthProposer(")
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// idleOpProducer and idleOpConsumer let a replication engine run with no
+// operations until its context ends.
+type (
+	idleOpProducer struct{}
+	idleOpConsumer struct{}
+)
+
+func (idleOpProducer) Produce(ctx context.Context, _ chan<- replication.ShardReplicationOpAndStatus) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (idleOpConsumer) Consume(ctx context.Context, _ <-chan replication.ShardReplicationOpAndStatus) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRaftAuthProbe(t *testing.T) {
+	t.Run("the probe New installs runs the handshake on the RPC port resolved from the Raft address", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		ms.store.authGuard.Seed(2)
+		rpcPort := utils.MustGetFreeTCPPort()
+		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		require.NoError(t, rpcServer.Open())
+		t.Cleanup(rpcServer.Close)
+		prober, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		// Nothing listens on the Raft port, so only a dial to the resolved RPC
+		// address succeeds.
+		raftAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+		probe := raftAuthProbe(prober.store.authGuard, resolver.NewRpc(false, rpcPort))
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		level, err := probe(ctx, ms.cfg.NodeID, raftAddr)
+		require.NoError(t, err)
+		require.Equal(t, uint32(2), level)
+
+		cancelled, cancelNow := context.WithCancel(context.Background())
+		cancelNow()
+		_, err = probe(cancelled, ms.cfg.NodeID, raftAddr)
+		require.ErrorIs(t, err, context.Canceled, "the probe dials under the caller's context")
+	})
+
+	t.Run("a probe naming member a against a server holding the secret as member b fails", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		ms.store.authGuard.Seed(1)
+		rpcPort := utils.MustGetFreeTCPPort()
+		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		require.NoError(t, rpcServer.Open())
+		t.Cleanup(rpcServer.Close)
+		prober, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		probe := raftAuthProbe(prober.store.authGuard, resolver.NewRpc(false, rpcPort))
+		raftAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NotEqual(t, "a", ms.cfg.NodeID)
+		_, err := probe(ctx, "a", raftAddr)
+		require.ErrorContains(t, err, "is not the node dialled")
+	})
+}
+
+func TestRaftAuthStatus(t *testing.T) {
+	// Together the cases catch any swap of agreed, working and the cap. Case 1
+	// catches a swap of agreed and working. Case 2 catches a swap of working
+	// and the cap. Each case also checks the secret flag.
+	for _, tc := range []struct {
+		name     string
+		secret   string
+		maxLevel uint32
+		raise    uint32
+		want     [3]uint32
+	}{
+		{"a secret, cap 1 and level 2 report agreed 2, working 1 and cap 1", testRaftAuthSecret, 1, 2, [3]uint32{2, 1, 1}},
+		{"a secret, cap 2 and level 1 report agreed 1, working 1 and cap 2", testRaftAuthSecret, 2, 1, [3]uint32{1, 1, 2}},
+		{"no secret reports secret_configured false", "", 2, 0, [3]uint32{0, 0, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms, _ := newRaftAuthStore(t, tc.secret, tc.maxLevel)
+			require.NoError(t, ms.store.raiseAuthLevel(tc.raise))
+
+			agreed, working, maxLevel, enabled := NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil).RaftAuth()
+			require.Equal(t, tc.want, [3]uint32{agreed, working, maxLevel})
+			require.Equal(t, tc.secret != "", enabled)
+		})
+	}
+}
+
+func TestNewFSMRaftAuthGuard(t *testing.T) {
+	const (
+		storeSecret = "store-raft-auth-secret-0123456789abcdef"
+		unrelated   = "unrelated-raft-auth-secret-0123456789abcdef"
+	)
+	ms, _ := newRaftAuthStore(t, storeSecret, 2)
+	st := ms.store
+	st.authGuard.Seed(2)
+	peerGuard := func(secret string) *raftauth.Guard {
+		g := raftauth.NewGuard(secret, 2, "peer", prometheus.NewPedanticRegistry(), ms.logger)
+		g.Seed(2)
+		return g
+	}
+	probe := func(g *raftauth.Guard, rpcAddr string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := g.Probe(ctx, rpcAddr, ms.cfg.NodeID)
+		return err
+	}
+
+	t.Run("the store's RPC server accepts a peer holding the store's secret and refuses an unrelated one", func(t *testing.T) {
+		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+		rpcServer := rpc.NewServer(st, nil, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger)
+		require.NoError(t, rpcServer.Open())
+		t.Cleanup(rpcServer.Close)
+
+		require.NoError(t, probe(peerGuard(storeSecret), rpcAddr))
+		require.Error(t, probe(peerGuard(unrelated), rpcAddr))
+	})
+
+	t.Run("the store names its secret when it dials", func(t *testing.T) {
+		require.Equal(t, dialledKeyID(t, peerGuard(storeSecret)), dialledKeyID(t, st.authGuard))
+	})
+}
+
+// dialledKeyID dials a listener with g and returns the key id in g's M1
+// (the first handshake message).
+func dialledKeyID(t *testing.T, g *raftauth.Guard) []byte {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer lis.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go g.Probe(ctx, lis.Addr().String(), "listener")
+	conn, err := lis.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	head := make([]byte, 4+8)
+	_, err = io.ReadFull(conn, head)
+	require.NoError(t, err)
+	require.Equal(t, "WRA1", string(head[:4]))
+	return head[4:]
+}
+
+func TestStoreJoinRaftAuth(t *testing.T) {
+	errProbe := errors.New("probe failed")
+
+	t.Run("at level 0 the probe is not called", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		probe := newFakeProbe(st, 0, nil)
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.Zero(t, probe.callCount())
+		requireServer(t, st, "n2", raft.Nonvoter)
+	})
+
+	t.Run("at level 1 or more a failed probe refuses a voter and a non-voter", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		probe := newFakeProbe(st, 0, errProbe)
+		for _, level := range []uint32{1, 2} {
+			require.NoError(t, st.proposeAuthLevel(level))
+			for _, voter := range []bool{true, false} {
+				id := fmt.Sprintf("n-%d-%t", level, voter)
+				err := st.Join(id, "127.0.0.1:1", voter)
+				require.ErrorIs(t, err, errProbe)
+				require.ErrorContains(t, err, fmt.Sprintf("node %s at 127.0.0.1:1 did not prove the raft auth secret", id))
+				requireNoServer(t, st, id)
+			}
+		}
+		require.Equal(t, []string{"127.0.0.1:1", "127.0.0.1:1", "127.0.0.1:1", "127.0.0.1:1"}, probe.addrs())
+	})
+
+	t.Run("with no probe function the join fails and adds nothing", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+
+		err := st.Join("n2", "127.0.0.1:1", false)
+		require.ErrorIs(t, err, errAuthProbeNotConfigured)
+		require.ErrorContains(t, err, "raft auth probe is not configured")
+		requireNoServer(t, st, "n2")
+	})
+
+	t.Run("a successful probe adds the server", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		probe := newFakeProbe(st, 1, nil)
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.Equal(t, 1, probe.callCount())
+		requireServer(t, st, "n2", raft.Nonvoter)
+	})
+
+	t.Run("at agreed level 2 with a cap of 0, the probe is not called and the server is added", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 0)
+		require.NoError(t, st.proposeAuthLevel(1))
+		require.NoError(t, st.proposeAuthLevel(2))
+		require.Equal(t, uint32(2), st.authGuard.Agreed())
+		probe := newFakeProbe(st, 0, errProbe)
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.Zero(t, probe.callCount())
+		requireServer(t, st, "n2", raft.Nonvoter)
+	})
+
+	t.Run("a joiner below the agreed level is added and the level proposed again, a joiner at it causes no proposal, and a failed proposal is the join error", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		var proposed []uint32
+		var proposeErr error
+		st.beforeAuthPropose = func(level uint32) error {
+			proposed = append(proposed, level)
+			return proposeErr
+		}
+		probe := newFakeProbe(st, 0, nil)
+
+		require.NoError(t, st.Join("below", "127.0.0.1:1", false))
+		requireServer(t, st, "below", raft.Nonvoter)
+		require.Equal(t, []uint32{1}, proposed)
+
+		probe.set(1, nil)
+		require.NoError(t, st.Join("at", "127.0.0.1:2", false))
+		requireServer(t, st, "at", raft.Nonvoter)
+		require.Equal(t, []uint32{1}, proposed, "no proposal for a joiner at the agreed level")
+
+		probe.set(0, nil)
+		proposeErr = errors.New("proposal failed")
+		require.ErrorIs(t, st.Join("retry", "127.0.0.1:3", false), proposeErr)
+		require.Equal(t, []uint32{1, 1}, proposed)
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("the gate holds authMu and calls the barrier before it judges", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		st.fsmCaughtUpTerm.Store(0) // forget the barrier the proposal ran
+		var lockHeld, caughtUp bool
+		st.setAuthProbe(func(context.Context, string, string) (uint32, error) {
+			lockHeld, caughtUp = authMuHeld(st), st.fsmCaughtUpForTerm(st.raft.Load().CurrentTerm())
+			return 1, nil
+		})
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.True(t, lockHeld, "authMu is held while the probe runs")
+		require.True(t, caughtUp, "the barrier ran before the probe")
+	})
+
+	t.Run("the probe receives the joiner's id, and a probe that refuses that id refuses the join", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		errWrongNode := errors.New("peer is not the node dialled")
+		probe := newFakeProbe(st, 1, nil)
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
+			if nodeID == "intruder" {
+				return 0, errWrongNode
+			}
+			return level, err
+		})
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.ErrorIs(t, st.Join("intruder", "127.0.0.1:2", false), errWrongNode)
+		require.Equal(t, []string{"n2", "intruder"}, probe.ids())
+		requireServer(t, st, "n2", raft.Nonvoter)
+		requireNoServer(t, st, "intruder")
+	})
+
+	t.Run("the probe's context ends 5 seconds after the probe starts", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		probe := newDeadlineProbe(st)
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		probe.requireDeadline(t, 5*time.Second)
+	})
+}
+
+func TestMaybeRaiseAuthLevel(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a non-leader does nothing", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		st := openRaftAuthStore(t, ms)
+		// One of the two voters is unreachable, so this node cannot win an
+		// election.
+		require.NoError(t, st.raft.Load().BootstrapCluster(raft.Configuration{Servers: []raft.Server{
+			{ID: raft.ServerID(ms.cfg.NodeID), Address: st.raftTransport.LocalAddr(), Suffrage: raft.Voter},
+			{ID: "n2", Address: "127.0.0.1:1", Suffrage: raft.Voter},
+		}}).Error())
+		probe := newFakeProbe(st, 0, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.False(t, st.IsLeader())
+		require.Zero(t, probe.callCount())
+		require.Zero(t, testutil.ToFloat64(st.metrics.leaderFSMBarriers), "no barrier was attempted")
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+	})
+
+	t.Run("any failing member blocks the raise", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
+		probe := newFakeProbe(st, 0, nil)
+		probe.setFor("127.0.0.1:2", 0, errors.New("probe failed"))
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Equal(t, 2, probe.callCount())
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+	})
+
+	t.Run("a probe that panics for one member blocks the raise and names it", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		logHook := logrustest.NewLocal(ms.logger)
+		st := startRaftAuthLeaderFrom(t, ms).store
+		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
+		probe := newFakeProbe(st, 0, nil)
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
+			if addr == "127.0.0.1:2" {
+				panic("probe crashed")
+			}
+			return level, err
+		})
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Equal(t, 2, probe.callCount())
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+		require.True(t, slices.ContainsFunc(logHook.AllEntries(), func(e *logrus.Entry) bool {
+			return strings.HasSuffix(e.Message, "until every member proves the secret at that level: 127.0.0.1:2 (probe panicked)")
+		}), "the hold-back log names the member whose probe panicked, and only it")
+	})
+
+	t.Run("with no probe function nothing is proposed", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		addNonvoters(t, st, "127.0.0.1:1")
+		var proposed []uint32
+		st.beforeAuthPropose = func(level uint32) error {
+			proposed = append(proposed, level)
+			return nil
+		}
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Empty(t, proposed)
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+	})
+
+	t.Run("all members passing at level 0 proposes 1", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
+		probe := newFakeProbe(st, 0, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.ElementsMatch(t, []string{"127.0.0.1:1", "127.0.0.1:2"}, probe.addrs())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("each member is probed at its address under its own server id, and a member whose probe refuses that id blocks the raise", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.raft.Load().AddNonvoter("n2", "127.0.0.1:1", 0, 0).Error())
+		probe := newFakeProbe(st, 0, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Equal(t, []string{"127.0.0.1:1"}, probe.addrs())
+		require.Equal(t, []string{"n2"}, probe.ids())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+
+		require.NoError(t, st.raft.Load().AddNonvoter("n3", "127.0.0.1:2", 0, 0).Error())
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
+			if nodeID == "n3" {
+				return 0, errors.New("peer is not the node dialled")
+			}
+			return level, err
+		})
+		probe.set(1, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.ElementsMatch(t, []string{"n2", "n2", "n3"}, probe.ids())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("at level 1 a member reporting 0 blocks level 2", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
+		probe := newFakeProbe(st, 1, nil)
+		probe.setFor("127.0.0.1:2", 0, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Equal(t, 2, probe.callCount())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("all members reporting 1 proposes 2", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
+		newFakeProbe(st, 1, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Equal(t, uint32(2), st.authGuard.Agreed())
+	})
+
+	t.Run("at level 2 nothing happens", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		require.NoError(t, st.proposeAuthLevel(2))
+		addNonvoters(t, st, "127.0.0.1:1")
+		probe := newFakeProbe(st, 2, nil)
+		before := st.raft.Load().LastIndex()
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Zero(t, probe.callCount())
+		require.Equal(t, before, st.raft.Load().LastIndex())
+	})
+
+	t.Run("with no secret nothing happens", func(t *testing.T) {
+		st := startRaftAuthLeader(t, "", 2)
+		addNonvoters(t, st, "127.0.0.1:1")
+		probe := newFakeProbe(st, 0, nil)
+		before := st.raft.Load().LastIndex()
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.Zero(t, probe.callCount())
+		require.Equal(t, before, st.raft.Load().LastIndex())
+		require.Equal(t, uint32(0), st.authGuard.Agreed())
+	})
+
+	t.Run("a leader with a cap below 2 proposes nothing", func(t *testing.T) {
+		for _, tc := range []struct{ maxLevel, agreed uint32 }{{0, 0}, {1, 1}, {0, 1}} {
+			st := startRaftAuthLeader(t, testRaftAuthSecret, tc.maxLevel)
+			if tc.agreed > 0 {
+				require.NoError(t, st.proposeAuthLevel(tc.agreed))
+			}
+			addNonvoters(t, st, "127.0.0.1:1")
+			probe := newFakeProbe(st, tc.agreed, nil)
+			before := st.raft.Load().LastIndex()
+
+			st.maybeRaiseAuthLevel(ctx)
+			require.Zero(t, probe.callCount(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
+			require.Equal(t, before, st.raft.Load().LastIndex(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
+			require.Equal(t, tc.agreed, st.authGuard.Agreed(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
+		}
+	})
+
+	t.Run("the proposer holds authMu and calls the barrier before it probes", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		addNonvoters(t, st, "127.0.0.1:1")
+		st.fsmCaughtUpTerm.Store(0)
+		var lockHeld, caughtUp bool
+		st.setAuthProbe(func(context.Context, string, string) (uint32, error) {
+			lockHeld, caughtUp = authMuHeld(st), st.fsmCaughtUpForTerm(st.raft.Load().CurrentTerm())
+			return 0, nil
+		})
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.True(t, lockHeld, "authMu is held while the probe runs")
+		require.True(t, caughtUp, "the barrier ran before the probe")
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+	})
+
+	t.Run("each probe's context ends 5 seconds after the probe starts", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		addNonvoters(t, st, "127.0.0.1:1")
+		probe := newDeadlineProbe(st)
+
+		st.maybeRaiseAuthLevel(ctx)
+		probe.requireDeadline(t, 5*time.Second)
+	})
+
+	t.Run("the proposer loop raises the level on its ticks and stops when its context ends", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		loopCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			st.runAuthProposer(loopCtx, 20*time.Millisecond)
+		}()
+
+		require.Eventually(t, func() bool { return st.authGuard.Agreed() == 2 }, 10*time.Second, 20*time.Millisecond)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the proposer loop did not stop")
+		}
+	})
+}
+
+func TestRaftAuthDisabledIsInert(t *testing.T) {
+	ms, reg := newRaftAuthStore(t, "", 2)
+	logHook := logrustest.NewLocal(ms.logger)
+	srv := startRaftAuthLeaderFrom(t, ms)
+	st := srv.store
+	require.False(t, st.authGuard.Enabled())
+	_, err := st.Execute(buildClusterIDApplyRequest(t, "inert-cluster-id"))
+	require.NoError(t, err)
+
+	rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+	rpcServer := rpc.NewServer(st, srv, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger)
+	require.NoError(t, rpcServer.Open())
+	t.Cleanup(rpcServer.Close)
+
+	t.Run("port 8300 serves a stock-transport RPC and closes on an M1", func(t *testing.T) {
+		require.NoError(t, testPreVote(t, newStockTransport(t), st.raftTransport.LocalAddr()))
+
+		conn, err := net.Dial("tcp", string(st.raftTransport.LocalAddr()))
+		require.NoError(t, err)
+		defer conn.Close()
+		_, err = conn.Write(testM1())
+		require.NoError(t, err)
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		// A close with unread bytes may arrive as a reset rather than EOF.
+		_, err = io.ReadAll(conn)
+		var ne net.Error
+		require.False(t, errors.As(err, &ne) && ne.Timeout(), "the server closed the connection: %v", err)
+		require.Eventually(t, func() bool {
+			for _, e := range logHook.AllEntries() {
+				if strings.Contains(e.Message, "failed to decode incoming command") {
+					return true
+				}
+			}
+			return false
+		}, 5*time.Second, 10*time.Millisecond, "raft's own transport rejected the unknown rpc type")
+	})
+
+	t.Run("port 8301 answers an M1 with an HTTP/2 SETTINGS frame and serves an insecure client", func(t *testing.T) {
+		conn, err := net.Dial("tcp", rpcAddr)
+		require.NoError(t, err)
+		defer conn.Close()
+		_, err = conn.Write(testM1())
+		require.NoError(t, err)
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		header := make([]byte, 9)
+		_, err = io.ReadFull(conn, header)
+		require.NoError(t, err)
+		require.Equal(t, byte(0x4), header[3], "the frame type is SETTINGS")
+
+		client, err := grpc.NewClient(rpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer client.Close()
+		callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err = api.NewClusterServiceClient(client).NotifyPeer(callCtx, &api.NotifyPeerRequest{Id: "n9", Address: "127.0.0.1:1"})
+		require.NoError(t, err)
+	})
+
+	t.Run("the client dials a handshake-only test listener in plaintext, so it never sends WRA1", func(t *testing.T) {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer lis.Close()
+		client := rpc.NewClient(fixedRPCAddr(lis.Addr().String()), 1<<20, false, st.authGuard, ms.logger)
+		defer client.Close()
+
+		// Notify dials its own connection; Apply dials the cached leader
+		// connection.
+		for name, call := range map[string]func(context.Context) error{
+			"Notify": func(ctx context.Context) error {
+				_, err := client.Notify(ctx, "leader", "leader:8300", &api.NotifyPeerRequest{})
+				return err
+			},
+			"Apply": func(ctx context.Context) error {
+				_, err := client.Apply(ctx, "leader", "leader:8300", &api.ApplyRequest{})
+				return err
+			},
+		} {
+			callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			go call(callCtx)
+			conn, err := lis.Accept()
+			require.NoError(t, err, name)
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			head := make([]byte, 4)
+			_, err = io.ReadFull(conn, head)
+			require.NoError(t, err, name)
+			require.Equal(t, "PRI ", string(head), "%s sent the HTTP/2 preface first", name)
+			conn.Close()
+			cancel()
+		}
+	})
+
+	t.Run("Store.Join does not wait for authMu", func(t *testing.T) {
+		st.authMu.Lock()
+		defer st.authMu.Unlock()
+		done := make(chan error, 1)
+		go func() { done <- st.Join("n3", "127.0.0.1:3", false) }()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Store.Join waited for authMu")
+		}
+	})
+
+	t.Run("maybeRaiseAuthLevel on the leader and Store.Join make no probe call, and the log's last index does not change across proposer ticks", func(t *testing.T) {
+		probe := newFakeProbe(st, 0, nil)
+		before := st.raft.Load().LastIndex()
+
+		loopCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			st.runAuthProposer(loopCtx, 10*time.Millisecond)
+		}()
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+		<-done
+		st.maybeRaiseAuthLevel(context.Background())
+		require.Equal(t, before, st.raft.Load().LastIndex())
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		requireServer(t, st, "n2", raft.Nonvoter)
+		require.Zero(t, probe.callCount())
+	})
+
+	t.Run("a snapshot persisted after some applies has no raft_auth_level key in its JSON", func(t *testing.T) {
+		require.NotZero(t, st.lastAppliedIndex.Load())
+		var snap map[string]any
+		require.NoError(t, json.Unmarshal(persistSnapshot(t, st), &snap))
+		require.Equal(t, ms.cfg.NodeID, snap["node_id"])
+		require.NotContains(t, snap, "raft_auth_level")
+	})
+
+	t.Run("after open, apply and snapshot, the raft.db key-value bucket holds no weaviate_raft_auth_level key", func(t *testing.T) {
+		require.NoError(t, st.ForceSnapshot())
+		_, err := st.logStore.GetUint64(raftAuthLevelKey)
+		require.ErrorIs(t, err, raftbolt.ErrKeyNotFound)
+	})
+
+	t.Run("no weaviate_raft_auth_ metric is registered", func(t *testing.T) {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		require.NotEmpty(t, families, "the store registered its own metrics on reg")
+		for _, f := range families {
+			require.False(t, strings.HasPrefix(f.GetName(), "weaviate_raft_auth_"), f.GetName())
+		}
+	})
+}
+
+// newRaftAuthStore returns a store built by NewFSM with the raft auth secret
+// (none when empty) and cap, and the registry NewFSM registered its metrics on.
+func newRaftAuthStore(t *testing.T, secret string, maxLevel uint32, tweaks ...func(*Config)) (*MockStore, *prometheus.Registry) {
+	t.Helper()
+	tweaks = append([]func(*Config){func(c *Config) {
+		c.RaftAuthSecret = secret
+		c.RaftAuthMaxLevel = maxLevel
+		c.TelemetryEnabled = false
+	}}, tweaks...)
+	ms := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), tweaks...)
+	reg := prometheus.NewPedanticRegistry()
+	s := NewFSM(ms.cfg, reg)
+	s.schemaManager.SetReplicationFSM(ms.replicationFSM)
+	ms.store = &s
+	return &ms, reg
+}
+
+func openTestLogStore(t *testing.T, st *Store) {
+	t.Helper()
+	require.NoError(t, st.openLogStore())
+	t.Cleanup(func() { st.logStore.Close() })
+}
+
+// initTestStore runs init, which opens raft.db and the Raft transport, and
+// closes both at the end of the test.
+func initTestStore(t *testing.T, st *Store) {
+	t.Helper()
+	require.NoError(t, st.init())
+	t.Cleanup(func() {
+		st.raftTransport.Close()
+		st.logStore.Close()
+	})
+}
+
+// openRaftAuthStore opens a real raft node on ms, without bootstrapping it.
+func openRaftAuthStore(t *testing.T, ms *MockStore) *Store {
+	t.Helper()
+	ms.indexer.On("Open", mock.Anything).Return(nil)
+	ms.indexer.On("Close", mock.Anything).Return(nil)
+	ms.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+	srv := NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil)
+	require.NoError(t, srv.Open(context.Background(), ms.indexer))
+	t.Cleanup(func() { srv.Close(context.Background()) })
+	return ms.store
+}
+
+// startRaftAuthLeader returns the store of a single-node raft leader with the
+// raft auth secret (none when empty) and cap.
+func startRaftAuthLeader(t *testing.T, secret string, maxLevel uint32) *Store {
+	t.Helper()
+	ms, _ := newRaftAuthStore(t, secret, maxLevel)
+	return startRaftAuthLeaderFrom(t, ms).store
+}
+
+func startRaftAuthLeaderFrom(t *testing.T, ms *MockStore) *Raft {
+	t.Helper()
+	st := openRaftAuthStore(t, ms)
+	require.NoError(t, st.Notify(ms.cfg.NodeID, fmt.Sprintf("%s:%d", ms.cfg.Host, ms.cfg.RaftPort)))
+	require.True(t, tryNTimesWithWait(100, 100*time.Millisecond, st.IsLeader), "node did not become raft leader")
+	return NewRaft(clustermocks.NewMockNodeSelector(), st, nil)
+}
+
+// addNonvoters adds a non-voter at each address, with the address as its ID.
+func addNonvoters(t *testing.T, st *Store, addrs ...string) {
+	t.Helper()
+	for _, addr := range addrs {
+		require.NoError(t, st.raft.Load().AddNonvoter(raft.ServerID(addr), raft.ServerAddress(addr), 0, 0).Error())
+	}
+}
+
+func requireServer(t *testing.T, st *Store, id string, suffrage raft.ServerSuffrage) {
+	t.Helper()
+	for _, s := range raftServers(t, st) {
+		if string(s.ID) == id {
+			require.Equal(t, suffrage, s.Suffrage)
+			return
+		}
+	}
+	t.Fatalf("server %s is not in the raft configuration", id)
+}
+
+func requireNoServer(t *testing.T, st *Store, id string) {
+	t.Helper()
+	for _, s := range raftServers(t, st) {
+		require.NotEqual(t, raft.ServerID(id), s.ID, "server %s is in the raft configuration", id)
+	}
+}
+
+func raftServers(t *testing.T, st *Store) []raft.Server {
+	t.Helper()
+	fut := st.raft.Load().GetConfiguration()
+	require.NoError(t, fut.Error())
+	return fut.Configuration().Servers
+}
+
+func authMuHeld(st *Store) bool {
+	if st.authMu.TryLock() {
+		st.authMu.Unlock()
+		return false
+	}
+	return true
+}
+
+// fakeProbe answers raft auth probes with a level and an error, by address.
+type fakeProbe struct {
+	mu sync.Mutex
+	// calls and nodeIDs hold the address and the node id of each probe.
+	calls   []string
+	nodeIDs []string
+	level   uint32
+	err     error
+	byAddr  map[string]probeAnswer
+}
+
+type probeAnswer struct {
+	level uint32
+	err   error
+}
+
+// newFakeProbe installs on st a fakeProbe that answers level and err.
+func newFakeProbe(st *Store, level uint32, err error) *fakeProbe {
+	p := &fakeProbe{level: level, err: err, byAddr: map[string]probeAnswer{}}
+	st.setAuthProbe(p.probe)
+	return p
+}
+
+func (p *fakeProbe) probe(_ context.Context, nodeID, addr string) (uint32, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, addr)
+	p.nodeIDs = append(p.nodeIDs, nodeID)
+	if a, ok := p.byAddr[addr]; ok {
+		return a.level, a.err
+	}
+	return p.level, p.err
+}
+
+func (p *fakeProbe) set(level uint32, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.level, p.err = level, err
+}
+
+func (p *fakeProbe) setFor(addr string, level uint32, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.byAddr[addr] = probeAnswer{level, err}
+}
+
+func (p *fakeProbe) addrs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.calls...)
+}
+
+func (p *fakeProbe) ids() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.nodeIDs...)
+}
+
+func (p *fakeProbe) callCount() int {
+	return len(p.addrs())
+}
+
+// deadlineProbe records how much time each probe's context had left when the
+// probe started. Every probe returns level 1.
+type deadlineProbe struct {
+	mu   sync.Mutex
+	left []time.Duration
+}
+
+func newDeadlineProbe(st *Store) *deadlineProbe {
+	p := &deadlineProbe{}
+	st.setAuthProbe(func(ctx context.Context, _, _ string) (uint32, error) {
+		deadline, ok := ctx.Deadline()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if !ok {
+			p.left = append(p.left, -1)
+		} else {
+			p.left = append(p.left, time.Until(deadline))
+		}
+		return 1, nil
+	})
+	return p
+}
+
+// requireDeadline checks that the probe ran once, and that its context's
+// deadline was about want after the probe started.
+func (p *deadlineProbe) requireDeadline(t *testing.T, want time.Duration) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Len(t, p.left, 1)
+	require.Positive(t, p.left[0], "the probe's context has a deadline")
+	require.InDelta(t, want, p.left[0], float64(time.Second))
+}
+
+// raiseHook calls onRaise when the raft auth guard logs a raise.
+type raiseHook struct {
+	onRaise func()
+}
+
+func (h *raiseHook) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (h *raiseHook) Fire(e *logrus.Entry) error {
+	if strings.HasPrefix(e.Message, "raft auth level raised to") {
+		h.onRaise()
+	}
+	return nil
+}
+
+func applyAuthLevel(t *testing.T, st *Store, level uint32) Response {
+	t.Helper()
+	sub, err := googleproto.Marshal(&api.SetRaftAuthLevelRequest{Level: level})
+	require.NoError(t, err)
+	data, err := googleproto.Marshal(&api.ApplyRequest{Type: api.ApplyRequest_TYPE_RAFT_AUTH_LEVEL_SET, SubCommand: sub})
+	require.NoError(t, err)
+	resp, ok := st.Apply(&raft.Log{Index: 1, Type: raft.LogCommand, Data: data}).(Response)
+	require.True(t, ok)
+	return resp
+}
+
+// writeStoredAuthLevel writes level to raft.db in dir, as an earlier run of
+// the node would have.
+func writeStoredAuthLevel(t *testing.T, dir string, level uint64) {
+	t.Helper()
+	s, err := raftbolt.NewBoltStore(filepath.Join(dir, raftDBName))
+	require.NoError(t, err)
+	require.NoError(t, s.SetUint64(raftAuthLevelKey, level))
+	require.NoError(t, s.Close())
+}
+
+func storedAuthLevel(t *testing.T, st *Store) uint64 {
+	t.Helper()
+	level, err := st.logStore.GetUint64(raftAuthLevelKey)
+	require.NoError(t, err)
+	return level
+}
+
+func requireLevelGauges(t *testing.T, reg prometheus.Gatherer, agreed, working uint32) {
+	t.Helper()
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP weaviate_raft_auth_level Raft auth level of this node: agreed by Raft, or working after the RAFT_AUTH_MAX_LEVEL cap
+# TYPE weaviate_raft_auth_level gauge
+weaviate_raft_auth_level{kind="agreed"} %d
+weaviate_raft_auth_level{kind="working"} %d
+`, agreed, working)), "weaviate_raft_auth_level"))
+}
+
+func persistSnapshot(t *testing.T, st *Store) []byte {
+	t.Helper()
+	snapshot, err := st.Snapshot()
+	require.NoError(t, err)
+	sink := &mocks.SnapshotSink{Buffer: bytes.NewBuffer(nil)}
+	require.NoError(t, snapshot.Persist(sink))
+	return sink.Buffer.Bytes()
+}
+
+// newRestoreTarget returns a store with raft.db open, ready to restore an
+// empty schema snapshot.
+func newRestoreTarget(t *testing.T) *MockStore {
+	t.Helper()
+	ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+	openTestLogStore(t, ms.store)
+	ms.parser.On("ParseClass", mock.Anything).Return(nil)
+	ms.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+	return ms
+}
+
+// grantPreVotes answers every pre-vote trans receives until the test ends.
+func grantPreVotes(t *testing.T, trans *raft.NetworkTransport) {
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			select {
+			case rpc := <-trans.Consumer():
+				rpc.Respond(&raft.RequestPreVoteResponse{Granted: true}, nil)
+			case <-done:
+				return
+			}
+		}
+	}()
+}
+
+// newStockTransport returns an old peer: hashicorp/raft's own TCP transport.
+func newStockTransport(t *testing.T) *raft.NetworkTransport {
+	t.Helper()
+	trans, err := raft.NewTCPTransport("127.0.0.1:0", nil, 2, time.Second, io.Discard)
+	require.NoError(t, err)
+	t.Cleanup(func() { trans.Close() })
+	return trans
+}
+
+func testPreVote(t *testing.T, trans *raft.NetworkTransport, target raft.ServerAddress) error {
+	t.Helper()
+	var resp raft.RequestPreVoteResponse
+	return trans.RequestPreVote("Node-1", target, &raft.RequestPreVoteRequest{
+		RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax},
+		Term:      1,
+	}, &resp)
+}
+
+// testM1 returns a raft auth M1: the magic, an 8-byte key id and a 32-byte
+// nonce.
+func testM1() []byte {
+	return append([]byte("WRA1"), make([]byte, 8+32)...)
+}
+
+// fixedRPCAddr resolves every Raft address to one RPC address.
+type fixedRPCAddr string
+
+func (a fixedRPCAddr) Address(string) (string, error) { return string(a), nil }

@@ -54,7 +54,7 @@ func TestListDistributedTasksUnreachableLeader(t *testing.T) {
 				&raft.AppendEntriesResponse{}))
 			require.Equal(t, string(leaderAddr), m.store.Leader())
 
-			cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, false, m.logger)
+			cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, false, nil, m.logger)
 			t.Cleanup(cl.Close)
 			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, cl)
 

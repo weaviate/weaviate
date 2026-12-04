@@ -130,6 +130,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 		apiKey2     = "secret-api-key-2"
 		clusterPass = "secret-cluster-password"
 		sentryDSN   = "https://publickey@o0.ingest.sentry.io/12345"
+		raftAuth    = "secret-raft-auth-0123456789"
 	)
 
 	cfg := ucfg.Config{
@@ -149,6 +150,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 			},
 		},
 		Sentry: &entsentry.ConfigOpts{Enabled: true, DSN: sentryDSN},
+		Raft:   ucfg.Raft{Port: 8300, AuthSecret: raftAuth, AuthMaxLevel: 2},
 	}
 
 	// Mirror the /debug/config handler exactly.
@@ -164,7 +166,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 	out, err := json.MarshalIndent(cleaned, "", "  ")
 	require.NoError(t, err)
 	outStr := string(out)
-	for _, secret := range []string{apiKey1, apiKey2, clusterPass, sentryDSN} {
+	for _, secret := range []string{apiKey1, apiKey2, clusterPass, sentryDSN, raftAuth} {
 		assert.NotContainsf(t, outStr, secret,
 			"secret leaked into /debug/config — a json-tag drift likely broke a redactPath path")
 	}
@@ -184,6 +186,10 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 
 	sentryM, _ := cleaned["sentry"].(map[string]any)
 	assert.Equal(t, "<redacted>", sentryM["dsn"])
+
+	raftM, _ := cleaned["Raft"].(map[string]any)
+	assert.Equal(t, "<redacted>", raftM["AuthSecret"])
+	assert.Equal(t, 2.0, raftM["AuthMaxLevel"])
 }
 
 type debugReassignTestIndex struct {

@@ -74,6 +74,8 @@ var (
 	DEBUG   EndpointName = "debug"
 	CLUSTER EndpointName = "cluster"
 	MCP     EndpointName = "mcp"
+	RAFT    EndpointName = "raft"
+	RAFTRPC EndpointName = "raft-rpc"
 )
 
 type endpoint struct {
@@ -110,6 +112,16 @@ func (d *DockerContainer) McpURI() string {
 
 func (d *DockerContainer) ClusterURI() string {
 	return d.GetEndpoint(CLUSTER)
+}
+
+// RaftURI returns the host address of the Raft TCP port (8300).
+func (d *DockerContainer) RaftURI() string {
+	return d.GetEndpoint(RAFT)
+}
+
+// RaftRPCURI returns the host address of the Raft gRPC port (8301).
+func (d *DockerContainer) RaftRPCURI() string {
+	return d.GetEndpoint(RAFTRPC)
 }
 
 func (d *DockerContainer) GetEndpoint(name EndpointName) string {
