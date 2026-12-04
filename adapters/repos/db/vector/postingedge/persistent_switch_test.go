@@ -482,3 +482,43 @@ func TestPersistentSwitchNextToEverything(t *testing.T) {
 	f.isRows(t, "opened again", false)
 	f.covered(t, "opened again")
 }
+
+// The dump in the background looks at how many postings are dirty with the
+// index held for reading, and the other dumps, that of a backup (dumpNow) and
+// the final one of a switch, clear the postings they write with the index
+// held for reading too: the count is read and written at once. Under the
+// race detector, a dump in the background every millisecond next to dumps of
+// a backup, with inserts, and then next to a switch.
+func TestPersistentDumpLoopNextToOtherDumps(t *testing.T) {
+	t.Parallel()
+	ctx := concurrentCtx()
+	const total = persistentBase + 300
+	f := memFixture(t, total, func(cfg *PersistentConfig) {
+		cfg.noBackground = false
+		cfg.dumpEvery = time.Millisecond
+	})
+	f.add(t, 0, persistentBase)
+	var backups atomic.Int64
+	errs, watched := f.addConcurrently(ctx, persistentBase, total-40, 2, 5, func(stop *atomic.Bool) error {
+		for !stop.Load() {
+			if err := f.index.dumpNow(ctx); err != nil {
+				return err
+			}
+			backups.Add(1)
+			time.Sleep(readerPause)
+		}
+		return nil
+	})
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.NoError(t, watched)
+	require.Positive(t, backups.Load())
+	// Postings dirty again, and the switch dumps them next to the dump in the
+	// background.
+	f.add(t, total-40, total)
+	_, err := f.index.switchToRows(ctx)
+	require.NoError(t, err)
+	f.isRows(t, "switched", false)
+	f.covered(t, "switched")
+}
