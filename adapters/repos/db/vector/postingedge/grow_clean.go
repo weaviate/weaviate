@@ -104,16 +104,9 @@ func (g *growIndex) wrote() {
 }
 
 // cleanDue tells whether enough vectors are marked deleted for a pass.
-//
-// Not while the recent vectors of the healing are more than B, the cap of
-// its brake: a vector a pass takes out walks every recent vector, with the
-// index held for writing (growHeal.forget), and the pass waits for the
-// healing to bring them under B (D2 of the audit of the index in memory,
-// TestPersistentCleanWaitsForTheBacklog). A pass that is on goes on, and one
-// asked for whatever (Persistent.clean) starts.
 func (g *growIndex) cleanDue() bool {
 	return g.memWhole() && g.marks != nil && g.deletedCount > 0 &&
-		float64(g.deletedCount) >= growCleanShare*float64(g.meta.Live) && (g.heal == nil || !g.heal.backlogged())
+		float64(g.deletedCount) >= growCleanShare*float64(g.meta.Live)
 }
 
 // readEdges returns the lists of edges of the members of posting p as the

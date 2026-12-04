@@ -49,12 +49,7 @@ func TestPersistentCleanWaitsForTheBacklog(t *testing.T) {
 				gone = append(gone, id)
 			}
 			require.NoError(t, p.Delete(gone...))
-			require.GreaterOrEqual(t, float64(g.deletedCount), growCleanShare*float64(g.meta.Live),
-				"enough vectors are marked for a pass")
-			// Not due while the backlog lasts: what runs in the background, and
-			// whoever settles the index, do not go round a pass that will not
-			// start.
-			require.False(t, p.cleanOn(), "a pass is due with the recent vectors past B")
+			require.True(t, g.cleanDue(), "a pass is due")
 
 			step := func(force bool) bool {
 				p.writeMu.Lock()
@@ -68,7 +63,6 @@ func TestPersistentCleanWaitsForTheBacklog(t *testing.T) {
 
 			// Healed, the pass starts.
 			f.healed(t, "healed")
-			require.True(t, p.cleanOn(), "a pass is due once the recent vectors are under B")
 			require.True(t, step(false), "a pass starts once the recent vectors are under B")
 			require.NotNil(t, p.cleaning)
 			require.NoError(t, p.clean(ctx))

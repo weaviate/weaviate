@@ -188,16 +188,3 @@ func (p *Persistent) clean(ctx context.Context) error {
 	}
 	return p.cleanPasses(ctx, true)
 }
-
-// backlogged tells whether the recent vectors are more than B, the cap of the
-// brake on the arrivals: never with no brake. The caller holds what a search
-// holds.
-func (h *growHeal) backlogged() bool {
-	if h.brake == nil {
-		return false
-	}
-	h.mu.RLock()
-	recent := len(h.recents)
-	h.mu.RUnlock()
-	return recent > h.brake.snapshot().cap
-}
