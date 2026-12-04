@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
+
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -85,6 +87,7 @@ func TestGetAnswer(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -111,6 +114,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -134,6 +138,7 @@ func TestGetAnswer(t *testing.T) {
 			headerRequestID: "some-request-id",
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {

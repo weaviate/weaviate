@@ -58,6 +58,11 @@ type taskIndex struct {
 	IndexType  string `json:"index_type"`
 }
 
+// indexOf is the index rec names, as a task records it.
+func indexOf(rec record) taskIndex {
+	return taskIndex{PhysicalID: rec.PhysicalID, IndexType: rec.IndexType}
+}
+
 // storageID is the ID the index's files are named by, the same rule as a
 // record's.
 func (i taskIndex) storageID() string {

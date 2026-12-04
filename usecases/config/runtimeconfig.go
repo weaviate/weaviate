@@ -97,6 +97,10 @@ type WeaviateRuntimeConfig struct {
 
 	QueryAdmissionControlDisabled *runtime.DynamicValue[bool] `json:"query_admission_control_disabled" yaml:"query_admission_control_disabled"`
 
+	// ClusterBasicAuthSendOnly turns off basic auth checks on incoming cluster
+	// API requests. Outgoing requests still carry credentials.
+	ClusterBasicAuthSendOnly *runtime.DynamicValue[bool] `json:"cluster_basic_auth_send_only" yaml:"cluster_basic_auth_send_only"`
+
 	ObjectsTTLDeleteSchedule      *runtime.DynamicValue[string]        `json:"objects_ttl_delete_schedule" yaml:"objects_ttl_delete_schedule"`
 	ObjectsTTLBatchSize           *runtime.DynamicValue[int]           `json:"objects_ttl_batch_size" yaml:"objects_ttl_batch_size"`
 	ObjectsTTLPauseEveryNoBatches *runtime.DynamicValue[int]           `json:"objects_ttl_pause_every_no_batches" yaml:"objects_ttl_pause_every_no_batches"`
@@ -106,6 +110,7 @@ type WeaviateRuntimeConfig struct {
 	// Backup settings
 	BackupMaxIndividualFiles       *runtime.DynamicValue[int]           `json:"backup_max_individual_files" yaml:"backup_max_individual_files"`
 	BackupDedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"backup_dedupe_convergence_timeout" yaml:"backup_dedupe_convergence_timeout"`
+	BackupDedupeEnabled            *runtime.DynamicValue[bool]          `json:"backup_dedupe_enabled" yaml:"backup_dedupe_enabled"`
 
 	// Export settings
 	ExportEnabled       *runtime.DynamicValue[bool]   `json:"export_enabled" yaml:"export_enabled"`
@@ -127,6 +132,14 @@ type WeaviateRuntimeConfig struct {
 	OIDCCertificate       *runtime.DynamicValue[string]   `yaml:"authentication_oidc_certificate" json:"authentication_oidc_certificate"`
 	OIDCJWKSUrl           *runtime.DynamicValue[string]   `yaml:"authentication_oidc_jwks_url" json:"authentication_oidc_jwks_url"`
 	OIDCSkipTLSVerify     *runtime.DynamicValue[bool]     `yaml:"authentication_oidc_insecure_skip_tls_verify" json:"authentication_oidc_insecure_skip_tls_verify"`
+
+	// Idle shard collector (licensed); see IdleShardCollector.
+	IdleShardCollectorIdleTTL         *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_idle_ttl" yaml:"idle_shard_collector_idle_ttl"`
+	IdleShardCollectorCheckInterval   *runtime.DynamicValue[time.Duration] `json:"idle_shard_collector_check_interval" yaml:"idle_shard_collector_check_interval"`
+	IdleShardCollectorUnloadRate      *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_rate" yaml:"idle_shard_collector_unload_rate"`
+	IdleShardCollectorUnloadWorkers   *runtime.DynamicValue[int]           `json:"idle_shard_collector_unload_workers" yaml:"idle_shard_collector_unload_workers"`
+	IdleShardCollectorPaused          *runtime.DynamicValue[bool]          `json:"idle_shard_collector_paused" yaml:"idle_shard_collector_paused"`
+	IdleShardCollectorMaxShardObjects *runtime.DynamicValue[int]           `json:"idle_shard_collector_max_shard_objects" yaml:"idle_shard_collector_max_shard_objects"`
 
 	// MCP Server settings
 	MCPEnabled            *runtime.DynamicValue[bool] `json:"mcp_server_enabled" yaml:"mcp_server_enabled"`
@@ -466,6 +479,7 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.LazyPropertyLengthsEnabled = cfg.LazyPropertyLengthsEnabled
 	registered.BM25FilterTombMergeGateRatio = cfg.BM25FilterTombMergeGateRatio
 	registered.QueryAdmissionControlDisabled = cfg.QueryAdmissionControlDisabled
+	registered.ClusterBasicAuthSendOnly = cfg.Cluster.AuthConfig.BasicAuth.SendOnly
 	registered.DefaultQuantization = cfg.DefaultQuantization
 	registered.DefaultVectorIndexType = cfg.DefaultVectorIndexType
 	registered.DefaultShardingCount = cfg.DefaultShardingCount
@@ -491,12 +505,19 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.MCPWriteAccessEnabled = cfg.MCP.WriteAccessEnabled
 	registered.BackupMaxIndividualFiles = cfg.Backup.MaxIndividualFiles
 	registered.BackupDedupeConvergenceTimeout = cfg.Backup.DedupeConvergenceTimeout
+	registered.BackupDedupeEnabled = cfg.Backup.DedupeEnabled
 	registered.DebugEndpointsEnabled = cfg.Profiling.DebugEndpointsEnabled
 	registered.GRPCWebEnabled = cfg.GRPC.GrpcWebEnabled
 	registered.DisableGraphQL = cfg.DisableGraphQL
 	registered.DisableObjectIDEndpointsWithoutClass = cfg.DisableObjectIDEndpointsWithoutClass
 	registered.DisableObjectsListWithoutClass = cfg.DisableObjectsListWithoutClass
 	registered.DisableMultiTargetReferencesWithoutClass = cfg.DisableMultiTargetReferencesWithoutClass
+	registered.IdleShardCollectorIdleTTL = cfg.IdleShardCollector.IdleTTL
+	registered.IdleShardCollectorCheckInterval = cfg.IdleShardCollector.CheckInterval
+	registered.IdleShardCollectorUnloadRate = cfg.IdleShardCollector.UnloadRate
+	registered.IdleShardCollectorUnloadWorkers = cfg.IdleShardCollector.UnloadWorkers
+	registered.IdleShardCollectorPaused = cfg.IdleShardCollector.Paused
+	registered.IdleShardCollectorMaxShardObjects = cfg.IdleShardCollector.MaxShardObjects
 
 	if cfg.Authentication.OIDC.Enabled {
 		registered.OIDCIssuer = cfg.Authentication.OIDC.Issuer

@@ -152,6 +152,10 @@ type VectorRepo interface {
 		repl *additional.ReplicationProperties, tenant string) (bool, error)
 	ObjectByID(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
 		additional additional.Properties, tenant string) (*search.Result, error)
+	// ObjectsByIDWithClassCheck reads id from each collection check allows.
+	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
+		additional additional.Properties, tenant, namespace string,
+		check func(class string) (bool, error)) (search.Results, error)
 	ObjectSearch(ctx context.Context, offset, limit int, filters *filters.LocalFilter,
 		sort []filters.Sort, additional additional.Properties, tenant string) (search.Results, error)
 	AddReference(ctx context.Context, source *crossref.RefSource,

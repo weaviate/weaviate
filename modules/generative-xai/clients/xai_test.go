@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func TestGetAnswer(t *testing.T) {
@@ -69,6 +70,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout:       tt.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", tt.timeout, nullLogger())

@@ -95,12 +95,6 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 		"/namespaces/{namespace_id}/resume",
 	}
 
-	// Restore leaks 404 on a non-existent backup ID because the meta is read
-	// before class-aware authz runs. RBAC for restore is covered in backups_test.go.
-	ignoreEndpointMethods := map[string]map[string]bool{
-		"/backups/{backend}/{id}/restore": {http.MethodPost: true},
-	}
-
 	for _, endpoint := range endpoints {
 		url := fmt.Sprintf("http://%s/v1%s", compose.GetWeaviate().URI(), endpoint.path)
 		url = strings.ReplaceAll(url, "/objects/{className}/{id}", fmt.Sprintf("/objects/%s/%s", className, UUID1.String()))
@@ -125,8 +119,7 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 			require.NotContains(t, url, "{")
 			require.NotContains(t, url, "}")
 
-			if slices.Contains(ignoreEndpoints, endpoint.path) ||
-				ignoreEndpointMethods[endpoint.path][strings.ToUpper(endpoint.method)] {
+			if slices.Contains(ignoreEndpoints, endpoint.path) {
 				t.Skip("Endpoint is in ignore list")
 				return
 			}

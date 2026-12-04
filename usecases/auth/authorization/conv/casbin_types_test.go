@@ -874,6 +874,9 @@ func Test_casbinSegment(t *testing.T) {
 		{"literal stays bare", "alice", "alice"},
 		{"dotted literal stays bare (regex kept)", "alice.smith", "alice.smith"},
 		{"trailing wildcard expands, stays bare", "alice*", "alice.*"},
+		{"regex dot-star is kept as typed", "alice.*", "alice.*"},
+		{"star after an escaped dot expands", `alice\.*`, `alice\..*`},
+		{"star after an escaped backslash and a dot is kept", `alice\\.*`, `alice\\.*`},
 		{"pure wildcard sentinel stays bare", "*", ".*"},
 		{"collection-vs-tenant marker stays bare", "#", "#"},
 		{"qualified literal keeps prefix, stays bare", "customer1:Movies", "customer1:Movies"},
@@ -965,6 +968,104 @@ func Test_casbinSegmentRoundTrip(t *testing.T) {
 		perm, err := permission([]string{"", pol.Resource, pol.Verb, pol.Domain}, true)
 		require.NoError(t, err)
 		require.Equal(t, "z|x", *perm.Namespaces.Namespace)
+	})
+}
+
+// TestPermissionToLookupPolicies pins that each domain's targets get their ".*"
+// written as "..*" in an extra row, and that a target without ".*" gets none.
+func TestPermissionToLookupPolicies(t *testing.T) {
+	s := authorization.String
+	collections := func(c string) *models.Permission {
+		return &models.Permission{Action: s(authorization.ReadCollections), Collections: &models.PermissionCollections{Collection: s(c)}}
+	}
+	tests := []struct {
+		name        string
+		permissions []*models.Permission
+		want        []string
+	}{
+		{
+			name:        "glob star has no extra row",
+			permissions: []*models.Permission{collections("M*")},
+			want:        []string{"schema/collections/M.*/shards/#"},
+		},
+		{
+			name:        "several permissions keep their order",
+			permissions: []*models.Permission{collections("M.*"), collections("Movies")},
+			want:        []string{"schema/collections/M.*/shards/#", "schema/collections/M..*/shards/#", "schema/collections/Movies/shards/#"},
+		},
+		{
+			name:        "tenants",
+			permissions: []*models.Permission{{Action: s(authorization.ReadTenants), Tenants: &models.PermissionTenants{Collection: s("M.*"), Tenant: s("t.*")}}},
+			want:        []string{"schema/collections/M.*/shards/t.*", "schema/collections/M..*/shards/t..*"},
+		},
+		{
+			name:        "data",
+			permissions: []*models.Permission{{Action: s(authorization.ReadData), Data: &models.PermissionData{Collection: s("M.*"), Tenant: s("t.*")}}},
+			want:        []string{"data/collections/M.*/shards/t.*/objects/.*", "data/collections/M..*/shards/t..*/objects/.*"},
+		},
+		{
+			name:        "backups",
+			permissions: []*models.Permission{{Action: s(authorization.ManageBackups), Backups: &models.PermissionBackups{Collection: s("M.*")}}},
+			want:        []string{"backups/collections/M.*", "backups/collections/M..*"},
+		},
+		{
+			name:        "nodes",
+			permissions: []*models.Permission{{Action: s(authorization.ReadNodes), Nodes: &models.PermissionNodes{Collection: s("M.*"), Verbosity: s("verbose")}}},
+			want:        []string{"nodes/verbosity/verbose/collections/M.*", "nodes/verbosity/verbose/collections/M..*"},
+		},
+		{
+			name:        "replicate",
+			permissions: []*models.Permission{{Action: s(authorization.ReadReplicate), Replicate: &models.PermissionReplicate{Collection: s("M.*"), Shard: s("s.*")}}},
+			want:        []string{"replicate/collections/M.*/shards/s.*", "replicate/collections/M..*/shards/s..*"},
+		},
+		{
+			name:        "aliases",
+			permissions: []*models.Permission{{Action: s(authorization.ReadAliases), Aliases: &models.PermissionAliases{Collection: s("M.*"), Alias: s("A.*")}}},
+			want:        []string{"aliases/collections/M.*/aliases/A.*", "aliases/collections/M..*/aliases/A..*"},
+		},
+		{
+			name:        "users",
+			permissions: []*models.Permission{{Action: s(authorization.ReadUsers), Users: &models.PermissionUsers{Users: s("u.*")}}},
+			want:        []string{"users/u.*", "users/u..*"},
+		},
+		{
+			name:        "groups",
+			permissions: []*models.Permission{{Action: s(authorization.ReadGroups), Groups: &models.PermissionGroups{Group: s("g.*"), GroupType: models.GroupTypeOidc}}},
+			want:        []string{"groups/oidc/g.*", "groups/oidc/g..*"},
+		},
+		{
+			name:        "roles",
+			permissions: []*models.Permission{{Action: s(authorization.ReadRoles), Roles: &models.PermissionRoles{Role: s("r.*"), Scope: s(models.PermissionRolesScopeMatch)}}},
+			want:        []string{"roles/r.*", "roles/r..*"},
+		},
+		{
+			name:        "namespaces",
+			permissions: []*models.Permission{{Action: s(authorization.ManageNamespaces), Namespaces: &models.PermissionNamespaces{Namespace: s("n.*")}}},
+			want:        []string{"namespaces/n.*", "namespaces/n..*"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PermissionToLookupPolicies(tt.permissions...)
+			require.NoError(t, err)
+			resources := make([]string, len(got))
+			for i, p := range got {
+				resources[i] = p.Resource
+			}
+			require.Equal(t, tt.want, resources)
+
+			stored, err := policy(tt.permissions[0])
+			require.NoError(t, err)
+			for _, p := range got {
+				require.Equal(t, stored.Verb, p.Verb, "every row keeps the verb")
+				require.Equal(t, stored.Domain, p.Domain, "every row keeps the domain")
+			}
+		})
+	}
+
+	t.Run("invalid permission", func(t *testing.T) {
+		_, err := PermissionToLookupPolicies(&models.Permission{Action: s("invalid")})
+		require.Error(t, err)
 	})
 }
 
@@ -1060,6 +1161,8 @@ func Test_fromCasbinResource(t *testing.T) {
 		expected string
 	}{
 		{resource: "collections/.*/shards/.*/objects/.*", expected: "collections/*/shards/*/objects/*"},
+		{resource: "schema/collections/M.*/shards/#", expected: "schema/collections/M*/shards/#"},
+		{resource: "schema/collections/M..*/shards/#", expected: "schema/collections/M..*/shards/#"},
 	}
 	for _, tt := range tests {
 		name := fmt.Sprintf("Resource: %s", tt.resource)

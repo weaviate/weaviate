@@ -114,7 +114,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		return &Error{"bad inputs", StatusBadRequest, err}
 	}
 
-	previouslyAuthorized := map[string]struct{}{}
+	previouslyAuthorized := map[classAndShard]struct{}{}
 	for i := range input.Refs {
 		if parsedTargetRefs[i].Class == "" {
 			toClass, toBeacon, replace, err := m.autodetectToClass(class, input.Property, parsedTargetRefs[i])
@@ -154,7 +154,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		// only check authZ once per class/tenant combination
 		var unauthorized []string
 		for _, targetClass := range targetClasses {
-			if _, ok := previouslyAuthorized[targetClass+"#"+targetTenant]; !ok {
+			if _, ok := previouslyAuthorized[classAndShard{Class: targetClass, Shard: targetTenant}]; !ok {
 				unauthorized = append(unauthorized, targetClass)
 			}
 		}
@@ -164,7 +164,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 				return referenceAuthorizationError(err)
 			}
 			for _, targetClass := range unauthorized {
-				previouslyAuthorized[targetClass+"#"+targetTenant] = struct{}{}
+				previouslyAuthorized[classAndShard{Class: targetClass, Shard: targetTenant}] = struct{}{}
 			}
 		}
 
@@ -195,7 +195,8 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			Err:  err,
 		}
 	}
-	vectors, multiVectors, err := dto.GetVectors(res.Vectors)
+	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
+	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 	if err != nil {
 		return &Error{"repo.putobject", StatusInternalServerError, fmt.Errorf("cannot get vectors: %w", err)}
 	}

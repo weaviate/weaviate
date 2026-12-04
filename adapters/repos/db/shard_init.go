@@ -92,6 +92,7 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		bitmapBufPool:                   bitmapBufPool,
 		lazySegmentLoadingEnabled:       lazyLoadSegments,
 		registration:                    registration,
+		waitForCachePrefill:             index.Config.HNSWWaitForCachePrefill && !cachePrefillWaitSkipped(ctx),
 	}
 
 	s.registerCountedStatus(storagestate.StatusLoading)

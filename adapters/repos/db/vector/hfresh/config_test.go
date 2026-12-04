@@ -12,10 +12,12 @@
 package hfresh
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/schema/config"
@@ -159,6 +161,54 @@ func TestSinglePostingThresholdFromSize(t *testing.T) {
 			}
 			require.NoError(t, h.setMaxPostingSize(tt.dims))
 			require.Equal(t, tt.expected, h.bootstrapThreshold)
+		})
+	}
+}
+
+func TestSinglePostingLimitLogged(t *testing.T) {
+	tests := []struct {
+		name        string
+		size        uint64
+		mode        bool
+		wantWarning bool
+		// expected logged limit; 0 stands for the normal posting size
+		limit uint32
+	}{
+		{"disabled", 0, false, false, 0},
+		{"10MiB", 10 * 1024 * 1024, true, false, 48_321},
+		{"smaller than one vector", 10, true, true, 0},
+		{"smaller than a normal posting", 4096, true, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, hook := test.NewNullLogger()
+			h := HFresh{
+				logger:               logger,
+				singlePostingMaxSize: tt.size,
+				maxPostingSizeKB:     ent.DefaultMaxPostingSizeKB,
+			}
+			require.NoError(t, h.setMaxPostingSize(1536))
+
+			limit := tt.limit
+			if tt.mode && limit == 0 {
+				limit = h.maxPostingSize
+			}
+
+			var configured *logrus.Entry
+			var warned bool
+			for _, e := range hook.AllEntries() {
+				switch {
+				case e.Message == "hfresh posting sizes configured":
+					configured = e
+				case strings.Contains(e.Message, singlePostingMaxSizeEnv):
+					warned = true
+				}
+			}
+			require.NotNil(t, configured)
+			require.Equal(t, tt.mode, configured.Data["singlePostingMode"])
+			require.Equal(t, tt.size, configured.Data["singlePostingMaxSize"])
+			require.Equal(t, limit, configured.Data["singlePostingMax"])
+			require.Equal(t, tt.wantWarning, warned)
 		})
 	}
 }
