@@ -39,6 +39,19 @@ const (
 	NoCompression = "none"
 )
 
+// ValidateDistanceMetric rejects distances the vector indexes cannot serve.
+// The empty distance is accepted for backward compatibility and resolves to
+// the default distance through the index config defaults.
+func ValidateDistanceMetric(distance string) error {
+	switch distance {
+	case "", DistanceCosine, DistanceDot, DistanceL2Squared, DistanceManhattan, DistanceHamming:
+		return nil
+	default:
+		return errors.Errorf("unrecognized distance metric %q,"+
+			"choose one of [\"cosine\", \"dot\", \"l2-squared\", \"manhattan\",\"hamming\"]", distance)
+	}
+}
+
 // Tries to parse the int value from the map, if it overflows math.MaxInt64, it
 // uses math.MaxInt64 instead. This is to protect from rounding errors from
 // json marshalling where the type may be assumed as float64
