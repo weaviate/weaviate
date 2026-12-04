@@ -27,6 +27,7 @@ import (
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
 
+	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -39,13 +40,17 @@ import (
 // layer, so the 503 it returns while draining carries CORS headers. A query is
 // bounded by the server's write timeout; see withQueryDeadline.
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
-	opts := []vanguard.ServiceOption{}
-	opts = append(opts, vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)))
-	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(opts...))
+	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(
+		vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)),
+	))
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(transcoder))), nil
+	handler := withQueryDeadline(transcoder)
+	handler = tracker.handler(handler)
+	handler = cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(handler)
+	handler = internal.VerifyHost(handler, state)
+	return handler, nil
 }
 
 // withQueryDeadline bounds a Search or Aggregate request by the write timeout

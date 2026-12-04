@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
@@ -26,6 +27,7 @@ import (
 )
 
 func TestTracker(t *testing.T) {
+	logger, _ := test.NewNullLogger()
 	tests := []struct {
 		name     string
 		inFlight int  // requests held inside the wrapped handler when Drain starts
@@ -44,7 +46,7 @@ func TestTracker(t *testing.T) {
 			var tracker Tracker
 			entered := make(chan struct{}, tt.inFlight)
 			release := make(chan struct{})
-			handler := tracker.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := tracker.handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				entered <- struct{}{}
 				<-release
 				w.WriteHeader(http.StatusOK)
@@ -117,12 +119,14 @@ func TestTracker(t *testing.T) {
 		var tracker Tracker
 		require.True(t, tracker.Drain(nil))
 		handler, err := NewHandler(grpc.NewServer(), &state.State{
+			Logger: logger,
 			ServerConfig: &config.WeaviateConfig{Config: config.Config{
 				CORS: config.CORS{
 					AllowOrigin:  config.DefaultCORSAllowOrigin,
 					AllowMethods: config.DefaultCORSAllowMethods,
 					AllowHeaders: config.DefaultCORSAllowHeaders,
 				},
+				AllowHosts: "*",
 			}},
 		}, &tracker)
 		require.NoError(t, err)

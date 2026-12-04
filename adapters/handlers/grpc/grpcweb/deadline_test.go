@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -79,13 +80,17 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 		{name: "aggregate without a write timeout", method: pb.Weaviate_Aggregate_FullMethodName},
 	}
 
+	logger, _ := test.NewNullLogger()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := &deadlineRecorder{}
 			grpcServer := grpc.NewServer()
 			pb.RegisterWeaviateServer(grpcServer, svc)
 			handler, err := NewHandler(grpcServer, &state.State{
-				ServerConfig: &config.WeaviateConfig{Config: config.Config{}},
+				Logger: logger,
+				ServerConfig: &config.WeaviateConfig{Config: config.Config{
+					AllowHosts: "*",
+				}},
 			}, &Tracker{})
 			require.NoError(t, err)
 
