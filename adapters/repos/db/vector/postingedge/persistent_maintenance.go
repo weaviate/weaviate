@@ -97,14 +97,36 @@ func (p *Persistent) startMaintenance() {
 	}, p.logger)
 	if healers > 0 {
 		// The workers of the healing by blocks (persistent_heal.go) end with
-		// what runs in the background, and are waited for after it.
-		healed := p.startHeal(ctx, healers)
+		// what runs in the background, and are waited for after it. Those of
+		// an index whose healing is paused start when it resumes
+		// (resumeHeal), unless it stopped first.
+		var (
+			healedMu sync.Mutex
+			healed   func()
+		)
+		start := func() {
+			healedMu.Lock()
+			defer healedMu.Unlock()
+			if healed == nil && ctx.Err() == nil {
+				healed = p.startHeal(ctx, healers)
+			}
+		}
 		stop := p.stopMaintenance
 		p.stopMaintenance = func() {
 			stop()
-			healed()
+			healedMu.Lock()
+			wait := healed
+			healedMu.Unlock()
+			if wait != nil {
+				wait()
+			}
 		}
-		p.wakeHeal()
+		if p.healPaused.Load() {
+			p.startHealers = start
+		} else {
+			start()
+			p.wakeHeal()
+		}
 	}
 	if p.watch.heals {
 		// The watch of the healing (persistent_heal_watch.go) ends with the

@@ -14,6 +14,7 @@ package postingedge
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -279,6 +280,10 @@ type healConfig struct {
 	// crosses one itself, healBrakeStall otherwise: for the tests too.
 	beforeApply func(ctx context.Context)
 	brakeStall  time.Duration
+	// paused, when set and true, has the healing open with no brake on the
+	// arrivals, while its index is paused (PersistentConfig.healPaused): the
+	// brake goes on when the index resumes (startBrake). The index sets it.
+	paused *atomic.Bool
 	// beforeFlush, when set, is called by a block whose seed settles once it
 	// read its deposits, with no lock of the index held, right before it
 	// reads them into its lists (healBlock.flush), with the context of

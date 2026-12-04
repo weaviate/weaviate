@@ -212,6 +212,10 @@ func (p *Persistent) stepped(worked bool, err error, clock *healClock) {
 
 // healOn tells whether there is anything for a worker to cross.
 func (p *Persistent) healOn() bool {
+	if p.healPaused.Load() {
+		// Nobody heals a paused index but whoever calls healStep or healAll.
+		return false
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return !p.closed && p.failed == nil && p.g != nil && p.g.heal != nil && p.g.heal.due()
@@ -245,6 +249,30 @@ func (p *Persistent) wakeHeal() {
 			return
 		}
 	}
+}
+
+// resumeHeal ends the pause of an index opened with its healing paused
+// (PersistentConfig.healPaused): the brake on the arrivals goes on, over the
+// backlog there is now, the workers start and are told, and whoever settles
+// the index heals it again. On an index that is not paused it does nothing.
+func (p *Persistent) resumeHeal() {
+	p.writeMu.Lock()
+	p.mu.Lock()
+	resumed := p.healPaused.Swap(false)
+	if resumed && p.g != nil && p.g.heal != nil {
+		p.g.heal.startBrake()
+	}
+	start := p.startHealers
+	p.mu.Unlock()
+	p.writeMu.Unlock()
+	if !resumed {
+		return
+	}
+	if start != nil {
+		start()
+	}
+	p.wakeHeal()
+	p.watch.poke()
 }
 
 // startHeal starts the workers of the healing, which end when ctx does, and

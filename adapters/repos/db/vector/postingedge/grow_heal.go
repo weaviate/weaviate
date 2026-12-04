@@ -770,10 +770,19 @@ func (h *growHeal) openEnd() {
 			h.live++
 		}
 	}
-	if h.cfg.brakeEvery > 0 {
-		h.brake = newHealBrake(h.cfg.brakeEvery, h.live, len(h.recents))
+	if h.cfg.paused == nil || !h.cfg.paused.Load() {
+		h.startBrake()
 	}
 	g.heal = h
+}
+
+// startBrake puts the brake on the arrivals, if the healing has one and it is
+// not on: when it opens, or when the index resumes from its pause, over the
+// backlog there is then. The caller writes alone.
+func (h *growHeal) startBrake() {
+	if h.brake == nil && h.cfg.brakeEvery > 0 {
+		h.brake = newHealBrake(h.cfg.brakeEvery, h.live, len(h.recents))
+	}
 }
 
 // openMem opens the healing of an index in memory (grow_mem.go), whose bytes

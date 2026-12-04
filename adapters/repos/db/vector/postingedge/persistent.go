@@ -172,6 +172,12 @@ type Persistent struct {
 	// healedInLine the blocks crossed by callers that waited for its brake.
 	healWorkers  atomic.Int32
 	healedInLine atomic.Int64
+	// healPaused tells that the healing is paused (PersistentConfig.healPaused)
+	// until resumeHeal, and startHealers starts the workers then, nil with
+	// none to start. startHealers is set before the index is shared, and read
+	// under writeMu.
+	healPaused   atomic.Bool
+	startHealers func()
 	// healRun is what the workers and the callers that cross blocks count of
 	// themselves, with the split of their wall time when it is on
 	// (grow_heal_timing.go).
@@ -386,6 +392,14 @@ type PersistentConfig struct {
 	// is refused with rq.cacheMode none, with listEdges and with
 	// refreshEdges.
 	blockHeal *healConfig
+	// healPaused opens an index that heals by blocks with its healing paused,
+	// for the mass load of the experiments (memedges-diag, measure 4): the
+	// vectors arrive as with the healing on, recent, with their provisional
+	// lists and their notices, and nothing crosses a block: the workers do
+	// not start, whoever settles the index does not heal it, and the arrivals
+	// meet no brake. resumeHeal ends the pause. For the experiments and the
+	// tests only.
+	healPaused bool
 }
 
 func (c *PersistentConfig) validate() error {
@@ -523,6 +537,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	p.watch = newHealWatch(&p.cfg)
 	if p.cfg.blockHeal != nil {
 		p.cfg.blockHeal.watch = p.watch
+		if p.cfg.healPaused {
+			p.healPaused.Store(true)
+			p.cfg.blockHeal.paused = &p.healPaused
+		}
 	}
 	ctx := context.Background()
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
