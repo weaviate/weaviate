@@ -130,8 +130,9 @@ func (s *Raft) AddProperty(ctx context.Context, class string, props ...*models.P
 //
 // This is the public entry point: callers reach it from the REST / gRPC
 // schema handlers. The cluster-side MutationGuard at apply time blocks
-// updates while a reindex on the same (collection, property) is STARTED
-// or FINALIZING.
+// updates while a reindex on the same (collection, property) runs
+// (STARTED, PREPARING or SWAPPING), or while a failed or cancelled run
+// left it partly switched.
 func (s *Raft) UpdateProperty(ctx context.Context, class string, property *models.Property, fields ...string) (uint64, error) {
 	if class == "" || property == nil {
 		return 0, fmt.Errorf("empty property or empty class name: %w", schema.ErrBadRequest)

@@ -565,9 +565,9 @@ func firstActiveReindexTask(
 //
 //   - "pending":    STARTED task, no unit progress yet.
 //   - "indexing":   STARTED task with some progress; a PREPARING /
-//     SWAPPING task, whose units are done but whose cross-replica
-//     barrier or per-node swap is still running; or a task whose
-//     status this build does not recognize.
+//     SWAPPING task, whose units are done but which still waits for the
+//     preparation barrier, each node's ack or (full run) the schema flip;
+//     or a task whose status this build does not recognize.
 //   - "failed":     latest matching task ended in FAILED.
 //   - "cancelled":  latest matching task ended in CANCELLED.
 //   - "partial":    latest matching task ended FAILED or CANCELLED after some tenants' swaps were decided.
@@ -585,8 +585,7 @@ func firstActiveReindexTask(
 // the disagreement is deliberate, not drift. A guard picks the answer
 // that refuses, a status report picks the answer it can substantiate.
 // Reconciling this side onto the guard's rule would publish a synthetic
-// "indexing" entry across every property of the collection on behalf of
-// a task createReindexTasks refuses to run at all. Skipping is the
+// "indexing" entry across every property of the collection. Skipping is the
 // cheaper wrong answer: the entry stays "ready" when the flag is on and
 // is dropped from the response when it is off — the same two outcomes
 // this endpoint already produces when it cannot read the task list, so
@@ -697,8 +696,8 @@ func mergeReindexStatus(idx *models.IndexStatus, collection, propName, indexType
 		}
 		surfaceSyntheticFields = true
 	case distributedtask.TaskStatusPreparing, distributedtask.TaskStatusSwapping:
-		// Units done; cross-replica PREP barrier or per-node swap still in
-		// flight. Surface as "indexing at 100%" until FINISHED + flagOn.
+		// Units done; the preparation barrier, a node's ack or the schema
+		// flip is still pending. Surface as "indexing at 100%" until FINISHED.
 		idx.Status = "indexing"
 		idx.Progress = 1.0
 		surfaceSyntheticFields = true
@@ -769,8 +768,9 @@ func reindexRunOutranks(task, best *distributedtask.Task) bool {
 	) > 0
 }
 
-// aggregateProgress averages Unit.Progress across all units in the task.
-// Returns 0 when there are no units.
+// aggregateProgress averages Unit.Progress across the task's units; a
+// compacted task reports completed over total units. Returns 0 when there
+// are no units.
 func aggregateProgress(task *distributedtask.Task) float32 {
 	if s := task.Summary; s != nil {
 		units := 0

@@ -48,16 +48,6 @@ import (
 // surfaces only when multiple migrations share the same shard's objects
 // bucket cursor / compaction lifecycle.
 //
-// Working hypothesis (to be confirmed by the failing test):
-// `store.PauseObjectBucketCompaction` flips a boolean meta.active flag —
-// it is not reference-counted. With 3 concurrent OnAfterLsmInitAsync
-// loops, when the first migration finishes its iteration and runs
-// `defer store.ResumeObjectBucketCompaction(ctx)`, compaction reactivates
-// while the other two iterators are still walking the objects bucket on
-// disk. A compaction-driven segment merge under an active CursorOnDisk
-// can cause the iterator to skip the keys the now-deleted segment used
-// to serve.
-//
 // Test shape mirrors Frontend Claude's Phase 2: build the same 3-prop
 // schema, import 10k records (small but enough segments to trigger
 // compaction during iteration), then submit the same three migrations

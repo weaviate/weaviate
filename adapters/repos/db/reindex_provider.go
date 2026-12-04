@@ -136,7 +136,8 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	return p.startGenerationRun(task, h)
 }
 
-// OnGroupCompleted holds this node's ack, and so the flip, until its views serve the run.
+// OnGroupCompleted holds this node's ack, and so the run's last step (the flip, for a full run), until its views
+// serve the run.
 func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, _ string, localUnitIDs []string) error {
 	h, ok := ReindexHeaderOf(task)
 	if task.Status != distributedtask.TaskStatusSwapping || !ok || !h.SwitchedByView() {

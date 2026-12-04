@@ -548,7 +548,8 @@ func (m *Manager) HasActiveTaskForCollection(collection string) bool {
 
 // AddTask registers a new distributed task from a Raft apply. The seqNum becomes the task's
 // Version, used to distinguish re-runs of the same task ID. Returns an error if a task with
-// the same namespace/ID is already running, or if no units are provided.
+// the same namespace/ID is already running, or if the task ends up with no units: none passed
+// and none built by the namespace's [TaskRules] (a takeover may have none).
 func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	var r api.AddDistributedTaskRequest
 	if err := json.Unmarshal(c.SubCommand, &r); err != nil {
@@ -632,7 +633,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		newTask.Units = make(map[string]*Unit, len(specs))
 		for _, spec := range specs {
 			u := &Unit{ID: spec.ID, GroupID: spec.GroupID, Shard: spec.Shard, NodeID: spec.Node, Status: UnitStatusPending}
-			// A switched group has nothing to build; its unit only makes the node's ack, and so the flip, wait for it.
+			// A switched group has nothing to build; its unit only makes the node's ack, and so the run's last step, wait for it.
 			if _, switched := newTask.SwapDecidedGroups[spec.GroupID]; switched {
 				u.markTerminal(UnitStatusCompleted, newTask.StartedAt)
 				u.Progress = 1
@@ -982,7 +983,7 @@ func (m *Manager) RecordPreparationCompleteAck(c *api.ApplyRequest) error {
 }
 
 // MarkTaskFinalized transitions a task from SWAPPING to FINISHED. It
-// is issued by the scheduler once OnGroupCompleted (per-node swap) and
+// is issued by the scheduler once OnGroupCompleted (per-node ack) and
 // OnTaskCompleted (cluster-wide schema flip for semantic migrations)
 // have both succeeded.
 //

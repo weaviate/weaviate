@@ -30,8 +30,9 @@
 //
 // Every task declares a set of named [Unit] items (e.g. one per shard). Each
 // unit progresses independently through PENDING → IN_PROGRESS → COMPLETED/FAILED.
-// The task finishes when all units reach a terminal state. Units are always
-// required when creating a task.
+// The task finishes when all units reach a terminal state. Units come from
+// the caller or, when it passes none, from [TaskRules].Units; only a
+// takeover may end up with none.
 //
 // # Unit assignment
 //
@@ -173,7 +174,7 @@
 //  2. Implement [Provider] (or [UnitAwareProvider] if you need group-level callbacks).
 //  3. Register the provider in configure_api.go's MakeAppState, keyed by your namespace.
 //  4. Create tasks via the Raft endpoint [cluster.Raft.AddDistributedTask], passing
-//     unit IDs (at least one unit is always required).
+//     unit IDs, unless your namespace has [TaskRules] that build them.
 //
 // See [ShardNoopProvider] for a complete working example used by acceptance tests.
 //

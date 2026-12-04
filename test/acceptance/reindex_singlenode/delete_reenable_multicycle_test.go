@@ -33,7 +33,6 @@ import (
 // across cycles that the per-cycle DELETE cleanup misses. Candidates:
 //   - DTM task records persisted to disk that survive across reindex
 //     submissions and short-circuit on the second/third call.
-//   - In-memory shard state (cached strategies in ReindexProvider) never reset.
 //
 // The test asserts the *post-cycle-3 state*, which is the strictest:
 // schema flag IndexSearchable = true, bm25() returns all docs. Same

@@ -171,7 +171,7 @@ type ReindexTaskPayload struct {
 	OriginalTokenization string `json:"originalTokenization,omitempty"`
 	BucketStrategy       string `json:"bucketStrategy,omitempty"`
 
-	// Tenants scopes the cancel and terminal sweeps (MT only).
+	// Tenants scopes the run to these tenants (MT only); such a run never flips the class.
 	Tenants []string `json:"tenants,omitempty"`
 
 	// ReindexTaskRules.Admit gives a generation only to ViewServed runs, so v1.39.x payloads pass unchanged.

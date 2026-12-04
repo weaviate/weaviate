@@ -88,8 +88,8 @@ func (ReindexDetector) CheckConflict(newHeader distributedtask.TaskHeader, _ []b
 		// PREPARING and SWAPPING are the subtle ones: every unit has
 		// reached terminal state, but the post-completion callbacks have
 		// not yet committed. A new migration on the same property could
-		// land before the schema flip commits, leaving it and the
-		// unfinished swap racing on the same bucket pointers.
+		// land before the schema flip commits and build on a property
+		// state the flip is about to change.
 		if !task.Status.IsActive() {
 			continue
 		}
@@ -212,10 +212,7 @@ func MutationRemedy(status distributedtask.TaskStatus, whenCancellable string) s
 // reindex migration on the same (collection, property).
 //
 // Without it, an external UpdateProperty such as DELETE /index/searchable
-// turns an index off under an in-flight migration. Mid change-tokenization,
-// that DELETE wipes the searchable sub-task while the filterable sub-task
-// commits, leaving the schema at the old tokenization and the filterable
-// bucket on the new one.
+// turns an index off under an in-flight migration that is building it.
 //
 // A migration's own flip goes through [ReindexDetector.CheckMigrationPropertyUpdate] instead.
 //
@@ -273,8 +270,8 @@ func IndexOffOfRun(indexOff string) func(*ReindexRun) bool {
 // destructive mutations (DeleteClass). Stricter than
 // CheckPropertyUpdate — any reindex task on the class (regardless of
 // which property) is a conflict, because dropping the class destroys
-// every property's bucket state at once including the in-flight
-// migration's working dirs and canonical bucket pointers.
+// every property's bucket state at once, including the in-flight
+// migration's generation folders.
 //
 // Class-wide blast radius: DeleteClass arriving mid-reindex is the
 // catastrophic extension of the per-property bucket↔schema inversion

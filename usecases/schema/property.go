@@ -169,9 +169,8 @@ func (h *Handler) DeleteClassPropertyIndex(ctx context.Context, principal *model
 	// mutations below replace the pointer outright
 	// (`prop.IndexFilterable = &notExists`) instead of writing
 	// through the existing one, so the FSM's pointer values stay
-	// untouched. Same pattern applyPerPropertySchemaUpdate
-	// (adapters/repos/db/inverted_reindex_strategy.go) uses for the
-	// reindex strategies' schema flips.
+	// untouched. Same pattern as applyReindexFlip
+	// (cluster/schema/reindex_state.go).
 	var prop *models.Property
 	for i := range class.Properties {
 		if class.Properties[i].Name == propertyName {

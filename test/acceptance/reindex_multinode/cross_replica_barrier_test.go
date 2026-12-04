@@ -27,16 +27,9 @@ package reindex_multinode
 // duration variance translates directly into observable mixed-state
 // query results.
 //
-// Pre-barrier (legacy path): OnGroupCompleted runs PREP+OVERLAY+SWAP
-// inline per node. Cross-node PREP duration variance leaves the cluster
-// in mixed-tokenization state for seconds-to-minutes (verified
-// empirically by QA Claude on weaviate/0-weaviate-issues#225 at
-// 1M-object scale: ~1s window observed, 248ms within-window mixed-state
-// captured between probe samples 722 and 723).
-//
-// Post-barrier: every node's PreparationCompleteAck must land via RAFT before
-// PREPARING -> SWAPPING, so the cross-node SWAP window no longer tracks the
-// slowest node's PREP.
+// Every node's PreparationCompleteAck must land via RAFT before
+// PREPARING -> SWAPPING, so the cross-node switch window does not track
+// the slowest node's PREP.
 //
 // What this test asserts (end-to-end, in CI):
 //

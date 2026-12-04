@@ -171,13 +171,13 @@ func TestRestartDuringSwap(t *testing.T) {
 	t.Logf("new object written at %v (took %v after restart)", time.Now(), time.Since(writeStart))
 
 	// Step 8: wait for the schema tokenization to flip to "field"
-	// (OnGroupCompleted has fired and the swap has completed).
+	// (the run's flip committed).
 	tokenizationFlipped := assert.Eventually(t, func() bool {
 		return getTokenization(t, className, "description") == "field"
 	}, 15*time.Second, 50*time.Millisecond)
 	if !tokenizationFlipped {
 		// Diagnostic: dump the shard's lsm + migration records so we can see
-		// the on-disk state when the swap fails to fire.
+		// the on-disk state when the flip never lands.
 		dumpShardState(ctx, t, container, className)
 		t.Errorf("tokenization should eventually flip to field post-restart but stayed %q",
 			getTokenization(t, className, "description"))
@@ -185,28 +185,10 @@ func TestRestartDuringSwap(t *testing.T) {
 		t.Logf("post-restart: tokenization flipped to field")
 	}
 
-	// Step 9: query with FIELD-tokenization-style queries.
-	//
-	// Currently RED on purpose. The new object was written DURING the
-	// rehydrate window (after restart, before OnGroupCompleted re-loaded
-	// ingest buckets and re-registered double-write callbacks). Without
-	// callbacks active, the write went through the normal write path with
-	// the old (pre-flip) schema flag still in place, was tokenized with the
-	// old configuration, and was NEVER inserted into the migration's ingest
-	// bucket. After the rehydrate-driven swap completes, the new bucket
-	// only contains the data that was already there at the time of the
-	// reindex iteration; the post-restart write is lost.
-	//
-	// Fix requires: registering the in-flight runtime reindex tasks with
-	// the static ShardReindexerV3 at startup so OnAfterLsmInit fires during
-	// shard load — before any writes reach the shard. Currently the static
-	// reindexer is NewShardReindexerV3Noop, so this hook does not fire.
-	// Tracked as follow-up on issue https://github.com/weaviate/weaviate/issues/10675 ("register runtime tasks at
-	// shard init for restart resilience").
-	//
-	// The schema-flip assertion above (step 8) is the part the rehydrate
-	// fix in OnGroupCompleted DOES make pass — that piece is the bulk of
-	// what was broken before; this remaining write-loss gap is narrower.
+	// Step 9: query with FIELD-tokenization-style queries. The new object
+	// was written right after the restart, while the run was switching.
+	// A shard computes its view from cluster state when it loads, before
+	// any write reaches it, so the write must reach the run's new index.
 	t.Run("WritesDuringRehydrateWindowAreLost_KnownGap", func(t *testing.T) {
 		bm25IDs := restartSwapBM25Query(t, className, "description", marker)
 		assert.NotEmpty(t, bm25IDs,

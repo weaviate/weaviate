@@ -142,8 +142,7 @@ func TestTypesConflict_FullMatrix(t *testing.T) {
 		{"enable-rangeable vs change-tokenization", db.ReindexTypeEnableRangeable, db.ReindexTypeChangeTokenization, []string{"p"}, true, "overlapping properties"},
 
 		// Searchable-only vs filterable-only on the same property also conflicts:
-		// MergeProps fans out across all flags on OnMigrationComplete so the same
-		// cross-pollination concern applies.
+		// the rule is property overlap, whatever the index type.
 		{"repair-searchable vs repair-filterable (same prop)", db.ReindexTypeChangeAlgorithm, db.ReindexTypeRepairFilterable, []string{"p"}, true, "overlapping properties"},
 		{"enable-searchable vs enable-filterable (same prop)", db.ReindexTypeEnableSearchable, db.ReindexTypeEnableFilterable, []string{"p"}, true, "overlapping properties"},
 	}
@@ -692,9 +691,9 @@ func TestValidateEnableSearchableProperty(t *testing.T) {
 		{"already searchable", &models.Property{Name: "p", DataType: []string{"text"}, IndexSearchable: boolPtr(true)}, "word", "already has a searchable index"},
 
 		// Reject: filterable index already built with a different
-		// tokenization. EnableSearchable.OnMigrationComplete writes
-		// Tokenization=s.tokenization unconditionally, which would silently
-		// desynchronize the existing filterable bucket's terms.
+		// tokenization. The enable-searchable flip writes the run's
+		// tokenization to the property, which would silently desynchronize
+		// the existing filterable bucket's terms.
 		{
 			"filterable with different tokenization",
 			&models.Property{

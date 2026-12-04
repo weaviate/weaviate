@@ -1018,8 +1018,6 @@ func (s *SchemaManager) UpdateProperty(cmd *command.ApplyRequest, schemaOnly boo
 					return err
 				}
 				if merged != nil {
-					// The store half drops the buckets of every index type its
-					// property says is off, so hand it what the schema kept.
 					req.Property = merged
 				}
 				if indexOff == "" {

@@ -739,13 +739,12 @@ not above the current one changes nothing, so every node can propose it
 and a replay is harmless. A tenant-scoped run never flips: no class
 value can name only some tenants.
 
-**`UpdateProperty` fieldmask.** `applyPerPropertySchemaUpdate` passes a
-`fields []string` mask all the way down to the FSM apply path
-(`MergePropsMasked`). Two strategies running in parallel on the same
-property — each touching different fields — no longer clobber each
-other on RAFT apply: the FSM merges only the listed fields onto the
-live class state. An empty mask falls back to "replace every field"
-semantics for callers that don't care.
+**`UpdateProperty` fieldmask.** Turning an index off passes a
+`fields []string` mask down to the FSM apply path (`MergePropsMasked`),
+so the FSM merges only that index's flag onto the live class and keeps
+fields another update changed. The FSM reads the same mask to tell which
+index the update turns off (`indexTurnedOff`). An empty mask replaces
+every field.
 
 **`MutationGuard` (cross-FSM).** The schema FSM consults
 `distributedtask.SchemaMutationDetector` on every `UpdateProperty`,
@@ -1599,7 +1598,7 @@ WAND on the older binary until a re-migration.
 
 **Strategy + legacy**
 
-- [`adapters/repos/db/inverted_reindex_strategy.go`](../adapters/repos/db/inverted_reindex_strategy.go) — `MigrationStrategy` interface, `applyPerPropertySchemaUpdate`, `reindexTaskConfig`.
+- [`adapters/repos/db/inverted_reindex_strategy.go`](../adapters/repos/db/inverted_reindex_strategy.go) — `MigrationStrategy` interface.
 - [`adapters/repos/db/inverted_reindex_strategy_*.go`](../adapters/repos/db/) — one per strategy.
 - [`adapters/repos/db/inverted_reindex_legacy_finalize.go`](../adapters/repos/db/inverted_reindex_legacy_finalize.go) — the frozen v1.39.0-2 finalizer.
 - [`adapters/repos/db/inverted_reindexer*.go`](../adapters/repos/db/) — the startup reindexers.
@@ -1644,8 +1643,8 @@ with the modern testcontainer style.
 - `delete_then_reenable_test` / `delete_reenable_multicycle_test` /
   `delete_reenable_indexing_bleed_test` / `delete_reenable_shortcircuit_test`
   — the #10675 family.
-- `change_tok_delete_journeys_test` — the cross-strategy clobber +
-  stale-state sweep family.
+- `change_tok_delete_journeys_test` — change-tokenization runs against
+  index deletes, enables, cancels and back-to-back runs.
 - `cancel_test` / `cancel_then_retry_test` — cancel and resubmit.
 - `restart_during_swap_test` — restart while a run is switching.
 - `property_state_migration_matrix_test` — exhaustive matrix
@@ -1734,8 +1733,7 @@ fixture API: `SetupClass`, `SetupClassWithConfig`, `ImportObjects`,
   fixtures), `cluster/reindex_upgrade_check_test.go` (the boot check).
 - `failUnit` and the provider — `reindex_provider_failunit_test.go`,
   `reindex_provider_test.go`, `reindex_provider_unit_claim_test.go`.
-- The backup gate — `reindex_inflight_test.go`,
-  `reindex_inflight_kill_switch_test.go`.
+- The backup gate — `reindex_inflight_test.go`.
 
 **Cluster tests of interest**
 

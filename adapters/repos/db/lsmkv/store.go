@@ -311,9 +311,8 @@ func (s *Store) Shutdown(ctx context.Context) error {
 
 // ErrBucketNotFound is the sentinel returned by [Store.ShutdownBucket]
 // when the named bucket is absent at shutdown time. Callers that race
-// against another teardown path (cancel-cleanup, restart-bootstrap) can
-// match this sentinel with [errors.Is] to treat "already gone" as the
-// desired post-state. Callers that genuinely expected the bucket to be
+// against another teardown path can match this sentinel with
+// [errors.Is] to treat "already gone" as the desired post-state. Callers that genuinely expected the bucket to be
 // present (e.g. the reindex task that just created it) propagate the
 // error normally.
 var ErrBucketNotFound = errors.New("bucket not found")

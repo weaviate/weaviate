@@ -217,7 +217,7 @@ func (ReindexTaskRules) Units(header distributedtask.TaskHeader, state *sharding
 		}
 		physical, ok := state.Physical[name]
 		_, isSwitched := switched[group]
-		// A switched tenant needs no build, but a hot one still gets units so the flip waits for its replicas.
+		// A switched tenant needs no build, but a hot one still gets units so the run's last step waits for its replicas.
 		switch {
 		case !ok:
 			missing = true

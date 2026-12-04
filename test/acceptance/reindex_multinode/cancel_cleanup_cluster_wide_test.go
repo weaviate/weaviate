@@ -166,9 +166,8 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 	}
 
 	// Everything below holds for a plain completion too, so a run where
-	// the cancel never landed proves nothing about cancel-cleanup. This
-	// is the only multi-node cancel-cleanup journey in the repo, so it
-	// fails rather than skips: a skip here reads as green in CI.
+	// the cancel never landed proves nothing about a cancel. It fails
+	// rather than skips: a skip here reads as green in CI.
 	require.Truef(t, won,
 		"no attempt landed a cancel; stopped on %s. The assertions below cannot tell a "+
 			"cancel-driven cleanup from a completion-driven one, so this run proves nothing.\n  %s",
@@ -182,9 +181,9 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 		reindexhelpers.AwaitNoScanScratch(t, compose.GetWeaviateNode(nodeIdx), className)
 	}
 
-	// Backup must succeed. canCommit refuses while any in-flight tracker
-	// is present, so a green backup here proves the inflight registration
-	// was cleared on every node.
+	// Backup must succeed. A node refuses a backup while an unfinished
+	// task has a unit on one of its shards, so a green backup proves every
+	// node applied the cancel.
 	// A node that has not applied the cancel yet refuses for about a second, so the backup retries that refusal only.
 	var backupErr error
 	for attempt, deadline := 0, time.Now().Add(10*time.Second); time.Now().Before(deadline); attempt++ {
@@ -194,7 +193,7 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 	}
-	require.NoError(t, backupErr, "backup must succeed after cancel-cleanup drains")
+	require.NoError(t, backupErr, "backup must succeed once every node applied the cancel")
 
 	// DELETE class must succeed (MutationGuard treats CANCELLED tasks as
 	// not-in-flight) and the on-disk class dir must disappear on every node.

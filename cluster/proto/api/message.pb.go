@@ -2083,7 +2083,7 @@ func (x *UpdateDistributedTaskUnitProgressRequest) GetUpdatedAtUnixMillis() int6
 
 // MarkTaskFinalizedRequest transitions a task from SWAPPING to
 // FINISHED. The scheduler issues this from OnTaskCompleted once
-// every post-task callback (per-node swap, cluster-wide schema flip)
+// every post-task callback (per-node OnGroupCompleted, cluster-wide schema flip)
 // has succeeded, so callers polling for FINISHED can trust the
 // terminal status to mean "all side-effects committed." Idempotent at
 // the FSM layer — every node's scheduler fires the same command after
@@ -2238,26 +2238,18 @@ func (x *MarkTaskFailedRequest) GetFailedAtUnixMillis() int64 {
 }
 
 // RecordDistributedTaskPostCompletionAckRequest captures one node's
-// SWAP-phase callback result (OnGroupCompleted for non-barrier tasks,
-// OnSwapRequested for barrier tasks) — i.e. did every local unit's
-// swap/finalize phase succeed? Sent after the SWAP callback returns,
-// before the cluster-wide MarkTaskFinalized commit lands. For a barrier
-// task, only a success is sent; a failed swap stays owed and retries.
+// OnGroupCompleted result in SWAPPING, sent before the cluster-wide
+// MarkTaskFinalized commit lands. A reindex node holds its ack until its
+// views serve the run. The FSM drops a barrier task's failed ack: that
+// task's failures travel on the preparation acks.
 //
 // The scheduler gates MarkTaskFinalized on having an ack from every
 // node with local units in the task. If any ack of a non-barrier task reports success=false,
 // the FSM transitions the task to FAILED instead of FINISHED, which
-// makes OnTaskCompleted skip the cluster-wide schema flip — so a
-// node that silently failed its local swap can no longer let the
-// cluster-wide schema commit while one replica is broken.
+// makes OnTaskCompleted skip the cluster-wide schema flip.
 //
 // Idempotent: the FSM keeps the first ack per (task, node) — duplicate
 // acks (from retries on the scheduler's wake/tick loop) are no-ops.
-//
-// The recorder closes the crash-safety gap where a node whose
-// RunSwapOnShard silently failed could otherwise let the
-// cluster-wide schema flip commit while one replica's bucket pointer
-// never moved.
 type RecordDistributedTaskPostCompletionAckRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Namespace         string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -2267,7 +2259,7 @@ type RecordDistributedTaskPostCompletionAckRequest struct {
 	Success           bool                   `protobuf:"varint,5,opt,name=success,proto3" json:"success,omitempty"`
 	Error             string                 `protobuf:"bytes,6,opt,name=error,proto3" json:"error,omitempty"`
 	AckedAtUnixMillis int64                  `protobuf:"varint,7,opt,name=acked_at_unix_millis,json=ackedAtUnixMillis,proto3" json:"acked_at_unix_millis,omitempty"`
-	// A barrier task's ack names the group whose swap it pays; empty is a single-tenant run's group.
+	// A barrier task's ack names the group it acks; empty is a single-tenant run's group.
 	GroupId       string `protobuf:"bytes,8,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

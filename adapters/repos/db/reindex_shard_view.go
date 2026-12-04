@@ -234,7 +234,8 @@ func (s *Shard) loadReindexView(loading *models.Class, keep map[string]bool) (*m
 	return class, nil
 }
 
-// sweepUnnamedIndexFolders deletes what a crash before a retire or an unloaded index-off left; it never opens one it cannot delete.
+// sweepUnnamedIndexFolders deletes what a crash before a retire or an unloaded index-off left; it skips every folder
+// the view names or keeps, so it never deletes one the load opened.
 func (s *Shard) sweepUnnamedIndexFolders(class *models.Class, props map[string]reindexPropView, keep map[string]bool) {
 	entries, err := os.ReadDir(s.pathLSM())
 	if err != nil {
@@ -293,7 +294,8 @@ func isIndexFolderOf(class *models.Class, name string) bool {
 	return false
 }
 
-// A build that cannot open fails the load once its unit started here, since writes must reach its kept folder.
+// A build that cannot open fails the load when any build here has a started unit, since writes must reach its kept
+// folder.
 func (s *Shard) finishViewLoad(ctx context.Context, class *models.Class) error {
 	s.view.mu.Lock()
 	defer s.view.mu.Unlock()
@@ -699,7 +701,7 @@ func (s *Shard) ReindexBuild(ctx context.Context, taskID string, gen uint64, pro
 		if err := s.scanIntoBuild(ctx, b); err != nil {
 			return fmt.Errorf("build %q: %w", b.name, err)
 		}
-		// Only after the last prepend, which refuses a bucket that has it, so a relaunch in this process never scans again.
+		// Only after the last prepend, which refuses a bucket that has it.
 		if b.indexType == indexTypeRangeable && s.index.Config.keepRangeableInMemory(prop) {
 			if err := b.bucket.RebuildRangeableSegmentInMemory(ctx); err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {

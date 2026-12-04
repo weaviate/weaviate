@@ -395,8 +395,11 @@ type UnitAwareProvider interface {
 	Provider
 	// OnGroupCompleted fires when all units in a group reach terminal state.
 	// localGroupUnitIDs contains ONLY units on this node; no-op for nodes
-	// without local units in the group. Non-nil errors feed
-	// RecordPreparationCompleteAck (barrier tasks) or RecordPostCompletionAck.
+	// without local units in the group. A barrier task gets it in STARTED or
+	// PREPARING, where its error feeds RecordPreparationCompleteAck, and
+	// again in SWAPPING, where it feeds RecordPostCompletionAck; other tasks
+	// get one call, which feeds RecordPostCompletionAck. ErrGroupNotYetServed
+	// or a cancelled context sends no ack: a later tick calls it again.
 	OnGroupCompleted(task *Task, groupID string, localGroupUnitIDs []string) error
 
 	// OnTaskCompleted is invoked by the [Scheduler] once per task that has
@@ -657,7 +660,7 @@ type Task struct {
 
 	PreparedGroups map[string]map[string]PostCompletionAck `json:"preparedGroups,omitempty"`
 
-	// SwapDecidedGroups outlives FAILED/CANCELLED: a decided group must swap on every replica or they diverge.
+	// SwapDecidedGroups outlives FAILED/CANCELLED: every replica's view serves a decided group's new generation from it.
 	SwapDecidedGroups map[string]time.Time `json:"swapDecidedGroups,omitempty"`
 
 	NodePreparationAcks map[string]PostCompletionAck `json:"preparationCompletionAcks,omitempty"`

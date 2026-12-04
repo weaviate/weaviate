@@ -379,10 +379,6 @@ func (b *BM25Searcher) generateQueryTermsAndStats(ctx context.Context, class *mo
 
 // analyzerFingerprint identifies the settings that decide how a property tokenizes
 // the query. Properties agreeing on it produce the same query terms.
-//
-// The tokenization must be the effective one, not prop.Tokenization: the per-shard
-// overlay can resolve two properties carrying identical schema settings to different
-// live analyzers, and those tokenize the same query differently.
 func analyzerFingerprint(prop *models.Property, effectiveTokenization string) string {
 	asciiFold := false
 	stopwordPreset := ""

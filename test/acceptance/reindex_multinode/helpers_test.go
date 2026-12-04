@@ -725,8 +725,7 @@ type probeFn func(restURI, className string) (int, error)
 // steady-state count by the lag amount. Subsequent FINALIZING-window
 // probe samples then read the converged (larger) count and get
 // classified as "out-of-range" by classifyProbeSamples, producing
-// spurious failures even though the per-shard tokenization overlay is
-// working correctly.
+// spurious failures even though each shard's view is correct.
 //
 // Observed on PR https://github.com/weaviate/weaviate/pull/11323 CI run b19dd49366 / job 76404184658:
 //
@@ -800,8 +799,8 @@ func allEqualPositive(counts [3]int) bool {
 //
 // Shared between TestPartialResultsDuringChangeTokenization (which
 // pins the looser cluster-wide cutover bound) and
-// TestLiveQueriesDuringChangeTokenization (which pins the tighter
-// per-shard alignment bound under the tokenization overlay) so both
+// TestLiveQueriesDuringChangeTokenization (which pins that no sample
+// is out of range) so both
 // tests use identical sampling machinery — only their assertions
 // differ.
 func runMigrationWithProbes(
@@ -866,13 +865,11 @@ func runMigrationWithProbes(
 // of the cutover. Partial counts are samples that lie inside the
 // open range (min(baseline, expectedAfter), max(baseline, expectedAfter))
 // — the cross-shard cutover spread admits a brief partial window
-// during the per-replica swap + cluster-wide schema flip. OutOfRange
-// counts are samples OUTSIDE that range; with the per-shard
-// tokenization overlay in place, no sample should be out-of-range
-// because every replica's bucket content is always tokenization-
-// aligned with the value the analyzer uses. Out-of-range samples
-// indicate either the overlay isn't wired into a query path or the
-// set/clear hooks fire at the wrong FSM transition.
+// while replicas publish their new views. OutOfRange counts are
+// samples OUTSIDE that range; none should appear, because a shard's
+// view switches the served index and its tokenization together. An
+// out-of-range sample means a query path reads the tokenization from
+// somewhere other than the view.
 type probeClassification struct {
 	Pre, Post, Partial, OutOfRange, Errors int
 	FirstPartial, LastPartial              time.Time
