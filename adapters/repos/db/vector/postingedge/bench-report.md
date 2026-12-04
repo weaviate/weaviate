@@ -884,7 +884,7 @@ Todo esto se mediría con una tirada de cierre y reapertura y otra con fallo a m
 - Subidos a `feat/posting-edge-heal-consolidated-fixes`, en `4edbf1abbc`: los seis commits, rojo y arreglo de D2, de la reserva y del tope.
 - `feat/posting-edge-heal-consolidated` sigue en `3446c2e9ad`, en el remoto y en local: la rama local se devolvió a esa cabeza, sin perder nada, porque los commits viven en la rama nueva.
 
-## Diagnóstico: el escaneo de un posting en RAM dentro de la búsqueda del insert del control (pre-registro, escrito a las 15:28, antes de abrir los perfiles)
+## Diagnóstico: el escaneo de un posting en RAM dentro de la búsqueda del insert del control (pre-registro, escrito a las 15:27, antes de abrir los perfiles)
 
 **La orden** (15:2x): «pre-registra un diagnóstico del escaneo de un posting en RAM dentro de la búsqueda del insert del control: 74 µs por posting para unos 240 miembros parece mucho. Reparte ese tiempo con perfiles: distancia por código, estimador, montículo, asignaciones, cerrojos o franjas, y lo que salga. Dime cuánto sería posible bajarlo y qué CPU por vector daría. Sin cambiar código hasta que lo veamos.»
 
@@ -933,6 +933,77 @@ Todo esto se mediría con una tirada de cierre y reapertura y otra con fallo a m
 - Se dan las casillas y las cuentas.
 - Si una casilla se lleva más del 30 % sin ser la distancia por código, es la primera candidata.
 - No se cambia código hasta que el usuario lo vea.
+
+### El diagnóstico, hecho (escrito a las 15:31; sin correr nada nuevo ni cambiar código)
+
+**Enmienda al método, antes de leer las casillas: el perfil de CPU de macOS no reparte bien entre hilos.**
+- El perfil suma 4 462 s de muestras. De ellas, 2 849 s caen en llamadas al sistema y en la libc del planificador: `syscall.rawsyscalln` (los `pread` del recálculo), `pthread_cond_signal`, `usleep` y `pthread_cond_wait`.
+- Pero el proceso gastó, según rusage, 4 777 s de usuario y solo 378 s de sistema.
+- En macOS la señal del perfilador llega al proceso entero, y cae de más en los hilos parados en una llamada al sistema. Por eso:
+  - **las muestras de llamadas al sistema no son CPU;**
+  - **las del código Go (1 614 s) están contadas de menos,** pero su reparto entre funciones vale. El supuesto es que cada hilo que ejecuta código Go recibe muestras en proporción a su CPU.
+- **Con esa corrección,** la búsqueda de los inserts es el 91.9 % del código Go muestreado: 4 390 s de los 4 777 s de usuario, **4.48 ms de CPU por insert y 72.3 µs por posting.**
+- **Los 74 µs de pared son casi todos CPU.** Lo pre-registrado («si la CPU es mucho menor, la diferencia es espera») habría leído mal los 1 483 s de muestras sin corregir, como 24 µs de CPU y 50 de espera.
+
+**Lo único que espera:**
+- **el recálculo exacto:** sus 64 lecturas por insert van en paralelo y el insert espera 0.36 ms en total a que acaben (`WaitGroup`, 356 s);
+- dentro, las lecturas se esperan unas a otras en `plan.captureMu` (`grow.go:1904`), el cerrojo de la copia que guarda el insert: 567 s, repartidos entre sus goroutines;
+- **ni franjas ni `p.mu`:** con el sanado apagado, la búsqueda no toma franjas, y `p.mu` se toma en lectura antes de poner el reloj.
+
+**El reparto de la CPU de la búsqueda, por posting cargado** (unos 242 miembros por posting):
+
+| casilla | % de la CPU | µs por posting |
+|---|---:|---:|
+| **copiar de las páginas a los búferes de la búsqueda** (`fetchMem`, casi todo `memmove`) | **36.4** | **26.3** |
+| — los códigos de escaneo de los miembros (`memEdges.fetchMembers`) | 19.6 | 14.2 |
+| — las listas de aristas y distancias (`growMem.join`) | 16.8 | 12.1 |
+| **recoger los extremos de las aristas** (`collectEndpoints`) | **30.3** | **21.9** |
+| — de ello, el conjunto de visitados (`SparseSet.CheckAndVisit`) | 9.6 | 7.0 |
+| distancia por código de ruta de los extremos (`sidecar.score`) | 15.9 | 11.5 |
+| **distancia por código de escaneo de los miembros** (el escaneo en sí) | **10.2** | **7.4** |
+| montículo (`topK.push`) | 2.1 | 1.5 |
+| lo demás: `visit`, `rankPostings`, `selectBatch`, preparar la búsqueda y el recálculo dentro de la búsqueda | 3.5 | 2.6 |
+| **total** | 100 | **72.3** |
+
+Fuera de la tabla:
+- el sistema de los `pread` del recálculo, como mucho 0.39 ms por insert (6.3 µs por posting): es todo el tiempo de sistema del proceso;
+- las asignaciones y el GC no aparecen en el camino de la búsqueda.
+
+**Frente a lo esperado** (pre-registrado, *mío*):
+
+| casilla | esperado | medido |
+|---|---:|---:|
+| escaneo por código de los miembros | 25–45 % | **10 %**, unos 31 ns por miembro con un código de 25 palabras |
+| recálculo exacto | 5–10 % | unos 8 % de la pared, en espera |
+| expansión por aristas y montículo | 15–30 % | **48 %** |
+| asignaciones y GC | 10–20 % | casi 0 |
+| esperas | menos del 15 % | 8 % (solo el recálculo) |
+
+**Lo que no esperaba es copiar,** el 36 %. Los códigos y las listas viven por doc id en páginas, y los miembros de un posting tienen doc ids repartidos por todo el rango. La búsqueda reúne unos 80 KB por posting con lecturas al azar en páginas de 8 MB.
+
+**Cuánto se puede bajar sin cambiar el resultado** (las mismas cargas y las mismas listas; *mío*, sin medir):
+
+| palanca | ahorro, µs por posting |
+|---|---:|
+| guardar los códigos y las listas de los miembros de cada posting **seguidos, por posting** (como las filas de hoy, moviéndolos al partir o fusionar) y leerlos en su sitio, sin copia | −22 a −24 |
+| el escaneo sobre códigos seguidos | −3 a −4 |
+| `collectEndpoints`: adelantar las lecturas de `postingOf` y del conjunto de visitados, que son al azar | −5 a −8, con dudas |
+| `sidecar.score`: adelantar más, porque son fallos de caché en 89 MB | −2 a −3, con dudas |
+| **realista** | **de 72 a unos 35 µs por posting** |
+| **suelo,** todo ideal: 242 miembros a ~10 ns, unos 2 400 extremos a ~3 ns, ~300 códigos de ruta a ~15 ns, montículo 1 µs | **unos 15–16 µs por posting** |
+
+**Qué CPU por vector daría,** sobre los 5.26 ms del control (62 postings por insert; el recálculo y lo que no es búsqueda no cambian):
+- **Realista,** 35 µs por posting: la búsqueda pasa de 4.58 a unos 2.5 ms por insert, así que **unos 3.1 ms por vector (−41 %).**
+  - Con los 5.72 núcleos del control, el asentado bajaría a **unos 530 s** (frente a 901.5).
+- **Suelo,** 16 µs por posting: la búsqueda queda en unos 1.35 ms, así que **unos 2.0 ms por vector (−62 %).**
+  - El asentado quedaría en **unos 340 s**: cerca del límite (322.7 s), pero sin llegar a los 215 s de HFresh.
+- Las cuentas suponen que los núcleos usados no cambian y que las cargas por insert siguen en 62. A 10M las cargas crecen (×1.83 de 30k a 1M).
+
+**El orden que propongo** (*mío*):
+1. Primero, el formato por posting. Quita la copia y acelera el escaneo, y es además el formato de las filas de hoy, de modo que acerca también el volcado a disco de la propuesta anterior.
+2. Después, adelantar lecturas en la recogida de extremos.
+
+No se ha tocado código.
 
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
