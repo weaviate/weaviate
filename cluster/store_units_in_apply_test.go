@@ -42,6 +42,7 @@ func TestExecute_UnitsBuiltInTheApply(t *testing.T) {
 		name         string
 		before       *cmd.ApplyRequest
 		metadataOnly bool
+		viewServed   bool
 		tenants      []string
 		want         error
 		wantUnits    []string
@@ -61,6 +62,7 @@ func TestExecute_UnitsBuiltInTheApply(t *testing.T) {
 			before: &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "BOOKS"}, metadataOnly: true,
 			want: distributedtask.ErrTaskCollectionGone,
 		},
+		{name: "a view-served run checks the applied class, which has no title", viewServed: true, want: distributedtask.ErrTaskPropertyChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := reindexTenantsStore(t, func(c *Config) {
@@ -73,7 +75,7 @@ func TestExecute_UnitsBuiltInTheApply(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			_, err := s.Execute(reindexTitleTaskCmd(t, "Books", tc.tenants...))
+			_, err := s.Execute(reindexTitleTaskCmd(t, "Books", tc.viewServed, tc.tenants...))
 			tasks, listErr := s.distributedTasksManager.ListDistributedTasks(context.Background())
 			require.NoError(t, listErr)
 			if tc.want != nil {

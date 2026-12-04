@@ -185,8 +185,10 @@ func TestRestoredReindexRunSetsTheNextGeneration(t *testing.T) {
 				MigrationType: db.ReindexTypeRebuildSearchable, Collection: "Movies", Properties: []string{"title"},
 				Tenants: []string{"t1"}, ViewServed: true, Generation: 2,
 			}
-			restoreClass(t, sm, &models.Class{Class: "Movies", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
-				tenantsState(true, "t1"), nil, capturedReindexTask(t, "scoped", 50, distributedtask.TaskStatusFinished, scoped, "t1"))
+			restoreClass(t, sm, &models.Class{
+				Class: "Movies", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+				Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
+			}, tenantsState(true, "t1"), nil, capturedReindexTask(t, "scoped", 50, distributedtask.TaskStatusFinished, scoped, "t1"))
 
 			full := scoped
 			full.Tenants, full.Generation = nil, 0

@@ -44,20 +44,28 @@ func ReindexBucketEffect(t ReindexMigrationType) (touchesSearchable, touchesFilt
 	}
 }
 
-// The handler chose the run's type from a class read that may lag the apply; an unknown type fits, so a newer peer's run passes.
+// reindexTypeFitsProperty reports whether h's type, chosen from a class read that may lag the apply, fits prop as applied.
 func reindexTypeFitsProperty(h ReindexTaskHeader, prop *models.Property) bool {
 	target, err := reindexBuildTargetOf(h)
 	if err != nil {
-		return true
+		return false
 	}
-	for _, t := range []string{indexTypeSearchable, indexTypeFilterable} {
-		on := t == indexTypeSearchable && SearchableIndexOn(prop) || t == indexTypeFilterable && FilterableIndexOn(prop)
+	for _, t := range reindexIndexTypes {
+		var on bool
+		switch t {
+		case indexTypeSearchable:
+			on = SearchableIndexOn(prop)
+		case indexTypeFilterable:
+			on = FilterableIndexOn(prop)
+		default:
+			on = prop.IndexRangeFilters != nil && *prop.IndexRangeFilters
+		}
 		touched := slices.Contains(target.indexTypes, t)
 		if touched && on == target.enable {
 			return false
 		}
 		// Both indexes are read with the property's one tokenization, so changing it must rebuild each one that is on.
-		if !touched && on && target.tokenization != "" && target.tokenization != prop.Tokenization {
+		if !touched && on && t != indexTypeRangeable && target.tokenization != "" && target.tokenization != prop.Tokenization {
 			return false
 		}
 	}

@@ -2008,10 +2008,11 @@ func addMTClassCmd(t *testing.T, class string) *cmd.ApplyRequest {
 	return &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub}
 }
 
-func reindexTitleTaskCmd(t *testing.T, class string, tenants ...string) *cmd.ApplyRequest {
+func reindexTitleTaskCmd(t *testing.T, class string, viewServed bool, tenants ...string) *cmd.ApplyRequest {
 	t.Helper()
 	payload, err := json.Marshal(db.ReindexTaskPayload{
 		MigrationType: db.ReindexTypeRepairFilterable, Collection: class, Properties: []string{"title"}, Tenants: tenants,
+		ViewServed: viewServed,
 	})
 	require.NoError(t, err)
 	sub, err := json.Marshal(&cmd.AddDistributedTaskRequest{

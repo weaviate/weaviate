@@ -222,7 +222,7 @@ func TestProposeBarrier_ReconfirmsAfterWaitingOnALock(t *testing.T) {
 		},
 		{
 			name: "task submit waits on the task lock", locks: func(st *Store) *evictingKeyLocker { return st.taskMovementLocks }, key: classLockKey(class),
-			req: reindexTitleTaskCmd(t, class),
+			req: reindexTitleTaskCmd(t, class, false),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

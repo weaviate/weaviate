@@ -284,14 +284,19 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 // The handler picks the type from a class read that may lag, so the apply checks it against the applied property.
 func TestReindexTaskRulesAdmitChecksTypeAgainstProperty(t *testing.T) {
 	const word, field = "word", "field"
-	on, off := true, false
 	for _, tc := range []struct {
-		name                   string
-		searchable, filterable bool
-		mt                     ReindexMigrationType
-		target                 string
-		refused                bool
+		name                              string
+		searchable, filterable, rangeable bool
+		dataType                          string
+		absent                            bool
+		mt                                ReindexMigrationType
+		target                            string
+		refused                           bool
 	}{
+		{name: "repair-rangeable with rangeable off", dataType: "int", filterable: true, mt: ReindexTypeRepairRangeable, refused: true},
+		{name: "repair-rangeable with rangeable on", dataType: "int", rangeable: true, mt: ReindexTypeRepairRangeable},
+		{name: "a property the class no longer has", absent: true, searchable: true, mt: ReindexTypeRebuildSearchable, refused: true},
+		{name: "a type this build cannot serve", searchable: true, mt: "unknown-type", refused: true},
 		{name: "change-tokenization-searchable with filterable on", searchable: true, filterable: true, mt: ReindexTypeChangeTokenizationSearchable, target: field, refused: true},
 		{name: "change-tokenization with filterable off", searchable: true, mt: ReindexTypeChangeTokenization, target: field, refused: true},
 		{name: "change-tokenization with searchable off", filterable: true, mt: ReindexTypeChangeTokenization, target: field, refused: true},
@@ -312,13 +317,13 @@ func TestReindexTaskRulesAdmitChecksTypeAgainstProperty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prop := &models.Property{
 				Name: "title", DataType: []string{"text"}, Tokenization: word,
-				IndexSearchable: &off, IndexFilterable: &off,
+				IndexSearchable: &tc.searchable, IndexFilterable: &tc.filterable, IndexRangeFilters: &tc.rangeable,
 			}
-			if tc.searchable {
-				prop.IndexSearchable = &on
+			if tc.dataType != "" {
+				prop.DataType, prop.Tokenization = []string{tc.dataType}, ""
 			}
-			if tc.filterable {
-				prop.IndexFilterable = &on
+			if tc.absent {
+				prop.Name = "other"
 			}
 			class := &models.Class{Class: "C", Properties: []*models.Property{prop}}
 			m := reindexRulesManagerWith(t, distributedtask.ManagerParameters{

@@ -38,8 +38,8 @@ func (ReindexTaskRules) Admit(task *distributedtask.Task, existing []*distribute
 	}
 	for i := 0; class != nil && i < len(h.Properties); i++ {
 		prop, err := entschema.GetPropertyByName(class, h.Properties[i])
-		if err == nil && !reindexTypeFitsProperty(h, prop) {
-			return nil, distributedtask.NewTaskPropertyChangedError(h.Collection(), prop.Name)
+		if err != nil || !reindexTypeFitsProperty(h, prop) {
+			return nil, distributedtask.NewTaskPropertyChangedError(h.Collection(), h.Properties[i])
 		}
 	}
 	a := reindexAdmission(h, existing)
