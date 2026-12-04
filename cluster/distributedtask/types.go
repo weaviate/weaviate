@@ -668,6 +668,7 @@ type Task struct {
 	// (no OnGroupCompleted to ack).
 	PostCompletionAcks map[string]PostCompletionAck `json:"postCompletionAcks,omitempty"`
 
+	// Summary is persisted and replaces Units once an ended task is compacted; summary only rides on a header-query copy.
 	Summary *UnitSummary `json:"summary,omitempty"`
 }
 
