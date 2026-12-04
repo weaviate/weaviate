@@ -29,7 +29,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -102,8 +101,6 @@ type q718Case struct {
 	// precedingFailedRun: a failed earlier run (task version 1) left an iterated record first.
 	precedingFailedRun bool
 	how                string
-	expected           q718Counts
-	expectedNote       string
 }
 
 func q718Class(className string, blockmax bool, mtype ReindexMigrationType) *models.Class {
@@ -245,10 +242,6 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 	if out == "" {
 		t.Skip("Q718V2_FIXTURE_OUT not set")
 	}
-	word := q718Counts{EqualHelloWorld: 10, BM25Hello: 10, BM25HelloWorld: 10}
-	field := q718Counts{EqualHelloWorld: 5, BM25Hello: 0, BM25HelloWorld: 10 - 5}
-	unchanged := word
-
 	cases := []q718Case{
 		// --- change-tokenization word -> field: changes a setting ---
 		{
@@ -259,19 +252,12 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 				"(shard_init.go:160 -> inverted_reindex_shard_wiring.go:35), so on disk the record stays swapped. " +
 				"NOTE: the swap itself already deleted the plain (old, word) folders (inverted_reindex_task_generic.go:1258-1276, " +
 				"'displaced directory'); the staged folders are the only copy.",
-			expected: field,
 		},
 		{
 			name: "02-changetok-swapped-effect-not-shown", mtype: ReindexTypeChangeTokenization, blockmax: true,
 			stop: q718StopSwapped, effectShown: false,
 			how: "Failed partial run: this tenant's group was decided (swapped), then the task FAILED, so the class never flipped. " +
 				"Terminal cleanup never discards a flip-decided record (inverted_reindex_reconcile.go DiscardTask skips FlipDecided).",
-			expected: field,
-			expectedNote: "CONFLICT: the class says word, but the swap deleted the plain (word) folders " +
-				"(inverted_reindex_task_generic.go:1258-1276); the staged folders hold the only copy, field-tokenized. " +
-				"v1.39.17 serves field for this tenant through the record's overlay (load_overlay.go:39-55, failed task -> overrides). " +
-				"Listed counts = what v1.39.17 serves. The planned rule (class does not show effect -> delete staged) deletes the " +
-				"only copy of this property's filterable and searchable index: data loss.",
 		},
 		{
 			name: "03-changetok-promoted-effect-shown", mtype: ReindexTypeChangeTokenization, blockmax: true,
@@ -279,7 +265,6 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 			how: "Swapped, then the shard was loaded once more while the task was still SWAPPING (promotion renamed the staged " +
 				"folders onto the plain names, record -> promoted), then the flip landed with no later load. " +
 				"The record is only removed by a load that sees the effect (reconcilePromotedSealed).",
-			expected: field,
 		},
 		{
 			name: "04-changetok-promoted-effect-not-shown", mtype: ReindexTypeChangeTokenization, blockmax: true,
@@ -287,24 +272,17 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 			how: "Failed partial run, tenant swapped, then loaded: v1.39.17 promotes regardless of task status " +
 				"(reconcileSwapped has no verdict) and keeps the record because it overrides the schema " +
 				"(inverted_reindex_load_overlay.go:39-55: failed task -> true). The word-tokenized data was deleted by the swap.",
-			expected: field,
-			expectedNote: "CONFLICT: the class says word, but the plain folders hold field-tokenized data and the word data is gone " +
-				"(deleted at the swap, task_generic.go:1258-1276). v1.39.17 serves field for this tenant via the record's overlay. " +
-				"The listed counts are what v1.39.17 serves (field). If the new code follows the class (word) with this data, " +
-				"Equal 'hello world' returns 0 and BM25 'hello' returns 0.",
 		},
 		{
 			name: "05-changetok-merged-not-switched", mtype: ReindexTypeChangeTokenization, blockmax: true,
 			stop: q718StopMerged, effectShown: false,
 			how: "Run failed or was cancelled after this tenant merged but before its swap; the tenant was COLD/unloaded during " +
 				"terminal cleanup, which skips unmapped tenants (reindex_provider.go:1742-1755, sweep doc ~1790).",
-			expected: word,
 		},
 		{
 			name: "06-changetok-iterated-not-switched", mtype: ReindexTypeChangeTokenization, blockmax: true,
 			stop: q718StopIterated, effectShown: false,
 			how:  "As 05, but the run died before prepare: record iterated, staged folders hold the rebuilt data.",
-			expected: word,
 		},
 		{
 			name: "07-changetok-iterated-v1-plus-swapped-v2-effect-shown", mtype: ReindexTypeChangeTokenization, blockmax: true,
@@ -313,48 +291,38 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 				"and its task was GC'd; a load with v1's task gone leaves them (verdictFrom: taskListMayLag -> Leave). Run v2 of the " +
 				"same change then swapped this tenant and FINISHED. RESULT: v2's swap retired v1's records and folders " +
 				"(RetireSuperseded, inverted_reindex_task_generic.go:1250), so the cell collapses to 01 with task version 2.",
-			expected: field,
 		},
 		// --- rebuild-searchable: changes no setting ---
 		{
 			name: "08-rebuildsearchable-swapped", mtype: ReindexTypeRebuildSearchable, blockmax: true,
 			stop: q718StopSwapped,
 			how:  "Swapped, not reloaded since. Effect never observable (schema_effect.go: nil reader), so shown/not-shown is one cell.",
-			expected: unchanged,
 		},
 		{
 			name: "09-rebuildsearchable-promoted", mtype: ReindexTypeRebuildSearchable, blockmax: true,
 			stop: q718StopPromoted, promoteStatus: distributedtask.TaskStatusStarted,
 			how:  "Swapped, then loaded once while the task was still running (record promoted); no later load.",
-			expected: unchanged,
 		},
 		{
 			name: "10-rebuildsearchable-iterated-not-switched", mtype: ReindexTypeRebuildSearchable, blockmax: true,
 			stop: q718StopIterated,
 			how:  "Run failed/cancelled before this tenant's swap; tenant unloaded during cleanup.",
-			expected: unchanged,
 		},
 		// --- change-algorithm (map -> blockmax): v1.39.17 stamps searchableBlockmax, so it DOES change a setting ---
 		{
 			name: "11-changealgo-swapped-effect-shown", mtype: ReindexTypeChangeAlgorithm, blockmax: false,
 			stop: q718StopSwapped, effectShown: true,
 			how:  "Swapped, unloaded, task FINISHED: searchableBlockmax stamped and class usingBlockMaxWAND flipped.",
-			expected: unchanged,
 		},
 		{
 			name: "12-changealgo-swapped-effect-not-shown", mtype: ReindexTypeChangeAlgorithm, blockmax: false,
 			stop: q718StopSwapped, effectShown: false,
 			how:  "Failed partial run: tenant swapped, task FAILED, no stamp.",
-			expected: unchanged,
-			expectedNote: "CONFLICT: the class says map (no searchableBlockmax), but the swap deleted the plain map-format searchable " +
-				"folder; the staged blockmax folder is the only copy. v1.39.17 serves it through the record's overlay (counts listed). " +
-				"The planned rule (class does not show effect -> delete staged) leaves no searchable index: BM25 returns 0 or the load fails.",
 		},
 		{
 			name: "13-changealgo-merged-not-switched", mtype: ReindexTypeChangeAlgorithm, blockmax: false,
 			stop: q718StopMerged, effectShown: false,
 			how:  "Run failed/cancelled before this tenant's swap.",
-			expected: unchanged,
 		},
 		// --- enable-rangeable on the int property score ---
 		{
@@ -362,7 +330,6 @@ func TestQ718v2GenerateLegacyFixtures(t *testing.T) {
 			stop: q718StopSwapped, effectShown: true,
 			how: "Swapped, unloaded, task FINISHED: indexRangeFilters flipped on. Before the run score had no range " +
 				"index, so the staged rangeable folder is the only one.",
-			expected: q718Counts{EqualHelloWorld: 10, BM25Hello: 10, BM25HelloWorld: 10, RangeScore: 5},
 		},
 	}
 
@@ -383,11 +350,6 @@ func q718GenerateOne(t *testing.T, outRoot string, tc q718Case) {
 	require.Equal(t, q718TenantRef, shardName)
 	unitID := shard.migrationUnit()
 
-	type objRow struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-	}
-	var objs []objRow
 	for i, v := range q718Values {
 		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("q718-%d", i))).String()
 		obj := createTestObjectWithText(className, v)
@@ -396,7 +358,6 @@ func q718GenerateOne(t *testing.T, outRoot string, tc q718Case) {
 			obj.Object.Properties.(map[string]interface{})[q718RangeProp] = int64(i)
 		}
 		require.NoError(t, shard.PutObject(ctx, obj))
-		objs = append(objs, objRow{ID: id, Title: v})
 	}
 	wantBaseline := q718Counts{EqualHelloWorld: 10, BM25Hello: 10, BM25HelloWorld: 10}
 	if len(class.Properties) > 1 {
@@ -459,9 +420,6 @@ func q718GenerateOne(t *testing.T, outRoot string, tc q718Case) {
 	}
 	t.Logf("%s: record states %v", tc.name, gotStates)
 
-	lsmEntries := q718LsmDirs(t, lsm)
-	files := q718Files(t, shardDir)
-
 	// ---- what v1.39.17 itself serves after one more load with the upgrade-time class ----
 	// (destroys nothing captured: the tarball is already written)
 	status := distributedtask.TaskStatusFinished
@@ -495,35 +453,8 @@ func q718GenerateOne(t *testing.T, outRoot string, tc q718Case) {
 	require.NoError(t, err)
 
 	manifest := map[string]any{
-		"generatedBy":    "v1.39.17 (7fd11ac128) adapters/repos/db TestQ718v2GenerateLegacyFixtures",
-		"fixture":        tc.name,
-		"migrationType":  tc.mtype,
-		"howV13917GotHere": tc.how,
-		"recordStateAtUpgrade": tc.stop,
-		"effectShownByClass":   tc.effectShown,
-		"classAtUpgrade":       json.RawMessage(classJSON),
-		"tenant":               shardName,
-		"shardDirName":         filepath.Base(shardDir),
-		"nodeName":             q718NodeName,
-		"unitID":               unitID,
-		"taskID":               q718TaskID,
-		"taskVersion":          version,
-		"objectCount":          len(objs),
-		"objects":              objs,
-		"records":              records,
-		"lsmTopLevelDirs":      lsmEntries,
-		"files":                files,
-		"tarball":              "shard.tar.gz (root entry = shard directory, i.e. <indexDir>/" + filepath.Base(shardDir) + ")",
-		"queries": map[string]string{
-			"filterEqual_title_hello_world": "where title Equal \"hello world\" (valueText)",
-			"bm25_title_hello":              "bm25 query \"hello\" on title",
-			"bm25_title_hello_world":        "bm25 query \"hello world\" on title",
-			"rangeGreaterThanEqual_score_5": "where score GreaterThanEqual 5 (enable-rangeable only)",
-		},
-		"expectedOnNewCode":      map[string]any{shardName: tc.expected},
-		"expectedNote":           tc.expectedNote,
-		"v13917AfterOneMoreLoad": map[string]any{"taskStatusSeen": status, "counts": v13917, "recordStatesAfter": v13917States},
-		"baselineBeforeMigration": baseline,
+		"classAtUpgrade": json.RawMessage(classJSON),
+		"nodeName":       q718NodeName,
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	require.NoError(t, err)
@@ -558,45 +489,6 @@ func q718Records(t *testing.T, lsm string) []q718Record {
 		require.NoError(t, err, e.Name())
 		out = append(out, q718Record{File: filepath.Join(migrationsDir, migrationRecordsDirName, e.Name()), State: string(rec.State()), Decoded: raw})
 	}
-	return out
-}
-
-func q718LsmDirs(t *testing.T, lsm string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(lsm)
-	require.NoError(t, err)
-	var out []string
-	for _, e := range entries {
-		if e.IsDir() {
-			out = append(out, e.Name())
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func q718Files(t *testing.T, root string) []string {
-	t.Helper()
-	var out []string
-	require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			out = append(out, rel+"/")
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		out = append(out, fmt.Sprintf("%s (%d B)", rel, info.Size()))
-		return nil
-	}))
 	return out
 }
 
