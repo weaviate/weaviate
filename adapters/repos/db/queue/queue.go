@@ -242,7 +242,7 @@ func (q *DiskQueue) Close(ctx context.Context) error {
 	q.closed = true
 	q.m.Unlock()
 
-	q.scheduler.UnregisterQueue(ctx, q.id)
+	q.scheduler.UnregisterQueue(ctx, q)
 
 	q.m.Lock()
 	defer q.m.Unlock()
@@ -264,6 +264,10 @@ func (q *DiskQueue) Close(ctx context.Context) error {
 	}
 
 	return stderrors.Join(errs...)
+}
+
+func (q *DiskQueue) diskQueue() *DiskQueue {
+	return q
 }
 
 func (q *DiskQueue) Metrics() *Metrics {

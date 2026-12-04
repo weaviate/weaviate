@@ -115,6 +115,15 @@ func intervalFromEnv(logger logrus.FieldLogger, name string, def time.Duration) 
 	return d
 }
 
+// owner returns the DiskQueue a queue embeds, so a wrapper and its DiskQueue
+// count as the same queue.
+func owner(q Queue) Queue {
+	if d, ok := q.(interface{ diskQueue() *DiskQueue }); ok {
+		return d.diskQueue()
+	}
+	return q
+}
+
 // RegisterQueue fails if another queue holds the ID: replacing it would leave
 // that queue's tasks unscheduled without any error.
 func (s *Scheduler) RegisterQueue(q Queue) error {
@@ -126,7 +135,11 @@ func (s *Scheduler) RegisterQueue(q Queue) error {
 	s.queues.Lock()
 	defer s.queues.Unlock()
 
-	if existing, ok := s.queues.m[q.ID()]; ok && existing.q != q {
+	if existing, ok := s.queues.m[q.ID()]; ok {
+		if owner(existing.q) == owner(q) {
+			// returning keeps the registered queue's pause flag and running tasks
+			return nil
+		}
 		return errors.Errorf("another queue is registered with ID %q", q.ID())
 	}
 	s.queues.m[q.ID()] = newQueueState(s.ctx, q)
@@ -135,14 +148,17 @@ func (s *Scheduler) RegisterQueue(q Queue) error {
 	return nil
 }
 
-func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
+// UnregisterQueue removes the queue only if it holds its ID, so a queue the
+// scheduler refused never removes the one registered in its place.
+func (s *Scheduler) UnregisterQueue(ctx context.Context, unregistered Queue) {
 	if s.ctx == nil {
 		// scheduler not started
 		return
 	}
 
+	id := unregistered.ID()
 	q := s.getQueue(id)
-	if q == nil {
+	if q == nil || owner(q.q) != owner(unregistered) {
 		return
 	}
 

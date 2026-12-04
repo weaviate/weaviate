@@ -173,7 +173,8 @@ func New(cfg *Config, uc ent.UserConfig, store *lsmkv.Store) (*HFresh, error) {
 
 	err = h.taskQueue.Register()
 	if err != nil {
-		return nil, err
+		// closing the queues also unregisters the ones Register added
+		return nil, stderrors.Join(err, h.Shutdown(context.Background()))
 	}
 
 	return &h, nil
