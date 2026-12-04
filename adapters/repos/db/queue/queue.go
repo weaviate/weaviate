@@ -242,7 +242,7 @@ func (q *DiskQueue) Close(ctx context.Context) error {
 	q.closed = true
 	q.m.Unlock()
 
-	q.scheduler.UnregisterQueue(ctx, q)
+	q.scheduler.UnregisterQueue(ctx, q.id)
 
 	q.m.Lock()
 	defer q.m.Unlock()
@@ -272,10 +272,6 @@ func (q *DiskQueue) Metrics() *Metrics {
 
 func (q *DiskQueue) ID() string {
 	return q.id
-}
-
-func (q *DiskQueue) disk() *DiskQueue {
-	return q
 }
 
 var bufPool = sync.Pool{

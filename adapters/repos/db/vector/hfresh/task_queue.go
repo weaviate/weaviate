@@ -166,7 +166,7 @@ func (tq *TaskQueue) Register() error {
 		err := tq.scheduler.RegisterQueue(q)
 		if err != nil {
 			for _, registered := range queues[:i] {
-				tq.scheduler.UnregisterQueue(context.Background(), registered)
+				tq.scheduler.UnregisterQueue(context.Background(), registered.ID())
 			}
 			return errors.Wrap(err, "register hfresh task queue")
 		}

@@ -128,10 +128,6 @@ func newVectorIndexQueueWithID(
 
 		err = shard.scheduler.RegisterQueue(&viq)
 		if err != nil {
-			closeErr := q.Close(context.Background())
-			if closeErr != nil {
-				logger.Warnf("failed to close unregistered vector index queue: %v", closeErr)
-			}
 			return nil, errors.Wrap(err, "failed to register vector index queue")
 		}
 	}
