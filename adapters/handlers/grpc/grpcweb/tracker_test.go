@@ -126,6 +126,7 @@ func TestTracker(t *testing.T) {
 					AllowMethods: config.DefaultCORSAllowMethods,
 					AllowHeaders: config.DefaultCORSAllowHeaders,
 				},
+				AllowHosts: "*",
 			}},
 		}, &tracker)
 		require.NoError(t, err)
