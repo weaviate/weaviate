@@ -1557,3 +1557,99 @@ func TestValidateData_AcceptsEveryWritePath(t *testing.T) {
 		})
 	}
 }
+
+func TestRepairData(t *testing.T) {
+	// a layer header naming any count over the encoded values
+	layer := func(scheme uint8, count uint16, values ...uint64) []byte {
+		enc := encodeValues(values, scheme)
+		return appendLayer(nil, uint16(scheme)|count<<4, enc)
+	}
+	join := func(layerCount byte, layers ...[]byte) []byte {
+		out := []byte{layerCount}
+		for _, l := range layers {
+			out = append(out, l...)
+		}
+		return out
+	}
+	written, err := NewWithElements([][]uint64{{1, 2, 3}, {}, {1 << 40}})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		data     []byte
+		want     [][]uint64
+		wantErrs []string
+	}{
+		{name: "intact", data: written.Data(), want: [][]uint64{{1, 2, 3}, nil, {1 << 40}}},
+		{
+			name:     "count past layer 0's bytes",
+			data:     join(1, layer(SCHEME_2BYTE, 3, 1, 2)),
+			want:     [][]uint64{{1, 2}},
+			wantErrs: []string{"layer 0 of 1: 3 links need 6 bytes, 4 stored: kept the 2 stored"},
+		},
+		{
+			name:     "count past an upper layer's bytes",
+			data:     join(2, layer(SCHEME_2BYTE, 2, 5, 6), layer(SCHEME_5BYTE, 4095, 1<<33)),
+			want:     [][]uint64{{5, 6}, {1 << 33}},
+			wantErrs: []string{"layer 1 of 2: 4095 links need 20475 bytes, 5 stored: kept the 1 stored"},
+		},
+		{
+			name:     "unknown scheme",
+			data:     join(3, layer(SCHEME_2BYTE, 1, 1), appendLayer(nil, 7|2<<4, make([]byte, 4)), layer(SCHEME_3BYTE, 1, 1<<20)),
+			want:     [][]uint64{{1}, nil, {1 << 20}},
+			wantErrs: []string{"layer 1 of 3: unknown scheme 7: emptied it"},
+		},
+		{
+			name:     "header cut short",
+			data:     join(3, layer(SCHEME_2BYTE, 1, 1), []byte{0, 0, 0}),
+			want:     [][]uint64{{1}, nil, nil},
+			wantErrs: []string{"layer 1 of 3: header ends past the 12 bytes of data: emptied it and the layers after it"},
+		},
+		{
+			name:     "bytes past the end",
+			data:     join(2, layer(SCHEME_2BYTE, 2, 1, 2)[:8], nil),
+			want:     [][]uint64{nil, nil},
+			wantErrs: []string{"layer 0 of 2: 4 bytes stored, only 2 left in the data: emptied it and the layers after it"},
+		},
+		{
+			name: "several layers",
+			data: join(3, layer(SCHEME_2BYTE, 4, 1), layer(SCHEME_2BYTE, 1, 2), appendLayer(nil, 9, nil)),
+			want: [][]uint64{{1}, {2}, nil},
+			wantErrs: []string{
+				"layer 0 of 3: 4 links need 8 bytes, 2 stored: kept the 1 stored",
+				"layer 2 of 3: unknown scheme 9: emptied it",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repaired, err := RepairData(tt.data)
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Equal(t, &tt.data[0], &repaired[0], "intact data comes back as is")
+			} else {
+				require.Error(t, err)
+				for _, want := range tt.wantErrs {
+					assert.ErrorContains(t, err, want)
+				}
+			}
+			require.NoError(t, ValidateData(repaired))
+
+			c := NewWithData(repaired)
+			require.Equal(t, len(tt.want), int(c.Layers()))
+			for i, want := range tt.want {
+				if want == nil {
+					assert.Empty(t, c.GetLayer(uint8(i)), "layer %d", i)
+					continue
+				}
+				assert.Equal(t, want, c.GetLayer(uint8(i)), "layer %d", i)
+			}
+			require.NotPanics(t, func() {
+				for layer := uint8(0); layer < c.Layers(); layer++ {
+					c.InsertAtLayer(1<<45, layer)
+				}
+			})
+		})
+	}
+}
