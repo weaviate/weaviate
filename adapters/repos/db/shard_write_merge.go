@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -171,8 +172,10 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		s.asyncReplicationRWMux.RLock()
 		defer s.asyncReplicationRWMux.RUnlock()
 
+		before := time.Now()
 		lock.Lock()
 		defer lock.Unlock()
+		s.metrics.DocIDLockWait("merge", before)
 
 		var err error
 		prevObj, err = fetchObject(bucket, idBytes)
@@ -220,21 +223,19 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return errors.Wrap(err, "object merge in hashtree")
 		}
 
+		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
+			return errors.Wrap(err, "update inverted indices")
+		}
+
 		return nil
 	}(); err != nil {
 		return nil, objectInsertStatus{}, err
-	} else if status.skipUpsert {
-		return obj, status, nil
-	}
-
-	if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-		return nil, status, errors.Wrap(err, "update inverted indices")
 	}
 
 	return obj, status, nil
 }
 
-// mutableMergeObjectLSM is a special version of mergeObjectInTx where no doc
+// mutableMergeObjectLSMThen is a special version of mergeObjectInTx where no doc
 // id increases will be made, but instead the old doc ID will be re-used. This
 // is only possible if the following two conditions are met:
 //
@@ -252,9 +253,14 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 //
 // The above makes this a perfect candidate for a batch reference update as
 // this alters neither the vector position, nor does it remove anything from
-// the inverted index
-func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument,
-	idBytes []byte,
+// the inverted index.
+//
+// apply runs on the result before the per-object lock is released; the
+// result's inverted-index writes belong in it, since a concurrent write that
+// changes the docID removes the old docID from the indexes and a write after
+// the lock would re-add it.
+func (s *Shard) mutableMergeObjectLSMThen(ctx context.Context, merge objects.MergeDocument,
+	idBytes []byte, apply func(mutableMergeResult) error,
 ) (mutableMergeResult, error) {
 	out := mutableMergeResult{}
 
@@ -274,8 +280,10 @@ func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDo
 
 	// see comment in shard_write_put.go::putObjectLSM
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
+	before := time.Now()
 	lock.Lock()
 	defer lock.Unlock()
+	s.metrics.DocIDLockWait("mutable_merge", before)
 
 	prevObj, err := fetchObject(bucket, idBytes)
 	if err != nil {
@@ -324,8 +332,11 @@ func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDo
 		return out, fmt.Errorf("object merge in hashtree: %w", err)
 	}
 
-	// do not updated inverted index, since this requires delta analysis, which
-	// must be done by the caller!
+	if apply != nil {
+		if err := apply(out); err != nil {
+			return out, err
+		}
+	}
 
 	return out, nil
 }
