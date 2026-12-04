@@ -83,7 +83,7 @@ func (p *ReindexProvider) buildGenerationUnit(ctx context.Context, task *distrib
 	defer func() {
 		if r := recover(); r != nil {
 			defer panic(r)
-			// Unrecorded, the task stays STARTED and relaunches the panicking unit every retryFloor.
+			// Unrecorded, the task stays STARTED and relaunches the panicking unit on every tick at least retryFloor after the last launch.
 			if ctx.Err() == nil && p.serverCtx.Err() == nil {
 				p.failUnit(ctx, task, u.ID, p.recorder, fmt.Sprintf("panic: %v", r))
 			}
