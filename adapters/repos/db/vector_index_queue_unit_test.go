@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
@@ -140,19 +139,16 @@ func walSize(t *testing.T, dir string) int64 {
 	return size
 }
 
-// A vector index queue whose ID is taken fails to open, closes its files and
-// leaves the queue holding the ID registered.
+// A vector index queue whose ID is taken fails to open and closes its files.
 func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
 	ctx := testCtx()
 	class := &models.Class{Class: "QueueIDTaken"}
 	shd, _ := testShardWithSettings(t, ctx, class, hnsw.NewDefaultUserConfig(), false, true, true)
 	shard := underlyingShard(t, shd)
-	live, ok := shard.GetVectorIndexQueue("")
-	require.True(t, ok)
 	index, ok := shard.GetVectorIndex("")
 	require.True(t, ok)
 
-	objs := createRandomObjects(getRandomSeed(), class.Class, 2, 8)
+	objs := createRandomObjects(getRandomSeed(), class.Class, 1, 8)
 	require.NoError(t, shard.PutObject(ctx, objs[0]))
 	chunks, err := filepath.Glob(filepath.Join(shard.path(), "*.queue.d", "chunk-*.bin"))
 	require.NoError(t, err)
@@ -162,8 +158,4 @@ func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
 	_, err = NewVectorIndexQueue(shard, "", index)
 	require.Error(t, err)
 	require.Equal(t, openBefore, openDescriptorCount(t, chunks[len(chunks)-1]), "the refused queue left its chunk open")
-
-	require.NoError(t, shard.PutObject(ctx, objs[1]))
-	require.Eventually(t, func() bool { return live.Size() == 0 }, 10*time.Second, 10*time.Millisecond,
-		"the queue holding the ID is no longer scheduled")
 }

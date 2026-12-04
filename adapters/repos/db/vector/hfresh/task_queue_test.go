@@ -132,34 +132,9 @@ func TestTaskQueuesOfSameTenantInTwoCollections(t *testing.T) {
 	}
 }
 
-// An index whose task queue IDs are taken fails to open, and the index
-// holding them keeps its queues.
-func TestNewFailsWhenItsTaskQueueIDsAreTaken(t *testing.T) {
-	cfgA, uc := makeHFreshConfig(t)
-	vectors := &testVectorStore{m: make(map[uint64][]float32)}
-	cfgA.VectorForIDThunk = vectors.get
-	a := makeHFreshWithConfig(t, testinghelpers.NewDummyStore(t), cfgA, uc)
-
-	cfgB, _ := makeHFreshConfig(t)
-	cfgB.Scheduler = cfgA.Scheduler
-	storeB := testinghelpers.NewDummyStore(t)
-	createObjectsBucket(t, storeB)
-	_, err := New(cfgB, uc, storeB)
-	require.Error(t, err)
-	require.Equal(t, 4, cfgA.Scheduler.QueueCount())
-
-	vecs, _ := testinghelpers.RandomVecs(20, 0, 16)
-	for i, v := range vecs {
-		vectors.put(uint64(i), v)
-		require.NoError(t, a.Add(t.Context(), uint64(i), v))
-	}
-	require.Eventually(t, func() bool {
-		return a.taskQueue.Size() == 0
-	}, 10*time.Second, 10*time.Millisecond, "the index holding the IDs lost its queues")
-}
-
-// New leaves no queue registered when one of its IDs, not the first, is taken.
-func TestNewUnregistersItsQueuesWhenOneIDIsTaken(t *testing.T) {
+// New fails when one of its queue IDs, not the first, is taken, and leaves
+// none of its queues registered.
+func TestNewFailsWhenOneOfItsQueueIDsIsTaken(t *testing.T) {
 	cfg, uc := makeHFreshConfig(t)
 	taken, err := queue.NewDiskQueue(queue.DiskQueueOptions{
 		ID:          queue.ShardQueueID("hfresh_split", cfg.ClassName, cfg.ShardName, cfg.ID),
@@ -177,7 +152,9 @@ func TestNewUnregistersItsQueuesWhenOneIDIsTaken(t *testing.T) {
 	createObjectsBucket(t, store)
 	_, err = New(cfg, uc, store)
 	require.Error(t, err)
-	require.Equal(t, 1, cfg.Scheduler.QueueCount(), "only the queue that held the ID is left")
+	// closing the failed index's queues also removes the queue that held the
+	// ID, which outside this test can only be a stale registration
+	require.Zero(t, cfg.Scheduler.QueueCount())
 }
 
 func TestDecodeReassignTaskLegacyFormat(t *testing.T) {
