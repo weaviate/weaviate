@@ -1009,6 +1009,71 @@ Fuera de la tabla:
 
 No se ha tocado código.
 
+## Prueba: la disposición por posting sin copia, sobre el control (pre-registro, escrito a las 15:37, antes de escribir código)
+
+**La orden** (4 de diciembre, hacia las 15:35):
+- «pre-registra y prueba la disposición por posting sin copia, sobre el control (insert con búsqueda, todo en RAM), no sobre el sanado.»
+- «Los códigos y las listas de los miembros de cada posting, seguidos en memoria, que la búsqueda lee sin copiarlos. Ataca también la recogida de los extremos de las aristas (22 µs) y sus distancias (11,5 µs).»
+- «Corrección: con un solo llamador y el mismo orden de llegada, las listas, las distancias y las respuestas tienen que ser idénticas a las del control. Test que lo compruebe.»
+- «Diséñala pensando en el volcado a lsmkv por posting que propusiste, para no rehacerla después.»
+- «Medida a 1M frente al control (901 s, 5,26 ms): µs por posting, con el mismo reparto por casillas; CPU por vector, núcleos y asentado; calidad y huella máxima. Pre-registra qué esperas y la regla: vale si baja de 600 s sin cambiar la calidad.»
+- «El sanado sale del camino principal; queda como posible "optimizar" para más adelante. No lo quites de la rama; simplemente no lo uses en esta prueba.»
+
+**Dónde:** rama nueva `feat/posting-edge-byposting`, desde `bc199100cc` (la cabeza de `feat/posting-edge-memedges`), en el mismo worktree `pe-work/scratch/memedges`. Local hasta que haya resultado.
+
+**El diseño** (*mío*, para que el subagente lo concrete):
+- **Un bloque contiguo por posting,** en estructura de arrays: los doc ids de los miembros, sus códigos de escaneo, sus listas de 16 aristas con sus distancias y sus grados, en el orden de la fila de miembros.
+  - La capacidad crece por tramos, no por miembro.
+  - Por doc id solo queda dónde está cada vector: su posting (`postingOf`, que ya existe) y su sitio dentro del bloque.
+  - Los códigos de ruta siguen donde están (`sidecar`), por doc id.
+- **La búsqueda lee el bloque en su sitio, sin copiarlo.**
+  - En el control, los bloques solo cambian en el apply, con `p.mu` en escritura, y la búsqueda de un insert corre con `p.mu` en lectura. Así que un alias es seguro sin cerrojos nuevos.
+- **Partir y fusionar** construyen los bloques nuevos copiando los miembros que se mueven, y actualizan su sitio. Las aristas apuntan a doc ids, así que no se tocan.
+- **La recogida de extremos y sus distancias por código de ruta:** el subagente perfila y prueba palancas que no cambien el resultado. Por ejemplo:
+  - adelantar las lecturas al azar de `postingOf`, del conjunto de visitados y de los códigos de ruta;
+  - recorrer las aristas del bloque de forma secuencial;
+  - evitar comprobaciones repetidas.
+- **Lo que no entra sin preguntar:** guardar junto a cada arista el código de ruta de su extremo, porque multiplicaría la memoria (1.15 KB más por vector), y cualquier cosa que cambie el resultado.
+- **Pensado para el volcado:** el bloque de un posting se escribe tal cual como sus filas de hoy, codificando al volcar:
+  - la fila de miembros, con doc id y código;
+  - la fila de aristas (`growEdgesBlock`);
+  - las filas de distancias.
+- **El sanado no se quita:** sigue compilando y pasando sus tests en el modo de páginas por doc id, pero esta prueba no lo usa.
+
+**La corrección:**
+- un test que mete los mismos inserts en el mismo orden, con un solo llamador, en el control de hoy (páginas por doc id) y en la disposición por posting;
+- exige listas, distancias y respuestas idénticas, también a través de particiones y fusiones;
+- cada defecto que aparezca, con su test rojo.
+
+**La medida a 1M:**
+- la invocación del control (`m1m-run.sh <etiqueta> control`) con el binario nuevo, 8 llamadores en lotes de 100, con perfiles;
+- humo a 30k antes, y aviso al usuario antes de lanzar;
+- **los µs por posting y su reparto por las mismas casillas,** con la misma corrección del perfil de macOS (el reparto de las muestras de código Go, escalado a la CPU de usuario de rusage);
+- **CPU por vector, núcleos y asentado;**
+- **calidad:** cargas a 0.95 y a 0.99 y recall a ef 160, más QPS y latencia en caliente y en frío;
+- **huella máxima** y heap del índice;
+- todo frente a la medida 2 (control: 901.5 s, 5.26 ms, 5.72 núcleos, 19.00 / 78.78 / 0.9894, huella de 1.96 GB).
+
+**Lo que espero** (*mío*):
+
+| | esperado |
+|---|---:|
+| µs por posting | de 72.3 a **35–45** |
+| copia | de 26.3 a menos de 3 µs |
+| recogida de extremos | de 21.9 a 14–18 µs |
+| distancias de ruta | de 11.5 a 9–11 µs |
+| escaneo | de 7.4 a 4–6 µs |
+| CPU por vector | de 5.26 a **3.0–3.6 ms** |
+| núcleos | 5–6; el apply en serie pesa más cuanto más rápida es la búsqueda |
+| asentado | de 901.5 a **520–700 s** |
+| calidad | la misma, dentro de las bandas |
+| huella máxima | 2–2.5 GB (la capacidad por tramos deja holgura en los bloques) |
+
+**La regla** (la del usuario):
+- **vale si el asentado baja de 600 s sin cambiar la calidad;**
+- *mío*: «sin cambiar la calidad» es quedar dentro de las bandas medidas frente al control: recall a ef 160 ±0.0014 y cargas a 0.95 ±2 %. Las cargas a 0.99 se dan sin banda.
+- **Lo que espero de la regla:** está en el borde, porque la horquilla esperada de 520–700 s cruza los 600 s.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
