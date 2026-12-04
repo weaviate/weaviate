@@ -1443,6 +1443,112 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
   - **A+B:** el índice reabre en 0.11 s, con las 30 000 listas cargadas y nada reparado; ninguna de las 1 000 respuestas a ef 160 cambia;
   - **C:** se mata a los 18 800; el segundo proceso abre en 0.54 s y repara 2 376 vectores en 0.43 s.
 
+### El volcado a 1M, medidas A y B (`m1m-dump`, de 18:02:37 a 18:12:5x; escrito a las 18:14)
+
+**Las condiciones:**
+- binario `postingedge-mem-m7.test` (`6fff1f1d55`), la invocación del control con `PE_EFC=96`;
+- el usuario fue avisado antes;
+- el subagente solo escribía, sin compilar;
+- nadie tocó la Mac: la inactividad crece de 26 571 s a 27 172 s;
+- el índice se borró al acabar.
+
+**A. El crecimiento con volcados en segundo plano,** frente a las dos tiradas de efConstruction 96 sin volcado (media 462.6 s y 2.695 ms):
+
+| | con volcados | sin volcados | diferencia |
+|---|---:|---:|---:|
+| asentado, s | **476.0** | 462.6 | **+2.9 %** |
+| CPU por vector, ms | **2.81** | 2.695 | **+4.3 %** |
+| núcleos | 5.79 | 5.70 | |
+| huella máxima, GB | **2.68** | 2.14–2.17 | +0.5 GB |
+| cargas a 0.95 / 0.99 | 18.76 / 72.30 | | dentro de las bandas |
+| recall a ef 160 | 0.9897 | | dentro de la banda |
+
+**Los volcados:**
+- **62 rondas, todas escribiendo,** una cada 7.7 s: manda la regla del 5 % de inserts, no la de 60 s;
+- 72 480 postings volcados en total, de ellos 3 917 retirados que se borran;
+- **1 512 MB escritos;**
+- 76.9 s de volcado, de ellos 30.8 s con `p.mu` en lectura.
+
+**B. Cierre ordenado y reabrir, en el mismo proceso:**
+- **cerrar:** 0.48 s; el volcado al cerrar no tenía nada que escribir;
+- **el heap del índice:** 565.5 MB asentado menos 77.2 MB cerrado, **488.3 MB, 493 B por vector**, medido tras dos GC en cada lado;
+- **abrir hasta poder buscar: 3.88 s,** de ellos 2.96 s de cargar las filas:
+  - se leen 4 258 filas, 224 de ellas de postings retirados, en total 93.2 MB;
+  - se cargan 990 000 listas, una por vector;
+  - se descartan 19 070 copias viejas por la huella: son listas de un vector que aparecen también en la fila de un posting anterior, que la huella reconoce como viejas;
+  - **ninguna arista quitada y ningún vector reparado;**
+- **las 1 000 consultas a ef 160 dan las mismas respuestas antes y después del reabrir (0 diferentes);**
+- los puntos son idénticos, y el QPS y la latencia en frío no cambian;
+- la huella tras reabrir es de 1.24 GB.
+
+**Frente a lo esperado** (*mío*, pre-registrado con 128):
+
+| | esperado | ¿dentro? |
+|---|---:|---|
+| coste de los volcados | +2–5 % de CPU | sí, +4.3 % |
+| volcado al cerrar | menos de 2 s | sí, 0.48 s |
+| abrir | 2–5 s | sí, 3.88 s |
+| respuestas | idénticas | **sí** |
+
+**Lo que no esperaba:**
+- **El volcado escribe mucho:** 1.5 GB a lo largo del crecimiento, frente a unos 85 MB por volcado completo. Con una ronda cada 7.7 s, casi todos los postings se reescriben en cada ronda.
+- **La huella sube 0.5 GB,** por los búferes del volcado.
+- *Mío:* con una regla del 5 % más laxa (por ejemplo el 20 %), o solo por tiempo, bajaría. A cambio, tras un fallo habría más que reparar. Lo dirá C.
+
+### El volcado a 1M, medida C: matar el proceso y seguir (`m1m-kill`, de 18:13:16 a 18:23:3x; escrito a las 18:25)
+
+**Las condiciones:**
+- el mismo binario, con `PE_EFC=96`;
+- el usuario fue avisado antes;
+- el subagente solo escribía;
+- nadie tocó la Mac: la inactividad crece de 27 211 s a 27 812 s;
+- el índice se borró al acabar.
+
+**Primera parte:**
+- crece como A y **se mata a sí misma con SIGKILL a los 600 400 vectores**, a los 260.0 s del primer insert cronometrado;
+- había hecho 53 rondas de volcado: 42 225 postings, 850.6 MB, 41.6 s, de ellos 17.4 s con `p.mu` en lectura.
+
+**Segunda parte,** en un proceso nuevo, sobre el mismo directorio:
+- **están los 600 400 vectores,** recuperados por el diario de las filas de miembros;
+- **abrir: 8.15 s.** Incluye:
+  - leer 2 411 filas de aristas, 11 de ellas de postings retirados (50.3 MB, 1.99 s);
+  - **cargar 580 984 listas,** sin descartar ninguna;
+  - **reparar 19 416 vectores sin lista válida, en 5.65 s,** con la búsqueda del insert. Eran los llegados después del volcado de su posting, el 3.2 %;
+  - quitar 0 aristas;
+- **después,** los 389 600 restantes, a 1 836 por segundo y 3.11 ms de CPU por vector, más que en A porque esta parte empieza con un índice de 600 000.
+
+**El total y la calidad:**
+
+| | C (matado y seguido) | A (sin interrupción) |
+|---|---:|---:|
+| asentado sumando las partes, s | **480.3** (260.0 + 8.1 + 212.2) | 476.0 |
+| cargas a 0.95 / 0.99 | 18.71 / 73.75 | 18.76 / 72.30 |
+| recall a ef 160 | 0.9895 | 0.9897 |
+| huella máxima de la segunda parte, GB | 2.58 | 2.68 |
+
+- **La calidad final queda dentro de las bandas.**
+- **El fallo cuesta 4.3 s, un 0.9 % del total.**
+- Al final de la segunda parte, B (cerrar y reabrir) vuelve a dar 0 respuestas distintas, y abre en 3.51 s.
+
+**Frente a lo esperado:**
+
+| | esperado | medido |
+|---|---:|---:|
+| vectores reparados | hasta unos 30 000 | 19 416 |
+| tiempo de reparar | 10–20 s | 5.65 s |
+| abrir | | 8.15 s en total |
+| calidad final | dentro de las bandas | **dentro** |
+| vectores vivos perdidos | ninguno | **ninguno** |
+
+**La lectura pre-registrada:**
+- **B no falla:** ninguna respuesta cambia tras el cierre ordenado.
+- **C no falla:** la calidad final queda dentro de las bandas y no se pierde ningún vector vivo.
+
+**Sobre la regla del 5 %** (*mío*):
+- Tras el fallo, la reparación costó 5.65 s por el 3.2 % de los vectores. Con una regla del 20 % sería, como mucho, unas cuatro veces más: unos 20–25 s.
+- A cambio, A escribiría bastante menos que 1.5 GB y la huella subiría menos.
+- Lo decide el usuario. La medida no lo prueba.
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
