@@ -87,8 +87,10 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 			grpcServer := grpc.NewServer()
 			pb.RegisterWeaviateServer(grpcServer, svc)
 			handler, err := NewHandler(grpcServer, &state.State{
-				Logger:       logger,
-				ServerConfig: &config.WeaviateConfig{Config: config.Config{}},
+				Logger: logger,
+				ServerConfig: &config.WeaviateConfig{Config: config.Config{
+					AllowHosts: "*",
+				}},
 			}, &Tracker{})
 			require.NoError(t, err)
 
@@ -99,7 +101,6 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 
 			req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/grpc-web"+tt.method, strings.NewReader("{}"))
 			require.NoError(t, err)
-			req.Host = srv.URL
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Connect-Protocol-Version", "1")
 			if tt.clientTimeout > 0 {
