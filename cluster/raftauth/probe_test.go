@@ -25,7 +25,7 @@ func TestProbe(t *testing.T) {
 	probe := func(g *Guard, addr string) (uint32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return g.Probe(ctx, addr)
+		return g.Probe(ctx, addr, testNode)
 	}
 
 	t.Run("a server with no credentials fails it", func(t *testing.T) {
@@ -39,7 +39,15 @@ func TestProbe(t *testing.T) {
 		require.ErrorIs(t, err, errBadProof)
 	})
 
-	t.Run("a matching server returns its level", func(t *testing.T) {
+	t.Run("a server holding the secret as node b fails a probe naming a", func(t *testing.T) {
+		addr := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", 2, 1, s1)))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := newTestGuard(t, 2, 0, s1).Probe(ctx, addr, "a")
+		require.ErrorIs(t, err, errWrongNode)
+	})
+
+	t.Run("a matching server named by its own node id returns its level", func(t *testing.T) {
 		// The agreed level is 2 and the cap is 1. The probe reports the working
 		// level.
 		addr := startGRPC(t, ServerCredentials(newTestGuard(t, 1, 2, s1)))

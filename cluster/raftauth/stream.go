@@ -29,6 +29,7 @@ import (
 var (
 	errNotAdvertisable = errors.New("local bind address is not advertisable")
 	errNotTCP          = errors.New("local address is not a TCP address")
+	errNoProvider      = errors.New("no server address provider")
 )
 
 // streamLayer is a raft.StreamLayer over TCP that applies the guard's
@@ -36,11 +37,24 @@ var (
 // raft.TCPStreamLayer. Code outside the raft package cannot reuse that type:
 // its fields and its constructor are unexported, and the exported
 // constructors return a transport with the layer hidden inside.
+//
+// It is also the transport's raft.ServerAddressProvider. raft resolves a
+// server id just before each dial, so the layer learns which server id the
+// dial is for.
 type streamLayer struct {
 	guard     *Guard
 	advertise net.Addr
 	listener  net.Listener
 	logger    logrus.FieldLogger
+
+	// provider resolves server ids. It may be nil, and then no id resolves.
+	provider raft.ServerAddressProvider
+	// mu guards addrs.
+	mu sync.Mutex
+	// addrs maps each server id to its last resolved address, or to "" if
+	// the last resolution failed. It holds one entry per server id. Several
+	// ids may share one address.
+	addrs map[raft.ServerID]raft.ServerAddress
 
 	acceptCh  chan net.Conn
 	closeCh   chan struct{}
@@ -49,7 +63,9 @@ type streamLayer struct {
 
 // NewTransport returns a raft.NetworkTransport on bindAddr whose stream layer
 // enforces guard on port 8300. It takes the settings
-// resolver.NewTCPTransport passes to raft.NewTCPTransportWithConfig.
+// resolver.NewTCPTransport passes to raft.NewTCPTransportWithConfig. The
+// stream layer wraps addrProvider and serves as the transport's address
+// provider.
 func NewTransport(
 	guard *Guard,
 	bindAddr string,
@@ -63,8 +79,9 @@ func NewTransport(
 	if err != nil {
 		return nil, err
 	}
+	stream.provider = addrProvider
 	return raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		ServerAddressProvider: addrProvider,
+		ServerAddressProvider: stream,
 		MaxPool:               maxPool,
 		Timeout:               timeout,
 		Logger:                log.NewHCLogrusLogger("raft-net", logger),
@@ -82,6 +99,7 @@ func newStreamLayer(guard *Guard, bindAddr string, advertise net.Addr, logger lo
 		advertise: advertise,
 		listener:  list,
 		logger:    logger,
+		addrs:     map[raft.ServerID]raft.ServerAddress{},
 		acceptCh:  make(chan net.Conn),
 		closeCh:   make(chan struct{}),
 	}
@@ -163,9 +181,51 @@ func (l *streamLayer) Addr() net.Addr {
 	return l.listener.Addr()
 }
 
-// Dial runs the handshake at working level 1 and above. At level 0 it dials
-// plaintext and tracks the connection in the guard.
+// ServerAddr resolves id through the wrapped provider and records the
+// outcome, so Dial knows which node to expect. raft resolves the same id from
+// several goroutines at once. ServerAddr holds mu across the provider call,
+// so an older resolution can never overwrite a newer one in the record. It
+// changes only the record for id.
+func (l *streamLayer) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	addr, err := raft.ServerAddress(""), errNoProvider
+	if l.provider != nil {
+		addr, err = l.provider.ServerAddr(id)
+	}
+	if err != nil {
+		l.addrs[id] = ""
+	} else {
+		l.addrs[id] = addr
+	}
+	return addr, err
+}
+
+// nodesAt returns the server ids whose last resolved address is address,
+// plus the ids whose last resolution failed. raft resolves an id just before
+// it dials. On success it dials the resolved address; on failure, the
+// address in its configuration. Either way the id is in one of the two sets.
+// The exception is when a later resolution of the same id changes its record
+// before the dial. That dial then fails. raft retries failed replication and
+// heartbeats with backoff, and asks for votes again in the next election.
+func (l *streamLayer) nodesAt(address raft.ServerAddress) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var ids []string
+	for id, addr := range l.addrs {
+		if addr == address || addr == "" {
+			ids = append(ids, string(id))
+		}
+	}
+	return ids
+}
+
+// Dial runs the handshake at working level 1 and above. It accepts only the
+// nodes nodesAt returns for address, read before the connection opens. If
+// there are none, the handshake fails. At level 0 it dials plaintext and
+// tracks the connection in the guard.
 func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	nodeIDs := l.nodesAt(address)
 	conn, err := net.DialTimeout("tcp", string(address), timeout)
 	if err != nil {
 		return nil, err
@@ -178,7 +238,7 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 		}
 		return tc, nil
 	}
-	if _, err := l.guard.initiate(context.Background(), conn, channelTCP); err != nil {
+	if _, err := l.guard.initiate(context.Background(), conn, channelTCP, nodeIDs); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("dial %s: %w", address, err)
 	}

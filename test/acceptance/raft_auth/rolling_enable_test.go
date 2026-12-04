@@ -237,17 +237,20 @@ func testRaftAuthRollingEnable(t *testing.T, fromReleased bool) {
 	}
 
 	logger, _ := logrustest.NewNullLogger()
-	guard := raftauth.NewGuard(raftAuthSecret, 2, nil, logger)
+	guard := raftauth.NewGuard(raftAuthSecret, 2, "raft-auth-test", nil, logger)
 	guard.Seed(2)
-	wrongGuard := raftauth.NewGuard(wrongSecret, 2, nil, logger)
+	wrongGuard := raftauth.NewGuard(wrongSecret, 2, "raft-auth-test", nil, logger)
 
 	preVote := func(t *testing.T, trans *raft.NetworkTransport, n int) error {
 		t.Helper()
 		defer trans.Close()
 		var resp raft.RequestPreVoteResponse
-		// The ID is not a cluster member. The node rejects the pre-vote and
-		// its state does not change, but it still answers.
-		return trans.RequestPreVote("", raft.ServerAddress(node(n).RaftURI()), &raft.RequestPreVoteRequest{
+		// The target id is node n's name. The transport has no address
+		// provider, so that id does not resolve and the dial accepts only
+		// node n. The sender ID in the header is not a cluster member. The
+		// node rejects the pre-vote and its state does not change, but it
+		// still answers.
+		return trans.RequestPreVote(raft.ServerID(node(n).Name()), raft.ServerAddress(node(n).RaftURI()), &raft.RequestPreVoteRequest{
 			RPCHeader: raft.RPCHeader{
 				ProtocolVersion: raft.ProtocolVersionMax,
 				ID:              []byte("raft-auth-test"),
@@ -296,11 +299,11 @@ func testRaftAuthRollingEnable(t *testing.T, fromReleased bool) {
 		require.NoErrorf(t, authPreVote(t, n), "authenticated pre-vote to weaviate-%d", n)
 		require.Errorf(t, stockPreVote(t, n), "stock pre-vote to weaviate-%d", n)
 
-		level, err := guard.Probe(ctx, node(n).RaftRPCURI())
+		level, err := guard.Probe(ctx, node(n).RaftRPCURI(), node(n).Name())
 		require.NoErrorf(t, err, "probe weaviate-%d with the secret", n)
 		require.Equalf(t, uint32(2), level, "working level of weaviate-%d", n)
 		require.Errorf(t, insecureQuery(t, n), "insecure gRPC call to weaviate-%d", n)
-		_, err = wrongGuard.Probe(ctx, node(n).RaftRPCURI())
+		_, err = wrongGuard.Probe(ctx, node(n).RaftRPCURI(), node(n).Name())
 		require.ErrorContainsf(t, err, "did not prove the secret", "probe weaviate-%d with a wrong secret", n)
 	}
 

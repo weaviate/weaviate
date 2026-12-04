@@ -57,7 +57,7 @@ func TestBootstrapper(t *testing.T) {
 			voter: true,
 			nodes: nodes,
 			doBefore: func(m *MockNodeClient) {
-				m.On("Join", anything, anything, anything).Return(&cmd.JoinPeerResponse{}, nil)
+				m.On("Join", anything, anything, anything, anything).Return(&cmd.JoinPeerResponse{}, nil)
 			},
 			isReady: func() bool { return false },
 			success: true,
@@ -67,11 +67,11 @@ func TestBootstrapper(t *testing.T) {
 			voter: true,
 			nodes: nodes,
 			doBefore: func(m *MockNodeClient) {
-				m.On("Join", anything, "S1:1", anything).Return(&cmd.JoinPeerResponse{}, errAny)
-				m.On("Join", anything, "S2:2", anything).Return(&cmd.JoinPeerResponse{}, errAny)
+				m.On("Join", anything, "S1", "S1:1", anything).Return(&cmd.JoinPeerResponse{}, errAny)
+				m.On("Join", anything, "S2", "S2:2", anything).Return(&cmd.JoinPeerResponse{}, errAny)
 
-				m.On("Notify", anything, "S1:1", anything).Return(&cmd.NotifyPeerResponse{}, nil)
-				m.On("Notify", anything, "S2:2", anything).Return(&cmd.NotifyPeerResponse{}, errAny)
+				m.On("Notify", anything, "S1", "S1:1", anything).Return(&cmd.NotifyPeerResponse{}, nil)
+				m.On("Notify", anything, "S2", "S2:2", anything).Return(&cmd.NotifyPeerResponse{}, errAny)
 			},
 			isReady: func() bool { return false },
 			success: false,
@@ -86,14 +86,15 @@ func TestBootstrapper(t *testing.T) {
 				// successful.
 				errLeaderElected := status.Error(rpc.NotLeaderRPCCode, "follow the leader")
 				count := 0
-				m.On("Join", anything, anything, anything).
+				m.On("Join", anything, anything, anything, anything).
 					Run(func(args mock.Arguments) {
 						count++
 						switch count {
 						case 1:
 							m.ExpectedCalls[len(m.ExpectedCalls)-1].ReturnArguments = mock.Arguments{&cmd.JoinPeerResponse{}, errAny}
 						case 2:
-							m.ExpectedCalls[len(m.ExpectedCalls)-1].ReturnArguments = mock.Arguments{&cmd.JoinPeerResponse{Leader: "Leader"}, errLeaderElected}
+							// The leader hint is a remoteNodes address, so the joiner can look up its node id.
+							m.ExpectedCalls[len(m.ExpectedCalls)-1].ReturnArguments = mock.Arguments{&cmd.JoinPeerResponse{Leader: "S1:1"}, errLeaderElected}
 						case 3:
 							m.ExpectedCalls[len(m.ExpectedCalls)-1].ReturnArguments = mock.Arguments{&cmd.JoinPeerResponse{}, nil}
 						}
@@ -143,7 +144,7 @@ func TestBootstrapper(t *testing.T) {
 // Pins X2a: a wiped joiner reports ready pre-join; exiting early would lose the barrier.
 func TestBootstrapperJoinsDespiteReadyWhenBarrierNeeded(t *testing.T) {
 	m := &MockNodeClient{}
-	m.On("Join", mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{LeaderCommitIndex: 42}, nil)
+	m.On("Join", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{LeaderCommitIndex: 42}, nil)
 
 	var gotBarrier uint64
 	needs := true
@@ -174,14 +175,14 @@ func TestBootstrapperDoesNotWaitForRetryPeriod(t *testing.T) {
 		{
 			name: "first attempt joins",
 			doBefore: func(m *MockNodeClient, ready *atomic.Bool) {
-				m.On("Join", mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{}, nil)
+				m.On("Join", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{}, nil)
 			},
 		},
 		{
 			name: "ready after notifying",
 			doBefore: func(m *MockNodeClient, ready *atomic.Bool) {
-				m.On("Join", mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{}, errAny)
-				m.On("Notify", mock.Anything, mock.Anything, mock.Anything).
+				m.On("Join", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&cmd.JoinPeerResponse{}, errAny)
+				m.On("Notify", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 					Run(func(mock.Arguments) { ready.Store(true) }).
 					Return(&cmd.NotifyPeerResponse{}, nil)
 			},
@@ -209,16 +210,32 @@ func TestBootstrapperDoesNotWaitForRetryPeriod(t *testing.T) {
 	}
 }
 
+func TestBootstrapperNotify(t *testing.T) {
+	t.Run("Bootstrapper.notify names each node", func(t *testing.T) {
+		remoteNodes := map[string]string{
+			"weaviate-1": "127.0.0.2:8300",
+			"weaviate-2": "127.0.0.3:8300",
+		}
+		m := &MockNodeClient{}
+		for name, addr := range remoteNodes {
+			m.On("Notify", mock.Anything, name, addr, mock.Anything).Return(&cmd.NotifyPeerResponse{}, nil).Once()
+		}
+		b := NewBootstrapper(m, "weaviate-0", "127.0.0.1:8300", true, nil, nil, nil, nil)
+		require.NoError(t, b.notify(context.Background(), remoteNodes))
+		m.AssertExpectations(t)
+	})
+}
+
 type MockNodeClient struct {
 	mock.Mock
 }
 
-func (m *MockNodeClient) Join(ctx context.Context, leaderAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
-	args := m.Called(ctx, leaderAddr, req)
+func (m *MockNodeClient) Join(ctx context.Context, leaderID, leaderAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
+	args := m.Called(ctx, leaderID, leaderAddr, req)
 	return args.Get(0).(*cmd.JoinPeerResponse), args.Error(1)
 }
 
-func (m *MockNodeClient) Notify(ctx context.Context, leaderAddr string, req *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
-	args := m.Called(ctx, leaderAddr, req)
+func (m *MockNodeClient) Notify(ctx context.Context, leaderID, leaderAddr string, req *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
+	args := m.Called(ctx, leaderID, leaderAddr, req)
 	return args.Get(0).(*cmd.NotifyPeerResponse), args.Error(1)
 }

@@ -45,23 +45,23 @@ func TestClient(t *testing.T) {
 	t.Run("Verify error on invalid raft address", func(t *testing.T) {
 		addr := fmt.Sprintf("localhost:%v", 8013)
 		c := NewClient(fakes.NewFakeRPCAddressResolver(addr, ErrAny), 1024*1024*1024, false, nil, logrus.StandardLogger())
-		_, err := c.Join(ctx, addr, &cmd.JoinPeerRequest{Id: "Node1", Address: addr, Voter: false})
+		_, err := c.Join(ctx, "Node0", addr, &cmd.JoinPeerRequest{Id: "Node1", Address: addr, Voter: false})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
 
-		_, err = c.Notify(ctx, addr, &cmd.NotifyPeerRequest{Id: "Node1", Address: addr})
+		_, err = c.Notify(ctx, "Node0", addr, &cmd.NotifyPeerRequest{Id: "Node1", Address: addr})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
 
-		_, err = c.Remove(ctx, addr, &cmd.RemovePeerRequest{Id: "Node1"})
+		_, err = c.Remove(ctx, "Node0", addr, &cmd.RemovePeerRequest{Id: "Node1"})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
 
-		_, err = c.Apply(context.TODO(), addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+		_, err = c.Apply(context.TODO(), "Node0", addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
 
-		_, err = c.Query(ctx, addr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+		_, err = c.Query(ctx, "Node0", addr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
 	})
@@ -71,19 +71,19 @@ func TestClient(t *testing.T) {
 		badAddr := string(byte(0))
 		c := NewClient(fakes.NewFakeRPCAddressResolver(badAddr, nil), 1024*1024*1024, false, nil, logrus.StandardLogger())
 
-		_, err := c.Join(ctx, badAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: "abc", Voter: false})
+		_, err := c.Join(ctx, "Node0", badAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: "abc", Voter: false})
 		require.ErrorContains(t, err, "dial")
 
-		_, err = c.Notify(ctx, badAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: badAddr})
+		_, err = c.Notify(ctx, "Node0", badAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: badAddr})
 		require.ErrorContains(t, err, "dial")
 
-		_, err = c.Remove(ctx, badAddr, &cmd.RemovePeerRequest{Id: "Node1"})
+		_, err = c.Remove(ctx, "Node0", badAddr, &cmd.RemovePeerRequest{Id: "Node1"})
 		require.ErrorContains(t, err, "dial")
 
-		_, err = c.Apply(context.TODO(), badAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+		_, err = c.Apply(context.TODO(), "Node0", badAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 		require.ErrorContains(t, err, "dial")
 
-		_, err = c.Query(ctx, badAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+		_, err = c.Query(ctx, "Node0", badAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
 		require.ErrorContains(t, err, "dial")
 	})
 }
@@ -252,9 +252,9 @@ func TestClient_Apply_ReChainsNamespaceSentinels(t *testing.T) {
 			defer conn.Close()
 
 			cl := &Client{addrResolver: fakes.NewFakeRPCAddressResolver("bufnet", nil), rpcMessageMaxSize: 1024 * 1024, logger: logrus.StandardLogger()}
-			cl.leader = &leaderConn{conn: conn, raftAddr: "bufnet"}
+			cl.leader = &leaderConn{conn: conn, nodeID: "leader", raftAddr: "bufnet"}
 
-			_, err = cl.Apply(ctx, "bufnet", &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS})
+			_, err = cl.Apply(ctx, "leader", "bufnet", &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS})
 			require.Error(t, err)
 			require.ErrorIs(t, err, tc.send)
 		})

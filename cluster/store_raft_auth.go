@@ -46,18 +46,18 @@ var (
 )
 
 // setAuthProbe sets the function the join gate and the proposer use to check
-// that a member holds the raft auth secret.
-func (st *Store) setAuthProbe(probe func(ctx context.Context, raftAddr string) (uint32, error)) {
+// that the member nodeID at raftAddr holds the raft auth secret.
+func (st *Store) setAuthProbe(probe func(ctx context.Context, nodeID, raftAddr string) (uint32, error)) {
 	st.authProbe = probe
 }
 
-// probeAuth runs the probe function, or returns errAuthProbeNotConfigured when
-// none is set.
-func (st *Store) probeAuth(ctx context.Context, raftAddr string) (uint32, error) {
+// probeAuth runs the probe function against the member nodeID at raftAddr,
+// or returns errAuthProbeNotConfigured when none is set.
+func (st *Store) probeAuth(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
 	if st.authProbe == nil {
 		return 0, errAuthProbeNotConfigured
 	}
-	return st.authProbe(ctx, raftAddr)
+	return st.authProbe(ctx, nodeID, raftAddr)
 }
 
 // RaftAuth returns the agreed and working raft auth levels, the cap from
@@ -136,7 +136,7 @@ func (st *Store) maybeRaiseAuthLevel(ctx context.Context) {
 			}()
 			pctx, cancel := context.WithTimeout(ctx, raftAuthProbeTimeout)
 			defer cancel()
-			level, err := st.probeAuth(pctx, string(srv.Address))
+			level, err := st.probeAuth(pctx, string(srv.ID), string(srv.Address))
 			switch {
 			case err != nil:
 				reason = fmt.Sprintf("%s (%v)", srv.ID, err)

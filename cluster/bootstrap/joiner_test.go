@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/status"
@@ -121,25 +122,62 @@ func TestJoiner_FollowsLeaderRedirection(t *testing.T) {
 	localAddr := "127.0.0.1:8300"
 	leaderAddr := "127.0.0.3:8300"
 
+	remoteAddr := "127.0.0.2:8300"
 	remoteNodes := map[string]string{
-		"weaviate-1": "127.0.0.2:8300",
+		"weaviate-1": remoteAddr,
+		"weaviate-2": leaderAddr,
 	}
 
-	mpj := &mockPeerJoiner{results: map[string]struct {
-		resp *cmd.JoinPeerResponse
-		err  error
-	}{
-		// First remote returns NotLeader with a leader address
-		"127.0.0.2:8300": {resp: &cmd.JoinPeerResponse{Leader: leaderAddr}, err: status.Error(rpc.NotLeaderRPCCode, "not leader")},
-		// Following the leader succeeds
-		leaderAddr: {resp: &cmd.JoinPeerResponse{}, err: nil},
-	}}
+	// The leader accepts a join only when it comes right after weaviate-1's redirect. So, whatever the map order, the
+	// join succeeds by following the redirect. If the joiner tries the leader directly first, the leader refuses with
+	// no leader hint and the joiner moves on.
+	var calls []string
+	pj := scriptedPeerJoiner(func(id, addr string) (*cmd.JoinPeerResponse, error) {
+		followed := len(calls) > 0 && calls[len(calls)-1] == "weaviate-1 "+remoteAddr
+		calls = append(calls, id+" "+addr)
+		switch {
+		case addr == remoteAddr:
+			return &cmd.JoinPeerResponse{Leader: leaderAddr}, status.Error(rpc.NotLeaderRPCCode, "not leader")
+		case followed:
+			return &cmd.JoinPeerResponse{}, nil
+		default:
+			return &cmd.JoinPeerResponse{}, status.Error(rpc.NotLeaderRPCCode, "not leader")
+		}
+	})
 
-	j := NewJoiner(mpj, localID, localAddr, true)
+	j := NewJoiner(pj, localID, localAddr, true)
 
 	gotLeader, _, err := j.Do(ctx, logger, remoteNodes)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, leaderAddr, gotLeader)
+	// The redirected call passes the leader's remoteNodes key as its node id.
+	require.GreaterOrEqual(t, len(calls), 2)
+	assert.Equal(t, []string{"weaviate-1 " + remoteAddr, "weaviate-2 " + leaderAddr}, calls[len(calls)-2:])
+}
+
+func TestJoinerNamesPeers(t *testing.T) {
+	logger, _ := logrustest.NewNullLogger()
+	notLeader := status.Error(rpc.NotLeaderRPCCode, "not leader")
+	remoteNodes := map[string]string{
+		"weaviate-1": "127.0.0.2:8300",
+		"weaviate-2": "127.0.0.3:8300",
+	}
+
+	t.Run("the first pass names each remoteNodes key", func(t *testing.T) {
+		mpj := &mockPeerJoiner{results: map[string]struct {
+			resp *cmd.JoinPeerResponse
+			err  error
+		}{
+			"127.0.0.2:8300": {resp: &cmd.JoinPeerResponse{}, err: notLeader},
+			"127.0.0.3:8300": {resp: &cmd.JoinPeerResponse{}, err: notLeader},
+		}}
+		_, _, err := NewJoiner(mpj, "weaviate-0", "127.0.0.1:8300", true).Do(context.Background(), logger, remoteNodes)
+		require.Error(t, err)
+		require.Len(t, mpj.calls, 2)
+		for i, addr := range mpj.calls {
+			require.Equal(t, remoteNodes[mpj.ids[i]], addr)
+		}
+	})
 }
 
 func TestJoiner_ContinuesOnEmptyLeaderAndSucceedsNext(t *testing.T) {
@@ -313,17 +351,30 @@ func TestJoinerRejoin(t *testing.T) {
 
 type funcPeerJoiner func() (*cmd.JoinPeerResponse, error)
 
-func (f funcPeerJoiner) Join(context.Context, string, *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
+func (f funcPeerJoiner) Join(context.Context, string, string, *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
 	return f()
 }
 
-func (f funcPeerJoiner) Notify(context.Context, string, *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
+func (f funcPeerJoiner) Notify(context.Context, string, string, *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
+	return &cmd.NotifyPeerResponse{}, nil
+}
+
+// scriptedPeerJoiner answers each Join call by calling the function with the call's node id and address.
+type scriptedPeerJoiner func(id, addr string) (*cmd.JoinPeerResponse, error)
+
+func (f scriptedPeerJoiner) Join(_ context.Context, id, addr string, _ *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
+	return f(id, addr)
+}
+
+func (f scriptedPeerJoiner) Notify(context.Context, string, string, *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
 	return &cmd.NotifyPeerResponse{}, nil
 }
 
 // mockPeerJoiner implements PeerJoiner and records Join calls
 type mockPeerJoiner struct {
+	// calls and ids hold the address and the node id of each Join call.
 	calls []string
+	ids   []string
 	// map of addr -> result (resp, err)
 	results map[string]struct {
 		resp *cmd.JoinPeerResponse
@@ -331,8 +382,9 @@ type mockPeerJoiner struct {
 	}
 }
 
-func (m *mockPeerJoiner) Join(_ context.Context, leaderAddr string, _ *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
+func (m *mockPeerJoiner) Join(_ context.Context, leaderID, leaderAddr string, _ *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
 	m.calls = append(m.calls, leaderAddr)
+	m.ids = append(m.ids, leaderID)
 	if m.results != nil {
 		if r, ok := m.results[leaderAddr]; ok {
 			return r.resp, r.err
@@ -341,6 +393,6 @@ func (m *mockPeerJoiner) Join(_ context.Context, leaderAddr string, _ *cmd.JoinP
 	return &cmd.JoinPeerResponse{}, nil
 }
 
-func (m *mockPeerJoiner) Notify(_ context.Context, _ string, _ *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
+func (m *mockPeerJoiner) Notify(_ context.Context, _, _ string, _ *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
 	return &cmd.NotifyPeerResponse{}, nil
 }

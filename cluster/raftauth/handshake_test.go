@@ -65,8 +65,7 @@ func TestHandshake(t *testing.T) {
 			if _, err := io.ReadFull(c, m2); err != nil {
 				return err
 			}
-			rB, level := m2[magicLen:magicLen+nonceLen], m2[magicLen+nonceLen]
-			_, err := c.Write(wrong.proof(channelTCP, roleInitiator, rA, rB, level))
+			_, err := c.Write(m3For(wrong, channelTCP, rA, m2))
 			return err
 		}, acceptWith(acceptor, portTCP))
 		require.ErrorIs(t, accErr, errBadProof)
@@ -114,37 +113,64 @@ func TestHandshake(t *testing.T) {
 		require.Error(t, accErr)
 	})
 
-	t.Run("a tampered level byte fails", func(t *testing.T) {
-		dc, pc := net.Pipe()
-		pa, ac := net.Pipe()
-		acceptor := newTestGuard(t, 2, 0, s1)
-		accDone := make(chan error, 1)
-		go func() {
-			_, err := acceptor.accept(ac, portTCP)
-			accDone <- err
-		}()
-		go func() {
-			defer pa.Close()
-			m1 := make([]byte, m1Len)
-			if _, err := io.ReadFull(pc, m1); err != nil {
-				return
-			}
-			pa.Write(m1)
-			m2 := make([]byte, m2Len)
-			if _, err := io.ReadFull(pa, m2); err != nil {
-				return
-			}
-			m2[magicLen+nonceLen] = 2
-			pc.Write(m2)
-			io.Copy(pa, pc)
-		}()
+	for name, tamper := range map[string]func(m2 []byte){
+		"a tampered level byte fails": func(m2 []byte) { m2[magicLen+nonceLen] = 2 },
+		"a tampered node id field fails": func(m2 []byte) {
+			a := nodeDigest("a")
+			copy(m2[magicLen+nonceLen+1:], a[:])
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The acceptor is node b. The dialler accepts a and b, so only the
+			// tag can catch the tampered M2.
+			dc, pc := net.Pipe()
+			pa, ac := net.Pipe()
+			acceptor := newNodeGuard(t, "b", 2, 0, s1)
+			accDone := make(chan error, 1)
+			go func() {
+				_, err := acceptor.accept(ac, portTCP)
+				accDone <- err
+			}()
+			go func() {
+				defer pa.Close()
+				m1 := make([]byte, m1Len)
+				if _, err := io.ReadFull(pc, m1); err != nil {
+					return
+				}
+				pa.Write(m1)
+				m2 := make([]byte, m2Len)
+				if _, err := io.ReadFull(pa, m2); err != nil {
+					return
+				}
+				tamper(m2)
+				pc.Write(m2)
+				io.Copy(pa, pc)
+			}()
 
-		_, err := newTestGuard(t, 2, 0, s1).initiate(context.Background(), dc, channelTCP)
-		dc.Close()
-		pc.Close()
-		require.ErrorIs(t, err, errBadProof)
-		require.Error(t, receive(t, accDone))
-	})
+			_, err := newTestGuard(t, 2, 0, s1).initiate(context.Background(), dc, channelTCP, []string{"a", "b"})
+			dc.Close()
+			pc.Close()
+			require.ErrorIs(t, err, errBadProof)
+			require.Error(t, receive(t, accDone))
+		})
+	}
+
+	for name, ids := range map[string][]string{
+		"an initiator that names another node fails after M2 and sends no M3": {"a"},
+		"an initiator that names no node fails after M2 and sends no M3":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			acceptor := newNodeGuard(t, "b", 2, 0, s1)
+			dialErr, accErr := pipe(dialNaming(newTestGuard(t, 2, 0, s1), channelTCP, nil, ids...), acceptWith(acceptor, portTCP))
+			require.ErrorIs(t, dialErr, errWrongNode)
+			require.ErrorContains(t, dialErr, fmt.Sprintf("%q", ids))
+			require.NotContains(t, dialErr.Error(), "unexpected command")
+			// EOF shows no M3 was sent: an M3 would have completed the
+			// acceptor's side.
+			require.ErrorIs(t, accErr, io.EOF)
+			require.Equal(t, 1.0, failures(acceptor, portTCP, reasonAborted))
+		})
+	}
 
 	t.Run("a non-WRA2 reply is reported as legacy", func(t *testing.T) {
 		dialErr, _ := pipe(dialWith(newTestGuard(t, 2, 0, s1), channelRPC, nil), replySettings)
@@ -193,13 +219,16 @@ func TestHandshake(t *testing.T) {
 	t.Run("M1, M2 and M3 match the wire layout and HMAC-SHA256 tags", func(t *testing.T) {
 		// Message layouts:
 		//   M1 (44 bytes): "WRA1", 8-byte key id, 32-byte rA.
-		//   M2 (69 bytes): "WRA2", 32-byte rB, 1-byte level, 32-byte tag.
+		//   M2 (101 bytes): "WRA2", 32-byte rB, 1-byte level, 32-byte
+		//     SHA-256 of the acceptor's node id, 32-byte tag.
 		//   M3 (32 bytes): tag.
 		m := hmac.New(sha256.New, []byte(s1))
 		m.Write([]byte("weaviate-raft-auth-key-id"))
 		id := m.Sum(nil)[:8]
 		rA := bytes.Repeat([]byte{1}, 32)
 		rB := bytes.Repeat([]byte{2}, 32)
+		nodeSum := sha256.Sum256([]byte("weaviate-0"))
+		node := nodeSum[:]
 
 		for _, tc := range []struct {
 			channel string
@@ -210,7 +239,7 @@ func TestHandshake(t *testing.T) {
 		} {
 			// Check the dialler's M1 and M3 against a hand-written acceptor.
 			var level uint32
-			dialErr, accErr := pipe(dialWith(newTestGuard(t, 2, 0, s1), tc.channel, &level), func(c net.Conn) error {
+			dialErr, accErr := pipe(dialNaming(newTestGuard(t, 2, 0, s1), tc.channel, &level, "weaviate-0"), func(c net.Conn) error {
 				m1 := make([]byte, 44)
 				if _, err := io.ReadFull(c, m1); err != nil {
 					return err
@@ -221,14 +250,15 @@ func TestHandshake(t *testing.T) {
 				rA := m1[12:]
 				m2 := append([]byte("WRA2"), rB...)
 				m2 = append(m2, 1)
-				if _, err := c.Write(append(m2, wantTag(s1, tc.channel, "responder", rA, rB, 1)...)); err != nil {
+				m2 = append(m2, node...)
+				if _, err := c.Write(append(m2, wantTag(s1, tc.channel, "responder", rA, rB, 1, node)...)); err != nil {
 					return err
 				}
 				m3 := make([]byte, 32)
 				if _, err := io.ReadFull(c, m3); err != nil {
 					return err
 				}
-				if !bytes.Equal(m3, wantTag(s1, tc.channel, "initiator", rA, rB, 1)) {
+				if !bytes.Equal(m3, wantTag(s1, tc.channel, "initiator", rA, rB, 1, node)) {
 					return fmt.Errorf("M3 %x", m3)
 				}
 				return nil
@@ -242,17 +272,18 @@ func TestHandshake(t *testing.T) {
 				if _, err := c.Write(append(append([]byte("WRA1"), id...), rA...)); err != nil {
 					return err
 				}
-				m2 := make([]byte, 69)
+				m2 := make([]byte, 101)
 				if _, err := io.ReadFull(c, m2); err != nil {
 					return err
 				}
 				rB, level := m2[4:36], m2[36]
-				if string(m2[:4]) != "WRA2" || level != 1 || !bytes.Equal(m2[37:], wantTag(s1, tc.channel, "responder", rA, rB, level)) {
+				if string(m2[:4]) != "WRA2" || level != 1 || !bytes.Equal(m2[37:69], node) ||
+					!bytes.Equal(m2[69:], wantTag(s1, tc.channel, "responder", rA, rB, level, node)) {
 					return fmt.Errorf("M2 %x", m2)
 				}
-				_, err := c.Write(wantTag(s1, tc.channel, "initiator", rA, rB, level))
+				_, err := c.Write(wantTag(s1, tc.channel, "initiator", rA, rB, level, node))
 				return err
-			}, acceptWith(newTestGuard(t, 2, 1, s1), tc.port))
+			}, acceptWith(newNodeGuard(t, "weaviate-0", 2, 1, s1), tc.port))
 			require.NoError(t, dialErr, tc.channel)
 			require.NoError(t, accErr, tc.channel)
 		}
@@ -273,11 +304,11 @@ func TestHandshake(t *testing.T) {
 				if _, err := io.ReadFull(c, m2); err != nil {
 					return err
 				}
-				rB, level := m2[magicLen:magicLen+nonceLen], m2[magicLen+nonceLen]
-				if !bytes.Equal(m2[magicLen+nonceLen+1:], k.proof(p.channel, roleResponder, rA, rB, level)) {
+				rB, level, node := splitM2(m2)
+				if !bytes.Equal(m2[m2Len-tagLen:], k.proof(p.channel, roleResponder, rA, rB, level, node)) {
 					return fmt.Errorf("M2 %x", m2)
 				}
-				_, err := c.Write(k.proof(p.channel, roleInitiator, rA, rB, level))
+				_, err := c.Write(m3For(k, p.channel, rA, m2))
 				return err
 			}, acceptWith(newTestGuard(t, 2, 0, s1), p))
 			require.NoError(t, dialErr, p.channel)
@@ -322,11 +353,11 @@ func TestHandshake(t *testing.T) {
 				if _, err := c.Write(m1For(k, rA)); err != nil {
 					return err
 				}
-				m2 = make([]byte, 69)
+				m2 = make([]byte, m2Len)
 				if _, err := io.ReadFull(c, m2); err != nil {
 					return err
 				}
-				_, err := c.Write(k.proof(tc.channel, roleInitiator, rA, m2[4:36], m2[36]))
+				_, err := c.Write(m3For(k, tc.channel, rA, m2))
 				return err
 			}, acceptWith(acceptor, tc.port))
 			require.NoError(t, dialErr, tc.channel)
@@ -437,7 +468,7 @@ func TestHandshake(t *testing.T) {
 				dial: func(c net.Conn) error {
 					ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 					defer cancel()
-					_, err := newTestGuard(t, 2, 0, s1).initiate(ctx, c, channelTCP)
+					_, err := newTestGuard(t, 2, 0, s1).initiate(ctx, c, channelTCP, []string{testNode})
 					return err
 				},
 				acc:  discard,
@@ -550,10 +581,20 @@ func TestHandshake(t *testing.T) {
 	})
 }
 
+// testNode is the node id of every guard from newTestGuard. Diallers in this
+// package expect it unless a test says otherwise. preVote sends to this
+// server id.
+const testNode = "peer"
+
 func newTestGuard(t *testing.T, maxLevel, level uint32, secret string) *Guard {
 	t.Helper()
+	return newNodeGuard(t, testNode, maxLevel, level, secret)
+}
+
+func newNodeGuard(t *testing.T, nodeID string, maxLevel, level uint32, secret string) *Guard {
+	t.Helper()
 	logger, _ := logrustest.NewNullLogger()
-	g := NewGuard(secret, maxLevel, prometheus.NewPedanticRegistry(), logger)
+	g := NewGuard(secret, maxLevel, nodeID, prometheus.NewPedanticRegistry(), logger)
 	g.Seed(level)
 	return g
 }
@@ -609,9 +650,16 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
+// dialWith runs the dialler side, accepting only testNode.
 func dialWith(g *Guard, channel string, level *uint32) func(net.Conn) error {
+	return dialNaming(g, channel, level, testNode)
+}
+
+// dialNaming runs the dialler side, accepting nodeIDs. If level is not nil,
+// it stores the acceptor's working level there.
+func dialNaming(g *Guard, channel string, level *uint32, nodeIDs ...string) func(net.Conn) error {
 	return func(c net.Conn) error {
-		l, err := g.initiate(context.Background(), c, channel)
+		l, err := g.initiate(context.Background(), c, channel, nodeIDs)
 		if level != nil {
 			*level = l
 		}
@@ -685,13 +733,14 @@ func replySettings(c net.Conn) error {
 }
 
 // wantTag computes the HMAC-SHA256 tag, keyed by secret, over the label,
-// channel, role, rA, rB and level. It does not call key.proof.
-func wantTag(secret, channel, role string, rA, rB []byte, level byte) []byte {
+// channel, role, rA, rB, level and node digest. It does not call key.proof.
+func wantTag(secret, channel, role string, rA, rB []byte, level byte, node []byte) []byte {
 	m := hmac.New(sha256.New, []byte(secret))
 	m.Write([]byte("weaviate-raft-auth-v1" + channel + role))
 	m.Write(rA)
 	m.Write(rB)
 	m.Write([]byte{level})
+	m.Write(node)
 	return m.Sum(nil)
 }
 
@@ -701,9 +750,23 @@ func m1For(k key, rA []byte) []byte {
 	return append(m1, rA...)
 }
 
+// m2For builds the M2 of an acceptor that is testNode.
 func m2For(k key, channel string, rA, rB []byte, level byte) []byte {
+	node := nodeDigest(testNode)
 	m2 := append([]byte{}, magicM2...)
 	m2 = append(m2, rB...)
 	m2 = append(m2, level)
-	return append(m2, k.proof(channel, roleResponder, rA, rB, level)...)
+	m2 = append(m2, node[:]...)
+	return append(m2, k.proof(channel, roleResponder, rA, rB, level, node[:])...)
+}
+
+// splitM2 returns rB, the level and the node digest of m2.
+func splitM2(m2 []byte) (rB []byte, level byte, node []byte) {
+	return m2[magicLen : magicLen+nonceLen], m2[magicLen+nonceLen], m2[magicLen+nonceLen+1 : m2Len-tagLen]
+}
+
+// m3For returns the M3 that answers m2, signed with k.
+func m3For(k key, channel string, rA, m2 []byte) []byte {
+	rB, level, node := splitM2(m2)
+	return k.proof(channel, roleInitiator, rA, rB, level, node)
 }

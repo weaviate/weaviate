@@ -45,12 +45,12 @@ type Raft struct {
 	homeNodeCandidates []string
 }
 
-// client to communicate with remote services
+// client to communicate with remote services. Each method takes the leader's node id as well as its address.
 type client interface {
-	Apply(ctx context.Context, leaderAddr string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error)
-	Query(ctx context.Context, leaderAddr string, req *cmd.QueryRequest) (*cmd.QueryResponse, error)
-	Remove(ctx context.Context, leaderAddress string, req *cmd.RemovePeerRequest) (*cmd.RemovePeerResponse, error)
-	Join(ctx context.Context, leaderAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error)
+	Apply(ctx context.Context, leaderID, leaderAddr string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error)
+	Query(ctx context.Context, leaderID, leaderAddr string, req *cmd.QueryRequest) (*cmd.QueryResponse, error)
+	Remove(ctx context.Context, leaderID, leaderAddress string, req *cmd.RemovePeerRequest) (*cmd.RemovePeerResponse, error)
+	Join(ctx context.Context, leaderID, leaderAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error)
 }
 
 func NewRaft(selector cluster.NodeSelector, store *Store, client client) *Raft {

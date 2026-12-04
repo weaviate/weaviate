@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Join(ctx, leaderAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: leaderAddr, Voter: false})
+				_, err := client.Join(ctx, "leader", leaderAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: leaderAddr, Voter: false})
 				assert.NotNil(t, err)
 				st, ok := status.FromError(err)
 				assert.True(t, ok)
@@ -109,7 +110,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Join(ctx, leaderAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: leaderAddr, Voter: false})
+				_, err := client.Join(ctx, "leader", leaderAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: leaderAddr, Voter: false})
 				assert.Nil(t, err)
 			},
 		},
@@ -127,7 +128,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Notify(ctx, leaderAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: leaderAddr})
+				_, err := client.Notify(ctx, "leader", leaderAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: leaderAddr})
 				assert.NotNil(t, err)
 				st, ok := status.FromError(err)
 				assert.True(t, ok)
@@ -149,7 +150,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Notify(ctx, leaderAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: leaderAddr})
+				_, err := client.Notify(ctx, "leader", leaderAddr, &cmd.NotifyPeerRequest{Id: "Node1", Address: leaderAddr})
 				assert.Nil(t, err)
 			},
 		},
@@ -167,7 +168,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Remove(ctx, leaderAddr, &cmd.RemovePeerRequest{Id: "node1"})
+				_, err := client.Remove(ctx, "leader", leaderAddr, &cmd.RemovePeerRequest{Id: "node1"})
 				assert.NotNil(t, err)
 				st, ok := status.FromError(err)
 				assert.True(t, ok)
@@ -189,7 +190,7 @@ func TestRaftRelatedRPC(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Remove(ctx, leaderAddr, &cmd.RemovePeerRequest{Id: "node1"})
+				_, err := client.Remove(ctx, "leader", leaderAddr, &cmd.RemovePeerRequest{Id: "node1"})
 				assert.Nil(t, err)
 			},
 		},
@@ -223,7 +224,7 @@ func TestQueryEndpoint(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Query(ctx, leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+				_, err := client.Query(ctx, "leader", leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
 				assert.Nil(t, err)
 			},
 		},
@@ -248,7 +249,7 @@ func TestQueryEndpoint(t *testing.T) {
 					return &cmd.QueryResponse{}, nil
 				}
 
-				_, err := client.Query(ctx, leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+				_, err := client.Query(ctx, "leader", leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
 				assert.Nil(t, err)
 				assert.Greater(t, n, 1)
 			},
@@ -268,7 +269,7 @@ func TestQueryEndpoint(t *testing.T) {
 				executor.qf = func(*cmd.QueryRequest) (*cmd.QueryResponse, error) {
 					return &cmd.QueryResponse{}, types.ErrLeaderNotFound
 				}
-				_, err := client.Query(ctx, leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+				_, err := client.Query(ctx, "leader", leaderAddr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
 				assert.NotNil(t, err)
 				st, ok := status.FromError(err)
 				assert.True(t, ok)
@@ -319,7 +320,7 @@ func TestApply(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Apply(context.TODO(), leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+				_, err := client.Apply(context.TODO(), "leader", leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 				assert.NotNil(t, err)
 				st, ok := status.FromError(err)
 				assert.True(t, ok)
@@ -349,7 +350,7 @@ func TestApply(t *testing.T) {
 					return nil
 				}
 
-				_, err := client.Apply(context.TODO(), leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+				_, err := client.Apply(context.TODO(), "leader", leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 				assert.Nil(t, err)
 				assert.Greater(t, n, 1)
 			},
@@ -372,7 +373,7 @@ func TestApply(t *testing.T) {
 					return types.ErrUnknownCommand
 				}
 
-				_, err := client.Apply(context.TODO(), leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+				_, err := client.Apply(context.TODO(), "leader", leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 				assert.Equal(t, codes.Unimplemented, status.Code(err))
 				assert.ErrorIs(t, err, types.ErrUnknownCommand)
 				assert.Equal(t, 1, n, "Unimplemented must not be retried")
@@ -391,7 +392,7 @@ func TestApply(t *testing.T) {
 				client := NewClient(fakes.NewFakeRPCAddressResolver(leaderAddr, nil), raftGrpcMessageMaxSize, false, nil, logrus.StandardLogger())
 				defer client.Close()
 
-				_, err := client.Apply(context.TODO(), leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+				_, err := client.Apply(context.TODO(), "leader", leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 				assert.Nil(t, err)
 			},
 		},
@@ -410,7 +411,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 	const secret = "rpc-test-raft-auth-secret-0123456789"
 	logger, _ := logrustest.NewNullLogger()
 	newGuard := func() *raftauth.Guard {
-		g := raftauth.NewGuard(secret, 2, prometheus.NewPedanticRegistry(), logger)
+		g := raftauth.NewGuard(secret, 2, "leader", prometheus.NewPedanticRegistry(), logger)
 		g.Seed(2)
 		return g
 	}
@@ -432,7 +433,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 		}
 
 		require.Error(t, notify(insecure.NewCredentials()))
-		require.NoError(t, notify(raftauth.ClientCredentials(newGuard())))
+		require.NoError(t, notify(raftauth.ClientCredentials(newGuard(), "leader")))
 	})
 
 	t.Run("a client with a guard reaches a level-2 server", func(t *testing.T) {
@@ -443,11 +444,144 @@ func TestRaftAuthCredentials(t *testing.T) {
 
 		// Notify dials its own connection; Apply dials the cached leader
 		// connection.
-		_, err := client.Notify(ctx, addr, req)
+		_, err := client.Notify(ctx, "leader", addr, req)
 		require.NoError(t, err)
-		_, err = client.Apply(ctx, addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+		_, err = client.Apply(ctx, "leader", addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 		require.NoError(t, err)
 	})
+}
+
+const raftAuthTestSecret = "rpc-test-raft-auth-secret-0123456789"
+
+// newRaftAuthGuard returns a guard for node nodeID at the given level. An
+// empty secret gives a disabled guard.
+func newRaftAuthGuard(secret, nodeID string, level uint32) *raftauth.Guard {
+	logger, _ := logrustest.NewNullLogger()
+	g := raftauth.NewGuard(secret, 2, nodeID, prometheus.NewPedanticRegistry(), logger)
+	g.Seed(level)
+	return g
+}
+
+// recordingMembers counts the Join calls that reach raftPeers.
+type recordingMembers struct {
+	MockMembers
+	joins atomic.Int32
+}
+
+func (m *recordingMembers) Join(string, string, bool) error {
+	m.joins.Add(1)
+	return nil
+}
+
+// startRaftAuthServer opens a Server with guard on a free local port and
+// returns its address and its raftPeers.
+func startRaftAuthServer(t *testing.T, guard *raftauth.Guard) (string, *recordingMembers) {
+	t.Helper()
+	logger, _ := logrustest.NewNullLogger()
+	addr := fmt.Sprintf("127.0.0.1:%v", utils.MustGetFreeTCPPort())
+	members := &recordingMembers{MockMembers: MockMembers{leader: addr}}
+	server := NewServer(members, &MockExecutor{}, addr, raftGrpcMessageMaxSize, false, nil, guard, logger)
+	require.NoError(t, server.Open())
+	t.Cleanup(server.Close)
+	return addr, members
+}
+
+func TestClientNamesNode(t *testing.T) {
+	addr, _ := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "b", 1))
+	newClient := func(t *testing.T) *Client {
+		cl := NewClient(fakes.NewFakeRPCAddressResolver(addr, nil), raftGrpcMessageMaxSize, false,
+			newRaftAuthGuard(raftAuthTestSecret, "client", 1), logrus.StandardLogger())
+		t.Cleanup(cl.Close)
+		return cl
+	}
+	calls := map[string]func(ctx context.Context, cl *Client, nodeID string) error{
+		"Join": func(ctx context.Context, cl *Client, nodeID string) error {
+			_, err := cl.Join(ctx, nodeID, addr, &cmd.JoinPeerRequest{Id: "client", Address: "127.0.0.1:1"})
+			return err
+		},
+		"Notify": func(ctx context.Context, cl *Client, nodeID string) error {
+			_, err := cl.Notify(ctx, nodeID, addr, &cmd.NotifyPeerRequest{Id: "client", Address: "127.0.0.1:1"})
+			return err
+		},
+		"Apply": func(ctx context.Context, cl *Client, nodeID string) error {
+			_, err := cl.Apply(ctx, nodeID, addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+			return err
+		},
+		"Query": func(ctx context.Context, cl *Client, nodeID string) error {
+			_, err := cl.Query(ctx, nodeID, addr, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_GET_CLASSES})
+			return err
+		},
+		"Remove": func(ctx context.Context, cl *Client, nodeID string) error {
+			_, err := cl.Remove(ctx, nodeID, addr, &cmd.RemovePeerRequest{Id: "client"})
+			return err
+		},
+	}
+	call := func(t *testing.T, cl *Client, method, nodeID string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return calls[method](ctx, cl, nodeID)
+	}
+
+	t.Run("Join, Notify, Apply, Query and Remove naming a fail, and naming b succeed", func(t *testing.T) {
+		for method := range calls {
+			require.Error(t, call(t, newClient(t), method, "a"), method)
+			require.NoError(t, call(t, newClient(t), method, "b"), method)
+		}
+	})
+
+	t.Run("getConn redials when the node id changes for the same address", func(t *testing.T) {
+		cl := newClient(t)
+		require.NoError(t, call(t, cl, "Apply", "b"))
+		require.Error(t, call(t, cl, "Apply", "a"), "the connection to b was not reused for a")
+		require.NoError(t, call(t, cl, "Apply", "b"))
+	})
+}
+
+func TestServerJoinPeerRaftAuth(t *testing.T) {
+	joinPeer := func(t *testing.T, addr string, creds credentials.TransportCredentials) error {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+		require.NoError(t, err)
+		defer conn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err = cmd.NewClusterServiceClient(conn).JoinPeer(ctx, &cmd.JoinPeerRequest{Id: "joiner", Address: "127.0.0.1:1"})
+		return err
+	}
+
+	t.Run("at working level 1 an insecure client is refused and Join is not called", func(t *testing.T) {
+		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", 1))
+		err := joinPeer(t, addr, insecure.NewCredentials())
+		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
+		require.Zero(t, members.joins.Load())
+	})
+
+	for _, tc := range []struct {
+		name  string
+		guard *raftauth.Guard
+		creds credentials.TransportCredentials
+	}{
+		{
+			name:  "at working level 1 a raft auth client reaches Join",
+			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", 1),
+			creds: raftauth.ClientCredentials(newRaftAuthGuard(raftAuthTestSecret, "joiner", 1), "leader"),
+		},
+		{
+			name:  "at working level 0 an insecure client reaches Join",
+			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", 0),
+			creds: insecure.NewCredentials(),
+		},
+		{
+			name:  "with a disabled guard an insecure client reaches Join",
+			guard: newRaftAuthGuard("", "leader", 1),
+			creds: insecure.NewCredentials(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, members := startRaftAuthServer(t, tc.guard)
+			require.NoError(t, joinPeer(t, addr, tc.creds))
+			require.Equal(t, int32(1), members.joins.Load())
+		})
+	}
 }
 
 func TestToRPCError(t *testing.T) {

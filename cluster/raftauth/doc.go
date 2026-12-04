@@ -21,10 +21,13 @@
 //     id. The id is sent so that a later version can accept more than one
 //     secret without changing M1's layout.
 //   - M2, acceptor to dialler: the magic "WRA2", a random nonce rB, the
-//     acceptor's working level, and a tag. The tag proves the acceptor holds
-//     the secret.
+//     acceptor's working level, the SHA-256 of the acceptor's node id, and a
+//     tag. The tag proves the acceptor holds the secret and is that node. The
+//     dialler compares that digest with the node ids it expects, and sends
+//     no M3 if none matches.
 //   - M3, dialler to acceptor: a tag. It proves the dialler holds the secret.
 //
-// Each tag is an HMAC over both nonces, the level, the port and the sender's
-// role (see key.proof). The secret itself is never sent.
+// Each tag is an HMAC over both nonces, the level, the acceptor's node
+// digest, the port and the sender's role (see key.proof). The secret itself
+// is never sent.
 package raftauth

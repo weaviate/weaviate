@@ -28,6 +28,9 @@ const securityProtocol = "weaviate-raft-auth"
 // handshake authenticates without encrypting, so it reports NoSecurity.
 type AuthInfo struct {
 	credentials.CommonAuthInfo
+	// Handshake is true if the connection completed the handshake. It is
+	// false for a legacy connection, on both the client and the server side.
+	Handshake bool
 }
 
 func (AuthInfo) AuthType() string {
@@ -41,6 +44,8 @@ func (AuthInfo) ValidateAuthority(string) error {
 
 type transportCredentials struct {
 	guard *Guard
+	// nodeID is the node the client dials. It is empty on the server side.
+	nodeID string
 }
 
 // ServerCredentials returns the grpc credentials for the server on port 8301.
@@ -48,35 +53,41 @@ func ServerCredentials(guard *Guard) credentials.TransportCredentials {
 	return &transportCredentials{guard: guard}
 }
 
-// ClientCredentials returns the grpc credentials for clients of port 8301.
-func ClientCredentials(guard *Guard) credentials.TransportCredentials {
-	return &transportCredentials{guard: guard}
+// ClientCredentials returns the grpc credentials for a client of port 8301
+// that dials the node nodeID. The handshake fails if the server is any other
+// node. Each set of credentials serves one grpc connection, so every
+// reconnect of that connection expects the same node.
+func ClientCredentials(guard *Guard, nodeID string) credentials.TransportCredentials {
+	return &transportCredentials{guard: guard, nodeID: nodeID}
 }
 
-func authInfo() AuthInfo {
-	return AuthInfo{credentials.CommonAuthInfo{SecurityLevel: credentials.NoSecurity}}
+func authInfo(handshake bool) AuthInfo {
+	return AuthInfo{
+		CommonAuthInfo: credentials.CommonAuthInfo{SecurityLevel: credentials.NoSecurity},
+		Handshake:      handshake,
+	}
 }
 
 // ServerHandshake applies the acceptor rule. On success it sets a new
 // deadline, handshakeTimeout from now, to cover the HTTP/2 setup. grpc clears
 // that deadline.
 func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	conn, err := c.guard.accept(rawConn, portRPC)
+	conn, handshake, err := c.guard.acceptHandshake(rawConn, portRPC)
 	if err != nil {
 		return nil, nil, err
 	}
 	rawConn.SetDeadline(time.Now().Add(handshakeTimeout))
-	return conn, authInfo(), nil
+	return conn, authInfo(handshake), nil
 }
 
-// ClientHandshake always sends M1. If the peer does not answer with the
-// handshake, it redials in plaintext below working level 2 and returns the
-// error at level 2. The fallback lets a node reach both old peers and level-2
-// peers.
+// ClientHandshake always sends M1, and accepts only the peer c.nodeID. If
+// the peer does not answer with the handshake, it redials in plaintext below
+// working level 2 and returns the error at level 2. The fallback lets a node
+// reach both old peers and level-2 peers.
 func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	_, err := c.guard.initiate(ctx, rawConn, channelRPC)
+	_, err := c.guard.initiate(ctx, rawConn, channelRPC, []string{c.nodeID})
 	if err == nil {
-		return rawConn, authInfo(), nil
+		return rawConn, authInfo(true), nil
 	}
 	if !errors.Is(err, errLegacy) || c.guard.Working() >= 2 {
 		return nil, nil, err
@@ -99,7 +110,7 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 		conn.Close()
 		return nil, nil, errLegacyRefused
 	}
-	return tc, authInfo(), nil
+	return tc, authInfo(false), nil
 }
 
 // awaitFirstByte reads the server's first byte on a plaintext redial, then
@@ -127,7 +138,7 @@ func (c *transportCredentials) Info() credentials.ProtocolInfo {
 }
 
 func (c *transportCredentials) Clone() credentials.TransportCredentials {
-	return &transportCredentials{guard: c.guard}
+	return &transportCredentials{guard: c.guard, nodeID: c.nodeID}
 }
 
 // OverrideServerName is unused by grpc.

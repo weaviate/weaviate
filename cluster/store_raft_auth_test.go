@@ -237,7 +237,7 @@ func TestStoreOpenLogStore(t *testing.T) {
 		// A dialler that sends the handshake is served, so the refusal above
 		// comes from the level, not from a dead transport.
 		logger, _ := logrustest.NewNullLogger()
-		g := raftauth.NewGuard(testRaftAuthSecret, 2, prometheus.NewPedanticRegistry(), logger)
+		g := raftauth.NewGuard(testRaftAuthSecret, 2, "dialler", prometheus.NewPedanticRegistry(), logger)
 		g.Seed(2)
 		trans, err := raftauth.NewTransport(g, "127.0.0.1:0", nil, nil, 2, time.Second, logger)
 		require.NoError(t, err)
@@ -252,8 +252,14 @@ func TestStoreOpenLogStore(t *testing.T) {
 			ms, _ := newRaftAuthStore(t, "", 2, func(c *Config) { c.WorkDir = dir })
 
 			err := ms.store.openLogStore()
-			require.ErrorContains(t, err, fmt.Sprintf("raft auth level is %d", level))
+			require.ErrorContains(t, err, fmt.Sprintf("raft auth level is %d, read from raft.db", level))
 			require.ErrorContains(t, err, "RAFT_AUTH_SECRET is not set")
+			require.ErrorContains(t, err, "set RAFT_AUTH_SECRET to the cluster's raft auth secret")
+			// RAFT_AUTH_MAX_LEVEL=0 appears only after the condition that
+			// every node already runs at 0, never as an equal choice.
+			qualifier := strings.Index(err.Error(), "only if every node in the cluster already runs with RAFT_AUTH_MAX_LEVEL=0")
+			require.GreaterOrEqual(t, qualifier, 0, err.Error())
+			require.Greater(t, strings.Index(err.Error(), "RAFT_AUTH_MAX_LEVEL=0"), qualifier, err.Error())
 			require.Nil(t, ms.store.logStore)
 		}
 	})
@@ -463,14 +469,32 @@ func TestRaftAuthProbe(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		level, err := probe(ctx, raftAddr)
+		level, err := probe(ctx, ms.cfg.NodeID, raftAddr)
 		require.NoError(t, err)
 		require.Equal(t, uint32(2), level)
 
 		cancelled, cancelNow := context.WithCancel(context.Background())
 		cancelNow()
-		_, err = probe(cancelled, raftAddr)
+		_, err = probe(cancelled, ms.cfg.NodeID, raftAddr)
 		require.ErrorIs(t, err, context.Canceled, "the probe dials under the caller's context")
+	})
+
+	t.Run("a probe naming member a against a server holding the secret as member b fails", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		ms.store.authGuard.Seed(1)
+		rpcPort := utils.MustGetFreeTCPPort()
+		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		require.NoError(t, rpcServer.Open())
+		t.Cleanup(rpcServer.Close)
+		prober, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
+		probe := raftAuthProbe(prober.store.authGuard, resolver.NewRpc(false, rpcPort))
+		raftAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NotEqual(t, "a", ms.cfg.NodeID)
+		_, err := probe(ctx, "a", raftAddr)
+		require.ErrorContains(t, err, "is not the node dialled")
 	})
 }
 
@@ -509,14 +533,14 @@ func TestNewFSMRaftAuthGuard(t *testing.T) {
 	st := ms.store
 	st.authGuard.Seed(2)
 	peerGuard := func(secret string) *raftauth.Guard {
-		g := raftauth.NewGuard(secret, 2, prometheus.NewPedanticRegistry(), ms.logger)
+		g := raftauth.NewGuard(secret, 2, "peer", prometheus.NewPedanticRegistry(), ms.logger)
 		g.Seed(2)
 		return g
 	}
 	probe := func(g *raftauth.Guard, rpcAddr string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := g.Probe(ctx, rpcAddr)
+		_, err := g.Probe(ctx, rpcAddr, ms.cfg.NodeID)
 		return err
 	}
 
@@ -544,7 +568,7 @@ func dialledKeyID(t *testing.T, g *raftauth.Guard) []byte {
 	defer lis.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	go g.Probe(ctx, lis.Addr().String())
+	go g.Probe(ctx, lis.Addr().String(), "listener")
 	conn, err := lis.Accept()
 	require.NoError(t, err)
 	defer conn.Close()
@@ -648,7 +672,7 @@ func TestStoreJoinRaftAuth(t *testing.T) {
 		require.NoError(t, st.proposeAuthLevel(1))
 		st.fsmCaughtUpTerm.Store(0) // forget the barrier the proposal ran
 		var lockHeld, caughtUp bool
-		st.setAuthProbe(func(context.Context, string) (uint32, error) {
+		st.setAuthProbe(func(context.Context, string, string) (uint32, error) {
 			lockHeld, caughtUp = authMuHeld(st), st.fsmCaughtUpForTerm(st.raft.Load().CurrentTerm())
 			return 1, nil
 		})
@@ -656,6 +680,26 @@ func TestStoreJoinRaftAuth(t *testing.T) {
 		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
 		require.True(t, lockHeld, "authMu is held while the probe runs")
 		require.True(t, caughtUp, "the barrier ran before the probe")
+	})
+
+	t.Run("the probe receives the joiner's id, and a probe that refuses that id refuses the join", func(t *testing.T) {
+		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+		require.NoError(t, st.proposeAuthLevel(1))
+		errWrongNode := errors.New("peer is not the node dialled")
+		probe := newFakeProbe(st, 1, nil)
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
+			if nodeID == "intruder" {
+				return 0, errWrongNode
+			}
+			return level, err
+		})
+
+		require.NoError(t, st.Join("n2", "127.0.0.1:1", false))
+		require.ErrorIs(t, st.Join("intruder", "127.0.0.1:2", false), errWrongNode)
+		require.Equal(t, []string{"n2", "intruder"}, probe.ids())
+		requireServer(t, st, "n2", raft.Nonvoter)
+		requireNoServer(t, st, "intruder")
 	})
 
 	t.Run("the probe's context ends 5 seconds after the probe starts", func(t *testing.T) {
@@ -706,8 +750,8 @@ func TestMaybeRaiseAuthLevel(t *testing.T) {
 		st := startRaftAuthLeaderFrom(t, ms).store
 		addNonvoters(t, st, "127.0.0.1:1", "127.0.0.1:2")
 		probe := newFakeProbe(st, 0, nil)
-		st.setAuthProbe(func(ctx context.Context, addr string) (uint32, error) {
-			level, err := probe.probe(ctx, addr)
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
 			if addr == "127.0.0.1:2" {
 				panic("probe crashed")
 			}
@@ -746,13 +790,29 @@ func TestMaybeRaiseAuthLevel(t *testing.T) {
 		require.Equal(t, uint32(1), st.authGuard.Agreed())
 	})
 
-	t.Run("a member is probed at its address, not its ID", func(t *testing.T) {
+	t.Run("each member is probed at its address under its own server id, and a member whose probe refuses that id blocks the raise", func(t *testing.T) {
 		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
 		require.NoError(t, st.raft.Load().AddNonvoter("n2", "127.0.0.1:1", 0, 0).Error())
 		probe := newFakeProbe(st, 0, nil)
 
 		st.maybeRaiseAuthLevel(ctx)
 		require.Equal(t, []string{"127.0.0.1:1"}, probe.addrs())
+		require.Equal(t, []string{"n2"}, probe.ids())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
+
+		require.NoError(t, st.raft.Load().AddNonvoter("n3", "127.0.0.1:2", 0, 0).Error())
+		st.setAuthProbe(func(ctx context.Context, nodeID, addr string) (uint32, error) {
+			level, err := probe.probe(ctx, nodeID, addr)
+			if nodeID == "n3" {
+				return 0, errors.New("peer is not the node dialled")
+			}
+			return level, err
+		})
+		probe.set(1, nil)
+
+		st.maybeRaiseAuthLevel(ctx)
+		require.ElementsMatch(t, []string{"n2", "n2", "n3"}, probe.ids())
+		require.Equal(t, uint32(1), st.authGuard.Agreed())
 	})
 
 	t.Run("at level 1 a member reporting 0 blocks level 2", func(t *testing.T) {
@@ -824,7 +884,7 @@ func TestMaybeRaiseAuthLevel(t *testing.T) {
 		addNonvoters(t, st, "127.0.0.1:1")
 		st.fsmCaughtUpTerm.Store(0)
 		var lockHeld, caughtUp bool
-		st.setAuthProbe(func(context.Context, string) (uint32, error) {
+		st.setAuthProbe(func(context.Context, string, string) (uint32, error) {
 			lockHeld, caughtUp = authMuHeld(st), st.fsmCaughtUpForTerm(st.raft.Load().CurrentTerm())
 			return 0, nil
 		})
@@ -932,11 +992,11 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		// connection.
 		for name, call := range map[string]func(context.Context) error{
 			"Notify": func(ctx context.Context) error {
-				_, err := client.Notify(ctx, "leader:8300", &api.NotifyPeerRequest{})
+				_, err := client.Notify(ctx, "leader", "leader:8300", &api.NotifyPeerRequest{})
 				return err
 			},
 			"Apply": func(ctx context.Context) error {
-				_, err := client.Apply(ctx, "leader:8300", &api.ApplyRequest{})
+				_, err := client.Apply(ctx, "leader", "leader:8300", &api.ApplyRequest{})
 				return err
 			},
 		} {
@@ -1118,11 +1178,13 @@ func authMuHeld(st *Store) bool {
 
 // fakeProbe answers raft auth probes with a level and an error, by address.
 type fakeProbe struct {
-	mu     sync.Mutex
-	calls  []string
-	level  uint32
-	err    error
-	byAddr map[string]probeAnswer
+	mu sync.Mutex
+	// calls and nodeIDs hold the address and the node id of each probe.
+	calls   []string
+	nodeIDs []string
+	level   uint32
+	err     error
+	byAddr  map[string]probeAnswer
 }
 
 type probeAnswer struct {
@@ -1137,10 +1199,11 @@ func newFakeProbe(st *Store, level uint32, err error) *fakeProbe {
 	return p
 }
 
-func (p *fakeProbe) probe(_ context.Context, addr string) (uint32, error) {
+func (p *fakeProbe) probe(_ context.Context, nodeID, addr string) (uint32, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, addr)
+	p.nodeIDs = append(p.nodeIDs, nodeID)
 	if a, ok := p.byAddr[addr]; ok {
 		return a.level, a.err
 	}
@@ -1165,6 +1228,12 @@ func (p *fakeProbe) addrs() []string {
 	return append([]string(nil), p.calls...)
 }
 
+func (p *fakeProbe) ids() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.nodeIDs...)
+}
+
 func (p *fakeProbe) callCount() int {
 	return len(p.addrs())
 }
@@ -1178,7 +1247,7 @@ type deadlineProbe struct {
 
 func newDeadlineProbe(st *Store) *deadlineProbe {
 	p := &deadlineProbe{}
-	st.setAuthProbe(func(ctx context.Context, _ string) (uint32, error) {
+	st.setAuthProbe(func(ctx context.Context, _, _ string) (uint32, error) {
 		deadline, ok := ctx.Deadline()
 		p.mu.Lock()
 		defer p.mu.Unlock()

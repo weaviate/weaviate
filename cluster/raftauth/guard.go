@@ -54,7 +54,9 @@ var (
 // every connection of both Raft ports.
 type Guard struct {
 	// key is nil when no secret is set.
-	key      *key
+	key *key
+	// node is the SHA-256 of this node's id, which M2 carries.
+	node     [nodeLen]byte
 	maxLevel uint32
 	agreed   atomic.Uint32
 	rand     io.Reader
@@ -74,12 +76,15 @@ type Guard struct {
 	beforeTrack func()
 }
 
-// NewGuard returns a Guard holding secret, with maxLevel capping the working
-// level. An empty secret means no secret is set. It registers its metrics on
-// reg only when a secret is set, so a node with no secret exposes no raft auth
-// metric. Every method is safe to call on a guard with no secret.
-func NewGuard(secret string, maxLevel uint32, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
+// NewGuard returns a Guard for the node nodeID, holding secret, with maxLevel
+// capping the working level. Its handshakes prove to the dialler that this
+// node is nodeID. An empty secret means no secret is set. It registers its
+// metrics on reg only when a secret is set, so a node with no secret exposes
+// no raft auth metric.
+// Every method is safe to call on a guard with no secret.
+func NewGuard(secret string, maxLevel uint32, nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
+		node:     nodeDigest(nodeID),
 		maxLevel: maxLevel,
 		rand:     rand.Reader,
 		logger:   logger,
@@ -213,6 +218,14 @@ func (g *Guard) reject(port, reason string, remote net.Addr, err error) {
 // 2 it refuses the connection. On error, accept closes conn and counts the
 // rejection.
 func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
+	c, _, err := g.acceptHandshake(conn, p)
+	return c, err
+}
+
+// acceptHandshake does what accept does. It also reports whether the
+// returned connection completed the handshake: false means a legacy
+// connection.
+func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 
 	head := make([]byte, p.peek)
@@ -224,7 +237,7 @@ func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 		}
 		g.reject(p.channel, reason, conn.RemoteAddr(), err)
 		conn.Close()
-		return nil, err
+		return nil, false, err
 	}
 
 	// Port 8300 selects the handshake by its first byte, port 8301 by the
@@ -233,21 +246,21 @@ func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 		if err := g.respond(conn, p.channel, head); err != nil {
 			g.reject(p.channel, reasonOf(err), conn.RemoteAddr(), err)
 			conn.Close()
-			return nil, err
+			return nil, false, err
 		}
 		conn.SetDeadline(time.Time{})
-		return conn, nil
+		return conn, true, nil
 	}
 
 	if g.Working() < 2 {
 		if tc, ok := g.track(&prefixConn{Conn: conn, prefix: head}); ok {
 			conn.SetDeadline(time.Time{})
-			return tc, nil
+			return tc, false, nil
 		}
 	}
 	g.reject(p.channel, reasonLegacy, conn.RemoteAddr(), errLegacyRefused)
 	conn.Close()
-	return nil, errLegacyRefused
+	return nil, false, errLegacyRefused
 }
 
 func reasonOf(err error) string {

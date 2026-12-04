@@ -160,6 +160,8 @@ func TestStreamLayer(t *testing.T) {
 		dialer, err := newStreamLayer(newTestGuard(t, 2, 1, s1), "127.0.0.1:0", nil, logger)
 		require.NoError(t, err)
 		defer dialer.Close()
+		// With no provider, testNode does not resolve, so the dial accepts it.
+		dialer.ServerAddr(testNode)
 		conn, err := dialer.Dial(raft.ServerAddress(l.Addr().String()), time.Second)
 		require.NoError(t, err)
 		defer conn.Close()
@@ -286,10 +288,141 @@ func TestStreamLayer(t *testing.T) {
 		}()
 		require.ErrorIs(t, receive(t, acceptErr), net.ErrClosed)
 
+		l.ServerAddr(testNode)
 		conn, err := l.Dial(addr, time.Second)
 		require.NoError(t, err)
 		conn.Close()
 	})
+
+	t.Run("a dial to node a through a relay to node b fails and b rejects it", func(t *testing.T) {
+		server := newNodeGuard(t, "b", 2, 1, s1)
+		relay := startRelay(t, string(newTestTransport(t, server).LocalAddr()))
+		logger, _ := logrustest.NewNullLogger()
+		trans, err := NewTransport(newTestGuard(t, 2, 1, s1), "127.0.0.1:0", nil,
+			addrProvider{"a": raft.ServerAddress(relay)}, 2, time.Second, logger)
+		require.NoError(t, err)
+		serveRPCs(t, trans)
+
+		// raft asks the stream layer, as its address provider, for a's
+		// address just before it dials.
+		err = preVoteTo(trans, "a", "127.0.0.1:1")
+		require.ErrorIs(t, err, errWrongNode)
+		require.Eventually(t, func() bool {
+			return failures(server, portTCP, reasonAborted) == 1
+		}, 5*time.Second, 10*time.Millisecond)
+		require.Equal(t, 0, tracked(server))
+	})
+
+	t.Run("a dial names the node whose latest address it is", func(t *testing.T) {
+		// Node b moves from address old to address b. A node b holding the
+		// secret listens on both.
+		old := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
+		b := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
+		provider := addrProvider{"b": old}
+		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), provider)
+
+		_, err := l.ServerAddr("b")
+		require.NoError(t, err)
+		requireDial(t, l, old, nil)
+
+		provider["b"] = b
+		_, err = l.ServerAddr("b")
+		require.NoError(t, err)
+		requireDial(t, l, b, nil)
+		requireDial(t, l, old, errWrongNode)
+	})
+
+	t.Run("a fallback dial names the nodes that do not resolve", func(t *testing.T) {
+		b := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
+		c := newTestTransport(t, newNodeGuard(t, "c", 2, 1, s1)).LocalAddr()
+		// b does not resolve and c resolves to another address. No id
+		// resolves to either listen address, so a dial to either accepts only b.
+		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), addrProvider{"c": "127.0.0.1:1"})
+
+		_, err := l.ServerAddr("b")
+		require.Error(t, err)
+		_, err = l.ServerAddr("c")
+		require.NoError(t, err)
+		requireDial(t, l, b, nil)
+		requireDial(t, l, c, errWrongNode)
+	})
+
+	t.Run("a stale record at an address does not hide the ids that do not resolve", func(t *testing.T) {
+		// C was removed from the configuration, so raft never resolves it
+		// again and its record stays at X. D took X, then stopped resolving
+		// while its Raft port still answers.
+		x := newTestTransport(t, newNodeGuard(t, "D", 2, 1, s1)).LocalAddr()
+		provider := addrProvider{"C": x}
+		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), provider)
+		_, err := l.ServerAddr("C")
+		require.NoError(t, err)
+
+		provider["D"] = x
+		_, err = l.ServerAddr("D")
+		require.NoError(t, err)
+		delete(provider, "D")
+		_, err = l.ServerAddr("D")
+		require.Error(t, err)
+
+		requireDial(t, l, x, nil)
+	})
+
+	t.Run("no resolution removes another id's record at the same address", func(t *testing.T) {
+		// C resolves to X first, then D. A dial to X accepts either.
+		for _, node := range []string{"C", "D"} {
+			x := newTestTransport(t, newNodeGuard(t, node, 2, 1, s1)).LocalAddr()
+			l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), addrProvider{"C": x, "D": x})
+			_, err := l.ServerAddr("C")
+			require.NoError(t, err)
+			_, err = l.ServerAddr("D")
+			require.NoError(t, err)
+
+			requireDial(t, l, x, nil)
+		}
+	})
+
+	t.Run("the record lock is held across the provider call", func(t *testing.T) {
+		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), nil)
+		var lockedDuringCall bool
+		l.provider = providerFunc(func(raft.ServerID) (raft.ServerAddress, error) {
+			lockedDuringCall = !l.mu.TryLock()
+			if !lockedDuringCall {
+				l.mu.Unlock()
+			}
+			return "127.0.0.1:1", nil
+		})
+
+		_, err := l.ServerAddr("b")
+		require.NoError(t, err)
+		require.True(t, lockedDuringCall)
+	})
+}
+
+type providerFunc func(raft.ServerID) (raft.ServerAddress, error)
+
+func (f providerFunc) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
+	return f(id)
+}
+
+func newTestStreamLayer(t *testing.T, g *Guard, provider raft.ServerAddressProvider) *streamLayer {
+	t.Helper()
+	logger, _ := logrustest.NewNullLogger()
+	l, err := newStreamLayer(g, "127.0.0.1:0", nil, logger)
+	require.NoError(t, err)
+	l.provider = provider
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+func requireDial(t *testing.T, l *streamLayer, address raft.ServerAddress, want error) {
+	t.Helper()
+	conn, err := l.Dial(address, time.Second)
+	if want == nil {
+		require.NoError(t, err, address)
+		conn.Close()
+		return
+	}
+	require.ErrorIs(t, err, want, address)
 }
 
 func newTestTransport(t *testing.T, g *Guard) *raft.NetworkTransport {
@@ -340,9 +473,14 @@ func (p addrProvider) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
 	return "", errors.New("unknown server")
 }
 
+// preVote sends a pre-vote to the server id testNode at target.
 func preVote(trans *raft.NetworkTransport, target raft.ServerAddress) error {
+	return preVoteTo(trans, testNode, target)
+}
+
+func preVoteTo(trans *raft.NetworkTransport, id raft.ServerID, target raft.ServerAddress) error {
 	var resp raft.RequestPreVoteResponse
-	err := trans.RequestPreVote("peer", target, &raft.RequestPreVoteRequest{
+	err := trans.RequestPreVote(id, target, &raft.RequestPreVoteRequest{
 		RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax},
 		Term:      1,
 	}, &resp)

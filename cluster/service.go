@@ -264,14 +264,15 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 
 // raftAuthProbe returns the probe used by the join gate and the level proposer.
 // The raft auth handshake runs on the RPC port, so the probe first resolves a
-// member's Raft address to its RPC address.
-func raftAuthProbe(guard *raftauth.Guard, rpcResolver *resolver.Rpc) func(ctx context.Context, raftAddr string) (uint32, error) {
-	return func(ctx context.Context, raftAddr string) (uint32, error) {
+// member's Raft address to its RPC address. The probe fails unless the member
+// is nodeID.
+func raftAuthProbe(guard *raftauth.Guard, rpcResolver *resolver.Rpc) func(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
+	return func(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
 		rpcAddr, err := rpcResolver.Address(raftAddr)
 		if err != nil {
 			return 0, fmt.Errorf("resolve address: %w", err)
 		}
-		return guard.Probe(ctx, rpcAddr)
+		return guard.Probe(ctx, rpcAddr, nodeID)
 	}
 }
 

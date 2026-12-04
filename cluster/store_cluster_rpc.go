@@ -61,7 +61,7 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	reported := agreed
 	if st.authGuard.Working() >= 1 {
 		ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
-		level, err := st.probeAuth(ctx, addr)
+		level, err := st.probeAuth(ctx, id, addr)
 		cancel()
 		if err != nil {
 			st.log.WithFields(logrus.Fields{

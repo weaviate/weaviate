@@ -27,12 +27,14 @@ const (
 	magicLen = 4
 	keyIDLen = 8
 	nonceLen = 32
+	nodeLen  = sha256.Size
 	tagLen   = sha256.Size
 
 	// M1 holds the magic, the key id and rA.
 	m1Len = magicLen + keyIDLen + nonceLen
-	// M2 holds the magic, rB, the level and the tag.
-	m2Len = magicLen + nonceLen + 1 + tagLen
+	// M2 holds the magic, rB, the level, the acceptor's node digest and the
+	// tag.
+	m2Len = magicLen + nonceLen + 1 + nodeLen + tagLen
 	m3Len = tagLen
 
 	handshakeTimeout = 3 * time.Second
@@ -61,6 +63,7 @@ var (
 	errBadProof       = errors.New("raft auth: peer did not prove the secret")
 	errReflectedNonce = errors.New("raft auth: peer reused the nonce")
 	errNoSecret       = errors.New("raft auth: no secret configured")
+	errWrongNode      = errors.New("raft auth: peer is not the node dialled")
 	errLegacyRefused  = errors.New("raft auth: connection without handshake refused at auth level 2")
 )
 
@@ -77,9 +80,10 @@ func newKey(secret string) key {
 	return k
 }
 
-// proof is HMAC(K, label ‖ channel ‖ role ‖ rA ‖ rB ‖ level). Every input has
-// a fixed length, so the concatenation is unambiguous.
-func (k key) proof(channel, role string, rA, rB []byte, level byte) []byte {
+// proof is HMAC(K, label ‖ channel ‖ role ‖ rA ‖ rB ‖ level ‖ node), where
+// node is the SHA-256 of the acceptor's node id. Every input has a fixed
+// length, so the concatenation is unambiguous.
+func (k key) proof(channel, role string, rA, rB []byte, level byte, node []byte) []byte {
 	m := hmac.New(sha256.New, k.secret)
 	m.Write([]byte(proofLabel))
 	m.Write([]byte(channel))
@@ -87,7 +91,13 @@ func (k key) proof(channel, role string, rA, rB []byte, level byte) []byte {
 	m.Write(rA)
 	m.Write(rB)
 	m.Write([]byte{level})
+	m.Write(node)
 	return m.Sum(nil)
+}
+
+// nodeDigest returns the SHA-256 of a node id, the form M2 carries.
+func nodeDigest(nodeID string) [nodeLen]byte {
+	return sha256.Sum256([]byte(nodeID))
 }
 
 func (g *Guard) nonce() ([]byte, error) {
@@ -99,9 +109,12 @@ func (g *Guard) nonce() ([]byte, error) {
 }
 
 // initiate runs the dialler side of the handshake on conn and returns the
-// acceptor's working level from M2. If the reply does not start with WRA2,
-// it returns errLegacy and the caller decides whether to fall back.
-func (g *Guard) initiate(ctx context.Context, conn net.Conn, channel string) (uint32, error) {
+// acceptor's working level from M2. nodeIDs lists the nodes the dialler
+// accepts. After M2's tag verifies, initiate compares M2's node digest with
+// nodeIDs. If none matches, or nodeIDs is empty, it returns errWrongNode and
+// sends no M3, so the acceptor fails too. If the reply does not start with
+// WRA2, it returns errLegacy and the caller decides whether to fall back.
+func (g *Guard) initiate(ctx context.Context, conn net.Conn, channel string, nodeIDs []string) (uint32, error) {
 	if !g.Enabled() {
 		return 0, errNoSecret
 	}
@@ -137,18 +150,33 @@ func (g *Guard) initiate(ctx context.Context, conn net.Conn, channel string) (ui
 	}
 	rB := m2[magicLen : magicLen+nonceLen]
 	level := m2[magicLen+nonceLen]
-	tag := m2[magicLen+nonceLen+1:]
+	node := m2[magicLen+nonceLen+1 : magicLen+nonceLen+1+nodeLen]
+	tag := m2[magicLen+nonceLen+1+nodeLen:]
 	if bytes.Equal(rA, rB) {
 		return 0, errReflectedNonce
 	}
 
-	if !hmac.Equal(tag, k.proof(channel, roleResponder, rA, rB, level)) {
+	if !hmac.Equal(tag, k.proof(channel, roleResponder, rA, rB, level, node)) {
 		return 0, errBadProof
 	}
-	if _, err := conn.Write(k.proof(channel, roleInitiator, rA, rB, level)); err != nil {
+	if !namesNode(node, nodeIDs) {
+		return 0, fmt.Errorf("%w: %s proved another node than %q", errWrongNode, conn.RemoteAddr(), nodeIDs)
+	}
+	if _, err := conn.Write(k.proof(channel, roleInitiator, rA, rB, level, node)); err != nil {
 		return 0, fmt.Errorf("raft auth: send handshake proof: %w", err)
 	}
 	return uint32(level), nil
+}
+
+// namesNode reports whether node is the digest of one of nodeIDs.
+func namesNode(node []byte, nodeIDs []string) bool {
+	for _, id := range nodeIDs {
+		d := nodeDigest(id)
+		if bytes.Equal(node, d[:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // respond runs the acceptor side of the handshake on conn. head holds the
@@ -182,12 +210,14 @@ func (g *Guard) respond(conn net.Conn, channel string, head []byte) error {
 		return errReflectedNonce
 	}
 	level := byte(g.Working())
+	node := g.node[:]
 
 	m2 := make([]byte, 0, m2Len)
 	m2 = append(m2, magicM2...)
 	m2 = append(m2, rB...)
 	m2 = append(m2, level)
-	m2 = append(m2, k.proof(channel, roleResponder, rA, rB, level)...)
+	m2 = append(m2, node...)
+	m2 = append(m2, k.proof(channel, roleResponder, rA, rB, level, node)...)
 	if _, err := conn.Write(m2); err != nil {
 		return fmt.Errorf("raft auth: send handshake reply: %w", err)
 	}
@@ -196,7 +226,7 @@ func (g *Guard) respond(conn net.Conn, channel string, head []byte) error {
 	if _, err := io.ReadFull(conn, m3); err != nil {
 		return fmt.Errorf("raft auth: read handshake proof: %w", err)
 	}
-	if !hmac.Equal(m3, k.proof(channel, roleInitiator, rA, rB, level)) {
+	if !hmac.Equal(m3, k.proof(channel, roleInitiator, rA, rB, level, node)) {
 		return errBadProof
 	}
 	return nil

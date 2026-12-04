@@ -370,8 +370,9 @@ type Store struct {
 	// proposal.
 	authMu sync.Mutex
 	// authProbe runs the raft auth handshake against the node whose Raft
-	// address is raftAddr and returns that node's working level.
-	authProbe func(ctx context.Context, raftAddr string) (uint32, error)
+	// address is raftAddr, accepting only the node nodeID, and returns that
+	// node's working level.
+	authProbe func(ctx context.Context, nodeID, raftAddr string) (uint32, error)
 	// authHoldingBack lists the members that held back the last raise, so
 	// the proposer logs them only when the list changes. Guarded by authMu.
 	authHoldingBack string
@@ -536,7 +537,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
-		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthMaxLevel, reg, cfg.Logger),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthMaxLevel, cfg.NodeID, reg, cfg.Logger),
 	}
 }
 
@@ -693,10 +694,12 @@ func (st *Store) openLogStore() error {
 		return fmt.Errorf("read raft auth level from %s: %w", raftDBName, err)
 	}
 	st.authGuard.Seed(uint32(level))
-	if working := st.authGuard.Working(); working >= 1 && !st.authGuard.Enabled() {
+	if st.authGuard.Working() >= 1 && !st.authGuard.Enabled() {
 		logStore.Close()
 		return fmt.Errorf("this node's raft auth level is %d, read from %s, but RAFT_AUTH_SECRET is not set: "+
-			"set RAFT_AUTH_SECRET, or set RAFT_AUTH_MAX_LEVEL=0 to start without raft auth", working, raftDBName)
+			"set RAFT_AUTH_SECRET to the cluster's raft auth secret; only if every node in the cluster "+
+			"already runs with RAFT_AUTH_MAX_LEVEL=0, set RAFT_AUTH_MAX_LEVEL=0 on this node instead",
+			level, raftDBName)
 	}
 	st.logStore = logStore
 	return nil
