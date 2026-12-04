@@ -1927,6 +1927,36 @@ Informe del subagente: `memedges-diag/agent-report-switch-heap.md`.
 
 **Sale a las 20:53; calculo unos 11–12 minutos** (`m1m-switch2`).
 
+**El resultado** (`m1m-switch2`, de 20:52:4x a 21:03:0x; escrito a las 21:04):
+- **condiciones:** binario m9, `PE_EFC=96`; nadie tocó la Mac (la inactividad crece de 36 777 s a 37 379 s); 475.8 s de crecimiento;
+- **el cambio:** 0.002 s, con un giro de 0.35 ms; 0 de las 1 000 respuestas cambian, ni ids ni distancias.
+- **Los punteros débiles, tomados antes del cambio:** tras el cambio y dos GC **no queda retenido nada**:
+  - 0 de 4 053 bloques;
+  - 0 de sus arrays de códigos, aristas, distancias, grados y doc ids;
+  - 0 de `memEdges` y de sus huecos.
+- **Los perfiles de heap en uso, del proceso entero:**
+
+| punto | heap en uso | lo mayor |
+|---|---:|---|
+| asentado | 569.9 MB | bloques (`memBlock.room`) 356.7 MB |
+| **justo antes del cambio** | **803.3 MB** | bloques 356.7 MB, más **unos 227 MB de lsmkv**: `binarySearchNode.insert` 85.5, `dumpDistsValue` 53.5, `segment.getCollection` 41.0, `growEdgesBlock` 35.4, `growDocKey` 12.0 |
+| tras el cambio | 439.9 MB | los bloques ya no están; los 227 MB de lsmkv, sí |
+| en filas, tras los puntos | 439.9 MB | igual |
+
+**Lo que dice:**
+- **No hay retención en el cambio.** Suelta los bloques enteros: de justo antes a justo después el heap baja unos 363 MB, lo que el cambio dice soltar (344 MB) más los huecos.
+- **Lo que parecía retenido son las filas de la última ronda del volcado de fondo,** escritas en las memtables de lsmkv después de la medida «asentado» y antes del cambio. Son los nodos de la memtable, los valores de distancias y de aristas y sus claves. `segment.getCollection` son los valores viejos que el volcado lee para borrarlos, y que la memtable guarda con la baja.
+- **Es estado del almacén hasta que la memtable se vacía al segmento.** No es memoria del índice ni una fuga.
+- **El fallo era de la medida:** comparar un heap tomado antes de esa ronda con uno tomado después.
+- Por debajo de 1M no se veía porque el volcado final o la última ronda escribían menos (a 400k, 97 MB de memtables) o nada.
+
+**Así que no hay test rojo ni arreglo de producto.** Lo que se corrige es la medida, para las corridas de 10M (y para cualquier cambio de modo):
+- el heap en RAM se toma justo antes del cambio;
+- antes de cada medida del heap tras asentar, se vacían las memtables del almacén, dando aparte cuánto ocupaban;
+- las medidas de 1M quedan como están, con esta nota: el heap «tras el cambio» de `m1m-switch` (378.5 MB) lleva unos 230 MB de memtables.
+
+**Con eso,** «cuando la retención esté arreglada», sigue la rama para Rodrigo. Las de 10M se lanzan en cuanto su arnés, el disco y los humos estén listos.
+
 ### Las medidas del fin de semana a 10M × 768d (pre-registro, escrito a las 20:52, antes de preparar nada)
 
 **La orden:** «Pre-registra para el fin de semana, a 10M × 768d (wiki-dpr), con efConstruction 96 y una corrida cada vez:
