@@ -993,11 +993,15 @@ Fuera de la tabla:
 | **suelo,** todo ideal: 242 miembros a ~10 ns, unos 2 400 extremos a ~3 ns, ~300 códigos de ruta a ~15 ns, montículo 1 µs | **unos 15–16 µs por posting** |
 
 **Qué CPU por vector daría,** sobre los 5.26 ms del control (62 postings por insert; el recálculo y lo que no es búsqueda no cambian):
-- **Realista,** 35 µs por posting: la búsqueda pasa de 4.58 a unos 2.5 ms por insert, así que **unos 3.1 ms por vector (−41 %).**
-  - Con los 5.72 núcleos del control, el asentado bajaría a **unos 530 s** (frente a 901.5).
-- **Suelo,** 16 µs por posting: la búsqueda queda en unos 1.35 ms, así que **unos 2.0 ms por vector (−62 %).**
-  - El asentado quedaría en **unos 340 s**: cerca del límite (322.7 s), pero sin llegar a los 215 s de HFresh.
-- Las cuentas suponen que los núcleos usados no cambian y que las cargas por insert siguen en 62. A 10M las cargas crecen (×1.83 de 30k a 1M).
+- **Realista,** 35 µs por posting: la CPU de la búsqueda pasa de 4.48 a 2.17 ms por insert, así que **unos 2.95 ms por vector (−44 %).**
+  - Con los 5.72 núcleos del control, el asentado bajaría a **unos 505 s** (frente a 901.5).
+- **Suelo,** 16 µs por posting: la búsqueda queda en 0.99 ms, así que **unos 1.8 ms por vector (−66 %).**
+  - El asentado quedaría en **unos 300 s**: por debajo del límite (322.7 s) si los núcleos se mantienen, pero sin llegar a los 215 s de HFresh.
+- Las cuentas suponen tres cosas:
+  - que los núcleos usados no cambian. Es dudoso: con la búsqueda más rápida pesa más el apply, que va en serie;
+  - que las cargas por insert siguen en 62. A 10M crecen (×1.83 de 30k a 1M);
+  - que el recálculo y lo que no es búsqueda (0.78 ms por vector) no cambian.
+- (Corregido a las 15:33: la primera versión de este párrafo sumaba la espera del recálculo como CPU y daba 3.1 y 2.0 ms.)
 
 **El orden que propongo** (*mío*):
 1. Primero, el formato por posting. Quita la copia y acelera el escaneo, y es además el formato de las filas de hoy, de modo que acerca también el volcado a disco de la propuesta anterior.
