@@ -68,7 +68,7 @@ func (s *Shard) deleteFromInvertedIndicesLSM(buckets lsmkv.BucketLookup, props [
 		}
 
 		// add non-nil properties to the null-state inverted index, but skip internal properties (__meta_count, _id etc)
-		if isMetaCountProperty(prop) || isInternalProperty(prop) || prop.OverlayForcedOnly {
+		if isMetaCountProperty(prop) || isInternalProperty(prop) {
 			continue
 		}
 

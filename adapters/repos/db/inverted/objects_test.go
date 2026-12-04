@@ -969,8 +969,6 @@ func TestIndexInverted(t *testing.T) {
 		})
 	})
 
-	// An overlay-forced property has no length/null bucket yet, so both the
-	// emitted index flags and OverlayForcedOnly must be right.
 	t.Run("has an index only the overlay forces on", func(t *testing.T) {
 		intProp := func(filterable, rangeable *bool) *models.Property {
 			return &models.Property{
@@ -995,14 +993,13 @@ func TestIndexInverted(t *testing.T) {
 			filterable bool
 			searchable bool
 			rangeable  bool
-			forcedOnly bool
 		}
 
 		testCases := []testCase{
 			{
 				name: "filterable, live off", live: intProp(&vFalse, nil), value: int64(7),
 				overlay:    PropertyOverlay{ForceFilterable: true},
-				filterable: true, forcedOnly: true,
+				filterable: true,
 			},
 			{
 				name: "filterable, live on", live: intProp(&vTrue, nil), value: int64(7),
@@ -1017,7 +1014,7 @@ func TestIndexInverted(t *testing.T) {
 			{
 				name: "rangeable, live off", live: intProp(&vFalse, &vFalse), value: int64(7),
 				overlay:   PropertyOverlay{ForceRangeable: true},
-				rangeable: true, forcedOnly: true,
+				rangeable: true,
 			},
 			{
 				name: "rangeable, live on", live: intProp(&vFalse, &vTrue), value: int64(7),
@@ -1027,12 +1024,12 @@ func TestIndexInverted(t *testing.T) {
 			{
 				name: "rangeable, live nil defaults off", live: intProp(&vFalse, nil), value: int64(7),
 				overlay:   PropertyOverlay{ForceRangeable: true},
-				rangeable: true, forcedOnly: true,
+				rangeable: true,
 			},
 			{
 				name: "searchable, live off", live: textProp(&vFalse), value: "alpha bravo",
 				overlay:    forceSearchable,
-				searchable: true, forcedOnly: true,
+				searchable: true,
 			},
 			{
 				name: "searchable, live on", live: textProp(&vTrue), value: "alpha bravo",
@@ -1047,12 +1044,12 @@ func TestIndexInverted(t *testing.T) {
 			{
 				name: "searchable, tokenization already live", live: textProp(&vFalse), value: "alpha bravo",
 				overlay:    PropertyOverlay{ForceSearchable: true, Tokenization: models.PropertyTokenizationWord},
-				searchable: true, forcedOnly: true,
+				searchable: true,
 			},
 			{
 				name: "searchable, tokenization still to come", live: textProp(&vFalse), value: "alpha bravo",
 				overlay:    PropertyOverlay{ForceSearchable: true, Tokenization: models.PropertyTokenizationField},
-				searchable: true, forcedOnly: true,
+				searchable: true,
 			},
 		}
 
@@ -1069,7 +1066,6 @@ func TestIndexInverted(t *testing.T) {
 				assert.Equal(t, tc.filterable, out[0].HasFilterableIndex)
 				assert.Equal(t, tc.searchable, out[0].HasSearchableIndex)
 				assert.Equal(t, tc.rangeable, out[0].HasRangeableIndex)
-				assert.Equal(t, tc.forcedOnly, out[0].OverlayForcedOnly)
 			})
 		}
 	})

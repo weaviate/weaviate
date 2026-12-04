@@ -1352,10 +1352,6 @@ The overlay is a pure function of the strategy and lives only as long as
 the staged build. What the *served* index uses is not an overlay: the
 view's settings (tokenization, rangeable readiness) are the winning run's
 target while its switched tenants serve it, and the class's after the flip.
-`inverted.Property.OverlayForcedOnly` marks a property the build forced on
-that has no property-length or null-state bucket yet, so both write legs
-skip those two buckets; without it every write to the collection would
-fail on the missing bucket.
 
 ## 11. Cancel + DELETE-property-index
 
@@ -1610,7 +1606,7 @@ WAND on the older binary until a re-migration.
 
 **Inverted analyzer**
 
-- [`adapters/repos/db/inverted/analyzer.go`](../adapters/repos/db/inverted/analyzer.go) — `PropertyOverlay`, `WithSchemaOverlay`, `Property.OverlayForcedOnly`.
+- [`adapters/repos/db/inverted/analyzer.go`](../adapters/repos/db/inverted/analyzer.go) — `PropertyOverlay`, `WithSchemaOverlay`.
 
 **DTM**
 
