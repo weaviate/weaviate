@@ -752,7 +752,7 @@ func (s *Scheduler) reconcileRunningTasks(
 			s.loggerWithTask(namespace, activeTask.TaskDescriptor).Info("started distributed task execution")
 			continue
 		}
-		// A handle that ends before the apply finishing its last unit lands is relaunched once per retryFloor.
+		// A handle that ends before the apply finishing its last unit lands is relaunched on the first tick at least retryFloor later.
 		s.relaunchLogger.WithSampling(func(logrus.FieldLogger) {
 			s.loggerWithTask(namespace, activeTask.TaskDescriptor).Info("started distributed task execution")
 		})
@@ -1101,8 +1101,8 @@ func (s *Scheduler) runDecidedSwapPhase(
 // see the "Idempotency contract" note at the rollback site.
 //
 // SWAPPING-path error handling (weaviate/0-weaviate-issues#297): a non-nil
-// error withholds FINISHED and retries after [retryFloor]; [ErrTaskCompletionPermanent]
-// or exhausting [maxCompletedCallbackAttempts] fails the task instead.
+// error withholds FINISHED and retries on the first tick at least [retryFloor] later;
+// [ErrTaskCompletionPermanent] or exhausting [maxCompletedCallbackAttempts] fails the task instead.
 // Terminal-status errors are best-effort cleanup and never reopen the task.
 func (s *Scheduler) runCompletedCallbackPhase(
 	namespace string,
