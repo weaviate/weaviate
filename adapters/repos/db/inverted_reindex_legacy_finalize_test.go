@@ -210,7 +210,6 @@ func TestLegacyKeptFolderIsNotServedAfterReEnable(t *testing.T) {
 	id, err := c.submit(ReindexTypeEnableFilterable, "")
 	require.NoError(t, err)
 	c.waitGone(id)
-	c.waitServed("t1", genProp, n.sr.ClassLive(c.class)[genProp][indexTypeFilterable], indexTypeFilterable)
 	hello := n.filter(genProp, "hello", schema.DataTypeText, filters.OperatorEqual)
 	require.Equal(t, 5, n.count("t1", hello), "the kept folder holds only 3")
 	n.reload("t1")

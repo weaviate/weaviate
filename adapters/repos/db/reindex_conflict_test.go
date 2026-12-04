@@ -1108,7 +1108,7 @@ func payloadWithUnitMaps(t *testing.T) []byte {
 	}
 	raw, err := json.Marshal(map[string]any{
 		"collection": "C", "migrationType": ReindexTypeChangeTokenization, "properties": []string{"name"},
-		"unitToNode": unitToNode, "unitToShard": unitToShard, "viewServed": true, "generation": 1,
+		"unitToNode": unitToNode, "unitToShard": unitToShard,
 	})
 	require.NoError(t, err)
 	return raw

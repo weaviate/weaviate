@@ -204,25 +204,7 @@ func TestReindexGenerationCrash_LateCompletion(t *testing.T) {
 			},
 		},
 		{
-			name: "committed before a lagging relaunch: its claim is refused and nothing scans",
-			run: func(t *testing.T, c *genCluster) {
-				release := c.holdUnit(genCompleted, unit2)
-				c.awaitHeld(genCompleted, aboutUnit(unit2), 1)
-				c.crash(1)
-				c.commit(release, genCompleted, unit2, 1)
-				starts := c.unitEntries(genProgress, unit2)
-				n := c.restart(1, genRestart{lag: true})
-				c.waitFor("the relaunch to propose its start", func() bool { return c.unitEntries(genProgress, unit2) > starts })
-				require.Never(t, func() bool {
-					return slices.ContainsFunc(n.shard("t1").loadView().staged, func(b *stagedBuild) bool { return b.scanned.Load() })
-				}, time.Second, 10*time.Millisecond, "the relaunch scanned a unit the leader completed")
-				c.catchUp(1)
-				require.Zero(t, unitFailures(c, unit2), "the refused claim was recorded as a failure")
-				require.Equal(t, distributedtask.UnitStatusCompleted, unitStatus(t, c, unit2))
-			},
-		},
-		{
-			name: "committed before a lagging relaunch: the claim is refused before any prepend",
+			name: "committed before a lagging relaunch: its claim is refused before any scan or prepend",
 			run: func(t *testing.T, c *genCluster) {
 				release := c.holdUnit(genCompleted, unit2)
 				c.awaitHeld(genCompleted, aboutUnit(unit2), 1)
@@ -230,15 +212,20 @@ func TestReindexGenerationCrash_LateCompletion(t *testing.T) {
 				c.commit(release, genCompleted, unit2, 1)
 				relaunched := c.holdUnit(genCompleted, unit2)
 				starts := c.unitEntries(genProgress, unit2)
-				c.restart(1, genRestart{lag: true})
+				n := c.restart(1, genRestart{lag: true})
 				c.waitFor("the relaunch to propose its start", func() bool { return c.unitEntries(genProgress, unit2) > starts })
 				require.Never(t, func() bool {
+					if slices.ContainsFunc(n.shard("t1").loadView().staged, func(b *stagedBuild) bool { return b.scanned.Load() }) {
+						return true
+					}
 					c.gateMu.Lock()
 					defer c.gateMu.Unlock()
 					return slices.ContainsFunc(c.waiting, func(w *genWaiting) bool { return w.typ == genCompleted && aboutUnit(unit2)(w.raw) })
-				}, time.Second, 10*time.Millisecond, "the relaunch prepended and reported a unit the leader completed")
+				}, time.Second, 10*time.Millisecond, "the relaunch scanned, prepended or reported a unit the leader completed")
 				c.catchUp(1)
 				relaunched()
+				require.Zero(t, unitFailures(c, unit2), "the refused claim was recorded as a failure")
+				require.Equal(t, distributedtask.UnitStatusCompleted, unitStatus(t, c, unit2))
 				require.Equal(t, 1, c.unitEntries(genCompleted, unit2))
 			},
 		},

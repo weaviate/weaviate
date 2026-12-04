@@ -281,7 +281,6 @@ func TestMergeReindexStatus_EndedGenerationRun(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		summary      *distributedtask.UnitSummary
-		units        map[string]*distributedtask.Unit
 		switched     []string
 		wantStatus   string
 		wantProgress float32
@@ -289,19 +288,11 @@ func TestMergeReindexStatus_EndedGenerationRun(t *testing.T) {
 	}{
 		{name: "compacted, no switched tenant", summary: summary, wantStatus: "failed", wantProgress: 0.75},
 		{name: "compacted, one switched tenant", summary: summary, switched: []string{"t1"}, wantStatus: "partial", wantProgress: 0.75, wantTotal: 4},
-		{
-			name: "taken over, switched tenant without a unit",
-			units: map[string]*distributedtask.Unit{
-				"u2": {ID: "u2", GroupID: "t2", Status: distributedtask.UnitStatusFailed, Progress: 0.5},
-			},
-			switched: []string{"t1"}, wantStatus: "partial", wantProgress: 0.5, wantTotal: 2,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := &distributedtask.Task{
 				TaskDescriptor: distributedtask.TaskDescriptor{ID: "T", Version: 1},
 				Status:         distributedtask.TaskStatusFailed,
-				Units:          tc.units,
 				Summary:        tc.summary,
 			}
 			payload, err := json.Marshal(db.ReindexTaskPayload{

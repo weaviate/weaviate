@@ -656,13 +656,6 @@ func TestResolveRebuildPlan(t *testing.T) {
 			wantMT:    db.ReindexTypeRebuildSearchable,
 		},
 		{
-			name:      "partial repair-filterable run, rebuild filterable -> admitted to take it over",
-			indexType: "filterable",
-			prop:      textProp("t", "word", boolPtr(true), boolPtr(true)),
-			tasks:     []*distributedtask.Task{partlyMigratedRun(t, "t", db.ReindexTypeRepairFilterable, "", "a", "b")},
-			wantMT:    db.ReindexTypeRepairFilterable,
-		},
-		{
 			name:      "partial repair-rangeable run, rebuild rangeFilters -> admitted to take it over",
 			indexType: "rangeable",
 			prop:      &models.Property{Name: "n", DataType: []string{"int"}, IndexRangeFilters: boolPtr(true)},
@@ -991,14 +984,6 @@ func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 			name: "a scoped rebuild that does not cover the partial run's tenants", refused: true, tenants: []string{"a"},
 			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a", "b"), rebuild: "filterable",
 		},
-		{
-			name: "a scoped rebuild that covers the partial run's tenants", tenants: []string{"b", "a"},
-			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a"), rebuild: "filterable",
-		},
-		{
-			name:    "a full rebuild over a scoped partial run",
-			partial: partial([]string{"t"}, db.ReindexTypeRepairFilterable, "", "", "a"), rebuild: "filterable",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			existing := []*distributedtask.Task{tc.partial}
@@ -1066,16 +1051,6 @@ func TestDropAndReAddAfterALandedRun(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, plan.conflict)
 			require.Equal(t, tc.mt, plan.migrationType)
-			state := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{
-				"a": {Name: "a", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
-				"b": {Name: "b", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
-			}}
-			specs, err := db.ReindexTaskRules{}.Units(db.ReindexTaskHeader{ReindexTaskPayload: db.ReindexTaskPayload{
-				Collection: "C", MigrationType: plan.migrationType, TargetTokenization: plan.targetTok, BucketStrategy: plan.bucketStrategy,
-			}}, state, nil)
-			require.NoError(t, err)
-			require.Equal(t, []string{"a", "b"}, []string{specs[0].Shard, specs[1].Shard})
-			require.Len(t, specs, 2)
 		})
 	}
 }

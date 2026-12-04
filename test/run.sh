@@ -1094,7 +1094,6 @@ function run_acceptance_reindex_singlenode_a() {
   # (~half the suite). Isolating PSMM to -singlenode-b gives this
   # sub-shard ~137s of suite work + the standalone Test* funcs
   # (TestCancelThenRetry, TestRestartDuringSwap,
-  # TestSingleNode_FinishedStatusRaceWithSchemaFlag,
   # TestRebuiltIndexSurvivesShardLoadsWhileTheIndexIsOff), totalling
   # ~3 min local → ~7-8 min CI.
   #

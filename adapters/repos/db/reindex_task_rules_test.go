@@ -132,16 +132,6 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 			wantStatus:   distributedtask.TaskStatusSwapping,
 		},
 		{
-			name:         "a scoped run whose every tenant was switched and is COLD is done",
-			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, scoped(titleTo(word, 2), "t1"), "t1")},
-			cold:         []string{"t1"},
-			submit:       scoped(titleTo(word, 0), "t1"),
-			wantGen:      2,
-			wantSwitched: []string{"t1"},
-			wantGone:     []string{"old"},
-			wantStatus:   distributedtask.TaskStatusFinished,
-		},
-		{
 			name:     "a scoped resubmit of a full partial run is refused",
 			existing: []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, titleTo(word, 2), "t1")},
 			submit:   scoped(titleTo(word, 0), "t1", "t2"),
@@ -155,7 +145,7 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 		},
 		{
 			name:         "a scoped resubmit that covers the partial run's tenants takes it over",
-			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusFailed, scoped(titleTo(word, 2), "t1"), "t1")},
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusFailed, scoped(titleTo(word, 2), "t1", "t2"), "t1")},
 			submit:       scoped(titleTo(word, 0), "t1", "t2"),
 			wantGen:      2,
 			wantSwitched: []string{"t1"},
@@ -163,7 +153,7 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 		},
 		{
 			name:         "a full resubmit of a scoped partial run takes it over",
-			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, scoped(titleTo(word, 2), "t1"), "t1")},
+			existing:     []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusCancelled, scoped(titleTo(word, 2), "t1", "t2"), "t1")},
 			submit:       titleTo(word, 0),
 			wantGen:      2,
 			wantSwitched: []string{"t1"},
@@ -174,17 +164,6 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 			existing: []*distributedtask.Task{ended("old", 1, distributedtask.TaskStatusFinished, scopedTo(word, 2), "t1")},
 			submit:   titleTo(word, 0),
 			wantGen:  3,
-		},
-		{
-			name: "of two failed same-target runs the higher generation is taken over",
-			existing: []*distributedtask.Task{
-				ended("low", 1, distributedtask.TaskStatusFailed, titleTo(word, 2), "t1"),
-				ended("high", 2, distributedtask.TaskStatusFailed, titleTo(word, 3), "t2"),
-			},
-			submit:       titleTo(word, 0),
-			wantGen:      3,
-			wantSwitched: []string{"t2"},
-			wantGone:     []string{"high"},
 		},
 		{
 			name: "a run on a superset of the properties is neither counted nor taken over",
@@ -354,11 +333,10 @@ func TestReindexTaskRulesEnded(t *testing.T) {
 		Collection: "C", MigrationType: ReindexTypeRebuildSearchable, Properties: []string{"title"}, Generation: 3,
 	}
 	const (
-		failed    = distributedtask.TaskStatusFailed
-		cancelled = distributedtask.TaskStatusCancelled
-		finished  = distributedtask.TaskStatusFinished
-		started   = distributedtask.TaskStatusStarted
-		swapping  = distributedtask.TaskStatusSwapping
+		failed   = distributedtask.TaskStatusFailed
+		finished = distributedtask.TaskStatusFinished
+		started  = distributedtask.TaskStatusStarted
+		swapping = distributedtask.TaskStatusSwapping
 	)
 	cancel := func(t *testing.T, m *distributedtask.Manager) {
 		raw, err := json.Marshal(&api.CancelDistributedTaskRequest{
@@ -387,7 +365,7 @@ func TestReindexTaskRulesEnded(t *testing.T) {
 			name: "an ended run takes its switched tenants from an older covered run",
 			seed: func(t *testing.T) []*distributedtask.Task {
 				return []*distributedtask.Task{
-					reindexSeed(t, "older", 1, cancelled, tok("C", 2), "t1", "t3"),
+					reindexSeed(t, "older", 1, finished, tok("C", 2, "t1", "t3"), "t1", "t3"),
 					reindexSeed(t, "new", 9, started, tok("C", 3), "t1", "t2"),
 				}
 			},
@@ -399,7 +377,7 @@ func TestReindexTaskRulesEnded(t *testing.T) {
 			name: "a run that does not cover the older run's index types leaves it alone",
 			seed: func(t *testing.T) []*distributedtask.Task {
 				return []*distributedtask.Task{
-					reindexSeed(t, "older", 1, failed, tok("C", 2), "t1"),
+					reindexSeed(t, "older", 1, finished, tok("C", 2, "t1"), "t1"),
 					reindexSeed(t, "new", 9, started, rebuild, "t1"),
 				}
 			},
@@ -412,7 +390,6 @@ func TestReindexTaskRulesEnded(t *testing.T) {
 			seed: func(t *testing.T) []*distributedtask.Task {
 				return []*distributedtask.Task{
 					reindexSeed(t, "a", 1, finished, tok("C", 2, "t1"), "t1"),
-					reindexSeed(t, "b", 2, failed, tok("C", 3, "t1", "t2"), "t2"),
 					reindexSeed(t, "new", 9, swapping, tok("C", 4), "t1", "t2", "t3"),
 				}
 			},

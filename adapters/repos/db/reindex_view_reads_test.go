@@ -263,21 +263,14 @@ func TestReindexViewReadsFlagsFromView(t *testing.T) {
 		}
 		return fmt.Sprint(len(objs))
 	}
-	on, off := true, false
+	off := false
 	for _, tc := range []struct {
 		mt      ReindexMigrationType
-		enable  func(p *models.Property)
 		query   func(s *Shard) string
 		missing error
 	}{
-		{
-			ReindexTypeEnableFilterable, func(p *models.Property) { p.IndexFilterable = &on }, filter,
-			entinverted.NewMissingFilterableIndexError("title"),
-		},
-		{
-			ReindexTypeEnableSearchable, func(p *models.Property) { p.IndexSearchable = &on }, bm25,
-			entinverted.NewMissingSearchableIndexError("title"),
-		},
+		{ReindexTypeEnableFilterable, filter, entinverted.NewMissingFilterableIndexError("title")},
+		{ReindexTypeEnableSearchable, bm25, entinverted.NewMissingSearchableIndexError("title")},
 	} {
 		t.Run(string(tc.mt), func(t *testing.T) {
 			f := newViewFixture(t, "ViewTest", &models.Property{
@@ -288,13 +281,10 @@ func TestReindexViewReadsFlagsFromView(t *testing.T) {
 			for range 3 {
 				f.putTitle(testObject(f.class.Class), "hello")
 			}
-			// The flip lands before this shard's view has seen the switch.
-			types, _ := ReindexIndexTypes(tc.mt)
-			f.editTitle(tc.enable)
-			f.setLive(map[string]uint64{types[0]: 1})
 			require.Contains(t, tc.query(f.shard), tc.missing.Error())
 
-			f.refreshTo()
+			// The class flag stays off until the flip, which waits for this view.
+			f.refreshTo(viewTaskState("en", 1, tc.mt, distributedtask.TaskStatusStarted, true, true))
 			require.Equal(t, "3", tc.query(f.shard))
 		})
 	}
