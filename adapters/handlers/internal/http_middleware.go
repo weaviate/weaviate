@@ -28,24 +28,30 @@ import (
 func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
 	allowHosts := strings.Split(appState.ServerConfig.Config.AllowHosts, ",")
-	serverHostname := appState.ServerConfig.Hostname
-	serverHost, _, _ := net.SplitHostPort(serverHostname)
+
+	serverHost := appState.ServerConfig.Hostname
+	if h, _, err := net.SplitHostPort(serverHost); err == nil {
+		serverHost = h
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowAll && r.Host != serverHostname && r.Host != serverHost {
+		requestHost := r.Host
+		if h, _, err := net.SplitHostPort(requestHost); err == nil {
+			requestHost = h
+		}
+		if !allowAll && requestHost != serverHost {
 			var ok bool
 			for _, h := range allowHosts {
-				if r.Host == h {
+				if requestHost == h {
 					ok = true
 				}
 			}
 			if !ok {
 				appState.Logger.WithFields(logrus.Fields{
-					"Host":           r.Host,
-					"allowAll":       allowAll,
-					"allowHosts":     allowHosts,
-					"serverHost":     serverHost,
-					"serverHostname": serverHostname,
-				})
+					"Host":       r.Host,
+					"allowAll":   allowAll,
+					"allowHosts": allowHosts,
+					"serverHost": serverHost,
+				}).Debug("request has invalid Host header")
 				herr, _ := json.Marshal(models.ErrorResponse{
 					Error: []*models.ErrorResponseErrorItems0{
 						{Message: "invalid host"},

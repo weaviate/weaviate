@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -23,6 +24,7 @@ import (
 )
 
 func TestVerifyHost(t *testing.T) {
+	logger, _ := test.NewNullLogger()
 	for _, tt := range []struct {
 		name           string
 		serverHostname string // Server's host or host:port.
@@ -38,8 +40,8 @@ func TestVerifyHost(t *testing.T) {
 		},
 		{
 			name:           "localhost with port",
-			serverHostname: "127.0.0.1:80",
-			requestHost:    "127.0.0.1",
+			serverHostname: "127.0.0.1",
+			requestHost:    "127.0.0.1:80",
 			wantCode:       http.StatusOK,
 		},
 		{
@@ -65,6 +67,7 @@ func TestVerifyHost(t *testing.T) {
 					)
 				}
 			}), &state.State{
+				Logger: logger,
 				ServerConfig: &config.WeaviateConfig{
 					Config: config.Config{
 						Authentication: config.Authentication{
