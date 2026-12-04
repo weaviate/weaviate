@@ -132,6 +132,54 @@ func TestTaskQueuesOfSameTenantInTwoCollections(t *testing.T) {
 	}
 }
 
+// An index whose task queue IDs are taken fails to open, and the index
+// holding them keeps its queues.
+func TestNewFailsWhenItsTaskQueueIDsAreTaken(t *testing.T) {
+	cfgA, uc := makeHFreshConfig(t)
+	vectors := &testVectorStore{m: make(map[uint64][]float32)}
+	cfgA.VectorForIDThunk = vectors.get
+	a := makeHFreshWithConfig(t, testinghelpers.NewDummyStore(t), cfgA, uc)
+
+	cfgB, _ := makeHFreshConfig(t)
+	cfgB.Scheduler = cfgA.Scheduler
+	storeB := testinghelpers.NewDummyStore(t)
+	createObjectsBucket(t, storeB)
+	_, err := New(cfgB, uc, storeB)
+	require.Error(t, err)
+	require.Equal(t, 4, cfgA.Scheduler.QueueCount())
+
+	vecs, _ := testinghelpers.RandomVecs(20, 0, 16)
+	for i, v := range vecs {
+		vectors.put(uint64(i), v)
+		require.NoError(t, a.Add(t.Context(), uint64(i), v))
+	}
+	require.Eventually(t, func() bool {
+		return a.taskQueue.Size() == 0
+	}, 10*time.Second, 10*time.Millisecond, "the index holding the IDs lost its queues")
+}
+
+// New leaves no queue registered when one of its IDs, not the first, is taken.
+func TestNewUnregistersItsQueuesWhenOneIDIsTaken(t *testing.T) {
+	cfg, uc := makeHFreshConfig(t)
+	taken, err := queue.NewDiskQueue(queue.DiskQueueOptions{
+		ID:          queue.ShardQueueID("hfresh_split", cfg.ClassName, cfg.ShardName, cfg.ID),
+		Logger:      cfg.Logger,
+		Scheduler:   cfg.Scheduler,
+		Dir:         t.TempDir(),
+		TaskDecoder: &TaskQueue{},
+	})
+	require.NoError(t, err)
+	require.NoError(t, taken.Init())
+	require.NoError(t, cfg.Scheduler.RegisterQueue(taken))
+	t.Cleanup(func() { require.NoError(t, taken.Close(t.Context())) })
+
+	store := testinghelpers.NewDummyStore(t)
+	createObjectsBucket(t, store)
+	_, err = New(cfg, uc, store)
+	require.Error(t, err)
+	require.Equal(t, 1, cfg.Scheduler.QueueCount(), "only the queue that held the ID is left")
+}
+
 func TestDecodeReassignTaskLegacyFormat(t *testing.T) {
 	tq := &TaskQueue{}
 	vecID := uint64(1234)
