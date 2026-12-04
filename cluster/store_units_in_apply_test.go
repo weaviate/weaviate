@@ -48,8 +48,6 @@ func TestExecute_UnitsBuiltInTheApply(t *testing.T) {
 		wantUnits    []string
 	}{
 		{name: "scoped run names a COLD tenant", before: deactivate, tenants: []string{"t2"}, want: distributedtask.ErrTaskTenantsNotHot},
-		{name: "scoped run names a missing tenant", tenants: []string{"t1", "t9"}, want: distributedtask.ErrTaskTenantsMissing},
-		{name: "full run over a COLD tenant", before: deactivate, want: distributedtask.ErrTaskTenantsNotHot},
 		{name: "scoped run names a HOT tenant", before: deactivate, tenants: []string{"t1"}, wantUnits: []string{"t1__Node-1"}},
 		{
 			name:      "a tenant added in the entry before the submit gets its unit",

@@ -289,12 +289,8 @@ func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	// Otherwise the loop could take t1's load notice after the flip and serve generation 1 without the reload.
 	r := n.db.reindexRefresh
 	r.shutdown()
-	handleQueued := func() (classQueued bool) {
-		for coll, shards := range r.takeWork(time.Now().Add(time.Hour)) {
-			r.refreshCollection(c.ctx, coll, shards)
-			classQueued = classQueued || coll == c.class
-		}
-		return classQueued
+	handleQueued := func() bool {
+		return slices.Contains(drainRefresh(r, time.Now().Add(time.Hour)), c.class)
 	}
 	handleQueued()
 	require.NoError(t, c.apply(api.ApplyRequest_TYPE_REINDEX_FLIP, c.class, api.ReindexFlipRequest{

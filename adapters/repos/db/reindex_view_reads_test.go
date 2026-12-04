@@ -88,6 +88,10 @@ func textFilter(op filters.Operator, value any, prop string, dt schema.DataType)
 func viewCount(s *Shard, filter *filters.LocalFilter) string {
 	v := s.acquireView()
 	defer v.release()
+	return allowListCount(s, v, filter)
+}
+
+func allowListCount(s *Shard, v *shardView, filter *filters.LocalFilter) string {
 	list, err := s.buildAllowList(context.Background(), v, filter, additional.Properties{})
 	if err != nil {
 		return "error: " + err.Error()
@@ -155,14 +159,7 @@ func TestReindexShardViewLegacySuffixNames(t *testing.T) {
 func TestReindexViewReads(t *testing.T) {
 	ctx := context.Background()
 	matches := func(filter *filters.LocalFilter) func(s *Shard, v *shardView) string {
-		return func(s *Shard, v *shardView) string {
-			list, err := s.buildAllowList(ctx, v, filter, additional.Properties{})
-			if err != nil {
-				return "error: " + err.Error()
-			}
-			defer list.Close()
-			return fmt.Sprint(list.Len())
-		}
+		return func(s *Shard, v *shardView) string { return allowListCount(s, v, filter) }
 	}
 	tests := []struct {
 		name     string

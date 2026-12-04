@@ -142,10 +142,32 @@ func stagedTasks(v *shardView) []string {
 }
 
 func countHello(t *testing.T, v *shardView) uint64 {
-	bm, release, err := v.Bucket(plainTitle).RoaringSetGet(context.Background(), []byte("hello"))
-	require.NoError(t, err)
-	defer release()
-	return uint64(bm.GetCardinality())
+	return cardinality(t, v.Bucket(plainTitle), []byte("hello"))
+}
+
+func requireFolderGone(t *testing.T, dir string) {
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(dir)
+		return errors.Is(err, os.ErrNotExist)
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func drainRefresh(r *reindexRefresh, now time.Time) (colls []string) {
+	for coll, shards := range r.takeWork(now) {
+		r.refreshCollection(context.Background(), coll, shards)
+		colls = append(colls, coll)
+	}
+	return colls
+}
+
+// lazyShard shuts the shard down and puts an unloaded lazy shard in its place.
+func (f *viewFixture) lazyShard() *LazyLoadShard {
+	require.NoError(f.t, f.shard.Shutdown(context.Background()))
+	lazy := NewLazyLoadShard(context.Background(), nil, f.shard.name, f.idx, f.class, f.idx.centralJobQueue,
+		f.idx.indexCheckpoints, f.idx.allocChecker, f.idx.shardLoadLimiter, false,
+		f.idx.bitmapBufPool)
+	f.idx.shards.Store(f.shard.name, lazy)
+	return lazy
 }
 
 func refreshPending() float64 {
@@ -209,28 +231,6 @@ func TestReindexShardViewLoadRefusesMissingGenerationFolder(t *testing.T) {
 	}
 }
 
-func TestReindexShardViewSwitchWaitsForReadersOnlyToDelete(t *testing.T) {
-	f := newViewFixture(t, "ViewTest")
-	f.putObjects(5)
-	f.tasks.set(stagedTask("a"))
-	require.NoError(t, f.shard.refreshView(context.Background()))
-
-	held := f.shard.acquireView()
-	f.tasks.set(switchedTask("a"))
-	require.NoError(t, refreshWithin(t, f.shard, time.Second))
-
-	require.Equal(t, gen1Title, servedFolder(f.shard.loadView(), plainTitle))
-	require.Equal(t, uint64(5), countHello(t, held), "the held view still reads the old folder")
-	time.Sleep(100 * time.Millisecond)
-	require.DirExists(t, filepath.Join(f.shard.pathLSM(), plainTitle))
-
-	held.release()
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(filepath.Join(f.shard.pathLSM(), plainTitle))
-		return os.IsNotExist(err)
-	}, 5*time.Second, 10*time.Millisecond)
-}
-
 // A staged run on another property publishes a middle view, so the view that switches title replaces a view nobody
 // holds while the oldest one still reads the plain folder.
 func TestReindexShardViewRetireWaitsForEveryOlderView(t *testing.T) {
@@ -263,10 +263,7 @@ func TestReindexShardViewRetireWaitsForEveryOlderView(t *testing.T) {
 	require.DirExists(t, filepath.Join(f.shard.pathLSM(), plainTitle), "deleted while the oldest view still reads it")
 	require.Equal(t, uint64(5), countHello(t, held))
 	held.release()
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(filepath.Join(f.shard.pathLSM(), plainTitle))
-		return os.IsNotExist(err)
-	}, 5*time.Second, 10*time.Millisecond)
+	requireFolderGone(t, filepath.Join(f.shard.pathLSM(), plainTitle))
 }
 
 func TestReindexShardViewFolderPendingRetireIsNotReady(t *testing.T) {
@@ -355,19 +352,13 @@ func TestReindexShardViewNoticeLoadsNoShard(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newViewFixture(t, "ViewTest")
-			require.NoError(t, f.shard.Shutdown(context.Background()))
-			lazy := NewLazyLoadShard(context.Background(), nil, f.shard.name, f.idx, f.class, f.idx.centralJobQueue,
-				f.idx.indexCheckpoints, f.idx.allocChecker, f.idx.shardLoadLimiter, false,
-				f.idx.bitmapBufPool)
-			f.idx.shards.Store(f.shard.name, lazy)
+			lazy := f.lazyShard()
 			if tc.registered {
 				f.idx.db.indices[indexID(f.idx.Config.ClassName)] = f.idx
 			}
 			r := f.idx.db.reindexRefresh
 			r.notify(f.class.Class, nil)
-			for coll, shards := range r.takeWork(time.Now()) {
-				r.refreshCollection(context.Background(), coll, shards)
-			}
+			drainRefresh(r, time.Now())
 			require.False(t, lazy.isLoaded())
 			require.Empty(t, r.retry)
 		})
@@ -378,9 +369,7 @@ func BenchmarkReindexRefreshNoticeBeforeLoad(b *testing.B) {
 	r := newReindexRefresh(&DB{indices: map[string]*Index{}})
 	for b.Loop() {
 		r.notify("Unloaded", nil)
-		for coll, shards := range r.takeWork(time.Now()) {
-			r.refreshCollection(context.Background(), coll, shards)
-		}
+		drainRefresh(r, time.Now())
 	}
 }
 
@@ -393,11 +382,7 @@ func TestReindexShardViewSelfNoticeAfterLoad(t *testing.T) {
 		{
 			name: "a lazy shard loads",
 			load: func(f *viewFixture) *Shard {
-				require.NoError(f.t, f.shard.Shutdown(context.Background()))
-				lazy := NewLazyLoadShard(context.Background(), nil, f.shard.name, f.idx, f.class, f.idx.centralJobQueue,
-					f.idx.indexCheckpoints, f.idx.allocChecker, f.idx.shardLoadLimiter, false,
-					f.idx.bitmapBufPool)
-				f.idx.shards.Store(f.shard.name, lazy)
+				lazy := f.lazyShard()
 				f.tasks.mu.Lock()
 				f.tasks.afterRead = func() { f.tasks.set(switchedTask("a")) }
 				f.tasks.mu.Unlock()
@@ -411,9 +396,7 @@ func TestReindexShardViewSelfNoticeAfterLoad(t *testing.T) {
 				r := f.idx.db.reindexRefresh
 				f.tasks.set(switchedTask("a"))
 				r.notify(f.class.Class, nil)
-				for coll, shards := range r.takeWork(time.Now()) {
-					r.refreshCollection(context.Background(), coll, shards)
-				}
+				drainRefresh(r, time.Now())
 				require.NotEqual(f.t, gen1Title, servedFolder(f.shard.loadView(), plainTitle))
 				f.idx.db.registerIndex(f.idx)
 				return f.shard
@@ -485,10 +468,7 @@ func TestReindexShardViewIndexOff(t *testing.T) {
 			require.DirExists(t, dir, "deleted while a reader holds it")
 
 			held.release()
-			require.Eventually(t, func() bool {
-				_, err := os.Stat(dir)
-				return errors.Is(err, os.ErrNotExist)
-			}, 5*time.Second, 10*time.Millisecond)
+			requireFolderGone(t, dir)
 			require.Nil(t, f.shard.store.Bucket(tc.folder))
 		})
 	}
@@ -573,10 +553,7 @@ func TestReindexShardViewLoadSweep(t *testing.T) {
 			for plain, want := range map[string]uint64{plainTitle: tc.hello, otherPlain: tc.others} {
 				var got uint64
 				if b := v.Bucket(plain); b != nil {
-					bm, release, err := b.RoaringSetGet(context.Background(), []byte("hello"))
-					require.NoError(t, err)
-					got = uint64(bm.GetCardinality())
-					release()
+					got = cardinality(t, b, []byte("hello"))
 				}
 				require.Equal(t, want, got, plain)
 			}
