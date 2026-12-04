@@ -507,6 +507,9 @@ func TestSchedulerRefusesSecondQueueWithSameID(t *testing.T) {
 	require.Error(t, s.RegisterQueue(second))
 	require.NoError(t, s.RegisterQueue(first), "registering the same queue again is allowed")
 
+	// closing the refused queue must not unregister the first one
+	require.NoError(t, second.Close(t.Context()))
+
 	// the first queue is still the one scheduled
 	pushMany(t, first, 1, 1)
 	select {
