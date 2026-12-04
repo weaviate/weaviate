@@ -96,7 +96,7 @@ func TestShardDrop_StoreShutdownReachedOnPreShutdownFailure(t *testing.T) {
 func TestShardDrop_UnregistersEveryQueueWhenOneDropFails(t *testing.T) {
 	ctx := testCtx()
 	shardLike, idx := testShardWithSettings(t, ctx, &models.Class{Class: "DropQueues"},
-		hfresh.NewDefaultUserConfig(), false, true, true)
+		hfresh.NewDefaultUserConfig(), false, true)
 	shard := underlyingShard(t, shardLike)
 	require.Equal(t, 5, idx.scheduler.QueueCount(), "the vector index queue and the four HFresh task queues")
 

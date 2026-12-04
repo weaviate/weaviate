@@ -143,10 +143,11 @@ func walSize(t *testing.T, dir string) int64 {
 func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
 	ctx := testCtx()
 	class := &models.Class{Class: "QueueIDTaken"}
-	shd, _ := testShardWithSettings(t, ctx, class, hnsw.NewDefaultUserConfig(), false, true, true)
+	shd, _ := testShardWithSettings(t, ctx, class, hnsw.NewDefaultUserConfig(), false, true)
 	shard := underlyingShard(t, shd)
-	index, ok := shard.GetVectorIndex("")
+	index, release, ok := shard.AcquireVectorIndex("")
 	require.True(t, ok)
+	release()
 
 	objs := createRandomObjects(getRandomSeed(), class.Class, 1, 8)
 	require.NoError(t, shard.PutObject(ctx, objs[0]))
@@ -155,7 +156,8 @@ func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
 	require.NotEmpty(t, chunks)
 	openBefore := openDescriptorCount(t, chunks[len(chunks)-1])
 
-	_, err = NewVectorIndexQueue(shard, "", index)
+	id := shard.vectorIndexID("")
+	_, err = newVectorIndexQueueWithID(shard, id, shard.vectorIndexLogger("", id), "", index, 0)
 	require.Error(t, err)
 	require.Equal(t, openBefore, openDescriptorCount(t, chunks[len(chunks)-1]), "the refused queue left its chunk open")
 }
