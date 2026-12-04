@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/models"
 )
@@ -27,6 +28,13 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 				}
 			}
 			if !ok {
+				appState.Logger.WithFields(logrus.Fields{
+					"Host":           r.Host,
+					"allowAll":       allowAll,
+					"allowHosts":     allowHosts,
+					"serverHost":     serverHost,
+					"serverHostname": serverHostname,
+				})
 				herr, _ := json.Marshal(models.ErrorResponse{
 					Error: []*models.ErrorResponseErrorItems0{
 						{Message: "invalid host"},
