@@ -294,6 +294,27 @@ func TestFp32SliceOfSlicesFromBytes(t *testing.T) {
 		assert.Equal(t, [][]float32{}, slices)
 	})
 
+	t.Run("invalid input", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input []byte
+		}{
+			{name: "1 byte without spare capacity", input: []byte{0x01}},
+			{name: "1 byte with spare capacity", input: append(make([]byte, 0, 8), 0x01)},
+			{name: "trailing partial vector", input: []byte{0x2, 0x0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0}},
+			{name: "trailing partial float", input: []byte{0x1, 0x0, 0, 0, 0x80, 0x3f, 0x1}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.NotPanics(t, func() {
+					slices, err := Fp32SliceOfSlicesFromBytes(tt.input)
+					assert.Error(t, err)
+					assert.Nil(t, slices)
+				})
+			})
+		}
+	})
+
 	t.Run("non-empty array", func(t *testing.T) {
 		slices, err := Fp32SliceOfSlicesFromBytes([]byte{
 			0x3, 0x0,
@@ -506,4 +527,58 @@ func BenchmarkCopyBytesToSlice(b *testing.B) {
 			runtime.KeepAlive(sum)
 		})
 	}
+}
+
+func TestCheckedSliceFromBytes(t *testing.T) {
+	t.Run("float32", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   []byte
+			want    []float32
+			wantErr bool
+		}{
+			{name: "nil", input: nil, want: []float32{}},
+			{name: "whole values", input: Fp32SliceToBytes([]float32{1.5, 2.5}), want: []float32{1.5, 2.5}},
+			{name: "1 byte", input: []byte{0x1}, wantErr: true},
+			{name: "5 bytes", input: make([]byte, 5), wantErr: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got, err := Fp32SliceFromBytesChecked(tt.input)
+				if tt.wantErr {
+					assert.Error(t, err)
+					assert.Nil(t, got)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("float64", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   []byte
+			want    []float64
+			wantErr bool
+		}{
+			{name: "nil", input: nil, want: []float64{}},
+			{name: "whole values", input: Fp64SliceToBytes([]float64{1.5, 2.5}), want: []float64{1.5, 2.5}},
+			{name: "4 bytes", input: make([]byte, 4), wantErr: true},
+			{name: "9 bytes", input: make([]byte, 9), wantErr: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got, err := Fp64SliceFromBytesChecked(tt.input)
+				if tt.wantErr {
+					assert.Error(t, err)
+					assert.Nil(t, got)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
 }

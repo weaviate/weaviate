@@ -144,9 +144,13 @@ func (w *worker) fanoutObjects(
 		wg.Add(1)
 		enterrors.GoWrapper(func() {
 			defer wg.Done()
-			reply, err := w.batcher.BatchObjects(ctx, &pb.BatchObjectsRequest{
-				Objects:          subBatch,
-				ConsistencyLevel: cl,
+			var reply *pb.BatchObjectsReply
+			err := enterrors.RunRecovered(w.logger, func() (err error) {
+				reply, err = w.batcher.BatchObjects(ctx, &pb.BatchObjectsRequest{
+					Objects:          subBatch,
+					ConsistencyLevel: cl,
+				})
+				return err
 			})
 			ch <- fanoutReply{reply: reply, err: err, subBatch: subBatch, offset: start}
 		}, w.logger)
@@ -284,7 +288,7 @@ func (w *worker) fanInReplies(
 }
 
 func toBeacon(ref *pb.BatchReference) string {
-	return fmt.Sprintf("%s%s/%s/%s", BEACON_START, ref.FromCollection, ref.FromUuid, ref.Name)
+	return fmt.Sprintf("%s%s/%s/%s", BEACON_START, ref.GetFromCollection(), ref.GetFromUuid(), ref.GetName())
 }
 
 func (w *worker) sendReferences(ctx context.Context, streamId string, refs []*pb.BatchReference, cl *pb.ConsistencyLevel, retries int) ([]*pb.BatchStreamReply_Results_Success, []*pb.BatchStreamReply_Results_Error) {
@@ -299,9 +303,13 @@ func (w *worker) sendReferences(ctx context.Context, streamId string, refs []*pb
 		}
 		return nil, errors
 	}
-	reply, err := w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
-		References:       refs,
-		ConsistencyLevel: cl,
+	var reply *pb.BatchReferencesReply
+	err := enterrors.RunRecovered(w.logger, func() (err error) {
+		reply, err = w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
+			References:       refs,
+			ConsistencyLevel: cl,
+		})
+		return err
 	})
 	if err != nil {
 		w.logger.WithField("streamId", streamId).Errorf("failed to batch references: %s", err)
@@ -381,7 +389,12 @@ func (w *worker) Loop() error {
 			w.logger.WithField("action", "batch_worker_loop").Error("received nil process request")
 			continue
 		}
-		w.process(req)
+		if err := enterrors.RunRecovered(w.logger, func() error {
+			w.process(req)
+			return nil
+		}); err != nil {
+			w.logger.WithField("action", "batch_worker_loop").WithField("streamId", req.streamId).Errorf("worker recovered from a failed request: %v", err)
+		}
 	}
 	w.logger.Debug("processing queue closed, shutting down worker")
 	return nil // channel closed, exit loop
@@ -395,6 +408,23 @@ func (w *worker) process(req *processRequest) {
 	ctx, cancel := context.WithTimeout(req.streamCtx, PER_PROCESS_TIMEOUT)
 	defer cancel()
 
+	var successes []*pb.BatchStreamReply_Results_Success
+	var errors []*pb.BatchStreamReply_Results_Error
+	if err := enterrors.RunRecovered(w.logger, func() error {
+		successes, errors = w.sendAll(ctx, req)
+		return nil
+	}); err != nil {
+		w.logger.WithField("streamId", req.streamId).Errorf("reporting all %d objects and %d references as failed after a recovered panic: %v", len(req.objects), len(req.references), err)
+		successes, errors = failAll(req, err)
+	}
+
+	stats := newWorkersStats(time.Since(start))
+	if err := w.reportingQueues.send(req.streamCtx, req.streamId, successes, errors, stats); err != nil {
+		w.logger.WithField("streamId", req.streamId).Warnf("failed to send report to reporting queue: %s", err)
+	}
+}
+
+func (w *worker) sendAll(ctx context.Context, req *processRequest) ([]*pb.BatchStreamReply_Results_Success, []*pb.BatchStreamReply_Results_Error) {
 	successes := make([]*pb.BatchStreamReply_Results_Success, 0, len(req.objects)+len(req.references))
 	errors := make([]*pb.BatchStreamReply_Results_Error, 0)
 	if len(req.objects) > 0 {
@@ -407,9 +437,26 @@ func (w *worker) process(req *processRequest) {
 		successes = append(successes, successesInner...)
 		errors = append(errors, errorsInner...)
 	}
+	return successes, errors
+}
 
-	stats := newWorkersStats(time.Since(start))
-	if err := w.reportingQueues.send(req.streamCtx, req.streamId, successes, errors, stats); err != nil {
-		w.logger.WithField("streamId", req.streamId).Warnf("failed to send report to reporting queue: %s", err)
+// failAll reports every object and reference of req as failed. Some may have
+// been written; clients retry by UUID, whereas an unwritten item reported as
+// written would be lost.
+func failAll(req *processRequest, cause error) ([]*pb.BatchStreamReply_Results_Success, []*pb.BatchStreamReply_Results_Error) {
+	msg := enterrors.MessageWithDocsLink(cause)
+	errors := make([]*pb.BatchStreamReply_Results_Error, 0, len(req.objects)+len(req.references))
+	for _, obj := range req.objects {
+		errors = append(errors, &pb.BatchStreamReply_Results_Error{
+			Error:  msg,
+			Detail: &pb.BatchStreamReply_Results_Error_Uuid{Uuid: obj.GetUuid()},
+		})
 	}
+	for _, ref := range req.references {
+		errors = append(errors, &pb.BatchStreamReply_Results_Error{
+			Error:  msg,
+			Detail: &pb.BatchStreamReply_Results_Error_Beacon{Beacon: toBeacon(ref)},
+		})
+	}
+	return nil, errors
 }
