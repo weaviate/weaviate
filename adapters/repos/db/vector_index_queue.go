@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"math"
 	"os"
@@ -128,6 +129,7 @@ func newVectorIndexQueueWithID(
 
 		err = shard.scheduler.RegisterQueue(&viq)
 		if err != nil {
+			err = stderrors.Join(err, q.Close(context.Background()))
 			return nil, errors.Wrap(err, "failed to register vector index queue")
 		}
 	}
