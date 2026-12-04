@@ -632,7 +632,8 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		}
 	} else if rules != nil && header != nil {
 		specs, err := m.unitsFromSharding(rules, header, newTask.SwapDecidedGroups)
-		if err != nil && (kept == nil || !errors.Is(err, ErrTaskHasNoUnits)) {
+		// A full run's takeover owes its flip even when every tenant it switched is not HOT and so gets no unit.
+		if err != nil && (kept == nil || !rules.BornSwitched(newTask) || !errors.Is(err, ErrTaskHasNoUnits)) {
 			return err
 		}
 		newTask.Units = make(map[string]*Unit, len(specs))
@@ -654,14 +655,10 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		delete(m.tasks[kept.Namespace], kept.ID)
 		m.markWithLock(kept.Namespace, kept.ID).addedOrRemoved = true
 		m.notifyStateWithLock(kept, m.reachedGroupsWithLock(kept))
+		// Nothing is left to build, but units of switched tenants still wait for their replicas, and a full run still
+		// owes its flip.
 		if newTask.AllUnitsTerminal() {
-			// Nothing is left to build: units of switched tenants still wait for their replicas, and a full
-			// run (born-switched tenants) still owes its flip; a scoped run with neither is done.
-			if len(newTask.Units) > 0 || rules.BornSwitched(newTask) {
-				newTask.Status = TaskStatusSwapping
-			} else {
-				newTask.markTerminal(TaskStatusFinished, newTask.StartedAt)
-			}
+			newTask.Status = TaskStatusSwapping
 		}
 	}
 	m.setTaskWithLock(newTask)
