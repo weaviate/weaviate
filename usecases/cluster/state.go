@@ -30,6 +30,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/version"
 	"github.com/weaviate/weaviate/usecases/build"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 var (
@@ -182,10 +183,11 @@ type AuthConfig struct {
 type BasicAuth struct {
 	Username string `json:"username" yaml:"username"`
 	Password string `json:"password" yaml:"password"`
-	// With SendOnly set, a node sends its credentials on outgoing cluster
-	// requests but does not check them on incoming ones. This lets basic auth
-	// be turned on with a rolling restart.
-	SendOnly bool `json:"sendOnly" yaml:"sendOnly"`
+	// With SendOnly true, a node sends its credentials on outgoing cluster
+	// requests but does not check them on incoming ones. The runtime overrides
+	// key cluster_basic_auth_send_only sets it. It is read on every request, so
+	// basic auth can be turned on with one rolling restart and a config edit.
+	SendOnly *runtime.DynamicValue[bool] `json:"sendOnly" yaml:"sendOnly"`
 }
 
 // Enabled reports whether credentials are configured, and so whether they are
@@ -196,7 +198,7 @@ func (ba BasicAuth) Enabled() bool {
 
 // VerifyEnabled reports whether incoming cluster requests must carry valid credentials.
 func (ba BasicAuth) VerifyEnabled() bool {
-	return ba.Enabled() && !ba.SendOnly
+	return ba.Enabled() && !ba.SendOnly.Get()
 }
 
 func Init(userConfig Config, raftTimeoutsMultiplier int, dataPath string, nonStorageNodes map[string]struct{}, logger logrus.FieldLogger) (_ *State, err error) {

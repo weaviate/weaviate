@@ -922,6 +922,10 @@ type Backup struct {
 	// Env: BACKUP_DEDUPE_CONVERGENCE_TIMEOUT, runtime config: backup_dedupe_convergence_timeout.
 	DedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"dedupe_convergence_timeout" yaml:"dedupe_convergence_timeout"`
 
+	// DedupeEnabled lets create requests carry dedupeReplicas; read per request, so a runtime override needs no restart.
+	// Env: BACKUP_DEDUPE_ENABLED, runtime config: backup_dedupe_enabled.
+	DedupeEnabled *runtime.DynamicValue[bool] `json:"dedupe_enabled" yaml:"dedupe_enabled"`
+
 	// SkipAccessCheck disables the write+delete probe the backup client runs on
 	// initialize, deferring write/permission errors to backup time. Use it for
 	// least-privilege credentials that can write but lack DeleteObject.

@@ -98,6 +98,10 @@ func (v *mistral) Generate(ctx context.Context, cfg moduletools.ClassConfig, pro
 	if err != nil {
 		return nil, errors.Wrapf(err, "Mistral API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Mistral-Api-Key", mistralUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 

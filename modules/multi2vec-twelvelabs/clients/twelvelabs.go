@@ -166,6 +166,11 @@ func (v *vectorizer) doEmbed(ctx context.Context, baseURL, model string,
 	if err != nil {
 		return nil, errors.Wrap(err, "TwelveLabs API Key")
 	}
+	url := fmt.Sprintf("%s/embed", baseURL)
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Twelvelabs-Api-Key", url,
+		[]string{v.apiKey}, ent.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
@@ -179,7 +184,6 @@ func (v *vectorizer) doEmbed(ctx context.Context, baseURL, model string,
 		return nil, errors.Wrap(err, "close multipart writer")
 	}
 
-	url := fmt.Sprintf("%s/embed", baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
 		return nil, errors.Wrap(err, "create POST request")

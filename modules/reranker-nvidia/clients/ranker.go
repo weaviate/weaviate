@@ -118,6 +118,10 @@ func (c *client) performRank(ctx context.Context,
 	if err != nil {
 		return nil, errors.Wrapf(err, "Nvidia API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Nvidia-Api-Key", url,
+		[]string{c.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Accept", "application/json")
 	req.Header.Add("Content-Type", "application/json")
