@@ -370,6 +370,23 @@ Sanar con las distancias de los códigos de escaneo en lugar de las exactas, que
 
 El índice va a `/Volumes/v40bench/memedges/mem-<etiqueta>` y se borra al acabar cada medida.
 
+**La primera medida, `m1m-ram`, arrancó a las 12:16:11.** El usuario fue avisado antes, con una notificación.
+
+### Las órdenes del usuario de las 12:2x, durante la primera medida (escrito a las 12:22)
+
+**D2:** «indexa los depósitos por miembro, para que forget no recorra todos los recientes y la limpieza nunca espere al freno. Retira el arreglo que la hace esperar. Test rojo primero, en la rama consolidada y en memedges. Escríbelo y compílalo cuando no haya ninguna medida corriendo.»
+- Se hace después de las tres medidas; nada se escribe ni se compila mientras alguna corre.
+- La medida no cambia: el arreglo retirado no actúa sin borrados.
+
+**El control a 1M:** «da también las cargas de posting por insert y el tiempo de su búsqueda, para ver cuánto crece la búsqueda del insert entre 30k y 1M».
+- El binario ya los cuenta, así que no se recompila. Son `indexCounters.searchLoads`, `searchNs` y `searchRounds` (`grow.go:2643-2648`), sumados por cada insert que busca, y `searchVectors` (las lecturas exactas de su recálculo).
+- **El humo a 30k del control da** (de un humo, no de una medida cronometrada, así que el tiempo es orientativo):
+  - 20 000 inserts con búsqueda;
+  - **33.9 postings cargados por insert,** en 8.2 rondas;
+  - **2.04 ms de búsqueda por insert,** con 8 llamadores a la vez;
+  - 64 vectores exactos leídos por insert.
+- A 1M se dan las mismas cifras.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
