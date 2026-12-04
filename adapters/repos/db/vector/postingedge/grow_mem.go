@@ -129,6 +129,39 @@ type memEdges struct {
 	dirty  []bool
 	dirtyN int
 	gone   []uint32
+	// fresh has, by posting, whether a posting the index had when it opened
+	// with no dump it could read still waits for its first dump, and freshN
+	// how many do: until none does, a row of edges of before may be in the
+	// store, and the dump is not read again (growMeta.EdgesDumped).
+	fresh  []bool
+	freshN int
+}
+
+// freshen marks every posting with a block dirty and waiting for its first
+// dump: those of an index that opened with no dump it could read.
+func (m *memEdges) freshen() {
+	for p, b := range m.blocks {
+		if b == nil {
+			continue
+		}
+		m.touch(uint32(p))
+		for p >= len(m.fresh) {
+			m.fresh = append(m.fresh, false)
+		}
+		if !m.fresh[p] {
+			m.fresh[p] = true
+			m.freshN++
+		}
+	}
+}
+
+// dumped notes that posting p was dumped: it waits for its first dump no
+// more.
+func (m *memEdges) dumped(p uint32) {
+	if int(p) < len(m.fresh) && m.fresh[p] {
+		m.fresh[p] = false
+		m.freshN--
+	}
 }
 
 // touch marks posting p dirty: its rows are dumped again.
@@ -981,11 +1014,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		}
 	case base != nil:
 		// The lists of the base, which no dump has yet.
-		for p, b := range m.blocks {
-			if b != nil {
-				m.touch(uint32(p))
-			}
-		}
+		m.freshen()
 	case g.meta.EdgesDumped:
 		// What the dump holds is the index, but for what it repairs.
 		g.dumpWhole.Store(true)
@@ -994,11 +1023,11 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		// No dump it can read: every live vector is repaired, and every
 		// posting dumped again (repairLists).
 		g.dumpLoad.Valid = false
-		for p, b := range m.blocks {
+		m.freshen()
+		for _, b := range m.blocks {
 			if b == nil {
 				continue
 			}
-			m.touch(uint32(p))
 			for _, docID := range b.docIDs {
 				g.dumpLoad.repair = append(g.dumpLoad.repair, uint32(docID))
 			}

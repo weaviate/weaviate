@@ -333,6 +333,14 @@ func (g *growIndex) dumpRound(ctx context.Context, hold func(func() error) error
 		if err != nil {
 			return postings, bytes, err
 		}
+		// Written: it waits for its first dump no more. Under the hold, as
+		// the writers change fresh too.
+		if err := hold(func() error {
+			m.dumped(q)
+			return nil
+		}); err != nil {
+			return postings, bytes, err
+		}
 		if enc.retired {
 			g.dump.Retired++
 		} else {
@@ -347,9 +355,11 @@ func (g *growIndex) dumpRound(ctx context.Context, hold func(func() error) error
 	}
 	held = time.Now()
 	err = hold(func() error {
-		if m.dirtyN == 0 && len(m.gone) == 0 {
-			// Every posting has its rows as it is now, or as it was when it
-			// was dumped since this index opened: the dump can be read again.
+		if m.freshN == 0 {
+			// Every posting the index had when it opened with no dump it
+			// could read has been dumped since, and every one made since is
+			// dumped only by this index: no row of edges of before is left
+			// to be taken, and the dump can be read again.
 			g.dumpWhole.Store(true)
 		}
 		return nil
