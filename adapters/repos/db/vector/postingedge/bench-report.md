@@ -97,6 +97,68 @@ Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta
   - verificada con una importación de 100 000 por el servidor.
 - `fix/monitoring-delete-shard-background-ops-count` sobre `main` (`a43365c671`), subida y sin PR.
 
+## Prototipo: las aristas en memoria (pre-registro, 4 de diciembre, escrito a las 10:45, antes de escribir código y de medir)
+
+**La orden** (4 de diciembre): «Nuevo prototipo: aristas en memoria. Rama nueva desde feat/posting-edge-heal-consolidated. Pre-regístralo en el informe antes de medir.» Rama local `feat/posting-edge-memedges`, desde `3446c2e9ad`, en el worktree `pe-work/scratch/memedges`.
+
+**El diseño del usuario:**
+1. **En disco,** los postings guardan solo los vectores comprimidos: ni aristas ni réplicas.
+2. **En RAM:**
+   - las aristas de cada vector (16 × `uint32`), en arrays densos por doc id, por páginas (de 64 Ki vectores), sin punteros dentro y sin `map` de Go;
+   - los códigos de ruta (ya están, en `routing`);
+   - el posting de cada vector y la lista de miembros de cada posting.
+3. **Llegada:** el vector entra en su posting y queda reciente. El sanado lo cruza y escribe solo en RAM: ni filas de aristas en el almacén ni `sync`.
+4. **Búsqueda:** aristas y códigos desde RAM. El recálculo lee los vectores exactos, como hoy.
+5. **Concurrencia:** las aristas de un vector van bajo la franja de su posting, y la búsqueda toma la franja en lectura.
+6. **Persistencia de las aristas:** ninguna en este prototipo. **Al reabrir, todos los vectores vuelven a ser recientes y el sanado las rehace enteras.**
+7. **Se mantienen** la métrica de pendientes y `POSTINGEDGE_HEAL_WORKERS`.
+8. **Fuera de este prototipo:** volcar las aristas a disco y cambiar de modo sin reiniciar. Las estructuras se diseñan para poder volcarlas después al formato de postings de hoy.
+
+**Mis decisiones de diseño** (*mías*, para que el usuario las vea antes del código):
+- **Las distancias exactas de cada arista también van en RAM:** 16 × `float32` por vector, en las mismas páginas.
+  - El sanado las necesita para comparar con la peor entrada, ordenar y volcar los depósitos, y la limpieza para colocar los sustitutos.
+  - Es memoria que el usuario no contaba: **64 B más por vector**, así que el esperado pasa de unos 136 B a unos 200 B.
+  - Quitarlas costaría lecturas de vectores exactos, o cambiaría la calidad (por ejemplo, con `float16`). Lo dejo para después.
+- **Los miembros de cada posting:** en RAM, un slice de `uint32` por posting, bajo su franja. Son pocos punteros (uno por posting: unos 4 000 a 1M y unos 40 000 a 10M), no uno por vector.
+- **En disco se queda la fila de miembros de cada posting,** con su doc id y su código de escaneo, como hoy. No se cambia de código: no paso a CRQ1.
+  - Desaparecen las filas de aristas, las de distancias, el registro de pendientes, las filas de las llegadas y el halo.
+  - El diario sigue cubriendo las filas de miembros.
+- **Las aristas apuntan a doc ids.** Partir o fusionar un posting no las mueve: solo cambian las listas de miembros y el posting de cada vector.
+- **El volcado futuro:** las listas de cada posting se escriben juntando por sus miembros, en el formato de filas de hoy.
+- **La auditoría del código** (qué lee y escribe cada camino, y qué protege cada cerrojo) va como enmienda antes de compilar, como con los cerrojos.
+
+**Lo que se mide a 1M** (dbpedia, 1 536d, 8 llamadores en lotes de 100, la invocación del diagnóstico con `DIAG_POINTS=1`), frente a las referencias de la noche:
+- **El asentado,** frente a HFresh (215.1 s) y al límite (322.7 s); y la regla de corte del usuario, por debajo de 1 000 s.
+- **Inserts por segundo, CPU por vector y núcleos,** frente a los cerrojos (b): 1 612 s, 608 por segundo y 9.08 ms.
+- **Calidad:** cargas a 0.95 y 0.99, y recall a ef 160, frente a b) y la noche, con las bandas medidas (±0.0014 de recall y ±2 % de cargas).
+- **QPS y latencia,** en caliente y en frío:
+  - en caliente, el barrido de los puntos con 8 hilos;
+  - en frío, el problema es que en macOS, sin root, la única forma conocida de soltar la caché es desmontar un disco, lo que obliga a cerrar el índice, y al reabrir se pierden las aristas;
+  - el método que pre-registro (*mío*): leer los ficheros del índice con `F_NOCACHE` en sus descriptores sin cerrarlo, para que cada lectura vaya al disco. Si no se puede, se dice, y el frío queda sin medir.
+- **El heap,** total y por vector, después de asentar:
+  - lo esperado: 64 B de códigos, 64 B de aristas, 64 B de distancias y unos 8 B de pertenencia, unos 200 B por vector, más la holgura de las páginas;
+  - la estimación a 10M, por cuenta.
+- **El tiempo de reabrir:** cerrar, abrir y esperar a que los pendientes lleguen a 0, es decir, el re-sanado completo del millón.
+- **Control, si es barato:** el insert de hoy, con búsqueda, sobre las mismas estructuras en RAM, con el sanado apagado (`POSTINGEDGE_BLOCK_HEAL=false`). Solo si el almacén de aristas en RAM queda debajo de los dos caminos. Si no, se dice.
+
+**Lo que espero** (*mío*):
+- **Qué desaparece:** por cada vector asentado, el sanado lee hoy 53.8 filas de aristas (581 KB), 51.5 de votos (532 KB), 129 de distancias (5 KB) y 2 de llegadas (63 KB). Son unos 1.18 MB leídos y descodificados por vector que pasan a RAM. Quedan la fila de miembros (53 KB) y los vectores exactos (274 KB).
+- **CPU por vector:** baja entre un 40 % y un 60 %, a unos 4–5.5 ms.
+- **Asentado:** entre 600 y 1 000 s. **No espero bajar de 322.7 s:** con 4 ms por vector y 10 núcleos, la cuenta da unos 400 s.
+- **Calidad:** igual que b) dentro de las bandas, porque el algoritmo no cambia.
+- **Heap:** unos 200 MB más a 1M, y unos 2 GB a 10M.
+- **Reabrir:** tanto como un asentado sin inserts, unos cientos de segundos.
+
+**Cómo lo leo** (*mío*):
+- **Prometedor** si se asienta por debajo de 1 000 s con la calidad dentro de las bandas.
+- **No vale** si la calidad se sale de las bandas, aunque gane en tiempo.
+- **Frente al criterio de 1.5 veces HFresh** se da la cifra, sin veredicto: un solo prototipo, una tirada.
+
+**Las reglas de siempre:**
+- cada defecto, con su test rojo;
+- nada cronometrado mientras un subagente compila;
+- **antes de lanzar la medida a 1M, que necesita la Mac quieta, se avisa al usuario.**
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
