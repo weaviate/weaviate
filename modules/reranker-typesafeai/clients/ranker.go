@@ -302,6 +302,10 @@ func (c *client) endpoint(ctx context.Context, classBaseURL string) (endpointURL
 	if err != nil {
 		return "", "", fmt.Errorf("TypeSafe AI base URL %q: %w", baseURL, err)
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, apiKeyHeader, endpointURL,
+		[]string{c.apiKey}, config.DefaultBaseURL); err != nil {
+		return "", "", err
+	}
 	return endpointURL, apiKey, nil
 }
 

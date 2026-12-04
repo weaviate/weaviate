@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -612,7 +613,7 @@ func TestRankSendsNothingForAClassBaseURLWithoutAScheme(t *testing.T) {
 	_, err := newTestClient(defaultFakeKey).Rank(context.Background(), churn, "text",
 		[]string{noRefund}, classConfig("api.openai.com", nil))
 
-	require.EqualError(t, err, `send OpenAI request: Post "api.openai.com/v1/decisions": unsupported protocol scheme ""`)
+	require.EqualError(t, err, "request URL is not a valid ASCII scheme://host[:port] URL; send the X-Openai-Api-Key header")
 }
 
 func TestRankReportsA401AndA403WithoutTheBody(t *testing.T) {
@@ -1021,6 +1022,7 @@ func TestRankCapsRequestsInFlightPerQuery(t *testing.T) {
 // document.
 func TestRankStartsNoMoreGoroutinesThanTheLimit(t *testing.T) {
 	slots, documents := _NUMCPU, 200
+	credentialtest.AllowBaseURL(t, "http://unused.invalid")
 	synctest.Test(t, func(t *testing.T) {
 		c := newTestClient(defaultFakeKey)
 		transport := &holdingTransport{release: make(chan struct{})}
@@ -1425,6 +1427,7 @@ func newFake(t *testing.T) *fakeOpenAI {
 	f.server.Start()
 	t.Cleanup(f.server.Close)
 	t.Cleanup(func() { close(f.closed) })
+	credentialtest.AllowBaseURL(t, f.server.URL)
 	return f
 }
 
