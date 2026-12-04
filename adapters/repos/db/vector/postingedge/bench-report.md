@@ -1485,6 +1485,30 @@ Y sobre #14013: «no lo traigas ahora; basta el test de que el volcado ocurre an
   - 96 dio el recall más bajo de lo esperado, 0.9891 contra 0.9895–0.9905;
   - 64 tarda lo esperado (390 s contra unos 400 s) y su recall queda en el borde bajo de lo esperado (0.988–0.990).
 
+### Corrección de la regla de efConstruction, por el usuario (17:5x; escrito a las 17:55)
+
+**La orden:** «Corrección a la regla de efConstruction, antes de leer la medida de 64. Mi enmienda pedía que 96 mejorara la calidad, y lo que había que comprobar era que no la empeorara. Vuelve a la regla original: vale el valor más bajo cuyas tiradas quedan todas dentro de las bandas del modo RAM (recall a ef 160, cargas a 0,95 y a 0,99). Con eso, 96 vale en sus dos tiradas. Si 64 también queda dentro, repítelo una vez antes de elegirlo. Si la repetición sigue dentro, se toma 64; si no, 96. Anota en el informe que el error de la regla fue mío. Las medidas del volcado van con el valor que salga.»
+
+**El usuario anota que el error de la regla fue suyo:** su enmienda de las 17:3x («si la repetición de 96 vuelve a quedar en 0,990 o más de recall») pedía que 96 mejorara la calidad, cuando había que comprobar que no la empeorara. La regla que vale es la original.
+
+**Cómo se lee «dentro de las bandas»,** como dice el usuario al dar 96 por buena en sus dos tiradas: **no peor que la banda.**
+- La primera tirada de 96 queda por debajo de la banda de cargas a 0.99 (69.36 frente a 73.13), y eso es mejor.
+- Todo lo demás de las dos tiradas cae dentro.
+
+**La regla aplicada:**
+
+| | recall a ef 160 (banda ≥ 0.98787) | cargas a 0.95 (≤ 19.70) | cargas a 0.99 (≤ 84.73) | ¿todas dentro? |
+|---|---:|---:|---:|---|
+| 96, 1.ª | 0.9903 | 18.26 | 69.36 (mejor que la banda) | sí |
+| 96, repetición | 0.9891 | 18.95 | 76.09 | sí |
+| **64** | **0.9876** | 18.84 | 82.82 | **no: el recall queda 0.00027 por debajo** |
+
+- **64 no queda dentro,** así que no se repite.
+- **Se toma 96.**
+- **Las medidas del volcado van con efConstruction 96.** El subagente hace los humos de su binario (m7) con `PE_EFC=96`.
+
+**Lo que cambia frente a lo anotado a las 17:51:** allí, con la regla enmendada, se quedaba 128. Con la original se toma 96. Las cifras de las cinco tiradas no cambian.
+
 ## La cola añadida por el usuario a las 17:4x (pre-registro, escrito a las 17:47, sin quitar nada de lo pre-registrado)
 
 **La orden:** «Añade a la cola, sin quitar nada de lo pre-registrado:
