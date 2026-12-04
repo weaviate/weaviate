@@ -262,7 +262,7 @@ func TestBM25FJourney(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	// Check basic search
@@ -539,7 +539,7 @@ func TestBM25FSingleProp(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 100, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	// Check boosted
@@ -600,7 +600,7 @@ func TestBM25FWithFilters(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 100, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -682,7 +682,7 @@ func TestBM25FWithFilters_ScoreIsIdenticalWithOrWithoutFilter(t *testing.T) {
 
 	props := SetupClassForFilterScoringTest(t, repo, schemaGetter, logger, 1.2, 0.75)
 
-	idx := repo.GetIndex("FilterClass")
+	idx := repo.GetIndex(context.Background(), "FilterClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -760,7 +760,7 @@ func TestBM25FDifferentParamsJourney(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 100, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	// Check boosted
@@ -853,7 +853,7 @@ func TestBM25F_DuplicatePropertyLastBoostWins(t *testing.T) {
 					[]float32{1, 3, 5, 0.4}, nil, nil, nil, 0))
 			}
 
-			idx := repo.GetIndex(schema.ClassName(class.Class))
+			idx := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 			require.NotNil(t, idx)
 
 			search := func(properties []string) ([]uint64, []float32) {
@@ -929,7 +929,7 @@ func TestBM25FCompare(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 100, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	shardNames, err := idx.schemaReader.Shards("MyClass")
@@ -1133,7 +1133,7 @@ func TestBM25F_ComplexDocuments(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	classNone, props := SetupClassDocuments(t, repo, schemaGetter, logger, 0.5, 0.75, "none")
-	idxNone := repo.GetIndex(schema.ClassName(classNone))
+	idxNone := repo.GetIndex(context.Background(), schema.ClassName(classNone))
 	require.NotNil(t, idxNone)
 
 	addit := additional.Properties{}
@@ -1167,7 +1167,7 @@ func TestBM25F_ComplexDocuments(t *testing.T) {
 		require.Nil(t, err)
 
 		classEn, properties := SetupClassDocuments(t, repo, schemaGetter, logger, 0.5, 0.75, "en")
-		idxEn := repo.GetIndex(schema.ClassName(classEn))
+		idxEn := repo.GetIndex(context.Background(), schema.ClassName(classEn))
 		require.NotNil(t, idxEn)
 		kwrStopwords := &searchparams.KeywordRanking{Type: "bm25", Query: "an example on losing the business"}
 		resStopwords, resScores, err := idxEn.objectSearch(context.TODO(), 10, nil, kwrStopwords, nil, nil, addit, nil, "", 0, properties)
@@ -1293,7 +1293,7 @@ func TestBM25F_SortMultiProp(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	className, props := MultiPropClass(t, repo, schemaGetter, logger, 0.5, 0.75)
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}

@@ -32,7 +32,7 @@ func (db *DB) DiversifyResults(ctx context.Context, selection *searchparams.Sele
 		return results, nil
 	}
 
-	idx := db.GetIndex(schema.ClassName(className))
+	idx := db.GetIndex(ctx, schema.ClassName(className))
 	if idx == nil {
 		return nil, fmt.Errorf("mmr: index for class %q not found", className)
 	}

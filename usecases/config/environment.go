@@ -72,8 +72,7 @@ const (
 
 	DefaultMaxShardingCount = 512
 
-	DefaultTransferInactivityTimeout = 5 * time.Minute
-	DefaultHaltForTransferTimeout    = time.Hour
+	DefaultHaltForTransferTimeout = time.Hour
 
 	DefaultTrackVectorDimensionsInterval = 5 * time.Minute
 
@@ -206,6 +205,8 @@ func FromEnv(config *Config) error {
 			minObjects, left)
 	}
 
+	config.IdleShardCollector = NewIdleShardCollector()
+
 	// Lazy load shard size threshold for auto-detection (in GB)
 	// Determines at what total shard size auto-detection enables lazy loading
 	if v := os.Getenv("LAZY_LOAD_SHARD_SIZE_THRESHOLD_GB"); v != "" {
@@ -223,16 +224,6 @@ func FromEnv(config *Config) error {
 
 	if entcfg.Enabled(os.Getenv("FORCE_FULL_REPLICAS_SEARCH")) {
 		config.ForceFullReplicasSearch = true
-	}
-
-	if v := os.Getenv("TRANSFER_INACTIVITY_TIMEOUT"); v != "" {
-		timeout, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("parse TRANSFER_INACTIVITY_TIMEOUT as duration: %w", err)
-		}
-		config.TransferInactivityTimeout = timeout
-	} else {
-		config.TransferInactivityTimeout = DefaultTransferInactivityTimeout
 	}
 
 	err := parsePositiveDuration(
@@ -518,7 +509,8 @@ func FromEnv(config *Config) error {
 		config.Authentication = DefaultAuthentication
 	}
 
-	if os.Getenv("PERSISTENCE_LSM_ACCESS_STRATEGY") == "pread" {
+	// pread is the default, mmap is opt-in
+	if os.Getenv("PERSISTENCE_LSM_ACCESS_STRATEGY") != "mmap" {
 		config.AvoidMmap = true
 	}
 
@@ -831,6 +823,13 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
+	if err := parser.ParseDynamicDurationWithValidation("BACKUP_DEDUPE_CONVERGENCE_TIMEOUT",
+		DefaultBackupDedupeConvergenceTimeout,
+		validateBackupDedupeConvergenceTimeout,
+		func(val *configRuntime.DynamicValue[time.Duration]) { config.Backup.DedupeConvergenceTimeout = val }); err != nil {
+		return err
+	}
+
 	if entcfg.Enabled(os.Getenv("BACKUP_SKIP_ACCESS_CHECK")) {
 		config.Backup.SkipAccessCheck = true
 	}
@@ -858,6 +857,18 @@ func FromEnv(config *Config) error {
 	} else {
 		config.QueryMaximumResults = DefaultQueryMaximumResults
 	}
+
+	// caps for per-request ef and search probe; file values are already set
+	maxSearchEF, err := resolveSearchCap("HNSW_MAX_SEARCH_EF", config.HNSWMaxSearchEF, DefaultHNSWMaxSearchEF)
+	if err != nil {
+		return err
+	}
+	config.HNSWMaxSearchEF = maxSearchEF
+	maxSearchProbe, err := resolveSearchCap("HFRESH_MAX_SEARCH_PROBE", config.HFreshMaxSearchProbe, DefaultHFreshMaxSearchProbe)
+	if err != nil {
+		return err
+	}
+	config.HFreshMaxSearchProbe = maxSearchProbe
 
 	if v := os.Getenv("QUERY_HYBRID_MAXIMUM_RESULTS"); v != "" {
 		asInt, err := strconv.Atoi(v)
@@ -1102,6 +1113,9 @@ func FromEnv(config *Config) error {
 	}
 
 	config.DisableGraphQL = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_GRAPHQL")))
+	config.DisableObjectIDEndpointsWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECT_ID_ENDPOINTS_WITHOUT_CLASS")))
+	config.DisableObjectsListWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECTS_LIST_WITHOUT_CLASS")))
+	config.DisableMultiTargetReferencesWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS")))
 	licenseState, err := resolveLicenseState()
 	if err != nil {
 		return err
@@ -1150,6 +1164,7 @@ func FromEnv(config *Config) error {
 	}
 
 	config.Replication.AsyncReplicationDisabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_DISABLED")))
+	config.Replication.AsyncReplicationInMaintenanceEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_IN_MAINTENANCE_ENABLED")))
 
 	if v := os.Getenv("REPLICA_MOVEMENT_ENABLED"); v != "" {
 		config.ReplicaMovementEnabled = entcfg.Enabled(v)
@@ -1375,6 +1390,10 @@ func FromEnv(config *Config) error {
 		config.DisableTelemetry = true
 	}
 
+	if v := os.Getenv("REDACT_INTERNALS"); v != "" {
+		config.RedactInternals = entcfg.Enabled(v)
+	}
+
 	// Telemetry URL override (useful for local development with telemetry dashboard)
 	if v := os.Getenv("TELEMETRY_URL"); v != "" {
 		config.TelemetryURL = v
@@ -1542,9 +1561,6 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
-	// 0 = clean completed tasks on the next tick. Unsafe until the cluster is
-	// fully on the stamp version: a pre-stamp node still derives blockmax truth
-	// from the FINISHED task list, which GCing strands on a cold/unloaded shard.
 	if err = parseIntVerify(
 		"DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS",
 		int(DefaultDistributedTasksCompletedTaskTTL.Hours()),
@@ -2060,7 +2076,10 @@ func parseFloatVerify(envName string, defaultValue float64, cb func(val float64)
 }
 
 const (
-	DefaultQueryMaximumResults       = int64(10000)
+	DefaultQueryMaximumResults = int64(10000)
+	// caps for per-request ef / searchProbe, independent of QUERY_MAXIMUM_RESULTS
+	DefaultHNSWMaxSearchEF           = int64(10000)
+	DefaultHFreshMaxSearchProbe      = int64(10000)
 	DefaultQueryHybridMaximumResults = int64(100)
 	DefaultQueryBoostDepth           = 100
 	// DefaultQueryNestedCrossReferenceLimit describes the max number of nested crossrefs returned for a query
@@ -2255,6 +2274,7 @@ func parseClusterConfig() (cluster.Config, error) {
 		BasicAuth: cluster.BasicAuth{
 			Username: basicAuthUsername,
 			Password: basicAuthPassword,
+			SendOnly: entcfg.Enabled(os.Getenv("CLUSTER_BASIC_AUTH_SEND_ONLY")),
 		},
 	}
 
@@ -2636,4 +2656,43 @@ func validateBackupGCSConnPool(val int, setting string) error {
 		return fmt.Errorf("%s must be an integer between 1 and %d. Got: %v", setting, MaxBackupGCSGRPCConnPool, val)
 	}
 	return nil
+}
+
+func validateBackupDedupeConvergenceTimeout(val time.Duration) error {
+	if val < MinBackupDedupeConvergenceTimeout || val > MaxBackupDedupeConvergenceTimeout {
+		return fmt.Errorf("duration between %s and %s expected, got %s", MinBackupDedupeConvergenceTimeout, MaxBackupDedupeConvergenceTimeout, val)
+	}
+	return nil
+}
+
+// SearchCapOrDefault returns v, or def when v was never resolved.
+func SearchCapOrDefault(v, def int64) int64 {
+	if v <= 0 {
+		return def
+	}
+	return v
+}
+
+// resolveSearchCap resolves env var, then config file, then def; 0 falls through.
+func resolveSearchCap(envName string, fileValue, def int64) (int64, error) {
+	if fileValue < 0 {
+		return 0, fmt.Errorf("%s must not be negative in the config file", strings.ToLower(envName))
+	}
+	resolved := fileValue
+	if resolved <= 0 {
+		resolved = def
+	}
+	if v := os.Getenv(envName); v != "" {
+		asInt, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s as int: %w", envName, err)
+		}
+		if asInt < 0 {
+			return 0, fmt.Errorf("%s must not be negative", envName)
+		}
+		if asInt > 0 {
+			resolved = int64(asInt)
+		}
+	}
+	return resolved, nil
 }

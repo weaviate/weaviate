@@ -289,7 +289,7 @@ func TestShard_DebugResetVectorIndex(t *testing.T) {
 
 	// the reset rebuilt at the recorded ID: record ready, storage present
 	s := underlyingShard(t, shd)
-	rec, ok, err := s.mapping.Get("")
+	rec, ok, err := recordsOf(s).Get("")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, recorded(s, "", "main", "ready"), rec)
@@ -297,6 +297,28 @@ func TestShard_DebugResetVectorIndex(t *testing.T) {
 
 	require.Nil(t, idx.drop())
 	require.Nil(t, os.RemoveAll(idx.Config.RootPath))
+}
+
+// A debug reset that fails once it dropped the index leaves the record
+// creating, which the next load builds again.
+func TestShard_DebugResetVectorIndex_FailedRebuildLeavesCreating(t *testing.T) {
+	ctx := testCtx()
+	shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: "TestClass"}, hnsw.UserConfig{}, false, true)
+	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": hnsw.UserConfig{}}))
+	s := underlyingShard(t, shd)
+	want, _, err := recordsOf(s).Get("added")
+	require.NoError(t, err)
+	want.State = "creating"
+
+	idx.vectorIndexUserConfigLock.Lock()
+	idx.vectorIndexUserConfigs["added"] = hnsw.UserConfig{Distance: "bogus"}
+	idx.vectorIndexUserConfigLock.Unlock()
+	require.ErrorContains(t, shd.DebugResetVectorIndex(ctx, "added"), "bogus")
+
+	rec, ok, err := recordsOf(s).Get("added")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, want, rec)
 }
 
 // A vector added on a running shard is recorded, so the reset finds its
@@ -311,16 +333,22 @@ func TestShard_DebugResetVectorIndex_AddedVector(t *testing.T) {
 
 	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": hnsw.UserConfig{}}))
 	s := underlyingShard(t, shd)
-	before, ok, err := s.mapping.Get("added")
+	want, ok, err := recordsOf(s).Get("added")
 	require.NoError(t, err)
 	require.True(t, ok)
+
+	// the record holds the config the new index is built with, not the old one's
+	updated := hnsw.UserConfig{EF: 42}
+	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": updated}))
+	require.NotEqual(t, updated, want.Config)
+	want.Config = updated
 
 	require.NoError(t, shd.DebugResetVectorIndex(ctx, "added"))
 
-	after, ok, err := s.mapping.Get("added")
+	after, ok, err := recordsOf(s).Get("added")
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, before, after)
+	assert.Equal(t, want, after)
 	assert.True(t, storageExistsFor(t, s, after))
 
 	// a vector without a record cannot be reset
@@ -779,6 +807,56 @@ func TestShard_TombstoneCleanupInterval_NamedVector(t *testing.T) {
 		"tombstones did not drain: %d remaining", numTombstones())
 }
 
+func TestShard_PutObject_RemovesOldDocIDFromMissingNamedVector(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  schemaConfig.VectorIndexConfig
+	}{
+		{name: "hnsw", cfg: hnsw.UserConfig{}},
+		{name: "flat", cfg: flat.UserConfig{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			className := "TestClass"
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: className},
+				hnsw.UserConfig{}, false, false,
+				func(i *Index) {
+					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
+						"kept":    tt.cfg,
+						"removed": tt.cfg,
+					}
+				},
+			)
+			defer func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			}()
+
+			obj := testObject(className)
+			obj.Vectors = map[string][]float32{"kept": {1, 2, 3}, "removed": {4, 5, 6}}
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			next := testObject(className)
+			next.Object.ID = obj.ID()
+			next.Vectors = map[string][]float32{"kept": {1, 2, 4}}
+			require.NoError(t, shd.PutObject(ctx, next))
+			cur, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			require.NotEqual(t, prev.DocID, cur.DocID)
+
+			kept, _ := getVectorIndexAndQueue(t, shd, "kept")
+			removed, _ := getVectorIndexAndQueue(t, shd, "removed")
+			assert.True(t, kept.ContainsDoc(cur.DocID))
+			assert.False(t, kept.ContainsDoc(prev.DocID))
+			assert.False(t, removed.ContainsDoc(prev.DocID))
+			assert.False(t, removed.ContainsDoc(cur.DocID))
+		})
+	}
+}
+
 // A vector payload whose shape does not match the target's index must be
 // refused before anything is written, never panic or fail later in indexing.
 // Flat, dynamic and hfresh never take multi-vectors; hnsw only takes the kind
@@ -830,12 +908,12 @@ func TestShard_MultiVectorOnIndexWithoutMultiSupport(t *testing.T) {
 		},
 		"search": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {
 			_, _, err := shd.ObjectVectorSearch(ctx, []models.Vector{payload}, []string{"foo"}, 0, 10,
-				nil, nil, nil, additional.Properties{}, nil, nil)
+				nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			return err
 		},
 		"search by distance": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {
 			_, _, err := shd.ObjectVectorSearch(ctx, []models.Vector{payload}, []string{"foo"}, 0.5, -1,
-				nil, nil, nil, additional.Properties{}, nil, nil)
+				nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			return err
 		},
 		"distance for query": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {

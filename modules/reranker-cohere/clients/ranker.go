@@ -55,7 +55,7 @@ func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *clien
 	}
 }
 
-func (c *client) Rank(ctx context.Context, query string, documents []string,
+func (c *client) Rank(ctx context.Context, query, property string, documents []string,
 	cfg moduletools.ClassConfig,
 ) (*ent.RankResult, error) {
 	eg := enterrors.NewErrorGroupWrapper(c.logger)
@@ -203,7 +203,7 @@ func (c *client) getApiKey(ctx context.Context) (string, error) {
 }
 
 func (c *client) getCohereUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Cohere-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Cohere-Baseurl", "", baseURL, "X-Cohere-Api-Key")
 	if err != nil {
 		return "", err
 	}

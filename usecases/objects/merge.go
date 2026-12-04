@@ -29,6 +29,8 @@ import (
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/objects/validation"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 )
 
 type MergeDocument struct {
@@ -94,6 +96,9 @@ func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
 		return &Error{"repo.object", StatusInternalServerError, err}
 	}
 
+	if err := m.checkExactClass(cls); err != nil {
+		return &Error{"not found", StatusNotFound, err}
+	}
 	obj, err := m.vectorRepo.Object(ctx, cls, id, nil, additional.Properties{}, repl, updates.Tenant)
 	if err != nil {
 		switch {
@@ -114,12 +119,15 @@ func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
 		return &Error{"not found", StatusNotFound, err}
 	}
 
-	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, false, fetchedClass, updates)
+	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, m.authorizer, false, fetchedClass, updates)
 	if err != nil {
-		// Extending the collection needs its own permission; reporting a denial
-		// as invalid input would hide the missing grant behind a 422.
+		// Extending the collection needs its own permission. Authorization
+		// failures must retain their status instead of becoming invalid input.
 		if errors.As(err, &authzerrs.Forbidden{}) {
 			return &Error{err.Error(), StatusForbidden, err}
+		}
+		if isAutoSchemaAuthorizationError(err) {
+			return &Error{"auto-schema authorization", StatusInternalServerError, err}
 		}
 		return &Error{"bad request", StatusBadRequest, NewErrInvalidUserInput("invalid object: %v", err)}
 	}
@@ -136,6 +144,15 @@ func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
 
 	prevObj := obj.Object()
 	if err := m.validateObjectAndNormalizeNames(ctx, principal, repl, updates, prevObj, fetchedClass); err != nil {
+		if errors.As(err, &authzerrs.Forbidden{}) {
+			return &Error{err.Error(), StatusForbidden, err}
+		}
+		if validation.IsReferenceAuthorizationError(err) {
+			return &Error{"validate object", StatusInternalServerError, err}
+		}
+		if errors.Is(err, replicaerrors.ErrReplicas) {
+			return &Error{"validate object", StatusInternalServerError, err}
+		}
 		return &Error{"bad request", StatusBadRequest, err}
 	}
 
@@ -250,7 +267,7 @@ func (m *Manager) mergeObjectSchemaAndVectorize(ctx context.Context, prevPropsSc
 	// Note: vector could be a nil vector in case a vectorizer is configured,
 	// then the vectorizer will set it
 	obj := &models.Object{Class: class.Class, Properties: mergedProps, Vector: vector, Vectors: vectors, ID: id, Tenant: tenant}
-	if err := m.modulesProvider.UpdateVector(ctx, obj, class, m.findObject, m.logger); err != nil {
+	if err := m.modulesProvider.UpdateVector(ctx, obj, class, findObjectFor(m.vectorRepo, m.qualifier, class.Class), m.logger); err != nil {
 		return nil, err
 	}
 

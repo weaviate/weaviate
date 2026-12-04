@@ -58,6 +58,7 @@ function main() {
   run_acceptance_reindex_multinode_restart_b=false
   run_acceptance_reindex_multinode_scale=false
   run_acceptance_reindex_multinode_changetok=false
+  run_acceptance_reindex_multinode_postops=false
   run_acceptance_reindex_singlenode_a=false
   run_acceptance_reindex_singlenode_b=false
   run_acceptance_reindex_concurrent=false
@@ -78,6 +79,7 @@ function main() {
   run_acceptance_self_recovery=false
   run_acceptance_self_recovery_lazy=false
   run_acceptance_self_recovery_intact=false
+  run_acceptance_backup_crafted_archive=false
 
   while [[ "$#" -gt 0 ]]; do
       case $1 in
@@ -136,6 +138,7 @@ function main() {
           --acceptance-reindex-multinode-restart-b|-armrb) run_all_tests=false; run_acceptance_reindex_multinode_restart_b=true;;
           --acceptance-reindex-multinode-scale|-arms) run_all_tests=false; run_acceptance_reindex_multinode_scale=true;;
           --acceptance-reindex-multinode-changetok|-armct) run_all_tests=false; run_acceptance_reindex_multinode_changetok=true;;
+          --acceptance-reindex-multinode-postops|-armpo) run_all_tests=false; run_acceptance_reindex_multinode_postops=true;;
           --acceptance-reindex-singlenode-a|-arsa) run_all_tests=false; run_acceptance_reindex_singlenode_a=true;;
           --acceptance-reindex-singlenode-b|-arsb) run_all_tests=false; run_acceptance_reindex_singlenode_b=true;;
           --acceptance-reindex-concurrent|-arc) run_all_tests=false; run_acceptance_reindex_concurrent=true;;
@@ -156,6 +159,7 @@ function main() {
           --acceptance-self-recovery|-asr) run_all_tests=false; run_acceptance_self_recovery=true;;
           --acceptance-self-recovery-lazy|-asrl) run_all_tests=false; run_acceptance_self_recovery_lazy=true;;
           --acceptance-self-recovery-intact|-asri) run_all_tests=false; run_acceptance_self_recovery_intact=true;;
+          --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
           --help|-h) printf '%s\n' \
@@ -206,6 +210,7 @@ function main() {
               "--acceptance-reindex-multinode-restart-b | -armrb"\
               "--acceptance-reindex-multinode-scale | -arms"\
               "--acceptance-reindex-multinode-changetok | -armct"\
+              "--acceptance-reindex-multinode-postops | -armpo"\
               "--acceptance-reindex-singlenode-a | -arsa"\
               "--acceptance-reindex-singlenode-b | -arsb"\
               "--acceptance-reindex-concurrent | -arc"\
@@ -219,6 +224,7 @@ function main() {
               "--acceptance-self-recovery | -asr"\
               "--acceptance-self-recovery-lazy | -asrl"\
               "--acceptance-self-recovery-intact | -asri"\
+              "--acceptance-backup-crafted-archive | -abca"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
               "--benchmark-only | -b" \
@@ -323,11 +329,9 @@ function main() {
 
   if $run_acceptance_only_python_namespaces
   then
-    # Dedicated 3-node namespaces-enabled cluster on ports 8190/8191/8192
-    # (HTTP) + 50190/50191/50192 (gRPC). Kept separate from the standard
-    # docker-compose-test.yml flow because NAMESPACES_ENABLED forces
-    # DISABLE_GRAPHQL=true and REPLICATION_MAXIMUM_FACTOR=1, which the rest
-    # of the python suite isn't built to assume.
+    # docker-compose-namespaces-test.yml runs its own 3-node cluster, apart from
+    # docker-compose-test.yml, because NAMESPACES_ENABLED forces DISABLE_GRAPHQL=true,
+    # which the rest of the python suite is not built to assume.
     echo_green "acceptance — python-namespaces: building weaviate/test-server image..."
     GIT_REVISION=$(git rev-parse --short HEAD)
     GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
@@ -340,8 +344,7 @@ function main() {
     docker compose -f docker-compose-namespaces-test.yml up -d
 
     # Poll each node's /v1/.well-known/ready. RAFT bootstrap waits on all
-    # three nodes (REPLICATION_MAXIMUM_FACTOR=1 still requires the cluster
-    # to be quorate at start), so give each a generous window.
+    # three nodes, so give each a generous window.
     for port in 8190 8191 8192; do
       echo_green "acceptance — python-namespaces: waiting for node on :$port..."
       ready=false
@@ -431,7 +434,7 @@ function main() {
   fi
 
   if $run_acceptance_reindex_multinode; then
-    echo "running reindex multinode acceptance tests (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok sub-shards)"
+    echo "running reindex multinode acceptance tests (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok/-postops sub-shards)"
     run_acceptance_reindex_multinode
   fi
 
@@ -463,6 +466,11 @@ function main() {
   if $run_acceptance_reindex_multinode_changetok; then
     echo "running reindex multinode change-tokenization acceptance tests"
     run_acceptance_reindex_multinode_changetok
+  fi
+
+  if $run_acceptance_reindex_multinode_postops; then
+    echo "running reindex multinode post-migration backup/replication acceptance tests"
+    run_acceptance_reindex_multinode_postops
   fi
 
   if $run_acceptance_reindex_singlenode_a; then
@@ -563,6 +571,11 @@ function main() {
   if $run_acceptance_self_recovery_intact || $run_acceptance_tests || $run_all_tests; then
     echo "running self-recovery intact-node acceptance tests"
     run_acceptance_self_recovery_intact
+  fi
+
+  if $run_acceptance_backup_crafted_archive; then
+    echo "running crafted backup archive acceptance tests"
+    run_acceptance_backup_crafted_archive
   fi
   echo "Done!"
 }
@@ -767,6 +780,7 @@ function get_fast_acceptance_packages() {
     | grep -v 'test/acceptance/reindex_backup' \
     | grep -v 'test/acceptance/backups' \
     | grep -v 'test/acceptance/backup_dedupe_replicas' \
+    | grep -v 'test/acceptance/backup_crafted_archive' \
     | grep -v 'test/acceptance/distributed_tasks' \
     | grep -v 'test/acceptance/drop_vector_index' \
     | grep -v 'test/acceptance/selfrecovery' \
@@ -862,7 +876,7 @@ function get_aof_group() {
     2) echo "test/acceptance/schema test/acceptance/cluster_api_auth test/acceptance/batch_request_endpoints" ;;
     3) echo "test/acceptance/grpc" ;;
     4) echo "test/acceptance/alter_schema test/acceptance/vector_index_restrictions" ;;
-    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups" ;;
+    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups test/acceptance/backup_crafted_archive" ;;
     *) echo "" ;;
   esac
 }
@@ -989,7 +1003,7 @@ function run_acceptance_recovery() {
 
 function run_acceptance_reindex_multinode() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok sub-shards)"
+  echo_green "acceptance — reindex-multinode (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok/-postops sub-shards)"
   # The reindex_multinode package is partitioned across 6 CI shards to
   # keep each shard's wall-clock under ~10 min for fast PR feedback.
   # This "catch-all" shard runs only tests NOT claimed by a
@@ -1014,11 +1028,12 @@ function run_acceptance_reindex_multinode() {
   #                 TestMultiNode_BackToBackChangeTokenization_* +
   #                 TestLiveQueriesDuringChangeTokenization +
   #                 TestPartialResultsDuringChangeTokenization
+  #   -postops    : TestMultiNode_PostMigrationOps
   #
   # IMPORTANT: when adding a new sub-shard, also add its top-level test
   # prefixes to the SKIP regex below to prevent the catch-all from
   # double-running the same tests.
-  AOF_GROUP_SKIP='TestMultiNode_ChangeTokenization_AJ_|TestMultiNode_RestartMatrix|TestMultiNode_(Rolling|Graceful|Crash|MajorityCrash|UngracefulStop|PostRestartMigration)|TestMultiNode_(HappyPath|QueryConsistencyDuringReindex|ConcurrentDifferentMigrations|EnableRangeable_|RepeatedParallelMigrationJourney|PostRestartReapplyMigrations)|TestMultiNode_ChangeTokenization_|TestMultiNode_BackToBackChangeTokenization|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization' \
+  AOF_GROUP_SKIP='TestMultiNode_ChangeTokenization_AJ_|TestMultiNode_RestartMatrix|TestMultiNode_(Rolling|Graceful|Crash|MajorityCrash|UngracefulStop|PostRestartMigration)|TestMultiNode_(HappyPath|QueryConsistencyDuringReindex|ConcurrentDifferentMigrations|EnableRangeable_|RepeatedParallelMigrationJourney|PostRestartReapplyMigrations)|TestMultiNode_ChangeTokenization_|TestMultiNode_BackToBackChangeTokenization|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization|TestMultiNode_PostMigrationOps' \
     run_aof_group "reindex-multinode" test/acceptance/reindex_multinode
 }
 
@@ -1121,6 +1136,16 @@ function run_acceptance_reindex_multinode_changetok() {
   # (~1m45s margin under the ~10m budget).
   AOF_GROUP_RUN='TestMultiNode_ChangeTokenization_(RestartThenRoundTrip|MTRoundTrip|ConcurrentDifferentProps|RoundTrip)|TestMultiNode_BackToBackChangeTokenization|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization' \
     run_aof_group "reindex-multinode-changetok" test/acceptance/reindex_multinode
+}
+
+function run_acceptance_reindex_multinode_postops() {
+  build_weaviate_test_image
+  echo_green "acceptance — reindex-multinode-postops"
+  # Backup/restore and replica MOVE/COPY right after a reindex finishes, with
+  # and without a restart in between. Its own shard: nine cases with two to
+  # three node restarts each would push any existing shard over budget.
+  AOF_GROUP_RUN='TestMultiNode_PostMigrationOps' \
+    run_aof_group "reindex-multinode-postops" test/acceptance/reindex_multinode
 }
 
 function run_acceptance_reindex_multinode_aj() {
@@ -1334,6 +1359,13 @@ function run_acceptance_backup_dedupe_misc() {
   echo_green "acceptance — backup-dedupe-misc"
   AOF_GROUP_SKIP='^(TestBackupDedupeReplicas|TestBackupCrossVersionRestore|TestBackupDedupeRestoreWithoutLicense|TestBackupDedupeIncremental)$' \
     run_aof_group "backup-dedupe-misc" test/acceptance/backup_dedupe_replicas
+}
+
+function run_acceptance_backup_crafted_archive() {
+  build_weaviate_test_image
+  echo_green "acceptance — backup-crafted-archive"
+  run_aof_group "backup-crafted-archive" \
+    test/acceptance/backup_crafted_archive
 }
 
 # get_fast_go_client_packages returns a list of fast go client test packages.

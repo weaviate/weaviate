@@ -52,7 +52,7 @@ func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *clien
 	}
 }
 
-func (c *client) Rank(ctx context.Context, query string, documents []string,
+func (c *client) Rank(ctx context.Context, query, property string, documents []string,
 	cfg moduletools.ClassConfig,
 ) (*ent.RankResult, error) {
 	eg := enterrors.NewErrorGroupWrapper(c.logger)
@@ -183,7 +183,7 @@ func (c *client) chunkDocuments(documents []string, chunkSize int) [][]string {
 }
 
 func (c *client) getNvidiaUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Nvidia-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Nvidia-Baseurl", "", baseURL, "X-Nvidia-Api-Key")
 	if err != nil {
 		return "", err
 	}

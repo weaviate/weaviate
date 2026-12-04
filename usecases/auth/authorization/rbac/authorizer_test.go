@@ -32,7 +32,9 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	authzErrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func TestAuthorize(t *testing.T) {
@@ -928,8 +930,9 @@ func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
 	logger, hook := test.NewNullLogger()
 	m, err := setupTestManager(t, logger)
 	require.NoError(t, err)
-	// The authz API refuses this row, which conv stores for "[[:alpha:]]".
-	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/[[:Alpha:]]+", authorization.READ, authorization.AliasesDomain)
+	// The authz API never stores a verb that does not compile, and casbin's
+	// regexMatch panics on one.
+	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/.*", "(", authorization.AliasesDomain)
 	require.NoError(t, err)
 	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"bad"}))
 	principal := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
@@ -1326,6 +1329,83 @@ func TestAuthorize_DenialKeepsGroupGrants(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, granted, allowed)
 			assert.Equal(t, tt.groups, principal.Groups)
+		})
+	}
+}
+
+// TestTenantGrantDoesNotReachCollection checks that a tenant grant whose
+// pattern also matches the collection-level "#" updates and deletes tenants,
+// never the collection itself, for global and namespace-confined callers.
+func TestTenantGrantDoesNotReachCollection(t *testing.T) {
+	for _, tc := range []struct{ tenantPattern, tenant string }{
+		{"*", "t1"}, {".+", "t1"}, {".", "a"}, {"(.*)", "t1"}, {`\x23|t1`, "t1"},
+	} {
+		for _, namespace := range []string{"", "customer1"} {
+			t.Run(tc.tenantPattern+"/namespace="+namespace, func(t *testing.T) {
+				logger, _ := test.NewNullLogger()
+				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger)
+				require.NoError(t, err)
+				var perms []*models.Permission
+				for _, action := range []string{authorization.UpdateTenants, authorization.DeleteTenants} {
+					perms = append(perms, &models.Permission{
+						Action:  authorization.String(action),
+						Tenants: &models.PermissionTenants{Collection: authorization.String("Movies"), Tenant: authorization.String(tc.tenantPattern)},
+					})
+				}
+				policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String("tenant-admin"), Permissions: perms})
+				require.NoError(t, err)
+				require.NoError(t, m.CreateRolesPermissions(policies))
+				require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"tenant-admin"}))
+				alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: namespace}
+				collection := namespacing.QualifiedName(namespace, "Movies")
+				ctx := context.Background()
+
+				for _, verb := range []string{authorization.UPDATE, authorization.DELETE} {
+					require.NoError(t, m.Authorize(ctx, alice, verb, authorization.ShardsMetadata(collection, tc.tenant)...))
+					require.Error(t, m.Authorize(ctx, alice, verb, authorization.CollectionsMetadata(collection)...))
+				}
+			})
+		}
+	}
+}
+
+// TestAuthorizeRefusesNUL pins that a NUL from a request never reaches the
+// matcher, where it would mark the request as a granted pattern.
+func TestAuthorizeRefusesNUL(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	m, err := setupTestManager(t, logger)
+	require.NoError(t, err)
+	policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String("bob-reader"), Permissions: []*models.Permission{{
+		Action: authorization.String(authorization.ReadUsers), Users: &models.PermissionUsers{Users: authorization.String("bob")},
+	}}})
+	require.NoError(t, err)
+	require.NoError(t, m.CreateRolesPermissions(policies))
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"bob-reader"}))
+	alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	ctx := context.Background()
+
+	require.NoError(t, m.Authorize(ctx, alice, authorization.READ, "users/bob"))
+	forged := "users/bob" + coverSuffix
+	require.Error(t, m.Authorize(ctx, alice, authorization.READ, forged))
+	got, err := m.FilterAuthorizedResources(ctx, alice, authorization.READ, "users/bob", forged)
+	require.NoError(t, err)
+	require.Equal(t, []string{"users/bob"}, got)
+}
+
+// TestNamespacedAdminCoversBuiltInRoles pins that a namespaced admin holds
+// every permission of the built-in roles it may see and assign, mcp included.
+func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {
+	for _, role := range []string{authorization.Viewer, authorization.Admin} {
+		t.Run(role, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+			require.NoError(t, err)
+			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{authorization.Admin}))
+			alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: "customer1"}
+
+			policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String(role), Permissions: authorization.BuiltInPermissionsFor(true)[role]})
+			require.NoError(t, err)
+			require.NoError(t, rolevisibility.AuthorizePolicies(context.Background(), m, alice, "customer1", policies[role]))
 		})
 	}
 }

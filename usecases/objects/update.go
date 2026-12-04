@@ -27,6 +27,8 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/objects/validation"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 )
 
 // UpdateObject updates object of class.
@@ -87,16 +89,19 @@ func (m *Manager) updateObjectToConnectorAndSchema(ctx context.Context,
 		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", maxSchemaVersion, err)
 	}
 
+	if err := m.checkExactClass(className); err != nil {
+		return nil, err
+	}
 	obj, err := m.getObjectFromRepo(ctx, className, id, additional.Properties{}, repl, updates.Tenant)
 	if err != nil {
 		return nil, err
 	}
 
-	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, false, fetchedClasses, updates)
+	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, m.authorizer, false, fetchedClasses, updates)
 	if err != nil {
-		// Extending the collection needs its own permission; reporting a denial
-		// as invalid input would hide the missing grant behind a 422.
-		if errors.As(err, &authzerrs.Forbidden{}) {
+		// Extending the collection needs its own permission. Authorization
+		// failures must retain their status instead of becoming invalid input.
+		if errors.As(err, &authzerrs.Forbidden{}) || isAutoSchemaAuthorizationError(err) {
 			return nil, err
 		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)
@@ -114,6 +119,15 @@ func (m *Manager) updateObjectToConnectorAndSchema(ctx context.Context,
 	prevObj := obj.Object()
 	err = m.validateObjectAndNormalizeNames(ctx, principal, repl, updates, prevObj, fetchedClasses)
 	if err != nil {
+		if errors.As(err, &authzerrs.Forbidden{}) {
+			return nil, err
+		}
+		if validation.IsReferenceAuthorizationError(err) {
+			return nil, NewErrInternal("validate object: %w", err)
+		}
+		if errors.Is(err, replicaerrors.ErrReplicas) {
+			return nil, NewErrInternal("validate object: %w", err)
+		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)
 	}
 
@@ -124,7 +138,7 @@ func (m *Manager) updateObjectToConnectorAndSchema(ctx context.Context,
 	updates.CreationTimeUnix = obj.Created
 	updates.LastUpdateTimeUnix = m.timeSource.Now()
 
-	err = m.modulesProvider.UpdateVector(ctx, updates, class, m.findObject, m.logger)
+	err = m.modulesProvider.UpdateVector(ctx, updates, class, findObjectFor(m.vectorRepo, m.qualifier, class.Class), m.logger)
 	if err != nil {
 		return nil, NewErrInternal("update object: %w", err)
 	}

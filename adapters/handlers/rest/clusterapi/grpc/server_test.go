@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -68,11 +69,16 @@ func Test_ServerReplicationService(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name string
-		auth bool
+		name                string
+		auth                bool
+		sendOnly            bool
+		clientNoCreds       bool
+		wantUnauthenticated bool
 	}{
 		{name: "no auth"},
 		{name: "with auth", auth: true},
+		{name: "send only, client without creds", auth: true, sendOnly: true, clientNoCreds: true},
+		{name: "verify, client without creds", auth: true, clientNoCreds: true, wantUnauthenticated: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			grpcDialOpts := []grpcext.DialOption{grpcext.WithTransportCredentials(insecure.NewCredentials())}
@@ -84,12 +90,15 @@ func Test_ServerReplicationService(t *testing.T) {
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Password = pass
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Username = user
 
-				authHeader := grpcconn.BasicAuthHeader(user, pass)
-				grpcDialOpts = append(grpcDialOpts, grpcext.WithChainUnaryInterceptor(grpcconn.BasicAuthUnaryInterceptor(authHeader)))
+				if !tt.clientNoCreds {
+					authHeader := grpcconn.BasicAuthHeader(user, pass)
+					grpcDialOpts = append(grpcDialOpts, grpcext.WithChainUnaryInterceptor(grpcconn.BasicAuthUnaryInterceptor(authHeader)))
+				}
 			} else {
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Password = ""
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Username = ""
 			}
+			state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.SendOnly = tt.sendOnly
 
 			mockReplicator := types.NewMockReplicator(t)
 
@@ -107,15 +116,25 @@ func Test_ServerReplicationService(t *testing.T) {
 			go s.Serve()
 			defer s.Close(ctx)
 
+			if tt.wantUnauthenticated {
+				// bound the call: if the server wrongly accepts it, the test fails
+				// fast instead of waiting for the client's own query timeout
+				callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer callCancel()
+				_, err := client.DigestObjects(callCtx, host, "C", "S", []strfmt.UUID{"id1"}, 9, 0)
+				require.Equal(t, codes.Unauthenticated, status.Code(err))
+				return
+			}
+
 			t.Run("DigestObjects", func(t *testing.T) {
 				c := "C"
 				s := "S"
 				ids := []strfmt.UUID{"id1", "id2"}
-				mockReplicator.EXPECT().DigestObjects(mock.Anything, c, s, ids).Return([]routerTypes.RepairResponse{
+				mockReplicator.EXPECT().DigestObjects(mock.Anything, c, s, ids, mock.Anything).Return([]routerTypes.RepairResponse{
 					{ID: "id1"},
 					{ID: "id2"},
 				}, nil)
-				resp, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+				resp, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, "id1", resp[0].ID)
@@ -130,11 +149,11 @@ func Test_ServerReplicationService(t *testing.T) {
 				initialUUID := strfmt.UUID(id1.String())
 				finalUUID := strfmt.UUID(id2.String())
 				limit := 10
-				mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, c, s, initialUUID, finalUUID, limit).Return([]routerTypes.RepairDigest{
+				mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, c, s, initialUUID, finalUUID, limit, mock.Anything).Return([]routerTypes.RepairDigest{
 					{ID: id1, UpdateTime: 1},
 					{ID: id2, UpdateTime: 2},
 				}, nil)
-				resp, err := client.DigestObjectsInRange(context.Background(), host, c, s, initialUUID, finalUUID, limit)
+				resp, err := client.DigestObjectsInRange(context.Background(), host, c, s, initialUUID, finalUUID, limit, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, id1, resp[0].ID)
@@ -161,7 +180,7 @@ func Test_ServerReplicationService(t *testing.T) {
 				c := "C"
 				s := "S"
 				limit := 10
-				mockReplicator.EXPECT().FindUUIDs(mock.Anything, c, s, (*filters.LocalFilter)(nil), limit).Return([]strfmt.UUID{"uuid1", "uuid2"}, nil)
+				mockReplicator.EXPECT().FindUUIDs(mock.Anything, c, s, (*filters.LocalFilter)(nil), limit).Return([]strfmt.UUID{"uuid1", "uuid2"}, nil).Once()
 				resp, err := client.FindUUIDs(context.Background(), host, c, s, nil, limit)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
@@ -190,10 +209,30 @@ func Test_ServerReplicationService(t *testing.T) {
 				deletionTime := time.UnixMilli(1234567890000)
 				dryRun := true
 				var schemaVersion uint64 = 1
-				mockReplicator.EXPECT().ReplicateDeletions(mock.Anything, c, s, requestID, uuids, deletionTime, dryRun, schemaVersion).Return(replica.SimpleResponse{})
+				mockReplicator.EXPECT().ReplicateDeletions(mock.Anything, c, s, requestID, uuids, deletionTime, dryRun, schemaVersion).Return(replica.SimpleResponse{}).Once()
 				resp, err := client.DeleteObjects(context.Background(), host, c, s, requestID, uuids, deletionTime, dryRun, schemaVersion)
 				require.NoError(t, err)
 				require.Empty(t, resp.Errors)
+			})
+
+			t.Run("FindUUIDs and DeleteObjects carry the background mark", func(t *testing.T) {
+				uuids, deletionTime := []strfmt.UUID{"del1"}, time.UnixMilli(1234567890000)
+				for _, background := range []bool{false, true} {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					if background {
+						ctx = backgroundaccess.With(ctx)
+					}
+					marked := mock.MatchedBy(func(ctx context.Context) bool { return backgroundaccess.Is(ctx) == background })
+					mockReplicator.EXPECT().FindUUIDs(marked, "C", "S", (*filters.LocalFilter)(nil), 10).Return(uuids, nil).Once()
+					mockReplicator.EXPECT().ReplicateDeletions(marked, "C", "S", "req-ttl", uuids, deletionTime, false, uint64(1)).Return(replica.SimpleResponse{}).Once()
+					found, err := client.FindUUIDs(ctx, host, "C", "S", nil, 10)
+					require.NoError(t, err)
+					require.Equal(t, uuids, found)
+					resp, err := client.DeleteObjects(ctx, host, "C", "S", "req-ttl", uuids, deletionTime, false, 1)
+					cancel()
+					require.NoError(t, err)
+					require.Empty(t, resp.Errors)
+				}
 			})
 
 			t.Run("MergeObject", func(t *testing.T) {
@@ -300,8 +339,8 @@ func Test_ServerReplicationService(t *testing.T) {
 					Deleted:                 true,
 					LastUpdateTimeUnixMilli: 1234567890000,
 				}
-				mockReplicator.EXPECT().FetchObject(mock.Anything, c, s, uuid).Return(expectedReplica, nil)
-				resp, err := client.FetchObject(context.Background(), host, c, s, uuid, nil, additional.Properties{}, 0)
+				mockReplicator.EXPECT().FetchObject(mock.Anything, c, s, uuid, mock.Anything).Return(expectedReplica, nil)
+				resp, err := client.FetchObject(context.Background(), host, c, s, uuid, nil, additional.Properties{}, 0, 0)
 				require.NoError(t, err)
 				require.Equal(t, uuid, resp.ID)
 				require.True(t, resp.Deleted)
@@ -316,8 +355,8 @@ func Test_ServerReplicationService(t *testing.T) {
 					{ID: "fetch-id-1", Deleted: true, LastUpdateTimeUnixMilli: 100},
 					{ID: "fetch-id-2", Deleted: false, LastUpdateTimeUnixMilli: 200},
 				}
-				mockReplicator.EXPECT().FetchObjects(mock.Anything, c, s, ids).Return(expectedReplicas, nil)
-				resp, err := client.FetchObjects(context.Background(), host, c, s, ids)
+				mockReplicator.EXPECT().FetchObjects(mock.Anything, c, s, ids, mock.Anything).Return(expectedReplicas, nil)
+				resp, err := client.FetchObjects(context.Background(), host, c, s, ids, 0)
 				require.NoError(t, err)
 				require.Len(t, resp, 2)
 				require.Equal(t, strfmt.UUID("fetch-id-1"), resp[0].ID)
@@ -529,7 +568,7 @@ func Test_ServerNodeNotReady(t *testing.T) {
 		c := "C"
 		s := "S"
 		ids := []strfmt.UUID{"id1", "id2"}
-		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 		require.Error(t, err)
 		require.Equal(t, codes.Unavailable, status.Code(err))
 	})
@@ -579,7 +618,7 @@ func Test_ServerInMaintenanceMode(t *testing.T) {
 		c := "C"
 		s := "S"
 		ids := []strfmt.UUID{"id1", "id2"}
-		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9)
+		_, err := client.DigestObjects(context.Background(), host, c, s, ids, 9, 0)
 		require.Error(t, err)
 		require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	})

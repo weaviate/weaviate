@@ -128,7 +128,7 @@ func TestInitDegradesInvalidStoredAsyncReplicationConfig(t *testing.T) {
 	repo := newRepoWithStoredClasses(t, singleShardState(), []*models.Class{class})
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 
-	index := repo.GetIndex(schema.ClassName("PoisonedAsyncCfgClass"))
+	index := repo.GetIndex(context.Background(), schema.ClassName("PoisonedAsyncCfgClass"))
 	require.NotNil(t, index)
 
 	logger, _ := test.NewNullLogger()
@@ -152,7 +152,7 @@ func TestInitKeepsValidOverridesWhenDegradingStoredAsyncReplicationConfig(t *tes
 	repo := newRepoWithStoredClasses(t, singleShardState(), []*models.Class{class})
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 
-	index := repo.GetIndex(schema.ClassName("PartiallyPoisonedAsyncCfgClass"))
+	index := repo.GetIndex(context.Background(), schema.ClassName("PartiallyPoisonedAsyncCfgClass"))
 	require.NotNil(t, index)
 
 	overrides := index.Config.AsyncReplicationConfig.classOverrides
@@ -179,7 +179,7 @@ func TestMigratorAddClassDegradesInvalidAsyncReplicationConfig(t *testing.T) {
 	}
 	require.NoError(t, migrator.AddClass(ctx, class))
 
-	index := repo.GetIndex(schema.ClassName("PoisonedAddClassCfgClass"))
+	index := repo.GetIndex(context.Background(), schema.ClassName("PoisonedAddClassCfgClass"))
 	require.NotNil(t, index)
 
 	overrides := index.Config.AsyncReplicationConfig.classOverrides

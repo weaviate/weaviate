@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -163,7 +164,8 @@ func newProviderFixture(t *testing.T, nodeID string, lister ShardLister) *provid
 	dataRoot, err := os.MkdirTemp("", "shard-noop-test-*")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(dataRoot) })
-	p := NewShardNoopProvider(nodeID, logger, lister, dataRoot)
+	p, err := NewShardNoopProvider(nodeID, logger, lister, dataRoot)
+	require.NoError(t, err)
 	p.SetCompletionRecorder(rec)
 	return &providerFixture{provider: p, recorder: rec, hook: hook}
 }
@@ -198,24 +200,22 @@ func awaitEntry(t *testing.T, hook *logrustest.Hook, level logrus.Level) *logrus
 // newTask creates a Task with sensible defaults (ID "test-task", Version 1,
 // ShardNoopProviderNamespace, TaskStatusStarted) and the given units.
 func (f *providerFixture) newTask(units map[string]*Unit) *Task {
-	return &Task{
+	return withUnits(&Task{
 		TaskDescriptor: TaskDescriptor{ID: "test-task", Version: 1},
 		Namespace:      ShardNoopProviderNamespace,
 		Status:         TaskStatusStarted,
-		Units:          units,
-	}
+	}, units)
 }
 
 // newTaskWithPayload is like newTask but also marshals the given payload.
 func (f *providerFixture) newTaskWithPayload(payload ShardNoopProviderPayload, units map[string]*Unit) *Task {
 	raw, _ := json.Marshal(payload)
-	return &Task{
+	return withUnits(&Task{
 		TaskDescriptor: TaskDescriptor{ID: "test-task", Version: 1},
 		Namespace:      ShardNoopProviderNamespace,
 		Status:         TaskStatusStarted,
 		Payload:        raw,
-		Units:          units,
-	}
+	}, units)
 }
 
 // startAndAwaitCompleted starts the task, waits until expectedCount units
@@ -677,6 +677,61 @@ func TestShardNoopProviderWaitsForShards(t *testing.T) {
 			awaitEntry(t, f.hook, logrus.InfoLevel)
 			assert.Never(t, func() bool { return len(f.recorder.getCompleted()) > 0 },
 				300*time.Millisecond, 20*time.Millisecond)
+		})
+	}
+}
+
+func TestShardNoopProvider_MarkersStayInDataRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		taskID  string
+		unitID  string
+		groupID string
+		payload ShardNoopProviderPayload
+		want    []string
+	}{
+		{name: "synthetic", taskID: "t1", unitID: "u1", groupID: "g1", want: []string{
+			".dtm/dtm-finalize/t1/g1/u1", ".dtm/dtm-complete/t1/done-node1", ".dtm/dtm-process/t1/u1",
+		}},
+		{name: "collection-aware", taskID: "t1", unitID: "u1", groupID: "g1", payload: ShardNoopProviderPayload{
+			Collection: "C", UnitToShard: map[string]string{"u1": "s1"},
+		}, want: []string{"c/s1/.dtm-finalize--t1--g1--u1", "c/.dtm-complete--t1--node1", "c/s1/.dtm-process--t1--u1"}},
+		{name: "task id", taskID: "../../../escaped", unitID: "u1"},
+		{name: "unit id", taskID: "t1", unitID: "../../../../escaped"},
+		{name: "group id", taskID: "t1", unitID: "u1", groupID: "../../../../escaped"},
+		{name: "collection", taskID: "t1", unitID: "u1", payload: ShardNoopProviderPayload{Collection: "../escaped"}},
+		{name: "shard name", taskID: "t1", unitID: "u1", payload: ShardNoopProviderPayload{
+			Collection: "C", UnitToShard: map[string]string{"u1": "../../escaped"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			dataRoot := filepath.Join(parent, "data")
+			require.NoError(t, os.Mkdir(dataRoot, 0o755))
+			logger, _ := logrustest.NewNullLogger()
+			p, err := NewShardNoopProvider("node1", logger, nil, dataRoot)
+			require.NoError(t, err)
+			p.SetCompletionRecorder(newMockRecorder())
+			payload, err := json.Marshal(tc.payload)
+			require.NoError(t, err)
+			task := &Task{
+				TaskDescriptor: TaskDescriptor{ID: tc.taskID, Version: 1},
+				Namespace:      ShardNoopProviderNamespace,
+				Status:         TaskStatusFinished,
+				Payload:        payload,
+			}
+
+			require.NoError(t, p.OnGroupCompleted(task, tc.groupID, []string{tc.unitID}))
+			require.NoError(t, p.OnTaskCompleted(task))
+			p.processOneUnit(context.Background(), task, &shardNoopTaskHandle{stopCh: make(chan struct{})},
+				tc.unitID, tc.payload, time.Millisecond)
+
+			entries, err := os.ReadDir(parent)
+			require.NoError(t, err)
+			require.Len(t, entries, 1, "marker written outside the data root")
+			for _, f := range tc.want {
+				require.FileExists(t, filepath.Join(dataRoot, f))
+			}
 		})
 	}
 }

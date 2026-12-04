@@ -310,13 +310,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 func TestNamespaces_PropertyTokenize(t *testing.T) {
 	t.Parallel()
-	ns1 := uniqueNS()
-
-	helper.CreateNamespace(t, ns1, adminKey)
-	defer helper.DeleteNamespace(t, ns1, adminKey)
-
-	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
-	t.Cleanup(func() { helper.DeleteUser(t, ns1+":u1", adminKey) })
+	ns1, ns2, user1Key, user2Key := twoNamespaces(t)
 
 	// classWithTokenizedTitle returns a class with a `title` text property using
 	// the "word" tokenization, so propertyTokenize has something to split on.
@@ -365,6 +359,19 @@ func TestNamespaces_PropertyTokenize(t *testing.T) {
 		got, err := tokenizePropertyAuth(t, ns1+":Shows", "title", "Hello World", adminKey)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"hello", "world"}, got.Indexed)
+	})
+
+	t.Run("namespaced user cannot tokenize a property of another namespace's class", func(t *testing.T) {
+		helper.CreateClassAuth(t, classWithTokenizedTitle("Plays"), user2Key)
+		defer helper.DeleteClassAuth(t, ns2+":Plays", adminKey)
+
+		_, err := tokenizePropertyAuth(t, "Plays", "title", "Hello World", user1Key)
+		var notFound *schema.SchemaObjectsPropertiesTokenizeNotFound
+		require.True(t, errors.As(err, &notFound), "short name must resolve in ns1, got %T: %v", err, err)
+
+		_, err = tokenizePropertyAuth(t, ns2+":Plays", "title", "Hello World", user1Key)
+		var unproc *schema.SchemaObjectsPropertiesTokenizeUnprocessableEntity
+		require.True(t, errors.As(err, &unproc), "qualified name must be refused, got %T: %v", err, err)
 	})
 }
 

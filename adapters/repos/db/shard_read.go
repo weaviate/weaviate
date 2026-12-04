@@ -17,6 +17,8 @@ import (
 	"encoding/binary"
 	stderrors "errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/weaviate/weaviate/cluster/router/types"
@@ -708,8 +710,30 @@ func (s *Shard) VectorDistanceForQuery(ctx context.Context, docId uint64, search
 	return distances, nil
 }
 
-func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string) ([]*storobj.Object, []float32, error) {
+// annotateVectorIndexParams logs the request's params at shard level, so indexes that ignore them still leave a trace.
+func annotateVectorIndexParams(ctx context.Context, params *searchparams.VectorIndexParams) {
+	if params == nil || !helpers.HasSlowQueryDetails(ctx) {
+		return
+	}
+	if params.EF > 0 {
+		helpers.AnnotateSlowQueryLog(ctx, "vector_search_ef_requested", params.EF)
+	}
+	if params.SearchProbe > 0 {
+		helpers.AnnotateSlowQueryLog(ctx, "vector_search_probe_requested", params.SearchProbe)
+	}
+	if params.FilterStrategy != "" {
+		helpers.AnnotateSlowQueryLog(ctx, "vector_search_filter_strategy_requested", params.FilterStrategy)
+	}
+	if len(params.PerTarget) > 0 {
+		helpers.AnnotateSlowQueryLog(ctx, "vector_search_per_target",
+			slices.Sorted(maps.Keys(params.PerTarget)))
+	}
+}
+
+func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams) ([]*storobj.Object, []float32, error) {
 	startTime := time.Now()
+
+	annotateVectorIndexParams(ctx, vectorIndexParams)
 
 	defer func() {
 		s.slowQueryReporter.LogIfSlow(ctx, startTime, map[string]any{
@@ -730,13 +754,9 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 
 	s.activityTrackerRead.Add(1)
 
-	// Hold the admission seat for the whole method, for two reasons. The
-	// vector index sizes its worker pools (compressed rescoring, HFresh
-	// posting reads) from the grant in ctx, so the grant must exist while the
-	// vector phase runs. And the object fetch below fans out at 2*GOMAXPROCS
-	// without reading the grant, so the seat is what bounds how many queries
-	// run that fan-out at once. Releasing after the vector phase would let
-	// every queued query start its fetch simultaneously.
+	// Hold the grant until the method returns, because the hnsw and hfresh indexes
+	// and the object fetch below size their worker pools from it. Releasing it
+	// earlier hands its units to queued queries while those workers still run.
 	ctx, release, err := s.index.Config.QueryAdmission.Admit(ctx, concurrency.TimesGOMAXPROCS(2))
 	if err != nil {
 		return nil, nil, err
@@ -779,6 +799,8 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 			}
 			defer release()
 
+			targetParams := vectorIndexParams.ForTarget(targetVector)
+
 			if limit < 0 {
 				switch searchVector := searchVectors[i].(type) {
 				case []float32:
@@ -787,7 +809,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						return fmt.Errorf("vector search by distance: %w", err)
 					}
 					ids, dists, err = vidx.SearchByVectorDistance(
-						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList)
+						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -802,7 +824,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						return fmt.Errorf("multi vector search by distance: %w", err)
 					}
 					ids, dists, err = multiIndex.SearchByMultiVectorDistance(
-						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList)
+						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -821,7 +843,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					if err != nil {
 						return fmt.Errorf("vector search: %w", err)
 					}
-					ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList)
+					ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList, targetParams)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -837,7 +859,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					if err != nil {
 						return fmt.Errorf("multi vector search: %w", err)
 					}
-					ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList)
+					ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList, targetParams)
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -912,7 +934,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 	// a doc ID the vector index still knows but the objects bucket no longer
 	// has is dropped together with its distance, instead of shifting the
 	// distances of every later hit onto the wrong object
-	objs, distCombined, err := storobj.ObjectsByDocIDWithDists(bucket, idsCombined, distCombined,
+	objs, distCombined, err := storobj.ObjectsByDocIDWithDists(ctx, bucket, idsCombined, distCombined,
 		additional, properties, s.index.logger)
 	if err != nil {
 		return nil, nil, err
@@ -947,7 +969,7 @@ func (s *Shard) ObjectList(ctx context.Context, limit int, sort []filters.Sort, 
 			took := time.Since(beforeObjects)
 			helpers.AnnotateSlowQueryLog(ctx, "objects_took", took)
 		}()
-		return storobj.ObjectsByDocID(bucket, docIDs, additional, nil, s.index.logger)
+		return storobj.ObjectsByDocID(ctx, bucket, docIDs, additional, nil, s.index.logger)
 	}
 
 	if cursor == nil {
@@ -974,6 +996,8 @@ func (s *Shard) cursorObjectList(ctx context.Context, c *filters.Cursor,
 	cursor := bucket.Cursor()
 	defer cursor.Close()
 
+	propExtraction := storobj.StoredPropertiesExtraction()
+
 	var key, val []byte
 	if c.After == "" {
 		key, val = cursor.First()
@@ -993,7 +1017,7 @@ func (s *Shard) cursorObjectList(ctx context.Context, c *filters.Cursor,
 	out := make([]*storobj.Object, c.Limit)
 
 	for ; key != nil && i < c.Limit; key, val = cursor.Next() {
-		obj, err := storobj.FromBinaryDisk(val, bucketClassName)
+		obj, err := storobj.FromBinaryDiskWithProps(val, bucketClassName, propExtraction)
 		if err != nil {
 			return nil, errors.Wrapf(err, "unmarshal item %d", i)
 		}
@@ -1049,10 +1073,10 @@ func (s *Shard) buildAllowList(ctx context.Context, filters *filters.LocalFilter
 	return list, nil
 }
 
-func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error {
+func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error) {
 	// Wait outside the RLock; see shard_write_put.go.
 	if err := s.waitForMinimalHashTreeInitialization(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	s.asyncReplicationRWMux.RLock()
@@ -1060,12 +1084,12 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 
 	idBytes, err := uuid.MustParse(id.String()).MarshalBinary()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	bucket, release, err := s.objectsBucket()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 
@@ -1077,19 +1101,19 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 
 	existing, err := bucket.Get(idBytes)
 	if err != nil {
-		return errors.Wrap(err, "unexpected error on previous lookup")
+		return false, errors.Wrap(err, "unexpected error on previous lookup")
 	}
 
 	if existing == nil {
 		// nothing to do
-		return nil
+		return false, nil
 	}
 
 	// we need the doc ID so we can clean up inverted indices currently
 	// pointing to this object
 	docID, updateTime, err := storobj.DocIDAndTimeFromBinary(existing)
 	if err != nil {
-		return errors.Wrap(err, "get existing doc id from object binary")
+		return false, errors.Wrap(err, "get existing doc id from object binary")
 	}
 
 	docIDBytes := make([]byte, 8)
@@ -1101,7 +1125,7 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		err = bucket.DeleteWith(idBytes, deletionTime, withSecondary)
 	}
 	if err != nil {
-		return errors.Wrap(err, "delete object from bucket")
+		return false, errors.Wrap(err, "delete object from bucket")
 	}
 
 	logTime := updateTime
@@ -1111,12 +1135,12 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 	s.AppendChangeLogDelete(idBytes, logTime)
 
 	if err = s.mayDeleteObjectHashTree(idBytes, updateTime, logTime); err != nil {
-		return errors.Wrap(err, "object deletion in hashtree")
+		return true, errors.Wrap(err, "object deletion in hashtree")
 	}
 
 	err = s.cleanupInvertedIndexOnDelete(existing, docID)
 	if err != nil {
-		return errors.Wrap(err, "delete object from bucket")
+		return true, errors.Wrap(err, "delete object from bucket")
 	}
 
 	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
@@ -1126,7 +1150,7 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		return nil
 	})
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
@@ -1136,10 +1160,10 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		return nil
 	})
 	if err != nil {
-		return err
+		return true, err
 	}
 
-	return nil
+	return true, nil
 }
 
 func (s *Shard) WasDeleted(ctx context.Context, id strfmt.UUID) (bool, time.Time, error) {
