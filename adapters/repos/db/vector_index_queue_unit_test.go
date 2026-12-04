@@ -21,6 +21,8 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/noop"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
 func TestVectorIndexQueueDeleteUsesDeleteMultiForSyncMultivectorIndex(t *testing.T) {
@@ -135,4 +137,25 @@ func walSize(t *testing.T, dir string) int64 {
 		size += fi.Size()
 	}
 	return size
+}
+
+// A vector index queue whose ID is taken fails to open and closes its files.
+func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
+	ctx := testCtx()
+	class := &models.Class{Class: "QueueIDTaken"}
+	shd, _ := testShardWithSettings(t, ctx, class, hnsw.NewDefaultUserConfig(), false, true, true)
+	shard := underlyingShard(t, shd)
+	index, ok := shard.GetVectorIndex("")
+	require.True(t, ok)
+
+	objs := createRandomObjects(getRandomSeed(), class.Class, 1, 8)
+	require.NoError(t, shard.PutObject(ctx, objs[0]))
+	chunks, err := filepath.Glob(filepath.Join(shard.path(), "*.queue.d", "chunk-*.bin"))
+	require.NoError(t, err)
+	require.NotEmpty(t, chunks)
+	openBefore := openDescriptorCount(t, chunks[len(chunks)-1])
+
+	_, err = NewVectorIndexQueue(shard, "", index)
+	require.Error(t, err)
+	require.Equal(t, openBefore, openDescriptorCount(t, chunks[len(chunks)-1]), "the refused queue left its chunk open")
 }

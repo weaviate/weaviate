@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"math"
 	"os"
@@ -102,7 +103,7 @@ func newVectorIndexQueueWithID(
 
 	q, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:        fmt.Sprintf("vector_index_queue_%s_%s", shard.ID(), indexID),
+			ID:        queue.ShardQueueID("vector_index_queue", shard.index.Config.ClassName.String(), shard.Name(), indexID),
 			Logger:    logger,
 			Scheduler: shard.scheduler,
 			Dir:       filepath.Join(shard.path(), fmt.Sprintf("%s.queue.d", indexID)),
@@ -126,7 +127,11 @@ func newVectorIndexQueueWithID(
 			return nil, errors.Wrap(err, "failed to initialize vector index queue")
 		}
 
-		shard.scheduler.RegisterQueue(&viq)
+		err = shard.scheduler.RegisterQueue(&viq)
+		if err != nil {
+			err = stderrors.Join(err, q.Close(context.Background()))
+			return nil, errors.Wrap(err, "failed to register vector index queue")
+		}
 	}
 
 	return &viq, nil
