@@ -159,6 +159,95 @@ Todas las cifras son de dbpedia 1M (990 000 vectores de 1 536d, coseno), en esta
 - nada cronometrado mientras un subagente compila;
 - **antes de lanzar la medida a 1M, que necesita la Mac quieta, se avisa al usuario.**
 
+### Enmienda 1: la auditoría del código, antes de compilar (escrita a las 11:20)
+
+Un subagente leyó el código sin tocarlo. Su informe, con fichero y línea, está en `pe-work/scratch/memedges-diag/agent-report-audit.md`. Lo que cambia o precisa del pre-registro:
+
+**Qué guarda hoy estado de aristas:**
+- la fila de aristas de cada posting;
+- una fila de distancias por vector;
+- los cambios pendientes en RAM y su registro en disco;
+- `heal.u8`, con el estado de cada vector;
+- los registros del diario de todo lo anterior.
+
+Las «filas de votos» y las «filas de llegada» del pre-registro no son tipos de fila: son lecturas de la fila de aristas (y de la de miembros), hechas por los votos y por la llegada. Con el sanado encendido no hay halo, y el índice no tiene réplicas.
+
+**Correcciones a lo que esperaba:**
+- **La llegada sigue leyendo la fila de miembros de su posting** (unos 50 KB), porque los códigos de escaneo de los compañeros solo están en disco. De los 63 KB de lecturas de la llegada solo desaparece la fila de aristas (unos 13 KB).
+- **Los códigos de ruta son 72 B por vector, no 64,** y ya están en el heap de hoy: no son memoria nueva.
+- **La memoria nueva,** contada a mano: 64 B de aristas, 64 B de distancias, 1 B de grado, la holgura de las páginas y unos 5 B de listas de miembros. Son **unos 141 B por vector: unos 140 MB a 1M y unos 1.35 GB a 10M.** Los 200 B que esperaba contaban los códigos como nuevos.
+- **La caché de miembros del sanado** ya ocupa 222.6 MB a 1M (medido) y no estaba en la cuenta. Está en los dos heaps y se da aparte.
+- El heap del propio índice en reposo queda en unos 470 B por vector: aristas, códigos, pertenencia y caché. Eso da unos 465 MB a 1M y unos 4.6 GB a 10M.
+
+**Diseño, decidido para escribir el código** (*mío*, sobre la propuesta de la auditoría):
+- **Las páginas:**
+  - páginas fijas de 65 536 doc ids, de 8 MB: grado, 16 aristas y 16 distancias por doc id, sin punteros dentro, para que el recolector no las recorra;
+  - el directorio de páginas se sustituye de forma atómica al crecer, así que los lectores no paran y las páginas no se mueven;
+  - las páginas se crean solo con `p.mu` en escritura, nunca desde el apply del sanado.
+- **Las listas de miembros:** una por posting, en el orden de la fila de miembros. El mapa vector → posting es `side.postingOf`, que ya existe.
+- **La regla de cerrojos:**
+  - la entrada de un vector cambia con `p.mu` en escritura o, solo en el apply del sanado, con la franja de su posting en escritura;
+  - se lee con la franja en lectura o con `p.mu`;
+  - partir, fusionar y limpiar ya toman `p.mu` en escritura, así que un vector cambia de posting sin nadie leyendo.
+- **Dos modos en el mismo binario.** El almacén en RAM es el modo por defecto. El modo de filas de hoy queda detrás de un interruptor solo para tests. Así:
+  - los tests actuales siguen pasando en el modo de filas;
+  - el arnés compila sin cambios;
+  - un test de equivalencia exige que los mismos inserts den las mismas listas y distancias en los dos modos, con el sanado apagado y encendido y a través de limpiezas.
+- **El formato del índice sube a la versión 2,** para que un binario de hoy lo rechace limpiamente.
+- **Lo que se rechaza en el modo RAM:**
+  - `rq.cacheMode none` vuelve al modo de filas y lo dice en el log;
+  - más de 16 aristas;
+  - reabrir sin el sanado, porque nada rehace las aristas.
+- **La base** conserva sus aristas exactas del lote: se pasan del constructor al índice abierto. Si eso costara demasiado, se marcaría reciente, y se diría.
+- **Al abrir,** las listas de miembros se llenan leyendo las filas de miembros una vez, unos 206 MB a 1M.
+
+**Al reabrir** (consecuencias del diseño del usuario, para que consten):
+- **Los inserts esperan al re-sanado entero:** el freno (B = 129 a 1M) los retiene mientras haya 990 000 recientes.
+- **Mientras dura, la búsqueda es casi un IVF,** porque ningún vector tiene aristas. Solo se ve en la métrica.
+- **Los vectores marcados como borrados y aún sin limpiar** no recuperan aristas hasta la limpieza.
+
+**Tope de estimadores guardados** (*mío*):
+- Con un millón de recientes a la vez, los estimadores que el sanado guarda (unos 10 KB cada uno) no tienen tope y llegarían a unos 10 GB a 1M.
+- Les pongo un presupuesto de 512 MB. Por encima, el estimador se hace por bloque, como en la primera forma.
+- Durante la ingesta el freno los mantiene muy por debajo, así que no debería morder; el contador de los no guardados lo comprueba.
+- Por eso el re-sanado no es exactamente «un asentado sin inserts».
+
+**Defectos y riesgos encontrados:** ningún defecto de corrección en el código de producto leído.
+- **D1, del arnés:** lee contadores que el apply del sanado escribe sin `writeMu`, una carrera bajo `-race`. Se arregla en la copia del arnés, con su test rojo si es barato. En el modo RAM la carrera desaparece porque el apply ya no escribe esos contadores.
+- **D2:** `forget` recorre todos los recientes con `p.mu` en escritura. Hoy el freno lo acota; en un reabrir con limpieza pendiente serían unos 30 000 × 1M iteraciones.
+  - Arreglo: no empezar una pasada de limpieza mientras el atraso pase de B.
+  - Lleva su test rojo.
+- **D3:** los estimadores sin tope propio; es el tope de arriba.
+
+**La medida, corregida:**
+- **El paso de puntos de hoy no sirve.** Reabre el índice en otro proceso, sin mantenimiento, y en el prototipo mediría un índice sin aristas.
+- **El arnés va en una copia** en `memedges-diag/`; `heal1m/harness` no se toca. Todo en el proceso del crecimiento:
+  1. asentar;
+  2. heap tras dos GC, más el desglose del índice;
+  3. puntos: ef a 0.95 y a 0.99, más ef 160 explícito, que hoy solo sale por casualidad en la duplicación; cada uno en dos pasadas, quedándome la segunda;
+  4. cerrar y reabrir en el mismo proceso, y cronometrar hasta que los pendientes lleguen a 0, con CPU y núcleos;
+  5. heap y puntos otra vez.
+- **Comparabilidad:**
+  - el crecimiento (asentado, inserts/s, CPU por vector, núcleos) no cambia de arnés y se compara directamente con b);
+  - la calidad debería coincidir, porque es el mismo índice medido en otro proceso;
+  - el QPS no es comparable con el de b), porque ahora hay trabajadores ociosos al lado y un heap mayor;
+  - para eso (*mío*) se mide también **el modo de filas del mismo binario con la misma copia del arnés**: reproduce b) medido igual.
+- **El control** (el insert de hoy, sanado apagado) cuesta poco: el almacén en RAM queda debajo de los dos caminos. Se mide solo en su proceso, porque su índice no se puede reabrir (nada rehace sus aristas). Su reabrir no se da.
+- **El frío, cambiado:**
+  - `F_NOCACHE` no sirve: lsmkv lee las filas por mmap y cierra el fichero, y en el fichero de vectores no saca las páginas que ya están en caché.
+  - Lo que debería funcionar sin root y sin cerrar: mapear cada fichero y hacer `msync(MS_INVALIDATE)` antes de cada consulta en frío, comprobando con `mincore` y con las lecturas de disco de cada consulta.
+  - **No está comprobado.** Va primero, en una prueba pequeña. Si no expulsa las páginas, el frío queda sin medir y se dice.
+  - Si funciona: latencia en frío con un hilo, unas 200 consultas a ef de 0.95 y de 0.99, antes y después de reabrir. El QPS en frío con 8 hilos no se da.
+
+**Orden de las corridas a 1M,** cada una avisando antes al usuario:
+1. el prototipo;
+2. el control;
+3. el modo de filas.
+
+Cada una dura unos 30–40 minutos, más el re-sanado en la primera.
+
+**Lo que leo además:** parte de lo que se gane puede venir de que el apply ya no lee del disco mientras tiene las franjas, no solo de que desaparezcan las filas.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
