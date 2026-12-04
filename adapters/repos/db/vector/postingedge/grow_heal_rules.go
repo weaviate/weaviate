@@ -89,6 +89,14 @@ const (
 	// DefaultHealWorkers is how many workers cross blocks in the form that
 	// worked.
 	DefaultHealWorkers = 8
+	// DefaultHealEstimatorBudget is the cap on the heap the estimators the
+	// recent vectors keep may take, with their vectors
+	// (healConfig.estimatorBudget): 1 GiB, by the user's order of 4 December
+	// (the reopen of the 1M run in memory of feat/posting-edge-memedges kept
+	// 6.4 GB of them). The brake keeps them tiny while vectors arrive; the
+	// members a merge past the brake requeues, or a reopen with many recent
+	// vectors, are what may reach it.
+	DefaultHealEstimatorBudget = 1 << 30
 	// DefaultHealCompanions is how many members of its posting give a vector
 	// that arrives its provisional list.
 	DefaultHealCompanions = 16
@@ -204,8 +212,10 @@ type healConfig struct {
 	// worked, off in the first one; negative turns it off, positive on.
 	keepEstimators int
 	// estimatorBudget is the cap on the heap the kept estimators may take,
-	// with their vectors (healEstimatorBytes). Counted, not applied yet: the
-	// red test of the cap (TestPersistentHealEstimatorCap).
+	// with their vectors (healEstimatorBytes), their peak never past it: one
+	// that does not fit is not kept, and is made again in every block its
+	// vector ranks in, as with keepEstimators off. DefaultHealEstimatorBudget
+	// when zero; negative leaves no cap.
 	estimatorBudget int64
 	// brakeEvery is the D of the brake on the arrivals (grow_heal_brake.go):
 	// they wait while the recent vectors are ceil(live postings / D) or more.
@@ -427,6 +437,9 @@ func (c *healConfig) validate() error {
 	}
 	byForm(&c.deposit, DefaultHealDeposit, -1)
 	byForm(&c.keepEstimators, 1, -1)
+	if c.estimatorBudget == 0 {
+		c.estimatorBudget = DefaultHealEstimatorBudget
+	}
 	brake := -1
 	if c.healsByItself() {
 		brake = DefaultHealBrakeEvery

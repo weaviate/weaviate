@@ -1771,9 +1771,14 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			}
 			if keeps && r.est == nil && b.estVec[place] != nil {
 				size := healEstimatorBytes(len(b.estVec[place]), b.words)
-				r.est, r.vec, r.estBytes = b.est[place], b.estVec[place], size
-				h.estBytes += size
-				h.estPeak = max(h.estPeak, h.estBytes)
+				if budget := h.cfg.estimatorBudget; budget > 0 && h.estBytes+size > budget {
+					// Past the cap: made again in every block it ranks in.
+					b.stats.EstimatorsNotKept++
+				} else {
+					r.est, r.vec, r.estBytes = b.est[place], b.estVec[place], size
+					h.estBytes += size
+					h.estPeak = max(h.estPeak, h.estBytes)
+				}
 			}
 		case flag&healIsRecent == 0:
 			if work := b.work[place]; work != nil && work.filled > 0 {
