@@ -345,6 +345,26 @@ func TestReindexGenerationRuns_ReloadAroundUnitCompletion(t *testing.T) {
 	}
 }
 
+// A shard that closes while its run waits for staging ends the unit without failing it, and the relaunch builds.
+func TestReindexGenerationRuns_ShardClosesWhileStaging(t *testing.T) {
+	c := newGenCluster(t, genDefaultOpts(), 1)
+	n := c.nodes[0]
+	c.addTenants("t1")
+	c.write("t1", 5)
+	lsm := n.shard("t1").pathLSM()
+	lockFolder(t, lsm)
+	id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
+	require.NoError(t, err)
+	c.waitFor("the run to wait for staging", func() bool { return len(n.shard("t1").view.wait.waitingTasks()) > 0 })
+	require.NoError(t, n.shard("t1").Shutdown(c.ctx))
+	require.NoError(t, os.Chmod(lsm, 0o755))
+	n.reopen("t1")
+	c.waitGone(id)
+	require.Empty(t, unitError(c, MigrationUnitID("t1", "node1")))
+	c.waitServed("t1", genProp, 1, indexTypeFilterable, indexTypeSearchable)
+	c.requireReads("t1", genFieldReads, "after the relaunch")
+}
+
 // A taken-over switched tenant gets completed units, so the run still waits for its replicas to serve it.
 func TestReindexGenerationRuns_TakeoverOfSwitchedTenants(t *testing.T) {
 	field := models.PropertyTokenizationField

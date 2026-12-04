@@ -789,8 +789,13 @@ func (n *genNode) shard(name string) *Shard {
 
 func (n *genNode) reload(name string) {
 	n.c.t.Helper()
-	idx := n.index()
 	require.NoError(n.c.t, n.shard(name).Shutdown(n.c.ctx))
+	n.reopen(name)
+}
+
+func (n *genNode) reopen(name string) {
+	n.c.t.Helper()
+	idx := n.index()
 	idx.shards.LoadAndDelete(name)
 	shd, err := idx.initShard(n.c.ctx, name, n.sr.ReadOnlyClass(n.c.class), nil, true, true)
 	require.NoError(n.c.t, err)

@@ -373,7 +373,10 @@ func (s *Shard) holdsObjects() (bool, error) {
 	}), nil
 }
 
-var errViewNotReady = errors.New("a folder the view names is still being retired")
+var (
+	errViewNotReady = errors.New("a folder the view names is still being retired")
+	errViewsClosed  = errors.New("the shard closed")
+)
 
 type stagingError struct {
 	taskID string
@@ -957,6 +960,7 @@ func (s *Shard) closeViews() {
 	s.view.mu.Lock()
 	s.view.closed = true
 	s.view.mu.Unlock()
+	s.view.wait.wake()
 	s.view.retires.Wait()
 }
 
@@ -999,6 +1003,16 @@ func (w *stagingWait) noteRefresh(err error) {
 	default:
 		w.failingErr = se.err
 	}
+	w.wakeLocked()
+}
+
+func (w *stagingWait) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wakeLocked()
+}
+
+func (w *stagingWait) wakeLocked() {
 	if w.changed != nil {
 		close(w.changed)
 		w.changed = nil
@@ -1052,12 +1066,16 @@ func (s *Shard) awaitStagedBuilds(ctx context.Context, taskID string, gen uint64
 		changed, stagingErr := s.view.wait.check(taskID, limit)
 		var builds []*stagedBuild
 		s.view.mu.Lock()
+		closed := s.view.closed
 		for _, b := range s.loadView().staged {
 			if b.taskID == taskID && b.gen == gen && b.prop == prop && !s.view.emptying[b.name] {
 				builds = append(builds, b)
 			}
 		}
 		s.view.mu.Unlock()
+		if closed {
+			return nil, fmt.Errorf("shard %q: %w", s.name, errViewsClosed)
+		}
 		if len(builds) > 0 {
 			return builds, nil
 		}

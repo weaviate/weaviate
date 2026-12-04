@@ -92,6 +92,7 @@ func (p *ReindexProvider) buildGenerationUnit(ctx context.Context, task *distrib
 	err := p.runGenerationUnit(ctx, task, h, idx, u)
 	switch {
 	case errors.Is(err, context.Canceled):
+	case errors.Is(err, errViewsClosed): // the scheduler relaunches the unit on the reopened shard
 	case errors.Is(err, distributedtask.ErrUnitAlreadyTerminal):
 	case err != nil:
 		p.failUnit(ctx, task, u.ID, p.recorder, fmt.Sprintf("build: %v", err))
