@@ -149,3 +149,83 @@ func TestPersistentMemBlocksEqualPages(t *testing.T) {
 		require.Positive(t, removed, "the cleanup took vectors out")
 	}
 }
+
+// The dump: a posting's block encodes straight into the rows of today
+// (memBlock.rows), byte for byte what the index with its edges in rows holds
+// for the same posting after the same writes: the values of its row of
+// members, in their order; its row of edges as that index writes it when the
+// posting settles (writeRow: its row with what waits of it in memory over
+// it), and as it is on disk where nothing waits; and the distances of every
+// member. Through the growth with splits and a cleanup that takes vectors out
+// and merges postings. Nothing is written by the blocks.
+func TestPersistentMemBlocksEncodeToRows(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 300
+	rows := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) {
+		cfg.noBackground = true
+		cfg.rowEdges = true
+	})
+	blocks := memFixture(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })
+	for _, f := range []*persistentFixture{rows, blocks} {
+		f.add(t, 0, total)
+	}
+	compare := func(at string) {
+		t.Helper()
+		require.NoError(t, rows.index.Flush())
+		rows.index.writeMu.Lock()
+		defer rows.index.writeMu.Unlock()
+		rows.index.mu.Lock()
+		defer rows.index.mu.Unlock()
+		blocks.index.mu.RLock()
+		defer blocks.index.mu.RUnlock()
+		r, b := rows.index.g, blocks.index.g
+		require.True(t, b.mem != nil && b.mem.byPosting, "%s: laid out by posting", at)
+		require.Nil(t, r.mem, "%s: in rows", at)
+		require.Equal(t, r.meta.Postings, b.meta.Postings, "%s: the postings", at)
+		words := b.meta.ScanCodeWords
+		var dp diskPosting
+		encoded, onDisk := 0, 0
+		for p := range uint32(b.meta.Postings) {
+			require.Equal(t, r.retired[p], b.retired[p], "%s: posting %d retired", at, p)
+			if b.retired[p] {
+				continue
+			}
+			members, edges, dists, err := b.mem.block(p).rows(words)
+			require.NoError(t, err)
+			values, err := r.postings.Bucket.SetList(diskKey(p, diskBlockMembers))
+			require.NoError(t, err)
+			require.Equal(t, values, members, "%s: the row of members of posting %d", at, p)
+			require.NoError(t, readMembers(r.postings.Bucket, words, p, int(r.size[p]), &dp))
+			_, ids, lists, err := r.readEdges(p)
+			require.NoError(t, err)
+			settled, err := growEdgesBlock(ids, lists)
+			require.NoError(t, err)
+			require.Equal(t, settled, edges, "%s: the row of edges of posting %d, settled", at, p)
+			if r.pending[p] == nil {
+				row, err := r.getRow(p)
+				require.NoError(t, err)
+				require.Equal(t, row, edges, "%s: the row of edges of posting %d, on disk", at, p)
+				onDisk++
+			}
+			require.Equal(t, dp.docIDs, ids, "%s: the members of posting %d, in the row of edges", at, p)
+			for i, docID := range dp.docIDs {
+				stored, _, err := r.distsOf(p, docID)
+				require.NoError(t, err)
+				require.Equal(t, growDistsValue(stored), dists[i], "%s: the distances of doc %d", at, docID)
+			}
+			encoded += len(members)
+		}
+		require.Equal(t, int(b.meta.Live), encoded, "%s: every vector encoded", at)
+		require.Positive(t, onDisk, "%s: postings whose row of edges is on disk as it is", at)
+	}
+	compare("grown")
+	var gone []uint64
+	for id := uint64(0); id < total; id += 5 {
+		gone = append(gone, id)
+	}
+	for _, f := range []*persistentFixture{rows, blocks} {
+		require.NoError(t, f.index.Delete(gone...))
+		require.NoError(t, f.index.clean(persistentCtx()))
+	}
+	compare("cleaned")
+}

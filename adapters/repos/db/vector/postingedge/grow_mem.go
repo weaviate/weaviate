@@ -721,6 +721,29 @@ func (b *memBlock) pushFrom(src *memBlock, at, words int) {
 	b.push(src.docIDs[at], src.code(at, words), edges, dists, words)
 }
 
+// rows encodes the block into the rows of the index on disk as they are
+// written today, with nothing written: what the dump to lsmkv by posting
+// writes, a posting at a time. The values of its row of members, in the order
+// of the row (growMemberValue: the doc id and the scan code), its row of
+// edges (growEdgesBlock: the doc id and the degree of every member, then
+// their edges, member after member), and the value of the distances of every
+// member, in the bucket of distances under its doc id (growDocKey,
+// growDistsValue).
+func (b *memBlock) rows(words int) (members [][]byte, edges []byte, dists [][]byte, err error) {
+	n := b.len()
+	members, dists = make([][]byte, n), make([][]byte, n)
+	lists := make([][]uint32, n)
+	for i := range n {
+		members[i] = growMemberValue(b.docIDs[i], b.code(i, words))
+		list, d := b.list(i)
+		lists[i], dists[i] = list, growDistsValue(d)
+	}
+	if edges, err = growEdgesBlock(b.docIDs, lists); err != nil {
+		return nil, nil, nil, err
+	}
+	return members, edges, dists, nil
+}
+
 // remove takes member at out, the members after it one place up.
 func (b *memBlock) remove(at, words int) {
 	b.docIDs = slices.Delete(b.docIDs, at, at+1)
