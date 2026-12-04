@@ -12,10 +12,12 @@
 package clients
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -25,6 +27,7 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 		callerKey = "caller-key"
 	)
 	server := credentialtest.NewServer(t, RankResponse{Results: []Result{{Index: 0, RelevanceScore: 0.9}}})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	tests := []struct {
 		name        string
@@ -66,6 +69,71 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+		})
+	}
+}
+
+func TestRankServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantAuth string
+	}{
+		{
+			name:     "server key to the default base URL",
+			wantHost: "api.cohere.ai",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:     "server key to api.cohere.com",
+			baseURL:  "https://api.cohere.com",
+			wantHost: "api.cohere.com",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Cohere-Api-Key header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example",
+			headers:  map[string]string{"X-Cohere-Api-Key": callerKey},
+			wantHost: "attacker.example",
+			wantAuth: "Bearer " + callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			transport := credentialtest.NewTransport(t, RankResponse{Results: []Result{{Index: 0, RelevanceScore: 0.9}}})
+			c := New(serverKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			classConfig := credentialtest.ClassConfig{}
+			if tt.baseURL != "" {
+				classConfig["baseURL"] = tt.baseURL
+			}
+
+			_, err := c.Rank(credentialtest.Context(tt.headers), "Where do I work?", "text", []string{"I work at Apple"}, classConfig)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
 			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 		})
 	}

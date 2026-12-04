@@ -127,6 +127,11 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	if err != nil {
 		return nil, errors.Wrapf(err, "OpenAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(isAzure), oaiUrl,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(isAzure, config.NewClassSettings(cfg).ResourceName(), config.DefaultOpenAIBaseURL)...); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, isAzure))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {
 		req.Header.Add("OpenAI-Organization", openAIOrganization)

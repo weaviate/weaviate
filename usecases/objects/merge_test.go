@@ -683,7 +683,7 @@ func Test_MergeObject_TenantReachesVectorizer(t *testing.T) {
 					vectorized = args.Get(0).(*models.Object)
 					// look up the stored object the way the re-vectorize check does
 					findObject := args.Get(1).(modulecapabilities.FindObjectFn)
-					_, lookupErr = findObject(context.Background(), cls, vectorized.ID,
+					_, lookupErr = findObject(context.Background(), cls, "", vectorized.ID,
 						nil, additional.Properties{}, vectorized.Tenant)
 				}).
 				Return(nil, nil)

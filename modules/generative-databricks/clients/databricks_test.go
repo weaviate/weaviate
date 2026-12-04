@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -51,6 +52,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		}
 		server := httptest.NewServer(handler)
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		defer server.Close()
 
 		c := New("databricksToken", 0, nullLogger())
@@ -106,6 +108,7 @@ func TestGetAnswer(t *testing.T) {
 			userAgent: userAgent,
 		}
 		server := httptest.NewServer(handler)
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		defer server.Close()
 
 		c := New("databricksToken", 0, nullLogger())

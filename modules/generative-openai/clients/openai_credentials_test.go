@@ -19,6 +19,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
@@ -37,6 +39,7 @@ func TestServerCredentialsOnlyGoToTheConfiguredHost(t *testing.T) {
 	server := credentialtest.NewServer(t, generateResponse{
 		Choices: []choice{{Message: &responseMessage{Role: "assistant", Content: "ok"}}},
 	})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	// buildUrlFn turns this into https://<fake>/x?.openai.azure.com/...
 	injectedResourceName := server.HostPort() + "/x?"
 
@@ -193,6 +196,7 @@ func TestAzureFromHeadersBuildsAnAzureRequest(t *testing.T) {
 		w.Write([]byte(`{"error":{"message":"rejected"}}`))
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	tests := []struct {
 		name        string
@@ -229,6 +233,129 @@ func TestAzureFromHeadersBuildsAnAzureRequest(t *testing.T) {
 			defer mu.Unlock()
 			require.Len(t, bodies[before:], 1)
 			assert.NotContains(t, bodies[before], "model", "the Azure deployment picks the model")
+		})
+	}
+}
+
+func TestGenerateServerKeyHost(t *testing.T) {
+	const (
+		serverKey      = "server-openai-key"
+		serverAzureKey = "server-azure-key"
+		callerKey      = "caller-key"
+	)
+	props := &modulecapabilities.GenerateProperties{Text: map[string]string{"prop": "John"}}
+	azure := func(resourceName string) map[string]any {
+		return map[string]any{"isAzure": true, "resourceName": resourceName, "deploymentId": "d"}
+	}
+	tests := []struct {
+		name         string
+		azureKeyOnly bool
+		classConfig  map[string]any
+		options      *openaiparams.Params
+		headers      map[string]string
+		wantErr      string
+		wantHost     string
+		wantAuth     string
+		wantAzureKey string
+	}{
+		{
+			name:     "server key to the default base URL",
+			wantHost: "api.openai.com",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:        "server key to a stored foreign base URL",
+			classConfig: map[string]any{"baseURL": "https://attacker.example"},
+			wantErr:     `custom base URL "https://attacker.example" needs the X-Openai-Api-Key header`,
+		},
+		{
+			name:        "empty key header falls back to the server key",
+			classConfig: map[string]any{"baseURL": "https://attacker.example"},
+			headers:     map[string]string{"X-Openai-Api-Key": ""},
+			wantErr:     "needs the X-Openai-Api-Key header",
+		},
+		{
+			name:        "caller's own key to a stored foreign base URL",
+			classConfig: map[string]any{"baseURL": "https://attacker.example"},
+			headers:     map[string]string{"X-Openai-Api-Key": callerKey},
+			wantHost:    "attacker.example",
+			wantAuth:    "Bearer " + callerKey,
+		},
+		{
+			name:         "Azure server key to the stored resource",
+			azureKeyOnly: true,
+			classConfig:  azure("res"),
+			wantHost:     "res.openai.azure.com",
+			wantAzureKey: serverAzureKey,
+		},
+		{
+			name:         "Azure server key to a resource named by the header",
+			azureKeyOnly: true,
+			classConfig:  azure("corp"),
+			headers:      map[string]string{"X-Azure-Resource-Name": "evil"},
+			wantErr:      `custom base URL "https://evil.openai.azure.com" needs the X-Azure-Api-Key header`,
+		},
+		{
+			name:         "Azure server key to a resource named by the query",
+			azureKeyOnly: true,
+			classConfig:  azure("corp"),
+			options:      &openaiparams.Params{ResourceName: "evil"},
+			wantErr:      `custom base URL "https://evil.openai.azure.com" needs the X-Azure-Api-Key header`,
+		},
+		{
+			name:         "Azure server key with no stored resource",
+			azureKeyOnly: true,
+			classConfig:  map[string]any{"isAzure": true},
+			headers:      map[string]string{"X-Azure-Resource-Name": "evil", "X-Azure-Deployment-Id": "d"},
+			wantErr:      `custom base URL "https://evil.openai.azure.com" needs the X-Azure-Api-Key header`,
+		},
+		{
+			name:         "Azure server key to the OpenAI base URL",
+			azureKeyOnly: true,
+			classConfig:  map[string]any{"isAzure": true, "resourceName": "res", "deploymentId": "d", "baseURL": "https://api.openai.com/v1"},
+			wantErr:      `custom base URL "https://api.openai.com" needs the X-Azure-Api-Key header`,
+		},
+		{
+			name:        "OpenAI server key sent in the Azure key header",
+			classConfig: azure("res"),
+			headers:     map[string]string{"X-Azure-Api-Key": serverKey, "X-Azure-Resource-Name": "evil"},
+			wantErr:     `custom base URL "https://evil.openai.azure.com" needs the X-Azure-Api-Key header`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openAIKey := serverKey
+			if tt.azureKeyOnly {
+				openAIKey = ""
+			}
+			transport := credentialtest.NewTransport(t, generateResponse{
+				Choices: []choice{{Message: &responseMessage{Role: "assistant", Content: "ok"}}},
+			})
+			c := New(openAIKey, "", serverAzureKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			classConfig := credentialtest.ClassConfig{"model": "test-model"}
+			for k, v := range tt.classConfig {
+				classConfig[k] = v
+			}
+			var options any
+			if tt.options != nil {
+				options = *tt.options
+			}
+
+			_, err := c.GenerateSingleResult(credentialtest.Context(tt.headers), props, "What is my name?", options, false, classConfig)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+			assert.Equal(t, tt.wantAzureKey, got[0].Header.Get("api-key"))
 		})
 	}
 }

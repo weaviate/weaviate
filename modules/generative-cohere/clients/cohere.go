@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	cohereclient "github.com/weaviate/weaviate/usecases/modulecomponents/clients/cohere"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/generative"
 
 	"github.com/pkg/errors"
@@ -120,6 +121,10 @@ func (v *cohere) Generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	apiKey, err := v.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Cohere API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Cohere-Api-Key", cohereUrl,
+		[]string{v.apiKey}, cohereclient.Origins...); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("BEARER %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
