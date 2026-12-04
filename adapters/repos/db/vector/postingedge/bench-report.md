@@ -713,6 +713,173 @@ Informe del subagente: `memedges-diag/agent-report-fix2.md`. Cada arreglo tiene 
 - Si cuesta lo que a 30k, **el sanado caerá en lo alto de la horquilla pre-registrada (700–1 100 s) o por encima.**
 - La medida corre **tal como está pre-registrada, con el tope**. Sin tope sería otra medida.
 
+**Lectura del usuario de las tres medidas** (14:3x): «con todo en RAM, el insert de siempre (control) supera al sanado en tiempo, calidad y consultas. Sigue con la medida 4 tal como está pre-registrada; es la que dice si un re-sanado completo ("optimizar") vale como paso aparte.»
+
+### Medida 4: carga masiva a 1M (`m1m-mass`, de 14:41:18 a 15:23:28; escrito a las 15:25)
+
+**Las condiciones:**
+- archivo en `memedges-diag/m1m-mass/`;
+- binario `postingedge-mem-m4.test` (`bc199100cc`), el mismo del humo;
+- **nadie tocó la Mac:** la inactividad crece de 14 492 s a 17 018 s;
+- el usuario fue avisado antes;
+- el índice se borró al acabar.
+
+**Las fases:**
+
+| fase | pared, s | CPU, s | núcleos | huella máxima, GB |
+|---|---:|---:|---:|---:|
+| ingesta (solo llegadas, sin freno) | **122.7** | 275 | 2.24 | 2.28 |
+| sanado de todo (8 trabajadores) | **1 170.4** | 8 738 | **7.47** | **9.19** |
+| puntos y frío | 63.7 | 164 | 2.57 | 8.98 |
+| reabrir: re-sanado | 1 103.8 | 8 513 | 7.71 | 8.66 |
+| puntos tras el re-sanado | 62.3 | 156 | 2.51 | 7.73 |
+
+- **La ingesta va a 7 986 vectores por segundo,** algo más rápida que la de HFresh (7 170 por segundo).
+- **Total, de la primera llegada al último vector sanado: 1 293.2 s.**
+  - Es 6.01 veces HFresh (215.1 s) y 1.24 veces el crecimiento en RAM (1 040 s).
+  - El límite está en 322.7 s; el control se asentó en 901.5 s.
+- **CPU por vector:** 9.20 ms, de ellos 0.28 en la ingesta y 8.92 en el sanado.
+- **Núcleos durante el sanado:** 7.47 de los 8 trabajadores (la Mac tiene 10).
+- **El reparto del tiempo de los trabajadores:**
+  - 70.5 % de cálculo;
+  - 8.8 % esperando cerrojos, sobre todo `growHeal.mu`, con el 7.4 %;
+  - 4.9 % leyendo vectores exactos;
+  - 4.7 % ociosos;
+  - 9.6 % sin repartir.
+- **El tope de estimadores actuó, como se avisó:**
+  - 103.9 millones de estimadores no se guardaron y se rehicieron por bloque;
+  - las lecturas de vectores exactos para clasificar pasan de 1.0 a 106.7 por vector asentado; en total, 115.6 por vector asentado (693 KB), frente a 44.6 en la medida 1;
+  - el re-sanado del reabrir pasa de 852.9 s (medida 1, sin tope) a **1 103.8 s (+29 %)**, y su CPU de 6.24 a 8.60 ms por vector (+38 %).
+
+**La calidad final** (en el proceso, tras el sanado masivo):
+
+| | carga masiva | re-sanado de la medida 1 | control | crecimiento en RAM |
+|---|---:|---:|---:|---:|
+| cargas a 0.95 | **18.48** (ef 20) | 19.57 | 19.00 | 20.98 |
+| cargas a 0.99 | **72.18** (ef 165) | 61.73 | 78.78 | 91.42 |
+| recall a ef 160 | **0.9894** | 0.9910 | 0.9894 | 0.9869 |
+| QPS en caliente a 0.95 / 0.99 | 4 287 / 1 438 | | 4 533 / 1 338 | 4 109 / 1 177 |
+| p50 en frío a 0.95 / 0.99, ms | 3.66 / 6.38 | | 3.52 / 6.47 | 3.64 / 7.16 |
+
+- **Tras su propio re-sanado del reabrir,** la carga masiva queda casi igual: 18.37 / 73.12 / 0.9891.
+- **Frente al re-sanado de la medida 1,** como pide el pre-registro, la calidad cae fuera de las bandas:
+  - mejor a 0.95 (−5.6 %);
+  - peor a 0.99 (+16.9 %);
+  - recall −0.0016, justo fuera de ±0.0014.
+- **Los dos re-sanados de este binario** (el masivo y el del reabrir) dan unas 72–73 cargas a 0.99, y el de la medida 1 dio 61.7. No se puede separar si es el binario (con el tope, el orden de los bloques cambia), la tirada, o que la carga masiva parte de listas provisionales. El test de equivalencia dice que el tope sana byte a byte igual en serie, no con 8 trabajadores.
+
+**La huella máxima, antes y después de los arreglos:**
+- **Re-sanado del reabrir:** el pico pasa de **21.7 GB** en la medida 1 a **8.66 GB**, un −60 %.
+- **Peor fase de esta medida:** el sanado masivo, con 9.19 GB.
+- **Heap al acabar el re-sanado:** de 6 371 MB (con 5 716 MB de reserva de bloques) a **596 MB**, sin reserva.
+- **Por qué la huella sigue en 7–9 GB:** mientras dura el sanado, la reserva de bloques crece y no se libera hasta vaciarse el atraso; a eso se suman los estimadores (1 GiB, topados) y el índice de depósitos. Además, el runtime de Go tarda en devolver al sistema la memoria liberada: Sys sigue en 8.8 GB con 604 MB de heap vivo.
+
+**Frente a lo esperado:**
+
+| | esperado | medido | ¿dentro? |
+|---|---:|---:|---|
+| ingesta | 60–300 s | 122.7 s | sí |
+| sanado | 700–1 100 s | 1 170.4 s | **no, por encima: el tope, como se avisó antes de lanzar** |
+| núcleos del sanado | 7–7.8 | 7.47 | sí |
+| total | 800–1 300 s | 1 293.2 s | sí, en el borde |
+| huella máxima | 6–10 GB | 9.19 GB | sí |
+| la huella del reabrir, a la mitad o menos | | −60 % | sí |
+| calidad como el re-sanado de la medida 1 | | | **no a 0.99** |
+
+**Lo que dice sobre un re-sanado completo («optimizar») como paso aparte** (*mío*; sin regla del usuario):
+- **Como forma de construir, no compensa:**
+  - con el tope, la carga masiva tarda 1 293 s y el control 901.5 s;
+  - sin el tope, a juzgar por el re-sanado de la medida 1, unos 1 000 s, que sigue sin bajar del control;
+  - la calidad que gana frente al control es pequeña: −3 % de cargas a 0.95, −8 % a 0.99 y el mismo recall.
+- **Como optimización de un índice crecido con el sanado,** sí mejora:
+  - lleva las cargas a 0.99 de 91.4 a 72–73, o a 61.7 en la medida 1;
+  - cuesta unos 1 100 s de 7.5 núcleos por millón (8.6–8.9 ms de CPU por vector con el tope, 6.2 sin él);
+  - **retiene los inserts todo ese tiempo**, porque el freno los para;
+  - frente a construir con el control, que da 78.8 sin paso aparte, la ventaja es modesta.
+- **La variación entre re-sanados** (61.7 frente a 72–73 a 0.99) es mayor que lo que gana el paso. Sin más tiradas no se puede afinar.
+
+## Resumen de las cuatro medidas del prototipo de aristas en memoria, a 1M (escrito a las 15:25)
+
+| | RAM (sanado por bloques) | control (insert de siempre) | filas (b) en el mismo arnés) | carga masiva |
+|---|---:|---:|---:|---:|
+| asentado o total, s | 1 040.1 | **901.5** | 1 625.7 | 1 293.2 (122.7 de ingesta + 1 170.4 de sanado) |
+| veces HFresh (215.1 s) | 4.84 | **4.19** | 7.56 | 6.01 |
+| inserts por segundo durante la ingesta | 942 | 1 087 | 603 | **7 986** |
+| CPU por vector, ms | **4.99** | 5.26 | 9.42 | 9.20 |
+| núcleos | 4.70 | 5.72 | 5.68 | 2.24 en la ingesta / 7.47 en el sanado |
+| bytes leídos del almacén por llegada | 0 | 0 | 1 324 642 | 0 |
+| cargas a 0.95 | 20.98 | 19.00 | 19.87 | **18.48** |
+| cargas a 0.99 | 91.42 | 78.78 | 86.72 | **72.18** |
+| recall a ef 160 | 0.9869 | **0.9894** | 0.9880 | **0.9894** |
+| QPS en caliente a 0.95 / 0.99 (8 hilos) | 4 109 / 1 177 | **4 533** / 1 338 | 3 315 / 872 | 4 287 / **1 438** |
+| p50 en frío a 0.95 / 0.99, ms | 3.64 / 7.16 | **3.52** / 6.47 | 8.67 / 18.60 | 3.66 / **6.38** |
+| heap del índice asentado | 533 MB | ~440 MB | 440 MB | 521 MB |
+| huella máxima del proceso | 21.7 GB | 1.96 GB | **1.52 GB** | 9.19 GB |
+| reabrir | re-sanado de 853 s, inserts retenidos | no se puede | **0.4 s** | re-sanado de 1 104 s (con tope), inserts retenidos |
+
+- **Lo que no es comparable:**
+  - la carga masiva lleva un binario con los tres arreglos y el tope de estimadores;
+  - el heap del control no tiene medida del proceso cerrado: se resta la base de las otras medidas, 80–88 MB;
+  - cada medida es una sola tirada.
+
+## Propuesta: guardar en disco las aristas del modo RAM (sin código; escrita a las 15:25)
+
+Es la pieza que deja fuera el prototipo. Sin ella, cada reapertura cuesta un re-sanado completo: 853–1 104 s a 1M con los inserts retenidos.
+
+**Formato, recomendado** (*mío*): el de las filas de hoy, en lsmkv, sin cambiarlo.
+- Una fila de aristas por posting, `growEdgesBlock` (`grow_rows.go:373`): por miembro, su doc id, su grado y sus aristas.
+- Una fila de distancias exactas por vector, en el bucket `edgedists`.
+- **Tamaño a 1M,** medido en el modo de filas:
+  - las filas de aristas pesan unos 10.8 KB por posting, con grado medio de unas 10 aristas: unos 44 MB;
+  - las de distancias, unos 40 B por vector: unos 40 MB;
+  - en total unos 85 MB, menos que los 129 MB de las páginas, que reservan 16 huecos por vector.
+- **Tamaño a 10M × 768d:** unos 0.9 GB, porque no depende de la dimensión.
+- **Por qué este formato:**
+  - **la durabilidad y el diario** ya están hechos para estas filas;
+  - **las copias de seguridad las incluyen sin código nuevo.** Un fichero nuevo fuera de lsmkv habría que añadirlo a la copia a mano, y es la clase de defecto de los tests rojos de #14003/#14004: HNSW y geo pierden datos en silencio desde v1.38;
+  - **el mismo formato permite cambiar entre el modo RAM y el de filas** sin reconstruir el índice;
+  - el código de lectura y escritura ya existe y lo cubren los tests del modo de filas.
+- **Cada lista lleva además una huella corta del vector dueño,** por ejemplo 4 B de hash de su código de escaneo. Al cargar, si un doc id se reutilizó después del volcado, su lista no se le aplica al vector nuevo.
+- **Alternativa:** volcar las páginas tal cual, en un fichero con cabecera y suma de control por página, al estilo de la instantánea de HNSW.
+  - Ocupa 129 MB a 1M y se carga en 0.1 s.
+  - Pero es un fichero nuevo para las copias de seguridad y la recuperación tras un fallo, y no permite cambiar de modo. Solo compensaría si cargar las filas resultara caro.
+
+**Cuándo se vuelca:**
+1. **Al cerrar el índice** (apagado ordenado, descarga de un tenant o shard): todos los postings sucios, después de parar los trabajadores. Al reabrir no hay nada que sanar.
+2. **En segundo plano,** cuando el atraso está por debajo de B y se cumple una de dos condiciones:
+   - han pasado T segundos (por ejemplo 60);
+   - se han asentado N vectores desde el último volcado (por ejemplo, el 5 % de los vivos).
+   - Solo se vuelcan los postings sucios: cualquier escritura de la lista de un miembro marca su posting, y una partición o fusión marca los dos.
+   - **La copia** de las listas de un posting se hace con su franja en lectura, que es la que protege esas listas. Son unos 30 KB por posting, unos microsegundos, y unos 20 ms en total a 1M repartidos.
+   - **La codificación y la escritura** van fuera de los cerrojos.
+3. **Antes de una copia de seguridad**, para que la copia lleve las aristas al día.
+
+**Cuánto cuesta escribir:**
+- **Un volcado completo** a 1M escribe unos 85 MB.
+- **Durante el crecimiento** casi todos los postings se ensucian en un minuto. Con T = 60 s serían unos 1.4 MB/s, frente a los unos 5 MB/s que escribía el modo de filas (diario, filas, listas y registro de pendientes) a 608 por segundo.
+- **A 10M × 768d,** un volcado completo cada minuto serían unos 15 MB/s más la compactación. Ahí T tiene que crecer con el índice, o volcar por fracción sucia, a costa de más re-sanado tras un fallo.
+
+**Cuánto cuesta reabrir:**
+- **Tras un cierre ordenado:**
+  - lo de hoy: leer las filas de miembros, códigos y pertenencia, alrededor de 1 s a 1M;
+  - más recorrer los dos buckets de aristas y distancias con un cursor: unos 85 MB, que estimo (*mío*) en 1–2 s a 1M y 10–20 s a 10M × 768d;
+  - más una pasada que quita las aristas a doc ids que ya no viven: 16 comprobaciones por vector;
+  - **sin re-sanado y sin retener inserts.**
+- **Tras un fallo:**
+  - se cargan las filas del último volcado;
+  - los vectores sin lista válida quedan recientes: los llegados desde el volcado de su posting, y los de doc id reutilizado;
+  - los vectores que perdieron una arista al cargar pasan a la compleción;
+  - las listas de los vectores viejos que cambiaron después del volcado vuelven a la versión volcada: más viejas, pero válidas;
+  - el re-sanado queda acotado por lo llegado en el último intervalo: con T = 60 s a 942 por segundo, unos 57 000 vectores, unos 50–65 s al ritmo medido (0.86–1.1 ms de pared por vector), con los inserts retenidos por el freno mientras dura.
+  - Para acortarlo, se baja T o se vuelca cada N llegadas.
+
+**Pendiente de decidir:**
+- el valor de T o de N;
+- si un vector con la lista revertida debe volver a sanarse o basta con dejarlo;
+- si el formato admite una arista de más de 16 (hoy el grado se guarda en un byte).
+
+Todo esto se mediría con una tirada de cierre y reapertura y otra con fallo a mitad del crecimiento.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
