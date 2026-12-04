@@ -23,7 +23,7 @@ import (
 // The switch of an index in memory to rows (memedges-diag/design-switch.md,
 // adopted by the pre-registration of bench-report.md, "El cambio de modo de
 // RAM a filas"): what the growIndex does of it. The order, the locks and the
-// final dump are Persistent.switchToRows (persistent_switch.go).
+// final dump are Persistent.SwitchToRows (persistent_switch.go).
 //
 // An index in memory laid out by posting whose lists are all dumped has on
 // disk what an index in rows next to its members reads: its rows of members,

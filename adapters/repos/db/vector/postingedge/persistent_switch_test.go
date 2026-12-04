@@ -36,9 +36,9 @@ import (
 // index in rows next to its members of version growFormatRowsDumped: no list
 // in memory, nothing of the dump, the buckets of the rows, and a row of edges
 // for every live posting and none for a retired one (the dump took them out).
-func (f *persistentFixture) switched(t *testing.T) growSwitchStats {
+func (f *persistentFixture) switched(t *testing.T) SwitchStats {
 	t.Helper()
-	stats, err := f.index.switchToRows(persistentCtx())
+	stats, err := f.index.SwitchToRows(persistentCtx())
 	require.NoError(t, err)
 	f.isRows(t, "switched", true)
 	return stats
@@ -314,8 +314,8 @@ func TestPersistentSwitchRefused(t *testing.T) {
 	const total = persistentBase + 150
 	refused := func(t *testing.T, f *persistentFixture, why string) {
 		t.Helper()
-		_, err := f.index.switchToRows(ctx)
-		require.ErrorIs(t, err, errSwitchRefused)
+		_, err := f.index.SwitchToRows(ctx)
+		require.ErrorIs(t, err, ErrSwitchRefused)
 		require.ErrorContains(t, err, why)
 	}
 
@@ -378,8 +378,8 @@ func TestPersistentSwitchRefused(t *testing.T) {
 		f.add(t, 0, total)
 		index := f.index
 		f.close(t)
-		_, err := index.switchToRows(ctx)
-		require.ErrorIs(t, err, errSwitchRefused)
+		_, err := index.SwitchToRows(ctx)
+		require.ErrorIs(t, err, ErrSwitchRefused)
 	})
 }
 
@@ -446,10 +446,10 @@ func TestPersistentSwitchNextToEverything(t *testing.T) {
 	searched := make(chan error, 1)
 	enterrors.GoWrapper(func() { searched <- search(&stopSearching) }, testLogger())
 
-	var stats growSwitchStats
+	var stats SwitchStats
 	errs, watched := f.addConcurrently(ctx, persistentBase, mid, 4, 5, func(stop *atomic.Bool) error {
 		var err error
-		if stats, err = f.index.switchToRows(ctx); err != nil {
+		if stats, err = f.index.SwitchToRows(ctx); err != nil {
 			return errors.Wrap(err, "switch")
 		}
 		return search(stop)
@@ -517,7 +517,7 @@ func TestPersistentDumpLoopNextToOtherDumps(t *testing.T) {
 	// Postings dirty again, and the switch dumps them next to the dump in the
 	// background.
 	f.add(t, total-40, total)
-	_, err := f.index.switchToRows(ctx)
+	_, err := f.index.SwitchToRows(ctx)
 	require.NoError(t, err)
 	f.isRows(t, "switched", false)
 	f.covered(t, "switched")
@@ -544,7 +544,7 @@ func TestPersistentSwitchAgainAfterAStop(t *testing.T) {
 			})
 			f.add(t, 0, total)
 			ids, dists := f.answersWithDists(t, 10)
-			_, err := f.index.switchToRows(persistentCtx())
+			_, err := f.index.SwitchToRows(persistentCtx())
 			require.ErrorContains(t, err, "stopped at "+at)
 			require.True(t, f.isMem(t), "still in memory")
 			f.covered(t, "stopped")
