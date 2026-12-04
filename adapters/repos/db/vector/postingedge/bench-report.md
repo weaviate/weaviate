@@ -1727,6 +1727,65 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 - **el modo RAM ocupa 3.3 veces más**, 488 MB, por los códigos de escaneo (201 MB) y las aristas (130 MB) en memoria;
 - con la huella del proceso pasa al revés: el modo RAM es el más bajo.
 
+## El cambio de modo de RAM a filas (pre-registro, escrito a las 19:36, antes de escribir el código)
+
+**La orden** (17:4x, punto 4): «Cuando el volcado esté hecho, mide el cambio de modo: indexar 1M en RAM, volcar a filas, soltar lo de RAM y servir en filas. Da el tiempo del cambio, el heap antes y después, y la calidad y la latencia después.» El diseño, sin código, es del subagente: `memedges-diag/design-switch.md`.
+
+**El diseño:**
+- **El método:** un método del índice, `switchToRows`, solo para el índice que vuelca: en RAM, por posting, sin sanado.
+- **La secuencia:**
+  1. `writeMu` y `dumpMu`, hasta el final: no entran inserts y no corre el volcado de fondo;
+  2. el volcado final, con `p.mu` en lectura por posting, así que las búsquedas siguen;
+  3. abrir el bucket de pendientes y el envoltorio con diario de las distancias;
+  4. sincronizar todavía en modo RAM, que es el punto de vuelta si hay un fallo;
+  5. **el giro, con `p.mu` en escritura,** que es lo único que espera una búsqueda: la meta pasa a filas, se cambia el almacén de aristas y se suelta `g.mem`;
+  6. el GC libera los bloques en dos ciclos.
+- **Después, el índice es el de filas con el insert de siempre,** sin sanado.
+- **El lector de filas acepta los dos formatos de distancias** según el grado de la lista: 4·grado bytes es el de hoy y 5·grado + 4 el del volcado, con la huella y las etiquetas, que en filas se ignoran. Se descarta reescribir todos los valores al cambiar.
+- **El formato pasa a la versión 3** (`growFormatRowsDumped`), que los binarios anteriores rechazan al abrir.
+  - **Por orden del usuario:** el formato 3 impide volver a un binario anterior. Es una decisión de producto para cuando se integre, no para este prototipo.
+- **Volver de filas a RAM** queda fuera.
+
+**Los ajustes de la regla del volcado,** en la misma tanda de código:
+- `PersistentConfig` y variables de entorno del servidor, con 5 % de inserts y 60 s por defecto, como pidió el usuario;
+- nombres (*míos*): `POSTINGEDGE_DUMP_INSERTS_PERCENT` y `POSTINGEDGE_DUMP_SECONDS`;
+- un test para cada uno.
+
+**Los tests,** antes de medir, cada defecto con su test rojo:
+- el cambio con un solo llamador da las mismas respuestas antes y después;
+- los inserts siguen en filas y el índice reabre como filas sin reparar nada;
+- las ventanas de fallo de la sección 6 del diseño;
+- un cambio con búsquedas al lado, con `-race`;
+- el lector de filas con los dos formatos;
+- un binario de antes rechaza el formato 3.
+
+**La medida a 1M:**
+- **La invocación:** el arnés en RAM con `PE_SWITCH=1` (brazo `switch` de `m1m-run.sh`) y la invocación de A+B (`PE_EFC=96`), en un solo proceso:
+  1. A tal cual: crecer en RAM, asentar, heap, puntos y frío;
+  2. las respuestas de las 1 000 consultas a ef 160;
+  3. **el cambio, cronometrado entero y por pasos.** Del giro se da la espera más larga de una búsqueda, con una consulta de sonda;
+  4. el heap tras dos GC;
+  5. las respuestas a ef 160 después;
+  6. los puntos y el frío en filas;
+  7. cerrar.
+- Humo a 30k con la invocación exacta y aviso al usuario antes.
+- **Se compara** con los puntos en RAM del mismo proceso y con los de la base con efConstruction 96. La base es otro índice, crecido en filas, y se dice.
+
+**Lo que espero** (*mío*, con la estimación del diseño):
+
+| | esperado |
+|---|---:|
+| el cambio entero | 0.05–4.5 s; menos de 1 s justo después de asentar |
+| el giro, la única espera de las búsquedas | menos de 20 ms |
+| el heap | de 488 MB a unos 144 MB, unos 344 MB liberados |
+| las respuestas a ef 160 | idénticas antes y después del cambio |
+| en caliente, en filas | el QPS de la base: unos 2 800 a 0.95 |
+| en frío, en filas | p50 de unos 9–11 ms a 0.95 y 20–24 ms a 0.99, frente a 3–4.5 en RAM |
+
+**Cómo lo leo** (*mío*):
+- **El cambio falla** si cambia una sola respuesta, si se pierde un vector o si el heap no baja.
+- Lo demás se da como cifras.
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
