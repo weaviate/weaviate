@@ -1352,6 +1352,75 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - Que un efConstruction más bajo mejore a 0.99 no lo esperaba. Solo una repetición de 96 lo separaría del ruido.
 - **Si una mejora fuera de banda vale, como en los bloques, lo decide el usuario.**
 
+## El volcado de las aristas a lsmkv, sobre los bloques (pre-registro, escrito a las 17:02, antes de escribir código)
+
+**La orden** (16:2x): «Después, implementa el volcado de las aristas a lsmkv tal como lo propusiste: al cerrar, en segundo plano solo los postings cambiados, y antes de una copia de seguridad. Mide el reabrir tras un cierre ordenado y tras matar el proceso.»
+
+**Dónde:** la rama `feat/posting-edge-byposting`, sobre el camino principal de hoy: el control con bloques, sin sanado. Para la medida, efConstruction 128, el que sale de la regla tal como está escrita (*mío*: si el usuario elige 96, se mide con 96).
+
+**El formato**, el de la propuesta:
+- **Las filas de hoy, en lsmkv:**
+  - la fila de aristas de cada posting (`growEdgesBlock`);
+  - una fila de distancias por vector (`edgedists`);
+  - la fila de miembros, que ya se escribe con su doc id y su código.
+- **El codificador** es `memBlock.rows` (`931fdd4a18`).
+- **Lo añadido** (*mío*): cada lista lleva una huella corta del vector dueño, 4 B de hash de su código de escaneo. Si un doc id se reutilizó después del volcado, su lista vieja no se le aplica al vector nuevo.
+
+**Cuándo se vuelca:**
+1. **Al cerrar** (`Shutdown`): todos los postings cambiados desde el último volcado.
+2. **En segundo plano**, solo los postings cambiados, cuando se cumple una de dos condiciones:
+   - han pasado 60 s;
+   - se ha insertado el 5 % de los vivos desde el último volcado.
+   - Cada posting se copia y codifica con `p.mu` en lectura, de uno en uno, soltándolo entre postings para que el apply no espere mucho, y se escribe fuera.
+   - Cualquier escritura de una lista marca su posting como cambiado; partir o fusionar marca los dos.
+3. **Antes de una copia de seguridad,** en `PrepareForBackup`.
+   - **En esta rama el índice rechaza las copias de seguridad:** `PrepareForBackup` devuelve `ErrNotSupported`. El soporte está en #14013 (`feat/posting-edge-backup`), que no está en esta línea.
+   - Así que el volcado se llama al principio de `PrepareForBackup` y la copia se sigue rechazando. Un test comprueba que vuelca antes de rechazar.
+   - Que una copia lleve de verdad las aristas exige traer #14013, y eso no entra sin que el usuario lo pida.
+
+**Al abrir:**
+- se leen las filas de aristas y de distancias y se llenan los bloques;
+- una lista se descarta si su huella no casa con el vector o si su grado no casa con su fila de distancias;
+- se quitan las aristas a doc ids que ya no viven.
+- **Tras un cierre ordenado** no queda nada por rehacer, y el índice se abre sin el rechazo de hoy («reabrir sin sanado»).
+- **Tras un fallo:**
+  - los vectores sin lista válida, llegados después del volcado de su posting, se **reparan con la búsqueda del insert**: su plan de siempre, con su lista y sus aristas inversas;
+  - las listas de vectores viejos que cambiaron después del volcado vuelven a su versión volcada, más vieja pero válida.
+  - Se cuentan: listas cargadas, descartadas, vectores reparados y aristas quitadas.
+
+**Qué se mide**, con el arnés en el proceso del crecimiento, un humo a 30k de cada invocación antes, y aviso al usuario antes de cada medida:
+- **A. Crecimiento con volcados en segundo plano** (efConstruction 128): asentado, CPU por vector, núcleos, volcados (cuántos, postings, bytes, tiempo) y calidad, frente a `m1m-efc128` (523.9 s, 3.07 ms).
+- **B. Cierre ordenado y reabrir, en el mismo proceso, al final de A:**
+  - el tiempo del volcado al cerrar;
+  - el tiempo de abrir hasta que se puede buscar con todas las aristas;
+  - **las respuestas a las 1 000 consultas a ef 160, idénticas antes y después;**
+  - la huella.
+- **C. Matar el proceso:**
+  - una corrida igual a A que se mata a sí misma con SIGKILL cuando han entrado 600 000 vectores;
+  - un segundo proceso abre el índice, repara y sigue con los 390 000 que faltan;
+  - se da:
+    - el tiempo de abrir;
+    - los vectores reparados y el tiempo de repararlos;
+    - el asentado total sumando las dos partes;
+    - la calidad final, frente a las bandas nuevas.
+
+**Lo que espero** (*mío*):
+
+| | esperado |
+|---|---:|
+| coste de los volcados en segundo plano | +2–5 % de CPU por vector, 3.1–3.25 ms |
+| asentado de A | 530–560 s |
+| volcado al cerrar | menos de 2 s |
+| abrir tras un cierre ordenado, a 1M | 2–5 s |
+| respuestas antes y después de B | idénticas |
+| C: vectores reparados | hasta unos 30 000 (el 5 % de 600 000), en unos 10–20 s |
+| C: calidad final | dentro de las bandas |
+
+**Cómo lo leo** (*mío*; el usuario no dio regla):
+- **B falla** si una sola respuesta cambia tras el cierre ordenado. Eso sería un defecto, con su test rojo.
+- **C falla** si la calidad final sale de las bandas por peor, o si se pierde un vector vivo.
+- El resto se da como cifras.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
