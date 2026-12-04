@@ -274,14 +274,27 @@ func TestQueryPlanner(t *testing.T) {
 				disabled = runtime.NewDynamicValue[bool](true)
 			}
 			qp := NewQueryPlanner(store, newDataTypesHelper(dummyClass()), disabled)
-			shouldUseInverted, err := qp.Do(ctx, bm, tc.limit, tc.sort)
-			require.Nil(t, err)
+			shouldUseInverted := planSort(ctx, qp, bm, tc.limit, tc.sort)
 			assert.Equal(t, tc.shouldChooseInverted, shouldUseInverted)
 			plannerLog := fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"])
 			assert.Equal(t, !tc.unsupportedType, strings.Contains(plannerLog, "estimated costs"),
 				"an unsupported type must skip the cost estimate: %s", plannerLog)
 		})
 	}
+}
+
+// planSort runs qp.Do with a sortIndexReader it closes before returning.
+func planSort(ctx context.Context, qp *queryPlanner, ids helpers.AllowList, limit int, sort []filters.Sort) bool {
+	reader := newSortIndexReader(ctx, qp.store, sort[0].Path[0])
+	defer reader.Close()
+	return qp.Do(ctx, ids, limit, sort, reader)
+}
+
+// sampleEmptyWalkIDs runs emptyWalkIDs on its own cursor over bucket.
+func sampleEmptyWalkIDs(bucket *lsmkv.Bucket, ids helpers.AllowList, totalObjects int, desc bool) float64 {
+	cursor := bucket.CursorRoaringSet()
+	defer cursor.Close()
+	return emptyWalkIDs(bucket.QuantileKeys(correlationSampleSlices), cursor, ids, totalObjects, desc)
 }
 
 func allowlistWithExactMatchCount(t *testing.T, count int) helpers.AllowList {
@@ -399,8 +412,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 				if limit == 0 {
 					limit = 10
 				}
-				shouldUseInverted, err := qp.Do(ctx, ids, limit, tc.sort)
-				require.NoError(t, err)
+				shouldUseInverted := planSort(ctx, qp, ids, limit, tc.sort)
 				assert.Equal(t, tc.shouldChooseInverted, shouldUseInverted)
 				plannerLog := fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"])
 				assert.Equal(t, tc.skipsSampling, strings.Contains(plannerLog, "skipping sampling"), plannerLog)
@@ -410,9 +422,8 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 
 	t.Run("half the stretch before the first hit", func(t *testing.T) {
 		bucket := stores[1].Bucket(helpers.BucketFromPropNameLSM("int"))
-		assert.InDelta(t, objectCount*0.46, emptyWalkIDs(context.Background(), bucket, top, objectCount, false),
-			objectCount*0.04)
-		assert.Zero(t, emptyWalkIDs(context.Background(), bucket, bottom, objectCount, false))
+		assert.InDelta(t, objectCount*0.46, sampleEmptyWalkIDs(bucket, top, objectCount, false), objectCount*0.04)
+		assert.Zero(t, sampleEmptyWalkIDs(bucket, bottom, objectCount, false))
 
 		// a descending walk passes the hit slice's unsampled high end first
 		qks := bucket.QuantileKeys(correlationSampleSlices)
@@ -421,8 +432,8 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		_, row := cursor.Seek(qks[len(qks)-2])
 		secondSlice := helpers.NewAllowList(row.ToArray()...)
 		cursor.Close()
-		assert.InDelta(t, slice/2, emptyWalkIDs(context.Background(), bucket, top, objectCount, true), 1e-6)
-		assert.InDelta(t, slice, emptyWalkIDs(context.Background(), bucket, secondSlice, objectCount, true), 1e-6)
+		assert.InDelta(t, slice/2, sampleEmptyWalkIDs(bucket, top, objectCount, true), 1e-6)
+		assert.InDelta(t, slice, sampleEmptyWalkIDs(bucket, secondSlice, objectCount, true), 1e-6)
 	})
 
 	t.Run("no slice sampled a match", func(t *testing.T) {
@@ -435,7 +446,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			ids  helpers.AllowList
 			desc bool
 		}{{"desc", descBand, true}, {"asc", ascBand, false}} {
-			emptyIDs := emptyWalkIDs(context.Background(), bucket, band.ids, objectCount, band.desc)
+			emptyIDs := sampleEmptyWalkIDs(bucket, band.ids, objectCount, band.desc)
 			assert.Equal(t, float64(objectCount)/2, emptyIDs, band.name)
 		}
 	})
@@ -464,8 +475,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		ids := helpers.NewAllowList(band...)
 		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
 
-		useInverted, err := qp.Do(context.Background(), ids, 10, sort1("int", "asc"))
-		require.NoError(t, err)
+		useInverted := planSort(context.Background(), qp, ids, 10, sort1("int", "asc"))
 		assert.False(t, useInverted, "an all-miss sample charges half the index")
 	})
 
@@ -481,9 +491,8 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 			tail = append(tail, uint64(i))
 		}
 		qp := NewQueryPlanner(store, s.dataTypesHelper, nil)
-		useInverted, err := qp.Do(context.Background(), helpers.NewAllowList(tail...), 1,
+		useInverted := planSort(context.Background(), qp, helpers.NewAllowList(tail...), 1,
 			sort2("int", "asc", "text", "asc"))
-		require.NoError(t, err)
 		assert.False(t, useInverted, "a 0.35% tail is missed by every sample but sits at the walk's far end")
 	})
 
@@ -496,7 +505,7 @@ func TestQueryPlannerSampledMatchPositions(t *testing.T) {
 		flushSortBuckets(t, store)
 		bucket := store.Bucket(helpers.BucketFromPropNameLSM("int"))
 		// a sample running past its slice's end would find the matches a few slices early
-		emptyIDs := emptyWalkIDs(context.Background(), bucket, helpers.NewAllowList(46, 47, 48), smallCount, false)
+		emptyIDs := sampleEmptyWalkIDs(bucket, helpers.NewAllowList(46, 47, 48), smallCount, false)
 		assert.InDelta(t, 23, emptyIDs, 5)
 	})
 }

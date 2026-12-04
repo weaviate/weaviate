@@ -41,6 +41,81 @@ var sortWalk = walkMode{maxIDs: math.MaxInt}
 type invertedSorter struct {
 	store           *lsmkv.Store
 	dataTypesHelper *dataTypesHelper
+	reader          *sortIndexReader
+}
+
+// sortIndexReader reads the first sort property's index for one query. It pins
+// the bucket and opens one cursor on first use, so the planner's sampling
+// and the walk share one memtable copy. Whoever creates it closes it.
+type sortIndexReader struct {
+	// ctx sets the cursor's merge budget when it opens
+	ctx   context.Context
+	store *lsmkv.Store
+	prop  string
+	// bucket is never handed out, so no second cursor copies the memtable
+	bucket  *lsmkv.Bucket
+	release func()
+	rs      lsmkv.CursorRoaringSet
+}
+
+func newSortIndexReader(ctx context.Context, store *lsmkv.Store, prop string) *sortIndexReader {
+	return &sortIndexReader{ctx: ctx, store: store, prop: prop}
+}
+
+// acquireBucket pins prop's roaring set bucket on the first call, held until
+// Close.
+func (c *sortIndexReader) acquireBucket() (*lsmkv.Bucket, error) {
+	if c.bucket != nil {
+		return c.bucket, nil
+	}
+	bucketName := helpers.BucketFromPropNameLSM(c.prop)
+	bucket, release := c.store.AcquireBucketForRead(bucketName)
+	if bucket == nil {
+		return nil, fmt.Errorf("bucket %q: %w", bucketName, lsmkv.ErrBucketNotFound)
+	}
+	if bucket.Strategy() != lsmkv.StrategyRoaringSet {
+		release()
+		return nil, fmt.Errorf("expected roaring set bucket for property %s, got %s",
+			c.prop, bucket.Strategy())
+	}
+	c.bucket, c.release = bucket, release
+	return c.bucket, nil
+}
+
+// cursor opens the index's cursor on the first call and returns it on every
+// call. It stays open until Close.
+func (c *sortIndexReader) cursor() (lsmkv.CursorRoaringSet, error) {
+	if c.rs != nil {
+		return c.rs, nil
+	}
+	bucket, err := c.acquireBucket()
+	if err != nil {
+		return nil, err
+	}
+	c.rs = bucket.CursorRoaringSetCtx(c.ctx)
+	return c.rs, nil
+}
+
+// quantileKeys returns about q keys splitting the index's disk segments,
+// without opening the cursor.
+func (c *sortIndexReader) quantileKeys(q int) ([][]byte, error) {
+	bucket, err := c.acquireBucket()
+	if err != nil {
+		return nil, err
+	}
+	return bucket.QuantileKeys(q), nil
+}
+
+// Close closes the cursor and releases the bucket pin, whichever were taken.
+func (c *sortIndexReader) Close() {
+	if c.rs != nil {
+		c.rs.Close()
+		c.rs = nil
+	}
+	if c.bucket != nil {
+		c.release()
+		c.bucket, c.release = nil, nil
+	}
 }
 
 // NewInvertedSorter constructs the specialised sorter that walks an
@@ -58,10 +133,11 @@ type invertedSorter struct {
 //
 // No locks are taken; the sorter assumes the underlying lsmkv.Store provides
 // its usual read-concurrency guarantees.
-func NewInvertedSorter(store *lsmkv.Store, dataTypesHelper *dataTypesHelper) *invertedSorter {
+func NewInvertedSorter(reader *sortIndexReader, dataTypesHelper *dataTypesHelper) *invertedSorter {
 	return &invertedSorter{
-		store:           store,
+		store:           reader.store,
 		dataTypesHelper: dataTypesHelper,
+		reader:          reader,
 	}
 }
 
@@ -113,26 +189,19 @@ func (is *invertedSorter) walk(
 		return nil, err
 	}
 
-	// pinned for the whole sort: the bucket backs every cursor opened below,
-	// and an unpinned pointer can be shut down between the lookup and the scan
-	bucketName := helpers.BucketFromPropNameLSM(propNames[0])
-	bucket, release := is.store.AcquireBucketForRead(bucketName)
-	if bucket == nil {
-		return nil, fmt.Errorf("bucket %q: %w", bucketName, lsmkv.ErrBucketNotFound)
+	if propNames[0] != is.reader.prop {
+		return nil, fmt.Errorf("sort by %q through the index of %q", propNames[0], is.reader.prop)
 	}
-	defer release()
-	if bucket.Strategy() != lsmkv.StrategyRoaringSet {
-		// this should never happen, the query planner should already have chosen
-		// another strategy
-		return nil, fmt.Errorf("expected roaring set bucket for property %s, got %s",
-			propNames[0], bucket.Strategy())
+	cursor, err := is.reader.cursor()
+	if err != nil {
+		return nil, err
 	}
 
 	switch orders[0] {
 	case "asc", "":
-		return is.sortRoaringSetASC(ctx, bucket, limit, ids, mode)
+		return is.sortRoaringSetASC(ctx, cursor, limit, ids, mode)
 	case "desc":
-		return is.sortRoaringSetDESC(ctx, bucket, limit, ids, mode)
+		return is.sortRoaringSetDESC(ctx, cursor, limit, ids, mode)
 	default:
 		return nil, fmt.Errorf("unsupported sort order %s", orders[0])
 	}
@@ -141,12 +210,10 @@ func (is *invertedSorter) walk(
 // sortRoaringSetASC walks the roaring set bucket in ascending order, i.e. the
 // fast path. It exits as soon as the limit is reached, or with mode.keepTies
 // at the end of the row that reaches it.
-func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.Bucket,
+func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, cursor lsmkv.CursorRoaringSet,
 	limit int, ids helpers.AllowList, mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
-	cursor := bucket.CursorRoaringSetCtx(ctx)
-	defer cursor.Close()
 
 	foundIDs := make([]uint64, 0, limit)
 	rowsEvaluated := 0
@@ -199,13 +266,16 @@ func (is *invertedSorter) sortRoaringSetASC(ctx context.Context, bucket *lsmkv.B
 // limit-th ID instead of at the limit itself.
 func (is *invertedSorter) sortRoaringSetDESC(
 	ctx context.Context,
-	bucket *lsmkv.Bucket,
+	cursor lsmkv.CursorRoaringSet,
 	limit int,
 	ids helpers.AllowList,
 	mode walkMode,
 ) ([]uint64, error) {
 	startTime := time.Now()
-	qks := is.quantileKeysForDescSort(ctx, limit, ids, bucket)
+	qks, err := is.quantileKeysForDescSort(ctx, limit, ids)
+	if err != nil {
+		return nil, err
+	}
 
 	// windows holds the rows kept per window, highest window first, each
 	// window's rows in ascending key order
@@ -216,9 +286,6 @@ func (is *invertedSorter) sortRoaringSetDESC(
 	whenComplete := is.annotateDESC(ctx, len(qks), startTime, &rowsEvaluated, &idCountBeforeCutoff, &seeksRequired)
 	defer whenComplete()
 
-	// one cursor for every window, since each new cursor copies the memtable
-	cursor := bucket.CursorRoaringSetCtx(ctx)
-	defer cursor.Close()
 	for qkIndex := len(qks) - 1; qkIndex >= 0; qkIndex-- {
 		seeksRequired++
 		startKey, endKey := cursorKeysForDESCWindow(qks, qkIndex)
@@ -379,14 +446,14 @@ func (is *invertedSorter) extractDocIDsFromBitmap(
 }
 
 func (is *invertedSorter) quantileKeysForDescSort(ctx context.Context, limit int,
-	ids helpers.AllowList, invertedBucket *lsmkv.Bucket,
-) [][]byte {
+	ids helpers.AllowList,
+) ([][]byte, error) {
 	zeroByte := [][]byte{{0x00}}
 
 	totalCount := countObjects(is.store)
 	if totalCount == 0 {
 		// no objects, likely no disk segments yet, force a full index scan
-		return zeroByte
+		return zeroByte, nil
 	}
 	var matchRate float64
 	if ids == nil {
@@ -402,20 +469,23 @@ func (is *invertedSorter) quantileKeysForDescSort(ctx context.Context, limit int
 			fmt.Sprintf(" - estimated rows hit (%d) is greater than total count (%d), "+
 				"force a full index scan", estimatedRowsHit, totalCount))
 		// full scan, just return zero byte (effectively same as cursor.First())
-		return zeroByte
+		return zeroByte, nil
 	}
 
 	neededQuantiles := totalCount / estimatedRowsHit
-	quantiles := invertedBucket.QuantileKeys(neededQuantiles)
+	quantiles, err := is.reader.quantileKeys(neededQuantiles)
+	if err != nil {
+		return nil, err
+	}
 	if len(quantiles) == 0 {
 		// no quantiles found, this can happen if there are no disk segments, but
 		// there could still be memtables, force a full scan
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			"no quantiles found, force a full index scan")
-		return zeroByte
+		return zeroByte, nil
 	}
 
-	return append(zeroByte, quantiles...)
+	return append(zeroByte, quantiles...), nil
 }
 
 func (is *invertedSorter) annotateASC(

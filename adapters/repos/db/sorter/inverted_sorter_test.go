@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -34,12 +35,14 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/test/helper"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
 // this test is invoked through inverted_sorter_race_test.go and
@@ -121,7 +124,7 @@ func TestInvertedSorter(t *testing.T) {
 func createStoreAndInitWithObjects(t *testing.T, ctx context.Context, objectCount int,
 	dirName string, logger logrus.FieldLogger,
 ) *lsmkv.Store {
-	store := newSortTestStore(t, ctx, dirName, logger)
+	store := newSortTestStore(t, ctx, dirName, logger, nil)
 	objectsB := store.Bucket(helpers.ObjectsBucketLSM)
 	for i := 0; i < objectCount; i++ {
 		objBytes, docID := createDummyObject(t, i)
@@ -131,9 +134,9 @@ func createStoreAndInitWithObjects(t *testing.T, ctx context.Context, objectCoun
 }
 
 func newSortTestStore(t testing.TB, ctx context.Context, dirName string, logger logrus.FieldLogger,
-	objectsOpts ...lsmkv.BucketOption,
+	metrics *lsmkv.Metrics, objectsOpts ...lsmkv.BucketOption,
 ) *lsmkv.Store {
-	store, err := lsmkv.New(dirName, dirName, logger, nil, nil,
+	store, err := lsmkv.New(dirName, dirName, logger, metrics, nil,
 		cyclemanager.NewCallbackGroupNoop(),
 		cyclemanager.NewCallbackGroupNoop(),
 		cyclemanager.NewCallbackGroupNoop())
@@ -153,7 +156,8 @@ func assertSorting(t *testing.T, ctx context.Context, store *lsmkv.Store,
 	matcher func(t *testing.T, count int) helpers.AllowList,
 ) {
 	ctx = helpers.InitSlowQueryDetails(ctx)
-	sorter := NewInvertedSorter(store, newDataTypesHelper(dummyClass()))
+	sorter := NewInvertedSorter(newTestSortIndexReader(t, store, sortParams[0].Path[0]),
+		newDataTypesHelper(dummyClass()))
 	bm := matcher(t, objectCount)
 
 	actual, err := sorter.SortDocIDs(ctx, limit, sortParams[0], bm)
@@ -410,12 +414,32 @@ func docIDKey(docID uint64) []byte {
 	return binary.LittleEndian.AppendUint64(nil, docID)
 }
 
+// newTestSortIndexReader returns a reader closed when the test ends.
+func newTestSortIndexReader(t testing.TB, store *lsmkv.Store, prop string) *sortIndexReader {
+	reader := newSortIndexReader(context.Background(), store, prop)
+	t.Cleanup(reader.Close)
+	return reader
+}
+
 func newCandidateTestSorter(t testing.TB) (*lsmSorter, *lsmkv.Store) {
+	return newCandidateTestSorterWithMetrics(t, nil)
+}
+
+func newCandidateTestSorterWithMetrics(t testing.TB, metrics *lsmkv.Metrics) (*lsmSorter, *lsmkv.Store) {
 	logger, _ := test.NewNullLogger()
 	ctx := context.Background()
-	store := newSortTestStore(t, ctx, t.TempDir(), logger,
+	store := newSortTestStore(t, ctx, t.TempDir(), logger, metrics,
 		lsmkv.WithSecondaryIndices(1), lsmkv.WithCalcCountNetAdditions(true))
-	t.Cleanup(func() { store.Shutdown(ctx) })
+	// shutdown waits for every bucket pin, so a leaked cursor would hang it
+	t.Cleanup(func() {
+		done := make(chan struct{})
+		enterrors.GoWrapper(func() { store.Shutdown(ctx); close(done) }, logger)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("store shutdown blocked: a cursor or bucket pin was not released")
+		}
+	})
 
 	s, err := NewLSMSorter(store, func(string) *models.Class { return dummyClass() }, "DummyClass", nil)
 	require.NoError(t, err)
@@ -560,7 +584,8 @@ func TestLSMSorterMultiPropertyCandidatesMatchObjectsPath(t *testing.T) {
 			require.NotEmpty(t, expected)
 
 			ctx := helpers.InitSlowQueryDetails(context.Background())
-			actual, err := s.sortInverted(ctx, tc.limit, tc.sort, ids)
+			actual, err := s.sortInverted(ctx, tc.limit, tc.sort, ids,
+				newTestSortIndexReader(t, store, tc.sort[0].Path[0]))
 			require.NoError(t, err)
 			assert.Equal(t, expected, actual)
 			fallback := strings.Contains(fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"]),
@@ -645,8 +670,9 @@ func TestLSMSorterRoutesMultiPropertySortThroughCandidates(t *testing.T) {
 }
 
 func TestLSMSorterSortInvertedReturnsCandidatesError(t *testing.T) {
-	s, _ := newCandidateTestSorter(t)
-	_, err := s.sortInverted(context.Background(), 10, sort2("int", "sideways", "text", "asc"), nil)
+	s, store := newCandidateTestSorter(t)
+	_, err := s.sortInverted(context.Background(), 10, sort2("int", "sideways", "text", "asc"), nil,
+		newTestSortIndexReader(t, store, "int"))
 	require.ErrorContains(t, err, "unsupported sort order")
 }
 
@@ -671,11 +697,89 @@ func TestLSMSorterSortInvertedFallsBackWhenIndexIsGone(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			actual, err := s.sortInverted(context.Background(), 10, tc.sort, tc.ids)
+			actual, err := s.sortInverted(context.Background(), 10, tc.sort, tc.ids,
+				newTestSortIndexReader(t, store, tc.sort[0].Path[0]))
 			require.NoError(t, err)
 			assert.Equal(t, sortByObjects(t, s, 10, tc.sort, tc.ids), actual)
 		})
 	}
+}
+
+// Sampling and the walk share one cursor, so a filtered sort copies the memtable
+// once, and a sort the sample sends to objects closes it twice without a panic.
+func TestLSMSorterFilteredSortOpensOneCursor(t *testing.T) {
+	s, store, reg := newCursorCountingTestSorter(t)
+
+	const count = 2000
+	rows := sortRows(count, groupedRow(1))
+	for _, r := range rows[:count-100] {
+		putSortRow(t, store, r)
+	}
+	flushSortBuckets(t, store)
+	for _, r := range rows[count-100:] {
+		putSortRow(t, store, r)
+	}
+	spread := everyNth(rows, 25)
+	topThird := everyNth(rows[count*2/3:], 1)
+	tail := everyNth(rows[count-80:], 1)
+
+	tests := []struct {
+		name     string
+		sort     []filters.Sort
+		ids      helpers.AllowList
+		strategy string
+	}{
+		{name: "single property, asc", sort: sort1("int", "asc"), ids: spread, strategy: "inverted index"},
+		{name: "single property, desc", sort: sort1("int", "desc"), ids: topThird, strategy: "inverted index"},
+		{name: "single property, objects plan", sort: sort1("int", "asc"), ids: tail, strategy: "objects bucket"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := helpers.InitSlowQueryDetails(context.Background())
+			before := roaringSetCursorMetric(t, reg, "weaviate_lsm_bucket_opened_cursors")
+			actual, err := s.SortDocIDs(ctx, 10, tc.sort, tc.ids)
+			require.NoError(t, err)
+			assert.Equal(t, 1.0, roaringSetCursorMetric(t, reg, "weaviate_lsm_bucket_opened_cursors")-before)
+			assert.Zero(t, roaringSetCursorMetric(t, reg, "weaviate_lsm_bucket_open_cursors"), "cursor left open")
+
+			plannerLog := fmt.Sprint(helpers.ExtractSlowQueryDetails(ctx)["sort_query_planner"])
+			require.Contains(t, plannerLog, "START EXECUTING with "+tc.strategy)
+			require.NotContains(t, plannerLog, "skipping sampling")
+			assert.Equal(t, sortByObjects(t, s, 10, tc.sort, tc.ids), actual)
+		})
+	}
+}
+
+// newCursorCountingTestSorter is newCandidateTestSorter with cursor metrics in a
+// registry of its own.
+func newCursorCountingTestSorter(t *testing.T) (*lsmSorter, *lsmkv.Store, *prometheus.Registry) {
+	reg := prometheus.NewRegistry()
+	promMetrics := *monitoring.GetMetrics()
+	promMetrics.Registerer = reg
+	metrics, err := lsmkv.NewMetrics(&promMetrics, "DummyClass", "shard")
+	require.NoError(t, err)
+	s, store := newCandidateTestSorterWithMetrics(t, metrics)
+	return s, store, reg
+}
+
+// roaringSetCursorMetric reads the roaring set series of a cursor counter or gauge.
+func roaringSetCursorMetric(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "strategy" && l.GetValue() == lsmkv.StrategyRoaringSet {
+					return m.GetCounter().GetValue() + m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // BenchmarkMultiPropertySort sweeps the share a keyset filter, date > X, matches,
@@ -701,8 +805,7 @@ func BenchmarkMultiPropertySort(b *testing.B) {
 		for _, sharePct := range []float64{1, 2, 4, 6, 8, 10, 12, 15, 20, 30} {
 			matchCount := int(objectCount * sharePct / 100)
 			ids := everyNth(rows[objectCount-matchCount:], 1)
-			useInverted, err := qp.Do(ctx, ids, limit, sort)
-			require.NoError(b, err)
+			useInverted := planSort(ctx, qp, ids, limit, sort)
 			name := fmt.Sprintf("segments=%d/share=%g%%/planner=%s", segments, sharePct,
 				strategyName(useInverted, sort))
 			b.Run(name+"/objects", func(b *testing.B) {
@@ -713,7 +816,9 @@ func BenchmarkMultiPropertySort(b *testing.B) {
 			})
 			b.Run(name+"/candidates", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					_, err := s.sortInverted(ctx, limit, sort, ids)
+					reader := newSortIndexReader(ctx, store, sort[0].Path[0])
+					_, err := s.sortInverted(ctx, limit, sort, ids, reader)
+					reader.Close()
 					require.NoError(b, err)
 				}
 			})
@@ -839,7 +944,7 @@ func TestInvertedSorterCandidates(t *testing.T) {
 				maxIDs = math.MaxInt
 			}
 
-			is := NewInvertedSorter(store, s.dataTypesHelper)
+			is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
 			actual, err := is.Candidates(context.Background(), tc.limit,
 				filters.Sort{Path: []string{"int"}, Order: tc.order}, allowList, maxIDs)
 			if tc.tooMany {
@@ -866,7 +971,7 @@ func TestInvertedSorterDescTieRowCopiesOnlyReturnedIDs(t *testing.T) {
 	require.NoError(t, bucket.RoaringSetAddList(key, docIDs))
 	require.NoError(t, bucket.FlushAndSwitch())
 	desc := filters.Sort{Path: []string{"int"}, Order: "desc"}
-	is := NewInvertedSorter(store, s.dataTypesHelper)
+	is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
 
 	tests := []struct {
 		name    string
@@ -921,7 +1026,7 @@ func TestInvertedSorterDescEmptyWindowsAllocation(t *testing.T) {
 	// through the empty top half and the memtable above it
 	ids := everyNth(rows[:flushed/2], 1)
 
-	is := NewInvertedSorter(store, s.dataTypesHelper)
+	is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
 	var actual []uint64
 	var err error
 	allocated := allocatedBytes(func() {
@@ -960,7 +1065,7 @@ func TestProcessDESCWindowKeepsRowsTheCutoffUses(t *testing.T) {
 			for _, r := range rows {
 				putSortRow(t, store, r)
 			}
-			is := NewInvertedSorter(store, s.dataTypesHelper)
+			is := NewInvertedSorter(newTestSortIndexReader(t, store, "int"), s.dataTypesHelper)
 			cursor := store.Bucket(helpers.BucketFromPropNameLSM("int")).CursorRoaringSet()
 			defer cursor.Close()
 
@@ -1044,9 +1149,10 @@ func BenchmarkMultiPropertySortTieGroups(b *testing.B) {
 				}
 			})
 			b.Run(name+"/candidates", func(b *testing.B) {
-				is := NewInvertedSorter(store, s.dataTypesHelper)
 				for i := 0; i < b.N; i++ {
-					candidates, err := is.Candidates(ctx, limit, sort[0], nil, math.MaxInt)
+					reader := newSortIndexReader(ctx, store, sort[0].Path[0])
+					candidates, err := NewInvertedSorter(reader, s.dataTypesHelper).Candidates(ctx, limit, sort[0], nil, math.MaxInt)
+					reader.Close()
 					require.NoError(b, err)
 					helper, err := s.createHelper(sort, validateLimit(limit, len(candidates)))
 					require.NoError(b, err)

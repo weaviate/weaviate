@@ -205,9 +205,11 @@ func invertedBucketCost(walkedIDs, candidateReads float64, sort []filters.Sort) 
 }
 
 // Do reports whether the inverted index of the first sort property serves this
-// sort more cheaply than the objects bucket. Each reason it says no is
-// recorded in the slow-query trace.
-func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int, sort []filters.Sort) (useInverted bool, err error) {
+// already validated sort more cheaply than the objects bucket. Each reason it says
+// no is recorded in the slow-query trace. A filtered sort samples through reader.
+func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int, sort []filters.Sort,
+	reader *sortIndexReader,
+) bool {
 	startTime := time.Now()
 	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner", "START PLANNING")
 	defer func() {
@@ -215,13 +217,8 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 			fmt.Sprintf("COMPLETED PLANNING in %s", time.Since(startTime)))
 	}()
 
-	useInverted = false
-	propNames, _, err := extractPropNamesAndOrders(sort)
-	if err != nil {
-		return useInverted, err
-	}
-
-	dt := s.dataTypesHelper.getType(propNames[0])
+	prop := reader.prop
+	dt := s.dataTypesHelper.getType(prop)
 	switch dt {
 	case schema.DataTypeDate, schema.DataTypeInt, schema.DataTypeNumber:
 		// supported data type
@@ -229,8 +226,8 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 	default:
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			fmt.Sprintf("data type '%s' of property '%s' is currently not supported by "+
-				"inverted strategy, using objects bucket strategy", dt, propNames[0]))
-		return useInverted, err
+				"inverted strategy, using objects bucket strategy", dt, prop))
+		return false
 
 	}
 
@@ -238,14 +235,14 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			"limit 0 sorts every match, which the candidate walk would read anyway, "+
 				"using objects bucket strategy")
-		return useInverted, err
+		return false
 	}
 
 	costObjectsBucket, costInvertedBucket := s.EstimateCosts(ctx, ids, limit, sort)
 	if costInvertedBucket > costObjectsBucket {
 		// inverted strategy is more expensive, no need to plan further, just use
 		// objects strategy
-		return useInverted, err
+		return false
 	}
 
 	if ids == nil && len(sort) > 1 {
@@ -253,36 +250,36 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 			helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 				fmt.Sprintf("limit %d exceeds %d candidates, the share of objects worth a lookup each, "+
 					"using objects bucket strategy", limit, maxCandidates))
-			return useInverted, err
+			return false
 		}
 	}
 
 	costSavings := float64(costObjectsBucket) / float64(costInvertedBucket)
 
-	if s.store.Bucket(helpers.BucketFromPropNameLSM(propNames[0])) == nil {
+	if s.store.Bucket(helpers.BucketFromPropNameLSM(prop)) == nil {
 		// no bucket found could mean that property is not indexed or some
 		// unexpected error
-		if !s.dataTypesHelper.hasFilterableIndex(propNames[0]) {
+		if !s.dataTypesHelper.hasFilterableIndex(prop) {
 			helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 				fmt.Sprintf("property '%s' is not indexed (filterable), the query planner "+
 					"predicts an estimated cost savings of %.2fx, consider indexing this property, "+
-					"falling back to objects bucket strategy", propNames[0], costSavings))
-			return useInverted, err
+					"falling back to objects bucket strategy", prop, costSavings))
+			return false
 		}
 
 		// the prop is indexed, but no bucket found, this is unexpected, but we can
 		// still fall back to the slower strategy
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			fmt.Sprintf("unexpected: property '%s' is indexed (filterable), but no bucket found, "+
-				"falling back to objects bucket strategy", propNames[0]))
-		return useInverted, err
+				"falling back to objects bucket strategy", prop))
+		return false
 	}
 
-	if s.dataTypesHelper.filterableDisabled(propNames[0]) {
+	if s.dataTypesHelper.filterableDisabled(prop) {
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			fmt.Sprintf("property '%s' is not filterable yet, its index may still be building, "+
-				"falling back to objects bucket strategy", propNames[0]))
-		return useInverted, err
+				"falling back to objects bucket strategy", prop))
+		return false
 	}
 
 	if s.invertedDisabled.Get() {
@@ -290,18 +287,18 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 			fmt.Sprintf("the query planner predicts an estimated cost savings of %.2fx, "+
 				"however the inverted sorter is globally disabled using a feature flag",
 				costSavings))
-		return useInverted, err
+		return false
 	}
 
 	if ids != nil {
-		if sampledCost, ok := s.sampledInvertedCost(ctx, ids, limit, sort, costObjectsBucket); ok {
+		if sampledCost, ok := s.sampledInvertedCost(ctx, ids, limit, sort, costObjectsBucket, reader); ok {
 			helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 				fmt.Sprintf("estimated costs for inverted bucket strategy from sampled match positions: %.2f",
 					sampledCost))
 			if sampledCost > costObjectsBucket {
 				helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 					"matches sit far into the inverted index walk, falling back to objects bucket strategy")
-				return useInverted, err
+				return false
 			}
 			costSavings = costObjectsBucket / sampledCost
 		}
@@ -309,16 +306,15 @@ func (s *queryPlanner) Do(ctx context.Context, ids helpers.AllowList, limit int,
 
 	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 		fmt.Sprintf("predicted cost savings of %.2fx for inverted sorter on property '%s'",
-			costSavings, propNames[0]))
-	useInverted = true
-	return useInverted, err
+			costSavings, prop))
+	return true
 }
 
 // sampledInvertedCost is EstimateCosts' inverted cost with the walk lengthened
 // by emptyWalkIDs. ok is false when emptyWalkIDs returns 0, or sampling is
 // skipped because even a walk over the whole index costs less than costObjects.
 func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.AllowList, limit int,
-	sort []filters.Sort, costObjects float64,
+	sort []filters.Sort, costObjects float64, reader *sortIndexReader,
 ) (cost float64, ok bool) {
 	totalObjects := countObjects(s.store)
 	matches := ids.Len()
@@ -331,13 +327,16 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 			"walking the whole inverted index costs less than objects bucket strategy, skipping sampling")
 		return 0, false
 	}
-	bucket, release := s.store.AcquireBucketForRead(helpers.BucketFromPropNameLSM(sort[0].Path[0]))
-	if bucket == nil {
+	qks, err := reader.quantileKeys(correlationSampleSlices)
+	if err != nil {
 		return 0, false
 	}
-	defer release()
+	cursor, err := reader.cursor()
+	if err != nil {
+		return 0, false
+	}
 
-	emptyIDs := emptyWalkIDs(ctx, bucket, ids, totalObjects, sort[0].Order == "desc")
+	emptyIDs := emptyWalkIDs(qks, cursor, ids, totalObjects, sort[0].Order == "desc")
 	if emptyIDs == 0 {
 		return 0, false
 	}
@@ -345,13 +344,12 @@ func (s *queryPlanner) sampledInvertedCost(ctx context.Context, ids helpers.Allo
 	return invertedBucketCost(walkedIDs, candidateReads, sort), true
 }
 
-// emptyWalkIDs charges half the index's IDs before the first sampled hit,
-// or half the index without one. When slices hold similar ID counts, the real
-// stretch is at most about twice the charge.
-func emptyWalkIDs(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowList,
+// emptyWalkIDs estimates the IDs the walk passes before its first match as half
+// of those before the first sampled hit, or half the index without one. With
+// similarly sized slices the true count is at most about twice that.
+func emptyWalkIDs(qks [][]byte, cursor lsmkv.CursorRoaringSet, ids helpers.AllowList,
 	totalObjects int, desc bool,
 ) float64 {
-	qks := bucket.QuantileKeys(correlationSampleSlices)
 	if len(qks) == 0 {
 		return 0
 	}
@@ -367,8 +365,6 @@ func emptyWalkIDs(ctx context.Context, bucket *lsmkv.Bucket, ids helpers.AllowLi
 		slices.Reverse(order)
 	}
 
-	cursor := bucket.CursorRoaringSetCtx(ctx)
-	defer cursor.Close()
 	emptySlices := 0
 	for _, i := range order {
 		var end []byte
