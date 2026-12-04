@@ -145,3 +145,24 @@ func TestPersistentDumpRuleInTheBackground(t *testing.T) {
 		})
 	}
 }
+
+// The share of the inserts counts every insert since the index opened, or
+// since its last dump: those that come before the dump in the background
+// first looks count too. Inserted at once right after the open, 20 % of the
+// vectors are a dump with a rule of 10 %, whatever the seconds.
+func TestPersistentDumpRuleShareSinceOpen(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 40
+	f := memFixture(t, total, func(cfg *PersistentConfig) {
+		cfg.DumpInsertsPercent, cfg.DumpSeconds = 10, 3600
+	})
+	f.add(t, 0, persistentBase)
+	f.restart(t)
+	before, _, _ := f.dumpState(t)
+	require.NoError(t, f.index.AddBatch(persistentCtx(), sequentialIDs(total-persistentBase, persistentBase),
+		f.vectors[persistentBase:total]))
+	require.Eventually(t, func() bool {
+		stats, _, _ := f.dumpState(t)
+		return stats.Rounds > before.Rounds
+	}, 30*time.Second, 10*time.Millisecond, "a dump in the background, by the share of the inserts")
+}
