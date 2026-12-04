@@ -200,7 +200,10 @@ func syncIndexFiles(shardDir, lsmDir, storageID string) error {
 			return err
 		}
 	}
-	return nil
+	if err := diskio.Fsync(lsmDir); err != nil {
+		return err
+	}
+	return diskio.Fsync(shardDir)
 }
 
 // fill adds every vector the object store holds for the named vector to the
