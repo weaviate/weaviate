@@ -89,13 +89,13 @@ const (
 	// DefaultHealWorkers is how many workers cross blocks in the form that
 	// worked.
 	DefaultHealWorkers = 8
-	// DefaultHealEstimatorBudget is the heap the estimators the recent vectors
-	// keep may take, with their vectors (healConfig.estimatorBudget): 24 GiB,
-	// so that it never bites at 1M on the machine of the experiments, by the
-	// user's order of 4 December at 11:28 (the prototype measures the
-	// ceiling). The brake keeps it tiny while vectors arrive; an index that
-	// opens with every vector recent is what may reach it.
-	DefaultHealEstimatorBudget = 24 << 30
+	// DefaultHealEstimatorBudget is the cap on the heap the estimators the
+	// recent vectors keep may take, with their vectors
+	// (healConfig.estimatorBudget): 1 GiB, by the user's order of 4 December
+	// (the reopen of the 1M run in memory kept 6.4 GB of them under the 24 GiB
+	// it had before). The brake keeps them tiny while vectors arrive; an index
+	// that opens with every vector recent, or a mass load, is what reaches it.
+	DefaultHealEstimatorBudget = 1 << 30
 	// DefaultHealCompanions is how many members of its posting give a vector
 	// that arrives its provisional list.
 	DefaultHealCompanions = 16
@@ -210,10 +210,11 @@ type healConfig struct {
 	// vector, from its first crossing to its settling: on in the form that
 	// worked, off in the first one; negative turns it off, positive on.
 	keepEstimators int
-	// estimatorBudget is the heap the kept estimators may take, with their
-	// vectors (healEstimatorBytes): one that does not fit is not kept, and is
-	// made again in every block its vector ranks in, as with keepEstimators
-	// off. DefaultHealEstimatorBudget when zero; negative leaves no cap.
+	// estimatorBudget is the cap on the heap the kept estimators may take,
+	// with their vectors (healEstimatorBytes), their peak never past it: one
+	// that does not fit is not kept, and is made again in every block its
+	// vector ranks in, as with keepEstimators off. DefaultHealEstimatorBudget
+	// when zero; negative leaves no cap.
 	estimatorBudget int64
 	// brakeEvery is the D of the brake on the arrivals (grow_heal_brake.go):
 	// they wait while the recent vectors are ceil(live postings / D) or more.

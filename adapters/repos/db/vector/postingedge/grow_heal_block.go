@@ -1775,7 +1775,7 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			if keeps && r.est == nil && b.estVec[place] != nil {
 				size := healEstimatorBytes(len(b.estVec[place]), b.words)
 				if budget := h.cfg.estimatorBudget; budget > 0 && h.estBytes+size > budget {
-					// Over the budget: made again in every block it ranks in.
+					// Past the cap: made again in every block it ranks in.
 					b.stats.EstimatorsNotKept++
 				} else {
 					r.est, r.vec, r.estBytes = b.est[place], b.estVec[place], size
