@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -29,19 +30,25 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
 	allowHosts := strings.Split(appState.ServerConfig.Config.AllowHosts, ",")
 
-	serverHost := appState.ServerConfig.Hostname
-	if h, _, err := net.SplitHostPort(serverHost); err == nil {
-		serverHost = h
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestHost := r.Host
-		if h, _, err := net.SplitHostPort(requestHost); err == nil {
-			requestHost = h
+	// Server's hostname is set after the middleware is attached,
+	// but is known by the time the first request is served.
+	serverHost := sync.OnceValue(func() (host string) {
+		host = appState.ServerConfig.Hostname
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
 		}
-		if !allowAll && requestHost != serverHost {
+		return
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srvHost := serverHost()
+		reqHost := r.Host
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		if !allowAll && reqHost != srvHost {
 			var ok bool
 			for _, h := range allowHosts {
-				if requestHost == h {
+				if reqHost == h {
 					ok = true
 				}
 			}
@@ -50,7 +57,7 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 					"Host":       r.Host,
 					"allowAll":   allowAll,
 					"allowHosts": allowHosts,
-					"serverHost": serverHost,
+					"serverHost": srvHost,
 				}).Debug("request has invalid Host header")
 				herr, _ := json.Marshal(models.ErrorResponse{
 					Error: []*models.ErrorResponseErrorItems0{
