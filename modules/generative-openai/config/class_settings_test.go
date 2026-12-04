@@ -450,3 +450,38 @@ func Test_classSettings_ValidateBaseURL(t *testing.T) {
 		})
 	}
 }
+
+func Test_classSettings_ValidateAzureDeploymentID(t *testing.T) {
+	tests := []struct {
+		name         string
+		deploymentID string
+		baseURL      string
+		wantErr      bool
+	}{
+		{name: "model name", deploymentID: "gpt-4.1-mini"},
+		{name: "model name with a custom baseURL", deploymentID: "gpt-4.1-mini", baseURL: "https://gw.example.com/team-a"},
+		{name: "gateway model name with a slash and a colon", deploymentID: "azure/llama3:8b", baseURL: "https://gw.example.com/team-a"},
+		{name: "parent directories with a custom baseURL", deploymentID: "../team-b/x", baseURL: "https://gw.example.com/team-a", wantErr: true},
+		{name: "parent directories", deploymentID: "../team-b/x", wantErr: true},
+		{name: "percent-encoded parent directory", deploymentID: "%2e%2e", wantErr: true},
+		{name: "parent directory", deploymentID: "..", wantErr: true},
+		{name: "query", deploymentID: "d?x", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := map[string]any{"resourceName": "corp", "deploymentId": tt.deploymentID}
+			if tt.baseURL != "" {
+				cfg["baseURL"] = tt.baseURL
+			}
+			ic := NewClassSettings(fakeClassConfig{classConfig: cfg})
+
+			err := ic.Validate(nil)
+			if tt.wantErr {
+				assert.EqualError(t, err, fmt.Sprintf(
+					`deploymentId %q is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`, tt.deploymentID))
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}

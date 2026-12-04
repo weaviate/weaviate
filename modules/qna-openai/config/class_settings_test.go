@@ -12,6 +12,7 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/pkg/errors"
@@ -289,6 +290,34 @@ func Test_classSettings_ValidateBaseURL(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+func Test_classSettings_ValidateAzureDeploymentID(t *testing.T) {
+	tests := []struct {
+		name         string
+		deploymentID string
+		wantErr      bool
+	}{
+		{name: "model name", deploymentID: "gpt-4.1-mini"},
+		{name: "model name with a slash", deploymentID: "azure/gpt-4o"},
+		{name: "parent directories", deploymentID: "../team-b/x", wantErr: true},
+		{name: "percent-encoded parent directory", deploymentID: "%2e%2e", wantErr: true},
+		{name: "parent directory", deploymentID: "..", wantErr: true},
+		{name: "query", deploymentID: "d?x", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ic := NewClassSettings(fakeClassConfig{classConfig: map[string]interface{}{"resourceName": "corp", "deploymentId": tt.deploymentID}})
+
+			err := ic.Validate(nil)
+			if tt.wantErr {
+				assert.EqualError(t, err, fmt.Sprintf(
+					`deploymentId %q is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`, tt.deploymentID))
+				return
+			}
+			assert.NoError(t, err)
 		})
 	}
 }
