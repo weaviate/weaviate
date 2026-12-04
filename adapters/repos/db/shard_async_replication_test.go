@@ -1715,17 +1715,17 @@ func asyncWriteJourneys(names ...string) []asyncWriteJourney {
 			},
 		},
 		{
-			name: "mutableMergeObjectLSM",
+			name: "mutableMergeObjectLSMThen",
 			write: func(s *Shard, id strfmt.UUID, updateTime int64) error {
 				idBytes, err := bytesFromUUID(id)
 				if err != nil {
 					return err
 				}
-				_, err = s.mutableMergeObjectLSM(context.Background(), objects.MergeDocument{
+				_, err = s.mutableMergeObjectLSMThen(context.Background(), objects.MergeDocument{
 					Class:      s.class.Class,
 					ID:         id,
 					UpdateTime: updateTime,
-				}, idBytes)
+				}, idBytes, nil)
 				return err
 			},
 		},
@@ -1760,7 +1760,7 @@ func TestMergeWritesNoDeadlockUnderAsyncReplicationFlapping(t *testing.T) {
 
 	ids := []strfmt.UUID{uuidLow, uuidMid, uuidHigh}
 
-	for _, tc := range asyncWriteJourneys("MergeObject", "mutableMergeObjectLSM") {
+	for _, tc := range asyncWriteJourneys("MergeObject", "mutableMergeObjectLSMThen") {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			sl, _ := testShard(t, ctx, "MergeDeadlock"+tc.name, withAsyncScheduler(t))

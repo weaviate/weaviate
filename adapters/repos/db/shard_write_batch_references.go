@@ -95,9 +95,7 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 		return errs
 	}
 
-	invertedMerger := inverted.NewDeltaMerger()
-	propsByName, err := b.getSchemaPropsByName()
-	if err != nil {
+	if _, err := b.getSchemaClass(); err != nil {
 		for i := range errs {
 			errs[i] = errors.Wrap(err, "getting schema properties")
 		}
@@ -129,49 +127,40 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 		}
 
 		mergeDoc := mergeDocFromBatchReference(ref)
-		res, err := b.shard.mutableMergeObjectLSM(ctx, mergeDoc, idBytes)
+		_, err = b.shard.mutableMergeObjectLSMThen(ctx, mergeDoc, idBytes, func(res mutableMergeResult) error {
+			// The merge bumped the object past a live reindex watermark; mirror
+			// its co-located props so the backfill scan's skip stays lossless.
+			if err := b.mirrorColocatedPropsForReindex(res); err != nil {
+				return err
+			}
+
+			// Read under the object lock: the schema may have changed while waiting.
+			prop, err := b.getSchemaProp(ref.From.Property.String())
+			if err != nil {
+				return err
+			}
+
+			// generally the batch ref is an append only change which does not alter
+			// the vector position. There is however one inverted index link that needs
+			// to be cleanup: the ref count
+			invertedMerger := inverted.NewDeltaMerger()
+			if err := b.analyzeInverted(invertedMerger, res, ref, prop); err != nil {
+				return err
+			}
+			if err := b.writeInverted(invertedMerger.Merge()); err != nil {
+				return errors.Wrap(err, "write inverted batch")
+			}
+			if err := b.writeRefNullAndLength(res, prop); err != nil {
+				return errors.Wrap(err, "write ref null state and length")
+			}
+			return nil
+		})
 		if err != nil {
 			errLock.Lock()
 			errs[i] = err
 			errLock.Unlock()
 			continue
 		}
-
-		// The merge above bumped the object past a live reindex watermark; mirror
-		// its co-located props so the backfill scan's skip stays lossless.
-		if err := b.mirrorColocatedPropsForReindex(res); err != nil {
-			func() {
-				errLock.Lock()
-				defer errLock.Unlock()
-				errs[i] = err
-			}()
-			continue
-		}
-
-		prop, ok := propsByName[ref.From.Property.String()]
-		if !ok {
-			errLock.Lock()
-			errs[i] = fmt.Errorf("property '%s' not found in schema", ref.From.Property)
-			errLock.Unlock()
-			continue
-		}
-
-		// generally the batch ref is an append only change which does not alter
-		// the vector position. There is however one inverted index link that needs
-		// to be cleanup: the ref count
-		if err := b.analyzeInverted(invertedMerger, res, ref, prop); err != nil {
-			errLock.Lock()
-			errs[i] = err
-			errLock.Unlock()
-			continue
-		}
-	}
-
-	if err := b.writeInverted(invertedMerger.Merge()); err != nil {
-		for i := range errs {
-			errs[i] = errors.Wrap(err, "write inverted batch")
-		}
-		return errs
 	}
 
 	return errs
@@ -181,7 +170,7 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 // postings into any in-flight reindex ingest bucket. The batch-ref writers
 // touch only the reference's own buckets and never funnel through
 // updateInvertedIndexLSM's migrationDoubleWrite, so without this a reindex of a
-// co-located primitive property loses the object: mutableMergeObjectLSM bumps
+// co-located primitive property loses the object: mutableMergeObjectLSMThen bumps
 // its LastUpdateTimeUnix past the reindex watermark, the backfill scan skips it,
 // yet its target value was never mirrored (weaviate/0-weaviate-issues#318).
 //
@@ -285,32 +274,81 @@ func (b *referencesBatcher) writeInvertedAdditions(in []inverted.MergeProperty) 
 	return nil
 }
 
+// refsOf returns obj's references in propName, empty if the property is
+// unset. ok is false when obj has no property map at all.
+func refsOf(obj *storobj.Object, propName string) (refs models.MultipleRef, ok bool, err error) {
+	props := obj.Properties()
+	if props == nil {
+		return nil, false, nil
+	}
+
+	propMap, ok := props.(map[string]interface{})
+	if !ok {
+		return nil, false, nil
+	}
+
+	refProp, ok := propMap[propName]
+	if !ok {
+		return make(models.MultipleRef, 0), true, nil // explicitly mark as length zero
+	}
+	parsed, ok := refProp.(models.MultipleRef)
+	if !ok {
+		return nil, false, errors.Errorf("prop %s is present, but not a ref, got: %T", propName, refProp)
+	}
+	return parsed, true, nil
+}
+
+// writeRefNullAndLength moves the docID between the reference property's
+// null-state and length keys when the merge changed how many references it
+// holds. A put writes these from the full analysis; a batch reference only
+// analyzes the ref value and count.
+func (b *referencesBatcher) writeRefNullAndLength(res mutableMergeResult, prop *models.Property) error {
+	cfg := b.shard.index.invertedIndexConfig
+	if (!cfg.IndexNullState && !cfg.IndexPropertyLength) || !inverted.HasAnyInvertedIndex(prop) {
+		return nil
+	}
+
+	prevRefs, ok, err := refsOf(res.previous, prop.Name)
+	if err != nil || !ok {
+		return err
+	}
+	nextRefs, ok, err := refsOf(res.next, prop.Name)
+	if err != nil || !ok {
+		return err
+	}
+	prevLen, nextLen := len(prevRefs), len(nextRefs)
+	if prevLen == nextLen {
+		return nil
+	}
+
+	docID := res.status.docID
+	if cfg.IndexPropertyLength {
+		if err := b.shard.deleteFromPropertyLengthIndex(prop.Name, docID, prevLen); err != nil {
+			return err
+		}
+		if err := b.shard.addToPropertyLengthIndex(prop.Name, docID, nextLen); err != nil {
+			return err
+		}
+	}
+	if cfg.IndexNullState && (prevLen == 0) != (nextLen == 0) {
+		if err := b.shard.deleteFromPropertyNullIndex(prop.Name, docID, prevLen == 0); err != nil {
+			return err
+		}
+		if err := b.shard.addToPropertyNullIndex(prop.Name, docID, nextLen == 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *referencesBatcher) analyzeRef(obj *storobj.Object, ref objects.BatchReference, prop *models.Property) ([]inverted.Property, error) {
 	if prop == nil {
 		return nil, fmt.Errorf("analyzeRef: property %q not found in schema", ref.From.Property)
 	}
 
-	props := obj.Properties()
-	if props == nil {
-		return nil, nil
-	}
-
-	propMap, ok := props.(map[string]interface{})
-	if !ok {
-		return nil, nil
-	}
-
-	var refs models.MultipleRef
-	refProp, ok := propMap[ref.From.Property.String()]
-	if !ok {
-		refs = make(models.MultipleRef, 0) // explicitly mark as length zero
-	} else {
-		parsed, ok := refProp.(models.MultipleRef)
-		if !ok {
-			return nil, errors.Errorf("prop %s is present, but not a ref, got: %T",
-				ref.From.Property.String(), refProp)
-		}
-		refs = parsed
+	refs, ok, err := refsOf(obj, ref.From.Property.String())
+	if err != nil || !ok {
+		return nil, err
 	}
 
 	a := inverted.NewAnalyzer(nil, "")
@@ -380,16 +418,25 @@ func (b *referencesBatcher) flushWALs(ctx context.Context) {
 	})
 }
 
-func (b *referencesBatcher) getSchemaPropsByName() (map[string]*models.Property, error) {
+func (b *referencesBatcher) getSchemaClass() (*models.Class, error) {
 	idx := b.shard.Index()
 	class := idx.getSchema.ReadOnlyClass(idx.Config.ClassName.String())
 	if class == nil {
 		return nil, fmt.Errorf("could not find class %s in schema", idx.Config.ClassName)
 	}
+	return class, nil
+}
 
-	propsByName := map[string]*models.Property{}
-	for _, prop := range class.Properties {
-		propsByName[prop.Name] = prop
+func (b *referencesBatcher) getSchemaProp(name string) (*models.Property, error) {
+	class, err := b.getSchemaClass()
+	if err != nil {
+		return nil, err
 	}
-	return propsByName, nil
+
+	for _, prop := range class.Properties {
+		if prop.Name == name {
+			return prop, nil
+		}
+	}
+	return nil, fmt.Errorf("property '%s' not found in schema", name)
 }

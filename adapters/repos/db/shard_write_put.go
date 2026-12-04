@@ -317,9 +317,9 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	defer release()
 	var prevObj *storobj.Object
 
-	// First the object bucket is checked if an object with the same uuid is alreadypresent,
-	// to determine if it is insert or an update.
-	// Afterwards the bucket is updated. To avoid races, only one goroutine can do this at once.
+	// The object row, inverted index and dimensions are all updated under the
+	// per-object lock: a concurrent writer of the same object removes the old
+	// docID from the indexes, and a write after the lock would re-add it.
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
 
 	// Wait outside the RLock: initHashtree arms the gate under the write lock, so parking under RLock would deadlock it.
@@ -332,8 +332,10 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		s.asyncReplicationRWMux.RLock()
 		defer s.asyncReplicationRWMux.RUnlock()
 
+		before = time.Now()
 		lock.Lock()
 		defer lock.Unlock()
+		s.metrics.DocIDLockWait("put", before)
 
 		before = time.Now()
 		prevObj, err = fetchObject(bucket, idBytes)
@@ -387,18 +389,16 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "object creation in hashtree")
 		}
 
+		before = time.Now()
+		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
+			return errors.Wrap(err, "update inverted indices")
+		}
+		s.metrics.PutObjectUpdateInverted(before)
+
 		return nil
 	}(); err != nil {
 		return objectInsertStatus{}, err
-	} else if status.skipUpsert {
-		return status, nil
 	}
-
-	before = time.Now()
-	if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-		return objectInsertStatus{}, errors.Wrap(err, "update inverted indices")
-	}
-	s.metrics.PutObjectUpdateInverted(before)
 
 	return status, nil
 }
@@ -599,7 +599,7 @@ func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 	// if object updated (with or without docID changed)
 	if status.docIDChanged || status.docIDPreserved {
 		if err := s.subtractPropLengths(prevProps); err != nil {
-			s.index.logger.WithField("action", "subtractPropLengths").WithError(err).Error("could not subtract prop lengths")
+			s.index.logger.WithField("action", "subtractPropLengths").Errorf("could not subtract prop lengths: %v", err)
 		}
 	}
 

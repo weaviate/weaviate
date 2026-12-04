@@ -1068,7 +1068,7 @@ func uuidFromInt(in int) strfmt.UUID {
 
 // TestMerge_StripsDroppedVectors pins BOTH stripDroppedVectors call sites
 // through the real storage paths: a property-only merge (mergeObjectInStorage)
-// and a reference-only batch (mutableMergeObjectLSM) must not re-persist a
+// and a reference-only batch (mutableMergeObjectLSMThen) must not re-persist a
 // vector whose schema entry was dropped after the object was stored — the
 // carried-over copy would land in a fresh post-snapshot segment the cleanup
 // pending-set never covers, and survive the drop.
