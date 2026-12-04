@@ -485,6 +485,37 @@ func TestSchedulerSurvivesPanickingQueue(t *testing.T) {
 	}
 }
 
+func TestSchedulerRefusesSecondQueueWithSameID(t *testing.T) {
+	s := makeScheduler(t, 1)
+	s.Start()
+	defer s.Close(t.Context())
+
+	ch, decoder := streamExecutor()
+	first := makeQueueWith(t, s, decoder, 0, t.TempDir())
+	defer first.Close(t.Context())
+
+	second, err := NewDiskQueue(DiskQueueOptions{
+		ID:          first.ID(),
+		Scheduler:   s,
+		Logger:      newTestLogger(),
+		Dir:         t.TempDir(),
+		TaskDecoder: decoder,
+	})
+	require.NoError(t, err)
+	require.NoError(t, second.Init())
+
+	require.Error(t, s.RegisterQueue(second))
+	require.NoError(t, s.RegisterQueue(first), "registering the same queue again is allowed")
+
+	// the first queue is still the one scheduled
+	pushMany(t, first, 1, 1)
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first queue is no longer scheduled")
+	}
+}
+
 func makeScheduler(t testing.TB, workers ...int) *Scheduler {
 	t.Helper()
 
