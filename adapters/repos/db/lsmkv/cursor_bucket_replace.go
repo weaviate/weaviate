@@ -240,23 +240,11 @@ func (b *Bucket) cursorInMem(emitTombstones bool) *CursorReplace {
 	}
 }
 
-// CursorOnDiskWith returns a cursor which scan over the primary key of entries
-// already persisted on disk.
+// CursorOnDiskDigest returns a cursor over the primary keys of entries already
+// persisted on disk, its disk cursors running in digest mode (see
+// CursorReplaceDigestReusable) over reusable per-segment cursors.
 // New segments can still be created but compaction will be prevented
-// while any cursor remains active
-func (b *Bucket) CursorOnDisk() *CursorReplace {
-	MustBeExpectedStrategy(b.strategy, StrategyReplace)
-
-	innerCursors, unlockSegmentGroup := b.disk.newCursors()
-
-	return &CursorReplace{
-		innerCursors: innerCursors,
-		unlock:       unlockSegmentGroup,
-	}
-}
-
-// CursorOnDiskDigest behaves like CursorOnDisk but its disk cursors run in
-// digest mode (see CursorReplaceDigestReusable) over reusable per-segment cursors.
+// while any cursor remains active.
 func (b *Bucket) CursorOnDiskDigest(valuePrefixLen int) *CursorReplace {
 	MustBeExpectedStrategy(b.strategy, StrategyReplace)
 

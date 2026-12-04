@@ -3898,22 +3898,6 @@ func causesOf(err error) []error {
 	return []error{err}
 }
 
-// withCloseRLockGuard runs fn only if the index is not closing/closed,
-// returning context.Canceled without running it otherwise. fn must not acquire
-// i.closeLock for writing or any lock drop() holds in an inverting order.
-//
-// Covers whole-index drops only: dropShards never sets i.closed, so tenant
-// deletes are invisible to the guard. Tracked in
-// https://github.com/weaviate/0-weaviate-issues/issues/288.
-func (i *Index) withCloseRLockGuard(fn func() error) error {
-	if err := i.enterRead(); err != nil {
-		return context.Canceled
-	}
-	defer i.exitRead()
-
-	return fn()
-}
-
 func (i *Index) dropShards(names []string) error {
 	if err := i.enterRead(); err != nil {
 		return err

@@ -13,10 +13,8 @@ package lsmkv
 
 import (
 	"context"
-	"runtime"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
@@ -25,8 +23,7 @@ import (
 )
 
 // newTestStoreWithObjectsBucket spins up a noop-cycled store with a real
-// objects bucket — needed because Pause/Resume dereferences
-// b.disk.compactionCallbackCtrl.
+// objects bucket.
 func newTestStoreWithObjectsBucket(t *testing.T) (*Store, *Bucket) {
 	t.Helper()
 	ctx := context.Background()
@@ -45,60 +42,6 @@ func newTestStoreWithObjectsBucket(t *testing.T) (*Store, *Bucket) {
 	b := store.bucketsByName[helpers.ObjectsBucketLSM]
 	require.NotNil(t, b)
 	return store, b
-}
-
-// TestPauseResumeObjectBucketCompaction_NoRecursiveRLock pins
-// weaviate/0-weaviate-issues#251: a bucketAccessLock writer queued between
-// recursive RLocks deadlocked the store. With the bug, this test hangs.
-func TestPauseResumeObjectBucketCompaction_NoRecursiveRLock(t *testing.T) {
-	ctx := context.Background()
-	store, _ := newTestStoreWithObjectsBucket(t)
-
-	const (
-		readers = 100
-		writers = 20
-		iters   = 200
-	)
-
-	var wg sync.WaitGroup
-	wg.Add(readers + writers)
-
-	for i := 0; i < readers; i++ {
-		go func() {
-			defer wg.Done()
-			for j := 0; j < iters; j++ {
-				require.NoError(t, store.PauseObjectBucketCompaction(ctx))
-				require.NoError(t, store.ResumeObjectBucketCompaction(ctx))
-			}
-		}()
-	}
-
-	// Queued writers — the contention the recursive RLock would deadlock against.
-	for i := 0; i < writers; i++ {
-		go func() {
-			defer wg.Done()
-			for j := 0; j < iters; j++ {
-				store.bucketAccessLock.Lock()
-				runtime.Gosched()
-				store.bucketAccessLock.Unlock()
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(60 * time.Second):
-		buf := make([]byte, 1<<20)
-		buf = buf[:runtime.Stack(buf, true)]
-		t.Fatalf("deadlock: Pause/Resume + write-lock contention did not drain in 60s "+
-			"(recursive bucketAccessLock.RLock regression, see weaviate/0-weaviate-issues#251)\n%s", buf)
-	}
 }
 
 // TestDoStartStopPauseTimer_RefCount pins ref-counted timer behavior:
@@ -127,10 +70,10 @@ func TestDoStartStopPauseTimer_RefCount(t *testing.T) {
 
 // TestDoStartStopPauseTimer_RaceFree pins the race surfaced on
 // weaviate/weaviate#11486: b.pauseTimer is touched by both the backup path
-// (Store.Pause/ResumeCompaction) and the reindex path
-// (Pause/ResumeObjectBucketCompaction), both via doStartPauseTimer /
-// doStopPauseTimer. Without a shared mutex these race on b.pauseTimer
-// (assignment vs ObserveDuration); -race fails the test under the bug.
+// (Store.Pause/ResumeCompaction) and the bucket's own pause path
+// (Bucket.pauseCompaction, used by snapshots and the rangeable rebuild), both
+// via doStartPauseTimer / doStopPauseTimer. Without a shared mutex these race
+// on b.pauseTimer (assignment vs ObserveDuration); -race fails the test under the bug.
 func TestDoStartStopPauseTimer_RaceFree(t *testing.T) {
 	_, b := newTestStoreWithObjectsBucket(t)
 

@@ -105,12 +105,12 @@ type Bucket struct {
 	// callback or a control-plane caller — backup, runtime migration,
 	// startup finalize); the data hot path never invokes
 	// [FlushAndSwitch] directly (writes go through memtable.put without
-	// it). When two callers overlap — most visibly seen on the objects
-	// bucket with concurrent runtime-reindex migrations — the second
+	// it). When two callers overlap — a reindex build's final flush of
+	// its staged bucket and the periodic flush, for example — the second
 	// caller's atomicallySwitchMemtable observes `active.Size() == 0`
 	// and returns early, racing the first caller's still-in-flight
-	// flush. Any follow-up `CursorOnDisk` would miss data parked in
-	// `b.flushing`. Serializing here gives every caller the invariant
+	// flush, so data written before its call can still sit in
+	// `b.flushing` when it returns. Serializing here gives every caller the invariant
 	// "after FlushAndSwitch returns, all data written before the call
 	// is durably in segments." See GH https://github.com/weaviate/0-weaviate-issues/issues/212 Issues C+D.
 	//
@@ -236,11 +236,6 @@ type Bucket struct {
 	// (currently used by roaringsetrange inverted indexes)
 	keepSegmentsInMemory bool
 
-	// rangeableInMemoryDeferred marks a bucket whose rep was intentionally left
-	// unbuilt (reindex ingest path). Selects a diagnostic log line only;
-	// rangeableServesFromMemory alone governs read-path selection.
-	rangeableInMemoryDeferred bool
-
 	// rangeableRepRebuilt flips once RebuildRangeableSegmentInMemory
 	// publishes a rep. Atomic and read unlocked; the false->true store
 	// happens under flushLock after the rep is fully built, so a reader
@@ -253,8 +248,7 @@ type Bucket struct {
 	// clean" for a bucket full of data.
 	shuttingDown atomic.Bool
 
-	// Dedup for the rangeable diagnostic log lines, once per bucket-open.
-	rangeableDeferredLogOnce  sync.Once
+	// Dedup for the rangeable disk-fallback warning, once per bucket-open.
 	rangeableFallbackWarnOnce sync.Once
 
 	// pool of buffers for bitmaps merges

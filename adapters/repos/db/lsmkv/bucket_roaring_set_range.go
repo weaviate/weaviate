@@ -116,20 +116,6 @@ func (b *Bucket) ReaderRoaringSetRange() ReaderRoaringSetRange {
 }
 
 func (b *Bucket) readerRoaringSetRangeFromSegments() ReaderRoaringSetRange {
-	// Deferred marker: emit the disk-serving diagnostic once per bucket-open;
-	// never affects read-path selection.
-	if b.rangeableInMemoryDeferred {
-		b.rangeableDeferredLogOnce.Do(func() {
-			b.logger.WithField("bucket", b.dir).Info(
-				"rangeable property serving range queries from disk; in-memory " +
-					"serving is restored automatically when the migration finalizes. " +
-					"If it persists after the migration has finished, the finalize " +
-					"rebuild failed; rebuild the index or reload the shard to " +
-					"repair it.",
-			)
-		})
-	}
-
 	view := b.GetConsistentView()
 
 	readers := make([]roaringsetrange.InnerReader, len(view.Disk))
