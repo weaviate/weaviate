@@ -1495,7 +1495,7 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - **La huella sube 0.5 GB,** por los búferes del volcado.
 - *Mío:* con una regla del 5 % más laxa (por ejemplo el 20 %), o solo por tiempo, bajaría. A cambio, tras un fallo habría más que reparar. Lo dirá C.
 
-### El volcado a 1M, medida C: matar el proceso y seguir (`m1m-kill`, de 18:13:16 a 18:23:3x; escrito a las 18:25)
+### El volcado a 1M, medida C: matar el proceso y seguir (`m1m-kill`, de 18:13:16 a 18:23:3x; escrito a las 18:24)
 
 **Las condiciones:**
 - el mismo binario, con `PE_EFC=96`;
