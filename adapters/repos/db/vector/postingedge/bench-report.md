@@ -1137,6 +1137,80 @@ No se ha tocado código.
 
 `m1m-run.sh m1m-byposting control postingedge-mem-m5.test <árbol>`
 
+### La medida a 1M de la disposición por posting (`m1m-byposting`, de 16:10:57 a 16:21:50; escrito a las 16:23)
+
+**Las condiciones:**
+- archivo en `memedges-diag/m1m-byposting/`;
+- el usuario fue avisado antes;
+- el guion esperó 60 s a que el renderizador de la app de Claude bajara de 1.5 núcleos;
+- **nadie tocó la Mac:** la inactividad crece de 19 811 s a 20 503 s;
+- el índice se borró al acabar.
+
+**El crecimiento,** frente al control de la medida 2 (misma invocación, páginas por doc id):
+
+| | bloques | control | diferencia |
+|---|---:|---:|---:|
+| **asentado, s** | **586.4** | 901.5 | **−35.0 %** |
+| inserts por segundo | 1 671.3 | 1 087.1 | +53.7 % |
+| **CPU por vector, ms** | **3.43** | 5.26 | **−34.8 %** |
+| núcleos | 5.73 | 5.72 | = |
+| cargas por insert | 61.83 | 61.96 | = |
+| búsqueda del insert, pared, ms por insert | 2.79 | 4.58 | −39 % |
+| huella máxima, GB | 2.02 | 1.96 | +3 % |
+| heap (HeapAlloc), MB | 555 | 526 | +29 MB |
+
+- **Frente a HFresh** (215.1 s), el asentado es 2.73 veces más lento; el límite está en 322.7 s.
+- **Los bloques:** 4 094 bloques con sitio para 1 052 864 miembros, un 6.3 % de holgura. Los huecos de los doc ids ocupan 5.1 MB.
+
+**La CPU de la búsqueda por posting,** con la misma corrección del perfil de macOS: el código Go es 685.2 s de muestras, escalado a 3 065.2 s de usuario (×4.47).
+
+| casilla | control | bloques | esperado |
+|---|---:|---:|---:|
+| copia | 26.3 | **0.2** | menos de 3 |
+| recogida de extremos | 21.9 | **16.7** | 14–18 |
+| — de ello, conjunto de visitados | 7.0 | 7.4 | |
+| distancias de ruta (`sidecar.score`) | 11.5 | **13.2** | 9–11 |
+| escaneo de los miembros | 7.4 | **8.3** | 4–6 |
+| montículo | 1.5 | 1.6 | |
+| `selectBatch` y `rankPostings` | 1.6 | 0.9 | |
+| **total de la búsqueda** | **72.3** | **44.3** | **35–45** |
+
+- La pared por posting baja de 74 a 45.0 µs.
+- **La copia desaparece** y la recogida de extremos baja 5.2 µs.
+- **Las distancias de ruta y el escaneo suben** 1.7 y 0.9 µs. *Mío:* sin la copia, que traía los datos a caché antes del escaneo, las lecturas en el sitio pagan esos fallos de caché. No está medido aparte.
+
+**La calidad y las consultas:**
+
+| | bloques | control | diferencia |
+|---|---:|---:|---:|
+| cargas a 0.95 | 17.87 (ef 19) | 19.00 (ef 21) | **−5.9 %** |
+| cargas a 0.99 | 81.90 (ef 195) | 78.78 (ef 183) | +4.0 % |
+| recall a ef 160 | 0.9891 | 0.9894 | −0.0003 |
+| QPS en caliente, 0.95 / 0.99 / ef 160 | 6 874 / 2 009 / 2 241 | 4 533 / 1 338 / 1 470 | +52 % / +50 % / +52 % |
+| p50 en frío, 0.95 / 0.99, ms | 3.45 / 5.21 | 3.52 / 6.47 | |
+
+Las consultas también leen los bloques en su sitio, así que ganan como la búsqueda del insert.
+
+**Frente a lo esperado:**
+
+| | esperado | ¿dentro? |
+|---|---:|---|
+| µs por posting | 35–45 | sí, en el borde alto: 44.3 |
+| copia | | sí |
+| recogida de extremos | | sí |
+| distancias de ruta y escaneo | | **no: suben en vez de bajar** |
+| CPU por vector | 3.0–3.6 ms | sí: 3.43 |
+| núcleos | 5–6 | sí |
+| asentado | 520–700 s | sí: 586 |
+| huella | 2–2.5 GB | sí: 2.02 |
+
+**La regla, tal como está escrita:** «vale si baja de 600 s sin cambiar la calidad», y lo *mío* fue concretar «sin cambiar la calidad» como quedar dentro de las bandas frente al control.
+- **Tiempo:** 586.4 s, por debajo de 600 s. **Cumple.**
+- **Recall a ef 160:** −0.0003, dentro de ±0.0014. **Cumple.**
+- **Cargas a 0.95:** −5.9 %, **fuera de la banda de ±2 %, por mejora.** Tal como la escribí, la condición de calidad no se cumple: la calidad cambia, aunque a mejor.
+- **Cargas a 0.99:** +4.0 %, a peor, sin banda pre-registrada.
+- **Lo que no ajusto:** el test de identidad prueba que, con un llamador y el mismo orden, el algoritmo da exactamente lo mismo. Las diferencias de calidad con 8 llamadores salen de la tirada: a 0.95 mejora y a 0.99 empeora. **Si una mejora fuera de banda cuenta como «cambiar la calidad», lo decide el usuario.**
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
