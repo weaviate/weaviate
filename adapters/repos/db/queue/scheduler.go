@@ -115,18 +115,24 @@ func intervalFromEnv(logger logrus.FieldLogger, name string, def time.Duration) 
 	return d
 }
 
-func (s *Scheduler) RegisterQueue(q Queue) {
+// RegisterQueue fails if another queue holds the ID: replacing it would leave
+// that queue's tasks unscheduled without any error.
+func (s *Scheduler) RegisterQueue(q Queue) error {
 	if s.ctx == nil {
 		// scheduler not started
-		return
+		return nil
 	}
 
 	s.queues.Lock()
 	defer s.queues.Unlock()
 
+	if existing, ok := s.queues.m[q.ID()]; ok && existing.q != q {
+		return errors.Errorf("another queue is registered with ID %q", q.ID())
+	}
 	s.queues.m[q.ID()] = newQueueState(s.ctx, q)
 
 	s.updateQueueCountMetric()
+	return nil
 }
 
 func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {

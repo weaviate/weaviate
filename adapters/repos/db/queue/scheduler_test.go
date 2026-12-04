@@ -465,10 +465,10 @@ func TestSchedulerSurvivesPanickingQueue(t *testing.T) {
 
 	// register a queue that panics on every dispatch and give the scheduler
 	// time to trip on it
-	s.RegisterQueue(&panickingQueue{
+	require.NoError(t, s.RegisterQueue(&panickingQueue{
 		id:      "panicking_queue",
 		metrics: NewMetrics(newTestLogger(), nil, nil),
-	})
+	}))
 	time.Sleep(200 * time.Millisecond)
 
 	// a healthy queue registered afterwards must still be processed
@@ -526,7 +526,7 @@ func makeQueueWith(t *testing.T, s *Scheduler, decoder TaskDecoder, chunkSize ui
 	err = q.Init()
 	require.NoError(t, err)
 
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 
 	return q
 }
@@ -772,7 +772,7 @@ func TestSchedulerFailingFlushWaitsRetryInterval(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, q.Init())
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 	defer q.Close(t.Context())
 
 	pushMany(t, q, 1, 1)
@@ -893,7 +893,7 @@ func TestSchedulerDequeueErrorWaitsRetryInterval(t *testing.T) {
 	defer s.Close(t.Context())
 
 	q := &erroringQueue{id: "erroring_queue", metrics: NewMetrics(newTestLogger(), nil, nil)}
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 
 	require.Eventually(t, func() bool { return q.calls.Load() > 0 }, 10*time.Second, 10*time.Millisecond)
 	time.Sleep(time.Second)

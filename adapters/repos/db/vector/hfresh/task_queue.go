@@ -160,11 +160,18 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	return &tq, nil
 }
 
-func (tq *TaskQueue) Register() {
-	tq.scheduler.RegisterQueue(tq.analyzeQueue)
-	tq.scheduler.RegisterQueue(tq.splitQueue)
-	tq.scheduler.RegisterQueue(tq.reassignQueue)
-	tq.scheduler.RegisterQueue(tq.mergeQueue)
+func (tq *TaskQueue) Register() error {
+	queues := []queue.Queue{tq.analyzeQueue, tq.splitQueue, tq.reassignQueue, tq.mergeQueue}
+	for i, q := range queues {
+		err := tq.scheduler.RegisterQueue(q)
+		if err != nil {
+			for _, registered := range queues[:i] {
+				tq.scheduler.UnregisterQueue(context.Background(), registered.ID())
+			}
+			return errors.Wrap(err, "register hfresh task queue")
+		}
+	}
+	return nil
 }
 
 func (tq *TaskQueue) Close(ctx context.Context) error {

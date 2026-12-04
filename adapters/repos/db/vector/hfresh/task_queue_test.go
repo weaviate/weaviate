@@ -64,7 +64,7 @@ func TestTaskQueueRegisterIsExplicit(t *testing.T) {
 
 	require.Equal(t, 0, scheduler.QueueCount())
 
-	index.taskQueue.Register()
+	require.NoError(t, index.taskQueue.Register())
 
 	require.Equal(t, 4, scheduler.QueueCount())
 }

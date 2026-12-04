@@ -171,7 +171,10 @@ func New(cfg *Config, uc ent.UserConfig, store *lsmkv.Store) (*HFresh, error) {
 
 	h.repairOrphanPostings()
 
-	h.taskQueue.Register()
+	err = h.taskQueue.Register()
+	if err != nil {
+		return nil, err
+	}
 
 	return &h, nil
 }
