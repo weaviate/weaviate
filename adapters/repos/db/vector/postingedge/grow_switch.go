@@ -13,6 +13,7 @@ package postingedge
 
 import (
 	"context"
+	"slices"
 
 	"github.com/pkg/errors"
 
@@ -39,11 +40,17 @@ import (
 // about to switch: empty, since nothing of an index in memory waits for a
 // row. A bucket of that name that holds something is not of this index, and
 // is refused.
+//
+// A switch that stopped after it opened the bucket left it open, among those
+// the index closes: a switch after it takes it as it is.
 func (g *growIndex) openPendingForRows(ctx context.Context) (*lsmkv.Bucket, error) {
-	if err := g.openBucket(ctx, growBucketPending, g.makeOptions(lsmkv.StrategyReplace, g.commonOptions...)); err != nil {
-		return nil, err
+	name := g.bucketName(growBucketPending)
+	if !slices.Contains(g.opened, name) {
+		if err := g.openBucket(ctx, growBucketPending, g.makeOptions(lsmkv.StrategyReplace, g.commonOptions...)); err != nil {
+			return nil, err
+		}
 	}
-	bucket := g.lsm.Bucket(g.bucketName(growBucketPending))
+	bucket := g.lsm.Bucket(name)
 	held := 0
 	if err := growScan(bucket, func(_, _ []byte) error {
 		held++
