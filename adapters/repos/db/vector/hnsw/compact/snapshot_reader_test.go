@@ -22,6 +22,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
@@ -276,17 +277,17 @@ func snapshotBlock(t *testing.T, blockSize int, startID uint64, count int) []byt
 	return out
 }
 
-func TestSnapshotReader_RefusesLayerCountPastStoredBytes(t *testing.T) {
-	// one layer that says 3 links (2-byte scheme) but stores the bytes of 2
+func TestSnapshotReader_RepairsLayerCountPastStoredBytes(t *testing.T) {
+	// one layer that says 3 links (2-byte scheme) but stores the bytes of 1 and 2
 	badConns := []byte{1, 3 << 4, 0, 4, 0, 0, 0, 1, 0, 2, 0}
-	good, err := packedconn.NewWithElements([][]uint64{{1, 2}})
+	good, err := packedconn.NewWithElements([][]uint64{{7, 8}})
 	require.NoError(t, err)
 	goodConns := good.Data()
 	require.Len(t, goodConns, len(badConns)) // so blocks hold the same nodes either way
 
 	tests := []struct {
 		name  string
-		badID uint64 // nodes before it are valid
+		badID uint64 // every other node is valid
 	}{
 		{name: "first node of the first block", badID: 0},
 		{name: "after valid nodes", badID: 1},
@@ -297,11 +298,12 @@ func TestSnapshotReader_RefusesLayerCountPastStoredBytes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// two nodes per block, written through the body streamer so each
 			// block checksum matches
+			lastID := tt.badID + 1
 			var buf bytes.Buffer
 			sw := NewSnapshotWriterWithBlockSize(&buf, 64).WithScratchDir(t.TempDir())
 			sw.SetEntrypoint(0, 0)
 			require.NoError(t, sw.ensureBody())
-			for id := uint64(0); id <= tt.badID; id++ {
+			for id := uint64(0); id <= lastID; id++ {
 				connData := goodConns
 				if id == tt.badID {
 					connData = badConns
@@ -315,10 +317,28 @@ func TestSnapshotReader_RefusesLayerCountPastStoredBytes(t *testing.T) {
 			}
 			require.NoError(t, sw.Flush())
 
-			// a layer that cannot be read means the writer is wrong, so the whole
-			// snapshot is refused, the same way as a block failing its checksum
-			_, err := NewSnapshotReaderWithBlockSize(logrus.New(), 64).Read(bytes.NewReader(buf.Bytes()))
-			require.ErrorContains(t, err, fmt.Sprintf("node %d: connections: layer 0 of 1: 3 links need 6 bytes, 4 stored", tt.badID))
+			// the checksum confines the damage to one layer, so the node keeps the
+			// links it stores and the rest of the snapshot loads
+			logger, hook := logtest.NewNullLogger()
+			res, err := NewSnapshotReaderWithBlockSize(logger, 64).Read(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			for id := uint64(0); id <= lastID; id++ {
+				want := []uint64{7, 8}
+				if id == tt.badID {
+					want = []uint64{1, 2}
+				}
+				require.Equal(t, [][]uint64{want}, res.Graph.Nodes[id].Connections.GetAllLayers(), "node %d", id)
+			}
+
+			var errs []string
+			for _, e := range hook.AllEntries() {
+				if e.Level == logrus.ErrorLevel {
+					errs = append(errs, e.Message)
+				}
+			}
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], fmt.Sprintf("node %d", tt.badID))
+			assert.Contains(t, errs[0], "layer 0 of 1: 3 links need 6 bytes, 4 stored")
 		})
 	}
 }
