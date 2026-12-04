@@ -522,3 +522,40 @@ func TestPersistentDumpLoopNextToOtherDumps(t *testing.T) {
 	f.isRows(t, "switched", false)
 	f.covered(t, "switched")
 }
+
+// A switch that stops at one of its steps leaves the index in memory, and a
+// switch after it goes through: whatever the first one opened or wrote, the
+// second takes it as it is.
+func TestPersistentSwitchAgainAfterAStop(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 150
+	for _, at := range []string{"waited", "dumped", "synced"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			var stopAt atomic.Value
+			stopAt.Store(at)
+			f := dumpFixture(t, total, func(cfg *PersistentConfig) {
+				cfg.switchHook = func(step string) error {
+					if step == stopAt.Load() {
+						return errors.Errorf("stopped at %s", step)
+					}
+					return nil
+				}
+			})
+			f.add(t, 0, total)
+			ids, dists := f.answersWithDists(t, 10)
+			_, err := f.index.switchToRows(persistentCtx())
+			require.ErrorContains(t, err, "stopped at "+at)
+			require.True(t, f.isMem(t), "still in memory")
+			f.covered(t, "stopped")
+
+			stopAt.Store("")
+			f.switched(t)
+			gotIDs, gotDists := f.answersWithDists(t, 10)
+			require.Equal(t, ids, gotIDs)
+			require.Equal(t, dists, gotDists)
+			f.restart(t)
+			f.isRows(t, "opened again", false)
+		})
+	}
+}
