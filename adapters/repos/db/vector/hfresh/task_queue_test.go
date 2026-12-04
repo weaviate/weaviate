@@ -87,6 +87,51 @@ func TestTaskQueuePendingMetricsAfterProcessing(t *testing.T) {
 	}, time.Second, 10*time.Millisecond, "the gauge still reports the processed chunk")
 }
 
+// Tenants of different collections often share a name, and all shards share
+// the database's scheduler: each must keep its own task queues scheduled.
+func TestTaskQueuesOfSameTenantInTwoCollections(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closeB bool
+	}{
+		{name: "both loaded"},
+		{name: "other tenant closed", closeB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgA, uc := makeHFreshConfig(t)
+			cfgB, _ := makeHFreshConfig(t)
+			cfgB.Scheduler = cfgA.Scheduler
+			cfgA.ClassName, cfgB.ClassName = "CollectionA", "CollectionB"
+			cfgA.ShardName, cfgB.ShardName = "tenant", "tenant"
+
+			newIndex := func(cfg *Config) (*HFresh, *testVectorStore) {
+				vectors := &testVectorStore{m: make(map[uint64][]float32)}
+				cfg.VectorForIDThunk = vectors.get
+				return makeHFreshWithConfig(t, testinghelpers.NewDummyStore(t), cfg, uc), vectors
+			}
+			a, vectorsA := newIndex(cfgA)
+			b, vectorsB := newIndex(cfgB)
+			if tc.closeB {
+				require.NoError(t, b.Shutdown(t.Context()))
+			}
+
+			vecs, _ := testinghelpers.RandomVecs(20, 0, 16)
+			for i, v := range vecs {
+				vectorsA.put(uint64(i), v)
+				require.NoError(t, a.Add(t.Context(), uint64(i), v))
+				if !tc.closeB {
+					vectorsB.put(uint64(i), v)
+					require.NoError(t, b.Add(t.Context(), uint64(i), v))
+				}
+			}
+
+			require.Eventually(t, func() bool {
+				return a.taskQueue.Size() == 0 && (tc.closeB || b.taskQueue.Size() == 0)
+			}, 10*time.Second, 10*time.Millisecond, "a tenant's tasks never ran")
+		})
+	}
+}
+
 func TestDecodeReassignTaskLegacyFormat(t *testing.T) {
 	tq := &TaskQueue{}
 	vecID := uint64(1234)
