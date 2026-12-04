@@ -125,34 +125,30 @@ func (s *Shard) drop() (err error) {
 	// queues need to be closed first to make sure they are not writing anymore
 	// to their associated vector index, as they might still be using the store
 	// and other resources we are about to drop.
-	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err = queue.Drop(ctx); err != nil {
-			return fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err)
+	var dropErrs []error
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err = queue.Drop(ctx); err != nil {
-			return fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err)
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	err = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		if err = index.Drop(ctx); err != nil {
-			return fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err)
+	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		if err := index.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	// Every queue and index is dropped before a failure is returned. A queue left
+	// open stays registered on the scheduler, so a shard created again under
+	// this name could not register its own.
+	if len(dropErrs) > 0 {
+		return stderrors.Join(dropErrs...)
 	}
 
 	// unregister all callbacks at once, in parallel
