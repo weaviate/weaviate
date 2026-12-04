@@ -231,6 +231,44 @@ func TestReindexShardViewSwitchWaitsForReadersOnlyToDelete(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
+// A staged run on another property publishes a middle view, so the view that switches title replaces a view nobody
+// holds while the oldest one still reads the plain folder.
+func TestReindexShardViewRetireWaitsForEveryOlderView(t *testing.T) {
+	props := []*models.Property{
+		{Name: "title", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWord},
+		{Name: "body", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWord},
+	}
+	f := newViewFixture(t, "ViewTest", props...)
+	f.putObjects(5)
+	f.tasks.set(stagedTask("a"))
+	require.NoError(t, f.shard.refreshView(context.Background()))
+	held := f.shard.acquireView()
+	require.Equal(t, plainTitle, servedFolder(held, plainTitle))
+
+	body := viewTaskState("b", 1, ReindexTypeRepairFilterable, distributedtask.TaskStatusStarted, false, true)
+	h := body.Header.(ReindexTaskHeader)
+	h.Properties = []string{"body"}
+	body.Header = h
+	f.tasks.set(stagedTask("a"), body)
+	require.NoError(t, refreshWithin(t, f.shard, time.Second))
+	mid := f.shard.loadView()
+	require.NotSame(t, held, mid, "a middle view was published")
+	require.Equal(t, plainTitle, servedFolder(mid, plainTitle))
+
+	f.tasks.set(switchedTask("a"), body)
+	require.NoError(t, refreshWithin(t, f.shard, time.Second))
+	require.Equal(t, gen1Title, servedFolder(f.shard.loadView(), plainTitle))
+
+	time.Sleep(300 * time.Millisecond)
+	require.DirExists(t, filepath.Join(f.shard.pathLSM(), plainTitle), "deleted while the oldest view still reads it")
+	require.Equal(t, uint64(5), countHello(t, held))
+	held.release()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(f.shard.pathLSM(), plainTitle))
+		return os.IsNotExist(err)
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestReindexShardViewFolderPendingRetireIsNotReady(t *testing.T) {
 	f := newViewFixture(t, "ViewTest")
 	other := newViewFixture(t, "ViewOther")
