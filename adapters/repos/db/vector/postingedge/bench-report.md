@@ -1259,6 +1259,45 @@ Así que espero que 128 quede dentro de las bandas y 96 fuera.
 
 Nada se compila mientras corre una medida, y se avisa al usuario antes de cada una.
 
+### La repetición y las bandas del modo RAM (`m1m-byposting-r2`, de 16:28:23 a 16:38:2x; escrito a las 16:41)
+
+**Las condiciones:**
+- el mismo binario y la misma invocación que `m1m-byposting`;
+- el usuario fue avisado antes;
+- **nadie tocó la Mac:** la inactividad crece de 20 918 s a 21 549 s.
+
+| | bloques | repetición | control (páginas) |
+|---|---:|---:|---:|
+| asentado, s | 586.4 | **582.1** | 901.5 |
+| CPU por vector, ms | 3.43 | **3.41** | 5.26 |
+| núcleos | 5.73 | 5.74 | 5.72 |
+| búsqueda, µs de CPU por posting | 44.3 | 44.5 | 72.3 |
+| cargas a 0.95 | 17.87 (ef 19) | **18.84** (ef 21) | 19.00 (ef 21) |
+| cargas a 0.99 | 81.90 (ef 195) | **76.10** (ef 175) | 78.78 (ef 183) |
+| recall a ef 160 | 0.9891 | **0.9893** | 0.9894 |
+| huella máxima, GB | 2.02 | 2.02 | 1.96 |
+
+- **El tiempo apenas se mueve entre tiradas** (−0.7 % de asentado). **Las cargas, sí:** un 5.4 % a 0.95 y un 7.6 % a 0.99 entre las dos tiradas de bloques, con el mismo binario.
+
+**Las bandas del modo RAM con 8 llamadores** (con el método pre-registrado: las tres tiradas, la media como referencia, ± el recorrido y nunca menos que las bandas de antes):
+
+| | media | recorrido | banda |
+|---|---:|---:|---:|
+| cargas a 0.95 | 18.57 | 1.13 | **[17.44, 19.70]**, ±6.1 % |
+| cargas a 0.99 | 78.93 | 5.80 | **[73.13, 84.73]**, ±7.3 % |
+| recall a ef 160 | 0.98927 | 0.0003 | **[0.98787, 0.99067]**: el recorrido queda por debajo del mínimo, así que vale ±0.0014 |
+
+- **Las cargas varían más de lo que suponían las bandas de antes:** ±2 % a 0.95 no se sostiene con 8 llamadores.
+- **El recall a ef 160 es mucho más estable:** 0.0003 de recorrido.
+
+**El binario del barrido:** `memedges-diag/postingedge-mem-m6.test`.
+- Lleva el mismo producto (`7984ec52c9`, el árbol limpio) y la copia del arnés con `PE_EFC`, que fija `uc.EFConstruction` y lo apunta en el resultado como `efConstruction`.
+- **El humo a 30k** con `PE_EFC=96` y la invocación exacta salió bien:
+  - el resultado dice `efConstruction` 96;
+  - 25.7 cargas por insert, frente a 33.8 con 160;
+  - 1.72 ms de CPU por vector, frente a 1.98;
+  - recall a ef 160 de 0.9994.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
