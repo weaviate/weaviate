@@ -206,19 +206,6 @@ func TestReindexViewReads(t *testing.T) {
 			old: "[0]", new: "[2]",
 		},
 		{
-			name: "unfiltered aggregation of an int property",
-			query: func(s *Shard, v *shardView) string {
-				res, err := s.aggregate(ctx, v, aggregation.Params{ClassName: "ViewTest", Properties: []aggregation.ParamProperty{{
-					Name: "score", Aggregators: []aggregation.Aggregator{aggregation.SumAggregator},
-				}}}, nil)
-				if err != nil {
-					return "error: " + err.Error()
-				}
-				return fmt.Sprint(res.Groups[0].Properties["score"].NumericalAggregations["sum"])
-			},
-			old: "15", new: "12",
-		},
-		{
 			name: "BM25",
 			query: func(s *Shard, v *shardView) string {
 				objs, _, err := inverted.NewBM25Searcher(s.index.GetInvertedIndexConfig().BM25, v, s.index.getSchema.ReadOnlyClass,
@@ -248,6 +235,20 @@ func TestReindexViewReads(t *testing.T) {
 			require.Equal(t, tc.new, tc.query(f.shard, fresh), "a query on the new view")
 		})
 	}
+}
+
+func TestReindexViewReadsAggregate(t *testing.T) {
+	f, _ := newSwitchFixture(t)
+	sum := func() string {
+		res, err := f.shard.Aggregate(context.Background(), aggregation.Params{ClassName: "ViewTest", Properties: []aggregation.ParamProperty{{
+			Name: "score", Aggregators: []aggregation.Aggregator{aggregation.SumAggregator},
+		}}}, nil)
+		require.NoError(t, err)
+		return fmt.Sprint(res.Groups[0].Properties["score"].NumericalAggregations["sum"])
+	}
+	require.Equal(t, "15", sum(), "before the switch")
+	require.NoError(t, f.shard.refreshView(context.Background()))
+	require.Equal(t, "12", sum(), "after the switch")
 }
 
 func TestReindexViewReadsFlagsFromView(t *testing.T) {

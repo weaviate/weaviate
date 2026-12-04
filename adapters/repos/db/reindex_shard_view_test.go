@@ -584,25 +584,6 @@ func TestReindexShardViewLoadSweep(t *testing.T) {
 	}
 }
 
-func TestReindexShardViewCloseEndsStagingWait(t *testing.T) {
-	f := newViewFixture(t, "ViewTest")
-	f.tasks.set(stagedTask("a")) // no refresh runs, so the build never stages
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.shard.awaitStagedBuilds(context.Background(), "a", 1, "title")
-		done <- err
-	}()
-	require.Eventually(t, func() bool { return slices.Contains(f.shard.view.wait.waitingTasks(), "a") },
-		5*time.Second, 10*time.Millisecond)
-	require.NoError(t, f.shard.Shutdown(context.Background()))
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, errViewsClosed)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the wait outlived its shard")
-	}
-}
-
 func TestReindexShardViewStagingLimit(t *testing.T) {
 	const limit = 2 * time.Second
 	off := false

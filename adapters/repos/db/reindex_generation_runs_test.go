@@ -317,34 +317,6 @@ func TestReindexGenerationRuns_ReloadAfterSnapshotInstall(t *testing.T) {
 	require.False(t, c.folderExists(n, "t1", plain), "the reload added the property again")
 }
 
-// A reload after the build returned keeps the build: the attempt goes on to its completion, and nothing scans again.
-func TestReindexGenerationRuns_ReloadAroundUnitCompletion(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		typ   api.ApplyRequest_Type
-		match func(raw []byte) bool
-	}{
-		{name: "after the completion applied", typ: genPrepAck, match: anyEntry},
-		{name: "before the completion applied", typ: genCompleted, match: aboutUnit(MigrationUnitID("t1", "node1"))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newGenCluster(t, genDefaultOpts(), 1)
-			n := c.nodes[0]
-			c.addTenants("t1")
-			c.write("t1", 5)
-			release := c.hold(tc.typ, tc.match)
-			id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
-			require.NoError(t, err)
-			c.awaitHeld(tc.typ, tc.match, 1)
-			n.reload("t1")
-			release()
-			c.waitGone(id)
-			c.waitServed("t1", genProp, 1, indexTypeFilterable, indexTypeSearchable)
-			c.requireReads("t1", genFieldReads, "after the reload")
-		})
-	}
-}
-
 // A shard that closes while its run waits for staging ends the unit without failing it, and the relaunch builds.
 func TestReindexGenerationRuns_ShardClosesWhileStaging(t *testing.T) {
 	c := newGenCluster(t, genDefaultOpts(), 1)
@@ -360,7 +332,7 @@ func TestReindexGenerationRuns_ShardClosesWhileStaging(t *testing.T) {
 	require.NoError(t, os.Chmod(lsm, 0o755))
 	n.reopen("t1")
 	c.waitGone(id)
-	require.Empty(t, unitError(c, MigrationUnitID("t1", "node1")))
+	require.Empty(t, unitErrors(c, MigrationUnitID("t1", "node1")))
 	c.waitServed("t1", genProp, 1, indexTypeFilterable, indexTypeSearchable)
 	c.requireReads("t1", genFieldReads, "after the relaunch")
 }

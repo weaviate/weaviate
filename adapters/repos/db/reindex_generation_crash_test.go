@@ -94,29 +94,17 @@ func requireNoRefusedCompletion(t *testing.T, n *genNode) {
 	require.False(t, n.hasError("unit failed"), "a unit failed on %s", n.name)
 }
 
-func unitFailures(c *genCluster, unit string) int {
+func unitErrors(c *genCluster, unit string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := 0
+	var errs []string
 	for _, e := range c.log {
 		var r api.RecordDistributedTaskUnitCompletionRequest
 		if e.Type == genCompleted && json.Unmarshal(e.SubCommand, &r) == nil && r.UnitId == unit && r.Error != "" {
-			n++
+			errs = append(errs, r.Error)
 		}
 	}
-	return n
-}
-
-func unitError(c *genCluster, unit string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, e := range c.log {
-		var r api.RecordDistributedTaskUnitCompletionRequest
-		if e.Type == genCompleted && json.Unmarshal(e.SubCommand, &r) == nil && r.UnitId == unit && r.Error != "" {
-			return r.Error
-		}
-	}
-	return ""
+	return errs
 }
 
 func unitStatus(t *testing.T, c *genCluster, unit string) distributedtask.UnitStatus {
@@ -151,7 +139,7 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 			edit: func(t *testing.T, c *genCluster, root string, types []string) {
 				for _, it := range types {
 					dir := c.buildFolder(root, "t1", it, 1)
-					require.NoError(t, os.Rename(dir, dir+".gone"))
+					require.NoError(t, os.Rename(dir, dir+reindexResetSuffix))
 				}
 			},
 		},
@@ -209,7 +197,7 @@ func TestReindexGenerationCrash_Points(t *testing.T) {
 				c.requireReads("t1", tc.want, "after the restart")
 				requireSameScores(t, c)
 				for _, it := range types {
-					require.NoDirExists(t, c.buildFolder(c.nodes[1].root, "t1", it, 1)+".gone")
+					require.NoDirExists(t, c.buildFolder(c.nodes[1].root, "t1", it, 1)+reindexResetSuffix)
 				}
 			})
 		}
@@ -255,8 +243,8 @@ func TestReindexGenerationCrash_Reset(t *testing.T) {
 				reopened := sampleReopenedBuilds(n.shard("t1"), held)
 				lockFolder(t, lsm)
 				held.release()
-				c.waitFor("the unit to fail", func() bool { return unitError(c, unit2) != "" })
-				require.Contains(t, unitError(c, unit2), "permission denied")
+				c.waitFor("the unit to fail", func() bool { return len(unitErrors(c, unit2)) > 0 })
+				require.Contains(t, unitErrors(c, unit2)[0], "permission denied")
 				require.Empty(t, reopened(), "a build was reopened over a folder it could not move aside")
 				return false
 			},
@@ -387,7 +375,7 @@ func TestReindexGenerationCrash_LateCompletion(t *testing.T) {
 				}, time.Second, 10*time.Millisecond, "the relaunch scanned, prepended or reported a unit the leader completed")
 				c.catchUp(1)
 				relaunched()
-				require.Zero(t, unitFailures(c, unit2), "the refused claim was recorded as a failure")
+				require.Empty(t, unitErrors(c, unit2), "the refused claim was recorded as a failure")
 				require.Equal(t, distributedtask.UnitStatusCompleted, unitStatus(t, c, unit2))
 				require.Equal(t, 1, c.unitEntries(genCompleted, unit2))
 			},
@@ -493,7 +481,7 @@ func TestReindexGenerationCrash_PanickingUnitFails(t *testing.T) {
 			id, err := c.submit(ReindexTypeChangeTokenization, models.PropertyTokenizationField)
 			require.NoError(t, err)
 			if tc.failurePanics || tc.terminate {
-				require.Never(t, func() bool { return unitFailures(c, unit) > 0 }, 2*time.Second, 20*time.Millisecond,
+				require.Never(t, func() bool { return len(unitErrors(c, unit)) > 0 }, 2*time.Second, 20*time.Millisecond,
 					"no FAILED record lands")
 				require.Zero(t, recoveredPanics(n, "failure write panicked"), "GoWrapper reports the unit's own panic")
 			}
@@ -506,7 +494,7 @@ func TestReindexGenerationCrash_PanickingUnitFails(t *testing.T) {
 				task := c.task(id)
 				return task != nil && task.Status == distributedtask.TaskStatusFailed
 			}, 10*time.Second, 10*time.Millisecond, "the run never failed")
-			require.Equal(t, 1, unitFailures(c, unit))
+			require.Len(t, unitErrors(c, unit), 1)
 			require.True(t, n.hasError("unit failed: panic"))
 			require.Equal(t, int32(1), panics.Load())
 			require.Equal(t, 1, recoveredPanics(n, startPanic))

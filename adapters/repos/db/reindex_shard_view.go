@@ -618,7 +618,7 @@ func (s *Shard) emptyBuildFolder(name string, reset bool) error {
 		}
 		return nil
 	}
-	gone := dir + ".gone"
+	gone := dir + reindexResetSuffix
 	if err := os.Rename(dir, gone); err != nil {
 		return fmt.Errorf("move aside build folder %q: %w", name, err)
 	}
@@ -711,7 +711,10 @@ func (s *Shard) analyzeForBuild(b *stagedBuild, obj *storobj.Object) ([]inverted
 	return slices.DeleteFunc(props, func(p inverted.Property) bool { return p.Name != b.prop }), nil
 }
 
-const reindexBuildSuffix = ".build"
+const (
+	reindexBuildSuffix = ".build"
+	reindexResetSuffix = ".gone"
+)
 
 // started runs before the scan; after it, a relaunch resets builds that may hold an earlier attempt's scan. The scan
 // waits until no write that loaded a view without the builds still runs.

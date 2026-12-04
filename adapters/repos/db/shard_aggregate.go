@@ -31,11 +31,7 @@ func (s *Shard) Aggregate(ctx context.Context, params aggregation.Params, module
 	defer release()
 	view := s.acquireView()
 	defer view.release()
-	return s.aggregate(ctx, view, params, modules)
-}
 
-func (s *Shard) aggregate(ctx context.Context, view *shardView, params aggregation.Params, modules *modules.Provider,
-) (*aggregation.Result, error) {
 	var vectorIndex VectorIndex
 
 	// we only need the index queue for vector search

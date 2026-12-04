@@ -383,6 +383,26 @@ func TestMergeReindexStatus_OverlappingStartedTasks_NewestWins(t *testing.T) {
 	}
 }
 
+func TestMergeReindexStatus_TargetTokenizationPerType(t *testing.T) {
+	for _, tc := range []struct {
+		mt        db.ReindexMigrationType
+		indexType string
+	}{
+		{db.ReindexTypeChangeTokenizationFilterable, "filterable"},
+		{db.ReindexTypeChangeTokenizationSearchable, "searchable"},
+	} {
+		t.Run(string(tc.mt)+"/"+tc.indexType, func(t *testing.T) {
+			task := buildTask(t, "C:"+string(tc.mt)+":foo:0001", distributedtask.TaskStatusStarted,
+				db.ReindexTaskPayload{MigrationType: tc.mt, Collection: "C", Properties: []string{"foo"}, TargetTokenization: "lowercase"},
+				map[string]*distributedtask.Unit{"u": {ID: "u", Status: distributedtask.UnitStatusInProgress, Progress: 0.5}},
+			)
+			idx := &models.IndexStatus{Type: tc.indexType, Status: "ready"}
+			mergeReindexStatus(idx, "C", "foo", tc.indexType, tasksMap(task), nil)
+			require.Equal(t, "lowercase", idx.TargetTokenization)
+		})
+	}
+}
+
 // taskAttempt is one of the two tasks a row of
 // TestMergeReindexStatus_PicksTheAttemptToSurface puts on the same
 // (collection, property, index type). Each has a single unit.
