@@ -24,7 +24,7 @@ import (
 // The switch of an index in memory to rows (memedges-diag/design-switch.md,
 // adopted by the pre-registration of bench-report.md, "El cambio de modo de
 // RAM a filas"): what the growIndex does of it. The order, the locks and the
-// final dump are Persistent.switchToRows (persistent_switch.go).
+// final dump are Persistent.SwitchToRows (persistent_switch.go).
 //
 // An index in memory laid out by posting whose lists are all dumped has on
 // disk what an index in rows next to its members reads: its rows of members,
@@ -83,7 +83,7 @@ type growRowsAfterSwitch struct {
 // It tells whether the index kept a log of its lists, whose files are the
 // caller's to remove once it has released the index (elogForget): the meta
 // written here no longer names them. The time of its steps goes to stats.
-func (g *growIndex) becomeRows(rows growRowsAfterSwitch, stats *growSwitchStats) (logged bool, err error) {
+func (g *growIndex) becomeRows(rows growRowsAfterSwitch, stats *SwitchStats) (logged bool, err error) {
 	m := g.mem
 	switch {
 	case m == nil || !m.byPosting || g.dumpDists == nil:

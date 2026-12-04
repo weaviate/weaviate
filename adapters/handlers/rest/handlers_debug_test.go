@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/schema"
 	entsentry "github.com/weaviate/weaviate/entities/sentry"
@@ -409,6 +411,102 @@ func TestRebuildVectorIndexHandler(t *testing.T) {
 			assert.Equal(t, tc.wantBody, rec.Body.String())
 			if tc.wantCalled != "" {
 				assert.Equal(t, tc.wantCalled, called)
+			}
+		})
+	}
+}
+
+type debugSwitchTestVector struct {
+	db.VectorIndex
+	err   error
+	calls atomic.Int64
+}
+
+func (v *debugSwitchTestVector) SwitchToRows(context.Context) (postingedge.SwitchStats, error) {
+	v.calls.Add(1)
+	if v.err != nil {
+		return postingedge.SwitchStats{}, v.err
+	}
+	return postingedge.SwitchStats{Turn: time.Millisecond, Total: 3 * time.Millisecond, DumpPostings: 7, Released: 1 << 20}, nil
+}
+
+// The switch to rows: it switches the posting-edge index of a shard, or of
+// every local shard, and answers with the stats of each as JSON; it refuses
+// an index that is not posting-edge, says why a posting-edge index refused,
+// and changes nothing on a GET.
+func TestPostingEdgeSwitchHandler(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, query string
+		missingCollection   bool
+		status              int
+		switched            []string
+	}{
+		{name: "single shard", method: http.MethodPost, query: "collection=Movies&shard=a&vector=description", status: 200, switched: []string{"a"}},
+		{name: "every shard", method: http.MethodPost, query: "collection=Movies&vector=description", status: 200, switched: []string{"a", "b"}},
+		{name: "not posting-edge", method: http.MethodPost, query: "collection=Movies&shard=hnsw&vector=description", status: 400},
+		{name: "refused", method: http.MethodPost, query: "collection=Movies&shard=rows&vector=description", status: 409},
+		{name: "failed", method: http.MethodPost, query: "collection=Movies&shard=broken&vector=description", status: 500},
+		{name: "missing vector", method: http.MethodPost, query: "collection=Movies&shard=no-vector", status: 404},
+		{name: "unknown shard", method: http.MethodPost, query: "collection=Movies&shard=missing", status: 404},
+		{name: "missing collection argument", method: http.MethodPost, query: "shard=a", status: 400},
+		{name: "unknown collection", method: http.MethodPost, query: "collection=Missing", missingCollection: true, status: 404},
+		{name: "a get changes nothing", method: http.MethodGet, query: "collection=Movies&shard=a", status: 405},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			idx := &debugReassignTestIndex{names: []string{"a", "b"}, shards: map[string]*debugReassignTestShard{}, walkDone: make(chan struct{})}
+			vectors := map[string]*debugSwitchTestVector{}
+			for _, name := range []string{"a", "b"} {
+				vectors[name] = &debugSwitchTestVector{}
+				idx.shards[name] = &debugReassignTestShard{index: vectors[name]}
+			}
+			rows := &debugSwitchTestVector{err: fmt.Errorf("it is in rows already: %w", postingedge.ErrSwitchRefused)}
+			idx.shards["rows"] = &debugReassignTestShard{index: rows}
+			idx.shards["broken"] = &debugReassignTestShard{index: &debugSwitchTestVector{err: errors.New("write the meta")}}
+			idx.shards["hnsw"] = &debugReassignTestShard{index: &dbVectorIndexWithoutReassign{}}
+			idx.shards["no-vector"] = &debugReassignTestShard{}
+			handler := newPostingEdgeSwitchHandler(logger, func(name schema.ClassName) postingEdgeSwitchIndex {
+				if tc.missingCollection {
+					return nil
+				}
+				assert.Equal(t, schema.ClassName("Movies"), name)
+				return idx
+			})
+			rec := httptest.NewRecorder()
+			handler(rec, httptest.NewRequest(tc.method, "/debug/index/switch-to-rows/vector?"+tc.query, nil))
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			var got []string
+			for name, v := range vectors {
+				if v.calls.Load() > 0 {
+					require.EqualValues(t, 1, v.calls.Load(), name)
+					got = append(got, name)
+				}
+			}
+			require.ElementsMatch(t, tc.switched, got)
+
+			switch tc.name {
+			case "single shard":
+				var res map[string]any
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+				assert.Equal(t, "a", res["shard"])
+				assert.Equal(t, true, res["switched"])
+				stats, _ := res["stats"].(map[string]any)
+				assert.EqualValues(t, 7, stats["dumpPostings"])
+				assert.EqualValues(t, time.Millisecond, stats["turnNs"])
+				assert.EqualValues(t, 1<<20, stats["releasedBytes"])
+				assert.Equal(t, "description", idx.shards["a"].target)
+			case "every shard":
+				var res []map[string]any
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+				require.Len(t, res, 2)
+			case "refused":
+				var res map[string]any
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+				assert.Equal(t, false, res["switched"])
+				assert.Contains(t, res["refused"], "in rows already")
+				assert.EqualValues(t, 1, rows.calls.Load())
+			case "not posting-edge":
+				assert.Contains(t, rec.Body.String(), "not a posting-edge index")
 			}
 		})
 	}

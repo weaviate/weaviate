@@ -24,8 +24,9 @@ import (
 // pre-registration of bench-report.md, "El cambio de modo de RAM a filas"):
 // its lists dumped once more, and the index served in rows from then on, as
 // the index in rows next to its members (v5.3) with the insert of always,
-// with its lists in memory let go. Not for a shard yet: for the experiments
-// and the tests.
+// with its lists in memory let go. A node reaches it through its debug
+// endpoint, /debug/index/switch-to-rows/vector (handlers_debug.go): it is one
+// way, and nothing switches an index back to memory.
 //
 // The order, and what each step holds:
 //
@@ -69,8 +70,8 @@ import (
 // that fails in the turn, with the index turned and its meta not written,
 // stops the index, as a write that fails halfway does.
 
-// growSwitchStats is what a switch took, by step.
-type growSwitchStats struct {
+// SwitchStats is what a switch took, by step.
+type SwitchStats struct {
 	// Wait is steps 1 to 3: the batches, writeMu and dumpMu.
 	Wait time.Duration `json:"waitNs"`
 	// Dump is the final dump: its rounds, the postings and the values it
@@ -104,16 +105,16 @@ type growSwitchStats struct {
 	Released int64 `json:"releasedBytes"`
 }
 
-// errSwitchRefused is a switch the index does not take, as it is: nothing
+// ErrSwitchRefused is a switch the index does not take, as it is: nothing
 // was changed.
-var errSwitchRefused = errors.New("the index does not switch to rows")
+var ErrSwitchRefused = errors.New("the index does not switch to rows")
 
-// switchToRows switches the index, in memory laid out by posting, to rows.
-// What it refuses, it refuses with errSwitchRefused and nothing changed: an
+// SwitchToRows switches the index, in memory laid out by posting, to rows.
+// What it refuses, it refuses with ErrSwitchRefused and nothing changed: an
 // index in rows, in pages, one that heals by blocks, one with no base, one
 // closed or stopped, and one with a pass of the cleanup on, whose steps are
 // of the index in memory.
-func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, err error) {
+func (p *Persistent) SwitchToRows(ctx context.Context) (stats SwitchStats, err error) {
 	begin := time.Now()
 	defer func() { stats.Total = time.Since(begin) }()
 
@@ -152,7 +153,7 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		return stats, refused
 	}
 	if g != logged {
-		return stats, errors.Wrap(errSwitchRefused, "it is not the index it was when the switch started")
+		return stats, errors.Wrap(ErrSwitchRefused, "it is not the index it was when the switch started")
 	}
 	g.dumpMu.Lock()
 	defer g.dumpMu.Unlock()
@@ -296,17 +297,17 @@ func (p *Persistent) switchable() (*growIndex, error) {
 	g := p.dumpable()
 	switch {
 	case p.closed || p.failed != nil:
-		return nil, errors.Wrap(errSwitchRefused, "it is closed or stopped")
+		return nil, errors.Wrap(ErrSwitchRefused, "it is closed or stopped")
 	case p.g == nil:
-		return nil, errors.Wrap(errSwitchRefused, "it has no base")
+		return nil, errors.Wrap(ErrSwitchRefused, "it has no base")
 	case p.g.heal != nil:
-		return nil, errors.Wrap(errSwitchRefused, "it heals by blocks, and does not dump its lists")
+		return nil, errors.Wrap(ErrSwitchRefused, "it heals by blocks, and does not dump its lists")
 	case p.g.mem == nil:
-		return nil, errors.Wrap(errSwitchRefused, "it is in rows already")
+		return nil, errors.Wrap(ErrSwitchRefused, "it is in rows already")
 	case g == nil:
-		return nil, errors.Wrap(errSwitchRefused, "it keeps its lists in pages, and does not dump them")
+		return nil, errors.Wrap(ErrSwitchRefused, "it keeps its lists in pages, and does not dump them")
 	case p.cleaning != nil:
-		return nil, errors.Wrap(errSwitchRefused, "a pass of the cleanup is on")
+		return nil, errors.Wrap(ErrSwitchRefused, "a pass of the cleanup is on")
 	}
 	return g, nil
 }

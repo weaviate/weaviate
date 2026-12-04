@@ -14,6 +14,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -33,6 +34,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge"
 	"github.com/weaviate/weaviate/cluster/usage"
 	"github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -202,6 +204,23 @@ func setupDebugHandlers(appState *state.State) {
 	// curl -X POST "localhost:6060/debug/index/reassign/vector?collection=Foo&shard=abc123&vector=default"
 	// Omit shard to enqueue all local shards of the collection.
 	http.HandleFunc("/debug/index/reassign/vector", newHFreshReassignHandler(logger, func(name schema.ClassName) hfreshReassignIndex {
+		idx := appState.DB.GetIndex(name)
+		if idx == nil {
+			return nil
+		}
+		return idx
+	}))
+
+	// Switches the posting-edge index of a shard (or of every local shard of
+	// the collection when shard is omitted) from its edges in memory to its
+	// rows on disk, in the process (postingedge.Persistent.SwitchToRows): the
+	// lists dumped once more, then the index served in rows with the insert of
+	// always, its lists in memory let go. It is one way: nothing switches an
+	// index back to memory. It answers when every switch is done, with the
+	// time of each step, the bytes released and the refusals, as JSON. Call
+	// via something like:
+	// curl -X POST "localhost:6060/debug/index/switch-to-rows/vector?collection=Foo&shard=abc123&vector=default"
+	http.HandleFunc("/debug/index/switch-to-rows/vector", newPostingEdgeSwitchHandler(logger, func(name schema.ClassName) postingEdgeSwitchIndex {
 		idx := appState.DB.GetIndex(name)
 		if idx == nil {
 			return nil
@@ -1057,6 +1076,117 @@ func enqueueHFreshReassign(h hfreshReassignAller, logger logrus.FieldLogger) {
 
 type hfreshReassignAller interface {
 	EnqueueReassignAll(ctx context.Context) (hfresh.ReassignAllStats, error)
+}
+
+type postingEdgeSwitchIndex interface {
+	GetShard(context.Context, string) (db.ShardLike, func(), error)
+	ForEachShard(func(string, db.ShardLike) error) error
+}
+
+// postingEdgeSwitcher is a posting-edge index (postingedge.Persistent).
+type postingEdgeSwitcher interface {
+	SwitchToRows(ctx context.Context) (postingedge.SwitchStats, error)
+}
+
+// postingEdgeSwitchResult is the switch of the index of one shard: its stats
+// once switched, or why it was not.
+type postingEdgeSwitchResult struct {
+	Shard    string                   `json:"shard"`
+	Vector   string                   `json:"vector"`
+	Switched bool                     `json:"switched"`
+	Stats    *postingedge.SwitchStats `json:"stats,omitempty"`
+	Refused  string                   `json:"refused,omitempty"`
+	Error    string                   `json:"error,omitempty"`
+	status   int
+}
+
+func newPostingEdgeSwitchHandler(logger logrus.FieldLogger, getIndex func(schema.ClassName) postingEdgeSwitchIndex) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// This changes the index; a probing GET must not trigger it.
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
+			return
+		}
+		colName := r.URL.Query().Get("collection")
+		shardName := r.URL.Query().Get("shard")
+		targetVector := r.URL.Query().Get("vector")
+		if colName == "" {
+			http.Error(w, "collection is required", http.StatusBadRequest)
+			return
+		}
+		idx := getIndex(schema.ClassName(colName))
+		if idx == nil {
+			http.Error(w, "collection not found", http.StatusNotFound)
+			return
+		}
+		switchLogger := logger.WithField("collection", colName).WithField("targetVector", targetVector)
+		if shardName != "" {
+			res := switchPostingEdgeShard(r.Context(), idx, shardName, targetVector, switchLogger)
+			writeJSON(w, res.status, res)
+			return
+		}
+		// Every local shard, one after another.
+		var names []string
+		if err := idx.ForEachShard(func(name string, _ db.ShardLike) error {
+			names = append(names, name)
+			return nil
+		}); err != nil {
+			http.Error(w, fmt.Sprintf("iterate the local shards: %v", err), http.StatusInternalServerError)
+			return
+		}
+		results := make([]postingEdgeSwitchResult, 0, len(names))
+		for _, name := range names {
+			results = append(results, switchPostingEdgeShard(r.Context(), idx, name, targetVector, switchLogger))
+		}
+		writeJSON(w, http.StatusOK, results)
+	}
+}
+
+// switchPostingEdgeShard switches the posting-edge index of one shard, with the
+// HTTP status its result answers with alone.
+func switchPostingEdgeShard(ctx context.Context, idx postingEdgeSwitchIndex, shardName, targetVector string,
+	logger logrus.FieldLogger,
+) postingEdgeSwitchResult {
+	res := postingEdgeSwitchResult{Shard: shardName, Vector: targetVector}
+	failed := func(status int, err error) postingEdgeSwitchResult {
+		res.status, res.Error = status, err.Error()
+		return res
+	}
+	shard, release, err := idx.GetShard(ctx, shardName)
+	if err != nil {
+		return failed(http.StatusNotFound, err)
+	}
+	defer release()
+	if shard == nil {
+		return failed(http.StatusNotFound, fmt.Errorf("shard not found"))
+	}
+	vidx, releaseIndex, ok := shard.AcquireVectorIndex(targetVector)
+	if !ok {
+		return failed(http.StatusNotFound, fmt.Errorf("vector index not found"))
+	}
+	defer releaseIndex()
+	sw, ok := vidx.(postingEdgeSwitcher)
+	if !ok {
+		return failed(http.StatusBadRequest, fmt.Errorf("not a posting-edge index"))
+	}
+	shardLogger := logger.WithField("shard", shardName)
+	stats, err := sw.SwitchToRows(ctx)
+	switch {
+	case errors.Is(err, postingedge.ErrSwitchRefused):
+		res.status, res.Refused = http.StatusConflict, err.Error()
+		shardLogger.Infof("switch to rows refused: %v", err)
+		return res
+	case err != nil:
+		shardLogger.Errorf("switch to rows failed: %v", err)
+		return failed(http.StatusInternalServerError, err)
+	}
+	res.status, res.Switched, res.Stats = http.StatusOK, true, &stats
+	shardLogger.WithField("totalSeconds", stats.Total.Seconds()).
+		WithField("turnSeconds", stats.Turn.Seconds()).
+		WithField("dumpPostings", stats.DumpPostings).
+		WithField("releasedBytes", stats.Released).
+		Info("switched to rows")
+	return res
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

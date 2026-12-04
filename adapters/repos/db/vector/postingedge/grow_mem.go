@@ -1067,7 +1067,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		}
 		// The log is not whole, and the meta says that the rows hold every
 		// list: it is the meta a switch to rows writes before its turn, with
-		// its rows flushed (Persistent.switchToRows, step 6), and no list has
+		// its rows flushed (Persistent.SwitchToRows, step 6), and no list has
 		// changed since, or the meta would not say so. It is what a machine
 		// that went down after the turn leaves when it keeps the meta of
 		// before and not the files of the log, which were removed. The lists
