@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/binary"
 	stderrors "errors"
-	"fmt"
 	"path/filepath"
 
 	"github.com/cespare/xxhash/v2"
@@ -75,7 +74,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for analyze operations
 	aq, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_analyze_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_analyze", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "analyze.queue.d"),
@@ -96,7 +95,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for split operations
 	tq.splitQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_split_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_split", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "split.queue.d"),
@@ -117,7 +116,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for reassign operations
 	tq.reassignQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_reassign_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_reassign", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "reassign.queue.d"),
@@ -140,7 +139,7 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for merge operations
 	tq.mergeQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_merge_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_merge", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "merge.queue.d"),
