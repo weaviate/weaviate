@@ -1211,6 +1211,54 @@ Las consultas también leen los bloques en su sitio, así que ganan como la bús
 - **Cargas a 0.99:** +4.0 %, a peor, sin banda pre-registrada.
 - **Lo que no ajusto:** el test de identidad prueba que, con un llamador y el mismo orden, el algoritmo da exactamente lo mismo. Las diferencias de calidad con 8 llamadores salen de la tirada: a 0.95 mejora y a 0.99 empeora. **Si una mejora fuera de banda cuenta como «cambiar la calidad», lo decide el usuario.**
 
+**El veredicto del usuario** (16:2x): «La prueba de los bloques vale: el test de identidad demuestra que el resultado no cambia, y las diferencias en las cargas son ruido de la tirada con 8 llamadores.» **La disposición por posting vale.**
+
+### Ruido del modo RAM y barrido de efConstruction con bloques (pre-registro, escrito a las 16:28, antes de medir)
+
+**Las órdenes** (16:2x):
+1. «Repite una vez la medida de bloques a 1M, solo para medir el ruido de las cargas y del recall en modo RAM con 8 llamadores. Con eso, propón bandas para este modo.»
+2. «Barrido de efConstruction con bloques a 1M: 96 y 128 frente a 160. Para cada uno, el asentado, la CPU por vector, las cargas a 0,95 y 0,99 y el recall a ef 160. Pre-regístralo antes. Vale el valor más bajo cuya calidad quede dentro de las bandas nuevas.»
+3. El volcado de las aristas a lsmkv, con su reabrir, va después y se pre-registra aparte.
+4. «Avísame antes de cada medida.»
+
+**1. La repetición (`m1m-byposting-r2`):** el mismo binario (`postingedge-mem-m5.test`, `7984ec52c9`) y la misma invocación que `m1m-byposting`.
+
+**Las bandas nuevas** (*mío*):
+- **Cuántas tiradas:** el control (`m1m-control`), los bloques (`m1m-byposting`) y la repetición son tres tiradas del mismo algoritmo con 8 llamadores. El test de identidad dice que páginas y bloques dan lo mismo con un llamador.
+- **Qué entra en la banda:** las cargas a 0.95, las cargas a 0.99 y el recall a ef 160.
+- **La referencia** es la media de las tres tiradas.
+- **La banda** es ± el recorrido de las tres (máximo menos mínimo). Con tres tiradas el recorrido se queda corto frente al ruido real, por eso uso el recorrido entero y no la mitad.
+- **Mínimos:** la banda nunca es más estrecha que las de antes, ±2 % a 0.95 y ±0.0014 de recall.
+- **Lo que espero:** cargas a 0.95 de unos ±6 % (19.00 frente a 17.87 ya separan un 6 %), cargas a 0.99 de ±4–8 % y recall de ±0.001–0.002.
+- **El tiempo:** se da también el asentado y la CPU de la repetición, como ruido de tiempo, aunque no entra en ninguna regla.
+
+**2. El barrido de efConstruction (`m1m-efc128`, `m1m-efc96`):**
+- **El mando:** hoy el arnés no fija efConstruction (vale 160 por defecto). Se añade a la copia del arnés el ajuste `PE_EFC` (`uc.EFConstruction`), sin tocar el código del producto.
+- **El binario:** el de m5 con ese arnés, construido de `7984ec52c9` con el árbol limpio, con su humo a 30k (`PE_EFC=96`) y la invocación exacta.
+- **La invocación:** la del control con `PE_EFC=128` o `PE_EFC=96` como ajuste extra. Primero 128, después 96.
+- **Para cada valor:** asentado, CPU por vector, núcleos, cargas por insert, cargas a 0.95 y 0.99, recall a ef 160 y huella máxima.
+- **La referencia de 160** es la media de las tres tiradas.
+
+**La regla** (la del usuario, con lo *mío* entre paréntesis): vale el valor más bajo cuya calidad quede dentro de las bandas nuevas (las tres métricas a la vez). Si ni 128 ni 96 quedan dentro, se queda 160.
+
+**Lo que espero** (*mío*):
+
+| efConstruction | cargas por insert | CPU por vector | asentado | calidad |
+|---|---:|---:|---:|---|
+| 160 (medido) | 62 | 3.43 ms | 586 s | |
+| 128 | ~48 | ~2.9 ms | ~500 s | recall −0.001 a −0.003; cargas +3 a +8 % |
+| 96 | ~38 | ~2.4 ms | ~420 s | recall −0.003 a −0.008; cargas +8 a +20 % |
+
+Así que espero que 128 quede dentro de las bandas y 96 fuera.
+
+**El orden de las máquinas:**
+1. la repetición;
+2. el arnés con `PE_EFC`, con su compilación y su humo;
+3. 128;
+4. 96.
+
+Nada se compila mientras corre una medida, y se avisa al usuario antes de cada una.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
