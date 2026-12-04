@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/models"
 )
 
 type compactTestHeader struct {
@@ -100,6 +101,7 @@ func TestManager_LocalEndedTasks(t *testing.T) {
 		ConflictDetectors: map[string]ConflictDetector{"reindex": compactTestCodec{}, "other": compactTestCodec{}},
 		TaskRules:         map[string]TaskRules{"reindex": &endRecordingRules{}},
 		ClassLive:         func(string) map[string]map[string]uint64 { return nil },
+		ReadOnlyClass:     func(string) *models.Class { return nil },
 	})
 	const gen2 = `{"collection":"C","generation":2}`
 	addCompactTestTask(t, m, "reindex", "failed", gen2, false,

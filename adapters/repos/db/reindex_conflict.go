@@ -18,6 +18,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/models"
+	entschema "github.com/weaviate/weaviate/entities/schema"
 )
 
 // ReindexBucketEffect is the single source of truth for which buckets a
@@ -40,6 +41,48 @@ func ReindexBucketEffect(t ReindexMigrationType) (touchesSearchable, touchesFilt
 		return false, false, true
 	default:
 		return true, true, false
+	}
+}
+
+// The handler chose the run's type from a class read that may lag the apply; an unknown type fits, so a newer peer's run passes.
+func reindexTypeFitsProperty(h ReindexTaskHeader, prop *models.Property) bool {
+	target, err := reindexBuildTargetOf(h)
+	if err != nil {
+		return true
+	}
+	for _, t := range []string{indexTypeSearchable, indexTypeFilterable} {
+		on := t == indexTypeSearchable && SearchableIndexOn(prop) || t == indexTypeFilterable && FilterableIndexOn(prop)
+		touched := slices.Contains(target.indexTypes, t)
+		if touched && on == target.enable {
+			return false
+		}
+		// Both indexes are read with the property's one tokenization, so changing it must rebuild each one that is on.
+		if !touched && on && target.tokenization != "" && target.tokenization != prop.Tokenization {
+			return false
+		}
+	}
+	return true
+}
+
+// SearchableIndexOn and FilterableIndexOn match the GET status logic; an unset flag means on.
+func SearchableIndexOn(prop *models.Property) bool {
+	dt, ok := entschema.AsPrimitive(prop.DataType)
+	if !ok || (dt != entschema.DataTypeText && dt != entschema.DataTypeTextArray) {
+		return false
+	}
+	return prop.IndexSearchable == nil || *prop.IndexSearchable
+}
+
+func FilterableIndexOn(prop *models.Property) bool {
+	dt, ok := entschema.AsPrimitive(prop.DataType)
+	if !ok {
+		return false // references
+	}
+	switch dt {
+	case entschema.DataTypeBlob, entschema.DataTypeGeoCoordinates, entschema.DataTypePhoneNumber:
+		return false
+	default:
+		return prop.IndexFilterable == nil || *prop.IndexFilterable
 	}
 }
 

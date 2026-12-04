@@ -428,6 +428,10 @@ func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus
 		SchemaMutationDetectors: cfg.DistributedTaskSchemaMutationDetectors,
 		TaskRules:               cfg.DistributedTaskRules,
 		ClassLive:               schemaReader.ClassLive,
+		// Not ReadOnlyClass: it backs off while the class is missing, which would stall the apply.
+		ReadOnlyClass: func(collection string) *models.Class {
+			return schemaReader.ReadOnlyVersionedClass(collection).Class
+		},
 		ReadSharding: func(collection string, read func(*sharding.State)) error {
 			err := schemaReader.Read(collection, false, func(_ *models.Class, state *sharding.State) error {
 				read(state)

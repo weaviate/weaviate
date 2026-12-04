@@ -105,12 +105,19 @@ var (
 	ErrNothingLeftToCancel = errors.New("nothing left to cancel")
 
 	ErrTaskPartlyMigrated = errors.New("a failed or cancelled task still has switched groups, and this task does not cover its target and groups")
+
+	ErrTaskPropertyChanged = errors.New("the task's type no longer matches its property's indexes")
 )
 
 func NewTaskPartlyMigratedError(collection string) error {
 	return wrapPermanent(ErrTaskPartlyMigrated,
 		fmt.Sprintf("a failed or cancelled run on the same properties of collection %q still has switched tenants, "+
 			"and this run does not cover its target and tenants", collection))
+}
+
+func NewTaskPropertyChangedError(collection, property string) error {
+	return wrapPermanent(ErrTaskPropertyChanged,
+		fmt.Sprintf("property %q of collection %q changed its indexes after this run was chosen", property, collection))
 }
 
 func NewBlockedByReplicaMovementError(collection string) error {
@@ -193,6 +200,7 @@ var permanentMarkers = []permanentMarker{
 	{ErrTaskCollectionGone, "task-collection-gone"},
 	{ErrNothingLeftToCancel, "nothing-left-to-cancel"},
 	{ErrTaskPartlyMigrated, "task-partly-migrated"},
+	{ErrTaskPropertyChanged, "task-property-changed"},
 }
 
 // markerByID looks up a sentinel by its on-wire id.

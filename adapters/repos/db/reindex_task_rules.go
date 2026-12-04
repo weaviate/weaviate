@@ -30,11 +30,17 @@ type ReindexTaskRules struct{}
 var _ distributedtask.TaskRules = ReindexTaskRules{}
 
 func (ReindexTaskRules) Admit(task *distributedtask.Task, existing []*distributedtask.Task,
-	live map[string]map[string]uint64,
+	live map[string]map[string]uint64, class *models.Class,
 ) (*distributedtask.Task, error) {
 	h, ok := ReindexHeaderOf(task)
 	if !ok || !h.ViewServed {
 		return nil, nil
+	}
+	for i := 0; class != nil && i < len(h.Properties); i++ {
+		prop, err := entschema.GetPropertyByName(class, h.Properties[i])
+		if err == nil && !reindexTypeFitsProperty(h, prop) {
+			return nil, distributedtask.NewTaskPropertyChangedError(h.Collection(), prop.Name)
+		}
 	}
 	a := reindexAdmission(h, existing)
 	if a.conflict != nil {

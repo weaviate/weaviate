@@ -62,6 +62,7 @@ func newRestoreHarness(t *testing.T, shard string) (*clusterSchema.SchemaManager
 		ConflictDetectors: map[string]distributedtask.ConflictDetector{db.ReindexNamespace: db.ReindexDetector{}},
 		TaskRules:         map[string]distributedtask.TaskRules{db.ReindexNamespace: db.ReindexTaskRules{}},
 		ClassLive:         reader.ClassLive,
+		ReadOnlyClass:     func(collection string) *models.Class { return reader.ReadOnlyVersionedClass(collection).Class },
 		ReadSharding: func(collection string, read func(*sharding.State)) error {
 			return reader.Read(collection, false, func(_ *models.Class, state *sharding.State) error {
 				read(state)
@@ -206,6 +207,56 @@ func TestRestoredReindexRunSetsTheNextGeneration(t *testing.T) {
 				gens[task.ID] = p.Generation
 			}
 			require.Equal(t, map[string]uint64{"scoped": 2, "full": 3}, gens)
+		})
+	}
+}
+
+// A run chosen from a class that lags the applied one is refused, whether a flip or a restore turned filterable on.
+func TestReindexRunChosenBeforeFilterableTurnedOnIsRefused(t *testing.T) {
+	on, off := true, false
+	title := func(filterable *bool) *models.Class {
+		return &models.Class{Class: "Movies", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}, Properties: []*models.Property{{
+			Name: "title", DataType: []string{"text"}, Tokenization: models.PropertyTokenizationWord,
+			IndexSearchable: &on, IndexFilterable: filterable,
+		}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		apply func(t *testing.T, sm *clusterSchema.SchemaManager)
+	}{
+		{
+			name: "an enable-filterable flip applied first",
+			apply: func(t *testing.T, sm *clusterSchema.SchemaManager) {
+				restoreClass(t, sm, title(&off), tenantsState(true, "t1"), nil)
+				flip := command.ReindexFlipRequest{Prop: "title", Gen: 1, IndexTypes: []string{command.ReindexFilterable}, Enable: true}
+				require.NoError(t, sm.ReindexFlip(applyRequest(t, command.ApplyRequest_TYPE_REINDEX_FLIP, "Movies", 21, flip), true))
+			},
+		},
+		{
+			name: "a restore with filterable on",
+			apply: func(t *testing.T, sm *clusterSchema.SchemaManager) {
+				restoreClass(t, sm, title(&on), tenantsState(true, "t1"), nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sm, tasks, _ := newRestoreHarness(t, "t1")
+			tc.apply(t, sm)
+
+			payload, err := json.Marshal(db.ReindexTaskPayload{
+				MigrationType: db.ReindexTypeChangeTokenizationSearchable, Collection: "Movies", Properties: []string{"title"},
+				TargetTokenization: models.PropertyTokenizationField, ViewServed: true,
+			})
+			require.NoError(t, err)
+			sub, err := json.Marshal(&command.AddDistributedTaskRequest{
+				Namespace: db.ReindexNamespace, Id: "run", Payload: payload, NeedsPreparationBarrier: true,
+			})
+			require.NoError(t, err)
+			require.ErrorIs(t, tasks.AddTask(&command.ApplyRequest{SubCommand: sub}, 30), distributedtask.ErrTaskPropertyChanged)
+
+			list, err := tasks.ListDistributedTasks(t.Context())
+			require.NoError(t, err)
+			require.Empty(t, list[db.ReindexNamespace])
 		})
 	}
 }

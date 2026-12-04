@@ -76,6 +76,10 @@ func TestMapSubmitTaskError(t *testing.T) {
 			"a failed or cancelled run on this property still has switched tenants, and this request does not cover " +
 				"its target and tenants; resubmit that run and let it finish first",
 		},
+		{
+			"property changed after the run was chosen", distributedtask.NewTaskPropertyChangedError("C", "p"), true, http.StatusConflict,
+			"the property's indexes changed while this request was prepared; retry",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var authz authorization.Authorizer = &collectionsOnly{}

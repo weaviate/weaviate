@@ -110,6 +110,7 @@ func TestRehydratePermanentRejection_RoundTripsEverySentinel(t *testing.T) {
 		ErrTaskNotRunning, ErrTaskDoesNotExist, ErrUnitAlreadyTerminal, ErrUnitWrongNode,
 		ErrTaskNotInFinalizingState, ErrTaskConflict, ErrTaskBlockedByReplicaMovement,
 		ErrTaskTenantsNotHot, ErrTaskPartlyMigrated, ErrTaskTenantsMissing, ErrTaskHasNoUnits, ErrTaskCollectionGone,
+		ErrTaskPropertyChanged,
 	} {
 		require.True(t, registered[sentinel], "%v is not registered in permanentMarkers", sentinel)
 	}

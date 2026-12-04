@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -28,7 +29,7 @@ type endRecordingRules struct {
 	born  bool
 }
 
-func (r *endRecordingRules) Admit(*Task, []*Task, map[string]map[string]uint64) (*Task, error) {
+func (r *endRecordingRules) Admit(*Task, []*Task, map[string]map[string]uint64, *models.Class) (*Task, error) {
 	return nil, nil
 }
 
@@ -59,6 +60,7 @@ func newRulesTestManager(t testing.TB, rules *endRecordingRules, seed ...*Task) 
 		ConflictDetectors: map[string]ConflictDetector{"reindex": compactTestCodec{}},
 		TaskRules:         map[string]TaskRules{"reindex": rules},
 		ClassLive:         func(string) map[string]map[string]uint64 { return nil },
+		ReadOnlyClass:     func(string) *models.Class { return nil },
 	})
 	snapshot, err := json.Marshal(map[string]map[string][]*Task{"tasks": {"reindex": seed}})
 	require.NoError(t, err)

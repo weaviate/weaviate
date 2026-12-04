@@ -25,6 +25,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -55,6 +56,7 @@ type Manager struct {
 
 	taskRules     map[string]TaskRules
 	classLive     func(collection string) map[string]map[string]uint64
+	readOnlyClass func(collection string) *models.Class
 	readSharding  func(collection string, read func(*sharding.State)) error
 	stateListener StateListener
 	pendingStates []stateNote
@@ -333,6 +335,7 @@ type ManagerParameters struct {
 	SchemaMutationDetectors map[string]SchemaMutationDetector
 	TaskRules               map[string]TaskRules
 	ClassLive               func(collection string) map[string]map[string]uint64
+	ReadOnlyClass           func(collection string) *models.Class
 	ReadSharding            func(collection string, read func(*sharding.State)) error
 }
 
@@ -356,6 +359,7 @@ func NewManager(params ManagerParameters) *Manager {
 		schemaMutationDetectors: params.SchemaMutationDetectors,
 		taskRules:               params.TaskRules,
 		classLive:               params.ClassLive,
+		readOnlyClass:           params.ReadOnlyClass,
 		readSharding:            params.ReadSharding,
 
 		logger: params.Logger,
@@ -601,7 +605,8 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	var kept *Task
 	if rules != nil && header != nil {
 		var err error
-		if kept, err = rules.Admit(newTask, existing, m.classLive(header.Collection())); err != nil {
+		collection := header.Collection()
+		if kept, err = rules.Admit(newTask, existing, m.classLive(collection), m.readOnlyClass(collection)); err != nil {
 			return err
 		}
 	}

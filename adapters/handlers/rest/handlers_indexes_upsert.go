@@ -410,7 +410,7 @@ func resolveSearchableUpsert(class *models.Class, collection string, prop *model
 		}
 	}
 
-	exists := searchableIndexOn(prop)
+	exists := db.SearchableIndexOn(prop)
 
 	// An in-flight task converging this index owns the outcome: a matching
 	// request joins it, a differing one 409s. Checked before the schema read
@@ -465,7 +465,7 @@ func resolveSearchableUpsert(class *models.Class, collection string, prop *model
 			return upsertPlan{}, err
 		}
 		mt := db.ReindexTypeChangeTokenization
-		if !filterableIndexOn(prop) {
+		if !db.FilterableIndexOn(prop) {
 			mt = db.ReindexTypeChangeTokenizationSearchable
 		}
 		return upsertPlan{migrationType: mt, targetTok: tok, bucketStrategy: bucketStrategy}, nil
@@ -534,7 +534,7 @@ func resolveFilterableUpsert(collection string, prop *models.Property, tok, algo
 		}
 	}
 
-	exists := filterableIndexOn(prop)
+	exists := db.FilterableIndexOn(prop)
 
 	if !exists {
 		// Create. The filterable index is always built with the property's
@@ -608,7 +608,7 @@ func (h *indexesHandlers) resolveRebuildPlan(class *models.Class, prop *models.P
 	}
 	switch indexType {
 	case "searchable":
-		if !searchableIndexOn(prop) {
+		if !db.SearchableIndexOn(prop) {
 			return upsertPlan{}, errors.New(db.NoSearchableIndexError(prop.Name))
 		}
 		// A WAND (map-strategy) searchable index cannot be rebuilt — migrate
@@ -621,7 +621,7 @@ func (h *indexesHandlers) resolveRebuildPlan(class *models.Class, prop *models.P
 		return upsertPlan{migrationType: rebuildTypes[indexType]}, nil
 
 	case "filterable":
-		if !filterableIndexOn(prop) {
+		if !db.FilterableIndexOn(prop) {
 			return upsertPlan{}, fmt.Errorf("property %q does not have a filterable index", prop.Name)
 		}
 		if err := validateRebuildFilterableDataType(prop); err != nil {
@@ -798,6 +798,10 @@ func (h *indexesHandlers) mapSubmitTaskError(ctx context.Context, principal *mod
 		return jsonResponder(http.StatusConflict, errorResponse(principal,
 			"a failed or cancelled run on this property still has switched tenants, and this request does not cover "+
 				"its target and tenants; resubmit that run and let it finish first"))
+	}
+	if errors.Is(err, distributedtask.ErrTaskPropertyChanged) {
+		return jsonResponder(http.StatusConflict, errorResponse(principal,
+			"the property's indexes changed while this request was prepared; retry"))
 	}
 	if errors.Is(err, distributedtask.ErrTaskBlockedByReplicaMovement) {
 		return jsonResponder(http.StatusConflict, errorResponse(principal,

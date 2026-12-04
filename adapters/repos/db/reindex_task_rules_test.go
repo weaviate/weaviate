@@ -219,6 +219,7 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 				ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
 				TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 				ClassLive:         func(string) map[string]map[string]uint64 { return tc.live },
+				ReadOnlyClass:     func(string) *models.Class { return nil },
 				ReadSharding: func(_ string, read func(*sharding.State)) error {
 					read(state)
 					return nil
@@ -288,6 +289,77 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 	}
 }
 
+// The handler picks the type from a class read that may lag, so the apply checks it against the applied property.
+func TestReindexTaskRulesAdmitChecksTypeAgainstProperty(t *testing.T) {
+	const word, field = "word", "field"
+	on, off := true, false
+	for _, tc := range []struct {
+		name                   string
+		searchable, filterable bool
+		mt                     ReindexMigrationType
+		target                 string
+		refused                bool
+	}{
+		{name: "change-tokenization-searchable with filterable on", searchable: true, filterable: true, mt: ReindexTypeChangeTokenizationSearchable, target: field, refused: true},
+		{name: "change-tokenization with filterable off", searchable: true, mt: ReindexTypeChangeTokenization, target: field, refused: true},
+		{name: "change-tokenization with searchable off", filterable: true, mt: ReindexTypeChangeTokenization, target: field, refused: true},
+		{name: "change-tokenization-filterable with searchable on", searchable: true, filterable: true, mt: ReindexTypeChangeTokenizationFilterable, target: field, refused: true},
+		{name: "enable-searchable with a new tokenization and filterable on", filterable: true, mt: ReindexTypeEnableSearchable, target: field, refused: true},
+		{name: "enable-filterable with filterable already on", searchable: true, filterable: true, mt: ReindexTypeEnableFilterable, refused: true},
+		{name: "repair-filterable with filterable off", searchable: true, mt: ReindexTypeRepairFilterable, refused: true},
+		{name: "change-tokenization with both on", searchable: true, filterable: true, mt: ReindexTypeChangeTokenization, target: field},
+		{name: "change-tokenization-searchable with filterable off", searchable: true, mt: ReindexTypeChangeTokenizationSearchable, target: field},
+		{name: "change-tokenization-filterable with searchable off", filterable: true, mt: ReindexTypeChangeTokenizationFilterable, target: field},
+		{name: "enable-searchable with a new tokenization and filterable off", mt: ReindexTypeEnableSearchable, target: field},
+		{name: "enable-searchable with the same tokenization and filterable on", filterable: true, mt: ReindexTypeEnableSearchable, target: word},
+		{name: "enable-filterable with filterable off", searchable: true, mt: ReindexTypeEnableFilterable},
+		{name: "enable-filterable ignores a target tokenization", searchable: true, mt: ReindexTypeEnableFilterable, target: field},
+		{name: "repair-filterable with filterable on", filterable: true, mt: ReindexTypeRepairFilterable},
+		{name: "change-algorithm with searchable on", searchable: true, mt: ReindexTypeChangeAlgorithm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prop := &models.Property{
+				Name: "title", DataType: []string{"text"}, Tokenization: word,
+				IndexSearchable: &off, IndexFilterable: &off,
+			}
+			if tc.searchable {
+				prop.IndexSearchable = &on
+			}
+			if tc.filterable {
+				prop.IndexFilterable = &on
+			}
+			class := &models.Class{Class: "C", Properties: []*models.Property{prop}}
+			logger, _ := test.NewNullLogger()
+			m := distributedtask.NewManager(distributedtask.ManagerParameters{
+				Logger:            logger,
+				ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
+				TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
+				ClassLive:         func(string) map[string]map[string]uint64 { return nil },
+				ReadOnlyClass:     func(string) *models.Class { return class },
+				ReadSharding: func(_ string, read func(*sharding.State)) error {
+					read(&sharding.State{Physical: map[string]sharding.Physical{"S1": {Name: "S1", BelongsToNodes: []string{"n1"}}}})
+					return nil
+				},
+			})
+			payload, err := json.Marshal(ReindexTaskPayload{
+				Collection: "C", Properties: []string{"title"}, MigrationType: tc.mt, TargetTokenization: tc.target, ViewServed: true,
+			})
+			require.NoError(t, err)
+			raw, err := json.Marshal(&api.AddDistributedTaskRequest{Namespace: ReindexNamespace, Id: "new", Payload: payload, SubmittedAtUnixMillis: 1})
+			require.NoError(t, err)
+
+			err = m.AddTask(&api.ApplyRequest{SubCommand: raw}, 10)
+			if tc.refused {
+				require.ErrorIs(t, err, distributedtask.ErrTaskPropertyChanged)
+				require.Empty(t, taskIDs(m))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"new"}, taskIDs(m))
+		})
+	}
+}
+
 func reindexRulesManager(t *testing.T, live map[string]map[string]uint64, seed ...*distributedtask.Task) *distributedtask.Manager {
 	t.Helper()
 	snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {ReindexNamespace: seed}})
@@ -298,6 +370,7 @@ func reindexRulesManager(t *testing.T, live map[string]map[string]uint64, seed .
 		ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
 		TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 		ClassLive:         func(string) map[string]map[string]uint64 { return live },
+		ReadOnlyClass:     func(string) *models.Class { return nil },
 	})
 	require.NoError(t, m.Restore(snapshot))
 	return m
@@ -509,6 +582,7 @@ func TestReindexCutoverLanded(t *testing.T) {
 				SchemaMutationDetectors: map[string]distributedtask.SchemaMutationDetector{ReindexNamespace: ReindexDetector{}},
 				TaskRules:               map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 				ClassLive:               func(string) map[string]map[string]uint64 { return tc.live },
+				ReadOnlyClass:           func(string) *models.Class { return nil },
 			})
 			require.NoError(t, m.Restore(snapshot))
 

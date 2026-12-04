@@ -58,8 +58,8 @@ func TestReindexGenerationRuns_EveryType(t *testing.T) {
 			check: func(t *testing.T, p *models.Property, _ *models.Class) { require.Equal(t, field, p.Tokenization) },
 		},
 		{
-			mt: ReindexTypeChangeTokenizationFilterable, tok: field, opts: genDefaultOpts(),
-			want:  genReads{filterHello: 0, filterValue: 5, bm25Hello: 5, numBelow3: 3},
+			mt: ReindexTypeChangeTokenizationFilterable, tok: field, want: genFieldReads,
+			opts:  withOpts(func(o *genClassOpts) { o.searchable = false }),
 			check: func(t *testing.T, p *models.Property, _ *models.Class) { require.Equal(t, field, p.Tokenization) },
 		},
 		{

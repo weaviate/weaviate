@@ -18,12 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 // TaskRules methods must depend only on their arguments, so every replica reaches the same result. Admit may stamp the task's payload and switched groups.
 type TaskRules interface {
-	Admit(task *Task, existing []*Task, live map[string]map[string]uint64) (takesOver *Task, err error)
+	Admit(task *Task, existing []*Task, live map[string]map[string]uint64, class *models.Class) (takesOver *Task, err error)
 	Ended(task *Task, existing []*Task) EndRuling
 	IndexOff(collection, property, indexType string, existing []*Task, classLive map[string]map[string]uint64,
 	) (live uint64, covered EndRuling)

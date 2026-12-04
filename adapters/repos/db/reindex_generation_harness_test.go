@@ -251,6 +251,7 @@ func (c *genCluster) newNode(name, root string) *genNode {
 		SchemaMutationDetectors: map[string]distributedtask.SchemaMutationDetector{ReindexNamespace: ReindexDetector{}},
 		TaskRules:               map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 		ClassLive:               n.sr.ClassLive,
+		ReadOnlyClass:           func(class string) *models.Class { return n.sr.ReadOnlyVersionedClass(class).Class },
 		ReadSharding: func(class string, read func(*sharding.State)) error {
 			return n.sr.Read(class, false, func(_ *models.Class, st *sharding.State) error {
 				read(st)
@@ -890,7 +891,9 @@ func (n *genNode) tryReads(s *Shard) (genReads, error) {
 	var errs [4]error
 	r.filterHello, errs[0] = n.tryCount(s, n.filter(genProp, "hello", schema.DataTypeText, filters.OperatorEqual))
 	r.filterValue, errs[1] = n.tryCount(s, n.filter(genProp, genValue, schema.DataTypeText, filters.OperatorEqual))
-	r.bm25Hello, errs[2] = n.tryBM25(s, "hello")
+	if SearchableIndexOn(n.c.classProp(genProp)) {
+		r.bm25Hello, errs[2] = n.tryBM25(s, "hello")
+	}
 	r.numBelow3, errs[3] = n.tryCount(s, n.filter(genNum, 3, schema.DataTypeInt, filters.OperatorLessThan))
 	return r, errors.Join(errs[:]...)
 }

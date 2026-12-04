@@ -515,7 +515,9 @@ Key types & contracts:
     A run of another target, or one that does not cover the old run's
     tenants, is refused with `ErrTaskPartlyMigrated` (409) while a failed
     or cancelled run on the same properties still has switched tenants,
-    because waiting for it or cancelling it cannot help. Only payloads
+    because waiting for it or cancelling it cannot help. A run whose type no
+    longer fits the applied property's searchable and filterable indexes (the
+    handler chose it from a lagging class read) is refused with `ErrTaskPropertyChanged` (409, retry). Only payloads
     marked `ViewServed` are shaped, so a log written
     by v1.39.x replays unchanged.
   - `Units` builds the run's units from the collection's sharding state

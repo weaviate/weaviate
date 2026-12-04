@@ -51,33 +51,6 @@ func isNumericProperty(prop *models.Property) bool {
 	return ok && (dt == entschema.DataTypeInt || dt == entschema.DataTypeNumber || dt == entschema.DataTypeDate)
 }
 
-// searchableIndexOn reports whether prop has a searchable index: text/text[]
-// with IndexSearchable on (nil defaults to on). Canonical predicate the
-// upsert/rebuild resolvers diff against; matches the GET status logic.
-func searchableIndexOn(prop *models.Property) bool {
-	dt, ok := entschema.AsPrimitive(prop.DataType)
-	if !ok || (dt != entschema.DataTypeText && dt != entschema.DataTypeTextArray) {
-		return false
-	}
-	return prop.IndexSearchable == nil || *prop.IndexSearchable
-}
-
-// filterableIndexOn reports whether prop has a filterable index: any
-// primitive except blob/geoCoordinates/phoneNumber (and not references),
-// with IndexFilterable on (nil defaults to on).
-func filterableIndexOn(prop *models.Property) bool {
-	dt, ok := entschema.AsPrimitive(prop.DataType)
-	if !ok {
-		return false // references
-	}
-	switch dt {
-	case entschema.DataTypeBlob, entschema.DataTypeGeoCoordinates, entschema.DataTypePhoneNumber:
-		return false
-	default:
-		return prop.IndexFilterable == nil || *prop.IndexFilterable
-	}
-}
-
 func validateNoSidecarShapedProperties(class *models.Class) error {
 	for _, prop := range class.Properties {
 		if entschema.PropertyNameIsSidecarShaped(prop.Name) {
@@ -252,7 +225,7 @@ func validateFilterableTokenizationChange(prop *models.Property, targetTokenizat
 	}
 	// Both indexes are queried with the property's one tokenization, so
 	// retokenizing only the filterable one leaves the searchable one unreadable.
-	if searchableIndexOn(prop) {
+	if db.SearchableIndexOn(prop) {
 		return fmt.Errorf("property %q also has a searchable index built with tokenization %q; "+
 			"retokenizing only the filterable index would silently desynchronize the searchable index. "+
 			"Change the tokenization of both indexes via PUT /v1/schema/{className}/properties/%s/index/searchable",

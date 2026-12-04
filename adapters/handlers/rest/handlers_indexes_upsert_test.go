@@ -1005,7 +1005,7 @@ func TestReindexPreChecksAgreeWithAdmit(t *testing.T) {
 			raw, err := json.Marshal(payload)
 			require.NoError(t, err)
 			submit := withHeader(&distributedtask.Task{Namespace: db.ReindexNamespace, Payload: raw})
-			_, err = db.ReindexTaskRules{}.Admit(submit, existing, nil)
+			_, err = db.ReindexTaskRules{}.Admit(submit, existing, nil, nil)
 			require.Equal(t, tc.refused, errors.Is(err, distributedtask.ErrTaskPartlyMigrated), "Admit: %v", err)
 			require.Equal(t, tc.refused, restRefused, "the REST pre-check")
 		})

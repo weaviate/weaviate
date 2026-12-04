@@ -53,6 +53,7 @@ func unitsManager(state *sharding.State) *distributedtask.Manager {
 		ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
 		TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 		ClassLive:         func(string) map[string]map[string]uint64 { return nil },
+		ReadOnlyClass:     func(string) *models.Class { return nil },
 		ReadSharding: func(_ string, read func(*sharding.State)) error {
 			read(state)
 			return nil
