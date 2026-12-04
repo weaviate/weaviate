@@ -35,6 +35,10 @@ import (
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
+// testHost is allowed by the state's AllowHosts. It should be set on all
+// outgoing requests. See [http.Request.Host].
+const testHost = "example.com"
+
 // searchTestAppState sets the fields makeSetupGlobalMiddleware reads when
 // monitoring, Sentry and telemetry are off.
 func searchTestAppState(mode string) *state.State {
@@ -44,6 +48,7 @@ func searchTestAppState(mode string) *state.State {
 			Config: config.Config{
 				OperationalMode: configRuntime.NewDynamicValue(mode),
 				Sentry:          &entsentry.ConfigOpts{},
+				AllowHosts:      testHost,
 			},
 		},
 		Logger: logger,
@@ -361,7 +366,9 @@ func TestGlobalChainOperationalMode(t *testing.T) {
 
 	serve := func(h http.Handler, method, target string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(`{}`)))
+		req := httptest.NewRequest(method, target, strings.NewReader(`{}`))
+		req.Host = testHost
+		h.ServeHTTP(rec, req)
 		return rec
 	}
 
