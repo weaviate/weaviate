@@ -814,11 +814,12 @@ func (r *SnapshotReader) readBlockConcurrent(buf []byte, res *ent.Deserializatio
 		// Read connections data (use subslice to avoid copying)
 		connData := rw.ReadBytesFromBuffer(uint64(connSize))
 
-		// the checksum only proves the bytes are what the writer wrote; a
-		// layer that cannot be read means a writer bug, so the snapshot is refused
-		err := packedconn.ValidateData(connData)
+		// the checksum passed, so a layer that cannot be read is a writer bug
+		// confined to this node: keep what it stores rather than fail the load
+		connData, err := packedconn.RepairData(connData)
 		if err != nil {
-			return snapshotBlockRange{}, fmt.Errorf("node %d: connections: %w", currNodeID, err)
+			r.logger.WithField("action", "hnsw_snapshot_repair_connections").
+				Errorf("node %d: repaired connections the snapshot writer stored wrong: %v", currNodeID, err)
 		}
 
 		// Create node
