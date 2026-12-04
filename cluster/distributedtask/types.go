@@ -431,11 +431,11 @@ type UnitAwareProvider interface {
 	// implementations MUST preserve this contract.
 	//
 	// Return value (weaviate/0-weaviate-issues#297): a non-nil error on the
-	// SWAPPING path withholds finalize and retries next tick. Wrap in
-	// [ErrTaskCompletionPermanent] for a deterministically-unrecoverable
-	// failure to fail the task immediately; a plain error is transient and
-	// retried up to a bounded count before failing. Errors on terminal-status
-	// invocations are best-effort and must not reopen the task (return nil).
+	// SWAPPING path withholds finalize and retries on the first tick at least
+	// 2 seconds later. Wrap in [ErrTaskCompletionPermanent] for a
+	// deterministically-unrecoverable failure to fail the task immediately; a
+	// plain error is transient and retried up to a bounded count before failing.
+	// Errors on terminal-status invocations are best-effort and must not reopen the task (return nil).
 	//
 	// A per-property index flag flipped from here must land before the task
 	// reaches FINISHED: GET /v1/schema/{class}/indexes reads both from one
