@@ -387,6 +387,127 @@ El índice va a `/Volumes/v40bench/memedges/mem-<etiqueta>` y se borra al acabar
   - 64 vectores exactos leídos por insert.
 - A 1M se dan las mismas cifras.
 
+### Medida 1 de 3: el prototipo en RAM a 1M (`m1m-ram`, de 12:16:11 a 12:50:01; escrito a las 12:52)
+
+**Las condiciones:**
+- archivo en `pe-work/scratch/memedges-diag/m1m-ram/`: `report.txt`, `result.json` y los perfiles;
+- el binario de los humos (`3596d9fb88`);
+- 8 llamadores en lotes de 100;
+- **nadie tocó la Mac:** el registro de inactividad crece de 5 786 s a 7 800 s sin bajar nunca.
+
+**El crecimiento,** frente a b) (`d1m-locks-r2`, la misma invocación del crecimiento) y a HFresh:
+
+| | RAM | b) | diferencia |
+|---|---:|---:|---:|
+| asentado, s | **1 040.1** | 1 612 | −35.5 % |
+| inserts por segundo | **942.3** | 607.8 | +55.0 % |
+| CPU por vector, ms | **4.99** | 9.08 | −45.0 % |
+| núcleos | 4.70 | 5.52 | |
+| bytes leídos del almacén por llegada y por vector asentado | **0** | | |
+
+- **Frente a HFresh** (215.1 s), el asentado es 4.84 veces más lento; el límite es 322.7 s.
+- **El asentado llega 0.1 s después del último insert:** la ingesta va al paso del sanado. Los 8 llamadores pasaron 7 252 s retenidos por el freno, el 87 % de su tiempo.
+- **El reparto del tiempo de los trabajadores:**
+  - 42.7 % de cálculo;
+  - **41.4 % esperando cerrojos:** la lectura de p.mu el 18.0 %, `pickMu` el 9.4 % y `writeMu` el 9.0 %;
+  - 4.6 % de escrituras;
+  - 2.4 % leyendo vectores exactos;
+  - 8.9 % ociosos.
+- **El trabajo del sanado:** 53.9 postings cargados por vector asentado, igual que antes. Ahora salen de RAM.
+- **Los vectores exactos del sanado:** 44.6 lecturas por vector asentado (267.5 KB), en 0.203 ms, el 2.4 % del tiempo de los trabajadores, a 4.6 µs por lectura.
+  - Por qué se leen: 1 para clasificar, 27.6 para las ofertas, 16.0 para el volcado y 19.1 de las compleciones.
+  - Las de los inserts: 1.49 por insert, de las particiones.
+
+**La calidad, en el proceso del crecimiento** (puntos en caliente, segunda pasada, 8 hilos):
+
+| | RAM | b) | diferencia |
+|---|---:|---:|---:|
+| cargas a 0.95 | 20.98 (ef 25) | 20.28 | **+3.5 %** |
+| cargas a 0.99 | 91.42 (ef 231) | 87.05 | +5.0 % |
+| recall a ef 160 | 0.9869 | 0.9868 | +0.0001 |
+
+**El QPS y la latencia:**
+
+| | QPS (8 hilos) | p50 / p99, ms |
+|---|---:|---:|
+| en caliente, 0.95 | 4 109 | 1.51 / 7.69 |
+| en caliente, 0.99 | 1 177 | 5.01 / 26.97 |
+| en caliente, ef 160 | 1 466 | 3.94 / 23.47 |
+| en frío, 0.95 | | 3.64 / 9.46 |
+| en frío, 0.99 | | 7.16 / 25.90 |
+
+- **En frío,** con un hilo y 200 consultas, se lee 1.2 MB del disco por consulta, y el recálculo se lleva 2.1–2.3 ms.
+- **La expulsión funcionó:** 0 de 384 397 páginas residentes después.
+- **El recálculo en caliente** lee 64 vectores por consulta en 0.3 ms.
+- **No comparable con b):** los puntos de b) se midieron en otro proceso, y b) no tiene medida en frío. Lo comparable llega con la medida 3, el modo de filas con esta misma copia del arnés.
+
+**El heap a 1M, asentado** (después de dos GC):
+- HeapAlloc es de 613.9 MB; el proceso sin índice ocupa 80.5 MB, así que **el índice ocupa unos 533 MB, unos 539 B por vector.**
+
+| parte | MB | B por vector |
+|---|---:|---:|
+| códigos de ruta (por hueco de doc id) | 85.0 | 90.0 |
+| códigos de escaneo de los miembros | 200.0 | 211.8 |
+| aristas + distancias + grado | 129.0 | 136.6 |
+| estimadores, ahora (y el pico de la ingesta) | 0.0 (0.9) | 0.0 (0.9) |
+| el resto del índice | 119.4 | 126.4 |
+
+El resto se reparte así:
+- `postingOf`, `slotOf` y las marcas: 13.3 MB;
+- las listas de miembros: 6.1 MB;
+- los búferes de 8 bloques guardados para reusar: 22.6 MB;
+- centroides, metadatos del almacén y lo demás: unos 77 MB.
+
+**La extrapolación** (*mía*):
+- **Cómo se hace:**
+  - las reglas de anchura del código: el código de escaneo ocupa 1 + D/64 palabras (104 B a 768d); el de ruta se capa a 72 B, y se guarda por hueco de doc id (unos 1.25 por vector);
+  - aristas, distancias y grado: 129 B por hueco;
+  - el resto, unos 126 B por vector como a 1M, que a 768d sobreestima porque los centroides ocupan la mitad.
+
+| | 1M × 1 536d (medido) | 10M × 768d | 100M × 768d |
+|---|---:|---:|---:|
+| códigos de ruta | 85 MB | 0.90 GB | 9.0 GB |
+| códigos de escaneo | 200 MB | 1.04 GB | 10.4 GB |
+| aristas + distancias | 129 MB | 1.29 GB | 12.9 GB |
+| el resto | 119 MB | ~1.26 GB | ~12.6 GB |
+| **total** | **533 MB** | **~4.5 GB** | **~45 GB** |
+
+- **Frente a HNSW** (4.8 GB a 10M), el prototipo queda casi igual. **Frente a HFresh** (415 MB a 10M), ocupa unas 11 veces más.
+- **Qué volcar primero:** las aristas con sus distancias (129 B) y los códigos de escaneo (104 B a 768d) son las dos partes mayores.
+
+**Reabrir** (en el mismo proceso, sin inserts al lado salvo la sonda):
+- **El re-sanado dura 852.9 s,** con 7.24 núcleos y 6.24 ms de CPU por vector, sin leer nada del almacén.
+- **Los inserts quedan retenidos 851.8 s:** el insert de sonda entra a los 852.8 s, cuando el freno admite por primera vez. Durante todo el re-sanado no entra nada.
+- **A mitad** (657.1 s, con 494 969 de 990 007 pendientes):
+  - recall a ef 160 de **0.9483**, con 64.4 cargas, 848 QPS y p99 de 49.6 ms;
+  - esa medida duró 1.2 s y queda dentro del tiempo del re-sanado.
+- **El índice re-sanado es mejor que el crecido:**
+
+| | crecido | re-sanado |
+|---|---:|---:|
+| cargas a 0.95 | 20.98 (ef 25) | 19.57 (ef 22) |
+| cargas a 0.99 | 91.42 (ef 231) | **61.73 (ef 128)** |
+| recall a ef 160 | 0.9869 | 0.9910 |
+
+  - A 0.99 incluso baja de la base de la noche (76.54). Sanar todo a la vez da mejores aristas que sanar al ritmo de las llegadas.
+- **La memoria del reabrir:**
+  - los estimadores llegaron a **6.1 GB** de pico;
+  - después del re-sanado, **los búferes de bloque siguen guardando 5.7 GB:** la reserva para reusar no encoge nunca;
+  - el heap queda en 6.4 GB; la huella máxima del proceso fue de 21.7 GB.
+  - **A 10M × 768d,** con unos 3.6 KB de estimador por vector, el pico pasaría de 30 GB.
+  - *Mío:* que la reserva guarde 5.7 GB para siempre es un defecto. Lo escalo al usuario, sin arreglarlo ahora, porque no se compila mientras corren las medidas.
+
+**Frente a lo esperado:**
+- **CPU:** −45 %, dentro de lo esperado (−40 a −60 %).
+- **Asentado:** 1 040 s, por encima de la horquilla de 600–1 000 s.
+- **Heap:** la memoria nueva (329 MB entre códigos de escaneo y aristas) no es la que esperaba (unos 200), porque la caché de miembros pasó a formar parte de los códigos de escaneo. La cuenta neta frente a b) sale con la medida 3.
+- **Reabrir:** 853 s, por encima de los «unos cientos de segundos» que esperaba.
+
+**La regla, tal como está escrita:**
+- **No es «prometedor»:** se asienta en 1 040 s, por encima de los 1 000 s.
+- **Por la calidad, «no vale» frente a b):** las cargas a 0.95 suben un 3.5 %, fuera de la banda de ±2 %. El recall a ef 160 sí queda dentro.
+- Los puntos de b) se midieron en otro proceso. La comparación con el mismo arnés llega con la medida 3, y no ajusto nada antes.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
