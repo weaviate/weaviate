@@ -771,15 +771,22 @@ func TestPostingEdge_NamedVectors(t *testing.T) {
 		_, err := os.Stat(filepath.Join(shardPath, helpers.PostingEdgeDirName(id), "meta.json"))
 		require.NoError(t, err, "the index of %q has built its postings", name)
 		staging := helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketStaging, id)
+		pending := helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketPending, id)
 		for _, bucket := range helpers.PostingEdgeBucketNames(id) {
 			_, err := os.Stat(filepath.Join(shardPath, "lsm", bucket))
-			if bucket == staging {
+			switch bucket {
+			case staging:
 				// The vectors it kept aside went with their bucket once the
 				// postings were built.
 				require.True(t, os.IsNotExist(err), "bucket %s", bucket)
-				continue
+			case pending:
+				// An index in memory, the default, has nothing waiting for a
+				// row of edges: the bucket of what waits comes with a
+				// switch to rows (below).
+				require.True(t, os.IsNotExist(err), "bucket %s", bucket)
+			default:
+				require.NoError(t, err, "bucket %s", bucket)
 			}
-			require.NoError(t, err, "bucket %s", bucket)
 		}
 	}
 
@@ -799,5 +806,19 @@ func TestPostingEdge_NamedVectors(t *testing.T) {
 		got, recall := answers(t, repo, name)
 		require.Equal(t, before[name], got, "%s: the same answers after a restart", name)
 		assert.Greater(t, recall, 0.9, name)
+	}
+
+	// Each index switches to rows on its own, with its own bucket of what
+	// waits, and answers as it did.
+	require.NoError(t, postingEdgeTestShard(t, repo).ForEachVectorIndex(func(name string, vectorIndex VectorIndex) error {
+		_, err := vectorIndex.(*postingedge.Persistent).SwitchToRows(ctx)
+		return err
+	}))
+	for _, name := range names {
+		id := helpers.VectorIndexIDForTarget(name)
+		_, err := os.Stat(filepath.Join(shardPath, "lsm", helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketPending, id)))
+		require.NoError(t, err, "%s: the bucket of what waits once in rows", name)
+		got, _ := answers(t, repo, name)
+		require.Equal(t, before[name], got, "%s: the same answers in rows", name)
 	}
 }
