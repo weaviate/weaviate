@@ -1766,6 +1766,8 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			// deposit, are those the crossing left.
 			h.dropNotices(docID, r)
 			if byCode {
+				// Its deposit, in the index by member as it is now.
+				h.holders.set(docID, r, b.dep[place])
 				r.dep = b.dep[place]
 			} else {
 				r.cand = b.cand[place]

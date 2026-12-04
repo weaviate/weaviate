@@ -14,9 +14,81 @@ package postingedge
 import (
 	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
+
+// The index of the deposits by member follows the deposits as they change,
+// entry by entry, and takes a member out of the deposits that hold it and of
+// no other; once nothing is in it, it lets go of its arena.
+func TestHealHolders(t *testing.T) {
+	require.EqualValues(t, healHolderBytes, unsafe.Sizeof(healHolder{}))
+	// The first node of a recent vector sits where healRecent padded keeps:
+	// nothing more a recent vector.
+	require.EqualValues(t, 112, unsafe.Sizeof(healRecent{}))
+	h := &growHeal{recents: map[uint32]*healRecent{}, state: make([]uint8, 10)}
+	h.holders.grow(len(h.state))
+	dep := func(ids ...uint32) *healDeposit {
+		return &healDeposit{ids: ids, dists: make([]float32, len(ids))}
+	}
+	set := func(v uint32, d *healDeposit) {
+		r := h.recents[v]
+		h.holders.set(v, r, d)
+		r.dep = d
+	}
+	for _, v := range []uint32{1, 2, 3} {
+		h.recents[v] = &healRecent{}
+	}
+	set(1, dep(4, 5, 6))
+	set(2, dep(5, 7))
+	set(3, dep(5))
+	require.NoError(t, checkHolders(h))
+	require.Equal(t, 6, h.holders.used)
+
+	// 4 and 5 go, 6 stays, 8 comes; the nodes freed are taken again.
+	set(1, dep(6, 8))
+	require.NoError(t, checkHolders(h))
+	require.Equal(t, 5, h.holders.used)
+	require.Len(t, h.holders.nodes, 6)
+
+	var owners []uint32
+	took, err := h.holders.take(5, h.recents, func(v uint32, r *healRecent) {
+		owners = append(owners, v)
+		r.dep = r.dep.without(5)
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, took)
+	slices.Sort(owners)
+	require.Equal(t, []uint32{2, 3}, owners)
+	require.NoError(t, checkHolders(h))
+	took, err = h.holders.take(5, h.recents, nil)
+	require.NoError(t, err)
+	require.Zero(t, took, "nobody holds it any more")
+
+	// A doc id past the room the index has, as an extend would give it.
+	set(2, dep(7, 12))
+	h.state = make([]uint8, 13)
+	require.NoError(t, checkHolders(h))
+
+	for _, v := range []uint32{1, 2, 3} {
+		h.holders.set(v, h.recents[v], nil)
+		delete(h.recents, v)
+	}
+	require.Zero(t, h.holders.used)
+	h.holders.letGo()
+	require.Nil(t, h.holders.nodes)
+	require.NoError(t, checkHolders(h))
+	h.recents[1] = &healRecent{}
+	set(1, dep(3))
+	require.NoError(t, checkHolders(h))
+
+	// A recent vector that left without letting go of its deposit is told,
+	// not stepped over.
+	delete(h.recents, 1)
+	_, err = h.holders.take(3, h.recents, func(uint32, *healRecent) {})
+	require.ErrorContains(t, err, "which is not recent")
+}
 
 // forgetHolders returns, with nothing of the index running, how many times
 // the recent vectors name the given doc ids in their deposits and in their

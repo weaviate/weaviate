@@ -45,6 +45,10 @@ type persistentMemHeap struct {
 	KeptEstimatorBytes     int64 `json:"keptEstimatorBytes"`
 	KeptEstimatorPeakBytes int64 `json:"keptEstimatorPeakBytes"`
 	KeptBytes              int64 `json:"keptMembersBytes"`
+	// The index of the deposits by member (healHolders): its heap, counted
+	// from its capacities, and the entries of deposits it holds.
+	DepositIndexBytes   int64 `json:"depositIndexBytes"`
+	DepositIndexEntries int   `json:"depositIndexEntries"`
 	// The blocks the healing keeps for the next ones, and the heap of their
 	// largest buffers (growHeal.poolBytes).
 	PoolBlocks int   `json:"poolBlocks"`
@@ -95,6 +99,7 @@ func (p *Persistent) memHeap() persistentMemHeap {
 		h.RecentBytes, h.DepositBytes = int64(s.RecentVectors)*healRecentHeap, int64(s.Deposits)*healDepositHeap
 		h.KeptEstimatorBytes, h.KeptEstimatorPeakBytes = s.KeptEstimatorBytes, s.KeptEstimatorPeakBytes
 		h.KeptBytes = s.KeptBytes
+		h.DepositIndexBytes, h.DepositIndexEntries = s.DepositIndexBytes, s.DepositIndexEntries
 		h.PoolBlocks, h.PoolBytes = heal.poolBytes()
 	}
 	h.StoreReads, h.StoreReadBytes = g.storeReadN.Load(), g.storeReadBytes.Load()
