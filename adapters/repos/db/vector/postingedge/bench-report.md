@@ -300,6 +300,13 @@ El paso en frío entra en la medida como en la enmienda 1.
 
 **Orden de las tres medidas a 1M:** el prototipo, el control y el modo de filas, una detrás de otra, avisando al usuario antes de cada una.
 
+**Confirmación del usuario** (11:3x): «los vectores exactos, del rescore y del sanado, se quedan en disco. Da las lecturas exactas por vector asentado y su tiempo, para saber cuánto pesan». Se añade a la medida:
+- por vector asentado: las lecturas de vectores exactos, sus bytes y su tiempo, en una casilla propia del reparto del sanado, y la parte que se llevan del tiempo de los trabajadores;
+- lo mismo para la llegada, si lee alguno;
+- por consulta: las lecturas del recálculo y su tiempo.
+
+Sanar con las distancias de los códigos de escaneo en lugar de las exactas, que es lo que hace HNSW con compresión al construir, queda para otra medida y no entra en esta.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
