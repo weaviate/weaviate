@@ -1421,6 +1421,28 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - **C falla** si la calidad final sale de las bandas por peor, o si se pierde un vector vivo.
 - El resto se da como cifras.
 
+**El volcado, escrito y verificado** (anotado a las 18:02, antes de sus medidas; informe del subagente en `memedges-diag/agent-report-dump.md`):
+
+| commit | qué |
+|---|---|
+| `c55c235123` | el volcado, la carga al abrir y la reparación |
+| `747572dd05` | test rojo del defecto encontrado en el humo C |
+| `59f6969bff` | su arreglo |
+| `6fff1f1d55` | la reparación planifica por lotes |
+
+- **El defecto:** con inserts continuos, ningún volcado acababa sin postings cambiados, así que el volcado nunca llegaba a valer. El primer humo C reparó todo. Ahora vale en cuanto cada posting con el que abrió el índice se ha volcado una vez.
+- **Dos añadidos frente al pre-registro,** para que un fallo no pegue datos equivocados en silencio, cada uno con su test:
+  - la huella del dueño cubre también su lista, no solo su código;
+  - cada arista lleva una etiqueta de 1 B del código de ruta de su extremo, que descarta una arista a un doc id dado a otro vector después del volcado.
+- **La verificación:**
+  - el paquete con `-race` en verde (198.4 s) y los linters limpios;
+  - la suite del sanado sobre páginas falla los mismos 13 tests que fallaba por diseño;
+  - **la integración: pasan 9 de 10.** Los dos reinicios sin sanado ya pasan, porque el índice reabre de su volcado con las mismas respuestas. `NamedVectors` sigue fallando por diseño: exige en disco el bucket de pendientes, que el índice en memoria no tiene.
+- **El binario:** `postingedge-mem-m7.test`, de `6fff1f1d55` con el árbol limpio.
+- **Los humos,** con la invocación exacta y `PE_EFC=96`:
+  - **A+B:** el índice reabre en 0.11 s, con las 30 000 listas cargadas y nada reparado; ninguna de las 1 000 respuestas a ef 160 cambia;
+  - **C:** se mata a los 18 800; el segundo proceso abre en 0.54 s y repara 2 376 vectores en 0.43 s.
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
