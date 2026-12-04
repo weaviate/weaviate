@@ -1,11 +1,13 @@
 package internal
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
+	"github.com/weaviate/weaviate/entities/models"
 )
 
 // VerityHost returns a handler that checks that the Host header matches
@@ -25,7 +27,12 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 				}
 			}
 			if !ok {
-				http.Error(w, "invalid host", http.StatusBadRequest)
+				herr, _ := json.Marshal(models.ErrorResponse{
+					Error: []*models.ErrorResponseErrorItems0{
+						{Message: "invalid host"},
+					},
+				})
+				http.Error(w, string(herr), http.StatusBadRequest)
 				return
 			}
 		}
