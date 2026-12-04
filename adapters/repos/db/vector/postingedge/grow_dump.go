@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/binary"
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/pkg/errors"
@@ -507,7 +508,9 @@ func (g *growIndex) loadDump(side *sidecar) error {
 // (loadDump) its list, with the search of the insert: as an insert plans it,
 // from its exact vector, with its own list and its inverse edges, in the
 // posting it is in. It runs before the index takes any insert, with nothing
-// next to it.
+// next to it: the plans of a batch at once (planBatch), over the index as the
+// batch before left it, as the plans of callers that insert at once, and
+// their writes one after another.
 func (g *growIndex) repairLists(ctx context.Context) error {
 	load := &g.dumpLoad
 	if len(load.repair) == 0 {
@@ -515,56 +518,73 @@ func (g *growIndex) repairLists(ctx context.Context) error {
 	}
 	clock := time.Now()
 	defer func() { load.RepairTime += time.Since(clock) }()
-	st := g.st
-	plan := newGrowPlan()
-	var raw []byte
-	for _, u := range load.repair {
+	searchers := runtime.GOMAXPROCS(0)
+	batch := 8 * searchers
+	plans := make([]*growPlan, batch)
+	for i := range plans {
+		plans[i] = newGrowPlan()
+	}
+	docs := make([]uint64, 0, batch)
+	vectors := make([][]float32, 0, batch)
+	for from := 0; from < len(load.repair); from += batch {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p := st.side.postingOf[u]
-		if int(u) >= len(g.live) || !g.live[u] || p == unplaced {
-			continue
-		}
-		var vector []float32
-		var err error
-		if raw, vector, err = g.exact(uint64(u), raw, nil); err != nil {
-			return errors.Wrapf(err, "repair doc %d", u)
-		}
-		if err := g.plan(ctx, plan, uint64(u), vector); err != nil {
-			return errors.Wrapf(err, "repair doc %d", u)
-		}
-		neighbors, dists := g.heldNeighbors(plan.neighbors, plan.dists)
-		g.begin(plan)
-		g.kept, g.keptAt, g.captured = plan.kept, plan.keptAt, plan.captured
-		edges := make([]uint32, 0, len(neighbors))
-		edgeDists := make([]float32, 0, len(neighbors))
-		for _, nb := range neighbors {
-			if nb == uint64(u) || st.side.postingOf[nb] == p {
+		docs, vectors = docs[:0], vectors[:0]
+		for _, u := range load.repair[from:min(from+batch, len(load.repair))] {
+			if int(u) >= len(g.live) || !g.live[u] || g.st.side.postingOf[u] == unplaced {
 				continue
 			}
-			to, err := g.vectorOfNeighbor(nb)
+			_, vector, err := g.exact(uint64(u), nil, nil)
 			if err != nil {
-				return err
+				return errors.Wrapf(err, "repair doc %d", u)
 			}
-			dist, err := g.provider.SingleDist(vector, to)
-			if err != nil {
-				return err
+			docs, vectors = append(docs, uint64(u)), append(vectors, vector)
+		}
+		if err := g.planBatch(ctx, plans[:len(docs)], docs, vectors, searchers); err != nil {
+			return errors.Wrap(err, "plan the repair")
+		}
+		for i, u := range docs {
+			if err := g.repairOne(plans[i], uint32(u), vectors[i]); err != nil {
+				return errors.Wrapf(err, "repair doc %d", u)
 			}
-			edges, edgeDists = append(edges, uint32(nb)), append(edgeDists, dist)
+			load.Repaired++
 		}
-		if plan.estimated {
-			g.sortOwn(edges, edgeDists)
-		}
-		if err := g.mem.setIn(p, u, edges, edgeDists); err != nil {
-			return err
-		}
-		err = g.enterNeighbors(uint64(u), vector, st.side.code(u), p, neighbors, dists, plan.estimated, edges, edgeDists)
-		plan.kept = g.kept
-		if err != nil {
-			return errors.Wrapf(err, "repair doc %d", u)
-		}
-		load.Repaired++
 	}
 	return nil
+}
+
+// repairOne writes what the plan of a vector that is in its posting found:
+// its list, of the neighbors outside its posting, with their exact
+// distances, and its inverse edges, as the apply of an insert writes them.
+func (g *growIndex) repairOne(plan *growPlan, u uint32, vector []float32) error {
+	st := g.st
+	p := st.side.postingOf[u]
+	neighbors, dists := g.heldNeighbors(plan.neighbors, plan.dists)
+	g.begin(plan)
+	g.kept, g.keptAt, g.captured = plan.kept, plan.keptAt, plan.captured
+	defer func() { plan.kept = g.kept }()
+	edges := make([]uint32, 0, len(neighbors))
+	edgeDists := make([]float32, 0, len(neighbors))
+	for _, nb := range neighbors {
+		if nb == uint64(u) || st.side.postingOf[nb] == p {
+			continue
+		}
+		to, err := g.vectorOfNeighbor(nb)
+		if err != nil {
+			return err
+		}
+		dist, err := g.provider.SingleDist(vector, to)
+		if err != nil {
+			return err
+		}
+		edges, edgeDists = append(edges, uint32(nb)), append(edgeDists, dist)
+	}
+	if plan.estimated {
+		g.sortOwn(edges, edgeDists)
+	}
+	if err := g.mem.setIn(p, u, edges, edgeDists); err != nil {
+		return err
+	}
+	return g.enterNeighbors(uint64(u), vector, st.side.code(u), p, neighbors, dists, plan.estimated, edges, edgeDists)
 }
