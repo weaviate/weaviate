@@ -1001,7 +1001,7 @@ Fuera de la tabla:
   - que los núcleos usados no cambian. Es dudoso: con la búsqueda más rápida pesa más el apply, que va en serie;
   - que las cargas por insert siguen en 62. A 10M crecen (×1.83 de 30k a 1M);
   - que el recálculo y lo que no es búsqueda (0.78 ms por vector) no cambian.
-- (Corregido a las 15:33: la primera versión de este párrafo sumaba la espera del recálculo como CPU y daba 3.1 y 2.0 ms.)
+- (Corregido a las 15:32: la primera versión de este párrafo sumaba la espera del recálculo como CPU y daba 3.1 y 2.0 ms.)
 
 **El orden que propongo** (*mío*):
 1. Primero, el formato por posting. Quita la copia y acelera el escaneo, y es además el formato de las filas de hoy, de modo que acerca también el volcado a disco de la propuesta anterior.
