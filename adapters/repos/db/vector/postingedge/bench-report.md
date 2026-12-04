@@ -1352,7 +1352,7 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - Que un efConstruction más bajo mejore a 0.99 no lo esperaba. Solo una repetición de 96 lo separaría del ruido.
 - **Si una mejora fuera de banda vale, como en los bloques, lo decide el usuario.**
 
-## El volcado de las aristas a lsmkv, sobre los bloques (pre-registro, escrito a las 17:02, antes de escribir código)
+## El volcado de las aristas a lsmkv, sobre los bloques (pre-registro, escrito a las 17:01, antes de escribir código)
 
 **La orden** (16:2x): «Después, implementa el volcado de las aristas a lsmkv tal como lo propusiste: al cerrar, en segundo plano solo los postings cambiados, y antes de una copia de seguridad. Mide el reabrir tras un cierre ordenado y tras matar el proceso.»
 
