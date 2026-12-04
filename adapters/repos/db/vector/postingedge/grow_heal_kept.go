@@ -313,6 +313,21 @@ func (h *growHeal) takeBlock() *healBlock {
 	return &healBlock{}
 }
 
+// poolBytes counts the heap of the largest buffers of the blocks the healing
+// keeps for the next ones (blockFree): their exact vectors, codes, members
+// and lists. It never shrinks: a block keeps the room the largest crossing it
+// held took.
+func (h *growHeal) poolBytes() (blocks int, bytes int64) {
+	h.blockMu.Lock()
+	defer h.blockMu.Unlock()
+	for _, b := range h.blockFree {
+		bytes += int64(4*cap(b.vectors) + 8*cap(b.codes) + 4*cap(b.edges) + 4*cap(b.edgeStart) + 4*cap(b.doc) +
+			2*cap(b.post) + cap(b.flag) + cap(b.state) + 4*cap(b.kept) + 4*cap(b.keptDist) + 4*cap(b.vecAt) + 8*cap(b.cand) +
+			8*cap(b.work) + 8*cap(b.dep) + 16*cap(b.est) + 24*cap(b.estVec) + 4*cap(b.voteArena) + 4*cap(b.distBuf))
+	}
+	return len(h.blockFree), bytes
+}
+
 // putBlock keeps a block, with its buffers, for the next one.
 func (h *growHeal) putBlock(b *healBlock) {
 	h.blockMu.Lock()
