@@ -307,6 +307,69 @@ El paso en frío entra en la medida como en la enmienda 1.
 
 Sanar con las distancias de los códigos de escaneo en lugar de las exactas, que es lo que hace HNSW con compresión al construir, queda para otra medida y no entra en esta.
 
+### El prototipo escrito, y sus humos a 30k (escrito a las 12:15, antes de la primera medida)
+
+**La rama:** `feat/posting-edge-memedges`, local, sin subir. Informe del subagente: `pe-work/scratch/memedges-diag/agent-report-impl.md`.
+
+| commit | qué |
+|---|---|
+| `eb44e2a2b4` | el modo RAM, por defecto (formato 2) |
+| `71bfb7482c` | D2 en rojo |
+| `42e07ee2a1` | D2 arreglado |
+| `3596d9fb88` | `memHeap` cuenta los búferes de bloque que el sanado guarda para reusar |
+
+**Lo comprobado:**
+- **Equivalencia:** los modos de filas y RAM dan listas, distancias, bytes del sanado, postings y respuestas idénticos.
+  - Vale con el sanado apagado y encendido, a través de una limpieza con fusiones y con doc ids reutilizados.
+  - Sin guardar ningún estimador, el sanado sale byte a byte igual.
+- **Lecturas del almacén lsmkv:** después de abrir, llegada, sanado, búsqueda y limpieza leen 0 bytes. Contado en el bucket, en el test y en el humo.
+- **El paquete:** tests con `-race` en verde (187.7 s, 0 carreras); golangci con 0 avisos y el linter de goroutines limpio.
+
+**La integración en `adapters/repos/db`** (`-race`): pasan 6 de 10. Las 4 que fallan lo hacen por decisiones del diseño:
+
+| test | por qué falla |
+|---|---|
+| dos tests de reinicio con el sanado apagado | se niega a reabrir un índice en RAM sin sanado |
+| `NamedVectors` | espera el bucket de distancias en disco |
+| `WithBlockHealing` | tras el re-sanado, una respuesta no es idéntica a la de antes, porque las listas se rehacen desde cero |
+
+- La variante asíncrona del mismo test pasó, con respuestas idénticas.
+- **Consecuencia para un nodo:** con `POSTINGEDGE_BLOCK_HEAL=false` no puede recargar un shard en modo RAM.
+
+**Defectos:**
+- **D1 (arnés).** Rojo con `-race`: 16 carreras. Arreglado en la copia del arnés. El arnés original sigue con la carrera, sin tocar por orden.
+- **D2.** El test rojo falla también en el modo de filas, así que el defecto está en el código de hoy, rama consolidada incluida. Allí solo muerde tras una fusión que pasa de B.
+  - El arreglo hace que no toque una pasada de limpieza mientras los recientes pasen de B.
+  - **Choca con la condición del usuario del 3 de diciembre:** «la limpieza no debe esperar nunca al freno». Queda para que decida él. La alternativa que no hace esperar es indexar los depósitos por miembro, para que `forget` no recorra todos los recientes.
+  - La medida a 1M no tiene borrados, así que no le afecta.
+
+**Los humos a 30k** (no son medidas: misma invocación que a 1M, uno detrás de otro, sin compilar nada al lado):
+
+| | RAM | control | filas |
+|---|---:|---:|---:|
+| asentado, s | 41.7 | 8.1 | 95.9 |
+| inserts por segundo | 480 | 2 477 | 209 |
+| CPU por vector, ms | 3.58 | 2.54 | 10.59 |
+| bytes leídos del almacén por llegada | 0 | 0 | 1 060 242 |
+| p50 en frío en el punto de 0.95, ms | 2.18 | 2.16 | 5.58 |
+
+- **Vectores exactos del sanado:** 32 por vector asentado (192 KB), 0.125 ms, el 0.7 % del tiempo de los trabajadores.
+- **Recálculo de cada consulta:** 64 vectores, 0.3–0.4 ms en caliente y unos 1.7 ms en frío.
+- **Reabrir en RAM:**
+  - re-sanado de 23.3 s;
+  - el insert de sonda, retenido 23.2 s, todo el re-sanado;
+  - recall a ef 160 a mitad, 0.748.
+- **El pico de los estimadores:** 7.2 KB por vector. A 1M serían unos 7.1 GB, sin llegar al tope.
+- **A 30k el heap por vector no significa nada:** los doc ids están repartidos por todo el rango, así que las páginas ya son las de 1M.
+
+**El binario de las tres medidas:** `memedges-diag/postingedge-mem-b.test`, construido de `3596d9fb88` con el árbol limpio. Es el mismo de los humos, así que no se compila nada más.
+
+**Las invocaciones**, una por medida, avisando al usuario antes de cada una:
+- `bash memedges-diag/m1m-run.sh m1m-ram ram <binario> <árbol>`;
+- lo mismo con `m1m-control control` y con `m1m-rows rows`.
+
+El índice va a `/Volumes/v40bench/memedges/mem-<etiqueta>` y se borra al acabar cada medida.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
