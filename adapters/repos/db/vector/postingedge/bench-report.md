@@ -508,6 +508,172 @@ El resto se reparte así:
 - **Por la calidad, «no vale» frente a b):** las cargas a 0.95 suben un 3.5 %, fuera de la banda de ±2 %. El recall a ef 160 sí queda dentro.
 - Los puntos de b) se midieron en otro proceso. La comparación con el mismo arnés llega con la medida 3, y no ajusto nada antes.
 
+### Medida 2 de 3: el control a 1M (`m1m-control`, de 12:51:04 a 13:07:18; escrito a las 13:10)
+
+**Qué es:** el insert de hoy (cada insert busca y escribe sus aristas, sin sanado) sobre las mismas estructuras en RAM.
+- Mismo binario e invocación que la medida 1, sin `PE_HEAL`.
+- Archivo en `memedges-diag/m1m-control/`.
+- **Nadie tocó la Mac:** la inactividad crece de 7 878 s a 8 840 s sin bajar nunca.
+- El usuario fue avisado antes.
+
+**El crecimiento:**
+
+| | control | RAM (medida 1) | b) |
+|---|---:|---:|---:|
+| asentado, s | **901.5** | 1 040.1 | 1 612 |
+| inserts por segundo | **1 087.1** | 942.3 | 607.8 |
+| CPU por vector, ms | 5.26 | 4.99 | 9.08 |
+| núcleos | 5.72 | 4.70 | 5.52 |
+| bytes leídos del almacén por llegada | 0 | 0 | |
+
+- **El asentado coincide con el último insert,** porque no queda nada pendiente.
+- **Frente a HFresh (215.1 s):** 4.19 veces.
+
+**La búsqueda del insert, de 30k a 1M** (lo que pidió el usuario):
+
+| | 30k (humo) | 1M (medida) | crece |
+|---|---:|---:|---:|
+| postings cargados por insert | 33.90 | **61.96** | ×1.83 |
+| rondas por insert | 8.22 | 15.24 | ×1.85 |
+| tiempo de su búsqueda por insert, ms | 2.04 | **4.58** | ×2.24 |
+| vectores exactos leídos por insert | 64 | 64 | = |
+
+- A 1M, las búsquedas de los inserts suman 4 485 s de los 5 155 s de CPU del proceso. **La búsqueda del insert es casi todo su coste.**
+- El tiempo de 30k sale de un humo, así que la cifra es orientativa.
+
+**La calidad, en el proceso del crecimiento:**
+
+| | control | RAM | b) |
+|---|---:|---:|---:|
+| cargas a 0.95 | **19.00** (ef 21) | 20.98 | 20.28 |
+| cargas a 0.99 | **78.78** (ef 183) | 91.42 | 87.05 |
+| recall a ef 160 | **0.9894** | 0.9869 | 0.9868 |
+
+**QPS y latencia:**
+
+| | control | RAM |
+|---|---:|---:|
+| en caliente, 0.95 | 4 533 QPS, p50 1.36 ms | 4 109 QPS |
+| en caliente, 0.99 | 1 338 QPS, p50 4.39 ms | 1 177 QPS |
+| en frío, p50 a 0.95 | 3.52 ms | 3.64 ms |
+| en frío, p50 a 0.99 | 6.47 ms | 7.16 ms |
+
+**El heap:** las mismas páginas que la medida 1 (85 + 200 + 129 MB). Sin estimadores, y sin búferes de bloque.
+
+**Lo que dice** (*mío*, sin regla pre-registrada para el control):
+- Sobre las mismas estructuras en RAM, **el insert de siempre se asienta antes que el sanado por bloques** (901 s frente a 1 040), con CPU parecida.
+- **Y busca mejor:** −9 % de cargas a 0.95, −14 % a 0.99, y +0.0025 de recall a ef 160.
+- Es el primer control medido en igualdad de almacén. **Con todo en RAM, lo que ganaba el sanado (no leer filas al insertar) desaparece.**
+- **El control es el algoritmo de la base de la noche** (el insert de siempre) llevado a RAM. Comparado con aquella base:
+  - asentado de 1 513.8 s a 901.5 s (−40 %);
+  - CPU de 9.93 ms a 5.26 ms por vector;
+  - la calidad casi igual: cargas 18.59 → 19.00 y 76.54 → 78.78, recall a ef 160 0.9893 → 0.9894.
+  - Los puntos de la base se midieron en otro proceso.
+- El control no se puede reabrir: nada rehace sus aristas.
+
+**Órdenes del usuario durante la medida 3** (13:2x):
+- **Búferes:** «arréglalo después de las tres medidas, junto con D2. Test rojo primero. Que la reserva de búferes de bloque se libere al vaciarse el atraso, y pon un tope al pico de los estimadores. Da la huella máxima antes y después.»
+- **Medida 4:** carga masiva, pre-registrada abajo, después de la medida 3.
+- El usuario no dio valor para el tope: elijo 1 GiB (*mío*, ajustable).
+- **La huella de antes:** la medida 1 tuvo un pico de 21.7 GB (rusage, de todo el proceso). Las muestras de ps lo sitúan a los 1 313 s, unos 200 s dentro del re-sanado del reabrir; el crecimiento acabó con 1.3 GB.
+
+### Medida 3 de 3: el modo de filas a 1M, con la misma copia del arnés (`m1m-rows`, de 13:07:53 a 13:37:4x; escrito a las 13:40)
+
+**Las condiciones:**
+- mismo binario e invocación, con `PE_ROW_EDGES=1`, que es el código de b) medido como el prototipo;
+- archivo en `memedges-diag/m1m-rows/`;
+- **nadie tocó la Mac:** la inactividad crece de 8 887 s a 10 661 s;
+- el usuario fue avisado antes.
+
+**El arnés reproduce b):**
+
+| | filas | b) | diferencia |
+|---|---:|---:|---:|
+| asentado, s | 1 625.7 | 1 612 | +0.8 % |
+| inserts por segundo | 602.9 | 607.8 | −0.8 % |
+| CPU por vector, ms | 9.42 | 9.08 | +3.7 % |
+| cargas a 0.95 | 19.87 (ef 23) | 20.28 | −2.0 % |
+| cargas a 0.99 | 86.72 (ef 214) | 87.05 | −0.4 % |
+| recall a ef 160 | 0.9880 | 0.9868 | +0.0012 |
+
+Los puntos medidos en el proceso del crecimiento dan lo mismo que los de b), medidos en otro proceso.
+
+**Las tres medidas juntas,** mismo binario y mismo arnés:
+
+| | RAM | control | filas |
+|---|---:|---:|---:|
+| asentado, s | 1 040.1 | **901.5** | 1 625.7 |
+| inserts por segundo | 942.3 | **1 087.1** | 602.9 |
+| CPU por vector, ms | **4.99** | 5.26 | 9.42 |
+| núcleos | 4.70 | 5.72 | 5.68 |
+| bytes leídos del almacén por llegada | 0 | 0 | 1 324 642 |
+| cargas a 0.95 | 20.98 | **19.00** | 19.87 |
+| cargas a 0.99 | 91.42 | **78.78** | 86.72 |
+| recall a ef 160 | 0.9869 | **0.9894** | 0.9880 |
+| QPS en caliente: 0.95 / 0.99 / ef 160 | 4 109 / 1 177 / 1 466 | 4 533 / 1 338 / 1 470 | 3 315 / 872 / 1 058 |
+| p50 en frío, ms: 0.95 / 0.99 | 3.64 / 7.16 | 3.52 / 6.47 | 8.67 / 18.60 |
+| leído del disco por consulta en frío, 0.95 / 0.99 | 1.2 / 1.2 MB | 1.2 / 1.2 MB | 4.7 / 15.5 MB |
+| heap del índice asentado, MB | 533 | 526 (HeapAlloc; sin medida del proceso cerrado) | 440 |
+
+**RAM frente a filas** (lo comparable de verdad):
+- **asentado −36.0 %, inserts +56.3 % y CPU −47.0 %;**
+- **QPS en caliente** +24 % a 0.95, +35 % a 0.99 y +39 % a ef 160;
+- **latencia en frío −58 % y −62 %:** en frío solo se leen los vectores exactos del recálculo;
+- **el heap,** +93 MB a 1M (+94 B por vector): las páginas (329 MB) sustituyen a la caché de miembros (212 MB);
+- **la calidad, peor:** cargas +5.6 % a 0.95 y +5.4 % a 0.99; recall −0.0011, dentro de la banda.
+
+**El modo de filas,** dentro del mismo proceso:
+- lee 1.32 MB del almacén por llegada: 583 KB de aristas, 534 KB de votos, 53 KB de miembros, 63 KB de llegada y 5 KB de distancias;
+- sus vectores exactos son los mismos que en RAM: 44.6 por vector asentado.
+
+**La regla, tal como está escrita,** para el prototipo:
+- **No es «prometedor»:** 1 040 s está por encima de 1 000 s.
+- **«No vale» por la calidad:** las cargas a 0.95 salen de la banda de ±2 %, un +5.6 % frente a filas con el mismo arnés y un +3.5 % frente a b). No ajusto nada.
+- Es una sola tirada. Que una tirada de un índice crecido se mueve más que la banda ya se vio con las bases. No está pre-registrado repetirla.
+
+**Lo que dicen las tres juntas** (*mío*):
+- Llevar todo a RAM quita casi la mitad de la CPU y la mayor parte de la latencia en frío, al sanado igual que al insert de siempre.
+- Pero, con el almacén en igualdad, **el insert de siempre (control) se asienta antes y busca mejor que el sanado por bloques.**
+- **El sanado solo gana al reabrir o en una carga masiva,** donde rehace todo junto y sale mejor que creciendo (cargas a 0.99 de 61.7 tras el re-sanado). Lo mide la medida 4.
+
+### Medida 4: carga masiva a 1M en modo RAM (pre-registro, escrito a las 13:40, antes de escribir el código)
+
+**La orden del usuario** (13:2x): «Después de la medida 3, pre-registra una medida 4 a 1M, en modo RAM: carga masiva.»
+- Durante la ingesta, sin freno y con el sanado en pausa: solo llegadas.
+- Al acabar la ingesta, sanado de todo con los 8 trabajadores.
+- Da el tiempo de ingesta, el tiempo de sanado y su total, frente a HFresh (215 s) y al crecimiento en RAM (1 040 s).
+- Da la calidad final (cargas a 0.95 y 0.99, recall a ef 160) y la huella máxima.
+- Da también el uso de núcleos durante el sanado: sin inserts que compitan, debería poder usar la máquina entera.
+
+**Cómo se mide** (*mío*):
+- **El binario lleva también los tres arreglos** que se escriben antes: D2 con los depósitos por miembro, la reserva de búferes liberada al vaciarse el atraso, y el tope de 1 GiB a los estimadores. Así que la medida 4 no es el binario de la medida 1. Lo que cambie entre las dos lo pueden explicar también los arreglos, y se dirá.
+- **Ingesta:** los mismos 8 llamadores en lotes de 100 y las mismas consultas durante la ingesta, con el índice abierto con el sanado en pausa y sin freno. Las llegadas entran recientes, con sus listas provisionales, como siempre.
+- **Sanado:** al volver el último insert se reanuda el sanado y se espera a que los pendientes lleguen a 0.
+- **Después,** los pasos de siempre en el mismo proceso:
+  - heap y puntos;
+  - frío;
+  - reabrir, con re-sanado, insert de sonda y recall a mitad;
+  - heap y puntos otra vez.
+  - El reabrir da la huella de «después» comparable con la medida 1.
+- **Por fase** (ingesta, sanado, puntos y re-sanado): pared, CPU, núcleos y la **huella máxima de esa fase**, muestreada cada 250 ms; además, la máxima de todo el proceso.
+- **Núcleos:** la Mac tiene 10 y el sanado corre con los 8 trabajadores que pidió el usuario, así que el techo es de unos 8 núcleos. Usar la máquina entera (10 trabajadores) sería otra medida.
+- Antes, humo a 30k con la invocación exacta, y aviso al usuario antes de lanzar.
+
+**Lo que espero** (*mío*):
+- **Ingesta:** entre 60 y 300 s. La llegada no busca ni lee del almacén, pero escribe filas, diario y particiones.
+- **Sanado:**
+  - entre 700 y 1 100 s, como el re-sanado de la medida 1 (853 s con 7.24 núcleos), quizá algo más por el tope de estimadores;
+  - **entre 7 y 7.8 núcleos.**
+- **Total:** entre 800 y 1 300 s. **No espero bajar de los 215 s de HFresh** ni del límite (322.7 s); sí acercarme o bajar de los 1 040 s del crecimiento.
+- **Calidad:** como el índice re-sanado de la medida 1 (cargas de unos 20 a 0.95 y de 60–70 a 0.99, recall a ef 160 de unos 0.991). Por tanto, mejor que el crecido.
+- **Huella máxima:**
+  - durante el sanado, entre 6 y 10 GB: la reserva de bloques sigue creciendo mientras dura y solo se libera al vaciarse el atraso, y el tope deja los estimadores en 1 GiB;
+  - después de la medida 1, la huella máxima, de 21.7 GB, debería caer a la mitad o menos.
+
+**Cómo lo leo** (*mío*; el usuario no dio regla):
+- Se dan las cifras frente a HFresh, al límite y al crecimiento, sin veredicto.
+- Si la calidad final cae fuera de las bandas frente al re-sanado de la medida 1, se dice.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
