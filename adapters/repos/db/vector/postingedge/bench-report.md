@@ -1835,6 +1835,57 @@ Informe del subagente: `memedges-diag/agent-report-switch.md`. La rama es `feat/
 
 **La invocación:** `m1m-run.sh m1m-switch switch postingedge-mem-m8.test <árbol> PE_EFC=96`.
 
+### El cambio de modo a 1M (`m1m-switch`, de 20:20:43 a 20:31:1x; escrito a las 20:32)
+
+**Las condiciones:**
+- binario `postingedge-mem-m8.test` (`2b574410fc`), con `PE_EFC=96`;
+- el usuario fue avisado antes;
+- nadie tocó la Mac: la inactividad crece de 34 857 s a 35 489 s;
+- el índice se borró al acabar.
+
+**El crecimiento en RAM, como A:** 478.7 s, 2.82 ms por vector, 63 rondas de volcado (1 477 MB).
+
+**El cambio:**
+- **dura 0.004 s en total.** El volcado final no tenía nada que escribir: el de fondo había hecho su última ronda después del último insert;
+- **el giro con `p.mu` en escritura dura 0.33 ms,** tras 3.17 ms esperando a que acabaran las búsquedas en curso;
+- **la consulta de sonda** (un llamador, ef 160, seguidas):
+  - antes, p50 de 2.28 ms y máximo de 13.48;
+  - las 3 que coinciden con el cambio, máximo de 31.9 ms;
+  - después, en filas, p50 de 5.48 ms.
+- **Las 1 000 consultas a ef 160: 0 dan otros ids y 0 dan otras distancias** después del cambio.
+
+**El heap,** tras dos GC en cada punto:
+
+| | heap del índice |
+|---|---:|
+| en RAM, asentado | 488.7 MB |
+| **tras el cambio, en filas** | **378.5 MB** |
+| lo liberado, medido | **110.2 MB** |
+| lo que el cambio dice haber soltado | 344.4 MB |
+| la base en filas (otro índice) | 148.2 MB |
+
+**En filas, después del cambio,** frente al modo RAM del mismo proceso y a la base con efConstruction 96:
+
+| | en filas tras el cambio | RAM, mismo proceso | base 96 (otro índice) |
+|---|---:|---:|---:|
+| recall a 0.95 / 0.99 / ef 160 | 0.9513 / 0.9900 / 0.9885 | igual (mismo índice) | |
+| cargas a 0.95 / 0.99 | 18.46 / 78.44 | igual | 18.43 / 74.05 |
+| QPS en caliente, 0.95 / 0.99 / ef 160 | 2 516 / 647 / 716 | 6 518 / 2 100 / 2 334 | 2 800 / 851 / 891 |
+| p50 en caliente a 0.95, ms | 2.08 | 0.97 | 2.05 |
+| p50 en frío, 0.95 / 0.99, ms | 8.03 / 16.86 | 3.49 / 5.17 | 9.96 / 20.18 |
+| leído del disco por consulta en frío | 4.5 / 13.8 MB | 1.2 / 1.3 MB | 5.1 / 16.2 MB |
+
+**La lectura pre-registrada:**
+- **No cambia ninguna respuesta** y no se pierde ningún vector: 990 000 antes y después.
+- **El heap baja,** así que, tal como está escrita, la regla no da el cambio por fallido.
+- **Pero el heap baja mucho menos de lo esperado:** 110 MB en lugar de unos 344 MB, y queda en 378.5 MB en lugar de unos 144 MB.
+  - El propio cambio cuenta 344.4 MB soltados, así que unos 234 MB de lo que soltó siguen alcanzables tras dos GC.
+  - *Mío*, sin comprobar: es del tamaño de los códigos de escaneo de los bloques (200.7 MB) más las listas de miembros y los huecos. Algo guarda todavía una referencia a ellos.
+- **Es un defecto sospechado:** memoria que no se libera.
+  - A 30k no se vio porque los bloques ocupan poco: el humo bajó 15.7 MB.
+  - Va con su test rojo, una comprobación con puntero débil de que un bloque soltado deja de ser alcanzable, y con su arreglo. Después se repite esta medida, avisando antes.
+- **El resto, en filas, va como la base:** el QPS en caliente queda un 10–25 % por debajo de la base con 96, y el frío algo mejor. Son índices distintos, así que solo vale como orden de magnitud.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
