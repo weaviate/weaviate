@@ -674,6 +674,45 @@ Los puntos medidos en el proceso del crecimiento dan lo mismo que los de b), med
 - Se dan las cifras frente a HFresh, al límite y al crecimiento, sin veredicto.
 - Si la calidad final cae fuera de las bandas frente al re-sanado de la medida 1, se dice.
 
+**Los arreglos y el soporte, antes de lanzar la medida 4** (escrito a las 14:40).
+Informe del subagente: `memedges-diag/agent-report-fix2.md`. Cada arreglo tiene su test rojo primero, en las dos ramas. Ninguna rama está subida: la consolidada va 6 commits por delante de lo que tiene Rodrigo.
+
+| arreglo | rojo (memedges / consolidada) | arreglo (memedges / consolidada) |
+|---|---|---|
+| D2: los depósitos indexados por miembro | `88d2361b5e` / `ef26cdf472` | `0261071508` / `1a801aeef7` |
+| la reserva de búferes, liberada al vaciarse el atraso | `197b9b3310` / `3307fd953e` | `b17496fc3a` / `37f90e27d9` |
+| el tope de 1 GiB a los estimadores | `5ea7759265` / `a2e83a498c` | `21fd5a924f` / `4edbf1abbc` |
+
+**D2:**
+- La guarda que hacía esperar a la limpieza se retira con `git revert` (`13d17f146a`). Su test pasa a exigir lo contrario: una pasada empieza con el atraso por encima de B y llega al final.
+- **El rojo:** `forget` miraba 7 332 recientes para 26 vectores que solo nombraban 272 entradas.
+- **El índice:** una cabeza densa por doc id más un arena de nodos, sin `map`. Ocupa 4 B por doc id y 20 B por entrada de depósito. A 1M, con todo reciente, unos 320 MB que se liberan al vaciarse el atraso.
+- **Las condiciones del merge del usuario** siguen cumpliéndose: pasan los tests del borrado grande, las llegadas continuas, los reencolados primero y el freno.
+
+**La reserva de búferes:**
+- **El rojo:** quedaba un bloque de 625 KB después de sanar.
+- **Con el arreglo,** a 30k, tras el re-sanado la reserva pasa de 242 MB a 0 y el heap de 756 a 508 MB.
+
+**El tope de los estimadores:**
+- En la consolidada no había tope ni cuenta; el rojo dio un pico de 332 800 B frente a un tope de 110 933 B.
+- **Lo que cuesta el tope** cuando actúa, a 30k con un tope escalado a la proporción de 1M (34 MiB):
+  - el re-sanado tarda un 31 % más y gasta un 32 % más de CPU;
+  - las lecturas de vectores exactos se multiplican por 5.2.
+
+**La verificación:**
+- **memedges:** el paquete con `-race` (189.4 s) y los linters, limpios.
+- **consolidada:** lo mismo (184.2 s), y los tests de integración `TestPostingEdge_*` con `-race`, en verde (364.1 s).
+
+**El soporte de la medida 4** (`bc199100cc`, solo para tests):
+- se abre con el sanado en pausa, sin freno, sin trabajadores y sin sanado en línea, y luego se reanuda;
+- el arnés tiene `PE_MASSLOAD`, y cada fase da su huella máxima, muestreada cada 250 ms.
+- **El humo a 30k de la carga masiva** usó la invocación y el binario exactos (`postingedge-mem-m4.test`, del árbol limpio en `bc199100cc`): ingesta de 2.3 s, sanado de 22.1 s y calidad igual que el crecimiento.
+- **Los núcleos de ese humo,** 1.18, no dicen nada a 1M: a 30k hay pocos postings para 8 trabajadores.
+
+**Aviso antes de medir:** el tope de 1 GiB va a actuar a 1M, porque en la medida 1 los estimadores llegaron a 6.1 GB, tanto en el sanado masivo como en el re-sanado.
+- Si cuesta lo que a 30k, **el sanado caerá en lo alto de la horquilla pre-registrada (700–1 100 s) o por encima.**
+- La medida corre **tal como está pre-registrada, con el tope**. Sin tope sería otra medida.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
