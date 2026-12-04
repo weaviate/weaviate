@@ -415,3 +415,41 @@ func TestPersistentDumpNotReadAfterHealing(t *testing.T) {
 	require.EqualValues(t, live, load.Repaired, "every vector repaired")
 	require.Greater(t, f.recall(t, total, 10, nil), 0.85)
 }
+
+// The dump can be read again once every posting the index had when it opened
+// without one has been dumped since, whatever came after: under inserts that
+// never stop, no dump ends with no posting dirty. A dump with a posting made
+// dirty next to it, as an insert does, and a crash after: the dump is read.
+func TestPersistentDumpWholeUnderInserts(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total = persistentBase + 200
+	f := dumpFixture(t, total, nil)
+	f.add(t, 0, total)
+	f.index.mu.RLock()
+	g := f.index.g
+	f.index.mu.RUnlock()
+	// The first dump of every posting, with a posting made dirty again next
+	// to it, as an insert next to a dump in the background does.
+	calls := 0
+	g.dumpMu.Lock()
+	_, _, err := g.dumpRound(ctx, func(fn func() error) error {
+		f.index.mu.Lock()
+		defer f.index.mu.Unlock()
+		if calls++; calls == 3 {
+			g.mem.touch(0)
+		}
+		return fn()
+	})
+	g.dumpMu.Unlock()
+	require.NoError(t, err)
+	_, _, dirty := f.dumpState(t)
+	require.Positive(t, dirty, "a posting dirty again after the dump")
+	require.NoError(t, f.index.Flush())
+
+	c := f.copiedWith(t, func(*PersistentConfig) {})
+	c.covered(t, "after the crash")
+	_, load, _ := c.dumpState(t)
+	require.True(t, load.Valid, "the dump is read: every posting was dumped since the open")
+	require.Zero(t, load.Repaired)
+}
