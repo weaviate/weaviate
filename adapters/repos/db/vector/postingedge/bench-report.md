@@ -1549,6 +1549,40 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - A cambio, A escribiría bastante menos que 1.5 GB y la huella subiría menos.
 - Lo decide el usuario. La medida no lo prueba.
 
+### El arnés del heap para la base congelada y para HFresh, antes de sus medidas (escrito a las 18:37)
+
+Informe del subagente: `memedges-diag/agent-report-phase6.md`. Su diseño del cambio de modo, sin código, está en `memedges-diag/design-switch.md`.
+
+**La base congelada:**
+- `postingedge-base-heap.test`, de `pe-work/reach/src` (`771c5546e0`), solo con `-overlay`. El estado git del árbol no cambia: los mismos ficheros de arnés sin seguimiento de antes.
+- **Compila sin adaptar nada.** La copia del arnés queda recortada a lo que tiene la base:
+  - la base no tiene reparto propio del heap, así que se leen sus tablas conocidas (códigos de ruta, posting por hueco, tablas por doc id y por posting, lo que espera) y lo demás va a «el resto»;
+  - no hay reabrir;
+  - el perfil de CPU cubre solo la ingesta.
+
+**HFresh:**
+- `hfresh-heap.test`, de `prop/integ`, solo con `-overlay`;
+- el arnés de la noche byte a byte, más el paso del heap y las fases, con la misma configuración e invocación.
+- **Aviso sobre su huella:** el arnés tiene en memoria todo el conjunto de entrenamiento (6.08 GB a 1M). La diferencia de heap lo cancela, pero la huella máxima no: el informe da la cifra al lado.
+
+**Mejoras del método frente a A+B:**
+- una comprobación con punteros débiles de que el índice cerrado y su almacén se liberan de verdad;
+- un heap «liberado» tomado después de soltar el almacén.
+- En A+B el arnés mantenía vivos unos 8 MB suyos (el orden y los búferes) entre las dos medidas, así que los 488.3 MB pueden llevar hasta un 1.6 % de arnés.
+
+**Los humos a 30k,** con la invocación exacta: los tres acaban bien y liberan el índice. A 30k, el heap por vector no significa nada.
+
+**El reparto de la búsqueda del insert en filas** (`profsplit_rows.py`): se descartan con `-ignore` las muestras que no son CPU.
+
+**Las bandas del modo de filas:** las cargas de base-b están en su archivo, 18.87 a 0.95 y 65.53 a 0.99.
+
+**Las invocaciones,** una cada vez, avisando antes:
+- `heap1m-run.sh base1m-efc160 base PE_EFC=160`;
+- `heap1m-run.sh base1m-efc96 base PE_EFC=96`;
+- `heap1m-run.sh hfresh1m-heap hfresh`.
+
+Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo llevaban.
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
