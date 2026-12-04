@@ -39,10 +39,11 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		}
 		return
 	})
+	brackets := strings.NewReplacer("[", "", "]", "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		srvHost := serverHost()
-		reqHost := r.Host
-		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHost := brackets.Replace(r.Host)
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			reqHost = h
 		}
 		if !allowAll && reqHost != srvHost {

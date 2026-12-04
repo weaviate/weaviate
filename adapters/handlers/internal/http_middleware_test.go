@@ -52,6 +52,13 @@ func TestVerifyHost(t *testing.T) {
 			wantCode:       http.StatusOK,
 		},
 		{
+			name:           "IPv6 address without a port",
+			serverHostname: "server.me:443",
+			requestHost:    "[::1]",
+			allowHosts:     "localhost,127.0.0.1,::1",
+			wantCode:       http.StatusOK,
+		},
+		{
 			name:           "unknown host",
 			serverHostname: "locahost:80",
 			requestHost:    "example.com",
