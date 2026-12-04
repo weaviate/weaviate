@@ -90,6 +90,13 @@ type Queue interface {
 	Metrics() *Metrics
 }
 
+// ShardQueueID returns the ID of a queue of a shard's vector index. All
+// shards share one scheduler, and tenants of different collections often
+// share a name. No name can contain "/", so different names never collide.
+func ShardQueueID(kind, className, shardName, vectorIndexID string) string {
+	return kind + "/" + className + "/" + shardName + "/" + vectorIndexID
+}
+
 type BeforeScheduleHook interface {
 	BeforeSchedule() bool
 }
