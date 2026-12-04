@@ -371,6 +371,10 @@ type growHealStats struct {
 	KeptBytes     int64 `json:"keptBytes"`
 	KeptPeakBytes int64 `json:"keptPeakBytes"`
 	KeptPostings  int   `json:"keptPostings"`
+	// The index of the deposits by member (healHolders): its heap now, and
+	// the entries of deposits it holds.
+	DepositIndexBytes   int64 `json:"depositIndexBytes"`
+	DepositIndexEntries int   `json:"depositIndexEntries"`
 }
 
 // add adds what a block counted to the counts.
@@ -600,6 +604,11 @@ type growHeal struct {
 	keptPeak     int64
 	keptPostings int
 
+	// holders indexes the deposits the recent vectors keep by member
+	// (grow_heal_holders.go): whose deposit holds a doc id. Changed by the
+	// writer only, with what it keeps of the deposits.
+	holders healHolders
+
 	// statsMu is for stats. What the searches count is apart, since they run
 	// next to each other.
 	statsMu        sync.Mutex
@@ -717,6 +726,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 			h.notice(uint32(docID), r.left)
 		}
 	}
+	h.holders.grow(len(h.state))
 	for _, retired := range g.retired {
 		if !retired {
 			h.live++
@@ -758,6 +768,7 @@ func (h *growHeal) extend(keys int) {
 	state := make([]uint8, keys)
 	copy(state, h.state)
 	h.state = state
+	h.holders.grow(keys)
 }
 
 // set gives a doc its byte, in memory and, with the step that runs, in its
@@ -1119,6 +1130,13 @@ func (h *growHeal) cameIn(p, docID uint32, now int64, edges []uint32) {
 		hp.oldest = now
 	}
 	h.changed(hp)
+	if old := h.recents[docID]; old != nil {
+		// Never, as the arrivals go: a doc id that is recent is in the index,
+		// and takes no arrival. What it kept goes all the same, out of the
+		// notices and the deposits by member.
+		h.dropNotices(docID, old)
+		h.holders.set(docID, old, nil)
+	}
 	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges), since: hp.change}
 }
 
@@ -1138,8 +1156,13 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 	}
 	h.dropNotices(docID, r)
 	if r != nil {
-		// One recent vector less: it settled, or left as it was.
+		// One recent vector less: it settled, or left as it was. Its deposit
+		// goes out of the index by member.
+		h.holders.set(docID, r, nil)
 		delete(h.recents, docID)
+		if len(h.recents) == 0 {
+			h.holders.letGo()
+		}
 		h.cfg.watch.settledOne()
 	}
 	if h.brake != nil {
@@ -1179,8 +1202,11 @@ func (h *growHeal) marked(docID uint32) error {
 // recent vectors keep in memory may name it: they are built again from the
 // lists on disk, which the cleanup left without it (healList.seq). The
 // deposits, which are only in memory, and the completions that wait, lose it
-// here (*mine*: a walk over every deposit, as many as the recent vectors,
-// which the brake bounds): whatever has its doc id next is another vector.
+// here: whatever has its doc id next is another vector. It looks at the
+// recent vectors that left it a notice and at those whose deposit holds it
+// (healHolders), and at no other: not at every recent vector, which a merge
+// past the brake, or an index in memory that opens, leaves far past B (D2 of
+// the audit of the index in memory, TestHealForgetVisitsOnlyWhoHoldsIt).
 func (h *growHeal) forget(docID uint32) error {
 	if h.state[docID]&healRecentBit != 0 {
 		// It was marked first, which made it old: this is for a byte nobody
@@ -1189,24 +1215,35 @@ func (h *growHeal) forget(docID uint32) error {
 			return err
 		}
 	}
+	visited := int64(0)
 	if list := h.notices[docID]; len(list) > 0 {
 		p := h.g.st.side.postingOf[docID]
 		if h.noticedIn[p] -= len(list); h.noticedIn[p] <= 0 {
 			delete(h.noticedIn, p)
 		}
 		delete(h.notices, docID)
+		// Those that left it a notice have it in their provisional lists, once
+		// a notice (notice, dropNotices), and no other recent vector has.
+		for _, v := range list {
+			visited++
+			if r := h.recents[v]; r != nil {
+				if at := slices.Index(r.left, docID); at >= 0 {
+					r.left = slices.Delete(r.left, at, at+1)
+				}
+			}
+		}
 	}
-	visited := int64(0)
-	for _, r := range h.recents {
-		visited++
+	// Those whose deposit holds it, by the index of the deposits by member,
+	// and no other recent vector.
+	took, err := h.holders.take(docID, h.recents, func(_ uint32, r *healRecent) {
 		if r.dep != nil {
 			// A copy: a block in flight may share the one kept.
 			r.dep = r.dep.without(docID)
 		}
-		if at := slices.Index(r.left, docID); at >= 0 {
-			// Its notice went with the others it held, above.
-			r.left = slices.Delete(r.left, at, at+1)
-		}
+	})
+	visited += took
+	if err != nil {
+		return errors.Wrapf(err, "forget doc %d", docID)
 	}
 	h.statsMu.Lock()
 	h.stats.Forgotten++
@@ -1579,6 +1616,7 @@ func (h *growHeal) snapshot() growHealStats {
 	for _, n := range h.holedIn {
 		stats.HoledLists += n
 	}
+	stats.DepositIndexBytes, stats.DepositIndexEntries = h.holders.bytes(), h.holders.used
 	h.mu.RUnlock()
 	stats.RecordsWaiting = len(h.records)
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()

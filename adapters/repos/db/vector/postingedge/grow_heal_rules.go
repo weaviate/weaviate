@@ -617,6 +617,9 @@ type healRecent struct {
 	// crossing starts from it and leaves it on disk, and its posting reads it
 	// with its deposit when it settles. Its byte has healKeptBit.
 	keeps bool
+	// held is the first node of the entries of its deposit in the index of
+	// the deposits by member (healHolders), 0 for none.
+	held int32
 }
 
 // entered tells whether a recent vector entered a crossing: its provisional

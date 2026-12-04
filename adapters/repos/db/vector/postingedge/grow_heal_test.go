@@ -199,6 +199,9 @@ func (g *growIndex) checkHeal() error {
 			return errors.Errorf("doc %d keeps an estimator and entered no crossing", v)
 		}
 	}
+	if err := checkHolders(h); err != nil {
+		return err
+	}
 	for _, c := range h.completions {
 		for _, docID := range c.docs {
 			if !g.live[docID] {
@@ -221,6 +224,82 @@ func (g *growIndex) checkHeal() error {
 			return errors.Errorf("the brake reads %d recent vectors and B %d; there are %d, and B is %d", s.recent, s.cap,
 				len(h.recents), healBrakeCap(live, h.cfg.brakeEvery))
 		}
+	}
+	return nil
+}
+
+// checkHolders checks the index of the deposits by member (healHolders)
+// against the deposits the recent vectors keep: a node for every entry of
+// every deposit, in the chain of its owner and in that of its member, both
+// ways, and no other; the free nodes are the rest of the arena, which is let
+// go once no vector is recent.
+func checkHolders(h *growHeal) error {
+	hs := &h.holders
+	if len(hs.head) < len(h.state) {
+		return errors.Errorf("the index of the deposits has room for %d doc ids, the healing for %d", len(hs.head), len(h.state))
+	}
+	entries := 0
+	for v, r := range h.recents {
+		var ids []uint32
+		if r.dep != nil {
+			ids = r.dep.ids
+		}
+		entries += len(ids)
+		var chain []uint32
+		for n := r.held; n != 0; n = hs.node(n).nextOwn {
+			if len(chain) > len(hs.nodes) {
+				return errors.Errorf("the chain of the deposit of doc %d loops", v)
+			}
+			if x := hs.node(n); x.owner != v {
+				return errors.Errorf("the chain of the deposit of doc %d has a node of doc %d", v, x.owner)
+			}
+			chain = append(chain, hs.node(n).member)
+		}
+		sorted := slices.Clone(ids)
+		slices.Sort(sorted)
+		slices.Sort(chain)
+		if !slices.Equal(sorted, chain) {
+			return errors.Errorf("doc %d has %v in its deposit, and %v in the index of the deposits", v, sorted, chain)
+		}
+	}
+	if hs.used != entries {
+		return errors.Errorf("the index of the deposits counts %d entries, the deposits have %d", hs.used, entries)
+	}
+	linked := 0
+	for u, first := range hs.head {
+		prev, steps := int32(0), 0
+		for n := first; n != 0; n = hs.node(n).next {
+			if steps++; steps > len(hs.nodes) {
+				return errors.Errorf("the chain of doc %d in the index of the deposits loops", u)
+			}
+			x := hs.node(n)
+			if x.member != uint32(u) || x.prev != prev {
+				return errors.Errorf("the chain of doc %d in the index of the deposits has a node of doc %d, after %d where "+
+					"it says %d", u, x.member, prev, x.prev)
+			}
+			if r := h.recents[x.owner]; r == nil || r.dep == nil || !slices.Contains(r.dep.ids, uint32(u)) {
+				return errors.Errorf("the index of the deposits has doc %d in the deposit of doc %d, which does not hold it", u,
+					x.owner)
+			}
+			prev = n
+			linked++
+		}
+	}
+	if linked != entries {
+		return errors.Errorf("the chains by doc id of the index of the deposits have %d nodes, the deposits %d entries",
+			linked, entries)
+	}
+	free := 0
+	for n := hs.free; n != 0; n = hs.node(n).next {
+		if free++; free > len(hs.nodes) {
+			return errors.New("the free nodes of the index of the deposits loop")
+		}
+	}
+	if free+hs.used != len(hs.nodes) {
+		return errors.Errorf("the index of the deposits has %d nodes, %d free and %d used", len(hs.nodes), free, hs.used)
+	}
+	if len(h.recents) == 0 && hs.nodes != nil {
+		return errors.Errorf("no vector is recent, and the index of the deposits keeps an arena of %d nodes", len(hs.nodes))
 	}
 	return nil
 }
