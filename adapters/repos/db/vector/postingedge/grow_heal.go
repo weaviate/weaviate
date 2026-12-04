@@ -313,6 +313,12 @@ type growHealStats struct {
 	RequeuedOnlyTime   time.Duration `json:"requeuedOnlyNs"`
 	RequeuedHealed     int64         `json:"requeuedHealed"`
 
+	// The vectors the cleanup took out of what the healing keeps
+	// (growHeal.forget), and the recent vectors it looked at for them: those
+	// whose deposit or notices it took them out of, or looked for them in.
+	Forgotten     int64 `json:"forgotten"`
+	ForgetVisited int64 `json:"forgetRecentsVisited"`
+
 	// Workers is what the workers and the callers that cross blocks counted
 	// of themselves (grow_heal_timing.go): not of the blocks, and filled by
 	// Persistent.healStats.
@@ -1190,7 +1196,9 @@ func (h *growHeal) forget(docID uint32) error {
 		}
 		delete(h.notices, docID)
 	}
+	visited := int64(0)
 	for _, r := range h.recents {
+		visited++
 		if r.dep != nil {
 			// A copy: a block in flight may share the one kept.
 			r.dep = r.dep.without(docID)
@@ -1200,6 +1208,10 @@ func (h *growHeal) forget(docID uint32) error {
 			r.left = slices.Delete(r.left, at, at+1)
 		}
 	}
+	h.statsMu.Lock()
+	h.stats.Forgotten++
+	h.stats.ForgetVisited += visited
+	h.statsMu.Unlock()
 	h.forgetCompleting(docID)
 	return h.set(docID, 0)
 }
