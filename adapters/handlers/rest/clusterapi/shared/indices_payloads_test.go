@@ -921,3 +921,38 @@ func TestBatchDeleteResultsReadsAnOlderPeersFailure(t *testing.T) {
 	require.Error(t, out[1].Err, "an older peer's failure must not read as a success")
 	assert.ErrorIs(t, out[1].Err, objects.ErrRemoteDeleteUnreadable)
 }
+
+// A reference vector write sent to another node must arrive with the named
+// vectors it is limited to, and with an empty legacy vector still empty rather
+// than nil, which a merge would read as "keep the stored one".
+func TestMergeDocPayload_RefVectorWrite(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  objects.MergeDocument
+	}{
+		{
+			name: "named vectors limited to one",
+			doc: objects.MergeDocument{
+				Class: "Article", ID: "e1a60252-c38c-496d-8e54-306e1cedc5c4", UpdateTime: 1,
+				Vectors:         models.Vectors{"other": []float32{1, 2}, "multi": [][]float32{{1}, {2}}},
+				VectorsToUpdate: []string{"centroid"},
+			},
+		},
+		{
+			name: "legacy vector cleared",
+			doc: objects.MergeDocument{
+				Class: "Article", ID: "e1a60252-c38c-496d-8e54-306e1cedc5c4", UpdateTime: 1,
+				Vector: []float32{},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := IndicesPayloads.MergeDoc.Marshal(tt.doc)
+			require.NoError(t, err)
+			got, err := IndicesPayloads.MergeDoc.Unmarshal(raw)
+			require.NoError(t, err)
+			assert.Equal(t, tt.doc, got)
+		})
+	}
+}

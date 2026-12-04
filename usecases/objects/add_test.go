@@ -397,7 +397,6 @@ func Test_Add_Object_WithExternalVectorizerModule(t *testing.T) {
 		logger, _ := test.NewNullLogger()
 		metrics := &fakeMetrics{}
 		modulesProvider = getFakeModulesProvider()
-		modulesProvider.On("UsingRef2Vec", mock.Anything).Return(false)
 		manager = NewManager(schemaManager, cfg, logger, authorizer,
 			vectorRepo, modulesProvider, metrics, nil,
 			NewAutoSchemaManager(schemaManager, vectorRepo, cfg, logger, prometheus.NewPedanticRegistry()))

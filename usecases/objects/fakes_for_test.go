@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -471,9 +472,18 @@ func (p *fakeModulesProvider) ListObjectsAdditionalExtend(ctx context.Context,
 	return p.additionalExtend(ctx, in, moduleParams, "ObjectList")
 }
 
-func (p *fakeModulesProvider) UsingRef2Vec(moduleName string) bool {
-	args := p.Called(moduleName)
-	return args.Bool(0)
+func (p *fakeModulesProvider) RefVectorTargets(class *models.Class) []string {
+	var targets []string
+	if class.Vectorizer == "ref2vec-centroid" {
+		targets = append(targets, "")
+	}
+	for name, cfg := range class.VectorConfig {
+		vectorizer, _ := cfg.Vectorizer.(map[string]interface{})
+		if _, ok := vectorizer["ref2vec-centroid"]; ok && !modelsext.IsVectorIndexDropped(cfg) {
+			targets = append(targets, name)
+		}
+	}
+	return targets
 }
 
 func (p *fakeModulesProvider) UpdateVector(ctx context.Context, object *models.Object, class *models.Class,
