@@ -880,6 +880,60 @@ Es la pieza que deja fuera el prototipo. Sin ella, cada reapertura cuesta un re-
 
 Todo esto se mediría con una tirada de cierre y reapertura y otra con fallo a mitad del crecimiento.
 
+**Los arreglos en la rama de Rodrigo** (orden del usuario, 15:2x): «No subas los arreglos a feat/posting-edge-heal-consolidated: Rodrigo usa su cabeza (3446c2e9ad) y no debe cambiar a mitad de su barrido. Súbelos a una rama nueva, feat/posting-edge-heal-consolidated-fixes.»
+- Subidos a `feat/posting-edge-heal-consolidated-fixes`, en `4edbf1abbc`: los seis commits, rojo y arreglo de D2, de la reserva y del tope.
+- `feat/posting-edge-heal-consolidated` sigue en `3446c2e9ad`, en el remoto y en local: la rama local se devolvió a esa cabeza, sin perder nada, porque los commits viven en la rama nueva.
+
+## Diagnóstico: el escaneo de un posting en RAM dentro de la búsqueda del insert del control (pre-registro, escrito a las 15:28, antes de abrir los perfiles)
+
+**La orden** (15:2x): «pre-registra un diagnóstico del escaneo de un posting en RAM dentro de la búsqueda del insert del control: 74 µs por posting para unos 240 miembros parece mucho. Reparte ese tiempo con perfiles: distancia por código, estimador, montículo, asignaciones, cerrojos o franjas, y lo que salga. Dime cuánto sería posible bajarlo y qué CPU por vector daría. Sin cambiar código hasta que lo veamos.»
+
+**De dónde salen los 74 µs:** `searchNs` / `searchLoads` del control a 1M, 4 485 s / 60 724 143 postings.
+- `searchNs` es tiempo de pared, desde el reloj de `grow.go:2592` hasta `grow.go:2614`. Cubre `fetchedSearch.run` (`disk.go:493`) entero: el escaneo de los postings, la expansión por aristas, el montículo y el recálculo exacto de 64 vectores. Cubre también `planCodes`.
+- No cubre la asignación por el grafo de centroides (`assignTime`, 0.068 ms por insert), que va aparte.
+- Así que **los 74 µs son la búsqueda entera dividida por los postings, no solo el escaneo.** Parte del reparto es separar las dos cosas.
+
+**Los datos:**
+- los perfiles que ya tomó la medida 2 (`memedges-diag/m1m-control/`):
+  - CPU a 100 Hz, de todo el proceso;
+  - bloqueo, con `blockprofilerate` 100 000;
+  - cerrojos, con `mutexprofilefraction` 10;
+- la Mac estuvo quieta y el binario es `postingedge-mem-b.test`.
+- **No se corre nada nuevo y no se cambia código.**
+
+**Cómo se reparte** (*mío*):
+1. **La CPU de las búsquedas de los inserts:** `go tool pprof -focus` sobre `fetchedSearch.run` y `planCodes`. Se divide entre los inserts (980 000) y los postings cargados.
+   - Si la CPU es mucho menor que los 4 485 s de pared, la diferencia es espera: cerrojos y planificador. Se busca en los perfiles de bloqueo y de cerrojos.
+2. **Las casillas,** por nombre de función, con fichero y línea:
+   - **distancia por código:** el núcleo que puntúa el código de escaneo de cada miembro contra la consulta;
+   - **estimador:** prepararlo por consulta o por posting;
+   - **montículo:** `topK.push`, `siftUp` y `siftDown`;
+   - **expansión por aristas:** `collectEndpoints`, `rankPostings`, la lectura de listas de RAM y la selección del lote;
+   - **recálculo exacto:** pread, descodificación y distancia en `float32`;
+   - **asignaciones y GC:** `mallocgc`, `memclr`, `growslice` y los trabajadores del GC, como parte de la CPU del proceso;
+   - **cerrojos y franjas:** `sync.*` y semáforos del runtime, en CPU; en espera, de los otros perfiles;
+   - **lo demás**, por nombre.
+3. **La cuenta por miembro:** la CPU de la distancia por código, entre los miembros puntuados (unos 62 postings × 240 miembros por insert, o el contador si el perfil lo da), frente a lo que cuesta en teoría un código de 25 palabras a 1 536d.
+
+**Cuánto se podría bajar y qué CPU por vector daría** (*mío*):
+- Para cada casilla se da lo que sobra sin cambiar el resultado: las mismas cargas y las mismas listas. Por ejemplo, asignaciones evitables, montículo sobredimensionado o esperas.
+- Para la distancia por código, se da el mínimo razonable: lo que mide un núcleo así en esta máquina.
+- **La CPU por vector resultante:** los 5.26 ms del control, menos lo que se quite de la búsqueda.
+
+**Lo que espero** (*mío*, antes de mirar):
+- **El escaneo por código de los miembros:** entre el 25 % y el 45 % de la búsqueda.
+- **El recálculo exacto:** un 5–10 %; 64 lecturas por insert ya medidas en 0.3 ms.
+- **La expansión por aristas, con el montículo:** un 15–30 %.
+- **Asignaciones y GC:** un 10–20 %.
+- **Las esperas:** menos del 15 % de la pared.
+- **Un escaneo ideal:** unos 240 × 15–30 ns, es decir, unos 4–7 µs por posting más 1–2 µs fijos, unas 8–10 veces menos que los 74 µs.
+- **Lo que creo realista sin cambiar el resultado:** bajar la búsqueda a la mitad, que llevaría la CPU por vector de 5.26 a unos 3 ms.
+
+**Cómo lo leo:**
+- Se dan las casillas y las cuentas.
+- Si una casilla se lleva más del 30 % sin ser la distancia por código, es la primera candidata.
+- No se cambia código hasta que el usuario lo vea.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
