@@ -1886,6 +1886,102 @@ Informe del subagente: `memedges-diag/agent-report-switch.md`. La rama es `feat/
   - Va con su test rojo, una comprobación con puntero débil de que un bloque soltado deja de ser alcanzable, y con su arreglo. Después se repite esta medida, avisando antes.
 - **El resto, en filas, va como la base:** el QPS en caliente queda un 10–25 % por debajo de la base con 96, y el frío algo mejor. Son índices distintos, así que solo vale como orden de magnitud.
 
+## Órdenes del usuario para la noche y el fin de semana (20:4x; anotadas a las 20:52)
+
+**Las órdenes, en su orden:**
+1. «La retención del heap tras el cambio de modo, como la llevas: reprodúcela a la escala que haga falta, con su test rojo y el arreglo. Después repite el cambio a 1M.»
+2. «Leer las filas de lsmkv en su sitio: aparcado. Toca lsmkv, que es compartido, y queda por detrás de indexar en RAM y cambiar a filas. Anótalo como decisión pendiente para más adelante.»
+3. Pre-registrar para el fin de semana las medidas a 10M × 768d (abajo).
+4. «Cuando la retención esté arreglada, prepara para Rodrigo una rama nueva con el modo RAM, el volcado, el cambio de modo y efConstruction 96, con su documento de entrega como el anterior. Súbela sin PR y dime el commit. La rama de Rodrigo actual no se toca.»
+
+**Las condiciones de la Mac:**
+- «La Mac queda libre desde ahora y durante el fin de semana. Puedes lanzar las corridas de 10M pre-registradas en cuanto esté arreglada y verificada la retención del heap tras el cambio de modo, y comprobado el disco.»
+- «Si la retención no está arreglada a las 22:00, lanza igualmente las de 10M con el binario actual y anota que el heap después del cambio puede estar inflado por ese defecto. El resto de la medida sigue valiendo.»
+- «Usa la Mac sin la espera de inactividad. Si detectas uso del teclado o del ratón, anótalo como ruido. Antes de cada corrida, deja en el informe su hora de salida y cuánto calculas que dura. Al acabar todo, un resumen corto con una sola tabla.»
+
+**Decisión pendiente para más adelante:** leer las filas de lsmkv en su sitio queda aparcado. Toca lsmkv, que es compartido, y va por detrás de indexar en RAM y cambiar a filas. La propuesta de arriba se queda como está.
+
+### La retención tras el cambio: dónde está (20:52)
+
+Informe del subagente: `memedges-diag/agent-report-switch-heap.md`.
+
+**No se reproduce por debajo de 1M:**
+- **Los tests del paquete,** con punteros débiles a `memEdges`, a sus huecos y a cada bloque con sus arrays, tras dos GC, no encuentran nada retenido en ningún caso:
+  - tras un cambio;
+  - tras un cambio con cuatro goroutines buscando sin parar;
+  - tras un cierre;
+  - tras un cierre y un reabrir.
+  - Quedan como tests (`082fd77cf3`). Pasan, así que no son rojos.
+- **En el arnés:**
+
+| tirada | bloques retenidos | liberado | bajada del heap |
+|---|---:|---:|---:|
+| 150k | 0 de 603 | 56.4 MB | 58.8 MB |
+| 400k | 0 de 1 672 | 142.4 MB | 50.0 MB |
+
+  - A 400k la diferencia se explica: unos 97 MB son lo que el volcado final escribe en las memtables de lsmkv (estado del almacén hasta un vaciado, no una fuga) y 12 MB son filas de aristas leídas después del cambio que siguen vivas.
+  - **A 1M el volcado final no escribió nada,** así que los 234 MB tienen otra causa.
+- **Una pega del método de la medida a 1M:** el heap «en RAM» (566.1 MB) se tomó antes de los puntos y el frío de A, unos 60 s antes del cambio. Si el heap creció en ese rato, la medida se lo achaca al cambio.
+
+**El paso siguiente, «a la escala que haga falta»:** repetir el cambio a 1M con el binario m9 (`082fd77cf3`, el código de m8 más los tests). Toma un perfil de heap en uso, tras dos GC, en cuatro puntos (asentado, justo antes del cambio, tras el cambio y en filas), y cuenta los bloques que sobreviven. Con eso sale el test rojo y el arreglo.
+
+**Sale a las 20:53; calculo unos 11–12 minutos** (`m1m-switch2`).
+
+### Las medidas del fin de semana a 10M × 768d (pre-registro, escrito a las 20:52, antes de preparar nada)
+
+**La orden:** «Pre-registra para el fin de semana, a 10M × 768d (wiki-dpr), con efConstruction 96 y una corrida cada vez:
+- a) RAM con bloques y volcado, cambiando a filas al acabar. Da asentado; heap en RAM y después del cambio, y huella máxima; bytes escritos por el volcado; calidad y latencia en RAM y en filas; reabrir tras un cierre ordenado.
+- b) Matar el proceso a mitad de la carga y seguir: tiempo de reparación.
+- c) HFresh a 10M con el mismo arnés.
+- d) Si queda tiempo, la base en filas con efConstruction 96.
+
+Comprueba antes que hay disco suficiente y dime cuánto calculas que dura cada una.»
+
+**El conjunto:** `~/Documents/datasets/wikidpr-10m-e5*`, el wiki-dpr e5 de 10M × 768d ya normalizado, con 1 000 consultas y sus 100 vecinos exactos por producto interno. Es el de las noches de 10M de noviembre. Se lee y no se toca.
+
+**Las corridas, una cada vez, en este orden:**
+- **a)** el arnés en RAM (`m1m-run.sh`) a 10M, con `PE_EFC=96`. En un mismo proceso:
+  1. crecer en RAM con volcado de fondo (5 %, 60 s);
+  2. asentar;
+  3. heap con su reparto, puntos y frío en RAM;
+  4. cierre ordenado y reabrir (B), con las respuestas a ef 160 antes y después;
+  5. el cambio a filas, con heap, puntos y frío en filas.
+  - (*mío*: B y el cambio se hacen en el mismo proceso, uno detrás de otro.)
+- **b)** la misma invocación, matada con SIGKILL a los 5 000 000 de vectores, y un segundo proceso que abre, repara y sigue hasta 10M. Se dan el tiempo de abrir, los vectores reparados, el tiempo de repararlos, el total y la calidad final.
+- **c)** HFresh a 10M con su arnés del heap: la configuración de la noche y la misma invocación que a 1M.
+- **d)** si queda tiempo, la base congelada en filas con `PE_EFC=96`, con su arnés del heap.
+
+**El disco** (*mío*; lo confirma el subagente antes de lanzar, con los tamaños de 1M):
+- quedan 79 GB libres en el contenedor (Data y v40bench son el mismo);
+- la caché de compilación de Go ocupa 19 GB y se puede borrar con el permiso de siempre, entre corridas;
+- **a 10M × 768d** el fichero de vectores exactos ocupa unos 31 GB, más las filas (unos 2–4 GB) y el volcado. Con una pasada de reordenación, que escribe una segunda generación de vectores, el pico puede llegar a unos 65 GB;
+- **HFresh** ocupa lo que diga su índice a 1M por 10, que se mide antes;
+- **cada índice se borra al acabar su corrida.**
+- Si el pico de alguna no cabe, no se lanza y se dice.
+
+**Lo que calculo que dura cada una** (*mío*, a partir de 1M):
+
+| corrida | cálculo | duración |
+|---|---|---:|
+| a) | a 1M, 2.8 ms por vector con 5.8 núcleos (476 s). A 10M, las cargas por insert crecen (×1.83 de 30k a 1M) y el código de escaneo se reduce a la mitad a 768d: unos 3–4.5 ms por vector, es decir 1.5–2.2 h de crecimiento; más puntos, frío, B y cambio, 30–40 min | **2–3 h** |
+| b) | como a), más el abrir y la reparación (unos minutos) | **2–3 h** |
+| c) | a 1M, 215 s de carga y 267 s de puntos. A 10M, de 10 a 15 veces la carga y puntos más lentos | **1.5–2.5 h** |
+| d) | a 1M, 1 161 s. A 10M, 10 veces más inserts con más cargas por insert: unos 9–12 ms por vector con 6.3 núcleos | **4–5.5 h** |
+
+**Lo que espero** (*mío*):
+- **a)**
+  - asentado de 1.5–2.2 h;
+  - heap en RAM de unos 4.2 GB (la extrapolación de 1M) y de 1.5–2 GB tras el cambio;
+  - el volcado escribe unos 15–25 GB durante la carga;
+  - respuestas idénticas en B y en el cambio;
+  - calidad dentro de lo que la base dio a 10M en noviembre.
+- **b)** unos 50 000–100 000 vectores reparados (lo llegado desde el último volcado de su posting), en 0.5–2 min.
+- **c)** asentado de 40–60 min y heap de unos 415 MB, la cifra conocida.
+
+**Cómo se lee** (*mío*):
+- se dan las cifras, sin veredicto;
+- un fallo de las reglas pre-registradas (una respuesta distinta en B o en el cambio, o un vector perdido en b) es un defecto, con su test rojo.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
