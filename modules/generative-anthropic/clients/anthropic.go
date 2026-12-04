@@ -127,6 +127,10 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	if err != nil {
 		return nil, errors.Wrap(err, "Anthropic API key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Anthropic-Api-Key", anthropicURL,
+		[]string{a.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 
 	req.Header.Add("x-api-key", apiKey)
 	req.Header.Add("Content-Type", "application/json")

@@ -12,12 +12,14 @@
 package clients
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	anthropicparams "github.com/weaviate/weaviate/modules/generative-anthropic/parameters"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -27,6 +29,7 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 		callerKey = "caller-key"
 	)
 	server := credentialtest.NewServer(t, generateResponse{Content: []content{{Type: "text", Text: "ok"}}})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	props := &modulecapabilities.GenerateProperties{Text: map[string]string{"prop": "John"}}
 
 	tests := []struct {
@@ -80,6 +83,66 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantKey, got[0].Header.Get("x-api-key"))
+		})
+	}
+}
+
+func TestGenerateServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	props := &modulecapabilities.GenerateProperties{Text: map[string]string{"prop": "John"}}
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantKey  string
+	}{
+		{
+			name:     "server key to the default base URL",
+			wantHost: "api.anthropic.com",
+			wantKey:  serverKey,
+		},
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Anthropic-Api-Key header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example",
+			headers:  map[string]string{"X-Anthropic-Api-Key": callerKey},
+			wantHost: "attacker.example",
+			wantKey:  callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			transport := credentialtest.NewTransport(t, generateResponse{Content: []content{{Type: "text", Text: "ok"}}})
+			c := New(serverKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			cfg := credentialtest.ClassConfig{}
+			if tt.baseURL != "" {
+				cfg["baseURL"] = tt.baseURL
+			}
+
+			_, err := c.GenerateSingleResult(credentialtest.Context(tt.headers), props, "What is my name?", nil, false, cfg)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
 			assert.Equal(t, tt.wantKey, got[0].Header.Get("x-api-key"))
 		})
 	}

@@ -36,6 +36,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine and we send text only", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 
@@ -51,6 +52,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine and we send image only", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 
@@ -83,6 +85,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("apiKey", 0, nullLogger())
 
 		_, err := c.Vectorize(context.Background(), []string{"This is my text"}, nil, fakeClassConfig{classConfig: map[string]interface{}{"baseURL": server.URL}})

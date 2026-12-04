@@ -98,6 +98,10 @@ func (c *client) doGenerate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	if err != nil {
 		return nil, errors.Wrap(err, "api key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(key, "X-Deepseek-Api-Key", endpoint,
+		[]string{c.apiKey}, config.DefaultDeepSeekBaseURL); err != nil {
+		return nil, err
+	}
 
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", key))
 	req.Header.Set("Content-Type", "application/json")

@@ -106,6 +106,7 @@ func (c *Client[T]) Vectorize(ctx context.Context, input []string, query bool, d
 
 	req.Header.Set("Authorization", token)
 	req.Header.Add("X-Weaviate-Cluster-Url", clusterURL)
+	req.Header.Set("Content-Type", "application/json")
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {

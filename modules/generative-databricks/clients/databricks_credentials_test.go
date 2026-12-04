@@ -12,6 +12,7 @@
 package clients
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	databricksparams "github.com/weaviate/weaviate/modules/generative-databricks/parameters"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -29,6 +31,7 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 		classEndpoint = "https://dbc-0000.cloud.databricks.com/serving-endpoints/chat/invocations"
 	)
 	server := credentialtest.NewServer(t, generateResponse{Choices: []choice{{Text: "ok"}}})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	props := &modulecapabilities.GenerateProperties{Text: map[string]string{"prop": "John"}}
 	serverEndpoint := server.URL + "/serving-endpoints/chat/invocations"
 
@@ -88,6 +91,61 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 			require.Len(t, got, 1)
 			assert.Equal(t, "Bearer "+tt.wantToken, got[0].Header.Get("Authorization"))
 			assert.Equal(t, "/serving-endpoints/chat/invocations", got[0].URL.Path)
+		})
+	}
+}
+
+func TestGenerateServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	props := &modulecapabilities.GenerateProperties{Text: map[string]string{"prop": "John"}}
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantAuth string
+	}{
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example/serving-endpoints/chat/invocations",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Databricks-Token header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example/serving-endpoints/chat/invocations",
+			headers:  map[string]string{"X-Databricks-Token": callerKey},
+			wantHost: "attacker.example",
+			wantAuth: "Bearer " + callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			transport := credentialtest.NewTransport(t, generateResponse{Choices: []choice{{Text: "ok"}}})
+			c := New(serverKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			cfg := credentialtest.ClassConfig{}
+			if tt.baseURL != "" {
+				cfg["endpoint"] = tt.baseURL
+			}
+
+			_, err := c.GenerateSingleResult(credentialtest.Context(tt.headers), props, "What is my name?", nil, false, cfg)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 		})
 	}
 }

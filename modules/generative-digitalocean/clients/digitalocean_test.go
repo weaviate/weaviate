@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	digitaloceanparams "github.com/weaviate/weaviate/modules/generative-digitalocean/parameters"
 	"github.com/weaviate/weaviate/usecases/build"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -257,6 +258,7 @@ func TestGenerateRequest(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &gotPayload))
 				w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			params := tt.params
@@ -302,6 +304,7 @@ func TestGenerateUserAgent(t *testing.T) {
 				gotUserAgent = r.Header.Get("User-Agent")
 				w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("key", time.Minute, nullLogger())

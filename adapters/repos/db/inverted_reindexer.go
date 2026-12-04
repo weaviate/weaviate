@@ -37,6 +37,23 @@ type ShardInvertedReindexTask interface {
 	ObjectsIterator(shard ShardLike) objectsIterator
 }
 
+// classScopedReindexTask is a task that reindexes no shard of a class it does not name.
+type classScopedReindexTask interface {
+	appliesToClass(className string) bool
+}
+
+// reindexTasksFor is the tasks that may reindex a shard of className, known before the shard is pinned, which loads it.
+func reindexTasksFor(tasks map[string]ShardInvertedReindexTask, className string) map[string]ShardInvertedReindexTask {
+	applicable := make(map[string]ShardInvertedReindexTask, len(tasks))
+	for name, task := range tasks {
+		if scoped, ok := task.(classScopedReindexTask); ok && !scoped.appliesToClass(className) {
+			continue
+		}
+		applicable[name] = task
+	}
+	return applicable
+}
+
 type objectsIterator func(ctx context.Context, fn func(object *storobj.Object) error) error
 
 type ReindexableProperty struct {

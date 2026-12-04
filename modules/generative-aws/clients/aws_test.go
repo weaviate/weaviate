@@ -14,6 +14,7 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +25,10 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	awsparams "github.com/weaviate/weaviate/modules/generative-aws/parameters"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -160,4 +164,62 @@ func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func ptString(in string) *string {
 	return &in
+}
+
+func TestGenerateRefusesInvalidRegion(t *testing.T) {
+	headerCredentials := map[string]string{"X-Aws-Access-Key": "caller-access", "X-Aws-Secret-Key": "caller-secret"}
+	tests := []struct {
+		name            string
+		envCredentials  bool
+		headers         map[string]string
+		region          string
+		options         any
+		wantRefused     bool
+		wantRequestSent bool
+	}{
+		{
+			name:        "header credentials with an invalid stored region",
+			headers:     headerCredentials,
+			region:      "attacker.example/",
+			wantRefused: true,
+		},
+		{
+			name:            "env credentials with a valid stored region",
+			envCredentials:  true,
+			region:          "us-east-1",
+			wantRequestSent: true,
+		},
+		{
+			name:           "query-time region option overrides a valid stored region",
+			envCredentials: true,
+			region:         "us-east-1",
+			options:        awsparams.Params{Region: "attacker.example/"},
+			wantRefused:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := credentialtest.NewServer(t, sagemakerGenerateResponse{
+				Generations: []Generation{{Id: "1", Text: "John"}},
+			})
+			c := New("", "", "", 0, nullLogger())
+			if tt.envCredentials {
+				c = New("server-access", "server-secret", "", 0, nullLogger())
+			}
+			c.httpClient = server.Client()
+			c.buildSagemakerUrlFn = func(service, region, endpoint string) string { return server.URL }
+			cfg := credentialtest.ClassConfig{"service": "sagemaker", "region": tt.region, "endpoint": "e"}
+
+			_, err := c.Generate(credentialtest.Context(tt.headers), cfg, "What is my name?", nil, tt.options, false)
+
+			var precondition enterrors.ErrModulePrecondition
+			assert.Equal(t, tt.wantRefused, errors.As(err, &precondition), "err: %v", err)
+			if tt.wantRequestSent {
+				require.NoError(t, err)
+				assert.Len(t, server.Requests(), 1)
+			} else {
+				assert.Empty(t, server.Requests(), "no request may leave Weaviate")
+			}
+		})
+	}
 }
