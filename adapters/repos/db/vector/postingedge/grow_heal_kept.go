@@ -323,8 +323,8 @@ func (h *growHeal) takeBlock() *healBlock {
 
 // poolBytes counts the heap of the largest buffers of the blocks the healing
 // keeps for the next ones (blockFree): their exact vectors, codes, members
-// and lists. It never shrinks: a block keeps the room the largest crossing it
-// held took.
+// and lists. It never shrinks while the backlog lasts: a block keeps the room
+// the largest crossing it held took (letGoOfBlocks).
 func (h *growHeal) poolBytes() (blocks int, bytes int64) {
 	h.blockMu.Lock()
 	defer h.blockMu.Unlock()
@@ -334,6 +334,32 @@ func (h *growHeal) poolBytes() (blocks int, bytes int64) {
 			8*cap(b.work) + 8*cap(b.dep) + 16*cap(b.est) + 24*cap(b.estVec) + 4*cap(b.voteArena) + 4*cap(b.distBuf))
 	}
 	return len(h.blockFree), bytes
+}
+
+// letGoOfBlocks lets go of the blocks kept for the next ones, with their
+// buffers, once the backlog is empty: no vector is recent, and nothing is
+// left to cross for those that were, no completion waiting or in flight and
+// no block in flight (the user's order of 4 December). While recent vectors
+// wait the blocks are kept: the buffers of the largest crossing a block held
+// stay with it, which after the healing of an index in memory that opened,
+// where every vector is recent, came to 5.99 GB at 1M. Only blocks done are
+// kept, so none that a block in flight uses is let go; whichever comes next
+// takes a new block. The last block done of a backlog lets go of the pool,
+// itself with it. The caller holds nothing of the index.
+func (h *growHeal) letGoOfBlocks() {
+	if h.recentN.Load() != 0 {
+		return
+	}
+	h.pickMu.Lock()
+	idle := len(h.completions) == 0 && len(h.completing) == 0 && len(h.busy) == 0
+	h.pickMu.Unlock()
+	if !idle {
+		return
+	}
+	h.blockMu.Lock()
+	defer h.blockMu.Unlock()
+	clear(h.blockFree)
+	h.blockFree = nil
 }
 
 // putBlock keeps a block, with its buffers, for the next one.

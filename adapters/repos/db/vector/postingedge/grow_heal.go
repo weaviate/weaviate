@@ -603,8 +603,12 @@ type growHeal struct {
 	arrivals sync.Pool // *healArrival
 	// blockFree has the blocks done, with their buffers, for the next ones
 	// (takeBlock, putBlock): a sync.Pool would lose them to the collector.
+	// They are let go once the backlog is empty (letGoOfBlocks).
 	blockMu   sync.Mutex
 	blockFree []*healBlock
+	// recentN is how many vectors are recent (len(recents)), set by whoever
+	// changes recents, for those that read it holding nothing of the index.
+	recentN atomic.Int64
 
 	// kept has, by posting, the members the healing keeps in memory
 	// (grow_heal_kept.go), and keptMu guards it: the workers fill it next to
@@ -760,6 +764,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 func (h *growHeal) openEnd() {
 	g := h.g
 	h.holders.grow(len(h.state))
+	h.recentN.Store(int64(len(h.recents)))
 	for _, retired := range g.retired {
 		if !retired {
 			h.live++
@@ -1208,6 +1213,7 @@ func (h *growHeal) cameIn(p, docID uint32, now int64, edges []uint32) {
 		h.estBytes -= old.estBytes
 	}
 	h.recents[docID] = &healRecent{at: now, left: slices.Clone(edges), since: hp.change}
+	h.recentN.Store(int64(len(h.recents)))
 }
 
 // heal makes a recent vector old, with the given holes in its list: its bit
@@ -1232,6 +1238,7 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 		// Its deposit, out of the index by member.
 		h.holders.set(docID, r, nil)
 		delete(h.recents, docID)
+		h.recentN.Store(int64(len(h.recents)))
 		if len(h.recents) == 0 {
 			h.holders.letGo()
 		}
@@ -1551,6 +1558,7 @@ func (h *growHeal) mergedIn(target uint32, moved []uint64, now int64) int {
 		h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change, keeps: true}
 		requeued++
 	}
+	h.recentN.Store(int64(len(h.recents)))
 	if requeued > 0 && (oldest == 0 || now < oldest) {
 		oldest = now
 	}
