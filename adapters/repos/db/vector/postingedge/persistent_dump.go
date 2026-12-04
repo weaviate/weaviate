@@ -92,7 +92,12 @@ func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 		defer close(done)
 		tick := time.NewTicker(min(dumpCheckEvery, every))
 		defer tick.Stop()
-		last, insertedAt := time.Now(), -1
+		// insertedAt is the count of inserts of the index (growStats.Inserted,
+		// since it opened or was built) at the last dump: 0 for an index this
+		// loop has not seen yet, so that every insert since it opened counts,
+		// those before the first look too.
+		last, insertedAt := time.Now(), 0
+		var seen *growIndex
 		for {
 			select {
 			case <-ctx.Done():
@@ -104,8 +109,8 @@ func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 			due := false
 			if g != nil {
 				inserted := g.stats.Inserted
-				if insertedAt < 0 {
-					insertedAt = inserted
+				if g != seen {
+					seen, insertedAt = g, 0
 				}
 				due = g.mem.dirtyN > 0 && (time.Since(last) >= every ||
 					float64(inserted-insertedAt) >= share*float64(max(g.meta.Live, 1)))
