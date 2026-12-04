@@ -1583,6 +1583,14 @@ Informe del subagente: `memedges-diag/agent-report-phase6.md`. Su diseño del ca
 
 Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo llevaban.
 
+**Decisiones del usuario** (18:4x, anotadas a las 18:48, con la base con 160 en marcha):
+- **La regla del volcado:** «déjala en el 5 % y hazla configurable (porcentaje de inserts y segundos), con el 5 % por defecto. Se revisa con la medida a 10M, dando los bytes escritos durante la carga y el tiempo de reparar tras matar el proceso.»
+  - El código ya tiene los dos mandos dentro (`dumpShare` y `dumpEvery`).
+  - Se exponen en la configuración del índice, y en variables de entorno del servidor como `POSTINGEDGE_HEAL_WORKERS`, con 5 % y 60 s por defecto. Lo escribe el subagente cuando no corra ninguna medida, junto con el cambio de modo.
+  - **Pendiente para la medida a 10M:** los bytes escritos por el volcado durante la carga y el tiempo de reparar tras matar el proceso.
+- **El cambio de modo:** «Al pre-registrar el cambio de modo, anota que el formato 3 impide volver a un binario anterior. Es una decisión de producto para cuando lo integremos, no para este prototipo.» Se anota en su pre-registro.
+- «Sigue con la cola tal como está.»
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
