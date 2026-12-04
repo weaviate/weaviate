@@ -53,6 +53,11 @@ type persistentMemHeap struct {
 	// largest buffers (growHeal.poolBytes).
 	PoolBlocks int   `json:"poolBlocks"`
 	PoolBytes  int64 `json:"poolBytes"`
+	// What waits of the rows of an index in rows (one switched from memory
+	// too): the changes, and their heap as the index estimates it
+	// (pendingHeap).
+	PendingMembers int64 `json:"pendingMembers"`
+	PendingBytes   int64 `json:"pendingBytesEstimated"`
 	// What the index read: of its store (lsmkv), and exact vectors from
 	// their file, since it opened.
 	StoreReads     int64 `json:"storeReads"`
@@ -101,6 +106,9 @@ func (p *Persistent) memHeap() persistentMemHeap {
 		h.KeptBytes = s.KeptBytes
 		h.DepositIndexBytes, h.DepositIndexEntries = s.DepositIndexBytes, s.DepositIndexEntries
 		h.PoolBlocks, h.PoolBytes = heal.poolBytes()
+	}
+	if g.pending != nil {
+		h.PendingMembers, h.PendingBytes = g.pendingMembers, g.pendingHeap()
 	}
 	h.StoreReads, h.StoreReadBytes = g.storeReadN.Load(), g.storeReadBytes.Load()
 	h.VectorReads = g.vectorReads.Load()

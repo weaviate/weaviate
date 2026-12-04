@@ -388,6 +388,9 @@ type PersistentConfig struct {
 	// cycle of TombstoneCallbacks, and not once every few minutes: for the
 	// tests, which run the cycles themselves.
 	centroidsEveryCycle bool
+	// switchHook, in the tests, is called at every step of a switch to rows
+	// (persistent_switch.go): waited, dumped, synced and turned.
+	switchHook func(step string) error
 	// baseHook, in the tests, is called at every point of the build of the
 	// base and of what follows it, with what has just happened.
 	baseHook func(point string) error

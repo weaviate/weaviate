@@ -104,12 +104,29 @@ import (
 // What checks an index, compares it with its twin in memory or writes a copy
 // of it laid out again is with the tests (grow_check_test.go).
 
+// growRowsVersions are the versions of an index in rows this reader opens:
+// version 1, and version 3, switched from memory. A reader of before read
+// version 1 alone, which the tests set here to be it.
+var growRowsVersions = []int{growFormatVersion, growFormatRowsDumped}
+
 const (
 	growFormatVersion = 1
 	// growFormatMemEdges is the version of an index whose edges are in memory
 	// alone (growMeta.MemEdges, grow_mem.go): a reader of version 1 refuses it,
 	// rather than find no list of edges where it looks for one.
 	growFormatMemEdges = 2
+	// growFormatRowsDumped is the version of an index in rows that was in
+	// memory and switched (grow_switch.go): its rows are those of version 1,
+	// next to the members, and its values of distances may be the ones the
+	// dump wrote, with the owner hash and the tags after the distances
+	// (growDecodeDists). A reader of version 1 refuses it at open, rather than
+	// fail on such a value at the first insert.
+	//
+	// The user's note (4 December): format 3 means an older binary cannot
+	// open the index. That is a product decision for integration, not for
+	// this prototype.
+	growFormatRowsDumped = 3
+
 	growBucketPostings = "postingedge_grow_postings"
 	growBucketMap      = "postingedge_grow_map"
 	growBucketRouting  = "postingedge_grow_routing"
@@ -424,6 +441,11 @@ type growIndex struct {
 	names  func(bucket string) string
 	// opened has the names of the buckets the index opened in its store.
 	opened []string
+	// makeOptions and commonOptions are the options its buckets were opened
+	// with (openStore): a bucket opened later, the one of what waits of an
+	// index switched to rows (grow_switch.go), takes them too.
+	makeOptions   lsmkv.MakeBucketOptions
+	commonOptions []lsmkv.BucketOption
 	// journal, when the index keeps one, takes every write of the index
 	// before its buckets and its files do (grow_journal.go). graphMarked
 	// tells that the mark of a graph that changed is on disk, and recovered
@@ -1294,6 +1316,7 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 		}
 	}
 	g.lsm = store
+	g.makeOptions, g.commonOptions = makeOptions, common
 	// If a bucket fails to open, a store of its own is closed, and of one
 	// that was given the buckets opened so far.
 	failed := func(err error) error {
@@ -1301,16 +1324,7 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 		return err
 	}
 	open := func(bucket string, options []lsmkv.BucketOption) error {
-		name := g.bucketName(bucket)
-		if g.shared && store.Bucket(name) != nil {
-			// The store would hand it back as whoever opened it left it.
-			return errors.Errorf("the bucket %s is open in the store already", name)
-		}
-		if err := store.CreateOrLoadBucket(ctx, name, options...); err != nil {
-			return errors.Wrapf(err, "open the bucket %s", name)
-		}
-		g.opened = append(g.opened, name)
-		return nil
+		return g.openBucket(ctx, bucket, options)
 	}
 
 	postingOptions := append([]lsmkv.BucketOption{lsmkv.WithShouldSkipKeyFunction(g.skipKey)}, common...)
@@ -1370,6 +1384,21 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 		g.pending = make(map[uint32]*growPending)
 		g.edgeStore = growRows{g}
 	}
+	return nil
+}
+
+// openBucket opens a bucket of the index in its store, with the given
+// options, and counts it among those the index closes.
+func (g *growIndex) openBucket(ctx context.Context, bucket string, options []lsmkv.BucketOption) error {
+	name := g.bucketName(bucket)
+	if g.shared && g.lsm.Bucket(name) != nil {
+		// The store would hand it back as whoever opened it left it.
+		return errors.Errorf("the bucket %s is open in the store already", name)
+	}
+	if err := g.lsm.CreateOrLoadBucket(ctx, name, options...); err != nil {
+		return errors.Wrapf(err, "open the bucket %s", name)
+	}
+	g.opened = append(g.opened, name)
 	return nil
 }
 
@@ -1487,8 +1516,11 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	case meta.MemEdges && meta.Version != growFormatMemEdges:
 		return nil, errors.Errorf("edges in memory with format version %d, this reader reads them in %d", meta.Version,
 			growFormatMemEdges)
-	case !meta.MemEdges && meta.Version != growFormatVersion:
-		return nil, errors.Errorf("format version %d, this reader reads %d", meta.Version, growFormatVersion)
+	case !meta.MemEdges && !slices.Contains(growRowsVersions, meta.Version):
+		return nil, errors.Errorf("format version %d, this reader reads %v", meta.Version, growRowsVersions)
+	case meta.Version == growFormatRowsDumped && (meta.Consolidate == 0 || !meta.RowsWithMembers):
+		return nil, errors.Errorf("format version %d is of rows next to the members, the meta says consolidate %d and "+
+			"rows with members %t", meta.Version, meta.Consolidate, meta.RowsWithMembers)
 	case meta.MemEdges && meta.Neighbors > memDegree:
 		return nil, errors.Errorf("%d neighbors: a list of edges in memory holds %d", meta.Neighbors, memDegree)
 	case meta.MemEdges && opts.noCodes:

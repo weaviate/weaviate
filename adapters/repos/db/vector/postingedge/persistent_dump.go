@@ -40,14 +40,7 @@ func (p *Persistent) dumpable() *growIndex {
 func (p *Persistent) dumpOnce(ctx context.Context, g *growIndex) error {
 	g.dumpMu.Lock()
 	defer g.dumpMu.Unlock()
-	_, _, err := g.dumpRound(ctx, func(fn func() error) error {
-		p.mu.RLock()
-		defer p.mu.RUnlock()
-		if p.dumpable() != g {
-			return errDumpStopped
-		}
-		return fn()
-	})
+	_, _, err := p.dumpRoundOf(ctx, g)
 	return err
 }
 
