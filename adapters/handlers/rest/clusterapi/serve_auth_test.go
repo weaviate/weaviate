@@ -22,6 +22,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/usecases/cluster"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/schema"
 )
 
@@ -57,7 +58,7 @@ func Test_addClusterHandlerMiddleware_BasicAuth(t *testing.T) {
 	})
 	authDisabled := NewBasicAuthHandler(cluster.AuthConfig{})
 	authSendOnly := NewBasicAuthHandler(cluster.AuthConfig{
-		BasicAuth: cluster.BasicAuth{Username: user, Password: pass, SendOnly: true},
+		BasicAuth: cluster.BasicAuth{Username: user, Password: pass, SendOnly: runtime.NewDynamicValue(true)},
 	})
 
 	cases := []struct {
@@ -181,4 +182,24 @@ func Test_addClusterHandlerMiddleware_BasicAuth(t *testing.T) {
 			assert.Equal(t, tc.wantNextCalled, probe.called)
 		})
 	}
+
+	t.Run("send only switched off at runtime then on again", func(t *testing.T) {
+		sendOnly := runtime.NewDynamicValue(true)
+		h := addClusterHandlerMiddleware(makeNext(&nextProbe{}), appState, NewBasicAuthHandler(cluster.AuthConfig{
+			BasicAuth: cluster.BasicAuth{Username: user, Password: pass, SendOnly: sendOnly},
+		}))
+		joinWithoutCreds := func() int {
+			req, err := http.NewRequest(http.MethodPost, "/v1/cluster/join", strings.NewReader(""))
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Code
+		}
+
+		assert.Equal(t, http.StatusBadRequest, joinWithoutCreds())
+		require.NoError(t, sendOnly.SetValue(false))
+		assert.Equal(t, http.StatusUnauthorized, joinWithoutCreds())
+		require.NoError(t, sendOnly.SetValue(true))
+		assert.Equal(t, http.StatusBadRequest, joinWithoutCreds())
+	})
 }

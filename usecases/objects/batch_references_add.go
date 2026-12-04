@@ -37,6 +37,22 @@ import (
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
+// classAndShard is a comparable (collection, tenant) key. Both parts are
+// client-controlled, so a joined string key would be ambiguous.
+type classAndShard struct {
+	Class string
+	Shard string
+}
+
+func sortedClassShards(set map[classAndShard]struct{}) []classAndShard {
+	return slices.SortedFunc(maps.Keys(set), func(a, b classAndShard) int {
+		if c := strings.Compare(a.Class, b.Class); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Shard, b.Shard)
+	})
+}
+
 // AddReferences Class Instances in batch to the connected DB
 func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Principal,
 	refs []*models.BatchReference, repl *additional.ReplicationProperties,
@@ -63,18 +79,14 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	uniqueClass := map[string]struct{}{}
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
 	for idx := range batchReferences {
 		if batchReferences[idx].Err != nil {
 			continue
 		}
 		class := batchReferences[idx].From.Class.String()
 		uniqueClass[class] = struct{}{}
-		uniqueClassShard[class+"#"+batchReferences[idx].Tenant] = classAndShard{Class: class, Shard: batchReferences[idx].Tenant}
+		uniqueClassShard[classAndShard{Class: class, Shard: batchReferences[idx].Tenant}] = struct{}{}
 	}
 
 	allClasses := make([]string, 0, len(uniqueClass))
@@ -95,8 +107,7 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	pathsByClass := map[string][]string{}
-	for _, key := range slices.Sorted(maps.Keys(uniqueClassShard)) {
-		val := uniqueClassShard[key]
+	for _, val := range sortedClassShards(uniqueClassShard) {
 		pathsByClass[val.Class] = append(pathsByClass[val.Class], authorization.ShardsData(val.Class, val.Shard)...)
 	}
 
@@ -121,11 +132,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		return nil, err
 	}
 
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
 	qualifiedTargets := make([]string, len(refs))
 	authorizedTargetTenants := make([]string, len(refs))
 	// A ref whose target skips the multi-tenancy check below would otherwise leave
@@ -169,7 +176,7 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 				continue
 			}
 			for _, targetClass := range targetClasses {
-				uniqueClassShard[targetClass+"#"] = classAndShard{Class: targetClass}
+				uniqueClassShard[classAndShard{Class: targetClass}] = struct{}{}
 			}
 			continue
 		}
@@ -189,13 +196,12 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 			}
 		}
 		authorizedTargetTenants[i] = targetTenant
-		uniqueClassShard[qualifiedTarget+"#"+targetTenant] = classAndShard{Class: qualifiedTarget, Shard: targetTenant}
+		uniqueClassShard[classAndShard{Class: qualifiedTarget, Shard: targetTenant}] = struct{}{}
 	}
 
 	// Sorted so a denial names the same target shard on every run.
 	shardsDataPaths := make([]string, 0, len(uniqueClassShard))
-	for _, key := range slices.Sorted(maps.Keys(uniqueClassShard)) {
-		val := uniqueClassShard[key]
+	for _, val := range sortedClassShards(uniqueClassShard) {
 		shardsDataPaths = append(shardsDataPaths, authorization.ShardsData(val.Class, val.Shard)...)
 	}
 

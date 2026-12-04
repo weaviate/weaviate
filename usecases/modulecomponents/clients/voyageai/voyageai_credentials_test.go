@@ -13,8 +13,11 @@ package voyageai
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
+
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +30,7 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 		callerKey = "caller-key"
 	)
 	server := credentialtest.NewServer(t, embeddingsResponse{Data: []embeddingsDataResponse{{Embedding: []float32{0.1, 0.2}}}})
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	calls := map[string]func(c *Client, ctx context.Context, settings Settings) error{
 		"Vectorize": func(c *Client, ctx context.Context, settings Settings) error {
@@ -71,7 +75,7 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(callName+"/"+tt.name, func(t *testing.T) {
 				before := len(server.Requests())
-				c := New(serverKey, time.Second, &fakeVoyageaiUrlBuilder{pathMask: "/embeddings"}, nullLogger())
+				c := New(serverKey, "", time.Second, &fakeVoyageaiUrlBuilder{pathMask: "/embeddings"}, nullLogger())
 				c.httpClient = server.Client()
 
 				err := call(c, credentialtest.Context(tt.headers), Settings{BaseURL: tt.classBaseURL, Model: "voyage-3"})
@@ -88,5 +92,60 @@ func TestServerKeyOnlyGoesToTheConfiguredHost(t *testing.T) {
 				assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
 			})
 		}
+	}
+}
+
+func TestVectorizeServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantAuth string
+	}{
+		{
+			name:     "server key to the default base URL",
+			baseURL:  "https://api.voyageai.com/v1",
+			wantHost: "api.voyageai.com",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Voyageai-Api-Key header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example",
+			headers:  map[string]string{"X-Voyageai-Api-Key": callerKey},
+			wantHost: "attacker.example",
+			wantAuth: "Bearer " + callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := credentialtest.NewTransport(t, embeddingsResponse{Data: []embeddingsDataResponse{{Embedding: []float32{0.1, 0.2}}}})
+			c := New(serverKey, "https://api.voyageai.com/v1", time.Second, &fakeVoyageaiUrlBuilder{pathMask: "/embeddings"}, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+
+			_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"}, Settings{BaseURL: tt.baseURL, Model: "voyage-3"})
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+		})
 	}
 }

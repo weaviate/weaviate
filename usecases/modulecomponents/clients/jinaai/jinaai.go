@@ -99,12 +99,13 @@ type Settings struct {
 }
 
 type Client[T dto.Embedding] struct {
-	jinaAIApiKey string
-	httpClient   *http.Client
-	buildUrlFn   func(settings Settings) (string, error)
-	defaultRPM   int
-	defaultTPM   int
-	logger       logrus.FieldLogger
+	jinaAIApiKey   string
+	defaultBaseURL string
+	httpClient     *http.Client
+	buildUrlFn     func(settings Settings) (string, error)
+	defaultRPM     int
+	defaultTPM     int
+	logger         logrus.FieldLogger
 }
 
 func EmbeddingsBuildUrlFn(settings Settings) (string, error) {
@@ -119,19 +120,20 @@ func MultiVectorBuildUrlFn(settings Settings) (string, error) {
 	return url.JoinPath(host, path)
 }
 
-func New[T dto.Embedding](jinaAIApiKey string,
+func New[T dto.Embedding](jinaAIApiKey, defaultBaseURL string,
 	timeout time.Duration,
 	defaultRPM, defaultTPM int,
 	buildUrlFn func(settings Settings) (string, error),
 	logger logrus.FieldLogger,
 ) *Client[T] {
 	return &Client[T]{
-		jinaAIApiKey: jinaAIApiKey,
-		httpClient:   modulecomponents.NewBaseHttpClient(timeout),
-		buildUrlFn:   buildUrlFn,
-		defaultRPM:   defaultRPM,
-		defaultTPM:   defaultTPM,
-		logger:       logger,
+		jinaAIApiKey:   jinaAIApiKey,
+		defaultBaseURL: defaultBaseURL,
+		httpClient:     modulecomponents.NewBaseHttpClient(timeout),
+		buildUrlFn:     buildUrlFn,
+		defaultRPM:     defaultRPM,
+		defaultTPM:     defaultTPM,
+		logger:         logger,
 	}
 }
 
@@ -211,6 +213,9 @@ func (c *Client[T]) vectorize(ctx context.Context,
 	apiKey, err := c.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrap(err, "API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Jinaai-Api-Key", endpoint, []string{c.jinaAIApiKey}, c.defaultBaseURL); err != nil {
+		return nil, err
 	}
 	req.Header.Add(c.getApiKeyHeaderAndValue(apiKey))
 	req.Header.Add("Content-Type", "application/json")

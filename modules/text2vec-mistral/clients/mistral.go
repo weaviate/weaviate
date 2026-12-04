@@ -116,6 +116,10 @@ func (v *vectorizer) vectorize(ctx context.Context, input []string,
 	if err != nil {
 		return nil, 0, errors.Wrapf(err, "Mistral API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Mistral-Api-Key", url,
+		[]string{v.apiKey}, ent.DefaultBaseURL); err != nil {
+		return nil, 0, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 

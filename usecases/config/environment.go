@@ -827,6 +827,12 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
+	if v, ok := os.LookupEnv("BACKUP_DEDUPE_ENABLED"); ok {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(v))
+	} else if config.Backup.DedupeEnabled == nil {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(false)
+	}
+
 	if entcfg.Enabled(os.Getenv("BACKUP_SKIP_ACCESS_CHECK")) {
 		config.Backup.SkipAccessCheck = true
 	}
@@ -2256,7 +2262,7 @@ func parseClusterConfig() (cluster.Config, error) {
 		BasicAuth: cluster.BasicAuth{
 			Username: basicAuthUsername,
 			Password: basicAuthPassword,
-			SendOnly: entcfg.Enabled(os.Getenv("CLUSTER_BASIC_AUTH_SEND_ONLY")),
+			SendOnly: configRuntime.NewDynamicValue(false),
 		},
 	}
 

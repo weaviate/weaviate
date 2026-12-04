@@ -167,7 +167,6 @@ import (
 	modusages3 "github.com/weaviate/weaviate/modules/usage-s3"
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/backup"
@@ -1426,11 +1425,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 	// REST-only asyncEnabled shim — see adapters/handlers/rest/restcompat.
 	api.JSONProducer = restcompat.NewJSONProducer()
 
-	api.OidcAuth = composer.New(
-		appState.ServerConfig.Config.Authentication,
-		appState.ServerConfig.Config.Namespaces.Enabled, appState.Logger,
-		appState.APIKey, appState.OIDC,
-	)
+	configureAuthentication(api, appState)
 
 	api.Logger = func(msg string, args ...interface{}) {
 		appState.Logger.WithFields(logrus.Fields{"action": "restapi_management", "version": build.Version}).Infof(msg, args...)
@@ -1761,8 +1756,8 @@ func startBackupScheduler(appState *state.State) *backup.Scheduler {
 	// when RBAC is disabled, so the scheduler rejects includeRoles requests.
 	_, roleLister := rbacBackupCapabilities(appState.ServerConfig.Config.Authorization.Rbac.Enabled, appState.RBAC)
 	dedupeMode := dedupeModeFor(appState.ServerConfig.Config)
-	logUnlicensedDedupe(appState.Logger, dedupeMode)
-	dedupePlanner, err := dedupePlannerFor(dedupeMode, func() (backup.DedupePlanner, error) {
+	logUnlicensedDedupe(appState.Logger, dedupeMode())
+	dedupePlanner, err := dedupePlannerFor(dedupePlannerModeFor(appState.ServerConfig.Config), func() (backup.DedupePlanner, error) {
 		p, err := backupdedupe.New(backupdedupe.Config{
 			Checkpointer:  appState.DB,
 			Logger:        appState.Logger,

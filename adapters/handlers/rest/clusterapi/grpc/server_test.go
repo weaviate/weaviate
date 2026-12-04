@@ -24,19 +24,23 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/clients"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc"
+	pb "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	grpcconn "github.com/weaviate/weaviate/grpc/conn"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 	"github.com/weaviate/weaviate/usecases/replica/types"
+	"github.com/weaviate/weaviate/usecases/sharding/remote"
 	grpcext "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -71,6 +75,7 @@ func Test_ServerReplicationService(t *testing.T) {
 		name                string
 		auth                bool
 		sendOnly            bool
+		switchSendOnlyOff   bool
 		clientNoCreds       bool
 		wantUnauthenticated bool
 	}{
@@ -78,6 +83,7 @@ func Test_ServerReplicationService(t *testing.T) {
 		{name: "with auth", auth: true},
 		{name: "send only, client without creds", auth: true, sendOnly: true, clientNoCreds: true},
 		{name: "verify, client without creds", auth: true, clientNoCreds: true, wantUnauthenticated: true},
+		{name: "send only switched off at runtime", auth: true, sendOnly: true, switchSendOnlyOff: true, clientNoCreds: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			grpcDialOpts := []grpcext.DialOption{grpcext.WithTransportCredentials(insecure.NewCredentials())}
@@ -97,13 +103,15 @@ func Test_ServerReplicationService(t *testing.T) {
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Password = ""
 				state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.Username = ""
 			}
-			state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.SendOnly = tt.sendOnly
+			sendOnly := runtime.NewDynamicValue(tt.sendOnly)
+			state.ServerConfig.Config.Cluster.AuthConfig.BasicAuth.SendOnly = sendOnly
 
 			mockReplicator := types.NewMockReplicator(t)
 
 			s := grpc.NewServer(grpc.Config{
 				State:                              state,
 				Replicator:                         mockReplicator,
+				FileReplicationRepo:                noIndexRepo{},
 				MaintenanceModeEnabledForLocalhost: func() bool { return false },
 				NodeReady:                          func() bool { return true },
 			})
@@ -115,12 +123,35 @@ func Test_ServerReplicationService(t *testing.T) {
 			go s.Serve()
 			defer s.Close(ctx)
 
+			if tt.switchSendOnlyOff {
+				ids := []strfmt.UUID{"id1"}
+				mockReplicator.EXPECT().DigestObjects(mock.Anything, "C", "S", ids).Return([]routerTypes.RepairResponse{{ID: "id1"}}, nil).Once()
+				_, err := client.DigestObjects(context.Background(), host, "C", "S", ids, 9)
+				require.NoError(t, err)
+
+				require.NoError(t, sendOnly.SetValue(false))
+				callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer callCancel()
+				_, err = client.DigestObjects(callCtx, host, "C", "S", ids, 9)
+				require.Equal(t, codes.Unauthenticated, status.Code(err))
+				return
+			}
+
 			if tt.wantUnauthenticated {
 				// bound the call: if the server wrongly accepts it, the test fails
 				// fast instead of waiting for the client's own query timeout
 				callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer callCancel()
 				_, err := client.DigestObjects(callCtx, host, "C", "S", []strfmt.UUID{"id1"}, 9)
+				require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+				conn, err := grpcext.NewClient(host, grpcext.WithTransportCredentials(insecure.NewCredentials()))
+				require.NoError(t, err)
+				defer conn.Close()
+				stream, err := pb.NewFileReplicationServiceClient(conn).GetChangeLog(callCtx, &pb.GetChangeLogRequest{IndexName: "C", ShardName: "S"})
+				require.NoError(t, err)
+				// a stream reports its status on the first Recv, not when it is opened
+				_, err = stream.Recv()
 				require.Equal(t, codes.Unauthenticated, status.Code(err))
 				return
 			}
@@ -480,6 +511,14 @@ func Test_ServerReplicationService(t *testing.T) {
 			})
 		})
 	}
+}
+
+// noIndexRepo finds no index, so a FileReplicationService call that gets past
+// the interceptors fails with Internal instead of panicking on a nil repo.
+type noIndexRepo struct{}
+
+func (noIndexRepo) GetIndexForIncomingSharding(context.Context, schema.ClassName) remote.IndexIncomingRepo {
+	return nil
 }
 
 // unwrapGRPCError peels the "gRPC <Method>:" wrapper that grpcReplicationClient

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
+
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 
 	"github.com/pkg/errors"
@@ -60,11 +62,12 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("apiKey", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("apiKey", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		expected := &modulecomponents.VectorizationResult[[]float32]{
 			Text:       []string{"This is my text"},
@@ -84,11 +87,12 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine for ColBERT", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[][]float32]("apiKey", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[][]float32]("apiKey", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		expected := &modulecomponents.VectorizationResult[[][]float32]{
 			Text:       []string{"This is my text"},
@@ -108,11 +112,12 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("apiKey", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("apiKey", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
@@ -129,11 +134,12 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("apiKey", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("apiKey", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		_, _, _, err := c.Vectorize(context.Background(), []string{"This is my text"}, defaultSettings)
 
@@ -148,7 +154,7 @@ func TestClient(t *testing.T) {
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Jinaai-Api-Key", []string{"some-key"})
@@ -174,7 +180,7 @@ func TestClient(t *testing.T) {
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
@@ -194,7 +200,7 @@ func TestClient(t *testing.T) {
 		buildUrlFn := func(settings Settings) (string, error) {
 			return server.URL, nil
 		}
-		c := New[[]float32]("", 0, 0, 0, buildUrlFn, nullLogger())
+		c := New[[]float32]("", "", 0, 0, 0, buildUrlFn, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Jinaai-Api-Key", []string{""})
@@ -268,4 +274,59 @@ func (f *fakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func nullLogger() logrus.FieldLogger {
 	l, _ := test.NewNullLogger()
 	return l
+}
+
+func TestVectorizeServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantAuth string
+	}{
+		{
+			name:     "server key to the default base URL",
+			baseURL:  "https://api.jina.ai",
+			wantHost: "api.jina.ai",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Jinaai-Api-Key header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example",
+			headers:  map[string]string{"X-Jinaai-Api-Key": callerKey},
+			wantHost: "attacker.example",
+			wantAuth: "Bearer " + callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := credentialtest.NewTransport(t, map[string]any{"data": []map[string]any{{"embedding": []float32{0.1, 0.2}}}})
+			c := New[[]float32](serverKey, "https://api.jina.ai", time.Second, 0, 0, EmbeddingsBuildUrlFn, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+
+			_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"}, Settings{BaseURL: tt.baseURL, Model: "jina-embeddings-v3"})
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+		})
+	}
 }
