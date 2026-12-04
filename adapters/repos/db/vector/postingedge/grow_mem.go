@@ -920,7 +920,7 @@ func (s growMem) replace(p uint32, docID uint64, _, updated []uint32, dists []fl
 
 // distsOf returns a copy of the distances of the edges of a doc. Nothing is
 // read from the store.
-func (s growMem) distsOf(p uint32, docID uint64) ([]float32, int, error) {
+func (s growMem) distsOf(p uint32, docID uint64, _ int) ([]float32, int, error) {
 	_, dists := s.g.mem.listIn(p, uint32(docID))
 	return slices.Clone(dists), 0, nil
 }

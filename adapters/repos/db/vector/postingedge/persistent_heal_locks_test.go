@@ -57,7 +57,7 @@ func listsWhole(g *growIndex, p uint32, from uint64) (int, error) {
 	postingOf := g.st.side.postingOf
 	for i, docID := range dp.docIDs {
 		list := dp.edgesOfMember(i)
-		dists, _, err := g.distsOf(p, docID)
+		dists, _, err := g.distsOf(p, docID, len(list))
 		if err != nil {
 			return i, err
 		}

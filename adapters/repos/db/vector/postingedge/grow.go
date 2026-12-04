@@ -3061,7 +3061,7 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 			continue
 		}
 		g.stats.InverseChecks++
-		edgeDists, read, err := g.distsOf(q, u)
+		edgeDists, read, err := g.distsOf(q, u, len(edges))
 		if err != nil {
 			return err
 		}
@@ -3510,27 +3510,44 @@ func (g *growIndex) joinLists(p uint32, dp *diskPosting) error {
 	return g.edgeStore.join(p, dp)
 }
 
-// distsOf returns the distances of the edges of a member of posting p. read
-// is the bytes it read from the store for them.
-func (g *growIndex) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
-	return g.edgeStore.distsOf(p, docID)
+// distsOf returns the distances of the edges of a member of posting p, whose
+// list has deg edges. read is the bytes it read from the store for them.
+func (g *growIndex) distsOf(p uint32, docID uint64, deg int) (dists []float32, read int, err error) {
+	return g.edgeStore.distsOf(p, docID, deg)
 }
 
 // storedDists returns the distances of the edges of a doc as their bucket
-// holds them, and the bytes it read.
-func (g *growIndex) storedDists(docID uint64) (dists []float32, read int, err error) {
+// holds them, and the bytes it read. deg is the degree of its list
+// (growDecodeDists).
+func (g *growIndex) storedDists(docID uint64, deg int) (dists []float32, read int, err error) {
 	stored, err := g.dists.Get(growDocKey(docID))
 	if err != nil {
 		return nil, 0, errors.Wrapf(err, "read the distances of the edges of doc %d", docID)
 	}
-	if len(stored)%4 != 0 {
-		return nil, 0, errors.Errorf("doc %d has %d bytes of distances", docID, len(stored))
+	dists, err = growDecodeDists(stored, deg, nil)
+	if err != nil {
+		return nil, 0, errors.Wrapf(err, "doc %d", docID)
 	}
-	dists = make([]float32, len(stored)/4)
+	return dists, len(stored), nil
+}
+
+// growDecodeDists decodes into dists (grown as needed) a value of the bucket
+// of distances of a list of deg edges. The rows write 4·deg bytes
+// (growDistsValue); the dump of an index in memory wrote 5·deg + 4, the
+// distances followed by the owner hash of the list and a tag an edge
+// (dumpDistsValue), and an index switched from memory to rows
+// (grow_switch.go) holds such values until it writes the list again. Its
+// rows are its own: the owner hash and the tags are not read. The two lengths
+// never meet for one degree; any other length is an error.
+func growDecodeDists(stored []byte, deg int, dists []float32) ([]float32, error) {
+	if len(stored) != 4*deg && len(stored) != 5*deg+4 {
+		return nil, errors.Errorf("%d bytes of distances for a list of %d edges", len(stored), deg)
+	}
+	dists = resized(dists, deg)
 	for e := range dists {
 		dists[e] = getFloat32(stored[4*e:])
 	}
-	return dists, len(stored), nil
+	return dists, nil
 }
 
 // flushPending has the store of the edges write whatever it keeps waiting in

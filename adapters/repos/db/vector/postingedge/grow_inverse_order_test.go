@@ -76,7 +76,7 @@ func TestGrowInsertsDecideInverseEdgesByExactDistances(t *testing.T) {
 				require.NoError(t, g.joinLists(p, &dp))
 				for i, docID := range dp.docIDs {
 					edges := dp.edgesOfMember(i)
-					dists, _, err := g.distsOf(p, docID)
+					dists, _, err := g.distsOf(p, docID, len(edges))
 					require.NoError(t, err)
 					require.Len(t, dists, len(edges), "doc %d", docID)
 					require.True(t, slices.IsSorted(dists), "doc %d has the edges %v at %v", docID, edges, dists)

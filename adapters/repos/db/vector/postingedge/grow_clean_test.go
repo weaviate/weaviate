@@ -312,7 +312,7 @@ func TestGrowCleanMerges(t *testing.T) {
 					}
 					sizes[p]++
 					codes[docID] = slices.Clone(dp.codes[i*words : (i+1)*words])
-					dists, _, err := g.distsOf(p, docID)
+					dists, _, err := g.distsOf(p, docID, len(dp.edgesOfMember(i)))
 					require.NoError(t, err)
 					require.Len(t, dists, len(dp.edgesOfMember(i)), "doc %d", docID)
 					nearestFirst[docID] = slices.IsSorted(dists)
@@ -373,7 +373,7 @@ func TestGrowCleanMerges(t *testing.T) {
 					require.Equal(t, len(kept[docID]), at, "doc %d kept the edges %v, and has %v", docID, kept[docID], edges)
 					if nearestFirst[docID] {
 						ordered++
-						dists, _, err := g.distsOf(p, docID)
+						dists, _, err := g.distsOf(p, docID, len(edges))
 						require.NoError(t, err)
 						require.True(t, slices.IsSorted(dists), "doc %d has the edges %v at %v", docID, edges, dists)
 					}

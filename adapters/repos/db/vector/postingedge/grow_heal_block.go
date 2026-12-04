@@ -790,7 +790,7 @@ func (b *healBlock) marked() bool {
 // again, can be among those kept in memory.
 func (b *healBlock) fromDisk(p uint32, docID uint64, list []uint32) (*healList, error) {
 	g := b.h.g
-	dists, read, err := b.distsOf(p, docID)
+	dists, read, err := b.distsOf(p, docID, len(list))
 	if err != nil {
 		return nil, err
 	}
@@ -1071,7 +1071,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 	for ; reads > 0 && b.listsRead < len(b.wantLists); reads-- {
 		place := b.wantLists[b.listsRead]
 		list := b.list(place)
-		dists, read, err := b.distsOf(b.posts[b.post[place]], uint64(b.doc[place]))
+		dists, read, err := b.distsOf(b.posts[b.post[place]], uint64(b.doc[place]), len(list))
 		if err != nil {
 			return false, err
 		}

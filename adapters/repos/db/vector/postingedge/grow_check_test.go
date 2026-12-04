@@ -218,7 +218,7 @@ func (g *growIndex) checkCoverage() error {
 					return errors.Errorf("doc %d has an edge into its own posting %d, to doc %d", docID, p, endpoint)
 				}
 			}
-			stored, _, err := g.distsOf(p, docID)
+			stored, _, err := g.distsOf(p, docID, len(edges))
 			if err != nil {
 				return err
 			}

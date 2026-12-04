@@ -91,7 +91,7 @@ func (f *persistentFixture) healView(t *testing.T) healView {
 		_, ids, lists, err := g.readEdges(p)
 		require.NoError(t, err, "posting %d", p)
 		for i, docID := range ids {
-			dists, _, err := g.distsOf(p, docID)
+			dists, _, err := g.distsOf(p, docID, len(lists[i]))
 			require.NoError(t, err, "doc %d", docID)
 			// Copies that are never nil: two views of the same lists are equal.
 			view.posting[docID] = p

@@ -57,8 +57,9 @@ type growEdges interface {
 	// whose distances are dists.
 	replace(p uint32, docID uint64, old, updated []uint32, dists []float32) error
 	// distsOf returns the distances of the edges of a member of posting p,
-	// and the bytes it read from the store for them.
-	distsOf(p uint32, docID uint64) (dists []float32, read int, err error)
+	// whose list has deg edges, and the bytes it read from the store for
+	// them.
+	distsOf(p uint32, docID uint64, deg int) (dists []float32, read int, err error)
 	// retire tells that posting p was split, once the lists of its halves
 	// are written.
 	retire(p uint32) error
@@ -151,8 +152,8 @@ func (l growLists) replace(p uint32, docID uint64, old, updated []uint32, dists 
 	return nil
 }
 
-func (l growLists) distsOf(_ uint32, docID uint64) (dists []float32, read int, err error) {
-	return l.g.storedDists(docID)
+func (l growLists) distsOf(_ uint32, docID uint64, deg int) (dists []float32, read int, err error) {
+	return l.g.storedDists(docID, deg)
 }
 
 // retire has nothing to write: the rows of a posting that was split are never

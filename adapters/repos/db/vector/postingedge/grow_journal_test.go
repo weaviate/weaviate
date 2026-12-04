@@ -160,7 +160,7 @@ func (g *growIndex) digest() (string, error) {
 		}
 		words := g.meta.ScanCodeWords
 		for i, docID := range dp.docIDs {
-			dists, _, err := g.distsOf(p, docID)
+			dists, _, err := g.distsOf(p, docID, len(dp.edgesOfMember(i)))
 			if err != nil {
 				return "", err
 			}

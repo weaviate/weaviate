@@ -271,7 +271,7 @@ func TestGrowHaloCoverageCatches(t *testing.T) {
 			for g.st.side.postingOf[stranger] == p || halo.find(stranger) != nil {
 				stranger++
 			}
-			dists, _, err := g.distsOf(p, docID)
+			dists, _, err := g.distsOf(p, docID, len(edges))
 			require.NoError(t, err)
 			updated := append(slices.Clone(edges[:len(edges)-1]), stranger)
 			require.NoError(t, g.edgeStore.replace(p, docID, edges, updated, dists))

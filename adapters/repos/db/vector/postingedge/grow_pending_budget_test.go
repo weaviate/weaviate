@@ -114,7 +114,7 @@ func TestGrowBudgetRowsAHold(t *testing.T) {
 					_, ids, lists, err := g.readEdges(p)
 					require.NoError(t, err, "posting %d", p)
 					for i, docID := range ids {
-						dists, _, err := g.distsOf(p, docID)
+						dists, _, err := g.distsOf(p, docID, len(lists[i]))
 						require.NoError(t, err, "doc %d", docID)
 						g.keepPending(p, docID, lists[i], dists)
 					}

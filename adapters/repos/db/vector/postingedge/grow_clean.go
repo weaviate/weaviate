@@ -446,7 +446,7 @@ func (c *growClean) substitute() (bool, error) {
 		if dead == 0 {
 			continue
 		}
-		stored, read, err := g.distsOf(p, docID)
+		stored, read, err := g.distsOf(p, docID, len(list))
 		if err != nil {
 			return false, err
 		}

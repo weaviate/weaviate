@@ -161,13 +161,13 @@ func (r growRows) replace(p uint32, docID uint64, _, updated []uint32, dists []f
 // distsOf returns the distances of the edges of a member of posting p: the
 // ones that wait with its list, or the ones in their bucket. read is the
 // bytes it read from the bucket, 0 when they were waiting.
-func (r growRows) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
+func (r growRows) distsOf(p uint32, docID uint64, deg int) (dists []float32, read int, err error) {
 	if pend := r.g.pendingOf(p); pend != nil {
 		if dists, waiting := pend.dists[docID]; waiting {
 			return dists, 0, nil
 		}
 	}
-	return r.g.storedDists(docID)
+	return r.g.storedDists(docID, deg)
 }
 
 // retire forgets what waited of a posting that was split, with its distances

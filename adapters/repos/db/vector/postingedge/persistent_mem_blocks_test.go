@@ -209,7 +209,7 @@ func TestPersistentMemBlocksEncodeToRows(t *testing.T) {
 			}
 			require.Equal(t, dp.docIDs, ids, "%s: the members of posting %d, in the row of edges", at, p)
 			for i, docID := range dp.docIDs {
-				stored, _, err := r.distsOf(p, docID)
+				stored, _, err := r.distsOf(p, docID, len(lists[i]))
 				require.NoError(t, err)
 				require.Equal(t, growDistsValue(stored), dists[i], "%s: the distances of doc %d", at, docID)
 			}

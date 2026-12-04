@@ -583,7 +583,7 @@ func (b *healBlock) newOld(list []uint32, dists []float32, room, holes int) *hea
 // decoded into a buffer of the block with the fast path: whoever gets them
 // copies them before the next read. They are read with the posting locked
 // (grow_heal_locks.go). The caller holds what a search holds, and no stripe.
-func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
+func (b *healBlock) distsOf(p uint32, docID uint64, deg int) (dists []float32, read int, err error) {
 	g := b.h.g
 	b.h.stripes.rlockPosting(p)
 	defer b.h.stripes.runlockPosting(p)
@@ -591,7 +591,7 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 		return nil, 0, err
 	}
 	if b.h.cfg.noFastPath {
-		return g.distsOf(p, docID)
+		return g.distsOf(p, docID, deg)
 	}
 	if g.mem != nil {
 		// From memory, into a buffer of the block.
@@ -600,7 +600,7 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 		return b.distBuf, 0, nil
 	}
 	if _, rows := g.edgeStore.(growRows); !rows {
-		return g.distsOf(p, docID)
+		return g.distsOf(p, docID, deg)
 	}
 	if pend := g.pendingOf(p); pend != nil {
 		if waiting, found := pend.dists[docID]; found {
@@ -611,12 +611,8 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 	if err != nil {
 		return nil, 0, errors.Wrapf(err, "read the distances of the edges of doc %d", docID)
 	}
-	if len(stored)%4 != 0 {
-		return nil, 0, errors.Errorf("doc %d has %d bytes of distances", docID, len(stored))
-	}
-	b.distBuf = resized(b.distBuf, len(stored)/4)
-	for e := range b.distBuf {
-		b.distBuf[e] = getFloat32(stored[4*e:])
+	if b.distBuf, err = growDecodeDists(stored, deg, b.distBuf); err != nil {
+		return nil, 0, errors.Wrapf(err, "doc %d", docID)
 	}
 	return b.distBuf, len(stored), nil
 }

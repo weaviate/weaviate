@@ -45,7 +45,7 @@ func (f *persistentFixture) edgeView(t *testing.T) edgeView {
 		_, ids, lists, err := g.readEdges(p)
 		require.NoError(t, err, "posting %d", p)
 		for i, docID := range ids {
-			dists, _, err := g.distsOf(p, docID)
+			dists, _, err := g.distsOf(p, docID, len(lists[i]))
 			require.NoError(t, err, "doc %d", docID)
 			view.edges[docID], view.dists[docID] = slices.Clone(lists[i]), slices.Clone(dists)
 		}
