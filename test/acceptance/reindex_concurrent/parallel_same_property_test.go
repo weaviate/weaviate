@@ -31,10 +31,9 @@ import (
 )
 
 // TestParallelEnableFilterableAndRangeable pins weaviate/weaviate#10675:
-// parallel enable-filterable + enable-rangeFilters on the same property both
-// ended up FAILED, because MergeProps let the winner's stale-state sweep
-// remove the other's in-flight working directory. Submit-time conflict
-// detection (409) now closes the race; this asserts both migrations finish.
+// parallel enable-filterable + enable-rangeFilters on the same property must
+// not both fail. Submit-time conflict detection (409) serializes them; this
+// asserts both migrations finish.
 func TestParallelEnableFilterableAndRangeable(t *testing.T) {
 	ctx := context.Background()
 
@@ -213,18 +212,6 @@ func TestParallelEnableFilterableAndRangeable(t *testing.T) {
 	// accepted and finish cleanly. This verifies the user-facing
 	// serialization contract: "wait for the first to finish, then retry
 	// the second".
-	//
-	// Before retrying we wait for the ACCEPTED task's schema flag flip
-	// to land, not just the task's FINISHED status. The FINISHED status
-	// is observable before OnGroupCompleted's swap completes (separate
-	// scheduler tick), and during that window OnMigrationComplete's
-	// UpdateProperty RAFT command will still fire and run
-	// shard.updatePropertyBuckets with the OTHER flag still false —
-	// which would wipe the retry's working bucket dirs. The schema
-	// flag flip is the user-observable proof that the migration has
-	// fully committed. See TestSingleNode_FinishedStatusRaceWithSchemaFlag
-	// for the documented FINISHED-vs-schema race that motivates this
-	// extra wait.
 	if len(rejected) == 1 {
 		acceptedLabel := accepted[0].label
 		require.Eventually(t, func() bool {

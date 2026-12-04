@@ -12,7 +12,6 @@
 package reindex_singlenode
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,13 +32,8 @@ import (
 //
 // ReindexTypeChangeTokenizationFilterable retokenizes ONLY the
 // filterable bucket. The classic ReindexTypeChangeTokenization
-// retokenizes BOTH buckets when both indexes exist. The two share
-// submit-time cleanup (the NewStalePartialReindexSweep call in
-// handlers_indexes.go), which indexTypesFromMigrationType scopes per
-// migration type: filterable for the filterable-only variant,
-// searchable AND filterable for the classic one. The journeys below
-// probe that cleanup against a property whose indexes changed
-// underneath it.
+// retokenizes BOTH buckets when both indexes exist. The journeys below
+// probe each run against a property whose indexes changed underneath it.
 //
 // Per the "no bug is ever out of scope" rule each journey lands either
 // as PASS (no gap) or RED (regression test pinning a real bug).
@@ -79,9 +73,8 @@ func testChangeTokDeleteJourneys(t *testing.T, restURI string) {
 // Pins that the partial migration state left behind by the previous
 // both-indexes retokenize does not interfere with a subsequent
 // filterable-only retokenize, after the searchable index has been
-// deleted. The hazard: change-tok-both writes two distinct migration
-// records (one per ShardReindexTaskGeneric returned by createReindexTasks).
-// The DELETE wipes the searchable side's bucket. The filterable-only
+// deleted. The hazard: the DELETE turns off one of the two indexes
+// change-tok-both built. The filterable-only
 // retokenize should run against the still-present filterable bucket
 // with no contamination from the prior filterable retokenize's leftovers.
 func testChangeTokBothThenDeleteSearchableThenChangeTokFilterable(t *testing.T, restURI string) {
@@ -520,8 +513,8 @@ func testChangeTokBothCancelThenRetry(t *testing.T, restURI string) {
 // tokenization. Then submits change-tok-both to rotate both back to
 // word. Asserts both buckets agree post-migration.
 //
-// Hazard: enable-searchable's OnMigrationComplete writes Tokenization
-// onto the property unconditionally. The classic both-indexes
+// Hazard: the enable-searchable flip writes Tokenization onto the
+// property unconditionally. The classic both-indexes
 // change-tokenization then sees a property with both buckets and a
 // recent enable-searchable history; its bucket-strategy detection
 // uses the searchable bucket as the source of truth, which may
@@ -612,27 +605,11 @@ func requireTokenizationEquals(t *testing.T, class, prop, expected string) {
 // outcome and any terminal state is acceptable.
 func awaitTerminal(t *testing.T, restURI, taskID string) {
 	t.Helper()
+	poller := reindexhelpers.NewRunPoller(restURI, taskID)
 	require.Eventually(t, func() bool {
-		resp, err := http.Get(fmt.Sprintf("http://%s/v1/tasks", restURI))
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return false
-		}
-		var tasks models.DistributedTasks
-		if err := json.Unmarshal(body, &tasks); err != nil {
-			return false
-		}
-		for _, task := range tasks["reindex"] {
-			if task.ID == taskID {
-				t.Logf("task %s status: %s", taskID, task.Status)
-				return task.Status == "FINISHED" || task.Status == "FAILED" || task.Status == "CANCELLED"
-			}
-		}
-		return false
+		status := poller.Status()
+		t.Logf("task %s status: %s", taskID, status)
+		return status == "FINISHED" || status == "FAILED" || status == "CANCELLED"
 	}, 120*time.Second, 50*time.Millisecond, "task %s should reach a terminal state", taskID)
 }
 

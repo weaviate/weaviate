@@ -40,15 +40,11 @@ import (
 //     enable re-flips the schema flag and reports success over the bucket the
 //     DELETE emptied — silent data loss.
 //
-//   - CANCEL→retry: aborts the iteration loop, leaves the cancelled run's
-//     record on disk plus the partial __reindex / __ingest
-//     sidecar bucket dirs. Without cleanup,
-//     the second submit creates a *new* DTM task (so checkReindexConflict
-//     does not catch it) but the OnAfterLsmInit path attempts to load buckets
-//     whose state is the half-written aftermath of the previous run, and the
-//     swap promotes that partial bucket. The customer sees the schema flag
-//     flip to true while bm25() / equalFilter() / rangeFilter() return zero
-//     hits.
+//   - CANCEL→retry: aborts the build and leaves the cancelled run's
+//     partial generation folder behind. The retry builds a new generation
+//     and must never serve that partial folder, or the customer sees the
+//     schema flag flip to true while bm25() / equalFilter() / rangeFilter()
+//     return zero hits.
 //
 // Three sub-tests, one per index type, each on its own collection so they
 // can run independently inside the shared container.

@@ -62,21 +62,6 @@ func TestIndexCloseGuards(t *testing.T) {
 			wantErr: errAlreadyShutdown,
 		},
 		{
-			name: "withCloseRLockGuard runs fn on a live index",
-			op: func(idx *Index, ran *bool) error {
-				return idx.withCloseRLockGuard(func() error { *ran = true; return nil })
-			},
-			wantRan: true,
-		},
-		{
-			name:        "withCloseRLockGuard skips fn after close",
-			closeBefore: true,
-			op: func(idx *Index, ran *bool) error {
-				return idx.withCloseRLockGuard(func() error { *ran = true; return nil })
-			},
-			wantErr: context.Canceled,
-		},
-		{
 			name: "beginClose succeeds once",
 			op: func(idx *Index, _ *bool) error {
 				return idx.beginClose()
@@ -125,11 +110,6 @@ func TestBeginCloseDoesNotBlockNewcomers(t *testing.T) {
 			name:     "enterRead",
 			newcomer: func(idx *Index) error { return idx.enterRead() },
 			wantErr:  errAlreadyShutdown,
-		},
-		{
-			name:     "withCloseRLockGuard",
-			newcomer: func(idx *Index) error { return idx.withCloseRLockGuard(func() error { return nil }) },
-			wantErr:  context.Canceled,
 		},
 	}
 

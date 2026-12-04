@@ -11,7 +11,62 @@
 
 package distributedtask
 
-// LocalEndedTasks returns no task, because no Task records the index generation a restore needs.
-func (m *Manager) LocalEndedTasks(namespace, collection string) ([]*Task, error) {
-	return nil, nil
+import (
+	"maps"
+	"strings"
+)
+
+func (m *Manager) LocalEndedTasks(namespace, collection string) []*Task {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var out []*Task
+	for _, task := range m.tasks[namespace] {
+		if task.Status.IsTerminal() && switchedByView(task.header) && strings.EqualFold(task.collection(), collection) {
+			out = append(out, task.compactCopy())
+		}
+	}
+	sortTasksForDisplay(out)
+	return out
+}
+
+func (m *Manager) LocalTaskRunning(namespace, collection string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	for _, task := range m.tasks[namespace] {
+		if !task.Status.IsTerminal() && strings.EqualFold(task.collection(), collection) {
+			return true
+		}
+	}
+	return false
+}
+
+// compactCopy builds the copy field by field, because Clone copies every unit.
+func (t *Task) compactCopy() *Task {
+	return &Task{
+		Namespace:               t.Namespace,
+		TaskDescriptor:          t.TaskDescriptor,
+		Payload:                 t.Payload,
+		NeedsPreparationBarrier: t.NeedsPreparationBarrier,
+		Status:                  t.Status,
+		StartedAt:               t.StartedAt,
+		FinishedAt:              t.FinishedAt,
+		Error:                   t.Error,
+		SwapDecidedGroups:       maps.Clone(t.SwapDecidedGroups),
+		Summary:                 t.Summary,
+	}
+}
+
+func (t *Task) GroupTotal() int {
+	if t.Summary != nil {
+		return t.Summary.Groups
+	}
+	n := t.groupCount
+	for group := range t.SwapDecidedGroups {
+		if !t.hasGroup(group) {
+			n++
+		}
+	}
+	return n
 }

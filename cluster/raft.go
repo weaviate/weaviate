@@ -93,11 +93,20 @@ func (s *Raft) LocalTaskStatuses(namespace, shard string) []distributedtask.Task
 	return s.store.LocalTaskStatuses(namespace, shard)
 }
 
-func (s *Raft) LocalTaskHasUnit(namespace string, desc distributedtask.TaskDescriptor, unitID func(node string) string) (has, known bool) {
-	return s.store.distributedTasksManager.TaskHasUnit(namespace, desc, unitID)
+// A change applied before this is set reaches no listener; every shard load makes up for it.
+func (s *Raft) SetDistributedTaskStateListener(l distributedtask.StateListener) {
+	s.store.distributedTasksManager.SetStateListener(l)
 }
 
-func (s *Raft) LocalEndedTasks(namespace, collection string) ([]*distributedtask.Task, error) {
+func (s *Raft) ShardTaskStates(namespace, collection, shard, node string) []distributedtask.ShardTaskState {
+	return s.store.distributedTasksManager.ShardTaskStates(namespace, collection, shard, node)
+}
+
+func (s *Raft) LocalTaskRunning(namespace, collection string) bool {
+	return s.store.distributedTasksManager.LocalTaskRunning(namespace, collection)
+}
+
+func (s *Raft) LocalEndedTasks(namespace, collection string) []*distributedtask.Task {
 	return s.store.LocalEndedTasks(namespace, collection)
 }
 

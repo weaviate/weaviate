@@ -107,13 +107,6 @@ func (p *recordingUnitAwareProvider) OnGroupCompleted(task *Task, _ string, _ []
 	return nil
 }
 
-func (p *recordingUnitAwareProvider) OnSwapRequested(_ *Task, _ string, _ []string) error {
-	// Recording provider exercises the NeedsPreparationBarrier=false path;
-	// scheduler never fires this for these tasks. Stub for interface
-	// compliance.
-	return nil
-}
-
 // SetGroupCompletedError makes subsequent OnGroupCompleted calls on
 // this provider return the given error. Used to drive the
 // https://github.com/weaviate/0-weaviate-issues/issues/214 Gap A ack-failure path in tests.
@@ -529,9 +522,9 @@ func TestMultiScheduler_FailedTaskFiresOnTaskCompletedOnEveryNode(t *testing.T) 
 }
 
 // TestMultiScheduler_CancelledTaskFiresOnTaskCompletedOnEveryNode pins
-// the cluster-wide cancel-cleanup path: a CANCELLED RAFT transition must
-// fire OnTaskCompleted on every node, not just the node that received the
-// cancel REST call, so per-node post-cancellation cleanup runs cluster-wide.
+// that a CANCELLED RAFT transition fires OnTaskCompleted on every node, not
+// just the node that received the cancel REST call, so a provider's
+// per-node cleanup runs cluster-wide.
 func TestMultiScheduler_CancelledTaskFiresOnTaskCompletedOnEveryNode(t *testing.T) {
 	defer leaktest.Check(t)()
 
@@ -632,17 +625,8 @@ func TestMultiScheduler_OnGroupCompletedFiresPerNodeOnlyForLocalUnits(t *testing
 // https://github.com/weaviate/0-weaviate-issues/issues/214 Gap A: with the post-completion ack recorder
 // wired, MarkDistributedTaskFinalized (and therefore OnTaskCompleted's
 // cluster-wide schema flip) must NOT commit until every node with local
-// units has recorded a success ack. A node that crashed between local
-// swap completion and ack emission — or whose silent swap failure means
-// it never emits a success ack — keeps the task at FINALIZING forever
-// until the truth is recorded.
-//
-// Why this matters: before the fix, the FINALIZING → FINISHED
-// transition fired as soon as ONE node's tick observed FINALIZING. The
-// scheduler had no per-node barrier, so a node whose RunSwapOnShard
-// silently failed would let the schema flip commit cluster-wide while
-// that replica's bucket pointed at old data — the production failure
-// shape on a rolling restart during FINALIZING.
+// units has recorded a success ack. A node that crashed before acking
+// keeps the task in SWAPPING until it records a success ack.
 func TestMultiScheduler_AckBarrier_BlocksFinalizeUntilEveryNodeAcks(t *testing.T) {
 	defer leaktest.Check(t)()
 
@@ -762,8 +746,8 @@ func TestMultiScheduler_AckBarrier_FailureAckTransitionsToFailed(t *testing.T) {
 	require.Equal(t, TaskStatusSwapping, tasks[0].Status)
 
 	// Inject a failure in node-2's OnGroupCompleted. The production
-	// equivalent is the reindex provider's RunSwapOnShard returning an
-	// error (compaction-interrupted shutdown, ENOSPC mid-rename, etc.).
+	// equivalent is the drop-vector-index provider failing to verify its
+	// targets (drop_vector_index_provider.go).
 	h.nodes[1].provider.SetGroupCompletedError(fmt.Errorf("synthetic swap failure on node-2"))
 
 	// Tick node-1 first. node-1's OnGroupCompleted succeeds; ack

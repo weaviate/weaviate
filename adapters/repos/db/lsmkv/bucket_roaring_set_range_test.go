@@ -254,17 +254,14 @@ func newRangeableDiskSegment(value, docID uint64) Segment {
 	)
 }
 
-func newRangeableBucket(logger logrus.FieldLogger, keepInMem, deferred bool,
-	rep *roaringsetrange.SegmentInMemory, disk []Segment,
-) *Bucket {
+func newRangeableBucket(logger logrus.FieldLogger, rep *roaringsetrange.SegmentInMemory, disk []Segment) *Bucket {
 	return &Bucket{
-		strategy:                  StrategyRoaringSetRange,
-		keepSegmentsInMemory:      keepInMem,
-		rangeableInMemoryDeferred: deferred,
-		logger:                    logger,
-		bitmapBufPool:             roaringset.NewBitmapBufPoolNoop(),
-		active:                    newTestMemtableRoaringSetRange(nil),
-		disk:                      &SegmentGroup{logger: logger, segments: disk, roaringSetRangeSegmentInMemory: rep},
+		strategy:             StrategyRoaringSetRange,
+		keepSegmentsInMemory: true,
+		logger:               logger,
+		bitmapBufPool:        roaringset.NewBitmapBufPoolNoop(),
+		active:               newTestMemtableRoaringSetRange(nil),
+		disk:                 &SegmentGroup{logger: logger, segments: disk, roaringSetRangeSegmentInMemory: rep},
 	}
 }
 
@@ -326,7 +323,7 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 		logger, hook := test.NewNullLogger()
 		rep := newRangeableRepPopulated(t, logger, value, 100)
 		disk := []Segment{newRangeableDiskSegment(value, 200)} // different docID
-		b := newRangeableBucket(logger, true, false, rep, disk)
+		b := newRangeableBucket(logger, rep, disk)
 
 		assert.Equal(t, []uint64{100}, readEqual(t, b, value), "served from the rep, not disk")
 		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
@@ -340,7 +337,7 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 		require.Greater(t, rep.Size(), 0)
 		require.True(t, rep.IsUnpopulated())
 		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, true, false, rep, disk)
+		b := newRangeableBucket(logger, rep, disk)
 
 		assert.Equal(t, []uint64{200}, readEqual(t, b, value), "served from disk")
 		assert.Equal(t, 1, countLogLevel(hook, logrus.WarnLevel))
@@ -350,7 +347,7 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 	t.Run("empty rep + no disk segments: no fallback, empty result, no WARN", func(t *testing.T) {
 		logger, hook := test.NewNullLogger()
 		rep := newRangeableRepEmpty(logger)
-		b := newRangeableBucket(logger, true, false, rep, nil)
+		b := newRangeableBucket(logger, rep, nil)
 
 		assert.Empty(t, readEqual(t, b, value))
 		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
@@ -362,7 +359,7 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 		logger, hook := test.NewNullLogger()
 		rep := newRangeableRepEmpty(logger)
 		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, true, false, rep, disk)
+		b := newRangeableBucket(logger, rep, disk)
 
 		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
 		assert.Equal(t, 1, countLogLevel(hook, logrus.WarnLevel))
@@ -372,49 +369,11 @@ func TestRoaringSetRangeDiskFallback(t *testing.T) {
 		logger, hook := test.NewNullLogger()
 		rep := newRangeableRepEmpty(logger)
 		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, true, false, rep, disk)
+		b := newRangeableBucket(logger, rep, disk)
 
 		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
 		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
 		assert.Equal(t, 1, countLogLevel(hook, logrus.WarnLevel), "second read must not emit a second WARN")
-	})
-}
-
-// Pins weaviate/weaviate#12199: a deferred-marked bucket emits the
-// disk-serving INFO once; unmarked buckets never do.
-func TestRoaringSetRangeDeferredServingINFO(t *testing.T) {
-	const value = uint64(5)
-
-	t.Run("marked disk bucket: INFO once under repeated reads", func(t *testing.T) {
-		logger, hook := test.NewNullLogger()
-		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, false, true, nil, disk)
-
-		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
-		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
-		assert.Equal(t, 1, countLogLevel(hook, logrus.InfoLevel), "INFO fires exactly once per bucket-open")
-		assert.Contains(t, hook.LastEntry().Message, "restored automatically")
-		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
-	})
-
-	t.Run("unmarked knob-off bucket: no INFO", func(t *testing.T) {
-		logger, hook := test.NewNullLogger()
-		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, false, false, nil, disk)
-
-		assert.Equal(t, []uint64{200}, readEqual(t, b, value))
-		assert.Zero(t, countLogLevel(hook, logrus.InfoLevel))
-	})
-
-	t.Run("marker selects a log line only, never a read path", func(t *testing.T) {
-		logger, hook := test.NewNullLogger()
-		rep := newRangeableRepPopulated(t, logger, value, 100)
-		disk := []Segment{newRangeableDiskSegment(value, 200)}
-		b := newRangeableBucket(logger, true, true, rep, disk)
-
-		assert.Equal(t, []uint64{100}, readEqual(t, b, value), "in-mem path served, not disk")
-		assert.Zero(t, countLogLevel(hook, logrus.InfoLevel), "marker must not trigger the disk-path INFO")
-		assert.Zero(t, countLogLevel(hook, logrus.WarnLevel))
 	})
 }
 

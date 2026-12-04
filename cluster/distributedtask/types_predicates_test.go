@@ -188,8 +188,8 @@ func TestTask_NodesWithLocalUnits(t *testing.T) {
 // TestTask_MissingPostCompletionAckNodes pins the SWAPPING → FINISHED
 // gating predicate. The scheduler's terminal-transition path
 // (TaskFinalizer.MarkDistributedTaskFinalized) waits until this returns
-// empty; a node whose RunSwapOnShard silently never acked must keep
-// this list non-empty so the schema flip cannot commit.
+// empty; a node that never acked must keep this list non-empty so the
+// schema flip cannot commit.
 func TestTask_MissingPostCompletionAckNodes(t *testing.T) {
 	task := fixtureTask()
 	// No acks recorded yet — every node-with-local-units is missing.

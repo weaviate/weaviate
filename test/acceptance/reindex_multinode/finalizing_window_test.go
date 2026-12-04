@@ -42,47 +42,16 @@ func partialWindowBudget() time.Duration {
 	return 700 * time.Millisecond
 }
 
-// TestLiveQueriesDuringChangeTokenization pins the correctness
-// invariant of the per-shard tokenization overlay introduced for
-// the per-shard tokenization overlay. Without the overlay, the
-// FINALIZING window of a change-tokenization migration leaks a
-// per-replica mismatch where the bucket pointer has flipped to
-// NEW-tokenized data but the cluster-wide schema flag still serves
-// the OLD tokenization to the query analyzer. The production
-// reproduction observed this as a `7→4→1→7→3→2` count flap on a
-// steady BM25 probe across replicas — the misalignment produces
-// wrong-tokenized lookups against the new bucket, returning values
-// that lie OUTSIDE the valid steady-state range.
+// TestLiveQueriesDuringChangeTokenization pins that a query never
+// reads one tokenization's index with the other tokenization. Such a
+// read returns a count outside [min(baseline, expectedAfter),
+// max(baseline, expectedAfter)] (seen as a `7→4→1→7→3→2` flap on a
+// steady BM25 probe; https://github.com/weaviate/0-weaviate-issues/issues/216,
+// Gap B). A shard's view switches index and tokenization together.
 //
-// History: surfaced as
-// https://github.com/weaviate/0-weaviate-issues/issues/216 (Gap B),
-// fixed in https://github.com/weaviate/weaviate/pull/11322 via the
-// per-shard TokenizationFor overlay + the prep/atomic/defer phase
-// split.
-//
-// The strongest direction-symmetric assertion: every probe sample
-// during the migration must lie within [min(baseline, expectedAfter),
-// max(baseline, expectedAfter)]. Out-of-range samples are direct
-// evidence of the misalignment shape; with the overlay in place, no
-// sample is ever out of range because every replica's query analyzer
-// is aligned with its bucket content from the moment the bucket
-// pointer flips:
-//
-//   - Pre-swap: overlay=NEW, bucket=OLD (in-memory swap latency
-//     bounds this to microseconds; query returns OLD baseline).
-//   - Post-swap: overlay=NEW, bucket=NEW → query returns NEW
-//     expectedAfter.
-//   - Post-flip: live schema=NEW matches bucket=NEW, so the overlay
-//     overrides nothing → query still returns NEW expectedAfter.
-//
-// In-range partials ARE still expected — the cluster-wide cutover
-// has a real cross-shard spread (every node's reactive
-// OnGroupCompleted swap and the cluster-wide schema-flip RAFT entry
-// propagate independently). The partial window bound here matches
-// the looser cluster-wide ceiling pinned by
-// TestPartialResultsDuringChangeTokenization (15 samples / 700ms) —
-// the overlay does NOT shrink that window, it removes a specific
-// failure mode (out-of-range counts) within it.
+// In-range partials are still expected, since each replica publishes
+// its new view on its own. Their window gets the ceiling of
+// TestPartialResultsDuringChangeTokenization (700ms).
 //
 // Coverage: forward (word→field), reverse (field→word), filterable
 // variant. Each subtest creates a fresh collection on the shared
@@ -140,8 +109,8 @@ func TestLiveQueriesDuringChangeTokenization(t *testing.T) {
 			// contains all of these except for `0` (only one doc has
 			// that), so every doc scores some non-zero match.
 			//
-			// The misalignment failure shape the overlay closes: a
-			// swapped replica's WORD bucket queried with FIELD
+			// The misalignment failure shape the view rules out: a
+			// switched replica's WORD bucket queried with FIELD
 			// tokenization returns 0 (the full phrase is not a key
 			// in the WORD bucket). 0 falls outside [1, 1500] →
 			// out-of-range → caught by c.OutOfRange == 0 assertion.
@@ -254,15 +223,9 @@ func runLiveQueryDuringChangeTokenizationCase(
 	assert.Equal(t, expectedAfter, postCount,
 		"post-migration (%s tokenization) probe count should equal %d", targetTok, expectedAfter)
 
-	// The overlay-correctness assertion (strongest,
-	// direction-symmetric): no sample is ever OUT OF RANGE — i.e.
-	// outside [min(baseline, expectedAfter), max(baseline,
-	// expectedAfter)]. Without the per-shard tokenization overlay, a
-	// swapped replica with stale schema returns the misalignment
-	// count, which falls outside the valid steady-state range. With
-	// the overlay this NEVER happens, because every replica's query
-	// analyzer is aligned with its bucket content from the moment the
-	// bucket pointer flips. Reverse direction (field→word)
+	// No sample is outside [min(baseline, expectedAfter), max(baseline,
+	// expectedAfter)], where a replica reading the new index with the old
+	// tokenization would land. Reverse direction (field→word)
 	// is the clean test: 0 is not a valid steady state, so any 0
 	// sample is necessarily an alignment failure. Forward direction
 	// (word→field) is degenerate (0 is also expectedAfter, so
@@ -271,27 +234,26 @@ func runLiveQueryDuringChangeTokenizationCase(
 	assert.Zerof(t, c.OutOfRange,
 		"observed %d out-of-range samples for %s→%s on %s — every sample "+
 			"must lie within [min(baseline, expectedAfter)=%d, "+
-			"max(baseline, expectedAfter)=%d]. The per-shard tokenization "+
-			"overlay (Shard.TokenizationFor, BM25Searcher.WithTokenizationResolver, "+
-			"Searcher.WithTokenizationResolver, aggregator.New tokResolver) is "+
-			"not keeping the query analyzer aligned with bucket content during "+
-			"the FINALIZING window. Investigate the resolver wiring and the "+
-			"set/clear hooks in OnGroupCompleted / OnTaskCompleted.",
+			"max(baseline, expectedAfter)=%d]. The shard's view "+
+			"(shardView.Tokenization, read through the query's "+
+			"inverted.IndexView) is "+
+			"not keeping the query analyzer aligned with the served index during "+
+			"the cutover. Investigate how the view pairs the tokenization with "+
+			"the served buckets.",
 		c.OutOfRange, startTok, targetTok, indexType,
 		minInt(baselineCount, expectedAfter), maxInt(baselineCount, expectedAfter))
 
 	// Cross-shard cutover-spread bound. With weaviate/0-weaviate-issues#216,
 	// partials in the valid range are still expected during the cluster-wide
-	// cutover (multiple shards swapping at slightly different times); the
-	// 700 ms ceiling catches a regression in the cutover orchestration
-	// (e.g. swap spread getting longer because reactive firing breaks).
+	// cutover (replicas publishing their new views at slightly different
+	// times); the 700 ms ceiling catches a regression that spreads them
+	// further apart.
 	//
 	// We assert on the *window duration*, not the partial-sample count.
 	// Count is `window × probe_rate × shard_count`, which inherits
-	// CI's per-shard IO variance even when the design budget holds —
-	// CI's container disk produces ~100 ms per-shard RunSwapOnShard
-	// vs a healthy SSD's ~2 ms; same code, same orchestration, different
-	// observable count. The window-duration assertion bounds what the
+	// CI's per-shard IO variance even when the design budget holds:
+	// same code, different observable count on a slow container disk
+	// than on a healthy SSD. The window-duration assertion bounds what the
 	// test author actually wanted (spread under design ceiling) and
 	// is direction-symmetric and not probe-rate-dependent. The
 	// out-of-range assertion above is what guards correctness.
@@ -355,29 +317,9 @@ func buildTokenizationIndexUpdate(t *testing.T, indexType, targetTok string) str
 // partial-results window during a change-tokenization reindex across
 // multiple shards / nodes.
 //
-// Cutover sequence (Journey 3 canonical, reactive firing):
-//
-//  1. All shards finish the reindex phase. DTM's AllGroupUnitsTerminal
-//     becomes true; the FSM apply path notifies each node's local
-//     scheduler via SchedulerNotifier.Wake() instead of waiting for the
-//     next periodic tick.
-//  2. On every node, the scheduler reactively fires OnGroupCompleted →
-//     RunSwapOnShard for each local shard. The strategy's
-//     OnMigrationComplete is a no-op for semantic migrations; the
-//     bucket pointer flip happens in-memory only.
-//  3. Then OnTaskCompleted (also reactive) issues one RAFT-idempotent
-//     UpdatePropertyInternal that flips the schema flag (Tokenization).
-//     Multiple nodes' calls dedupe to a single committed entry.
-//  4. The schema flip RAFT entry propagates to every node's local FSM,
-//     which applies it and updates the in-memory schema.
-//
-// The partial-results window is bounded by the cross-node spread
-// between "this node's OnGroupCompleted swap done" and "this node's
-// FSM has applied the schema flip RAFT entry". With reactive firing
-// the spread is dominated by RAFT replication latency (low tens of
-// ms on a healthy cluster). Pre-reactive-firing this was bounded by
-// the scheduler tick interval (default 1 minute, overridden to 1s in
-// the test harness).
+// The window is how far apart the replicas publish views serving the
+// new generation, mostly RAFT replication latency (low tens of ms on a
+// healthy cluster).
 //
 // The window is small enough that production queries during a
 // change-tokenization migration may observe partial results, but the
@@ -474,23 +416,14 @@ func TestPartialResultsDuringChangeTokenization(t *testing.T) {
 	const expectedAfter = 0
 	c := classifyProbeSamples(t, samples, baselineCount, expectedAfter, migrationStart)
 
-	// Bound the partial-results window. The Journey 3 canonical design
-	// admits a brief partial window during the cross-node cutover spread
-	// (each node's reactive OnGroupCompleted swap + the cluster-wide
-	// schema flip RAFT entry propagate independently). The window is
-	// bounded by RAFT replication latency.
-	//
-	// Locally without the overlay we observe ~80ms / ~7 samples; with
-	// the per-shard tokenization overlay this collapses well below the
-	// budget. The test continues to enforce the looser ceiling as a
-	// no-regression guard against either the cluster-wide cutover
-	// spread or the per-shard alignment regressing.
+	// Bound the partial-results window: replicas publish their new views
+	// independently, so a brief partial window during the cutover is
+	// expected, bounded by RAFT replication latency.
 
 	// Window-duration only. Partial-sample count is `window × probe_rate ×
 	// shard_count`, which inherits per-shard IO variance even when the
-	// design budget holds — CI's container disk produces ~100 ms per-shard
-	// RunSwapOnShard vs a healthy SSD's ~2 ms; same code, same
-	// orchestration, different observable count. The window-duration
+	// design budget holds: same code, different observable count on a
+	// slow container disk than on a healthy SSD. The window-duration
 	// assertion bounds what the test was actually pinning (spread under
 	// design ceiling) and is direction-symmetric and not probe-rate
 	// dependent.

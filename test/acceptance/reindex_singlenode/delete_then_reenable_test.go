@@ -168,9 +168,7 @@ func deleteIndex(t *testing.T, restURI, class, prop, indexName string) {
 }
 
 // requireSearchableEnabled waits up to 30s for the property's IndexSearchable
-// flag to flip to true after a reindex finishes. awaitReindexFinished returns
-// as soon as the DTM marks the task FINISHED, which is a separate scheduler
-// tick from OnGroupCompleted's swap + OnMigrationComplete schema flip.
+// flag to flip to true after a reindex finishes.
 func requireSearchableEnabled(t *testing.T, class, prop string) {
 	t.Helper()
 	require.Eventually(t, func() bool {

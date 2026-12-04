@@ -12,7 +12,6 @@
 package db
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 
@@ -33,43 +32,13 @@ import (
 // numeric property created with IndexFilterable=false explicitly). The
 // "FilterableToRangeable" name is historical; treat it as "build rangeable
 // from objects".
-//
-// Schema-flag gating. During the backfill scan, IndexRangeFilters is still
-// false on the target property until the cluster-wide flip. Without
-// an AnalyzerOverlay forcing the rangeable flag on, the analyzer would
-// either drop the property entirely (HasAnyInvertedIndex=false when the
-// property is also IndexFilterable=false) or emit it with
-// HasRangeableIndex=false. Either way the new rangeable bucket would end
-// up empty and the task would still report FINISHED — the silent
-// data-loss bug pinned by the int__filt=false_range=nil/false matrix
-// cells.
 type FilterableToRangeableStrategy struct {
 	propNames  []string
 	generation int // see genSuffix godoc
 }
 
-func (s *FilterableToRangeableStrategy) StrategyCode() MigrationStrategyCode {
-	return StrategyCodeFilterableToRangeable
-}
-
 func (s *FilterableToRangeableStrategy) SourceBucketName(propName string) string {
 	return helpers.BucketRangeableFromPropNameLSM(propName)
-}
-
-func (s *FilterableToRangeableStrategy) ReindexSuffix() string {
-	return "__rangeable_reindex" + genSuffix(s.generation)
-}
-
-func (s *FilterableToRangeableStrategy) IngestSuffix() string {
-	return "__rangeable_ingest" + genSuffix(s.generation)
-}
-
-func (s *FilterableToRangeableStrategy) SourceStrategy() string {
-	return lsmkv.StrategyRoaringSet
-}
-
-func (s *FilterableToRangeableStrategy) SourceIndexType() PropertyIndexType {
-	return IndexTypePropValue
 }
 
 func (s *FilterableToRangeableStrategy) TargetStrategy() string {
@@ -130,40 +99,4 @@ func (s *FilterableToRangeableStrategy) MakeDeleteCallback(bucketNamer func(stri
 		}
 		return nil
 	}
-}
-
-// PreReindexHook routes this shard's range queries to the filterable bucket until OnMigrationComplete
-// flips it back. https://github.com/weaviate/0-weaviate-issues/issues/212 (Issue C)
-func (s *FilterableToRangeableStrategy) PreReindexHook(shard *Shard, props []string) {
-	for _, propName := range props {
-		shard.setRangeableLocallyReady(propName, false)
-	}
-}
-
-func (s *FilterableToRangeableStrategy) AnalyzerOverlay(props []string) map[string]inverted.PropertyOverlay {
-	if len(props) == 0 {
-		return nil
-	}
-	out := make(map[string]inverted.PropertyOverlay, len(props))
-	for _, p := range props {
-		out[p] = inverted.PropertyOverlay{ForceRangeable: true}
-	}
-	return out
-}
-
-// OnMigrationComplete marks each migrated property "locally ready" so this
-// shard's query path stops falling back to the filterable bucket walk
-// (weaviate/0-weaviate-issues#212, Shard.rangeableLocalReady). It does not
-// flip IndexRangeFilters: that happens once, cluster-wide, from
-// [ReindexProvider.OnTaskCompleted], because a per-shard flip would let
-// range queries run against shards whose bucket is still empty.
-func (s *FilterableToRangeableStrategy) OnMigrationComplete(ctx context.Context, shard ShardLike) error {
-	concrete, err := unwrapShard(ctx, shard)
-	if err != nil || concrete == nil {
-		return nil
-	}
-	for _, propName := range s.propNames {
-		concrete.setRangeableLocallyReady(propName, true)
-	}
-	return nil
 }

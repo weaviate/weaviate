@@ -355,7 +355,7 @@ func NewSchemaObjectsIndexCancelConflict() *SchemaObjectsIndexCancelConflict {
 /*
 SchemaObjectsIndexCancelConflict describes a response with status code 409, with default header values.
 
-The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It has reached SWAPPING, so it can no longer be cancelled; it ends once every replica that owes a swap has swapped, and a node lost for good, or a swap that never succeeds, holds it. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel, and it isn't possible to tell whether it reached such a status or a terminal one, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.
+The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It has reached SWAPPING, its last step, which waits until every node that owns part of the run serves the new index and can't be cancelled; a node that is down or cannot refresh its shard holds it. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel, and it isn't possible to tell whether it reached such a status or a terminal one, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.
 */
 type SchemaObjectsIndexCancelConflict struct {
 	Payload *models.ErrorResponse

@@ -238,29 +238,19 @@ func httpGetJSON(url string, out any) bool {
 func awaitReindexReachedFinalizing(t *testing.T, restURI, taskID string) string {
 	t.Helper()
 	var observed string
+	poller := reindexhelpers.NewRunPoller(restURI, taskID)
 	require.Eventually(t, func() bool {
-		var tasks models.DistributedTasks
-		if !httpGetJSON(fmt.Sprintf("http://%s/v1/tasks", restURI), &tasks) {
+		task, ok := poller.Poll()
+		if !ok {
 			return false
 		}
-		for _, task := range tasks["reindex"] {
-			if task.ID != taskID {
-				continue
-			}
-			if task.Status == "FAILED" {
-				t.Fatalf("reindex task failed before reaching coordination phase: %s", task.Error)
-			}
-			// New two-phase barrier (per weaviate/0-weaviate-issues#225 design):
-			// PREPARING is the per-node PREP coordination phase; SWAPPING is
-			// the post-barrier per-node swap phase. FINISHED here means
-			// either window was so short we missed it — the rolling restart
-			// will already be too late. Return the observed status so the
-			// test caller can re-tune dataset size / poll cadence rather
-			// than silently passing on a stale repro.
-			if task.Status == "PREPARING" || task.Status == "SWAPPING" || task.Status == "FINISHED" {
-				observed = task.Status
-				return true
-			}
+		if task.Status == "FAILED" {
+			t.Fatalf("reindex task failed before reaching coordination phase: %s", task.Error)
+		}
+		// FINISHED means the window was missed; the caller reports it, never passes.
+		if task.Status == "PREPARING" || task.Status == "SWAPPING" || task.Status == "FINISHED" {
+			observed = task.Status
+			return true
 		}
 		return false
 	}, 240*time.Second, 50*time.Millisecond,
@@ -276,29 +266,24 @@ func awaitReindexReachedFinalizing(t *testing.T, restURI, taskID string) string 
 // asserting on a non-zero floor flakes on fast CI runners.
 func awaitReindexMidFlight(t *testing.T, restURI, taskID string, timeout time.Duration) {
 	t.Helper()
+	poller := reindexhelpers.NewRunPoller(restURI, taskID)
 	require.Eventually(t, func() bool {
-		var tasks models.DistributedTasks
-		if !httpGetJSON(fmt.Sprintf("http://%s/v1/tasks", restURI), &tasks) {
+		task, ok := poller.Poll()
+		if !ok {
 			return false
 		}
-		for _, task := range tasks["reindex"] {
-			if task.ID != taskID {
-				continue
-			}
-			if task.Status == "FAILED" {
-				t.Fatalf("reindex task %s failed before mid-flight check: %s", taskID, task.Error)
-			}
-			if task.Status == "FINISHED" || task.Status == "PREPARING" || task.Status == "SWAPPING" {
-				t.Fatalf("reindex task %s reached %s before mid-flight check — "+
-					"dataset too small for the iteration window. Bump totalObjects.",
-					taskID, task.Status)
-			}
-			if task.Status != "STARTED" {
-				return false
-			}
-			return task.UnitSummary != nil && task.UnitSummary.Counts["IN_PROGRESS"] > 0
+		if task.Status == "FAILED" {
+			t.Fatalf("reindex task %s failed before mid-flight check: %s", taskID, task.Error)
 		}
-		return false
+		if task.Status == "FINISHED" || task.Status == "PREPARING" || task.Status == "SWAPPING" {
+			t.Fatalf("reindex task %s reached %s before mid-flight check — "+
+				"dataset too small for the iteration window. Bump totalObjects.",
+				taskID, task.Status)
+		}
+		if task.Status != "STARTED" {
+			return false
+		}
+		return task.UnitSummary != nil && task.UnitSummary.Counts["IN_PROGRESS"] > 0
 	}, timeout, 50*time.Millisecond,
 		"reindex task %s should have at least one IN_PROGRESS unit within %s",
 		taskID, timeout)
@@ -740,8 +725,7 @@ type probeFn func(restURI, className string) (int, error)
 // steady-state count by the lag amount. Subsequent FINALIZING-window
 // probe samples then read the converged (larger) count and get
 // classified as "out-of-range" by classifyProbeSamples, producing
-// spurious failures even though the per-shard tokenization overlay is
-// working correctly.
+// spurious failures even though each shard's view is correct.
 //
 // Observed on PR https://github.com/weaviate/weaviate/pull/11323 CI run b19dd49366 / job 76404184658:
 //
@@ -815,8 +799,8 @@ func allEqualPositive(counts [3]int) bool {
 //
 // Shared between TestPartialResultsDuringChangeTokenization (which
 // pins the looser cluster-wide cutover bound) and
-// TestLiveQueriesDuringChangeTokenization (which pins the tighter
-// per-shard alignment bound under the tokenization overlay) so both
+// TestLiveQueriesDuringChangeTokenization (which pins that no sample
+// is out of range) so both
 // tests use identical sampling machinery — only their assertions
 // differ.
 func runMigrationWithProbes(
@@ -881,13 +865,11 @@ func runMigrationWithProbes(
 // of the cutover. Partial counts are samples that lie inside the
 // open range (min(baseline, expectedAfter), max(baseline, expectedAfter))
 // — the cross-shard cutover spread admits a brief partial window
-// during the per-replica swap + cluster-wide schema flip. OutOfRange
-// counts are samples OUTSIDE that range; with the per-shard
-// tokenization overlay in place, no sample should be out-of-range
-// because every replica's bucket content is always tokenization-
-// aligned with the value the analyzer uses. Out-of-range samples
-// indicate either the overlay isn't wired into a query path or the
-// set/clear hooks fire at the wrong FSM transition.
+// while replicas publish their new views. OutOfRange counts are
+// samples OUTSIDE that range; none should appear, because a shard's
+// view switches the served index and its tokenization together. An
+// out-of-range sample means a query path reads the tokenization from
+// somewhere other than the view.
 type probeClassification struct {
 	Pre, Post, Partial, OutOfRange, Errors int
 	FirstPartial, LastPartial              time.Time

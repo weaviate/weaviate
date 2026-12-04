@@ -40,10 +40,6 @@ type Property struct {
 	HasFilterableIndex bool // roaring set index
 	HasSearchableIndex bool // map index (with frequencies)
 	HasRangeableIndex  bool // roaring set index for ranged queries
-	// OverlayForcedOnly: no property-length or null-state bucket exists yet.
-	OverlayForcedOnly bool
-	// OverlaySearchable means the overlay set the flag, so no tracker entry exists.
-	OverlaySearchable bool
 }
 
 type NilProperty struct {
@@ -101,46 +97,6 @@ func DedupItems(props []Property) []Property {
 	return props
 }
 
-// PropertyOverlay describes inverted-index flags and (optionally) a
-// tokenization to apply to a single property while it is analyzed. A runtime
-// reindex strategy may hand one to its backfill scan, and a shard keeps one
-// from its bucket swap on: writes apply what the live schema lacks, and
-// queries read its tokenization.
-//
-// The overlay is read by Analyzer.analyzeProps which, when an entry exists
-// for the property name, treats the property as if its IndexFilterable /
-// IndexSearchable / IndexRangeFilters flags were already true (and uses
-// Tokenization in place of the stored value, when non-empty). The live
-// schema is never mutated.
-//
-// Pointers are owned by the caller and MUST NOT be modified after handing
-// them to the analyzer.
-type PropertyOverlay struct {
-	ForceFilterable bool
-	ForceSearchable bool
-	ForceRangeable  bool
-	// Tokenization, when non-empty, replaces prop.Tokenization during analysis:
-	// the tokenization the migrated bucket is built with.
-	Tokenization string
-}
-
-func (o PropertyOverlay) Empty() bool {
-	return o == PropertyOverlay{}
-}
-
-func (o PropertyOverlay) BeyondLiveSchema(live *models.Property) PropertyOverlay {
-	if live == nil {
-		return o
-	}
-	o.ForceFilterable = o.ForceFilterable && !HasFilterableIndex(live)
-	o.ForceSearchable = o.ForceSearchable && !HasSearchableIndex(live)
-	o.ForceRangeable = o.ForceRangeable && !HasRangeableIndex(live)
-	if o.Tokenization == live.Tokenization {
-		o.Tokenization = ""
-	}
-	return o
-}
-
 type analyzerCacheEntry struct {
 	fold     bool     // whether ASCIIFold was enabled
 	ignore   []string // the ASCIIFoldIgnore list used to build prepared
@@ -151,9 +107,6 @@ type Analyzer struct {
 	isFallbackToSearchable IsFallbackToSearchable
 	className              string
 	captureRawValues       bool
-	// schemaOverlay maps property name → forced-flag overrides for runtime
-	// reindex migrations. nil/empty means "use the live schema as-is".
-	schemaOverlay map[string]PropertyOverlay
 
 	// cache maps property name → cached PreparedAnalyzer.
 	// Invalidated when the property's fold setting or ASCIIFoldIgnore list changes.
@@ -350,17 +303,4 @@ func NewAnalyzerWithRawValues(isFallbackToSearchable IsFallbackToSearchable, cla
 		isFallbackToSearchable = func() bool { return false }
 	}
 	return &Analyzer{isFallbackToSearchable: isFallbackToSearchable, className: className, captureRawValues: true}
-}
-
-// WithSchemaOverlay attaches an in-memory schema overlay used only during
-// analysis. See PropertyOverlay for semantics. Returns the same analyzer to
-// allow fluent chaining at the call-site. Pass nil/empty to clear.
-//
-// This is intended for runtime reindex backfill: the analyzer must treat
-// the target property as if its inverted-index flag were already on, even
-// though the RAFT-stored schema still has it off. Production ingest paths
-// MUST NOT call this — they should always see the live schema unmodified.
-func (a *Analyzer) WithSchemaOverlay(overlay map[string]PropertyOverlay) *Analyzer {
-	a.schemaOverlay = overlay
-	return a
 }

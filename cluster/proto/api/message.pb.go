@@ -33,6 +33,7 @@ const (
 	ApplyRequest_TYPE_RESTORE_CLASS                               ApplyRequest_Type = 4
 	ApplyRequest_TYPE_ADD_PROPERTY                                ApplyRequest_Type = 5
 	ApplyRequest_TYPE_UPDATE_PROPERTY                             ApplyRequest_Type = 6
+	ApplyRequest_TYPE_REINDEX_FLIP                                ApplyRequest_Type = 7
 	ApplyRequest_TYPE_UPDATE_SHARD_STATUS                         ApplyRequest_Type = 10
 	ApplyRequest_TYPE_ADD_REPLICA_TO_SHARD                        ApplyRequest_Type = 11
 	ApplyRequest_TYPE_DELETE_REPLICA_FROM_SHARD                   ApplyRequest_Type = 12
@@ -107,6 +108,7 @@ var (
 		4:   "TYPE_RESTORE_CLASS",
 		5:   "TYPE_ADD_PROPERTY",
 		6:   "TYPE_UPDATE_PROPERTY",
+		7:   "TYPE_REINDEX_FLIP",
 		10:  "TYPE_UPDATE_SHARD_STATUS",
 		11:  "TYPE_ADD_REPLICA_TO_SHARD",
 		12:  "TYPE_DELETE_REPLICA_FROM_SHARD",
@@ -174,6 +176,7 @@ var (
 		"TYPE_RESTORE_CLASS":                                              4,
 		"TYPE_ADD_PROPERTY":                                               5,
 		"TYPE_UPDATE_PROPERTY":                                            6,
+		"TYPE_REINDEX_FLIP":                                               7,
 		"TYPE_UPDATE_SHARD_STATUS":                                        10,
 		"TYPE_ADD_REPLICA_TO_SHARD":                                       11,
 		"TYPE_DELETE_REPLICA_FROM_SHARD":                                  12,
@@ -2080,7 +2083,7 @@ func (x *UpdateDistributedTaskUnitProgressRequest) GetUpdatedAtUnixMillis() int6
 
 // MarkTaskFinalizedRequest transitions a task from SWAPPING to
 // FINISHED. The scheduler issues this from OnTaskCompleted once
-// every post-task callback (per-node swap, cluster-wide schema flip)
+// every post-task callback (per-node OnGroupCompleted, cluster-wide schema flip)
 // has succeeded, so callers polling for FINISHED can trust the
 // terminal status to mean "all side-effects committed." Idempotent at
 // the FSM layer — every node's scheduler fires the same command after
@@ -2235,26 +2238,18 @@ func (x *MarkTaskFailedRequest) GetFailedAtUnixMillis() int64 {
 }
 
 // RecordDistributedTaskPostCompletionAckRequest captures one node's
-// SWAP-phase callback result (OnGroupCompleted for non-barrier tasks,
-// OnSwapRequested for barrier tasks) — i.e. did every local unit's
-// swap/finalize phase succeed? Sent after the SWAP callback returns,
-// before the cluster-wide MarkTaskFinalized commit lands. For a barrier
-// task, only a success is sent; a failed swap stays owed and retries.
+// OnGroupCompleted result in SWAPPING, sent before the cluster-wide
+// MarkTaskFinalized commit lands. A reindex node holds its ack until its
+// views serve the run. The FSM drops a barrier task's failed ack: that
+// task's failures travel on the preparation acks.
 //
 // The scheduler gates MarkTaskFinalized on having an ack from every
 // node with local units in the task. If any ack of a non-barrier task reports success=false,
 // the FSM transitions the task to FAILED instead of FINISHED, which
-// makes OnTaskCompleted skip the cluster-wide schema flip — so a
-// node that silently failed its local swap can no longer let the
-// cluster-wide schema commit while one replica is broken.
+// makes OnTaskCompleted skip the cluster-wide schema flip.
 //
 // Idempotent: the FSM keeps the first ack per (task, node) — duplicate
 // acks (from retries on the scheduler's wake/tick loop) are no-ops.
-//
-// The recorder closes the crash-safety gap where a node whose
-// RunSwapOnShard silently failed could otherwise let the
-// cluster-wide schema flip commit while one replica's bucket pointer
-// never moved.
 type RecordDistributedTaskPostCompletionAckRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Namespace         string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -2264,7 +2259,7 @@ type RecordDistributedTaskPostCompletionAckRequest struct {
 	Success           bool                   `protobuf:"varint,5,opt,name=success,proto3" json:"success,omitempty"`
 	Error             string                 `protobuf:"bytes,6,opt,name=error,proto3" json:"error,omitempty"`
 	AckedAtUnixMillis int64                  `protobuf:"varint,7,opt,name=acked_at_unix_millis,json=ackedAtUnixMillis,proto3" json:"acked_at_unix_millis,omitempty"`
-	// A barrier task's ack names the group whose swap it pays; empty is a single-tenant run's group.
+	// A barrier task's ack names the group it acks; empty is a single-tenant run's group.
 	GroupId       string `protobuf:"bytes,8,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2520,13 +2515,13 @@ const file_api_message_proto_rawDesc = "" +
 	"\x11NotifyPeerRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\"\x14\n" +
-	"\x12NotifyPeerResponse\"\xf9\x13\n" +
+	"\x12NotifyPeerResponse\"\x90\x14\n" +
 	"\fApplyRequest\x12@\n" +
 	"\x04type\x18\x01 \x01(\x0e2,.weaviate.internal.cluster.ApplyRequest.TypeR\x04type\x12\x14\n" +
 	"\x05class\x18\x02 \x01(\tR\x05class\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1f\n" +
 	"\vsub_command\x18\x04 \x01(\fR\n" +
-	"subCommand\"\xd5\x12\n" +
+	"subCommand\"\xec\x12\n" +
 	"\x04Type\x12\x14\n" +
 	"\x10TYPE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eTYPE_ADD_CLASS\x10\x01\x12\x15\n" +
@@ -2534,7 +2529,8 @@ const file_api_message_proto_rawDesc = "" +
 	"\x11TYPE_DELETE_CLASS\x10\x03\x12\x16\n" +
 	"\x12TYPE_RESTORE_CLASS\x10\x04\x12\x15\n" +
 	"\x11TYPE_ADD_PROPERTY\x10\x05\x12\x18\n" +
-	"\x14TYPE_UPDATE_PROPERTY\x10\x06\x12\x1c\n" +
+	"\x14TYPE_UPDATE_PROPERTY\x10\x06\x12\x15\n" +
+	"\x11TYPE_REINDEX_FLIP\x10\a\x12\x1c\n" +
 	"\x18TYPE_UPDATE_SHARD_STATUS\x10\n" +
 	"\x12\x1d\n" +
 	"\x19TYPE_ADD_REPLICA_TO_SHARD\x10\v\x12\"\n" +

@@ -26,7 +26,8 @@ import (
 
 // testPerPropertyBlockmaxNoOp pins per-property blockmax truth: NO_OP,
 // rebuild eligibility, and status algorithm reflect each property's own
-// migrated bucket, not the deferred class-wide flag (shouldDeferBlockmaxFlip).
+// migrated bucket, not the class-wide flag, which turns on only once every
+// searchable property is migrated.
 func testPerPropertyBlockmaxNoOp(t *testing.T, restURI string) {
 	const class = "PerPropBlockmax"
 	helper.CreateClass(t, &models.Class{

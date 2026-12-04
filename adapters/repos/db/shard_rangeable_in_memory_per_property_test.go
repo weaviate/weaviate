@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"encoding/binary"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -21,12 +22,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/entities/filters"
+	entinverted "github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/config"
 )
+
+func rangeableDocIDsAtLeast(t *testing.T, b *lsmkv.Bucket, v int64) []uint64 {
+	t.Helper()
+	reader := b.ReaderRoaringSetRange()
+	defer reader.Close()
+	lex, err := entinverted.LexicographicallySortableInt64(v)
+	require.NoError(t, err)
+	key := binary.BigEndian.Uint64(lex)
+	bm, release, err := reader.Read(context.Background(), key, filters.OperatorGreaterThanEqual)
+	require.NoError(t, err)
+	if release != nil {
+		defer release()
+	}
+	if bm == nil {
+		return nil
+	}
+	return bm.ToArray()
+}
 
 // A property that gets no in-memory rep still answers range filters from its
 // disk segments.
@@ -39,31 +61,15 @@ func TestShardRangeableInMemoryPerProperty(t *testing.T) {
 	)
 
 	tests := []struct {
-		name       string
-		all        bool
-		props      []string
-		wantInMemo map[string]bool
+		name  string
+		all   bool
+		props []string
 	}{
-		{
-			name:       "no property named",
-			wantInMemo: map[string]bool{namedProp: false, unnamedProp: false},
-		},
-		{
-			name:       "one property named",
-			props:      []string{namedProp},
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: false},
-		},
-		{
-			name:       "every property named",
-			props:      []string{config.AllProperties},
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: true},
-		},
-		{
-			// INDEX_RANGEABLE_IN_MEMORY=true covers a property no list names
-			name:       "the collection-wide flag covers both",
-			all:        true,
-			wantInMemo: map[string]bool{namedProp: true, unnamedProp: true},
-		},
+		{name: "no property named"},
+		{name: "one property named", props: []string{namedProp}},
+		{name: "every property named", props: []string{config.AllProperties}},
+		// INDEX_RANGEABLE_IN_MEMORY=true covers a property no list names
+		{name: "the collection-wide flag covers both", all: true},
 	}
 
 	for _, tt := range tests {
@@ -77,13 +83,10 @@ func TestShardRangeableInMemoryPerProperty(t *testing.T) {
 				namedProp, unnamedProp, numObjects, threshold)
 			require.NoError(t, shard.store.FlushMemtables(ctx))
 
-			for propName, wantInMemo := range tt.wantInMemo {
+			for _, propName := range []string{namedProp, unnamedProp} {
 				bucket := shard.store.Bucket(helpers.BucketRangeableFromPropNameLSM(propName))
 				require.NotNil(t, bucket, "rangeable bucket of %q", propName)
 
-				assert.Equal(t, wantInMemo, bucket.RangeableServesFromMemory(),
-					"%q must serve range reads from %s", propName,
-					map[bool]string{true: "the in-memory rep", false: "disk"}[wantInMemo])
 				assert.Equal(t, wantDocIDs, rangeableDocIDsAtLeast(t, bucket, int64(threshold)),
 					"%q answers the same range filter whichever path serves it", propName)
 			}

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -61,7 +60,7 @@ var nonVectorShardDirs = map[string]struct{}{
 }
 
 // Backupable returns whether all given class can be backed up.
-// Refuses if any shard has an in-flight runtime-reindex; this runs in
+// Refuses if a runtime-reindex of the class has not ended; this runs in
 // the coordinator's canCommit phase so no staging dir is created on
 // rejection.
 //
@@ -78,7 +77,6 @@ var nonVectorShardDirs = map[string]struct{}{
 // circuit the whole loop; other classes still get checked.
 func (db *DB) Backupable(ctx context.Context, classes []string) error {
 	nodeName := db.localNodeName
-	gate := newReindexGate(db, reindexGateMaxAge)
 	var errs []error
 	for _, c := range classes {
 		className := schema.ClassName(c)
@@ -91,27 +89,8 @@ func (db *DB) Backupable(ctx context.Context, classes []string) error {
 			errs = append(errs, fmt.Errorf("class %v doesn't exist", c))
 			continue
 		}
-		shards, _, err := idx.readSchema()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: enumerating local shards for backup-precheck: %w", nodeName, c, err))
-			continue
-		}
-		// One error per class: per-shard errors would multiply with the tenant count.
-		blocked := map[string]struct{}{}
-		var firstName string
-		var firstErr error
-		for _, shardName := range shards {
-			if err := idx.refuseIfReindexInFlight(shardName, gate); err != nil {
-				blocked[shardName] = struct{}{}
-				// Keep the smallest name so "first" matches the sorted list below.
-				if firstErr == nil || shardName < firstName {
-					firstName, firstErr = shardName, err
-				}
-			}
-		}
-		if firstErr != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %d of %d shards blocked (%s); first: %w", nodeName, c,
-				len(blocked), len(shards), strings.Join(reportedShardNames(blocked), ", "), firstErr))
+		if err := idx.refuseIfReindexRunning(); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", nodeName, c, err))
 		}
 	}
 	if len(errs) > 0 {
@@ -130,7 +109,6 @@ func (db *DB) BackupDescriptors(ctx context.Context, bakid string, classes []str
 		// The caller drains this channel to close before it releases any index, so
 		// every way out of this goroutine has to leave the channel closed.
 		defer close(ds)
-		gate := newReindexGate(db, reindexGateMaxAge)
 		for _, c := range classes {
 			if err := ctx.Err(); err != nil {
 				ds <- backup.ClassDescriptor{Name: c, BackupID: bakid, Error: err}
@@ -158,7 +136,7 @@ func (db *DB) BackupDescriptors(ctx context.Context, bakid string, classes []str
 					}
 					classBaseDescr = append(classBaseDescr, classbaseDescrTmp)
 				}
-				if err := idx.descriptor(ctx, bakid, &desc, classBaseDescr, gate); err != nil {
+				if err := idx.descriptor(ctx, bakid, &desc, classBaseDescr); err != nil {
 					desc.Error = fmt.Errorf("backup class %v descriptor: %w", c, err)
 				}
 			}()
@@ -276,7 +254,7 @@ func (db *DB) ListClasses(ctx context.Context) []string {
 }
 
 // descriptor record everything needed to restore a class
-func (i *Index) descriptor(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor, gate reindexGate) (err error) {
+func (i *Index) descriptor(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor) (err error) {
 	if err := i.initBackup(backupID); err != nil {
 		return err
 	}
@@ -285,11 +263,11 @@ func (i *Index) descriptor(ctx context.Context, backupID string, desc *backup.Cl
 	i.logger.WithField("hardlinks_supported", useHardlinks).Info("backup: probed filesystem hardlink support")
 
 	if useHardlinks {
-		return i.descriptorWithHardlinks(ctx, backupID, desc, classBaseDescrs, gate)
+		return i.descriptorWithHardlinks(ctx, backupID, desc, classBaseDescrs)
 	}
 	// NO-HARDLINK-BACKUP: only reachable on filesystems without hardlink support.
 	// Removed in v1.40; bugs here are not fixed.
-	return i.descriptorWithoutHardlinks(ctx, backupID, desc, classBaseDescrs, gate)
+	return i.descriptorWithoutHardlinks(ctx, backupID, desc, classBaseDescrs)
 }
 
 // descriptorWithHardlinks creates hard-linked snapshots per shard, allowing compaction
@@ -297,7 +275,7 @@ func (i *Index) descriptor(ctx context.Context, backupID string, desc *backup.Cl
 //
 // It iterates the sharding state (single source of truth) to discover all local shards,
 // then uses the shardMap to determine the backup method per shard under backupLock.Lock.
-func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor, gate reindexGate) (err error) {
+func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor) (err error) {
 	stagingRoot := backupStagingDir(i.Config.RootPath, backupID, i.Config.ClassName)
 	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
 		return fmt.Errorf("create backup staging dir: %w", err)
@@ -324,7 +302,7 @@ func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, de
 
 	for _, name := range shardNames {
 		eg.Go(func() error {
-			sd, err := i.backupShardWithHardlinks(ctx, name, classBaseDescrs, stagingRoot, gate)
+			sd, err := i.backupShardWithHardlinks(ctx, name, classBaseDescrs, stagingRoot)
 			if err != nil {
 				if errors.Is(err, errShardNoLocalData) {
 					i.logger.WithField("shard", name).Debug("skipping shard with no local data")
@@ -365,7 +343,7 @@ func (i *Index) descriptorWithHardlinks(ctx context.Context, backupID string, de
 // preventShutdown refcount) so concurrent queries — which RLock the same per-shard
 // key in getOptInitLocalShard — don't block for the snapshot duration. See
 // weaviate/0-weaviate-issues#234.
-func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, classBaseDescrs []*backup.BaseClassDescriptor, stagingRoot string, gate reindexGate) (*backup.ShardDescriptor, error) {
+func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, classBaseDescrs []*backup.BaseClassDescriptor, stagingRoot string) (*backup.ShardDescriptor, error) {
 	shardBaseDescr := i.collectShardBaseDescrs(name, classBaseDescrs)
 
 	// Deferred before backupLock so it runs after the unlock: dropping the last
@@ -391,7 +369,7 @@ func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, class
 
 	if shard == nil {
 		// Not in shardMap => back up from disk if directory exists.
-		if err := i.backupInactiveShardWithHardlinks(name, &sd, shardBaseDescr, stagingRoot, gate); err != nil {
+		if err := i.backupInactiveShardWithHardlinks(name, &sd, shardBaseDescr, stagingRoot); err != nil {
 			return nil, err
 		}
 		return &sd, nil
@@ -406,7 +384,7 @@ func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, class
 		if !lazyShard.loaded {
 			// Shard is in the map but not loaded; read from disk.
 			defer releaseBlock()
-			if err := i.backupInactiveShardWithHardlinks(name, &sd, shardBaseDescr, stagingRoot, gate); err != nil {
+			if err := i.backupInactiveShardWithHardlinks(name, &sd, shardBaseDescr, stagingRoot); err != nil {
 				return nil, err
 			}
 			return &sd, nil
@@ -431,7 +409,7 @@ func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, class
 	i.shardCreateLocks.Unlock(name)
 	shardCreateLocksHeld = false
 
-	files, err := shard.CreateBackupSnapshot(ctx, &sd, stagingRoot, gate)
+	files, err := shard.CreateBackupSnapshot(ctx, &sd, stagingRoot)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot shard %v: %w", name, err)
 	}
@@ -445,7 +423,7 @@ func (i *Index) backupShardWithHardlinks(ctx context.Context, name string, class
 
 // backupInactiveShardWithHardlinks backs up an inactive (unloaded) shard by reading
 // its files from disk and hardlinking them into the staging directory.
-func (i *Index) backupInactiveShardWithHardlinks(name string, sd *backup.ShardDescriptor, shardBaseDescr []backup.ShardAndID, stagingRoot string, gate reindexGate) error {
+func (i *Index) backupInactiveShardWithHardlinks(name string, sd *backup.ShardDescriptor, shardBaseDescr []backup.ShardAndID, stagingRoot string) error {
 	shardDir := shardPath(i.path(), name)
 	if _, err := os.Stat(shardDir); err != nil {
 		if os.IsNotExist(err) {
@@ -454,10 +432,6 @@ func (i *Index) backupInactiveShardWithHardlinks(name string, sd *backup.ShardDe
 			return errShardNoLocalData
 		}
 		return fmt.Errorf("stat shard dir: %w", err)
-	}
-
-	if err := i.refuseIfReindexInFlight(name, gate); err != nil {
-		return err
 	}
 
 	files, err := i.listInactiveShardFiles(name, sd)
@@ -498,7 +472,7 @@ func (i *Index) backupInactiveShardWithHardlinks(name string, sd *backup.ShardDe
 // hardlinks. Compaction remains paused for the entire backup upload duration.
 //
 // Deprecated: NO-HARDLINK-BACKUP. Removed in v1.40; bugs here are not fixed.
-func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor, gate reindexGate) (err error) {
+func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string, desc *backup.ClassDescriptor, classBaseDescrs []*backup.BaseClassDescriptor) (err error) {
 	defer func() {
 		if err != nil {
 			// closelock is hold by the caller
@@ -513,7 +487,7 @@ func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string,
 
 	shards := map[string]*backup.ShardDescriptor{}
 	for _, name := range shardNames {
-		sd, err := i.backupShardWithoutHardlinks(ctx, name, classBaseDescrs, gate)
+		sd, err := i.backupShardWithoutHardlinks(ctx, name, classBaseDescrs)
 		if err != nil {
 			if errors.Is(err, errShardNoLocalData) {
 				i.logger.WithField("shard", name).Debug("skipping shard with no local data")
@@ -543,7 +517,7 @@ func (i *Index) descriptorWithoutHardlinks(ctx context.Context, backupID string,
 // until ReleaseBackup to block both activation and FREEZE/FROZEN file operations.
 //
 // Deprecated: NO-HARDLINK-BACKUP. Removed in v1.40; bugs here are not fixed.
-func (i *Index) backupShardWithoutHardlinks(ctx context.Context, name string, classBaseDescrs []*backup.BaseClassDescriptor, gate reindexGate) (*backup.ShardDescriptor, error) {
+func (i *Index) backupShardWithoutHardlinks(ctx context.Context, name string, classBaseDescrs []*backup.BaseClassDescriptor) (*backup.ShardDescriptor, error) {
 	shardBaseDescr := i.collectShardBaseDescrs(name, classBaseDescrs)
 
 	i.backupLock.Lock(name)
@@ -569,7 +543,7 @@ func (i *Index) backupShardWithoutHardlinks(ctx context.Context, name string, cl
 			// Mark as protected and keep backupLock.Lock held until ReleaseBackup.
 			i.backupProtectedShards.Store(name, struct{}{})
 			unlockOnReturn = false
-			return i.backupInactiveShardWithoutHardlinks(name, &sd, shardBaseDescr, gate)
+			return i.backupInactiveShardWithoutHardlinks(name, &sd, shardBaseDescr)
 		}
 
 		// For unloaded LazyLoadShards, block concurrent loading so we can safely
@@ -581,7 +555,7 @@ func (i *Index) backupShardWithoutHardlinks(ctx context.Context, name string, cl
 				// Shard is in the map but not loaded; protect and keep lock held.
 				i.backupProtectedShards.Store(name, struct{}{})
 				unlockOnReturn = false
-				return i.backupInactiveShardWithoutHardlinks(name, &sd, shardBaseDescr, gate)
+				return i.backupInactiveShardWithoutHardlinks(name, &sd, shardBaseDescr)
 			}
 		}
 
@@ -612,7 +586,7 @@ func (i *Index) backupShardWithoutHardlinks(ctx context.Context, name string, cl
 // its files directly from disk.
 //
 // Deprecated: NO-HARDLINK-BACKUP. Removed in v1.40; bugs here are not fixed.
-func (i *Index) backupInactiveShardWithoutHardlinks(name string, sd *backup.ShardDescriptor, shardBaseDescr []backup.ShardAndID, gate reindexGate) error {
+func (i *Index) backupInactiveShardWithoutHardlinks(name string, sd *backup.ShardDescriptor, shardBaseDescr []backup.ShardAndID) error {
 	shardDir := shardPath(i.path(), name)
 	if _, err := os.Stat(shardDir); err != nil {
 		if os.IsNotExist(err) {
@@ -621,10 +595,6 @@ func (i *Index) backupInactiveShardWithoutHardlinks(name string, sd *backup.Shar
 			return errShardNoLocalData
 		}
 		return fmt.Errorf("stat shard dir: %w", err)
-	}
-
-	if err := i.refuseIfReindexInFlight(name, gate); err != nil {
-		return err
 	}
 
 	files, err := i.listInactiveShardFiles(name, sd)
@@ -673,31 +643,56 @@ func (i *Index) marshalBackupMetadata(desc *backup.ClassDescriptor, shardingStat
 	return i.marshalReindexState(desc)
 }
 
-type EndedReindexTaskReader interface {
-	LocalEndedTasks(namespace, collection string) ([]*distributedtask.Task, error)
+type ReindexTaskReader interface {
+	LocalEndedTasks(namespace, collection string) []*distributedtask.Task
+	LocalTaskRunning(namespace, collection string) bool
 }
 
-func (db *DB) SetEndedReindexTaskReader(reader EndedReindexTaskReader) {
-	db.endedReindexTasks = reader
+func (db *DB) SetReindexTaskReader(reader ReindexTaskReader) {
+	db.reindexTasks = reader
+}
+
+func (i *Index) reindexTaskReader() (ReindexTaskReader, error) {
+	if i.db.reindexTasks == nil {
+		return nil, fmt.Errorf("no reader for the reindex tasks of class %s", i.Config.ClassName)
+	}
+	return i.db.reindexTasks, nil
+}
+
+func (i *Index) reindexState() ([]*distributedtask.Task, map[string]map[string]uint64, error) {
+	reader, err := i.reindexTaskReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	className := i.Config.ClassName.String()
+	tasks := reader.LocalEndedTasks(ReindexNamespace, className)
+	if tasks == nil {
+		tasks = []*distributedtask.Task{}
+	}
+	return tasks, i.schemaReader.ClassLive(className), nil
+}
+
+func (i *Index) refuseIfReindexRunning() error {
+	reader, err := i.reindexTaskReader()
+	if err != nil {
+		return err
+	}
+	className := i.Config.ClassName.String()
+	if reader.LocalTaskRunning(ReindexNamespace, className) {
+		return reindexInFlightError(fmt.Sprintf("collection %q", className))
+	}
+	return nil
 }
 
 func (i *Index) marshalReindexState(desc *backup.ClassDescriptor) error {
-	reader := i.db.endedReindexTasks
-	if reader == nil {
-		return fmt.Errorf("no reader for the ended reindex tasks of class %s", i.Config.ClassName)
-	}
-	className := i.Config.ClassName.String()
-	tasks, err := reader.LocalEndedTasks(ReindexNamespace, className)
+	tasks, live, err := i.reindexState()
 	if err != nil {
-		return fmt.Errorf("read ended reindex tasks: %w", err)
-	}
-	if tasks == nil {
-		tasks = []*distributedtask.Task{}
+		return err
 	}
 	if desc.ReindexTasks, err = json.Marshal(tasks); err != nil {
 		return fmt.Errorf("marshal ended reindex tasks: %w", err)
 	}
-	if live := i.schemaReader.ClassLive(className); len(live) > 0 {
+	if len(live) > 0 {
 		if desc.ReindexLive, err = json.Marshal(live); err != nil {
 			return fmt.Errorf("marshal live index generations: %w", err)
 		}

@@ -371,49 +371,24 @@ func BucketRangeableFromPropNameLSM(propName string) string {
 	return BucketFromPropNameLSM(propName + schema.InternalRangeableSuffix)
 }
 
-// propertyBucketGenSuffix returns the suffix appended to a property bucket
-// name to disambiguate generations created by semantic runtime-reindex
-// migrations. Generation 0 (the default for never-migrated properties)
-// returns "" so the bucket name matches the legacy unsuffixed form —
-// existing clusters on disk continue to find their buckets without a
-// rename. Generations >= 1 return "__gen<N>".
-//
-// The double-underscore is chosen to be unambiguous: property names are
-// user-supplied identifiers that, in practice, do not end in "__gen<digits>".
-// Even if one did, the suffix would never collide because the resolver
-// only appends a non-empty suffix when the schema-tracked
-// BucketGeneration is non-zero.
-func propertyBucketGenSuffix(gen int64) string {
+// A property name never holds a ".", so generation folder names never collide.
+func propertyBucketAtGen(propName string, gen int64, indexSuffix string) string {
 	if gen <= 0 {
-		return ""
+		return BucketFromPropNameLSM(propName + indexSuffix)
 	}
-	return fmt.Sprintf("__gen%d", gen)
+	return BucketFromPropNameLSM(fmt.Sprintf("%s.gen%d%s", propName, gen, indexSuffix))
 }
 
-// BucketFromPropNameLSMAtGen is the generation-aware variant of
-// [BucketFromPropNameLSM]. For gen=0 it returns the legacy unsuffixed
-// bucket name (no behavior change for properties that have never been
-// semantically reindexed). For gen>=1 the returned name includes a
-// "__gen<N>" suffix so old and new generations can coexist on disk during
-// a migration: the reindex builds the next-generation bucket alongside
-// the active one, and the cluster-wide cutover is the RAFT commit that
-// bumps the property's BucketGeneration field.
 func BucketFromPropNameLSMAtGen(propName string, gen int64) string {
-	return BucketFromPropNameLSM(propName) + propertyBucketGenSuffix(gen)
+	return propertyBucketAtGen(propName, gen, "")
 }
 
-// BucketSearchableFromPropNameLSMAtGen is the generation-aware variant of
-// [BucketSearchableFromPropNameLSM]. See [BucketFromPropNameLSMAtGen] for
-// the cutover semantics.
 func BucketSearchableFromPropNameLSMAtGen(propName string, gen int64) string {
-	return BucketSearchableFromPropNameLSM(propName) + propertyBucketGenSuffix(gen)
+	return propertyBucketAtGen(propName, gen, schema.InternalSearchableSuffix)
 }
 
-// BucketRangeableFromPropNameLSMAtGen is the generation-aware variant of
-// [BucketRangeableFromPropNameLSM]. See [BucketFromPropNameLSMAtGen] for
-// the cutover semantics.
 func BucketRangeableFromPropNameLSMAtGen(propName string, gen int64) string {
-	return BucketRangeableFromPropNameLSM(propName) + propertyBucketGenSuffix(gen)
+	return propertyBucketAtGen(propName, gen, schema.InternalRangeableSuffix)
 }
 
 // BucketFromPropertyLSM returns the filterable bucket name for a property

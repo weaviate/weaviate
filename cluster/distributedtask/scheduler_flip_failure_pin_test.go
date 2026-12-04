@@ -22,7 +22,7 @@ import (
 )
 
 // flipFailingProvider models the reindex provider's schema-flip cutover
-// (OnTaskCompleted -> flipSemanticMigrationSchema); flipShouldFail simulates
+// (OnTaskCompleted -> ReindexFlip); flipShouldFail simulates
 // a transient flip failure (weaviate/0-weaviate-issues#297).
 type flipFailingProvider struct {
 	*testTaskProvider
@@ -42,10 +42,6 @@ func newFlipFailingProvider(t *testing.T, flipShouldFail bool) *flipFailingProvi
 }
 
 func (p *flipFailingProvider) OnGroupCompleted(_ *Task, _ string, _ []string) error {
-	return nil
-}
-
-func (p *flipFailingProvider) OnSwapRequested(_ *Task, _ string, _ []string) error {
 	return nil
 }
 

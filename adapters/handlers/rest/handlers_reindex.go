@@ -51,33 +51,6 @@ func isNumericProperty(prop *models.Property) bool {
 	return ok && (dt == entschema.DataTypeInt || dt == entschema.DataTypeNumber || dt == entschema.DataTypeDate)
 }
 
-// searchableIndexOn reports whether prop has a searchable index: text/text[]
-// with IndexSearchable on (nil defaults to on). Canonical predicate the
-// upsert/rebuild resolvers diff against; matches the GET status logic.
-func searchableIndexOn(prop *models.Property) bool {
-	dt, ok := entschema.AsPrimitive(prop.DataType)
-	if !ok || (dt != entschema.DataTypeText && dt != entschema.DataTypeTextArray) {
-		return false
-	}
-	return prop.IndexSearchable == nil || *prop.IndexSearchable
-}
-
-// filterableIndexOn reports whether prop has a filterable index: any
-// primitive except blob/geoCoordinates/phoneNumber (and not references),
-// with IndexFilterable on (nil defaults to on).
-func filterableIndexOn(prop *models.Property) bool {
-	dt, ok := entschema.AsPrimitive(prop.DataType)
-	if !ok {
-		return false // references
-	}
-	switch dt {
-	case entschema.DataTypeBlob, entschema.DataTypeGeoCoordinates, entschema.DataTypePhoneNumber:
-		return false
-	default:
-		return prop.IndexFilterable == nil || *prop.IndexFilterable
-	}
-}
-
 func validateNoSidecarShapedProperties(class *models.Class) error {
 	for _, prop := range class.Properties {
 		if entschema.PropertyNameIsSidecarShaped(prop.Name) {
@@ -192,8 +165,7 @@ func validateRebuildFilterableDataType(prop *models.Property) error {
 //
 // We also reject the request if the property already has a filterable
 // index AND a stored tokenization that differs from the requested one.
-// EnableSearchable.OnMigrationComplete unconditionally writes
-// Tokenization = s.tokenization alongside IndexSearchable = true; if the
+// The enable-searchable flip writes Tokenization alongside IndexSearchable = true; if the
 // property has a pre-existing filterable bucket built with the old
 // tokenization, that bucket's terms would silently diverge from the
 // schema's tokenization and from the newly built searchable bucket. The
@@ -253,7 +225,7 @@ func validateFilterableTokenizationChange(prop *models.Property, targetTokenizat
 	}
 	// Both indexes are queried with the property's one tokenization, so
 	// retokenizing only the filterable one leaves the searchable one unreadable.
-	if searchableIndexOn(prop) {
+	if db.SearchableIndexOn(prop) {
 		return fmt.Errorf("property %q also has a searchable index built with tokenization %q; "+
 			"retokenizing only the filterable index would silently desynchronize the searchable index. "+
 			"Change the tokenization of both indexes via PUT /v1/schema/{className}/properties/%s/index/searchable",
@@ -301,17 +273,6 @@ func buildUnitSpecs(shardOwnership map[string][]string) []distributedtask.UnitSp
 	specs := unitSpecsPerReplica(shardOwnership)
 	for i := range specs {
 		specs[i].Shard, specs[i].Node = "", ""
-	}
-	return specs
-}
-
-// buildReindexUnitSpecs groups by shard only for a multi-tenant semantic run, whose tenants swap one at a time.
-func buildReindexUnitSpecs(shardOwnership map[string][]string, isMT bool, mt db.ReindexMigrationType) []distributedtask.UnitSpec {
-	specs := unitSpecsPerReplica(shardOwnership)
-	if !isMT || !db.IsSemanticMigration(mt) {
-		for i := range specs {
-			specs[i].GroupID = ""
-		}
 	}
 	return specs
 }

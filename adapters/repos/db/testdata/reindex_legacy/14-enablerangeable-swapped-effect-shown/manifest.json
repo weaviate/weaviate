@@ -1,0 +1,93 @@
+{
+  "classAtUpgrade": {
+    "class": "Q718Legacy",
+    "invertedIndexConfig": {
+      "cleanupIntervalSeconds": 60,
+      "indexNullState": true,
+      "indexPropertyLength": true,
+      "stopwords": {
+        "additions": null,
+        "preset": "none",
+        "removals": null
+      },
+      "usingBlockMaxWAND": true
+    },
+    "multiTenancyConfig": {
+      "autoTenantActivation": false,
+      "autoTenantCreation": false,
+      "enabled": true
+    },
+    "properties": [
+      {
+        "dataType": [
+          "text"
+        ],
+        "indexFilterable": true,
+        "indexSearchable": true,
+        "name": "title",
+        "tokenization": "word"
+      },
+      {
+        "dataType": [
+          "int"
+        ],
+        "indexFilterable": true,
+        "indexRangeFilters": true,
+        "name": "score"
+      }
+    ],
+    "vectorIndexConfig": {
+      "skip": false,
+      "cleanupIntervalSeconds": 300,
+      "maxConnections": 32,
+      "efConstruction": 128,
+      "ef": -1,
+      "dynamicEfMin": 100,
+      "dynamicEfMax": 500,
+      "dynamicEfFactor": 8,
+      "vectorCacheMaxObjects": 1000000000000,
+      "flatSearchCutoff": 40000,
+      "distance": "cosine",
+      "pq": {
+        "enabled": false,
+        "bitCompression": false,
+        "segments": 0,
+        "centroids": 256,
+        "trainingLimit": 100000,
+        "encoder": {
+          "type": "kmeans",
+          "distribution": "log-normal"
+        }
+      },
+      "bq": {
+        "enabled": false
+      },
+      "sq": {
+        "enabled": false,
+        "trainingLimit": 100000,
+        "rescoreLimit": 20
+      },
+      "rq": {
+        "enabled": false,
+        "bits": 8,
+        "rescoreLimit": 20,
+        "centering": false,
+        "trainingLimit": 10000
+      },
+      "filterStrategy": "acorn",
+      "multivector": {
+        "enabled": false,
+        "muvera": {
+          "enabled": false,
+          "ksim": 4,
+          "dprojections": 16,
+          "repetitions": 10
+        },
+        "aggregation": "maxSim"
+      },
+      "skipDefaultQuantization": false,
+      "trackDefaultQuantization": false
+    }
+  },
+  "nodeName": "node1"
+}
