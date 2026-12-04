@@ -203,8 +203,6 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {ReindexNamespace: tc.existing}})
-			require.NoError(t, err)
 			state := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{}}
 			for _, tenant := range []string{"t1", "t2"} {
 				status := models.TenantActivityStatusHOT
@@ -213,19 +211,13 @@ func TestReindexTaskRulesAdmit(t *testing.T) {
 				}
 				state.Physical[tenant] = sharding.Physical{Name: tenant, BelongsToNodes: []string{"n1"}, Status: status}
 			}
-			logger, _ := test.NewNullLogger()
-			m := distributedtask.NewManager(distributedtask.ManagerParameters{
-				Logger:            logger,
-				ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
-				TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
-				ClassLive:         func(string) map[string]map[string]uint64 { return tc.live },
-				ReadOnlyClass:     func(string) *models.Class { return nil },
+			m := reindexRulesManagerWith(t, distributedtask.ManagerParameters{
+				ClassLive: func(string) map[string]map[string]uint64 { return tc.live },
 				ReadSharding: func(_ string, read func(*sharding.State)) error {
 					read(state)
 					return nil
 				},
-			})
-			require.NoError(t, m.Restore(snapshot))
+			}, tc.existing...)
 			before := taskIDs(m)
 
 			submit := tc.submit
@@ -329,13 +321,8 @@ func TestReindexTaskRulesAdmitChecksTypeAgainstProperty(t *testing.T) {
 				prop.IndexFilterable = &on
 			}
 			class := &models.Class{Class: "C", Properties: []*models.Property{prop}}
-			logger, _ := test.NewNullLogger()
-			m := distributedtask.NewManager(distributedtask.ManagerParameters{
-				Logger:            logger,
-				ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
-				TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
-				ClassLive:         func(string) map[string]map[string]uint64 { return nil },
-				ReadOnlyClass:     func(string) *models.Class { return class },
+			m := reindexRulesManagerWith(t, distributedtask.ManagerParameters{
+				ReadOnlyClass: func(string) *models.Class { return class },
 				ReadSharding: func(_ string, read func(*sharding.State)) error {
 					read(&sharding.State{Physical: map[string]sharding.Physical{"S1": {Name: "S1", BelongsToNodes: []string{"n1"}}}})
 					return nil
@@ -362,16 +349,26 @@ func TestReindexTaskRulesAdmitChecksTypeAgainstProperty(t *testing.T) {
 
 func reindexRulesManager(t *testing.T, live map[string]map[string]uint64, seed ...*distributedtask.Task) *distributedtask.Manager {
 	t.Helper()
+	return reindexRulesManagerWith(t, distributedtask.ManagerParameters{
+		ClassLive: func(string) map[string]map[string]uint64 { return live },
+	}, seed...)
+}
+
+// reindexRulesManagerWith fills in what every rules test shares and keeps the rest of p.
+func reindexRulesManagerWith(t *testing.T, p distributedtask.ManagerParameters, seed ...*distributedtask.Task) *distributedtask.Manager {
+	t.Helper()
 	snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {ReindexNamespace: seed}})
 	require.NoError(t, err)
-	logger, _ := test.NewNullLogger()
-	m := distributedtask.NewManager(distributedtask.ManagerParameters{
-		Logger:            logger,
-		ConflictDetectors: map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
-		TaskRules:         map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
-		ClassLive:         func(string) map[string]map[string]uint64 { return live },
-		ReadOnlyClass:     func(string) *models.Class { return nil },
-	})
+	p.Logger, _ = test.NewNullLogger()
+	p.ConflictDetectors = map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}}
+	p.TaskRules = map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}}
+	if p.ClassLive == nil {
+		p.ClassLive = func(string) map[string]map[string]uint64 { return nil }
+	}
+	if p.ReadOnlyClass == nil {
+		p.ReadOnlyClass = func(string) *models.Class { return nil }
+	}
+	m := distributedtask.NewManager(p)
 	require.NoError(t, m.Restore(snapshot))
 	return m
 }
@@ -573,18 +570,10 @@ func TestReindexCutoverLanded(t *testing.T) {
 			seed := reindexSeed(t, "run", 5, distributedtask.TaskStatusSwapping, ReindexTaskPayload{
 				Collection: "C", Properties: []string{"title"}, MigrationType: tc.mt, Generation: tc.generation,
 			}, "t1")
-			snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {ReindexNamespace: {seed}}})
-			require.NoError(t, err)
-			logger, _ := test.NewNullLogger()
-			m := distributedtask.NewManager(distributedtask.ManagerParameters{
-				Logger:                  logger,
-				ConflictDetectors:       map[string]distributedtask.ConflictDetector{ReindexNamespace: ReindexDetector{}},
+			m := reindexRulesManagerWith(t, distributedtask.ManagerParameters{
 				SchemaMutationDetectors: map[string]distributedtask.SchemaMutationDetector{ReindexNamespace: ReindexDetector{}},
-				TaskRules:               map[string]distributedtask.TaskRules{ReindexNamespace: ReindexTaskRules{}},
 				ClassLive:               func(string) map[string]map[string]uint64 { return tc.live },
-				ReadOnlyClass:           func(string) *models.Class { return nil },
-			})
-			require.NoError(t, m.Restore(snapshot))
+			}, seed)
 
 			raw, err := json.Marshal(&api.MarkTaskFailedRequest{
 				Namespace: ReindexNamespace, Id: "run", Version: 5, Error: "flip failed", FailedAtUnixMillis: 1,
