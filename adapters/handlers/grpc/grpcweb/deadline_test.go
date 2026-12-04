@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -79,12 +80,14 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 		{name: "aggregate without a write timeout", method: pb.Weaviate_Aggregate_FullMethodName},
 	}
 
+	logger, _ := test.NewNullLogger()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := &deadlineRecorder{}
 			grpcServer := grpc.NewServer()
 			pb.RegisterWeaviateServer(grpcServer, svc)
 			handler, err := NewHandler(grpcServer, &state.State{
+				Logger:       logger,
 				ServerConfig: &config.WeaviateConfig{Config: config.Config{}},
 			}, &Tracker{})
 			require.NoError(t, err)
@@ -96,6 +99,7 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 
 			req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/grpc-web"+tt.method, strings.NewReader("{}"))
 			require.NoError(t, err)
+			req.Host = srv.URL
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Connect-Protocol-Version", "1")
 			if tt.clientTimeout > 0 {
