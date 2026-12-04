@@ -49,6 +49,13 @@ const (
 	DefaultPostingEdgeHealWorkers       = 8    // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
 	DefaultBM25FilterTombMergeGateRatio = 1.0
 
+	// POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS: an index
+	// in memory dumps its lists in the background once so many percent of
+	// its vectors were inserted since its last dump, or so many seconds
+	// passed, whichever comes first.
+	DefaultPostingEdgeDumpInsertsPercent = 5.0
+	DefaultPostingEdgeDumpSeconds        = 60
+
 	DefaultRuntimeOverridesLoadInterval = 2 * time.Minute
 
 	DefaultDistributedTasksSchedulerTickInterval = time.Minute
@@ -709,6 +716,28 @@ func FromEnv(config *Config) error {
 		"POSTINGEDGE_HEAL_WORKERS",
 		func(val int) { config.PostingEdgeHealWorkers = val },
 		DefaultPostingEdgeHealWorkers,
+	); err != nil {
+		return err
+	}
+
+	if err := parseFloat64(
+		"POSTINGEDGE_DUMP_INSERTS_PERCENT",
+		DefaultPostingEdgeDumpInsertsPercent,
+		func(val float64) error {
+			if math.IsNaN(val) || val <= 0 || val > 100 {
+				return fmt.Errorf("POSTINGEDGE_DUMP_INSERTS_PERCENT must be a percentage greater than 0 and at most 100, got %v", val)
+			}
+			return nil
+		},
+		func(val float64) { config.PostingEdgeDumpInsertsPercent = val },
+	); err != nil {
+		return err
+	}
+
+	if err := parsePositiveInt(
+		"POSTINGEDGE_DUMP_SECONDS",
+		func(val int) { config.PostingEdgeDumpSeconds = val },
+		DefaultPostingEdgeDumpSeconds,
 	); err != nil {
 		return err
 	}

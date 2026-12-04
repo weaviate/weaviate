@@ -1843,6 +1843,55 @@ func TestEnvironmentPostingEdgeHealWorkers(t *testing.T) {
 	}
 }
 
+// A posting-edge index in memory dumps its lists once 5 % of its vectors were
+// inserted since its last dump, or 60 s passed, unless
+// POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS say otherwise.
+// A percentage of 0 or less, over 100 or not a number, and seconds that are
+// not a positive integer, are refused: the server does not start.
+func TestEnvironmentPostingEdgeDumpRule(t *testing.T) {
+	tests := []struct {
+		name        string
+		percent     []string
+		seconds     []string
+		wantPercent float64
+		wantSeconds int
+		errContains string
+	}{
+		{name: "not given", wantPercent: 5, wantSeconds: 60},
+		{name: "empty", percent: []string{""}, seconds: []string{""}, wantPercent: 5, wantSeconds: 60},
+		{name: "a percent and seconds", percent: []string{"2.5"}, seconds: []string{"30"}, wantPercent: 2.5, wantSeconds: 30},
+		{name: "every insert at most", percent: []string{"100"}, wantPercent: 100, wantSeconds: 60},
+		{name: "seconds alone", seconds: []string{"600"}, wantPercent: 5, wantSeconds: 600},
+		{name: "percent zero", percent: []string{"0"}, errContains: "POSTINGEDGE_DUMP_INSERTS_PERCENT"},
+		{name: "percent negative", percent: []string{"-1"}, errContains: "POSTINGEDGE_DUMP_INSERTS_PERCENT"},
+		{name: "percent over 100", percent: []string{"150"}, errContains: "POSTINGEDGE_DUMP_INSERTS_PERCENT"},
+		{name: "percent not a number", percent: []string{"five"}, errContains: "POSTINGEDGE_DUMP_INSERTS_PERCENT"},
+		{name: "percent NaN", percent: []string{"NaN"}, errContains: "POSTINGEDGE_DUMP_INSERTS_PERCENT"},
+		{name: "seconds zero", seconds: []string{"0"}, errContains: "POSTINGEDGE_DUMP_SECONDS"},
+		{name: "seconds negative", seconds: []string{"-60"}, errContains: "POSTINGEDGE_DUMP_SECONDS"},
+		{name: "seconds not an integer", seconds: []string{"1.5"}, errContains: "POSTINGEDGE_DUMP_SECONDS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.percent) == 1 {
+				t.Setenv("POSTINGEDGE_DUMP_INSERTS_PERCENT", tt.percent[0])
+			}
+			if len(tt.seconds) == 1 {
+				t.Setenv("POSTINGEDGE_DUMP_SECONDS", tt.seconds[0])
+			}
+			conf := Config{}
+			err := FromEnv(&conf)
+			if tt.errContains != "" {
+				require.ErrorContains(t, err, tt.errContains)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantPercent, conf.PostingEdgeDumpInsertsPercent)
+			require.Equal(t, tt.wantSeconds, conf.PostingEdgeDumpSeconds)
+		})
+	}
+}
+
 // The posting-edge indexes heal by blocks unless POSTINGEDGE_BLOCK_HEAL turns
 // it off; a value that is neither on nor off is refused, not taken for
 // either.

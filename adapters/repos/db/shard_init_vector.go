@@ -413,6 +413,10 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			// index says in the log that it heals, and how.
 			BlockHeal:   s.index.Config.PostingEdgeBlockHeal,
 			HealWorkers: s.index.Config.PostingEdgeHealWorkers,
+			// When an index in memory dumps its lists in the background; the
+			// index says in the log what it uses.
+			DumpInsertsPercent: s.index.Config.PostingEdgeDumpInsertsPercent,
+			DumpSeconds:        s.index.Config.PostingEdgeDumpSeconds,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

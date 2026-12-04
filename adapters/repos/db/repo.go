@@ -522,10 +522,17 @@ type Config struct {
 	// PostingEdgeHealWorkers is how many goroutines of a posting-edge index
 	// heal by blocks (postingedge.PersistentConfig.HealWorkers). The server
 	// sets it from POSTINGEDGE_HEAL_WORKERS, 8 by default.
-	PostingEdgeHealWorkers       int
-	HNSWGeoIndexEF               int
-	VisitedListPoolMaxSize       int
-	BM25FilterTombMergeGateRatio *configRuntime.DynamicValue[float64]
+	PostingEdgeHealWorkers int
+	// PostingEdgeDumpInsertsPercent and PostingEdgeDumpSeconds are when a
+	// posting-edge index in memory dumps its lists in the background
+	// (postingedge.PersistentConfig.DumpInsertsPercent and DumpSeconds). The
+	// server sets them from POSTINGEDGE_DUMP_INSERTS_PERCENT and
+	// POSTINGEDGE_DUMP_SECONDS, 5 % and 60 s by default.
+	PostingEdgeDumpInsertsPercent float64
+	PostingEdgeDumpSeconds        int
+	HNSWGeoIndexEF                int
+	VisitedListPoolMaxSize        int
+	BM25FilterTombMergeGateRatio  *configRuntime.DynamicValue[float64]
 
 	TenantActivityReadLogLevel  *configRuntime.DynamicValue[string]
 	TenantActivityWriteLogLevel *configRuntime.DynamicValue[string]

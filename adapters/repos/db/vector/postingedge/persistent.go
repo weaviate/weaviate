@@ -304,6 +304,15 @@ type PersistentConfig struct {
 	// BlockHeal: DefaultHealWorkers when 0. The server sets it from
 	// POSTINGEDGE_HEAL_WORKERS.
 	HealWorkers int
+	// DumpInsertsPercent and DumpSeconds are when an index in memory laid out
+	// by posting dumps its lists in the background (grow_dump.go, startDump):
+	// once DumpInsertsPercent of its live vectors were inserted since its
+	// last dump, or DumpSeconds passed, whichever comes first, if any list
+	// changed. DefaultDumpInsertsPercent and DefaultDumpSeconds when 0; a
+	// percentage over 100, or anything negative, is refused. The server sets
+	// them from POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS.
+	DumpInsertsPercent float64
+	DumpSeconds        int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -404,21 +413,25 @@ type PersistentConfig struct {
 	// id, in pages, as before its layout by posting (growOpen.memPages): for
 	// the tests, which compare the two.
 	memPages bool
-	// dumpEvery and dumpShare are when an index in memory laid out by posting
-	// dumps its lists in the background (grow_dump.go, startDump): once
-	// dumpEvery has passed since the last dump, or dumpShare of its live
-	// vectors were inserted since, whichever comes first, if any list
-	// changed. DefaultDumpEvery and DefaultDumpShare when zero; a negative
-	// dumpEvery dumps only at close and before a backup.
+	// dumpEvery and dumpShare are the rule of the dump in the background, as
+	// startDump reads it: DumpSeconds and DumpInsertsPercent, with their
+	// defaults, unless a test sets them first; a negative dumpEvery dumps
+	// only at close and before a backup.
 	dumpEvery time.Duration
 	dumpShare float64
 }
 
 const (
-	// DefaultDumpEvery and DefaultDumpShare are when an index in memory laid
-	// out by posting dumps its lists in the background (PersistentConfig).
-	DefaultDumpEvery = 60 * time.Second
-	DefaultDumpShare = 0.05
+	// DefaultDumpInsertsPercent and DefaultDumpSeconds are when an index in
+	// memory laid out by posting dumps its lists in the background
+	// (PersistentConfig): the user's rule of 4 December, 5 % of the inserts
+	// or 60 s, to be looked at again with the measure at 10M.
+	DefaultDumpInsertsPercent = 5.0
+	DefaultDumpSeconds        = 60
+	// DefaultDumpEvery and DefaultDumpShare are the same rule as startDump
+	// reads it.
+	DefaultDumpEvery = DefaultDumpSeconds * time.Second
+	DefaultDumpShare = DefaultDumpInsertsPercent / 100
 	// dumpCheckEvery is how often whoever dumps in the background looks.
 	dumpCheckEvery = time.Second
 )
@@ -433,6 +446,12 @@ func (c *PersistentConfig) validate() error {
 		return errors.New("distanceProvider cannot be nil")
 	case c.BaseSize < 0:
 		return errors.Errorf("baseSize must not be negative, got %d", c.BaseSize)
+	case math.IsNaN(c.DumpInsertsPercent) || c.DumpInsertsPercent < 0 || c.DumpInsertsPercent > 100:
+		return errors.Errorf("dumpInsertsPercent must be a percentage from 0 (the default, %v) to 100, got %v",
+			DefaultDumpInsertsPercent, c.DumpInsertsPercent)
+	case c.DumpSeconds < 0:
+		return errors.Errorf("dumpSeconds must not be negative (0 is the default, %d), got %d", DefaultDumpSeconds,
+			c.DumpSeconds)
 	}
 	// The public config refuses every other distance where a class is
 	// parsed. This is for whoever gets here another way.
@@ -461,6 +480,18 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.layoutQuiet == 0 {
 		c.layoutQuiet = DefaultLayoutQuiet
+	}
+	if c.dumpShare == 0 {
+		c.dumpShare = DefaultDumpShare
+		if c.DumpInsertsPercent > 0 {
+			c.dumpShare = c.DumpInsertsPercent / 100
+		}
+	}
+	if c.dumpEvery == 0 {
+		c.dumpEvery = DefaultDumpEvery
+		if c.DumpSeconds > 0 {
+			c.dumpEvery = time.Duration(c.DumpSeconds) * time.Second
+		}
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -608,6 +639,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.Wrap(statErr, "look for the meta of the index")
 	}
 	p.logHealOn()
+	p.logDumpOn()
 	p.startMaintenance()
 	return p, nil
 }

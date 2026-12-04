@@ -81,13 +81,8 @@ func (p *Persistent) dumpCounts() (growDumpStats, growDumpLoad, bool) {
 // last dump, or dumpShare of the live vectors were inserted since. A dump
 // that ctx ends leaves what it did not write dirty, for the dump at close.
 func (p *Persistent) startDump(ctx context.Context) (wait func()) {
+	// The rule, with its defaults (PersistentConfig.validate).
 	every, share := p.cfg.dumpEvery, p.cfg.dumpShare
-	if every == 0 {
-		every = DefaultDumpEvery
-	}
-	if share == 0 {
-		share = DefaultDumpShare
-	}
 	done := make(chan struct{})
 	if every < 0 {
 		close(done)
@@ -132,4 +127,41 @@ func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 		}
 	}, p.logger)
 	return func() { <-done }
+}
+
+// dumpsLists tells whether the index dumps its lists: the one it is, or,
+// with no base yet, the one its config builds (buildBase): in memory, laid
+// out by posting, where it does not heal by blocks and keeps its codes in
+// memory.
+func (p *Persistent) dumpsLists() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.g != nil {
+		return p.dumpable() != nil
+	}
+	return !p.closed && !p.cfg.rowEdges && !p.cfg.listEdges && p.cfg.blockHeal == nil && !p.cfg.memPages && !p.noCodes
+}
+
+// logDumpOn says, once the index is open, that it keeps its edges in memory
+// and dumps them in the background, and by what rule: the percentage of its
+// live vectors inserted since the last dump and the seconds since it, the one
+// that comes first (PersistentConfig.DumpInsertsPercent and DumpSeconds). A
+// rule that dumps only at close says seconds -1.
+func (p *Persistent) logDumpOn() {
+	if !p.dumpsLists() {
+		return
+	}
+	seconds := -1.0
+	if p.cfg.dumpEvery > 0 {
+		seconds = p.cfg.dumpEvery.Seconds()
+	}
+	p.logger.WithFields(logrus.Fields{
+		"action":          "postingedge_dump",
+		"class":           p.cfg.ClassName,
+		"shard":           p.cfg.ShardName,
+		"id":              p.cfg.ID,
+		"inserts_percent": 100 * p.cfg.dumpShare,
+		"seconds":         seconds,
+	}).Info("the posting-edge index keeps its edges in memory, and dumps the lists that changed to its store in " +
+		"the background")
 }
