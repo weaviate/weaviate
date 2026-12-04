@@ -148,6 +148,10 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
 
+	if err := s.flushGeoQueues(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
