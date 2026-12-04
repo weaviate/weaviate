@@ -1421,6 +1421,39 @@ Nada se compila mientras corre una medida, y se avisa al usuario antes de cada u
 - **C falla** si la calidad final sale de las bandas por peor, o si se pierde un vector vivo.
 - El resto se da como cifras.
 
+### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
+
+**La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
+1. Repite 96 a 1M.
+2. Mide 64 a 1M, para ver la tendencia de tiempo y calidad.
+
+Pre-regístralo: si la repetición de 96 vuelve a quedar en 0,990 o más de recall, se toma 96, o 64 si mejora o iguala la calidad con menos tiempo. Si no, se queda 128. Las medidas del volcado van con el valor elegido.»
+
+Y sobre #14013: «no lo traigas ahora; basta el test de que el volcado ocurre antes de rechazar la copia».
+
+**Las medidas:**
+- `m1m-efc96-r2` y `m1m-efc64`, con el binario `postingedge-mem-m6.test` y la invocación del control con `PE_EFC`, como 128 y 96.
+- Antes, un humo a 30k con `PE_EFC=64` y la invocación exacta.
+- Se avisa al usuario antes de cada medida.
+- **El subagente del volcado no compila mientras corren:** se le pidió parar a las 17:31, y la medida no arranca hasta que no queda ninguna compilación ni test suyo en marcha.
+
+**La regla, la del usuario, con lo *mío* entre paréntesis:**
+1. **Si la repetición de 96 da recall a ef 160 ≥ 0.990, se toma 96.**
+2. **Y se toma 64 en su lugar si 64 tarda menos que 96 y mejora o iguala la calidad.**
+   - (*mío*: «iguala» quiere decir recall a ef 160 ≥ 0.990 y cargas a 0.95 y a 0.99 no peores que el límite alto de las bandas: ≤ 19.70 y ≤ 84.73.)
+   - (*mío*: «tarda menos» es comparar su asentado con la media de las dos tiradas de 96.)
+3. **Si la repetición de 96 da menos de 0.990, se queda 128,** sin mirar 64.
+
+**Lo que espero** (*mío*):
+- **96 repetida:**
+  - recall entre 0.9895 y 0.9905, con un 50 % de quedar en 0.990 o más;
+  - asentado de unos 460 s.
+- **64:**
+  - unas 32–35 cargas por insert, unos 2.3 ms por vector y unos 400 s;
+  - recall a ef 160 entre 0.988 y 0.990;
+  - cargas a 0.99 entre 70 y 85.
+  - Espero que la calidad empiece a caer, así que lo más probable es que no iguale a 96.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
