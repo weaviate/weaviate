@@ -1454,6 +1454,95 @@ Y sobre #14013: «no lo traigas ahora; basta el test de que el volcado ocurre an
   - cargas a 0.99 entre 70 y 85.
   - Espero que la calidad empiece a caer, así que lo más probable es que no iguale a 96.
 
+### La repetición de 96 y la medida de 64 (`m1m-efc96-r2`, de 17:34:30 a 17:42:5x; `m1m-efc64`, de 17:43:25 a 17:50:5x; escrito a las 17:51)
+
+**Las condiciones:**
+- el binario `postingedge-mem-m6.test`, con la invocación del control y `PE_EFC`;
+- el usuario fue avisado antes de cada una;
+- el subagente estaba parado, sin compilar;
+- nadie tocó la Mac: la inactividad crece de 24 884 s a 25 395 s y de 25 420 s a 25 870 s.
+
+| efConstruction | asentado, s | CPU por vector, ms | cargas por insert | µs por posting | cargas a 0.95 | cargas a 0.99 | recall a ef 160 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 160 (media de 3) | 584 | 3.42 | 61.8 | 44.4 | 18.57 | 78.93 | 0.98927 |
+| 128 | 523.9 | 3.07 | 53.0 | 44.7 | 18.35 | 77.32 | 0.9891 |
+| 96 | 463.1 | 2.70 | 43.6 | 45.3 | 18.26 | 69.36 | 0.9903 |
+| **96, repetición** | **462.1** | **2.69** | 43.7 | 45.3 | 18.95 | 76.09 | **0.9891** |
+| **64** | **390.3** | **2.25** | 33.4 | 45.9 | 18.84 | 82.82 | **0.9876** |
+| banda | | | | | [17.44, 19.70] | [73.13, 84.73] | [0.98787, 0.99067] |
+
+**La regla, tal como está escrita:**
+- la repetición de 96 da **0.9891, por debajo de 0.990**;
+- **así que se queda 128,** y 64 no decide;
+- las medidas del volcado van con efConstruction 128.
+
+**Lo que dicen las cinco tiradas:**
+- **El tiempo baja con efConstruction de forma regular:** las cargas por insert bajan casi en proporción, y el coste por posting no cambia.
+- **El 0.9903 de la primera tirada de 96 fue la tirada.** La repetición vuelve al recall de 128.
+- **64 es el primer valor que se sale de una banda por peor:** recall a ef 160 de 0.9876, 0.00027 por debajo del límite bajo. Sus cargas a 0.99 (82.82) están dentro, pero arriba.
+- **La tendencia:** hasta 96 la calidad no se distingue de 160 con dos tiradas; en 64 empieza a caer.
+- **Frente a lo esperado:**
+  - 96 dio el recall más bajo de lo esperado, 0.9891 contra 0.9895–0.9905;
+  - 64 tarda lo esperado (390 s contra unos 400 s) y su recall queda en el borde bajo de lo esperado (0.988–0.990).
+
+## La cola añadida por el usuario a las 17:4x (pre-registro, escrito a las 17:47, sin quitar nada de lo pre-registrado)
+
+**La orden:** «Añade a la cola, sin quitar nada de lo pre-registrado:
+1. Heap medido, no extrapolado, a 1M: el heap del índice y la huella máxima para la base congelada en filas sin sanado, para el modo RAM con bloques y para HFresh, en la misma invocación. Con la extrapolación a 10M × 768d de cada uno.
+2. Una medida a 1M del insert de siempre en modo de filas, con efConstruction 96 frente a 160: asentado, CPU por vector, cargas y recall a ef 160. Pre-regístralo; dime si 96 también mejora o mantiene la calidad en filas.
+3. Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).
+4. Cuando el volcado esté hecho, mide el cambio de modo: indexar 1M en RAM, volcar a filas, soltar lo de RAM y servir en filas. Da el tiempo del cambio, el heap antes y después, y la calidad y la latencia después.»
+
+**El orden de la cola** (*mío*; una medida cada vez, avisando antes de cada una, nada compilando al lado):
+1. lo que ya está: efConstruction 64; después, el volcado, con su verificación, su binario y las medidas A+B y C, con efConstruction 128;
+2. el arnés para la base congelada y para HFresh (código de test, por el subagente);
+3. el cambio de modo (código de producto, por el subagente);
+4. las medidas de la base con efConstruction 160 y 96, de HFresh, y del cambio de modo;
+5. la propuesta del punto 3, escrita cuando la base con 160 dé su reparto (ver abajo).
+
+**1. El heap medido, con el mismo método para los tres:**
+- **La invocación:** 8 llamadores en lotes de 100, dbpedia 1M, asentar y, en el mismo proceso:
+  - el heap con el índice abierto y asentado, tras dos GC;
+  - el heap tras cerrarlo;
+  - **el heap del índice es la diferencia;**
+  - la huella máxima de todo el proceso (rusage) y de cada fase (muestreada cada 250 ms).
+- **La base congelada:** el árbol `pe-work/reach/src` (`771c5546e0`, `feat/posting-edge-integration-m2`), sin tocarlo. Se construye con una copia del arnés puesta por `-overlay` que tenga ese paso, `PE_EFC` y los puntos en el proceso. Si el arnés no compila contra ese árbol, se dice qué hubo que adaptar.
+- **El modo RAM con bloques:** de la medida A+B del volcado (efConstruction 128). B cierra el índice, así que da el heap cerrado con el mismo método.
+- **HFresh:** su arnés de 1M (`hfresh-vh1`), con el mismo paso de heap, en una copia, y con la configuración de la noche.
+- **La extrapolación a 10M × 768d:**
+  - por partes donde el índice las da: en el modo RAM, códigos de ruta, códigos de escaneo, aristas y resto, con las reglas de anchura del código;
+  - por vector donde no, diciendo qué se supone;
+  - frente a las cifras conocidas a 10M: HNSW 4.8 GB y HFresh 415 MB.
+
+**2. El insert de siempre en filas, efConstruction 96 frente a 160:**
+- La base congelada de arriba, con `PE_EFC=160` (que es también su medida de heap) y con `PE_EFC=96`.
+- **Las bandas del modo de filas** (*mías*):
+  - las tiradas: las tres bases a 1M ya medidas (base-a, base-b y la de la noche) más la nueva con 160;
+  - la media como referencia, ± el recorrido, como en el modo RAM;
+  - las cargas a 0.95 de base-b se buscan en su archivo; si faltan, se dice.
+- **Cómo se lee:** 96 «mejora o mantiene la calidad en filas» si sus tres métricas quedan dentro de la banda o la mejoran. Se dice cuál.
+- **Lo que espero** (*mío*):
+  - el asentado baja menos que en RAM, porque en filas la búsqueda del insert lee del almacén: de unos 1 500 s a unos 1 250 s;
+  - la calidad como en RAM: dentro de las bandas.
+
+**3. La propuesta de leer las filas en su sitio:**
+- **Una nota antes:** el reparto que cita la orden (GC y asignaciones 33 %, leer y decodificar filas 18 %, mapas 10 %) se midió en el diagnóstico del sanado por bloques del 2 de diciembre. No es el de la búsqueda del insert.
+- **Así que** la propuesta se escribe con ese reparto, diciéndolo, y con el reparto de la búsqueda del insert en filas que dará la base con 160, que se perfila con la misma corrección de macOS.
+
+**4. El cambio de modo:**
+- **Qué es:** en el mismo proceso, tras A+B o como su prolongación:
+  1. indexar 1M en RAM;
+  2. volcar lo que falte;
+  3. pasar el índice a modo de filas con `p.mu` en escritura;
+  4. soltar los bloques;
+  5. servir en filas.
+- **Lo que se da:**
+  - el tiempo del cambio;
+  - el heap antes y después;
+  - la calidad y la latencia después, en caliente y en frío, frente al modo RAM y al modo de filas.
+- **El diseño y su pre-registro detallado** van cuando el volcado esté hecho, antes de escribir el código del cambio.
+- **Una condición** (*mía*): el lector del modo de filas tiene que aceptar las filas que escribe el volcado, cuyas distancias llevan la huella y las etiquetas, o el cambio las reescribe al formato de hoy. Se decide al diseñarlo.
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
