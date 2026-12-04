@@ -241,6 +241,10 @@ type growHealStats struct {
 	Kept              int64 `json:"candidatesKept"`
 	EstimatorsMade    int64 `json:"estimatorsMade"`
 	EstimatorsReused  int64 `json:"estimatorsReused"`
+	// EstimatorsNotKept counts the estimators made for a recent vector in its
+	// first crossing that were not kept because the budget was full
+	// (healConfig.estimatorBudget): they are made again in its next blocks.
+	EstimatorsNotKept int64 `json:"estimatorsNotKept"`
 	// The distances by code of the completions (of CodeDistances), and the
 	// distances of two centroids the order of the votes took. The exact
 	// distances (ExactDistances) by where: the offers of a crossing, the
@@ -365,6 +369,14 @@ type growHealStats struct {
 	KeptBytes     int64 `json:"keptBytes"`
 	KeptPeakBytes int64 `json:"keptPeakBytes"`
 	KeptPostings  int   `json:"keptPostings"`
+	// The heap of the estimators the recent vectors keep, with their vectors,
+	// now and the most it was since the index opened, and the budget.
+	KeptEstimatorBytes     int64 `json:"keptEstimatorBytes"`
+	KeptEstimatorPeakBytes int64 `json:"keptEstimatorPeakBytes"`
+	EstimatorBudget        int64 `json:"estimatorBudget"`
+	// BrakeFirstAdmit is when the brake first let a vector in since the index
+	// opened, in Unix nanoseconds, 0 for never.
+	BrakeFirstAdmit int64 `json:"brakeFirstAdmitNs"`
 }
 
 // add adds what a block counted to the counts.
@@ -449,6 +461,7 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.Kept += o.Kept
 	s.EstimatorsMade += o.EstimatorsMade
 	s.EstimatorsReused += o.EstimatorsReused
+	s.EstimatorsNotKept += o.EstimatorsNotKept
 	s.CompleteCodeDistances += o.CompleteCodeDistances
 	s.VoteCentroidDistances += o.VoteCentroidDistances
 	s.OfferExact += o.OfferExact
@@ -594,6 +607,11 @@ type growHeal struct {
 	keptPeak     int64
 	keptPostings int
 
+	// estBytes is the heap of the estimators the recent vectors keep, with
+	// their vectors (healRecent.estBytes), and estPeak the most it was: under
+	// mu.
+	estBytes, estPeak int64
+
 	// statsMu is for stats. What the searches count is apart, since they run
 	// next to each other.
 	statsMu        sync.Mutex
@@ -616,7 +634,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		return nil
 	}
 	switch {
-	case !g.consolidated():
+	case !g.memWhole():
 		return errors.New("the edges of the index are a value per list: it does not heal by blocks")
 	case g.haloed() || g.noCodes:
 		return errors.Wrap(ErrNotSupported, "healing by blocks of an index whose postings carry their halo")
@@ -642,6 +660,13 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		h.completionMarks = newHealCompletionMarks()
 	}
 
+	if g.mem != nil {
+		// In memory nothing of the edges was kept: every vector has to be
+		// healed again (openMem).
+		h.openMem()
+		h.openEnd()
+		return nil
+	}
 	path := filepath.Join(g.dir, growHealFile)
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -711,6 +736,14 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 			h.notice(uint32(docID), r.left)
 		}
 	}
+	h.openEnd()
+	return nil
+}
+
+// openEnd ends the opening of the healing: the live postings, the brake over
+// the recent vectors it found, and the healing is the index's.
+func (h *growHeal) openEnd() {
+	g := h.g
 	for _, retired := range g.retired {
 		if !retired {
 			h.live++
@@ -720,7 +753,34 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		h.brake = newHealBrake(h.cfg.brakeEvery, h.live, len(h.recents))
 	}
 	g.heal = h
-	return nil
+}
+
+// openMem opens the healing of an index in memory (grow_mem.go), whose bytes
+// are in memory alone: every vector it holds and that is not marked deleted
+// is recent, with no list, its posting open, as an arrival would leave it
+// but for the notices, which no list gives. The index that opens over a base
+// just written has the lists of the base (growOpen.baseEdges), and nothing
+// recent.
+func (h *growHeal) openMem() {
+	g := h.g
+	h.state = make([]uint8, len(g.live))
+	if g.memBase {
+		return
+	}
+	now := h.cfg.now().UnixNano()
+	side := g.st.side
+	for docID, held := range g.live {
+		if !held || (g.deleted != nil && g.deleted[docID]) {
+			continue
+		}
+		hp := h.open(side.postingOf[docID])
+		hp.recent++
+		hp.oldest = now
+		h.state[docID] = healRecentBit
+		h.recents[uint32(docID)] = &healRecent{at: now, since: hp.change}
+		h.line = append(h.line, uint32(docID))
+		h.demand.Add(1)
+	}
 }
 
 // open returns what is kept of an open posting, which it opens if it was not.
@@ -761,8 +821,15 @@ func (h *growHeal) set(docID uint32, b uint8) error {
 	if old == b {
 		return nil
 	}
-	if err := h.g.writeFile(growTargetHeal, []byte{b}, int64(docID)); err != nil {
-		return errors.Wrapf(err, "write the mark of the healing of doc %d", docID)
+	if h.g.mem == nil {
+		// In memory the bytes are not kept: an index that opens heals all of
+		// its vectors again (openMem).
+		if err := h.g.writeFile(growTargetHeal, []byte{b}, int64(docID)); err != nil {
+			return errors.Wrapf(err, "write the mark of the healing of doc %d", docID)
+		}
+		h.statsMu.Lock()
+		h.stats.MarksWritten.add(1, 1)
+		h.statsMu.Unlock()
 	}
 	h.state[docID] = b
 	was, is := healWaits(old), healWaits(b)
@@ -781,9 +848,6 @@ func (h *growHeal) set(docID uint32, b uint8) error {
 	case wanted && !wants:
 		h.demand.Add(-1)
 	}
-	h.statsMu.Lock()
-	h.stats.MarksWritten.add(1, 1)
-	h.statsMu.Unlock()
 	return nil
 }
 
@@ -980,6 +1044,9 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}
+	if err := g.memArrive(p, docID, scanCode); err != nil {
+		return err
+	}
 	if err := g.posts.Put(growDocKey(docID), growUint32Value(p)); err != nil {
 		return errors.Wrap(err, "write the posting map")
 	}
@@ -1034,7 +1101,9 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	g.stats.WriteTime += time.Since(clock)
 	h.statsMu.Lock()
 	h.stats.Arrivals++
-	h.stats.ArrivalRows.add(2, plan.arrivalRows)
+	if g.mem == nil {
+		h.stats.ArrivalRows.add(2, plan.arrivalRows)
+	}
 	h.stats.Companions += int64(plan.companions)
 	h.stats.Endpoints += int64(plan.endpoints)
 	h.stats.ProvisionalEdges += int64(len(edges))
@@ -1132,7 +1201,9 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 	}
 	h.dropNotices(docID, r)
 	if r != nil {
-		// One recent vector less: it settled, or left as it was.
+		// One recent vector less: it settled, or left as it was. Its estimator
+		// goes, or goes to its completion, out of the budget.
+		h.estBytes -= r.estBytes
 		delete(h.recents, docID)
 		h.cfg.watch.settledOne()
 	}
@@ -1567,6 +1638,8 @@ func (h *growHeal) snapshot() growHealStats {
 	for _, n := range h.holedIn {
 		stats.HoledLists += n
 	}
+	stats.KeptEstimatorBytes, stats.KeptEstimatorPeakBytes = h.estBytes, h.estPeak
+	stats.EstimatorBudget = h.cfg.estimatorBudget
 	h.mu.RUnlock()
 	stats.RecordsWaiting = len(h.records)
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
@@ -1583,6 +1656,9 @@ func (h *growHeal) snapshot() growHealStats {
 		stats.BrakeGaveWay, stats.BrakeOver, stats.BrakeMergesPastB = b.gaveWay, b.over, b.mergesPast
 		stats.BrakeCap, stats.BrakeBacklog, stats.BrakeAdmitted = b.cap, b.recent+b.admitted, b.admitted
 		stats.BrakeMostRecent = b.mostSeen
+		if !b.firstAdmit.IsZero() {
+			stats.BrakeFirstAdmit = b.firstAdmit.UnixNano()
+		}
 	}
 	return stats
 }

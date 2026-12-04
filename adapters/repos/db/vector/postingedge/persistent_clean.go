@@ -55,7 +55,7 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 		return false, nil
 	}
 	if p.cleaning == nil {
-		if !g.cleanDue() && (!force || g.deletedCount == 0 || !g.consolidated()) {
+		if !g.cleanDue() && (!force || g.deletedCount == 0 || !g.memWhole()) {
 			p.mu.RUnlock()
 			return false, nil
 		}
@@ -155,7 +155,7 @@ func (p *Persistent) cleanPasses(ctx context.Context, force bool) error {
 			again := p.cleanOn()
 			if force && !again {
 				p.mu.RLock()
-				again = !p.closed && p.failed == nil && p.g != nil && p.g.consolidated() && p.g.deletedCount > 0
+				again = !p.closed && p.failed == nil && p.g != nil && p.g.memWhole() && p.g.deletedCount > 0
 				p.mu.RUnlock()
 			}
 			if !again {
@@ -180,7 +180,7 @@ func (p *Persistent) cleanPasses(ctx context.Context, force bool) error {
 func (p *Persistent) clean(ctx context.Context) error {
 	p.mu.RLock()
 	g := p.g
-	unsupported := !p.closed && p.failed == nil && g != nil && !g.consolidated() && g.deletedCount > 0
+	unsupported := !p.closed && p.failed == nil && g != nil && !g.memWhole() && g.deletedCount > 0
 	p.mu.RUnlock()
 	if unsupported {
 		_, err := g.beginClean(0, 0)

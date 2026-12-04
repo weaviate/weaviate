@@ -466,8 +466,10 @@ type fetchedSearch struct {
 	// grows (diskPosting.halo).
 	grown bool
 	// noMembers tells that a posting brings no members block: its members
-	// are in memory.
+	// are in memory. inMemory tells that it brings no block at all: its
+	// members, their codes and their lists are in memory (grow_mem.go).
 	noMembers bool
+	inMemory  bool
 	// loaded, when set, is called with every posting right after its visit.
 	// The buffers of the posting are reused by the next round.
 	loaded func(p uint32, dp *diskPosting)
@@ -529,7 +531,10 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	search := st.newPostingSearch(sc, query, stop, margin, stats.Work)
 	var visiting *diskPosting
 	blocks := 2
-	if f.noMembers {
+	switch {
+	case f.inMemory:
+		blocks = 0
+	case f.noMembers:
 		blocks = 1
 	}
 	if f.halo {

@@ -58,8 +58,10 @@ type healBrake struct {
 	// let in past B because nothing could heal, the most recent vectors at
 	// once, the arrivals that left more recent vectors than B but for what the
 	// merges brought, and the merges that took the backlog past B.
-	waits      int64
-	waited     time.Duration
+	waits  int64
+	waited time.Duration
+	// firstAdmit is when a vector was first let in, zero for never.
+	firstAdmit time.Time
 	helped     int64
 	gaveWay    int64
 	mostSeen   int
@@ -108,6 +110,9 @@ func (b *healBrake) take(n int) (taken int, changed <-chan struct{}, stopped boo
 	}
 	taken = min(n, room)
 	b.admitted += taken
+	if b.firstAdmit.IsZero() {
+		b.firstAdmit = time.Now()
+	}
 	return taken, nil, false
 }
 
@@ -228,6 +233,7 @@ type healBrakeStats struct {
 	cap, recent, admitted, mostSeen          int
 	waits, helped, gaveWay, over, mergesPast int64
 	waited                                   time.Duration
+	firstAdmit                               time.Time
 }
 
 // snapshot returns what the brake counts.
@@ -237,5 +243,6 @@ func (b *healBrake) snapshot() healBrakeStats {
 	return healBrakeStats{
 		cap: b.cap, recent: b.recent, admitted: b.admitted, mostSeen: b.mostSeen,
 		waits: b.waits, helped: b.helped, gaveWay: b.gaveWay, over: b.over, mergesPast: b.mergesPast, waited: b.waited,
+		firstAdmit: b.firstAdmit,
 	}
 }

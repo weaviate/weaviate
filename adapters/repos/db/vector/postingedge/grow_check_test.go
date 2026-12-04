@@ -179,7 +179,7 @@ func (g *growIndex) checkCoverage() error {
 					}
 				}
 			}
-		} else if values, err := g.postings.SetRawList(diskKey(p, diskBlockHalo)); err != nil || len(values) > 0 {
+		} else if values, err := g.postings.Bucket.SetRawList(diskKey(p, diskBlockHalo)); err != nil || len(values) > 0 {
 			return errors.Errorf("posting %d of an index without halos has %d values of one (%v)", p, len(values), err)
 		}
 		if g.consolidated() {
@@ -231,6 +231,9 @@ func (g *growIndex) checkCoverage() error {
 		if live && count[docID] != 1 {
 			return errors.Errorf("live doc %d is in %d postings", docID, count[docID])
 		}
+	}
+	if err := g.checkMem(); err != nil {
+		return err
 	}
 	if err := g.checkWaiting(); err != nil {
 		return err
@@ -648,4 +651,64 @@ func sizeOnDisk(dir string) (int64, error) {
 		return nil
 	})
 	return total, err
+}
+
+// checkMem checks what an index in memory keeps there (grow_mem.go) against
+// its rows of members on disk and its tables: the members of every live
+// posting, in the order of its row, with the code of each as the row holds
+// it; nothing for the postings that are retired; a page for every doc it
+// holds; no list, and no code, for a doc it does not hold; no list longer
+// than the meta allows. An index with its edges in rows has nothing to check.
+func (g *growIndex) checkMem() error {
+	m := g.mem
+	if m == nil {
+		return nil
+	}
+	if !g.meta.MemEdges || g.meta.Version != growFormatMemEdges || g.dists != nil || g.waiting != nil || g.edges != nil {
+		return errors.Errorf("an index in memory with the meta %+v, and buckets of edges: %t", g.meta, g.dists != nil)
+	}
+	words := g.meta.ScanCodeWords
+	var dp diskPosting
+	for p := range uint32(g.meta.Postings) {
+		members := m.membersOf(p)
+		if g.retired[p] {
+			if len(members) != 0 {
+				return errors.Errorf("retired posting %d has %d members in memory", p, len(members))
+			}
+			continue
+		}
+		// The row as the store holds it, read past the count of what the index
+		// reads (growIndex.storeRead): the check is not the index.
+		if err := readMembers(g.postings.Bucket, words, p, int(g.size[p]), &dp); err != nil {
+			return err
+		}
+		if len(members) != len(dp.docIDs) {
+			return errors.Errorf("posting %d has %d members in memory and %d in its row", p, len(members), len(dp.docIDs))
+		}
+		for i, docID := range dp.docIDs {
+			if uint64(members[i]) != docID {
+				return errors.Errorf("member %d of posting %d is doc %d in memory and doc %d in its row", i, p, members[i], docID)
+			}
+			if !slices.Equal(m.code(members[i]), dp.codes[i*words:(i+1)*words]) {
+				return errors.Errorf("doc %d has another scan code in memory than in the row of posting %d", docID, p)
+			}
+		}
+	}
+	for docID, live := range g.live {
+		edges, dists := m.list(uint32(docID))
+		if len(edges) != len(dists) || len(edges) > g.meta.Neighbors {
+			return errors.Errorf("doc %d has %d edges and %d distances in memory, a list holds %d", docID, len(edges),
+				len(dists), g.meta.Neighbors)
+		}
+		page, _ := m.page(uint32(docID))
+		switch {
+		case live && page == nil:
+			return errors.Errorf("doc %d is live and has no page in memory", docID)
+		case !live && len(edges) > 0:
+			return errors.Errorf("doc %d is not live and has %d edges in memory", docID, len(edges))
+		case !live && page != nil && slices.ContainsFunc(m.code(uint32(docID)), func(w uint64) bool { return w != 0 }):
+			return errors.Errorf("doc %d is not live and has a scan code in memory", docID)
+		}
+	}
+	return nil
 }

@@ -105,7 +105,11 @@ import (
 // of it laid out again is with the tests (grow_check_test.go).
 
 const (
-	growFormatVersion  = 1
+	growFormatVersion = 1
+	// growFormatMemEdges is the version of an index whose edges are in memory
+	// alone (growMeta.MemEdges, grow_mem.go): a reader of version 1 refuses it,
+	// rather than find no list of edges where it looks for one.
+	growFormatMemEdges = 2
 	growBucketPostings = "postingedge_grow_postings"
 	growBucketMap      = "postingedge_grow_map"
 	growBucketRouting  = "postingedge_grow_routing"
@@ -202,6 +206,10 @@ type growMeta struct {
 	// be opened with no code in memory (growOpen.noCodes). Every write keeps
 	// it up, whether the index was opened with its codes in memory or not.
 	Halo bool `json:"halo,omitempty"`
+	// MemEdges tells that the edges of the index are in memory alone
+	// (grow_mem.go): on disk its postings hold their members, and nothing of
+	// the edges. Such an index is of version growFormatMemEdges.
+	MemEdges bool `json:"memEdges,omitempty"`
 }
 
 // growIO counts reads or writes: how many, and their bytes.
@@ -440,6 +448,11 @@ type growIndex struct {
 	// value of the bucket of postings (growLists), unless the meta asks for
 	// consolidated edges (growRows).
 	edgeStore growEdges
+	// mem is what an index whose meta says MemEdges keeps in memory
+	// (grow_mem.go), nil otherwise; edgeStore is then growMem. memBase tells
+	// that it opened over the base just written, with its lists.
+	mem     *memEdges
+	memBase bool
 	// edges is the bucket of the rows of edges, nil unless the edges are
 	// consolidated in a bucket of their own, and pending what waits of every
 	// posting. waiting is the bucket that holds what waits too, nil unless
@@ -588,8 +601,13 @@ type growIndex struct {
 	// leaves it: what is there is always the vector the file holds.
 	splitPrefetch bool
 	prefetched    map[uint64][]float32
-	// vectorReads counts the exact vectors read from the file.
-	vectorReads atomic.Int64
+	// vectorReads counts the exact vectors read from the file, and storeReadN
+	// and storeReadBytes the reads of the store of the index and their bytes,
+	// those of a step that it reads back from its journal aside, and those
+	// of the opening too (storeRead).
+	vectorReads    atomic.Int64
+	storeReadN     atomic.Int64
+	storeReadBytes atomic.Int64
 	// fanouts counts the rounds whose rows were read by goroutines of their
 	// own (fetch), which a search with a budget of one read does not start.
 	fanouts    atomic.Int64
@@ -916,6 +934,11 @@ type growOpen struct {
 	// it can trust without making the list: whoever opened it makes it in
 	// the background (growIndex.openFar, Persistent.rebuildFar).
 	farLater bool
+	// baseEdges, for an index whose edges are in memory, are the lists of the
+	// base the index was just written from (growConfig.baseEdges): it takes
+	// them, and its vectors are not recent. Without them every vector of such
+	// an index opens recent, with no list, for its healing to build.
+	baseEdges *growBaseEdges
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -958,6 +981,12 @@ type growConfig struct {
 	// halo has every posting carry the routing code of the endpoints of its
 	// edges (growMeta.Halo).
 	halo bool
+	// memEdges has the edges of the index in memory alone (growMeta.MemEdges,
+	// grow_mem.go): nothing of them is written. baseEdges, then, receives the
+	// lists of the base, with their distances, for the index that opens over
+	// it (growOpen.baseEdges).
+	memEdges  bool
+	baseEdges *growBaseEdges
 	// open says where the buckets of the index go: the zero value is a store
 	// of its own under dir.
 	open growOpen
@@ -977,6 +1006,16 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	if cfg.halo && !cfg.rowsWithMembers {
 		return errors.New("the postings carry their halo only with their rows of edges next to their members")
+	}
+	if cfg.memEdges {
+		switch {
+		case cfg.consolidate > 0 || cfg.rowsWithMembers || cfg.halo:
+			return errors.New("an index with its edges in memory writes no row of edges, and no halo")
+		case cfg.neighbors > memDegree:
+			return errors.Errorf("%d neighbors: a list of edges in memory holds %d", cfg.neighbors, memDegree)
+		case cfg.baseEdges == nil:
+			return errors.New("an index with its edges in memory hands the lists of its base to whoever opens it")
+		}
 	}
 	if st == nil {
 		return ErrNotBuilt
@@ -1017,6 +1056,9 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 		ScanCodeWords: store.codeWords, RoutingBits: routingBits, RoutingCodeWords: st.side.codeWords,
 		Neighbors: cfg.neighbors, Threshold: cfg.threshold, Seed: cfg.seed, Postings: postings, Live: n,
 		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, Halo: cfg.halo,
+	}
+	if cfg.memEdges {
+		g.meta.Version, g.meta.MemEdges = growFormatMemEdges, true
 	}
 	// The halo of a posting has the code of every endpoint of its edges,
 	// which the base has by slot.
@@ -1096,7 +1138,11 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 			if err := g.routing.Put(growDocKey(docID), growCodeValue(st.side.code(slot))); err != nil {
 				return errors.Wrap(err, "write a routing code")
 			}
-			if err := g.dists.Put(growDocKey(docID), growDistsValue(dists)); err != nil {
+			if cfg.memEdges {
+				// Nothing of the edges goes to disk: the index that opens over
+				// the base takes them.
+				cfg.baseEdges.add(docID, edges, dists)
+			} else if err := g.dists.Put(growDocKey(docID), growDistsValue(dists)); err != nil {
 				return errors.Wrap(err, "write the distances of the edges")
 			}
 			for i, x := range vector {
@@ -1242,7 +1288,12 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 	if err := open(growBucketPostings, makeOptions(lsmkv.StrategySetCollection, postingOptions...)); err != nil {
 		return failed(err)
 	}
-	replace := []string{growBucketMap, growBucketRouting, growBucketDists}
+	replace := []string{growBucketMap, growBucketRouting}
+	if !g.meta.MemEdges {
+		// The distances of the edges, which an index with its edges in memory
+		// keeps there with them.
+		replace = append(replace, growBucketDists)
+	}
 	if opts.deletes {
 		replace = append(replace, growBucketDeleted)
 	}
@@ -1255,12 +1306,21 @@ func (g *growIndex) openStore(ctx context.Context, opts growOpen) error {
 		return g.bucketOf(target, store.Bucket(g.bucketName(name)))
 	}
 	g.postings, g.posts = bucket(growTargetPostings, growBucketPostings), bucket(growTargetMap, growBucketMap)
-	g.routing, g.dists = bucket(growTargetRouting, growBucketRouting), bucket(growTargetDists, growBucketDists)
+	g.routing = bucket(growTargetRouting, growBucketRouting)
+	if !g.meta.MemEdges {
+		g.dists = bucket(growTargetDists, growBucketDists)
+	}
 	if opts.deletes {
 		g.marks = bucket(growTargetDeleted, growBucketDeleted)
 	}
 
 	g.edgeStore = growLists{g}
+	if g.meta.MemEdges {
+		// The edges are in memory (grow_mem.go): no bucket of them, and nothing
+		// waits for a row.
+		g.edgeStore = growMem{g}
+		return nil
+	}
 	if g.meta.Consolidate > 0 {
 		if !g.meta.RowsWithMembers {
 			if err := open(growBucketEdges, makeOptions(lsmkv.StrategyReplace, common...)); err != nil {
@@ -1304,7 +1364,10 @@ func (g *growIndex) bucketName(bucket string) string {
 }
 
 func (g *growIndex) buckets() []*lsmkv.Bucket {
-	buckets := []*lsmkv.Bucket{g.postings.Bucket, g.posts.Bucket, g.routing.Bucket, g.dists.Bucket}
+	buckets := []*lsmkv.Bucket{g.postings.Bucket, g.posts.Bucket, g.routing.Bucket}
+	if g.dists != nil {
+		buckets = append(buckets, g.dists.Bucket)
+	}
 	if g.marks != nil {
 		buckets = append(buckets, g.marks.Bucket)
 	}
@@ -1385,8 +1448,15 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	meta := &g.meta
 	switch {
-	case meta.Version != growFormatVersion:
+	case meta.MemEdges && meta.Version != growFormatMemEdges:
+		return nil, errors.Errorf("edges in memory with format version %d, this reader reads them in %d", meta.Version,
+			growFormatMemEdges)
+	case !meta.MemEdges && meta.Version != growFormatVersion:
 		return nil, errors.Errorf("format version %d, this reader reads %d", meta.Version, growFormatVersion)
+	case meta.MemEdges && meta.Neighbors > memDegree:
+		return nil, errors.Errorf("%d neighbors: a list of edges in memory holds %d", meta.Neighbors, memDegree)
+	case meta.MemEdges && opts.noCodes:
+		return nil, errors.New("the edges of the index are in memory: it opens with its routing codes in memory")
 	case meta.Distance != provider.Type():
 		return nil, errors.Errorf("the index was written for distance %q, opened with %q", meta.Distance, provider.Type())
 	case meta.Dims <= 0 || meta.Keys <= 0 || meta.Postings <= 0:
@@ -1556,6 +1626,11 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	// readers, and must not grow them (rowWritten). Only a split adds
 	// postings, with the index held for writing.
 	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
+	if meta.MemEdges {
+		if err := g.openMem(side, opts.baseEdges); err != nil {
+			return nil, err
+		}
+	}
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.
 	g.sinceMerge = live
@@ -1848,6 +1923,10 @@ func (g *growIndex) row(p uint32, block byte) ([][]byte, error) {
 }
 
 func (g *growIndex) fetchMembers(p uint32, dp *diskPosting) error {
+	if g.mem != nil {
+		// The members and their codes are in memory: the row is not read.
+		return g.mem.fetchMembers(p, int(g.size[p]), dp)
+	}
 	return readMembers(g.postings, g.meta.ScanCodeWords, p, int(g.size[p]), dp)
 }
 
@@ -1976,6 +2055,9 @@ func (g *growIndex) fetchCounting(round *diskRound, picks []scored) error {
 // of a block writes their rows, and what waits of them, next to the searches
 // (grow_heal_locks.go).
 func (g *growIndex) fetch(round *diskRound, picks []scored) error {
+	if g.mem != nil {
+		return g.fetchMem(round, picks)
+	}
 	if h := g.heal; h != nil {
 		round.stripes = round.stripes[:0]
 		for _, pick := range picks {
@@ -2075,7 +2157,7 @@ func (g *growIndex) fetch(round *diskRound, picks []scored) error {
 func (g *growIndex) searcher() *fetchedSearch {
 	return &fetchedSearch{
 		ix: g.ix, st: g.st, rounds: &g.rounds, fetch: g.fetch,
-		halo: g.noCodes, grown: true, haloWords: g.meta.RoutingCodeWords,
+		halo: g.noCodes, grown: true, haloWords: g.meta.RoutingCodeWords, inMemory: g.mem != nil,
 	}
 }
 
@@ -2105,6 +2187,15 @@ func (g *growIndex) keep(p uint32, dp *diskPosting) {
 // listOf returns the edges of doc u, a member of posting q, as the search of
 // the insert left them, or read again from the store if it did not load q.
 func (g *growIndex) listOf(q uint32, u uint64) ([]uint32, error) {
+	if g.mem != nil {
+		// The list the index holds now, which is what the copy a plan kept is
+		// brought up to otherwise: a copy, which the caller may change.
+		if g.st.side.postingOf[u] != q {
+			return nil, errors.Errorf("doc %d is not in posting %d, where the map has it", u, q)
+		}
+		edges, _ := g.mem.list(uint32(u))
+		return slices.Clone(edges), nil
+	}
 	at, found := g.keptAt[q]
 	switch {
 	case !found:
@@ -2236,6 +2327,10 @@ func (g *growIndex) extend(keys int) error {
 	}
 	if g.heal != nil {
 		g.heal.extend(keys)
+	}
+	if g.mem != nil {
+		// Room in the directory of the pages: no page moves.
+		g.mem.grow(keys)
 	}
 	g.meta.Keys = keys
 	g.restate(side)
@@ -2496,7 +2591,11 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 
 	clock = time.Now()
 	search := g.searcher()
-	search.loaded = plan.keep
+	if g.mem == nil {
+		// What the writes read of the postings the search loaded. In memory
+		// they read the lists themselves (listOf).
+		search.loaded = plan.keep
+	}
 	search.ef = g.insertEF
 	plan.searched = diskSearchStats{}
 	if plan.work != nil {
@@ -2591,6 +2690,9 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.membersWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
+	}
+	if err := g.memArrive(p, docID, scanCode); err != nil {
+		return err
 	}
 	if err := g.posts.Put(growDocKey(docID), growUint32Value(p)); err != nil {
 		return errors.Wrap(err, "write the posting map")
@@ -3270,6 +3372,14 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 			bytes += len(value)
 		}
 		g.stats.SplitRowsW.add(len(values), bytes)
+	}
+	if g.mem != nil {
+		// The members of the halves, in the order of their rows. Their lists
+		// and codes are by doc id, and stay where they are.
+		for c := range uint32(2) {
+			g.mem.setMembers(first+c, halfIDs[c])
+		}
+		g.mem.retire(p)
 	}
 	for i, docID := range dp.docIDs {
 		child := first + uint32(sideOf[i])

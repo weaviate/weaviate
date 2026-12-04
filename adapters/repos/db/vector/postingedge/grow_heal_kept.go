@@ -66,7 +66,8 @@ func (k *healKept) heap() int64 {
 // or they were read before the last write to the row. The caller holds what
 // a search holds.
 func (h *growHeal) keptOf(p uint32) *healKept {
-	if h.cfg.noFastPath {
+	if h.cfg.noFastPath || h.g.mem != nil {
+		// In memory the codes of every member are kept already (grow_mem.go).
 		return nil
 	}
 	h.keptMu.RLock()
@@ -85,7 +86,7 @@ func (h *growHeal) keptOf(p uint32) *healKept {
 // keepMembers keeps the members of posting p as read from its row, which is
 // the one the index holds now. The caller holds what a search holds.
 func (h *growHeal) keepMembers(p uint32, docIDs, codes []uint64) {
-	if h.cfg.noFastPath {
+	if h.cfg.noFastPath || h.g.mem != nil {
 		return
 	}
 	g := h.g
@@ -148,6 +149,13 @@ func (b *healBlock) membersOf(p uint32, dp *diskPosting, pre *healPre) (codes []
 			}
 		}
 		return k.codes, false, nil
+	}
+	if g.mem != nil {
+		// In memory: the members and their codes, read from nothing.
+		if err := g.fetchMembers(p, dp); err != nil {
+			return nil, false, err
+		}
+		return dp.codes, false, nil
 	}
 	if pre == nil || pre.what&healPreMembers == 0 {
 		b.clock.lap(healComputeHeld)
@@ -543,6 +551,12 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 	}
 	if b.h.cfg.noFastPath {
 		return g.distsOf(p, docID)
+	}
+	if g.mem != nil {
+		// From memory, into a buffer of the block.
+		_, dists := g.mem.list(uint32(docID))
+		b.distBuf = append(b.distBuf[:0], dists...)
+		return b.distBuf, 0, nil
 	}
 	if _, rows := g.edgeStore.(growRows); !rows {
 		return g.distsOf(p, docID)

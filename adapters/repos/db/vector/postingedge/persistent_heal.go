@@ -145,7 +145,11 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			p.mu.Unlock()
 			return err
 		}
-		p.dirty = true
+		if g.mem == nil {
+			// In memory the apply wrote nothing to disk, and nothing is left
+			// to flush after it.
+			p.dirty = true
+		}
 		return nil
 	}
 	worked, err := g.heal.runClocked(ctx, read, write, clock)

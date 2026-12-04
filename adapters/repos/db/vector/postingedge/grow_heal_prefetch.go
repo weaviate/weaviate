@@ -87,7 +87,8 @@ func (b *healBlock) planNext() {
 	b.dropPlan()
 	h := b.h
 	g := h.g
-	if !h.cfg.prefetches() || !g.consolidated() {
+	if !h.cfg.prefetches() || !g.consolidated() || g.mem != nil {
+		// In memory nothing is read from the store (grow_mem.go).
 		// An index that heals has its edges in rows (openHeal): this is the
 		// check of what prefetch reads.
 		return
@@ -193,12 +194,14 @@ func (b *healBlock) readPre(pre *healPre) error {
 		if err := readMembers(g.postings.Bucket, b.words, pre.p, int(pre.size), dp); err != nil {
 			return err
 		}
+		g.storeRead(1, dp.bytes[diskBlockMembers])
 	}
 	if pre.what&healPreRow != 0 {
 		block, err := g.getRowFree(pre.p, b.withMembers)
 		if err != nil {
 			return err
 		}
+		g.storeRead(1, len(block))
 		dp.block, dp.bytes[diskBlockEdges] = block, len(block)
 		if err := dp.decodeRow(pre.p); err != nil {
 			return err
@@ -215,7 +218,7 @@ func (b *healBlock) readPre(pre *healPre) error {
 // healing kept when it was planned has its row of edges alone planned
 // (planNext). The caller holds what a search holds.
 func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
-	if !b.h.cfg.prefetches() {
+	if !b.h.cfg.prefetches() || b.h.g.mem != nil {
 		return nil
 	}
 	g := b.h.g

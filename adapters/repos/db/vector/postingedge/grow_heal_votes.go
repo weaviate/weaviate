@@ -259,9 +259,12 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		} else {
 			var pre *healPre
-			if b.plannedFor(seed) || !h.cfg.prefetches() {
+			switch {
+			case g.mem != nil:
+				// In memory: nothing to read, planned or not.
+			case b.plannedFor(seed) || !h.cfg.prefetches():
 				pre = b.prefetched(seed, healPreMembers)
-			} else {
+			default:
 				// Nothing planned: its members were kept when the hold before
 				// planned, and their row was written since. A miss of what was
 				// planned, read again under the lock.
@@ -270,12 +273,13 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			if pre != nil {
 				dp = &pre.dp
 			}
-			if _, _, err := b.membersOf(seed, dp, pre); err != nil {
+			if _, read, err := b.membersOf(seed, dp, pre); err != nil {
 				return false, err
+			} else if read {
+				b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
+				b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 			}
 			docIDs = dp.docIDs
-			b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
-			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
 		}
 		h.mu.RLock()
 		b.clock.lap(healWaitHealMu)
@@ -306,7 +310,7 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 			}
 		}
 		h.mu.RUnlock()
-		if h.cfg.prefetches() && len(b.voteRows) > 0 {
+		if h.cfg.prefetches() && g.mem == nil && len(b.voteRows) > 0 {
 			// The rows of edges are read with nothing held before the next
 			// hold, which this one plans.
 			return false, nil
@@ -374,6 +378,17 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 func (b *healBlock) voteRow(q uint32) error {
 	h := b.h
 	g := h.g
+	if g.mem != nil {
+		// In memory: the lists of the members of q the votes want.
+		for _, docID := range g.mem.membersOf(q) {
+			if b.voteIsWanted(docID) {
+				list, _ := g.mem.list(docID)
+				b.voteSet(docID, list)
+			}
+		}
+		b.clock.lap(healComputeHeld)
+		return nil
+	}
 	if pre := b.prefetched(q, healPreRow); pre != nil {
 		b.stats.VoteRows.add(1, pre.dp.bytes[diskBlockEdges])
 		b.voteTake(q, &pre.dp.row)

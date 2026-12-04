@@ -105,7 +105,7 @@ func (g *growIndex) wrote() {
 
 // cleanDue tells whether enough vectors are marked deleted for a pass.
 func (g *growIndex) cleanDue() bool {
-	return g.consolidated() && g.marks != nil && g.deletedCount > 0 &&
+	return g.memWhole() && g.marks != nil && g.deletedCount > 0 &&
 		float64(g.deletedCount) >= growCleanShare*float64(g.meta.Live)
 }
 
@@ -116,6 +116,17 @@ func (g *growIndex) cleanDue() bool {
 // the apply of a block of the healing, the caller holds the posting locked
 // (grow_heal_locks.go).
 func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uint32, err error) {
+	if g.mem != nil {
+		// In memory: the members of p in the order of its row, and a copy of
+		// the list of each. There is no row.
+		members := g.mem.membersOf(p)
+		ids, lists = make([]uint64, len(members)), make([][]uint32, len(members))
+		for i, docID := range members {
+			edges, _ := g.mem.list(docID)
+			ids[i], lists[i] = uint64(docID), slices.Clone(edges)
+		}
+		return nil, ids, lists, nil
+	}
 	if old, err = g.getRow(p); err != nil {
 		return nil, nil, nil, errors.Wrapf(err, "read the row of edges of posting %d", p)
 	}
@@ -185,6 +196,9 @@ func (g *growIndex) retirePosting(p uint32) error {
 	g.retired[p] = true
 	g.retiredMu.Unlock()
 	g.size[p] = 0
+	if g.mem != nil {
+		g.mem.retire(p)
+	}
 	// It holds no vector, marked or not.
 	g.remarkPosting(p, nil)
 	if g.heal != nil {
@@ -275,7 +289,7 @@ func (g *growIndex) beginClean(mergeUnder, sumWithin int) (*growClean, error) {
 	switch {
 	case g.marks == nil:
 		return nil, errors.New("the index was opened without deletes")
-	case !g.consolidated():
+	case !g.memWhole():
 		return nil, errors.New("the edges of the index are a value per list: its deleted vectors stay marked")
 	}
 	return &growClean{
@@ -514,6 +528,19 @@ func (c *growClean) substitute() (bool, error) {
 			return false, err
 		}
 	}
+	if g.mem != nil {
+		// In memory: every list that changed, with its distances, and no row.
+		byDoc := make(map[uint64]int, len(ids))
+		for i, docID := range ids {
+			byDoc[docID] = i
+		}
+		for _, changed := range changes {
+			if err := g.mem.set(uint32(changed.docID), lists[byDoc[changed.docID]], changed.dists); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
 	if err := g.rewriteRow(p, old, ids, lists); err != nil {
 		return false, err
 	}
@@ -649,10 +676,13 @@ func (c *growClean) remove() (bool, error) {
 	// that ran before it may hold one of them as a neighbor.
 	g.wrote()
 	g.listSeq[p], g.removedSeq = g.seq, g.seq
-	if err := g.rewriteRow(p, old, stayIDs, stayLists); err != nil {
-		return false, err
+	if g.mem == nil {
+		// In memory the lists of those that stay are as they are.
+		if err := g.rewriteRow(p, old, stayIDs, stayLists); err != nil {
+			return false, err
+		}
+		c.stats.RowsWritten++
 	}
-	c.stats.RowsWritten++
 	words := g.meta.ScanCodeWords
 	for i, docID := range c.dp.docIDs {
 		if !c.leaving[docID] {
@@ -702,7 +732,11 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 	if err := g.routing.Delete(key); err != nil {
 		return errors.Wrapf(err, "take out the routing code of doc %d", docID)
 	}
-	if err := g.dists.Delete(key); err != nil {
+	if g.mem != nil {
+		// Its list, its code and its place among the members.
+		g.mem.clear(uint32(docID))
+		g.mem.removeMember(p, uint32(docID))
+	} else if err := g.dists.Delete(key); err != nil {
 		return errors.Wrapf(err, "take out the distances of the edges of doc %d", docID)
 	}
 	if err := g.marks.Delete(key); err != nil {
@@ -842,10 +876,15 @@ func (c *growClean) join(p, target uint32) error {
 	if err := g.postings.SetAdd(diskKey(target, diskBlockMembers), members); err != nil {
 		return errors.Wrapf(err, "write the members of posting %d", target)
 	}
-	if err := g.rewriteRow(target, old, intoIDs, intoLists); err != nil {
-		return err
+	if g.mem != nil {
+		// In memory the lists stay where they are: the members move.
+		g.mem.moveMembers(p, target, c.dp.docIDs)
+	} else {
+		if err := g.rewriteRow(target, old, intoIDs, intoLists); err != nil {
+			return err
+		}
+		c.stats.RowsWritten++
 	}
-	c.stats.RowsWritten++
 	for _, docID := range c.dp.docIDs {
 		if err := g.posts.Put(growDocKey(docID), growUint32Value(target)); err != nil {
 			return errors.Wrap(err, "write the posting map")

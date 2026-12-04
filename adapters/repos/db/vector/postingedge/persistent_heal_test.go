@@ -37,6 +37,12 @@ func newHealFixture(t *testing.T, n int, heal healConfig, change func(cfg *Persi
 	return newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) {
 		cfg.noBackground = true
 		cfg.blockHeal = &heal
+		// The edges in rows, which these tests were written for. With
+		// PE_TEST_HEAL_MEM set they run over the index in memory: those that
+		// fail then fail by design, where they read rows, the members the
+		// healing keeps, the reads with no lock held, or what an index keeps
+		// across a restart (memedges-diag/agent-report-impl.md).
+		cfg.rowEdges = os.Getenv("PE_TEST_HEAL_MEM") == ""
 		if change != nil {
 			change(cfg)
 		}

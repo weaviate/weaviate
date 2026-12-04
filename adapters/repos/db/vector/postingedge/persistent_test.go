@@ -145,6 +145,9 @@ func newPersistentFixtureMode(t *testing.T, n int, cacheMode string, change func
 		// index doubles. Those of the rule set it
 		// (persistent_layout_rule_test.go).
 		layoutQuiet: -1,
+		// The edges in rows on disk, the index these tests were written for;
+		// those of the index in memory say so (persistent_mem_test.go).
+		rowEdges: true,
 	}
 	if change != nil {
 		change(&f.cfg)

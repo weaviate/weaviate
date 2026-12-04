@@ -89,6 +89,13 @@ const (
 	// DefaultHealWorkers is how many workers cross blocks in the form that
 	// worked.
 	DefaultHealWorkers = 8
+	// DefaultHealEstimatorBudget is the heap the estimators the recent vectors
+	// keep may take, with their vectors (healConfig.estimatorBudget): 24 GiB,
+	// so that it never bites at 1M on the machine of the experiments, by the
+	// user's order of 4 December at 11:28 (the prototype measures the
+	// ceiling). The brake keeps it tiny while vectors arrive; an index that
+	// opens with every vector recent is what may reach it.
+	DefaultHealEstimatorBudget = 24 << 30
 	// DefaultHealCompanions is how many members of its posting give a vector
 	// that arrives its provisional list.
 	DefaultHealCompanions = 16
@@ -203,6 +210,11 @@ type healConfig struct {
 	// vector, from its first crossing to its settling: on in the form that
 	// worked, off in the first one; negative turns it off, positive on.
 	keepEstimators int
+	// estimatorBudget is the heap the kept estimators may take, with their
+	// vectors (healEstimatorBytes): one that does not fit is not kept, and is
+	// made again in every block its vector ranks in, as with keepEstimators
+	// off. DefaultHealEstimatorBudget when zero; negative leaves no cap.
+	estimatorBudget int64
 	// brakeEvery is the D of the brake on the arrivals (grow_heal_brake.go):
 	// they wait while the recent vectors are ceil(live postings / D) or more.
 	// DefaultHealBrakeEvery in the form that worked, where the workers heal by
@@ -423,6 +435,9 @@ func (c *healConfig) validate() error {
 	}
 	byForm(&c.deposit, DefaultHealDeposit, -1)
 	byForm(&c.keepEstimators, 1, -1)
+	if c.estimatorBudget == 0 {
+		c.estimatorBudget = DefaultHealEstimatorBudget
+	}
 	brake := -1
 	if c.healsByItself() {
 		brake = DefaultHealBrakeEvery
@@ -603,8 +618,11 @@ type healRecent struct {
 	dep *healDeposit
 	// est and vec are its estimator and its exact vector, kept from its first
 	// crossing to its settling (healConfig.keepEstimators): nil until then.
-	est codeEstimator
-	vec []float32
+	// estBytes is what the two take (healEstimatorBytes), counted against the
+	// budget of the estimators kept.
+	est      codeEstimator
+	vec      []float32
+	estBytes int64
 	// since is the change its posting had once it came into it
 	// (healPosting.change): what its posting crossed at that change or after
 	// is true of it, what it crossed before is not. One a merge moved came at
@@ -878,4 +896,12 @@ func healWaits(b uint8) bool {
 // and its holes.
 func healBadly(edges, holes int) bool {
 	return edges == 0 || 4*holes >= edges+holes
+}
+
+// healEstimatorBytes is the heap an estimator kept with its vector takes: the
+// vector, the five planes of bits of the query the estimator of a scan code
+// holds, a word for every 64 rotated dimensions each (CenteredBinaryRQDistancer,
+// compressionhelpers/binary_rq_centered.go), and its fields.
+func healEstimatorBytes(dims, scanCodeWords int) int64 {
+	return int64(4*dims + 5*8*(scanCodeWords-1) + 96)
 }

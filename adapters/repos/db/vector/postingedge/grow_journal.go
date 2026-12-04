@@ -411,7 +411,9 @@ func (b *growBucket) Get(key []byte) ([]byte, error) {
 			return value, nil
 		}
 	}
-	return b.Bucket.Get(key)
+	value, err := b.Bucket.Get(key)
+	b.g.storeRead(1, len(value))
+	return value, err
 }
 
 func (b *growBucket) SetAdd(key []byte, values [][]byte) error {
@@ -438,6 +440,7 @@ func (b *growBucket) SetList(key []byte) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	b.g.storeReadValues(values)
 	j := b.g.journal
 	if !j.readable() {
 		return values, nil
@@ -469,6 +472,7 @@ func (b *growBucket) SetRawList(key []byte) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	b.g.storeReadValues(values)
 	j := b.g.journal
 	if !j.readable() {
 		return values, nil
@@ -926,4 +930,20 @@ func (g *growIndex) rebuildCentroidGraph(ctx context.Context, opts growOpen) err
 		}
 	}
 	return errors.Wrap(graph.graph.Flush(), "flush the centroid graph built again")
+}
+
+// storeRead counts a read of the store of the index, of so many bytes: what
+// an index in memory must not do but where it opens (grow_mem.go).
+func (g *growIndex) storeRead(n, bytes int) {
+	g.storeReadN.Add(int64(n))
+	g.storeReadBytes.Add(int64(bytes))
+}
+
+// storeReadValues counts a read of the store that returned the given values.
+func (g *growIndex) storeReadValues(values [][]byte) {
+	bytes := 0
+	for _, value := range values {
+		bytes += len(value)
+	}
+	g.storeRead(1, bytes)
 }

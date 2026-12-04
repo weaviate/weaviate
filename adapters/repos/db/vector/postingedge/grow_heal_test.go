@@ -32,9 +32,19 @@ func (g *growIndex) checkHeal() error {
 	if h == nil {
 		return errors.New("the index does not heal by blocks")
 	}
-	raw, err := os.ReadFile(filepath.Join(g.dir, growHealFile))
-	if err != nil {
-		return err
+	var raw []byte
+	if g.mem != nil {
+		// In memory the bytes are not kept in a file: the index heals every
+		// vector again when it opens (growHeal.openMem).
+		if _, err := os.Stat(filepath.Join(g.dir, growHealFile)); !os.IsNotExist(err) {
+			return errors.Errorf("an index in memory has a file of the bytes of the healing (%v)", err)
+		}
+		raw = h.state
+	} else {
+		var err error
+		if raw, err = os.ReadFile(filepath.Join(g.dir, growHealFile)); err != nil {
+			return err
+		}
 	}
 	if len(h.state) != len(g.live) {
 		return errors.Errorf("%d bytes of the healing in memory for %d doc ids", len(h.state), len(g.live))

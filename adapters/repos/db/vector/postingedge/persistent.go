@@ -303,6 +303,13 @@ type PersistentConfig struct {
 	// it: a value per list of edges, and the exact vectors at their doc ids.
 	// Only the tests set it, to have an index of then to open.
 	listEdges bool
+	// rowEdges has the base written with the edges of a posting in one row
+	// next to its members (v5.3), the index of before the prototype of the
+	// edges in memory: the tests of the rows, and the rows arm of the
+	// experiments, set it. Its zero value writes an index that keeps
+	// everything it consults in memory (grow_mem.go). It shapes the base
+	// only: an index opens as its meta says it was written.
+	rowEdges bool
 	// refreshEdges has the index build again the edges of its oldest vectors
 	// every time it doubles (persistent_refresh.go). It is off by default, by
 	// the user's decision of 2026-11-22: measured at 1M it bought nothing
@@ -465,6 +472,18 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.New("invalid config: store cannot be nil")
 	}
 	noCodes := uc.RQ.CacheMode == ent.CacheModeNone
+	if noCodes && !cfg.rowEdges && !cfg.listEdges {
+		// An index in memory keeps its codes there: with none, it keeps its
+		// edges in rows, with their halo, as before.
+		cfg.rowEdges = true
+		cfg.Logger.WithFields(logrus.Fields{
+			"action": "postingedge_mem_edges",
+			"class":  cfg.ClassName,
+			"shard":  cfg.ShardName,
+			"id":     cfg.ID,
+		}).Info("the posting-edge index keeps its edges in rows on disk: with rq.cacheMode none it keeps no codes in " +
+			"memory, which the index with its edges in memory needs")
+	}
 	if noCodes && cfg.listEdges {
 		return nil, errors.New("invalid config: an index with no codes in memory is not written with a value per list of edges")
 	}
@@ -517,7 +536,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	_, statErr := os.Stat(filepath.Join(p.dir, diskMetaFile))
 	switch {
 	case statErr == nil:
-		if err := p.openGrown(ctx); err != nil {
+		if err := p.openGrown(ctx, nil); err != nil {
 			return nil, errors.Wrap(err, "open the index")
 		}
 		// What is still kept aside is in the base already, and leaves, or
@@ -742,10 +761,18 @@ func keysFor(docID uint64) int {
 }
 
 // openGrown opens the index from its directory and its buckets.
-func (p *Persistent) openGrown(ctx context.Context) error {
-	g, err := openGrowIndex(ctx, p.logger, p.dir, p.provider, searchConfig(p.uc, 0), p.growOpen())
+func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
+	opts := p.growOpen()
+	opts.baseEdges = base
+	g, err := openGrowIndex(ctx, p.logger, p.dir, p.provider, searchConfig(p.uc, 0), opts)
 	if err != nil {
 		return err
+	}
+	if g.mem != nil && g.heal == nil && base == nil {
+		// Nothing of its edges was kept, and nothing would build them again.
+		_ = g.release(ctx)
+		return errors.Wrap(ErrNotSupported, "the edges of the index were in memory alone and it opens without healing "+
+			"by blocks, which would build them again: open it with BlockHeal")
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
@@ -1245,7 +1272,16 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		keys: keysFor(slices.Max(ids)), neighbors: buildConfig.Edges, threshold: threshold, seed: p.cfg.Seed,
 		open: p.growOpen(),
 	}
-	if !p.cfg.listEdges {
+	var base *growBaseEdges
+	switch {
+	case p.cfg.listEdges:
+	case !p.cfg.rowEdges:
+		// The index in memory (grow_mem.go): nothing of the edges is written,
+		// and the lists of the base go to the index that opens over it. The
+		// vectors by slot, as below.
+		base = &growBaseEdges{}
+		cfg.memEdges, cfg.baseEdges, cfg.slots = true, base, true
+	default:
 		// The format the experiments left as the candidate (v5.3): the edges
 		// of a posting in one row, next to its members, and the vectors by
 		// slot, so that they can be laid out again as the index grows.
@@ -1280,7 +1316,7 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 	}
 	// From here on the base is whole on disk, and it is what the index is:
 	// whatever fails stops the index, which opens when the shard does.
-	if opened := p.openGrown(ctx); opened != nil {
+	if opened := p.openGrown(ctx, base); opened != nil {
 		p.failed = opened
 		return nil
 	}

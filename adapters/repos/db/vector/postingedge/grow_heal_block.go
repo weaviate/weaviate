@@ -830,13 +830,16 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 			return false, err
 		}
 		b.stats.PostingsLoaded++
-		rows := 1
-		if membersRead {
-			rows = 2
-			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+		if g.mem == nil {
+			// In memory no row is read.
+			rows := 1
+			if membersRead {
+				rows = 2
+				b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+			}
+			b.stats.RowsRead.add(rows, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
+			b.stats.EdgeRowReads.add(1, dp.bytes[diskBlockEdges])
 		}
-		b.stats.RowsRead.add(rows, dp.bytes[diskBlockMembers]+dp.bytes[diskBlockEdges])
-		b.stats.EdgeRowReads.add(1, dp.bytes[diskBlockEdges])
 		switch b.kind {
 		case healByCentroid:
 			b.stats.SeedPostingsLoaded++
@@ -982,7 +985,7 @@ func (b *healBlock) loadRows(p uint32) (dp *diskPosting, codes []uint64, members
 	if err := g.joinLists(p, dp); err != nil {
 		return nil, nil, false, err
 	}
-	b.clock.lap(healStoreRows)
+	b.clock.lap(g.storeBucket(healStoreRows))
 	return dp, codes, membersRead, nil
 }
 
@@ -1093,7 +1096,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		b.work[place] = b.newOld(list, dists, room, holes)
 		b.listsRead++
 	}
-	b.clock.lap(healStoreDists)
+	b.clock.lap(g.storeBucket(healStoreDists))
 	for ; reads > 0 && b.extrasRead < len(b.extraIDs); reads-- {
 		docID := b.extraIDs[b.extrasRead]
 		at := len(b.vectors)
@@ -1768,7 +1771,15 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 				r.cand = b.cand[place]
 			}
 			if keeps && r.est == nil && b.estVec[place] != nil {
-				r.est, r.vec = b.est[place], b.estVec[place]
+				size := healEstimatorBytes(len(b.estVec[place]), b.words)
+				if budget := h.cfg.estimatorBudget; budget > 0 && h.estBytes+size > budget {
+					// Over the budget: made again in every block it ranks in.
+					b.stats.EstimatorsNotKept++
+				} else {
+					r.est, r.vec, r.estBytes = b.est[place], b.estVec[place], size
+					h.estBytes += size
+					h.estPeak = max(h.estPeak, h.estBytes)
+				}
 			}
 		case flag&healIsRecent == 0:
 			if work := b.work[place]; work != nil && work.filled > 0 {
