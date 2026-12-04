@@ -102,7 +102,7 @@ func newVectorIndexQueueWithID(
 
 	q, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:        fmt.Sprintf("vector_index_queue_%s_%s", shard.ID(), indexID),
+			ID:        queue.ShardQueueID("vector_index_queue", shard.index.Config.ClassName.String(), shard.Name(), indexID),
 			Logger:    logger,
 			Scheduler: shard.scheduler,
 			Dir:       filepath.Join(shard.path(), fmt.Sprintf("%s.queue.d", indexID)),
