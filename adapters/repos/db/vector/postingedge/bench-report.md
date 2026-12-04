@@ -1591,6 +1591,76 @@ Las dos de la base llevan perfil de CPU de la ingesta; las de la noche no lo lle
 - **El cambio de modo:** «Al pre-registrar el cambio de modo, anota que el formato 3 impide volver a un binario anterior. Es una decisión de producto para cuando lo integremos, no para este prototipo.» Se anota en su pre-registro.
 - «Sigue con la cola tal como está.»
 
+### La base congelada a 1M con efConstruction 160 (`base1m-efc160`, de 18:37:41 a 19:04:0x; escrito a las 19:05)
+
+**Las condiciones:**
+- `postingedge-base-heap.test`, de `771c5546e0`, con filas y sin sanado;
+- 8 llamadores en lotes de 100, `PE_EFC=160`, con perfil de CPU de la ingesta;
+- el usuario fue avisado antes;
+- nadie tocó la Mac: la inactividad crece de 28 675 s a 30 238 s;
+- el índice se borró al acabar.
+
+**El crecimiento, que reproduce la base de la noche:**
+
+| | esta tirada | la base de la noche |
+|---|---:|---:|
+| asentado, s | **1 500.0** | 1 513.8 |
+| inserts por segundo | 653.3 | 647 |
+| CPU por vector, ms | **9.89** | 9.93 |
+| núcleos | 6.46 | |
+
+**La calidad, en el proceso:**
+- cargas a 0.95: 19.04 (ef 21);
+- cargas a 0.99: 78.07 (ef 181);
+- recall a ef 160: 0.9889;
+- QPS en caliente: 2 806 / 758 / 801;
+- p50 en frío: 10.90 / 23.54 ms, leyendo 6.5 y 21.5 MB por consulta.
+
+**El heap medido:**
+- **el índice ocupa 148.2 MB, 157 B por vector:** 238.1 MB con el índice asentado menos 90.0 MB cerrado, tras dos GC cada uno;
+- la comprobación con punteros débiles confirma que el índice y su almacén se liberan;
+- **la huella máxima es de 4.21 GB**, en la ingesta;
+- **el reparto:**
+
+| parte | MB | B por vector |
+|---|---:|---:|
+| códigos de ruta | 85.0 | 90.0 |
+| posting por hueco | 4.7 | 5.0 |
+| tablas por doc id | 7.5 | 8.0 |
+| lo que espera (113 082 miembros) | 8.6 | 9.1 |
+| el resto: centroides, grafo, almacén y runtime | 42.3 | 44.8 |
+
+- **La extrapolación a 10M × 768d** (por vector, con la anchura de ruta capada; el resto sin cambiar, así que alta, porque a 768d los centroides ocupan la mitad): **1.57 GB**, 0.33 veces HNSW y 3.78 veces HFresh.
+
+**La búsqueda del insert en filas, por posting** (con la corrección de macOS: el código Go es 1 943.3 s de muestras de la ingesta, escalado a 8 947.3 s de usuario, ×4.60; 62.2 cargas por insert):
+
+| casilla | % de la búsqueda | µs por posting |
+|---|---:|---:|
+| **leer filas de lsmkv** | **28.3** | **22.1** |
+| componer las listas (`joinRows`, de ello `growBlock.decode` 4.0) | 15.5 | 12.1 |
+| **decodificar miembros** | **8.6** | **6.7** |
+| recoger extremos (de ello visitados 3.8) | 17.0 | 13.3 |
+| distancias de ruta | 9.9 | 7.7 |
+| escaneo | 5.2 | 4.1 |
+| montículo | 1.2 | 0.9 |
+| recálculo | 1.2 | 0.9 |
+| el resto de la búsqueda | 13.1 | 10.3 |
+| **total** | 100 | **78.1** |
+
+- **Lo que atraviesa las casillas,** sin restarse: mapas 12.8 % (10.0 µs) y asignaciones 11.8 % (9.2 µs).
+- **Fuera de la búsqueda:** la búsqueda es el 53.2 % del código Go del proceso; **los trabajadores del GC, el 18.4 %**, y lo demás, el 28.4 %.
+- **Frente a los bloques** (44.3 µs por posting): sobran leer filas, componer listas y decodificar miembros, unos 41 µs. Recoger extremos, distancias y escaneo cuestan casi lo mismo.
+
+**Las bandas del modo de filas** (con el método pre-registrado: cuatro tiradas de la base con 160, la media ± el recorrido, nunca menos que las de antes):
+
+| | base-a | base-b | noche | esta | media | banda |
+|---|---:|---:|---:|---:|---:|---:|
+| cargas a 0.95 | 18.95 | 18.87 | 18.59 | 19.04 | 18.86 | **[18.41, 19.31]** (±2.4 %) |
+| cargas a 0.99 | 70.59 | 65.53 | 76.54 | 78.07 | 72.68 | **[60.14, 85.22]** (±17 %) |
+| recall a ef 160 | 0.9901 | 0.9907 | 0.9893 | 0.9889 | 0.98975 | **[0.98795, 0.99155]** (±0.0018) |
+
+- **Las cargas a 0.99 de la base varían mucho más que las del modo RAM** (17 % frente a 7 %). Ya se había visto que las tiradas de un índice crecido saltan a 0.99.
+
 ### efConstruction: la repetición de 96 y la medida de 64 (pre-registro, escrito a las 17:32, antes de medir)
 
 **La orden** (17:3x): «el recall a ef 160 varió solo 0,0003 entre las tres tiradas con 160, y 96 sube 0,0010, así que probablemente es real. Antes de elegir, mientras el subagente escribe el volcado sin compilar:
