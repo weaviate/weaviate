@@ -385,7 +385,7 @@ func (n *neighborFinderConnector) connectNeighborAtLevel(neighborID uint64,
 
 	neighbor.Lock()
 	defer neighbor.Unlock()
-	if level > int(neighbor.level) {
+	if level > neighbor.levelNoLock() {
 		// upgrade neighbor level if the level is out of sync due to a delete re-assign
 		neighbor.upgradeToLevelNoLock(level)
 	}
@@ -559,7 +559,7 @@ func (n *neighborFinderConnector) tryEpCandidate(candidate uint64, level int, ac
 		// a node being inserted has no links at the levels it has not reached
 		// yet: a search from it finds nothing, the global entrypoint is better
 		node.Lock()
-		unlinked := node.maintenance && node.connections.LenAtLayer(uint8(level)) == 0
+		unlinked := node.maintenanceNoLock() && node.connections.LenAtLayer(uint8(level)) == 0
 		node.Unlock()
 		if unlinked {
 			return false, nil
