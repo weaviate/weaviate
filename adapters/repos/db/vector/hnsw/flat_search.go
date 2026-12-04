@@ -169,12 +169,12 @@ func (h *hnsw) scoreCandidates(ctx context.Context, candidates []uint64, limit i
 ) (*priorityqueue.Queue[any], error) {
 	workers := concurrency.NumWorkers(ctx, len(candidates), h.flatSearchConcurrency)
 	aggregateMu := &sync.Mutex{}
-	results := priorityqueue.NewMax[any](limit)
+	results := priorityqueue.NewMaxWithId[any](limit)
 
 	eg := enterrors.NewErrorGroupWrapper(h.logger)
 	for workerID := range workers {
 		eg.Go(func() error {
-			localResults := priorityqueue.NewMax[any](limit)
+			localResults := priorityqueue.NewMaxWithId[any](limit)
 			for idPos := workerID; idPos < len(candidates); idPos += workers {
 				candidate := candidates[idPos]
 				dist, ok, err := score(candidate)
@@ -209,7 +209,8 @@ func addResult(results *priorityqueue.Queue[any], id uint64, dist float32, limit
 		return
 	}
 
-	if results.Top().Dist > dist {
+	top := results.Top()
+	if top.Dist > dist || (top.Dist == dist && top.ID > id) {
 		results.Pop()
 		results.Insert(id, dist)
 	}

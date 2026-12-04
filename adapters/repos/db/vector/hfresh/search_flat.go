@@ -34,7 +34,7 @@ func (h *HFresh) flatSearch(ctx context.Context, queryVector []float32, k int,
 	allowList helpers.AllowList,
 ) ([]uint64, []float32, error) {
 	aggregateMu := &sync.Mutex{}
-	results := priorityqueue.NewMax[any](k)
+	results := priorityqueue.NewMaxWithId[any](k)
 
 	beforeIter := time.Now()
 	// first extract all candidates, this reduces the amount of coordination
@@ -66,7 +66,7 @@ func (h *HFresh) flatSearch(ctx context.Context, queryVector []float32, k int,
 			}
 			slice := h.tempVectors.Get(int(atomic.LoadUint32(&h.dims)))
 			defer h.tempVectors.Put(slice)
-			localResults := priorityqueue.NewMax[any](k)
+			localResults := priorityqueue.NewMaxWithId[any](k)
 			for idPos := workerID; idPos < len(candidates); idPos += flatSearchConcurrency {
 				candidate := candidates[idPos]
 
@@ -158,7 +158,8 @@ func addResult(results *priorityqueue.Queue[any], id uint64, dist float32, limit
 		return
 	}
 
-	if results.Top().Dist > dist {
+	top := results.Top()
+	if top.Dist > dist || (top.Dist == dist && top.ID > id) {
 		results.Pop()
 		results.Insert(id, dist)
 	}

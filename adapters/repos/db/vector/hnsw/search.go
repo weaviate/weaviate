@@ -1367,7 +1367,7 @@ func (h *hnsw) computeLateInteraction(ctx context.Context, queryVectors [][]floa
 		defer view.ReleaseView()
 	}
 
-	resultsQueue := priorityqueue.NewMax[any](k)
+	resultsQueue := priorityqueue.NewMaxWithId[any](k)
 	mu := sync.Mutex{}
 	addResult := func(id uint64, sim float32) {
 		mu.Lock()

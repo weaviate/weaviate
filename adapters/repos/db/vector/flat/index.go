@@ -105,7 +105,7 @@ func New(cfg Config, uc flatent.UserConfig, store *lsmkv.Store) (*flat, error) {
 		logger:               cfg.Logger,
 		distancerProvider:    cfg.DistanceProvider,
 		metadataLock:         &sync.RWMutex{},
-		pqResults:            common.NewPqMaxPool(100),
+		pqResults:            common.NewPqMaxWithIdPool(100),
 		compressionType:      extractCompression(uc),
 		pool:                 newPools(),
 		store:                store,
@@ -784,7 +784,10 @@ func (index *flat) insertToHeap(heap *priorityqueue.Queue[any],
 ) {
 	if heap.Len() < limit {
 		heap.Insert(id, distance)
-	} else if heap.Top().Dist > distance {
+		return
+	}
+	top := heap.Top()
+	if top.Dist > distance || (top.Dist == distance && top.ID > id) {
 		heap.Pop()
 		heap.Insert(id, distance)
 	}
