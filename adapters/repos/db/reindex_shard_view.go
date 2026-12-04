@@ -571,7 +571,7 @@ func stagedStrategy(className string, target *models.Property, st reindexStaged,
 ) (MigrationStrategy, error) {
 	gen, props := int(b.gen), []string{b.prop}
 	switch st.target.migrationType {
-	case ReindexTypeChangeTokenization, ReindexTypeChangeTokenizationFilterable:
+	case ReindexTypeChangeTokenization, ReindexTypeChangeTokenizationFilterable, ReindexTypeChangeTokenizationSearchable:
 		if b.indexType == indexTypeFilterable {
 			return &FilterableRetokenizeStrategy{
 				propName: b.prop, targetTokenization: target.Tokenization,

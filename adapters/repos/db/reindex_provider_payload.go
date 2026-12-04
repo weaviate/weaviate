@@ -153,6 +153,11 @@ const (
 	// searchable index — change-tokenization (which targets both buckets)
 	// cannot run, so this filterable-scoped variant fills the gap.
 	ReindexTypeChangeTokenizationFilterable ReindexMigrationType = "change-tokenization-filterable"
+
+	// ReindexTypeChangeTokenizationSearchable retokenizes ONLY the searchable
+	// index, for a property without a filterable index: a filterable build
+	// there would serve filters after its switch without receiving writes.
+	ReindexTypeChangeTokenizationSearchable ReindexMigrationType = "change-tokenization-searchable"
 )
 
 // ReindexTaskPayload is the JSON-serialized payload stored in the DTM task.

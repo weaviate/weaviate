@@ -102,6 +102,7 @@ body against current state and picks the migration:
 |---|---|---|
 | `.../index/searchable` `{"tokenization":"word"}`, no searchable index yet | Builds a Blockmax index, then turns `IndexSearchable` on and sets `Tokenization`. `text`/`text[]` only; `tokenization` required. | `enable-searchable` |
 | `.../index/searchable` `{"tokenization":"trigram"}`, index exists | Rebuilds BOTH the searchable and filterable indexes when both exist. | `change-tokenization` |
+| `.../index/searchable` `{"tokenization":"trigram"}`, index exists, no filterable index | Rebuilds only the searchable index. | `change-tokenization-searchable` |
 | `.../index/searchable` `{"algorithm":"blockmax"}`, index on WAND | Map → Blockmax upgrade. The flip stamps the property as Blockmax and sets the class-level `UsingBlockMaxWAND` once every searchable property is stamped. `wand` is rejected (deprecated); this is the only WAND → Blockmax path. | `change-algorithm` |
 | `.../index/filterable` `{}`, no filterable index yet | Builds a RoaringSet index, then turns `IndexFilterable` on. A supplied tokenization must equal the property's current one. | `enable-filterable` |
 | `.../index/filterable` `{"tokenization":"word"}`, index exists, no searchable index | Filterable-only retokenize. Rejected (400) when a searchable index exists, since both indexes share one tokenization; use `.../index/searchable` instead. | `change-tokenization-filterable` |
@@ -836,7 +837,7 @@ Eight strategy implementations, one file each:
 | `FilterableToRangeableStrategy` | `enable-rangeable` / `repair-rangeable` | objects → builds RoaringSetRange | `rangeFilters` (RoaringSetRange) |
 | `EnableFilterableStrategy` | `enable-filterable` | objects → builds RoaringSet | `filterable` (RoaringSet) |
 | `EnableSearchableStrategy` | `enable-searchable` | objects → builds Blockmax | `searchable` (Blockmax) |
-| `SearchableRetokenizeStrategy` | `change-tokenization` (searchable half) | `searchable` | `searchable` (new tokenization) |
+| `SearchableRetokenizeStrategy` | `change-tokenization` (searchable half) + `change-tokenization-searchable` | `searchable` | `searchable` (new tokenization) |
 | `FilterableRetokenizeStrategy` | `change-tokenization` (filterable half) + `change-tokenization-filterable` | `filterable` | `filterable` (new tokenization) |
 
 A strategy owns no swap, record or completion hook: the view switches
@@ -854,7 +855,7 @@ The strategy interface itself documents the per-method contract; see
 
 **Semantic vs format-only.** `IsSemanticMigration` is the predicate:
 `change-tokenization`, `change-tokenization-filterable`,
-`enable-filterable`, `enable-searchable`, `enable-rangeable`, and
+`change-tokenization-searchable`, `enable-filterable`, `enable-searchable`, `enable-rangeable`, and
 `change-algorithm` are semantic: they change what the class declares, so
 a full run flips the class settings at its end. The rest
 (`repair-filterable`, `repair-rangeable`, `rebuild-searchable`) change
@@ -894,6 +895,7 @@ opened under their generation's name and never renamed while loaded.
                                semantic?   analyzer overlay (§10)
 change-tokenization              ✓
 change-tokenization-filterable   ✓
+change-tokenization-searchable   ✓
 enable-filterable                ✓              ✓
 enable-searchable                ✓              ✓
 change-algorithm                 ✓

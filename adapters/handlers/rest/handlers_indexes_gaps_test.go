@@ -609,6 +609,8 @@ func TestMigrationTypeTargetsIndex(t *testing.T) {
 		{db.ReindexTypeChangeTokenization, "searchable", true, true},
 		{db.ReindexTypeChangeTokenization, "filterable", true, true},
 		{db.ReindexTypeChangeTokenization, "rangeable", false, true},
+		{db.ReindexTypeChangeTokenizationSearchable, "searchable", true, true},
+		{db.ReindexTypeChangeTokenizationSearchable, "filterable", false, true},
 		// Unknown migration type — both returns must be false.
 		{db.ReindexMigrationType("totally-new-migration"), "searchable", false, false},
 	}
@@ -861,6 +863,7 @@ func TestTouchesSearchable(t *testing.T) {
 	}{
 		{db.ReindexTypeChangeAlgorithm, true},
 		{db.ReindexTypeChangeTokenization, true},
+		{db.ReindexTypeChangeTokenizationSearchable, true},
 		{db.ReindexTypeEnableSearchable, true},
 		{db.ReindexTypeRepairFilterable, false},
 		{db.ReindexTypeEnableFilterable, false},
@@ -881,6 +884,7 @@ func TestTouchesFilterable(t *testing.T) {
 		{db.ReindexTypeRepairFilterable, true},
 		{db.ReindexTypeChangeTokenization, true},
 		{db.ReindexTypeEnableFilterable, true},
+		{db.ReindexTypeChangeTokenizationSearchable, false},
 		{db.ReindexTypeChangeAlgorithm, false},
 		{db.ReindexTypeEnableSearchable, false},
 		{db.ReindexTypeEnableRangeable, false},

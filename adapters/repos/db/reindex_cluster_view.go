@@ -48,7 +48,7 @@ func reindexBuildTargetOf(h ReindexTaskHeader) (reindexBuildTarget, error) {
 	}
 	target := reindexBuildTarget{migrationType: h.MigrationType, indexTypes: types}
 	switch h.MigrationType {
-	case ReindexTypeChangeTokenization, ReindexTypeChangeTokenizationFilterable:
+	case ReindexTypeChangeTokenization, ReindexTypeChangeTokenizationFilterable, ReindexTypeChangeTokenizationSearchable:
 		target.tokenization = h.TargetTokenization
 	case ReindexTypeEnableSearchable:
 		target.tokenization, target.blockmax, target.enable = h.TargetTokenization, true, true

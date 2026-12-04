@@ -276,6 +276,7 @@ func ReindexResubmitCommand(payload *ReindexTaskPayload, propName string) string
 func IsSemanticMigration(mt ReindexMigrationType) bool {
 	return mt == ReindexTypeChangeTokenization ||
 		mt == ReindexTypeChangeTokenizationFilterable ||
+		mt == ReindexTypeChangeTokenizationSearchable ||
 		mt == ReindexTypeEnableFilterable ||
 		mt == ReindexTypeEnableSearchable ||
 		mt == ReindexTypeEnableRangeable ||

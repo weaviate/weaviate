@@ -184,6 +184,7 @@ var allReindexMigrationTypesForTest = []ReindexMigrationType{
 	ReindexTypeEnableSearchable,
 	ReindexTypeChangeTokenization,
 	ReindexTypeChangeTokenizationFilterable,
+	ReindexTypeChangeTokenizationSearchable,
 }
 
 // TestReindexBucketEffect_Exhaustive enforces at dev-time that every
@@ -201,6 +202,7 @@ func TestReindexBucketEffect_Exhaustive(t *testing.T) {
 		ReindexTypeEnableSearchable:             {true, false},
 		ReindexTypeChangeTokenization:           {true, true},
 		ReindexTypeChangeTokenizationFilterable: {false, true},
+		ReindexTypeChangeTokenizationSearchable: {true, false},
 		ReindexTypeRepairFilterable:             {false, true},
 		ReindexTypeEnableFilterable:             {false, true},
 		ReindexTypeEnableRangeable:              {false, false},
@@ -616,6 +618,7 @@ func TestCheckPropertyUpdate_EveryMigrationTypeRejects(t *testing.T) {
 	migrationTypes := []ReindexMigrationType{
 		ReindexTypeChangeTokenization,
 		ReindexTypeChangeTokenizationFilterable,
+		ReindexTypeChangeTokenizationSearchable,
 		ReindexTypeEnableFilterable,
 		ReindexTypeEnableSearchable,
 		ReindexTypeEnableRangeable,

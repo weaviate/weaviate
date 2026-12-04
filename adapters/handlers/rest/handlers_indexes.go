@@ -733,7 +733,7 @@ func mergeReindexStatus(idx *models.IndexStatus, collection, propName, indexType
 			idx.Tokenization = bestPayload.TargetTokenization
 		}
 	case db.ReindexTypeChangeTokenization,
-		db.ReindexTypeChangeTokenizationFilterable:
+		db.ReindexTypeChangeTokenizationFilterable, db.ReindexTypeChangeTokenizationSearchable:
 		if bestPayload.TargetTokenization != "" {
 			idx.TargetTokenization = bestPayload.TargetTokenization
 		}

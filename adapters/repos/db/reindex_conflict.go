@@ -29,7 +29,8 @@ import (
 // TestReindexBucketEffect_Exhaustive.
 func ReindexBucketEffect(t ReindexMigrationType) (touchesSearchable, touchesFilterable, ok bool) {
 	switch t {
-	case ReindexTypeChangeAlgorithm, ReindexTypeRebuildSearchable, ReindexTypeEnableSearchable:
+	case ReindexTypeChangeAlgorithm, ReindexTypeRebuildSearchable, ReindexTypeEnableSearchable,
+		ReindexTypeChangeTokenizationSearchable:
 		return true, false, true
 	case ReindexTypeChangeTokenization:
 		return true, true, true

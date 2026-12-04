@@ -59,9 +59,27 @@ func TestReindexClusterView(t *testing.T) {
 		tasks        []distributedtask.ShardTaskState
 		governed     bool
 		filter       served
+		search       *served // checked when set
 		tokenization string
 		staged       []uint64
 	}{
+		{
+			name:       "a switched searchable-only retokenize serves searchable and leaves filterable off",
+			filterable: &off,
+			tasks: []distributedtask.ShardTaskState{
+				viewTaskState("a", 2, ReindexTypeChangeTokenizationSearchable, running, true, true),
+			},
+			governed: true, filter: served{0, false}, search: &served{2, true}, tokenization: models.PropertyTokenizationField,
+		},
+		{
+			name:       "an unswitched searchable-only retokenize stages only the searchable build",
+			filterable: &off,
+			tasks: []distributedtask.ShardTaskState{
+				viewTaskState("a", 2, ReindexTypeChangeTokenizationSearchable, running, false, true),
+			},
+			governed: true, filter: served{0, false}, search: &served{0, true}, tokenization: models.PropertyTokenizationWord,
+			staged: []uint64{2},
+		},
 		{
 			name:     "a switched task serves its generation with its target settings",
 			tasks:    []distributedtask.ShardTaskState{viewTaskState("a", 2, retok, running, true, true)},
@@ -119,10 +137,16 @@ func TestReindexClusterView(t *testing.T) {
 				return
 			}
 			require.Equal(t, tc.filter, served{pv.gen[indexTypeFilterable], pv.on[indexTypeFilterable]})
+			if tc.search != nil {
+				require.Equal(t, *tc.search, served{pv.gen[indexTypeSearchable], pv.on[indexTypeSearchable]})
+			}
 			require.Equal(t, tc.tokenization, pv.tokenization)
 			var staged []uint64
 			for _, s := range pv.staged {
 				staged = append(staged, s.gen)
+				if tc.search != nil {
+					require.Equal(t, []string{indexTypeSearchable}, s.target.indexTypes)
+				}
 			}
 			require.Equal(t, tc.staged, staged)
 		})

@@ -414,6 +414,7 @@ func TestReindexViewRefreshOpensWhatALoadOpens(t *testing.T) {
 	}{
 		{ReindexTypeChangeTokenization, text(true, true)},
 		{ReindexTypeChangeTokenizationFilterable, text(true, true)},
+		{ReindexTypeChangeTokenizationSearchable, text(false, true)},
 		{ReindexTypeRepairFilterable, text(true, true)},
 		{ReindexTypeRebuildSearchable, text(true, true)},
 		{ReindexTypeChangeAlgorithm, text(true, true)},

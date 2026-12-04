@@ -64,6 +64,11 @@ func TestReindexGenerationRuns_EveryType(t *testing.T) {
 			check: func(t *testing.T, p *models.Property, _ *models.Class) { require.Equal(t, field, p.Tokenization) },
 		},
 		{
+			mt: ReindexTypeChangeTokenizationSearchable, tok: field, want: genFieldReads,
+			opts:  withOpts(func(o *genClassOpts) { o.filterable = false }),
+			check: func(t *testing.T, p *models.Property, _ *models.Class) { require.Equal(t, field, p.Tokenization) },
+		},
+		{
 			mt: ReindexTypeEnableFilterable, opts: withOpts(func(o *genClassOpts) { o.filterable = false }), want: genWordReads,
 			check: func(t *testing.T, p *models.Property, _ *models.Class) { require.True(t, *p.IndexFilterable) },
 		},
@@ -591,18 +596,35 @@ func TestReindexGenerationRuns_UnchangedViewIsNotRepublished(t *testing.T) {
 
 func TestReindexGenerationRuns_Build(t *testing.T) {
 	ctx := context.Background()
-	hello := func(n *genNode) int {
-		return n.count("t1", n.filter(genProp, "hello", schema.DataTypeText, filters.OperatorEqual))
-	}
+	repair, retok, field := ReindexTypeRepairFilterable, ReindexTypeChangeTokenization, models.PropertyTokenizationField
+	searchableOnly := genClassOpts{searchable: true, tokenization: models.PropertyTokenizationWord}
 	for _, tc := range []struct {
 		name     string
+		mt       ReindexMigrationType
+		tok      string
+		opts     genClassOpts
 		before   func(c *genCluster) []*storobj.Object
 		during   func(t *testing.T, c *genCluster, id string, objs []*storobj.Object)
 		holdView bool
-		want     map[string]int
+		// writeAfterScan writes one object once the scan is done and before the switch.
+		writeAfterScan bool
+		want           map[string]int // filter Equal hits per value, before and after the flip
 	}{
 		{
-			name:   "deletes and updates during the build",
+			name: "a write after the scan reaches a both-index retokenize", mt: retok, tok: field, opts: genDefaultOpts(),
+			before:         func(c *genCluster) []*storobj.Object { return c.write("t1", 3) },
+			writeAfterScan: true,
+			want:           map[string]int{genValue: 4, "hello": 0},
+		},
+		{
+			name: "a write after the scan reaches a searchable-only retokenize", mt: ReindexTypeChangeTokenizationSearchable,
+			tok: field, opts: searchableOnly,
+			before:         func(c *genCluster) []*storobj.Object { return c.write("t1", 3) },
+			writeAfterScan: true,
+			want:           map[string]int{genValue: 4, "hello": 0},
+		},
+		{
+			name: "deletes and updates during the build", mt: repair, opts: genDefaultOpts(),
 			before: func(c *genCluster) []*storobj.Object { return c.write("t1", 2000) },
 			during: func(t *testing.T, c *genCluster, _ string, objs []*storobj.Object) {
 				s := c.nodes[0].shard("t1")
@@ -619,17 +641,17 @@ func TestReindexGenerationRuns_Build(t *testing.T) {
 			want: map[string]int{"hello": 1000, "other": 500},
 		},
 		{
-			name: "an object stamped ahead of this node's clock",
+			name: "an object stamped ahead of this node's clock", mt: repair, opts: genDefaultOpts(),
 			before: func(c *genCluster) []*storobj.Object {
 				obj := genObject(c.class, "t1", genValue, 0)
 				obj.Object.LastUpdateTimeUnix = time.Now().Add(time.Hour).UnixMilli()
 				c.put("t1", obj)
 				return c.write("t1", 2)
 			},
-			want: map[string]int{"hello": 3},
+			want: map[string]int{"hello": 3, "other": 0},
 		},
 		{
-			name:     "a write that loaded a view before staging holds off the scan",
+			name: "a write that loaded a view before staging holds off the scan", mt: repair, opts: genDefaultOpts(),
 			before:   func(c *genCluster) []*storobj.Object { return c.write("t1", 2) },
 			holdView: true,
 			during: func(t *testing.T, c *genCluster, id string, _ []*storobj.Object) {
@@ -640,30 +662,48 @@ func TestReindexGenerationRuns_Build(t *testing.T) {
 				require.Never(t, func() bool { return c.task(id).Status != distributedtask.TaskStatusStarted },
 					300*time.Millisecond, 10*time.Millisecond)
 			},
-			want: map[string]int{"hello": 2},
+			want: map[string]int{"hello": 2, "other": 0},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newGenCluster(t, genDefaultOpts(), 1)
+			c := newGenCluster(t, tc.opts, 1)
+			n := c.nodes[0]
 			c.addTenants("t1")
 			objs := tc.before(c)
 			var held *shardView
 			if tc.holdView {
-				held = c.nodes[0].shard("t1").acquireView()
+				held = n.shard("t1").acquireView()
 			}
-			id, err := c.submit(ReindexTypeRepairFilterable, "")
+			releaseUnit, releaseFlip := c.holdUnitsOf("t1__"), c.hold(api.ApplyRequest_TYPE_REINDEX_FLIP, nil)
+			if !tc.writeAfterScan {
+				releaseUnit()
+			}
+			id, err := c.submit(tc.mt, tc.tok)
 			require.NoError(t, err)
+			if tc.writeAfterScan {
+				c.awaitHeld(genCompleted, anyEntry, 1)
+				c.put("t1", genObject(c.class, "t1", genValue, 99))
+				releaseUnit()
+			}
 			if tc.during != nil {
 				tc.during(t, c, id, objs)
 			}
 			if held != nil {
 				held.release()
 			}
+			types, _ := ReindexIndexTypes(tc.mt)
+			c.waitSwitched(id, "t1")
+			c.waitServed("t1", genProp, 1, types...)
+			requireHits := func(when string) {
+				for value, want := range tc.want {
+					require.Equal(t, want, n.count("t1", n.filter(genProp, value, schema.DataTypeText, filters.OperatorEqual)),
+						"filter Equal %q %s", value, when)
+				}
+			}
+			requireHits("before the flip")
+			releaseFlip()
 			c.waitGone(id)
-			n := c.nodes[0]
-			c.waitServed("t1", genProp, 1, indexTypeFilterable)
-			require.Equal(t, tc.want["hello"], hello(n))
-			require.Equal(t, tc.want["other"], n.count("t1", n.filter(genProp, "other", schema.DataTypeText, filters.OperatorEqual)))
+			requireHits("after the flip")
 		})
 	}
 }

@@ -25,7 +25,8 @@ var _ distributedtask.CompletedTaskRetainer = (*ReindexProvider)(nil)
 // known is false for a migration type this build doesn't recognize.
 func ReindexIndexTypes(mt ReindexMigrationType) (indexTypes []string, known bool) {
 	switch mt {
-	case ReindexTypeEnableSearchable, ReindexTypeChangeAlgorithm, ReindexTypeRebuildSearchable:
+	case ReindexTypeEnableSearchable, ReindexTypeChangeAlgorithm, ReindexTypeRebuildSearchable,
+		ReindexTypeChangeTokenizationSearchable:
 		return []string{"searchable"}, true
 	case ReindexTypeEnableFilterable, ReindexTypeRepairFilterable, ReindexTypeChangeTokenizationFilterable:
 		return []string{"filterable"}, true

@@ -380,8 +380,8 @@ func requestMatchesActiveSearchable(activeType db.ReindexMigrationType, activeTa
 	case algorithm != "":
 		return activeType == db.ReindexTypeChangeAlgorithm || activeType == db.ReindexTypeRebuildSearchable
 	case tok != "":
-		return (activeType == db.ReindexTypeChangeTokenization || activeType == db.ReindexTypeEnableSearchable) &&
-			activeTargetTok == tok
+		return (activeType == db.ReindexTypeChangeTokenization || activeType == db.ReindexTypeChangeTokenizationSearchable ||
+			activeType == db.ReindexTypeEnableSearchable) && activeTargetTok == tok
 	default:
 		return false
 	}
@@ -460,12 +460,15 @@ func resolveSearchableUpsert(class *models.Class, collection string, prop *model
 		if prop.Tokenization == tok {
 			return upsertPlan{noop: true}, nil
 		}
-		// Coupled tokenization migration (rewrites searchable + filterable).
 		bucketStrategy, err := validateTokenizationChange(class, prop.Name, tok)
 		if err != nil {
 			return upsertPlan{}, err
 		}
-		return upsertPlan{migrationType: db.ReindexTypeChangeTokenization, targetTok: tok, bucketStrategy: bucketStrategy}, nil
+		mt := db.ReindexTypeChangeTokenization
+		if !filterableIndexOn(prop) {
+			mt = db.ReindexTypeChangeTokenizationSearchable
+		}
+		return upsertPlan{migrationType: mt, targetTok: tok, bucketStrategy: bucketStrategy}, nil
 
 	default:
 		// Empty body: ensure the index exists with its current config.
@@ -761,7 +764,8 @@ func buildReindexPayload(class *models.Class, collection string, properties []st
 ) db.ReindexTaskPayload {
 	var originalTok string
 	if mt := plan.migrationType; mt == db.ReindexTypeChangeTokenization ||
-		mt == db.ReindexTypeChangeTokenizationFilterable || mt == db.ReindexTypeEnableSearchable {
+		mt == db.ReindexTypeChangeTokenizationFilterable || mt == db.ReindexTypeChangeTokenizationSearchable ||
+		mt == db.ReindexTypeEnableSearchable {
 		if p := findProperty(class, properties[0]); p != nil {
 			originalTok = p.Tokenization
 		}

@@ -155,6 +155,14 @@ func TestResolveSearchableUpsert_Option2(t *testing.T) {
 			wantJoin: "T1",
 		},
 		{
+			name:     "repeat tokenization while change-tokenization-searchable in flight (same target) → joins T1",
+			prop:     textProp("t", "word", on, off),
+			tok:      "field",
+			tasks:    []*distributedtask.Task{activeReindexTask("T1", "C", db.ReindexTypeChangeTokenizationSearchable, "field", distributedtask.TaskStatusStarted, "t")},
+			wantNoop: true,
+			wantJoin: "T1",
+		},
+		{
 			name:         "assert current tokenization while migration moves away → 409",
 			prop:         textProp("t", "word", on, on),
 			tok:          "word",
@@ -349,9 +357,15 @@ func TestResolveUpsertPlan_Searchable(t *testing.T) {
 		},
 		{
 			name:   "present + different tokenization -> change-tokenization",
-			prop:   textProp("t", "word", boolPtr(true), boolPtr(false)),
+			prop:   textProp("t", "word", boolPtr(true), boolPtr(true)),
 			body:   &models.IndexUpsertRequest{Tokenization: "whitespace"},
 			wantMT: db.ReindexTypeChangeTokenization,
+		},
+		{
+			name:   "present, no filterable index + different tokenization -> change-tokenization-searchable",
+			prop:   textProp("t", "word", boolPtr(true), boolPtr(false)),
+			body:   &models.IndexUpsertRequest{Tokenization: "whitespace"},
+			wantMT: db.ReindexTypeChangeTokenizationSearchable,
 		},
 		{
 			name:     "on wand + algorithm blockmax -> change-algorithm",
