@@ -17,6 +17,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
+	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -252,7 +254,7 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 //
 // The above makes this a perfect candidate for a batch reference update as
 // this alters neither the vector position, nor does it remove anything from
-// the inverted index
+// the inverted index except the doc id's previous _lastUpdateTimeUnix posting.
 func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument,
 	idBytes []byte,
 ) (mutableMergeResult, error) {
@@ -324,10 +326,39 @@ func (s *Shard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDo
 		return out, fmt.Errorf("object merge in hashtree: %w", err)
 	}
 
-	// do not updated inverted index, since this requires delta analysis, which
-	// must be done by the caller!
+	// The row's update time changes here, so its _lastUpdateTimeUnix posting
+	// moves too. Other inverted indices are not updated: that requires delta
+	// analysis by the caller.
+	if err := s.moveLastUpdateTimePosting(prevObj, obj, status.docID); err != nil {
+		return out, err
+	}
 
 	return out, nil
+}
+
+func (s *Shard) moveLastUpdateTimePosting(prev, next *storobj.Object, docID uint64) error {
+	if !s.index.invertedIndexConfig.IndexTimestamps ||
+		prev.LastUpdateTimeUnix() == next.LastUpdateTimeUnix() {
+		return nil
+	}
+
+	oldProp, err := inverted.NewTimestampProp(filters.InternalPropLastUpdateTimeUnix, prev.LastUpdateTimeUnix())
+	if err != nil {
+		return err
+	}
+	newProp, err := inverted.NewTimestampProp(filters.InternalPropLastUpdateTimeUnix, next.LastUpdateTimeUnix())
+	if err != nil {
+		return err
+	}
+
+	st := s.loadPropValueIndexState()
+	if err := s.deleteFromInvertedIndicesLSM([]inverted.Property{oldProp}, nil, docID, st); err != nil {
+		return fmt.Errorf("remove previous update time posting: %w", err)
+	}
+	if err := s.extendInvertedIndicesLSM([]inverted.Property{newProp}, nil, docID, st); err != nil {
+		return fmt.Errorf("add update time posting: %w", err)
+	}
+	return nil
 }
 
 type mutableMergeResult struct {
