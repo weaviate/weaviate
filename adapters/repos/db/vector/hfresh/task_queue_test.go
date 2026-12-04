@@ -275,3 +275,31 @@ func TestTaskQueueOnBatchProcessedWritesLSMLogs(t *testing.T) {
 	require.NoError(t, index.taskQueue.OnBatchProcessed())
 	require.Greater(t, walSize(), before, "the bucket log was not written out")
 }
+
+func TestRefusedIndexLeavesTaskQueuesOfTheFirstScheduled(t *testing.T) {
+	cfgA, uc := makeHFreshConfig(t)
+	cfgB, _ := makeHFreshConfig(t)
+	cfgB.Scheduler = cfgA.Scheduler
+	cfgB.ClassName, cfgB.ShardName, cfgB.ID = cfgA.ClassName, cfgA.ShardName, cfgA.ID
+
+	var vectors testVectorStore
+	vectors.m = make(map[uint64][]float32)
+	cfgA.VectorForIDThunk = vectors.get
+	a := makeHFreshWithConfig(t, testinghelpers.NewDummyStore(t), cfgA, uc)
+
+	storeB := testinghelpers.NewDummyStore(t)
+	createObjectsBucket(t, storeB)
+	_, err := New(cfgB, uc, storeB)
+	require.Error(t, err)
+	require.Equal(t, 4, cfgA.Scheduler.QueueCount())
+
+	vecs, _ := testinghelpers.RandomVecs(20, 0, 16)
+	for i, v := range vecs {
+		vectors.put(uint64(i), v)
+		require.NoError(t, a.Add(t.Context(), uint64(i), v))
+	}
+
+	require.Eventually(t, func() bool {
+		return a.taskQueue.Size() == 0
+	}, 10*time.Second, 10*time.Millisecond, "the first index's tasks never ran")
+}

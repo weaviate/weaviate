@@ -173,6 +173,10 @@ func New(cfg *Config, uc ent.UserConfig, store *lsmkv.Store) (*HFresh, error) {
 
 	err = h.taskQueue.Register()
 	if err != nil {
+		shutdownErr := h.Shutdown(context.Background())
+		if shutdownErr != nil {
+			logger.Warnf("failed to shut down index after its task queues were refused: %v", shutdownErr)
+		}
 		return nil, err
 	}
 
