@@ -1074,6 +1074,69 @@ No se ha tocado código.
 - *mío*: «sin cambiar la calidad» es quedar dentro de las bandas medidas frente al control: recall a ef 160 ±0.0014 y cargas a 0.95 ±2 %. Las cargas a 0.99 se dan sin banda.
 - **Lo que espero de la regla:** está en el borde, porque la horquilla esperada de 520–700 s cruza los 600 s.
 
+### La disposición escrita, y su humo a 30k (escrito a las 16:09, antes de la medida)
+
+**El código.** Rama `feat/posting-edge-byposting`, local. Informe del subagente en `memedges-diag/agent-report-byposting.md`.
+
+| commit | qué |
+|---|---|
+| `df6123e869` | la disposición por posting |
+| `931fdd4a18` | el codificador del volcado |
+| `7984ec52c9` | la única palanca que se queda en la recogida de extremos |
+
+**La disposición:**
+- **Un bloque por posting** (`memBlock`), en el orden de la fila de miembros: doc ids, códigos de escaneo, grados y 16 huecos de arista con su distancia.
+  - Son 337 B por miembro a 1 536d, y la capacidad crece de 32 en 32.
+  - Por doc id queda solo su hueco en el bloque (4 B), junto a `postingOf`.
+- **Partir y fusionar** copian los miembros que se mueven. Quitar un miembro sube los siguientes.
+- **La fusión** mueve ahora sus miembros antes de retirar el posting viejo. No cambia nada en las páginas por doc id.
+- **La regla de cerrojos se cumple:** en el control, los bloques solo cambian con `p.mu` en escritura y toda búsqueda lee con `p.mu` en lectura. No se encontró ningún camino que la rompa.
+
+**El sanado sigue en las páginas por doc id:**
+- Su apply escribe listas al lado de las búsquedas, bajo las franjas, así que leer en el sitio no sería seguro.
+- Un índice con sanado abre con páginas, y `openHeal` rechaza los bloques.
+- Su código no cambia y pasa sus tests.
+
+**La identidad:** `TestPersistentMemBlocksEqualPages` compara el control de hoy (páginas) con los bloques, con un solo llamador y las mismas escrituras en el mismo orden.
+- Tras cada etapa exige postings, listas, distancias, respuestas y distancias de las respuestas idénticos.
+- Las etapas: la base, un crecimiento con particiones, una limpieza con bajas y fusiones forzadas, doc ids reutilizados y más crecimiento.
+- No apareció ningún defecto.
+
+**El volcado:** `memBlock.rows` codifica un bloque en la fila de miembros, la de aristas y las distancias de hoy. Un test lo compara con el índice de filas: sale byte a byte igual en disco donde no queda nada por escribir.
+
+**Las palancas sobre extremos y distancias de ruta** (perfiladas antes, con el método del diagnóstico; `memedges-diag/profsplit.py`):
+- **Se queda:** recoger los extremos de un bloque en tres pasadas, para que las lecturas al azar de `postingOf` se solapen.
+  - Las comprobaciones mantienen su orden y las mismas llamadas al conjunto de visitados, así que el resultado es idéntico.
+  - A 30k gana unos 2.3 µs por posting, en el borde del ruido.
+- **Se descartan:**
+  - adelantar el código de ruta de cada extremo al recogerlo;
+  - adelantar 16 códigos en lugar de 8 en `sidecar`.
+  - Ninguna gana fuera del ruido.
+- **El ruido a 30k:** el mismo código dio 28.6 y 32.5 µs por posting en dos tiradas.
+
+**El humo a 30k** (el control con la invocación exacta, frente a `smoke30k-b-control`):
+
+| | páginas | bloques |
+|---|---:|---:|
+| CPU por vector | 2.54 ms | 1.98 ms (−22 %) |
+| asentado | 8.1 s | 6.8 s |
+| búsqueda, µs por posting | 47.1 | 32.5 |
+| copia, µs por posting | 12.7 | 0 |
+| cargas por insert | 33.9 | 33.8 |
+| cargas a 0.95 / 0.99 | 8.30 / 14.40 | 8.11 / 14.35 |
+| recall a ef 160 | 0.9993 | 0.9994 |
+
+**La verificación:**
+- **El paquete:** con `-race` en verde (186.6 s), y los linters limpios.
+- **El sanado sobre páginas:** falla los mismos 13 tests que fallaba por diseño.
+- **La integración:** pasan 7 de 10. Las 3 que fallan son las mismas de la fase 2 y fallan por diseño: dos reinicios rechazados sin sanado, cuyos pasos de importación, borrado y actualización sí pasan sobre bloques, y `NamedVectors`.
+
+**El binario:** `memedges-diag/postingedge-mem-m5.test`, de `7984ec52c9` con el árbol limpio. Es el del humo.
+
+**La invocación:** la del control de la medida 2:
+
+`m1m-run.sh m1m-byposting control postingedge-mem-m5.test <árbol>`
+
 ## Resumen para la presentación, 3 de diciembre: el sanado por bloques en el índice real, a 1M
 
 *Escrito el 3 de diciembre a las 00:32, con todo lo medido hasta las 00:29. Cada cifra sale de las secciones del 2 y del 3 de diciembre de abajo: «El prototipo con los arreglos y el brazo de 256 a 1M», «El tope del freno a B×4 y B×8» y el diagnóstico. La cuenta de 10M no entra.*
