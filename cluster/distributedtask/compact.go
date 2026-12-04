@@ -11,7 +11,7 @@
 
 package distributedtask
 
-// LocalEndedTasks returns no task: no Task records the index generation a restore needs.
+// LocalEndedTasks returns no task, because no Task records the index generation a restore needs.
 func (m *Manager) LocalEndedTasks(namespace, collection string) ([]*Task, error) {
 	return nil, nil
 }

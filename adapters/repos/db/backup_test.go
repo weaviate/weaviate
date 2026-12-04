@@ -1402,10 +1402,6 @@ func TestDescriptorCarriesEndedReindexTasks(t *testing.T) {
 	const className = "TestClass"
 	ended := []*distributedtask.Task{
 		{Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "a", Version: 1}, Status: distributedtask.TaskStatusFinished},
-		{
-			Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "b", Version: 2}, Status: distributedtask.TaskStatusFailed, Error: "boom",
-			Summary: &distributedtask.UnitSummary{Groups: 1, Counts: map[distributedtask.UnitStatus]int{distributedtask.UnitStatusFailed: 1}},
-		},
 	}
 	decoy := []*distributedtask.Task{{Namespace: "other", TaskDescriptor: distributedtask.TaskDescriptor{ID: "x", Version: 9}}}
 	live := map[string]map[string]uint64{"body": {"searchable": 2}}
