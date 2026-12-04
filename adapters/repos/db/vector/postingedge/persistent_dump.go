@@ -141,10 +141,11 @@ func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 	return func() { <-done }
 }
 
-// dumpsLists tells whether the index dumps its lists: the one it is, or,
-// with no base yet, the one its config builds (buildBase): in memory, laid
-// out by posting, where it does not heal by blocks and keeps its codes in
-// memory.
+// dumpsLists tells whether the index keeps its lists in memory and writes
+// them to disk on its own, by the log of its lists with its checkpoints or by
+// a dump to its rows: the one it is, or, with no base yet, the one its config
+// builds (buildBase): in memory, laid out by posting, where it does not heal
+// by blocks and keeps its codes in memory.
 func (p *Persistent) dumpsLists() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -154,36 +155,91 @@ func (p *Persistent) dumpsLists() bool {
 	return !p.closed && !p.cfg.rowEdges && !p.cfg.listEdges && p.cfg.blockHeal == nil && !p.cfg.memPages && !p.noCodes
 }
 
-// logDumpOn says, once the index is open, that it keeps its edges in memory
-// and dumps them in the background, and by what rule: the percentage of its
-// live vectors inserted since the last dump and the seconds since it, the one
-// that comes first (PersistentConfig.DumpInsertsPercent and DumpSeconds). A
-// rule that dumps only at close says seconds -1.
-func (p *Persistent) logDumpOn() {
+// logsLists tells whether the index keeps the log of its lists with
+// checkpoints (grow_edgelog.go): the one it is, or, with no base yet, the one
+// its config builds. An index that keeps it does not dump its lists to its
+// rows in the background; only the tests ask for that dump (rowDump).
+func (p *Persistent) logsLists() bool {
 	if !p.dumpsLists() {
-		return
+		return false
 	}
-	if !p.cfg.rowDump {
-		p.logger.WithFields(logrus.Fields{
-			"action": "postingedge_edge_log",
-			"class":  p.cfg.ClassName,
-			"shard":  p.cfg.ShardName,
-			"id":     p.cfg.ID,
-		}).Info("the posting-edge index keeps its edges in memory, and logs every change to them, with a checkpoint " +
-			"of the lists whenever the log since the last one is as long as it")
-		return
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.g != nil {
+		return p.g.elog != nil
 	}
+	return !p.cfg.rowDump
+}
+
+// The modes an index says it opens in (logModeOn).
+const (
+	// modeRAMBlocks is in memory laid out by posting, with the log of its
+	// lists and its checkpoints: the default.
+	modeRAMBlocks = "ram_blocks"
+	// modeRAMPages is in memory in pages by doc id, which the healing by
+	// blocks heals: no log and no dump.
+	modeRAMPages = "ram_pages"
+	// modeRows is the edges in rows on disk; modeRowsSwitched the same, from
+	// an index in memory switched to rows (SwitchToRows).
+	modeRows         = "rows"
+	modeRowsSwitched = "rows_switched"
+)
+
+// mode is the mode of the index: the one it is, or, with no base yet, the one
+// its config builds (buildBase).
+func (p *Persistent) mode() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if g := p.g; g != nil {
+		switch {
+		case g.mem != nil && g.mem.byPosting:
+			return modeRAMBlocks
+		case g.mem != nil:
+			return modeRAMPages
+		case g.meta.Version == growFormatRowsDumped:
+			return modeRowsSwitched
+		}
+		return modeRows
+	}
+	switch {
+	case p.cfg.rowEdges || p.cfg.listEdges || p.noCodes:
+		return modeRows
+	case p.cfg.blockHeal != nil || p.cfg.memPages:
+		return modeRAMPages
+	}
+	return modeRAMBlocks
+}
+
+// logModeOn says, once the index is open, in one line, the mode it opens in;
+// whether it keeps the log of its lists with its checkpoints (edge_log);
+// whether it dumps its lists to its rows in the background instead (dumps,
+// which only the tests ask for) and by what rule (the percentage of its live
+// vectors inserted since the last dump and the seconds since it, the one that
+// comes first: PersistentConfig.DumpInsertsPercent and DumpSeconds; seconds
+// -1 for a rule that dumps only at close); its efConstruction; and the most
+// members of a loaded posting whose edges the search of an insert follows.
+func (p *Persistent) logModeOn() {
 	seconds := -1.0
 	if p.cfg.dumpEvery > 0 {
 		seconds = p.cfg.dumpEvery.Seconds()
 	}
+	mode := p.mode()
+	logs := p.logsLists()
+	dumps := p.dumpsLists() && !logs
 	p.logger.WithFields(logrus.Fields{
-		"action":          "postingedge_dump",
+		"action":          "postingedge_mode",
 		"class":           p.cfg.ClassName,
 		"shard":           p.cfg.ShardName,
 		"id":              p.cfg.ID,
+		"mode":            mode,
+		"edge_log":        logs,
+		"dumps":           dumps,
 		"inserts_percent": 100 * p.cfg.dumpShare,
 		"seconds":         seconds,
-	}).Info("the posting-edge index keeps its edges in memory, and dumps the lists that changed to its store in " +
-		"the background")
+		"ef_construction": p.uc.EFConstruction,
+		"insert_sources":  p.cfg.insertSources,
+		"block_heal":      p.cfg.blockHeal != nil,
+	}).Infof("the posting-edge index opened in mode %s (log of its lists with checkpoints: %t, dumps its lists "+
+		"to its rows: %t), efConstruction %d, insert sources %d", mode, logs, dumps, p.uc.EFConstruction,
+		p.cfg.insertSources)
 }

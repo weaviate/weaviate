@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,12 +27,17 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 )
 
-// The rule of the dump in the background is the config's
-// (DumpInsertsPercent and DumpSeconds, which the server sets from
-// POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS): 5 % of the
-// live vectors inserted since the last dump, or 60 s, by default. The index
-// says the rule in its line when it opens, before its base too, and an index
-// that does not dump its lists (rows, or healing by blocks) says nothing.
+// The rule of the dump in the background of an index that dumps its lists to
+// its rows (rowDump, which only the tests ask for: an index of a node keeps
+// the log of its lists instead) is the config's (DumpInsertsPercent and
+// DumpSeconds, which the server sets from POSTINGEDGE_DUMP_INSERTS_PERCENT
+// and POSTINGEDGE_DUMP_SECONDS): 5 % of the live vectors inserted since the
+// last dump, or 60 s, by default. The index says it in its one line when it
+// opens (postingedge_mode), before its base too, with its mode, its
+// efConstruction and its insert sources; an index that neither logs nor
+// dumps its lists (rows, or healing by blocks) says so in the same line, one
+// switched to rows says that it was, and an index of the default config says
+// it keeps the log of its lists and does not dump them.
 func TestPersistentDumpRuleAsGiven(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -52,31 +58,80 @@ func TestPersistentDumpRuleAsGiven(t *testing.T) {
 				cfg.rowDump = true
 				cfg.DumpInsertsPercent, cfg.DumpSeconds = tt.percent, tt.seconds
 			})
-			on := healLines(hook, "postingedge_dump")
-			require.Len(t, on, 1, "one line says the index dumps, before it has a base")
-			assert.Equal(t, tt.wantPercent, on[0].Data["inserts_percent"])
-			assert.Equal(t, tt.wantSeconds, on[0].Data["seconds"])
+			check := func(line *logrus.Entry, mode string) {
+				t.Helper()
+				assert.Equal(t, logrus.InfoLevel, line.Level)
+				assert.Equal(t, mode, line.Data["mode"])
+				assert.Equal(t, mode == modeRAMBlocks, line.Data["dumps"])
+				assert.Equal(t, false, line.Data["edge_log"])
+				assert.Equal(t, DefaultInsertSources, line.Data["insert_sources"])
+				assert.Equal(t, tt.wantPercent, line.Data["inserts_percent"])
+				assert.Equal(t, tt.wantSeconds, line.Data["seconds"])
+				assert.Equal(t, f.uc.EFConstruction, line.Data["ef_construction"])
+				assert.Equal(t, false, line.Data["block_heal"])
+			}
+			on := healLines(hook, "postingedge_mode")
+			require.Len(t, on, 1, "one line says the mode, before the index has a base")
+			check(on[0], modeRAMBlocks)
 
 			f.add(t, 0, persistentBase+20)
 			f.restart(t)
-			on = healLines(hook, "postingedge_dump")
+			on = healLines(hook, "postingedge_mode")
 			require.Len(t, on, 2, "and again when it opens with its base")
-			assert.Equal(t, tt.wantPercent, on[1].Data["inserts_percent"])
-			assert.Equal(t, tt.wantSeconds, on[1].Data["seconds"])
+			check(on[1], modeRAMBlocks)
+
+			f.switched(t)
+			f.restart(t)
+			on = healLines(hook, "postingedge_mode")
+			require.Len(t, on, 3, "and again when it opens switched to rows")
+			check(on[2], modeRowsSwitched)
 		})
 	}
 
+	t.Run("the default: the log of the lists", func(t *testing.T) {
+		t.Parallel()
+		watched, hook := watchedBy(t, "DumpRuleEdgeLog")
+		f := memFixture(t, persistentBase+20, watched)
+		check := func(line *logrus.Entry, mode string) {
+			t.Helper()
+			assert.Equal(t, mode, line.Data["mode"])
+			assert.Equal(t, mode == modeRAMBlocks, line.Data["edge_log"])
+			assert.Equal(t, false, line.Data["dumps"])
+			assert.Equal(t, f.uc.EFConstruction, line.Data["ef_construction"])
+			assert.Equal(t, DefaultInsertSources, line.Data["insert_sources"])
+			assert.Equal(t, false, line.Data["block_heal"])
+		}
+		on := healLines(hook, "postingedge_mode")
+		require.Len(t, on, 1, "one line says the mode, before the index has a base")
+		check(on[0], modeRAMBlocks)
+		f.add(t, 0, persistentBase+20)
+		f.restart(t)
+		on = healLines(hook, "postingedge_mode")
+		require.Len(t, on, 2, "and again when it opens with its base")
+		check(on[1], modeRAMBlocks)
+		f.switched(t)
+		f.restart(t)
+		on = healLines(hook, "postingedge_mode")
+		require.Len(t, on, 3, "and again when it opens switched to rows")
+		check(on[2], modeRowsSwitched)
+	})
+
 	t.Run("an index that does not dump", func(t *testing.T) {
 		t.Parallel()
-		for _, mode := range []string{"rows", "healing"} {
+		for _, mode := range []string{modeRows, modeRAMPages} {
 			watched, hook := watchedBy(t, "DumpRuleNone"+mode)
 			newPersistentFixtureWith(t, persistentBase, func(cfg *PersistentConfig) {
 				watched(cfg)
-				if mode == "healing" {
+				if mode == modeRAMPages {
 					cfg.rowEdges, cfg.BlockHeal = false, true
 				}
 			})
-			require.Empty(t, healLines(hook, "postingedge_dump"), mode)
+			on := healLines(hook, "postingedge_mode")
+			require.Len(t, on, 1, mode)
+			assert.Equal(t, mode, on[0].Data["mode"])
+			assert.Equal(t, false, on[0].Data["dumps"], mode)
+			assert.Equal(t, false, on[0].Data["edge_log"], mode)
+			assert.Equal(t, mode == modeRAMPages, on[0].Data["block_heal"], mode)
 		}
 	})
 

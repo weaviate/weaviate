@@ -517,7 +517,7 @@ type Config struct {
 	PostingEdgeBaseSize int
 	// PostingEdgeBlockHeal has a posting-edge index heal its edges by blocks
 	// in the background (postingedge.PersistentConfig.BlockHeal). The server
-	// sets it from POSTINGEDGE_BLOCK_HEAL, on by default.
+	// sets it from POSTINGEDGE_BLOCK_HEAL, off by default on this branch.
 	PostingEdgeBlockHeal bool
 	// PostingEdgeHealWorkers is how many goroutines of a posting-edge index
 	// heal by blocks (postingedge.PersistentConfig.HealWorkers). The server
@@ -527,7 +527,9 @@ type Config struct {
 	// posting-edge index in memory dumps its lists in the background
 	// (postingedge.PersistentConfig.DumpInsertsPercent and DumpSeconds). The
 	// server sets them from POSTINGEDGE_DUMP_INSERTS_PERCENT and
-	// POSTINGEDGE_DUMP_SECONDS, 5 % and 60 s by default.
+	// POSTINGEDGE_DUMP_SECONDS, 5 % and 60 s by default. On this branch an
+	// index of a node keeps the log of its lists instead and does not dump
+	// them in the background: the two change nothing.
 	PostingEdgeDumpInsertsPercent float64
 	PostingEdgeDumpSeconds        int
 	HNSWGeoIndexEF                int

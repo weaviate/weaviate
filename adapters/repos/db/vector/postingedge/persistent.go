@@ -749,7 +749,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.Wrap(statErr, "look for the meta of the index")
 	}
 	p.logHealOn()
-	p.logDumpOn()
+	p.logModeOn()
 	p.startMaintenance()
 	return p, nil
 }

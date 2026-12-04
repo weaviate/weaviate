@@ -45,14 +45,23 @@ const (
 	DefaultRaftBootstrapExpect          = 1
 	DefaultRaftDir                      = "raft"
 	DefaultHNSWAcornFilterRatio         = 0.4
-	DefaultPostingEdgeBlockHeal         = true // POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks
-	DefaultPostingEdgeHealWorkers       = 8    // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
+	DefaultPostingEdgeHealWorkers       = 8 // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
 	DefaultBM25FilterTombMergeGateRatio = 1.0
 
+	// POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks. Off on
+	// this branch: an index in memory is laid out by posting, and keeps the
+	// log of the changes to its lists with checkpoints of them
+	// (feat/posting-edge-edgelog-node, edgelog-handoff.md). On, it keeps its
+	// lists in pages by doc id and heals them, with no log, no dump and no
+	// switch to rows.
+	DefaultPostingEdgeBlockHeal = false
+
 	// POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS: an index
-	// in memory dumps its lists in the background once so many percent of
-	// its vectors were inserted since its last dump, or so many seconds
-	// passed, whichever comes first.
+	// in memory that dumps its lists to its rows in the background dumps them
+	// once so many percent of its vectors were inserted since its last dump,
+	// or so many seconds passed, whichever comes first. On this branch an
+	// index of a node keeps the log of its lists instead and dumps nothing in
+	// the background: the two are parsed and checked, and change nothing.
 	DefaultPostingEdgeDumpInsertsPercent = 5.0
 	DefaultPostingEdgeDumpSeconds        = 60
 
