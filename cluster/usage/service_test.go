@@ -865,7 +865,8 @@ func createTestDb(t *testing.T, sg schemaUC.SchemaGetter, shardingState *shardin
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 	logger, _ := logrus.NewNullLogger()
 	repo, err := db.New(logger, nodeName, db.Config{
-		MemtablesFlushDirtyAfter:  0,
+		// Only putObjectAndFlush flushes, so its objects share one segment.
+		MemtablesFlushDirtyAfter:  3600,
 		RootPath:                  t.TempDir(),
 		MaxImportGoroutinesFactor: 1,
 		TrackVectorDimensions:     true,
