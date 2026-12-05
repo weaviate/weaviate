@@ -21,12 +21,13 @@ import (
 )
 
 // dumpFixture is an index in memory laid out by posting, with the insert of
-// always: the control, whose lists are dumped (grow_dump.go). Nothing runs in
-// the background unless change says so: the tests dump themselves.
+// always: the control, whose lists are dumped to the rows of its store
+// (grow_dump.go, rowDump). Nothing runs in the background unless change says
+// so: the tests dump themselves.
 func dumpFixture(t *testing.T, n int, change func(cfg *PersistentConfig)) *persistentFixture {
 	t.Helper()
 	return memFixture(t, n, func(cfg *PersistentConfig) {
-		cfg.noBackground = true
+		cfg.noBackground, cfg.rowDump = true, true
 		if change != nil {
 			change(cfg)
 		}

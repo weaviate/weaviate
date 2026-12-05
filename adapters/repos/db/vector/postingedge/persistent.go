@@ -422,6 +422,17 @@ type PersistentConfig struct {
 	// only at close and before a backup.
 	dumpEvery time.Duration
 	dumpShare float64
+	// rowDump has an index in memory laid out by posting dump its lists to the
+	// rows of its store, by the rule above (grow_dump.go), where it otherwise
+	// keeps the log of their changes, with checkpoints (grow_edgelog.go): the
+	// dump of before, for the tests of it and of the switch to rows it
+	// prepares.
+	rowDump bool
+	// edgeLogCrash, in the tests, is called at every point a process can die
+	// at while it writes to the log of the lists or one of its checkpoints,
+	// with how many blocks the checkpoint has written where that is the point
+	// (grow_edgelog.go).
+	edgeLogCrash func(point string, n int)
 }
 
 const (
