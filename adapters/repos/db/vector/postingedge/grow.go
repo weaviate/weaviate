@@ -329,8 +329,12 @@ type growStats struct {
 	Batches       int `json:"batches,omitempty"`
 	BatchInserts  int `json:"batchInserts,omitempty"`
 	PlansReassign int `json:"plansReassigned,omitempty"`
-	PlansStale    int `json:"plansWithStaleLists,omitempty"`
-	StaleLists    int `json:"staleLists,omitempty"`
+	// RetiredEntries counts the postings the centroid graph returned to a
+	// search or to an insert that the index had retired, and that were left
+	// out (centroidIndex.nearestLive).
+	RetiredEntries int64 `json:"retiredEntries,omitempty"`
+	PlansStale     int   `json:"plansWithStaleLists,omitempty"`
+	StaleLists     int   `json:"staleLists,omitempty"`
 }
 
 // growPending is what waits in memory of a posting with consolidated edges:
@@ -419,6 +423,11 @@ type growIndex struct {
 	// value of the bucket of postings (growLists), unless the meta asks for
 	// consolidated edges (growRows).
 	edgeStore growEdges
+	// retiredEntries counts the postings the centroid graph returned that the
+	// index had retired (nearestPostings): by the searches, which hold the
+	// index for reading, so not in stats, which takes it from here when an
+	// insert is applied.
+	retiredEntries atomic.Int64
 	// edges is the bucket of the rows of edges, nil unless the edges are
 	// consolidated in a bucket of their own, and pending what waits of every
 	// posting. waiting is the bucket that holds what waits too, nil unless
@@ -1988,7 +1997,39 @@ func (g *growIndex) searcher() *fetchedSearch {
 	return &fetchedSearch{
 		ix: g.ix, st: g.st, rounds: &g.rounds, fetch: g.fetch,
 		halo: g.noCodes, grown: true, haloWords: g.meta.RoutingCodeWords,
+		live: g.livePosting, gone: g.retiredEntry,
 	}
+}
+
+// livePosting tells whether a posting the centroid graph returned is one of
+// the index: given out, and not retired. The caller holds the index, for
+// reading at least.
+func (g *growIndex) livePosting(p uint64) bool {
+	return p < uint64(len(g.retired)) && !g.retired[p]
+}
+
+// retiredEntry counts postings the centroid graph returned that the index
+// had retired, and says so in the log the first time.
+func (g *growIndex) retiredEntry(n int) {
+	if g.retiredEntries.Add(int64(n)) == int64(n) {
+		g.logger.WithField("action", "postingedge_retired_entry").Warnf("the centroid graph returned %d postings "+
+			"the index had retired: they are left out, and counted from here on without a line each", n)
+	}
+}
+
+// nearestPostings asks the centroid graph for the postings nearest to a
+// vector, limit of them, and leaves out those the index has retired, which
+// the graph may return (centroidIndex.nearestLive). The caller holds the
+// index, for reading at least.
+func (g *growIndex) nearestPostings(ctx context.Context, vector []float32, limit int) ([]uint64, error) {
+	entry, gone, err := g.st.centroids.nearestLive(ctx, vector, limit, g.livePosting)
+	if err != nil {
+		return nil, err
+	}
+	if gone > 0 {
+		g.retiredEntry(gone)
+	}
+	return entry, nil
 }
 
 // search is the search of the index, with the postings fetched from the
@@ -2335,7 +2376,6 @@ func (g *growIndex) insert(ctx context.Context, docID uint64, vector []float32) 
 // rescored. It reads the index and touches nothing of it, so several can run
 // at once as long as no insert is being applied.
 func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vector []float32) error {
-	st := g.st
 	plan.docID, plan.vector, plan.seq = docID, vector, g.seq
 	plan.kept = plan.kept[:0]
 	clear(plan.keptAt)
@@ -2343,17 +2383,12 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	plan.vectorReads = 0
 
 	clock := time.Now()
-	entry, err := st.centroids.nearest(ctx, vector, max(int(g.ix.entryPostings.Load()), 1))
+	entry, err := g.nearestPostings(ctx, vector, max(int(g.ix.entryPostings.Load()), 1))
 	if err != nil {
 		return err
 	}
 	if len(entry) == 0 {
-		return errors.New("the centroid graph found no centroid")
-	}
-	for _, e := range entry {
-		if e >= uint64(len(g.retired)) || g.retired[e] {
-			return errors.Errorf("the centroid graph returned posting %d, which is not live", e)
-		}
+		return errors.New("the centroid graph found no centroid of a live posting")
 	}
 	plan.entry = entry
 	plan.assignTime = time.Since(clock)
@@ -2501,6 +2536,7 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		return err
 	}
 	g.stats.Inserted++
+	g.stats.RetiredEntries = g.retiredEntries.Load()
 	g.lastPosting, g.lastEdges = p, edges
 	g.stats.WriteTime += time.Since(clock)
 
@@ -2707,11 +2743,11 @@ func (g *growIndex) planBatch(ctx context.Context, plans []*growPlan, docIDs []u
 // when the inverse edges ask for it (listOf).
 func (g *growIndex) refresh(ctx context.Context, plan *growPlan) error {
 	if p := plan.entry[0]; p >= uint64(len(g.retired)) || g.retired[p] {
-		entry, err := g.st.centroids.nearest(ctx, plan.vector, max(int(g.ix.entryPostings.Load()), 1))
+		entry, err := g.nearestPostings(ctx, plan.vector, max(int(g.ix.entryPostings.Load()), 1))
 		if err != nil {
 			return err
 		}
-		if len(entry) == 0 || entry[0] >= uint64(len(g.retired)) || g.retired[entry[0]] {
+		if len(entry) == 0 {
 			return errors.Errorf("the centroid graph returned no live posting for doc %d", plan.docID)
 		}
 		plan.entry = entry
