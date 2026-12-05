@@ -2759,6 +2759,33 @@ Por millón de vectores, el tiempo de cada tramo:
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.tsv`), su lector, los registros de la corrida y del test, y las cuentas del proceso. Sin `result.json`, que no se escribió, y sin perfiles.
 
+### El posting retirado que devuelve el grafo de centroides: test rojo y arreglo en posting-edge (escrito a las 12:33)
+
+**Hecho en la rama local byposting,** en dos commits:
+- **el test rojo, `e9c0fe3f34`:** el grafo devuelve un posting retirado, delante de los vivos o en el sitio del más cercano, con el índice en filas y en memoria. Sin el arreglo, en memoria falla el insert con el error de la corrida, y **en filas falla también la consulta** («the row of posting 0 holds 193 members, the index counts 0»);
+- **el arreglo, `3979ceaaff`:** lo que devuelve el grafo no se da por bueno. Un posting retirado se deja fuera, en la búsqueda del insert, en el plan que un lote vuelve a elegir y en las consultas; si quedan menos de los pedidos, se pide cuatro veces más al grafo, hasta 4 096. Se cuenta (`retiredEntries`) y se avisa en el registro la primera vez.
+- **Verificado:** el test falla sin el arreglo y pasa con él con `-race`; el paquete con `-race` pasa (198.6 s); golangci, 0 avisos; el linter de goroutines pasa.
+- **Los otros sitios que preguntan al grafo** (la sanación por bloques y la limpieza de borrados) ya dejaban fuera los postings retirados.
+
+**Lo que no está hecho:**
+- **las ramas de PR llevan el mismo defecto** (el código es de m2) y no tienen el arreglo: no lo subo sin que el usuario lo diga;
+- **la carrera en HNSW no está reproducida ni arreglada.** Leyendo más: la limpieza reasigna los enlaces hacia los nodos borrados en todos los nodos **menos en el punto de entrada**, que se salta. Si el punto de entrada enlaza a un nodo borrado, ese enlace sigue ahí cuando se quita la lápida, y toda búsqueda empieza por el punto de entrada. Eso cuadra con un fallo en una de cuatro corridas. Tengo un árbol desde `main` (`pe-work/scratch/hnswwin`, rama local `fix/hnsw-cleanup-returns-removed-node`) para el test que lo fije; se escribe y se corre en el siguiente hueco.
+
+### La repetición de la corrida sin volcado de fondo: salida (`t10-a4`; anotado a las 12:33, antes de lanzarla)
+
+- **Sale a las 12:34,** con `run10m.sh t10-a4 ram postingedge-mem10m-3979ceaaff-a3.test PE_NODUMP=1 PE_MEMSPLIT=1`. La hora exacta la da `run.log`.
+- **Qué cambia frente a `t10-a3`:** el índice es `3979ceaaff`, que es `c2751f4b61` más el test y el arreglo de arriba. No cambia nada mientras el grafo no devuelva un posting retirado. El muestreo guarda además cuántas veces lo devuelve.
+- **La prueba a 100k** (`smoke100k-a4`, invocación exacta) pasa: 0 rondas de volcado en la carga, 404 postings en el volcado del cierre, y 0 de 1 000 respuestas distintas al reabrir y tras el cambio a filas.
+- **El disco:** 89 GiB libres, frente a los 79 que exige el guion.
+- **Lo que espero ahora** (*mío*), con lo que dio la mitad de `t10-a3`. Sustituye a lo que esperaba a las 08:26, que queda arriba como estaba:
+  - **la carga, de 10 200 a 11 300 s,** entre un 6 y un 15 % menos que los 12 049.5 s de `t10-a2`. Hasta 4.17M fue un 3 % menos; en la segunda mitad el volcado sujetaba el índice el 26.8 % del reloj;
+  - **lo escrito, de 130 a 160 GB,** frente a 1 183.2 GB. A las 08:26 dije de 55 a 90, y la primera mitad ya escribió 58.6;
+  - **la huella máxima, de 9 a 11 GB;**
+  - **los µs por posting de la segunda mitad, de 79 a 85.** Si salen así, los 97.2 que dio la segunda mitad de b) eran en parte del volcado;
+  - **el grafo devuelve algún posting retirado entre 0 y 3 veces** en toda la carga.
+- **Calculo de 3.0 a 3.6 h:** acabaría entre las 15:35 y las 16:10.
+- **Mientras corre** no se compila nada. Se escribe el test de HNSW, sin compilarlo.
+
 ### El CI de las ramas de PR tras subir el arreglo de la pasada doble (mirado a las 12:03)
 
 | PR | rama | fallan | antes del push fallaban |
