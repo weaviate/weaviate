@@ -1,0 +1,16 @@
+built 2026-12-05 12:30:32 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m
+3979ceaaff postingedge: what the centroid graph returns is not trusted: a posting the index retired is left out, by the search of an insert, by the plan a batch chooses again and by a query, the graph is asked for more if that leaves too few, and it is counted (nearestLive, RetiredEntries); an HNSW graph removes the tombstone of a node before the node at the end of its cleanup, and a search that passes by it in between returns it, which failed an insert of a 10M run and, in rows, fails a query
+harness laid over it (md5):
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  392cb14088750394bc696af98e2aa674 bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  8299cf1867ced77c0756e62af875b4d9 bench_memedges_memsplit_test.go
+  8245409c5fdbd1a4354d8f3247524d04 bench_memedges_phases_test.go
+  bd65c3d043dd1a8201a09fddeaadc56f bench_memedges_switch_test.go
+  8a38644843a267fd51fa4789725d385a bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+go: go version go1.27.0 darwin/arm64

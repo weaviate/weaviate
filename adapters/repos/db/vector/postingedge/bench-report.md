@@ -2810,6 +2810,166 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.t
   - en #14023, dentro de `unit tests (adapters)`, `TestReplicatorDeleteObjects/SuccessWithConsistencyLevelOne_MultiTenant` (`usecases/replica`): un mock esperaba tres llamadas y vio dos. En local pasa 40 veces seguidas con `-race`. Parece un test inestable; no lo he reproducido;
   - en #14013, `TestDropVectorIndex_RollingRestart_Cluster/leader_kill_right_after_finalize`: un nodo no llega a estar listo tras matar al líder. No lo he corrido en local (necesita el clúster de contenedores). En el push anterior falló otro trabajo de aceptación distinto.
 
+### Corrida a) de 10M sin volcado de fondo, entera (`t10-a4`, de 12:44:18 a 16:02:45; escrito a las 16:25)
+
+**Acabó bien.** 10 000 000 vectores; 0 de 1 000 respuestas distintas al reabrir desde el volcado del cierre, y 0 ids y 0 distancias distintas tras el cambio a filas. El índice se borró al acabar. Nadie tocó el teclado ni el ratón (397 muestras; la menor inactividad, 89 782 s).
+
+**El arreglo del posting retirado no se ejercitó:** el grafo de centroides no devolvió ninguno en toda la carga (`retiredEntries` 0). Esta corrida no prueba el arreglo; lo prueba su test.
+
+**La carga, hasta el último insert, frente a `t10-a2`:**
+
+| | `t10-a2`, con volcado | `t10-a4`, sin volcado de fondo | |
+|---|---|---|---|
+| tiempo de carga | 12 049.5 s | 10 795.6 s | **−10.4 %** |
+| inserts por segundo | 829.1 | 925.4 | +11.6 % |
+| CPU por vector | 7.08 ms | 6.25 ms | −11.7 % |
+| escrito por el proceso | 1 183.2 GB, 118.4 KB por vector | 95.2 GB, 9.5 KB por vector | **12.4 veces menos** |
+| leído por el proceso del disco | 1 390.2 GB | 439.1 GB | 3.2 veces menos |
+| escrito por todo el sistema (ioreg) | 1 282.3 GB | 168.4 GB | |
+| diario del índice | 6.31 GB | 6.29 GB | |
+| huella máxima durante la carga | 14.62 GB | 9.18 GB | **−5.44 GB** |
+| heap asentado, tras dos recolecciones | 3 938.6 MB | 3 808.2 MB | |
+
+El tiempo de cada millón de vectores (contando los 10 000 de la base):
+
+| tramo | `t10-a2` | `t10-a4` | |
+|---|---|---|---|
+| hasta 1M | 649 s | 655 s | +0.9 % |
+| 1M–2M | 854 s | 847 s | −0.8 % |
+| 2M–3M | 999 s | 948 s | −5.1 % |
+| 3M–4M | 1 069 s | 1 010 s | −5.5 % |
+| 4M–5M | 1 157 s | 1 068 s | −7.7 % |
+| 5M–6M | 1 233 s | 1 143 s | −7.3 % |
+| 6M–7M | 1 284 s | 1 168 s | −9.0 % |
+| 7M–8M | 1 398 s | 1 234 s | −11.7 % |
+| 8M–9M | 1 595 s | 1 302 s | −18.4 % |
+| 9M–10M | 1 791 s | 1 407 s | −21.4 % |
+
+- **Con la regla pre-registrada:** la carga no queda a menos de un 5 % de la de `t10-a2`, así que no se dice que el volcado no frene. Frena un 10.4 % en toda la carga: un 4.2 % hasta 5M y un 14.3 % de 5M a 10M, y sigue creciendo (un 21.4 % en el último millón).
+- **El otro 89.6 % del tiempo es del índice:** sin volcado, el último millón tarda 2.15 veces lo que el primero.
+- **El volcado es el 92 % de lo que escribe el proceso:** 1 088.0 GB de los 1 183.2. Sus filas suman 121.7 GB; los otros 966.3 GB desaparecen con él, así que son lo que el almacén reescribe al compactar esas filas (*mío*: lo deduzco de la diferencia entre las dos corridas, no lo he contado dentro del almacén). **Con esto queda atribuida la mayor parte de los 1 010.2 GB que en a) no sabía de quién eran:** 966.3 van con el volcado, y 43.9 siguen sin él (95.2 escritos, frente a los 51.3 que suman los contadores del índice).
+- **Dónde pone el volcado sus 1 254 s** (perfil de bloqueos y contadores, por llamador): 727 s más de búsqueda (7 393 s frente a 6 666) y 450 s más esperando a que otro llamador aplique su lote (3 573 s frente a 3 123).
+
+**El volcado del cierre, el único:** 40 402 postings y 1 120.8 MB en 30.61 s, de ellos 16.40 s sujetando el índice; borra además las filas de 40 359 postings retirados. El cierre entero, 30.93 s. Reabrir hasta poder buscar, 40.01 s (cargar las listas, 32.57 s); en `t10-a2`, 44.77 s y 37.01 s.
+
+**La calidad, asentado** (8 hilos, presupuesto 8):
+
+| | `t10-a2` | `t10-a4` |
+|---|---|---|
+| 0.95 | ef 27, 21.06 cargas | ef 26, 20.59 cargas |
+| 0.99 | ef 128, 72.72 cargas | ef 112, 65.39 cargas |
+
+Las cargas a 0.99 quedan por debajo de lo que separaba a las dos tiradas de a) (68.17–72.72). **Es otra tirada de crecimiento:** no lo leo como efecto de quitar el volcado.
+
+**La búsqueda del insert:**
+
+| toda la carga | `t10-a2` | `t10-a4` |
+|---|---|---|
+| cargas por insert | 66.18 | 66.26 |
+| µs por posting (reloj de las búsquedas entre postings cargados) | 89.4 | **80.6** |
+| búsqueda por insert | 5.92 ms | 5.34 ms |
+
+Por millón de vectores, sin volcado:
+
+| tramo | inserts por segundo | cargas por insert | µs por posting | búsqueda por insert | rondas | la búsqueda, del reloj de los llamadores |
+|---|---|---|---|---|---|---|
+| hasta 1M | 1 472.8 | 48.09 | **73.6** | 3.54 ms | 11.77 | 65.2 % |
+| 1M–2M | 1 172.8 | 58.40 | **76.3** | 4.46 ms | 14.35 | 65.4 % |
+| 2M–3M | 1 057.8 | 62.89 | **77.6** | 4.88 ms | 15.47 | 64.5 % |
+| 3M–4M | 988.9 | 66.02 | **78.4** | 5.17 ms | 16.25 | 63.9 % |
+| 4M–5M | 935.8 | 68.03 | **79.4** | 5.40 ms | 16.76 | 63.2 % |
+| 5M–6M | 875.2 | 69.64 | **80.9** | 5.63 ms | 17.16 | 61.6 % |
+| 6M–7M | 854.4 | 71.13 | **81.2** | 5.78 ms | 17.53 | 61.7 % |
+| 7M–8M | 809.9 | 72.09 | **82.3** | 5.93 ms | 17.77 | 60.0 % |
+| 8M–9M | 767.3 | 73.00 | **84.4** | 6.16 ms | 18.00 | 59.1 % |
+| 9M–10M | 710.9 | 73.89 | **87.5** | 6.46 ms | 18.22 | 57.4 % |
+
+- **Sin volcado no siguen cerca de 89 en la media:** 80.6 en toda la carga, 77.3 en la primera mitad y 83.3 en la segunda. La segunda mitad de b), con volcado, dio 97.2: **el volcado ponía unos 9 µs por posting en la media y unos 14 en la segunda mitad.**
+- **Pero suben con el tamaño aunque no haya volcado:** de 73.6 en el primer millón a 87.5 en el último, un 19 %. Y las cargas por insert suben un 54 %, de 48.09 a 73.89. Entre las dos cosas, la búsqueda por insert pasa de 3.54 a 6.46 ms.
+- **Frente a 1M, con el mismo conjunto:** el primer millón de esta corrida. La corrida de 1M de ayer (`m1m-dump`: 43.79 cargas, 49.7 µs) es de dbpedia, con 1 536 dimensiones, y no es comparable tal cual.
+
+**El reparto de la CPU de la búsqueda, por posting cargado,** con el mismo método que a 1M (el perfil de CPU, repartido por cubos y escalado a la CPU de usuario). Es de toda la carga, no por millón:
+
+| µs de CPU por posting | 1M (`m1m-dump`, dbpedia) | `t10-a2` | `t10-a4` |
+|---|---|---|---|
+| recoger extremos | 15.68 | 32.69 | 34.01 |
+| — de ello, el conjunto de visitados | | | 20.90 |
+| distancias de ruta | 14.34 | 28.49 | 28.75 |
+| escaneo | 8.02 | 6.06 | 6.22 |
+| elegir el lote | | | 3.67 |
+| montículo | | | 1.52 |
+| la búsqueda entera | 44.26 | 77.92 | 80.01 |
+
+- **La CPU por posting es la misma con volcado y sin él** (77.92 y 80.01, un 2.7 % de diferencia): lo que el volcado añadía al reloj de la búsqueda no era trabajo de la búsqueda, era espera.
+- **Lo que cuesta el doble que a 1M es recoger extremos y las distancias de ruta;** el escaneo cuesta menos. Las dos primeras leen tablas indexadas por id de documento, a saltos: el conjunto de visitados y los códigos de ruta, que a 10M son 858 MB (*mío*: la explicación, fallos de caché, no está medida; y el conjunto de 1M es otro).
+- **El perfil atribuye de más al núcleo en darwin,** como dice el propio informe de la corrida: los cubos reparten el código de Go, no las llamadas al sistema.
+
+**La huella: qué la sube.**
+
+En el máximo del muestreo durante la carga (9.15 GB, a los 10 770 s, con 9 982 000 vectores), según el runtime de Go:
+
+| | GB | de la huella |
+|---|---|---|
+| objetos del heap vivos tras la última recolección | 4.50 | 49.2 % |
+| objetos desde esa recolección (nuevos, o basura sin recoger) | 4.41 | 48.2 % |
+| spans libres que el runtime guarda sin devolver | 0.25 | 2.7 % |
+| el resto (pilas, metadatos, huecos en spans) | 0.17 | 1.9 % |
+
+El heap vivo, por sitio de asignación (perfil a los 10 060 s, con 9.09 GB de huella y 4 222.8 MB en uso):
+
+| | MB | del heap vivo |
+|---|---|---|
+| los bloques de los postings (listas, distancias y códigos de escaneo) | 2 505.5 | 59.3 % |
+| lo que se reserva al abrir (los códigos de ruta y las tablas por id) | 929.8 | 22.0 % |
+| vectores exactos copiados por las búsquedas de los inserts | 344.0 | 8.1 % |
+| el arnés (el orden de llegada y lo que el test retiene) | 182.6 | 4.3 % |
+| el resto | 260.9 | 6.2 % |
+
+- **La mitad de la huella es heap vivo y la otra mitad es el margen del recolector,** que deja crecer el heap hasta el doble del vivo antes de recoger (objetivo 9.00 GB con 4.50 vivos). Cada GB vivo cuesta dos de huella.
+- **El máximo de toda la corrida, 9.54 GB, no es de la carga:** es del asentado que sigue, que ordena los 10M de vectores en su fichero (256.6 s, fuera del reloj).
+- **De los 14.62 GB de `t10-a2`, 5.44 son del volcado:** la diferencia entre las dos huellas máximas de la carga. Con la proporción de esta corrida son unos 2.7 GB vivos de más mientras vuelca (*mío*: deducido; `t10-a2` no llevaba el muestreo, y son dos corridas distintas).
+- **Los vectores copiados ya tienen dueño.** La búsqueda de cada insert copia los 150 vectores exactos que puntúa, por si el insert los necesita después para sus aristas (`readVector`, `plan.captured`). Son 1 498 millones de copias de 3 KB:
+  - **el 88.7 % de todo lo que el proceso asigna** (4 067 GB de 4 587 GB hasta los 10 060 s). Es lo que el recolector recoge, 1 855 veces en la carga;
+  - **se copian con un cerrojo del plan tomado,** desde las goroutines del rescore: 3.99 h de espera sumada entre ellas (3.01 h en `t10-a2`);
+  - **en la CPU pesan poco** (menos del 1 % del perfil, entre copiar, asignar y recoger);
+  - no lo he tocado. Copiar solo los vectores de los vecinos que el insert acaba eligiendo quitaría casi toda esa asignación; **es una propuesta, sin medir** (*mío*).
+
+**El reloj de un llamador** (perfil de bloqueos y contadores; de los 10 795.6 s de cada uno de los 8):
+
+| | `t10-a2` | `t10-a4` |
+|---|---|---|
+| buscando (con su rescore) | 7 393 s, 61.4 % | 6 666 s, 61.7 % |
+| esperando a que otro llamador aplique su lote | 3 573 s, 29.7 % | 3 123 s, 28.9 % |
+| lo demás | 1 084 s, 9.0 % | 1 007 s, 9.3 % |
+
+Casi un tercio del reloj de cada llamador es espera a que se aplique un lote, con volcado y sin él. No lo he repartido más: la corrida no llevaba los relojes por fase.
+
+**Lo que esperaba** (a las 12:33) **y lo que sale:**
+
+| | esperaba | sale |
+|---|---|---|
+| la carga | 10 200–11 300 s | 10 795.6 s |
+| lo escrito | 130–160 GB | 95.2 GB del proceso; 168.4 GB de todo el sistema |
+| la huella máxima | 9–11 GB | 9.54 GB |
+| µs por posting, segunda mitad | 79–85 | 83.3 (87.5 en el último millón) |
+| veces que el grafo devuelve un posting retirado | 0–3 | 0 |
+
+Lo escrito queda fuera por los dos lados: a las 12:33 lo calculé con la cifra de todo el sistema de `t10-a3`, que no es la del proceso.
+
+**El coste del índice y el del volcado a 10M, separados:**
+
+| | el índice, sin volcado de fondo | lo que añade el volcado |
+|---|---|---|
+| tiempo de carga | 10 795.6 s | +1 253.9 s (+11.6 %) |
+| CPU por vector | 6.25 ms | +0.83 ms (+13.3 %) |
+| escrito por el proceso | 95.2 GB | +1 088.0 GB (12.4 veces) |
+| huella máxima en la carga | 9.18 GB | +5.44 GB (+59 %) |
+
+- **Lo que la opción A puede ganar es escritura y huella;** en tiempo de carga, como mucho ese 10 %.
+- **Lo que no es comparable:** es otra tirada de crecimiento; el binario lleva el arreglo y el muestreo, que `t10-a2` no llevaba; y el volcado del cierre queda fuera del reloj de la carga.
+
+Lo que dejó, en `testdata/bench/memedges/10m/t10-a4/`: el informe y `result.json`, el muestreo (`memsplit.tsv`) con su lectura (`memsplit-read.txt`), el heap por sitio en el máximo (`memsplit-peak-top.txt`), los registros y las cuentas del proceso. Sin perfiles.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

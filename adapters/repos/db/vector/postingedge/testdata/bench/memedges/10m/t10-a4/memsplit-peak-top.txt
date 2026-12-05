@@ -1,0 +1,53 @@
+== go tool pprof -top -sample_index=inuse_space, the heap profile at the highest footprint sampled (memsplit-peak.pprof, 10 060 s in)
+File: postingedge-mem10m-3979ceaaff-a3.test
+Type: inuse_space
+Time: 2026-12-05 15:32:00 CET
+Showing nodes accounting for 4140.27MB, 98.04% of 4222.83MB total
+Dropped 135 nodes (cum <= 21.11MB)
+Showing top 22 nodes out of 69
+      flat  flat%   sum%        cum   cum%
+ 2505.54MB 59.33% 59.33%  2505.54MB 59.33%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memBlock).room (inline)
+  929.78MB 22.02% 81.35%   977.90MB 23.16%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.openGrowIndex
+  344.01MB  8.15% 89.50%   344.01MB  8.15%  slices.Clone[go.shape.[]float32,go.shape.float32] (inline)
+   76.30MB  1.81% 91.30%    76.30MB  1.81%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.nightOrder
+   67.63MB  1.60% 92.91%    80.26MB  1.90%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func3.1.2
+   48.12MB  1.14% 94.05%    48.12MB  1.14%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growLayout).room
+   48.12MB  1.14% 95.18%    48.12MB  1.14%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memEdges).grow
+   38.65MB  0.92% 96.10%  1096.85MB 25.97%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow
+   36.42MB  0.86% 96.96%    36.42MB  0.86%  github.com/bits-and-blooms/bitset.New
+   30.53MB  0.72% 97.69%    30.53MB  0.72%  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.NewRQCode (inline)
+    6.56MB  0.16% 97.84%   352.07MB  8.34%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).readVector
+    5.50MB  0.13% 97.97%   279.70MB  6.62%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memEdges).splitMembers
+    1.61MB 0.038% 98.01%   320.70MB  7.59%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).split
+    1.50MB 0.036% 98.04%    35.43MB  0.84%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw.(*hnsw).AddBatch
+         0     0% 98.04%    36.42MB  0.86%  github.com/bits-and-blooms/bloom/v3.New
+         0     0% 98.04%    36.42MB  0.86%  github.com/bits-and-blooms/bloom/v3.NewWithEstimates
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOnceAbortable
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOrCleanup
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOrCleanup.func1
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).preinitializeNewSegment
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).computeAndStoreBloomFilter
+         0     0% 98.04%    36.42MB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).initBloomFilter
+
+== -sample_index=alloc_space, since the process started
+File: postingedge-mem10m-3979ceaaff-a3.test
+Type: alloc_space
+Time: 2026-12-05 15:32:00 CET
+Showing nodes accounting for 4425.46GB, 96.47% of 4587.35GB total
+Dropped 704 nodes (cum <= 22.94GB)
+Showing top 14 nodes out of 57
+      flat  flat%   sum%        cum   cum%
+ 4066.84GB 88.65% 88.65%  4066.84GB 88.65%  slices.Clone[go.shape.[]float32,go.shape.float32] (inline)
+   83.16GB  1.81% 90.47%    83.16GB  1.81%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer.Normalize
+   54.04GB  1.18% 91.64%    54.04GB  1.18%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).exactCentroid
+   40.51GB  0.88% 92.53%    40.51GB  0.88%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).exact
+   29.30GB  0.64% 93.17%    29.30GB  0.64%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*setDecoder).DoPartial
+      29GB  0.63% 93.80%       29GB  0.63%  github.com/weaviate/weaviate/entities/vectorindex/compression.(*FastRotation).Rotate (inline)
+   28.44GB  0.62% 94.42%   174.46GB  3.80%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).applyWrites
+   27.45GB   0.6% 95.02%    27.45GB   0.6%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*nightTrain).read
+   24.38GB  0.53% 95.55%    24.38GB  0.53%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memBlock).room (inline)
+   20.13GB  0.44% 95.99%    41.94GB  0.91%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).rescore
+   17.70GB  0.39% 96.37%    39.33GB  0.86%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw.(*hnsw).searchLayerByVectorWithDistancerWithStrategy
+    2.95GB 0.064% 96.44%  4518.84GB 98.51%  github.com/weaviate/weaviate/entities/errors.(*ErrorGroupWrapper).withRecovery.func1
+    0.81GB 0.018% 96.45%    92.53GB  2.02%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*fetchedSearch).run
+    0.74GB 0.016% 96.47%    39.11GB  0.85%  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.(*quantizedVectorsCompressor[go.shape.uint8]).NewDistancer
