@@ -2449,7 +2449,7 @@ El código del índice es el mismo commit, `c2751f4b61`. El binario es otro, `po
 
 **Lo que el volcado escribe hoy** (medido en `t10-a2`):
 - por cada posting con algún cambio, **el posting entero:** su fila de aristas (unos 12.7 KB) y un valor de distancias por miembro (248 valores, unos 15.4 KB). En total, 28.1 KB;
-- a 10M cada ronda encuentra cambiados **16 976 postings, el 42 % de los vivos,** y tarda 26.7 s de los 47 s que separan dos rondas;
+- a 10M cada ronda encuentra cambiados **16 976 postings** de media en toda la carga, y tarda 26.7 s de los 47 s que separan dos rondas. *Corregido a las 10:05:* escribí «el 42 % de los vivos», y es el 42 % de los 40 309 **del final**. De los vivos en cada ronda son casi todos: en la segunda mitad de b), 28 384 por ronda con entre 19 853 y 40 299 vivos. Las estimaciones de abajo no usan ese 42 %;
 - en 255 rondas son 4 328 913 postings y **1 074 millones de claves escritas** en lsmkv: cada posting se reescribe 107 veces;
 - **121.7 GB entregados al almacén** y, por inferencia, cerca de 1 TB en disco.
 
@@ -2487,6 +2487,68 @@ Un insert cambia unos 180 B de aristas y hoy hace reescribir, antes o después, 
 4. **El tiempo de aplicar el registro,** con un prototipo: mis 20–80 s son un cálculo.
 
 **Mi recomendación** (*mía*): A. Es la única que quita a la vez las escrituras y la reparación por búsqueda. C es el paso corto si se quiere algo antes: mismo mecanismo de reparación, unas 14 veces menos bytes entregados.
+
+### Corrida b) de 10M: matar a los 5 000 000 y seguir (`t10-b`, de 06:26:53 a 10:00:12; escrito a las 10:05)
+
+**Acabó bien, en 3.56 h** (calculé 3.5–4.1 h). **No se pierde ningún vector, y reparar tras el SIGKILL tarda 37.40 s.**
+
+**Ruido:**
+- el teclado y el ratón no se tocaron: el tiempo de inactividad crece sin reiniciarse en las 426 muestras, también cuando llegaron las órdenes de las 08:1x;
+- **mío:** entre las 08:1x y las 08:28, con el segundo proceso cargando, hice un cherry-pick y tres fusiones en los árboles de las ramas de PR, escribí la copia del arnés y subí el informe. No compilé ni corrí nada. Lo anoto como ruido de la segunda mitad.
+
+| | b), 10M × 768d, bloques en RAM con volcado, efConstruction 96 | lo esperado (*mío*) o `t10-a2` |
+|---|---|---|
+| el primer proceso | SIGKILL con **5 000 400 vectores**, 4 568.8 s tras el inicio: 1 092 inserts por segundo, 5.81 ms de CPU por vector. Huella máxima 8.12 GB | a2 pasó por 5 000 400 a los 4 739.0 s |
+| abrir tras el SIGKILL | **59.37 s** hasta poder insertar: 16.57 s de leer el volcado (19 941 filas, 545.1 MB), 37.40 s de reparar y 5.40 s del resto | a 10M, tras un cierre ordenado, 44.77 s (a2) y 46.79 s (aquí) |
+| las listas al abrir | 4 946 179 cargadas del volcado; 2 269 descartadas porque su vector cambió de posting después de volcarse; 51 952 vectores sin lista volcada | — |
+| reparados | **54 221 vectores en 37.40 s:** 0.69 ms cada uno, 1 450 por segundo, con 10 buscadores a la vez | 50 000–100 000 en 0.5–2 min: **se cumple** |
+| vectores perdidos | **ninguno.** El arnés comprueba uno a uno que los 5 000 400 que el primer proceso había aceptado están en el índice abierto. Al final hay 10 000 000 vivos y ninguna respuesta fantasma | ninguno: **se cumple** |
+| el segundo proceso | 4 999 600 vectores en 7 141.6 s: **700 por segundo,** 8.11 ms de CPU por vector con 5.68 núcleos. Huella máxima 14.07 GB | la segunda mitad de a2 tardó 7 310.5 s; su huella máxima, 14.62 GB |
+| en total | 11 769.7 s = 4 568.8 + 59.4 de abrir + 7 141.6 | a2, sin matar: 12 049.5 s |
+| heap asentado | 3 936.2 MB | 3 938.6 MB |
+| B: cierre ordenado y reabrir | abre en 46.79 s (40 299 filas, 1 118.4 MB en 38.89 s). **0 de 1 000 respuestas cambian** | idénticas: **se cumple** |
+| disco | el índice llega a 66.40 GiB y acaba en 40.89 GB; el libre baja a 26.99 GiB. Su índice se borró al acabar | pico de 69 GiB |
+
+**Por mitades.** La primera llega hasta el SIGKILL; la segunda es el segundo proceso.
+
+| | primera mitad (10 000 → 5 000 400) | segunda mitad (5 000 400 → 10M) |
+|---|---|---|
+| inserts por segundo | 1 092 | 700 |
+| CPU por vector | 5.81 ms | 8.11 ms |
+| búsqueda del insert | sin contadores (el proceso murió) | 71.83 cargas, 97.2 µs por posting, 6.98 ms por insert, 17.71 rondas |
+| rondas de volcado | 132, una cada 34.6 s | 117, una cada 61.0 s |
+| postings por ronda | 6 680 | 28 384, con entre 19 853 y 40 299 vivos |
+| volcado entregado | 23.7 GB | **94.2 GB** |
+| trabajo del volcado | 1 087 s, el 23.8 % del reloj | **5 324 s, el 74.6 % del reloj** |
+| de ello, con el índice sujeto | 448 s, el 9.8 % | **1 912 s, el 26.8 %** |
+| escrituras del proceso | 231.0 GB, 46 286 B por vector | **915.3 GB, 183 070 B por vector** |
+| lecturas del proceso desde disco | 51.8 GB | **1 235.9 GB** |
+| escrituras del proceso entre bytes del volcado | 9.73 | 9.71 |
+
+- **El 80 % de lo que escribe el volcado es de la segunda mitad:** allí cada ronda reescribe casi todos los postings vivos.
+- **Las escrituras del proceso siguen al volcado en la misma proporción en las dos mitades** (9.73 y 9.71; en a2 entera, 9.73). Apoya la inferencia de que el resto sin repartir es de lsmkv por el volcado. Sigue sin ser una medida por bucket.
+- **Las lecturas desde disco se multiplican por 24 en la segunda mitad.** *Mío:* no sé repartirlas entre las compactaciones de lsmkv y los vectores exactos que la búsqueda del insert relee cuando las escrituras los echan de la caché de páginas. `t10-a3` da las lecturas sin el volcado.
+
+**Calidad y latencia,** con las mismas 1 000 consultas que a2:
+
+| | `t10-a2` | b), tras matar y seguir |
+|---|---|---|
+| 0.95 | ef 27, recall 0.9505, 21.06 cargas; p50 1.78 ms, 3 734 QPS | ef 26, recall 0.9517, **20.40 cargas;** p50 1.75 ms, 3 871 QPS |
+| 0.99 | ef 128, recall 0.9900, 72.72 cargas; p50 3.71 ms, 1 543 QPS | ef 143, recall 0.9900, **79.40 cargas;** p50 4.16 ms, 1 392 QPS |
+| a igual ef 160 | recall 0.9917, 87.64 cargas | recall 0.9913, 87.07 cargas |
+| en frío a 0.95 | p50 6.71 ms, p99 12.22 | p50 6.00 ms, p99 11.00 |
+| en frío a 0.99 | p50 9.18 ms, p99 22.69 | p50 8.53 ms, p99 23.13 |
+
+- **A igual ef 160, el recall baja 0.0004.** El punto de 0.99 pasa de ef 128 a ef 143, un 9 % más de cargas, porque ahí la curva es casi plana.
+- **No lo atribuyo a la reparación** (*mío*): las tres tiradas del mismo código dan 68.17, 72.72 y 79.40 cargas a 0.99, y los reparados son el 0.54 % del índice. Con una tirada no se separa de la dispersión que ya había entre crecimientos. A 0.95 esta tirada queda entre las otras dos (20.08 y 21.06).
+
+**Para la revisión de la regla del volcado (5 %, 60 s),** las dos cifras que pedía:
+- **bytes escritos durante la carga:** el volcado entrega 118.0 GB (aquí) y 121.7 GB (a2); el proceso escribe 1 146.3 y 1 183.2 GB;
+- **tiempo de reparar tras matar el proceso:** 37.40 s para 54 221 vectores, dentro de una apertura de 59.37 s.
+- **Lo que compra y lo que cuesta** (*mío*): la regla compra una reparación de medio minuto y la paga con unos 120 GB entregados al almacén, que en disco son cerca de 1 TB (inferido). Con el formato de hoy, alargar el intervalo N veces divide los bytes por cerca de N en la segunda mitad, porque cada ronda ya reescribe casi todo, y multiplica por N los vectores por reparar. Con una ronda cada 5 minutos serían unos 24 GB entregados y de 2.5 a 3 minutos de reparación a 10M. **Es un cálculo, sin medir.**
+- **No cambio la regla:** la decisión es del usuario. `t10-a3` dice cuánto frena el volcado a la carga, y la propuesta de arriba (A o C) quita las escrituras sin alargar la reparación.
+
+Resultados en `testdata/bench/memedges/10m/t10-b/`, con `result-part1.json` y `rusage-part1.txt` del proceso matado; sin perfiles ni las muestras de `sample`.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
