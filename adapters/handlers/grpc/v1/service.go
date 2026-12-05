@@ -423,15 +423,16 @@ func (s *Service) classGetterWithAuthzFunc(ctx context.Context, principal *model
 		classTenantName := name + "#" + tenant
 		class, ok := authorizedCollections[classTenantName]
 		if !ok {
+			found := s.schemaManager.ReadOnlyClass(name)
 			resources := authorization.CollectionsData(name)
-			if tenant != "" {
-				resources = authorization.ShardsData(name, tenant)
+			if classTenant := schemaEnt.EffectiveTenant(found, tenant); classTenant != "" {
+				resources = authorization.ShardsData(name, classTenant)
 			}
 			// having data access is enough for querying as we dont leak any info from the collection config that you cannot get via data access anyways
 			if err := s.authorizer.Authorize(ctx, principal, authorization.READ, resources...); err != nil {
 				return nil, err
 			}
-			class = s.schemaManager.ReadOnlyClass(name)
+			class = found
 			authorizedCollections[classTenantName] = class
 		}
 		if class == nil {
