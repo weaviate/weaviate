@@ -1,0 +1,15 @@
+built 2026-12-05 02:26:52 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m
+c2751f4b61 postingedge: a pass over the vectors that was found due is asked again once it has its turn: when an index comes to rest, Settle and the background loop may both find it due, and the one that waited for the other ran a second whole pass for nothing (layOutIf; layOut, which always starts, stays for the tests)
+harness laid over it (md5):
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  2f21733495d8bf7f04923555512fd846 bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  8245409c5fdbd1a4354d8f3247524d04 bench_memedges_phases_test.go
+  bd65c3d043dd1a8201a09fddeaadc56f bench_memedges_switch_test.go
+  eae82f1d1d00145fe6d2526e4fb69c61 bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
+go: go version go1.27.0 darwin/arm64

@@ -2291,11 +2291,76 @@ Resultados en `testdata/bench/memedges/10m/t10-c-disk/`, con el informe del humo
 - **d), `postingedge-base-heap10m.test`, con el arnés nuevo:** pasa. `Settle` hace la pasada en 0.7 s, también hasta la generación 3, y el frío funciona.
 
 **Salida de a) otra vez:**
-- **Sale a las 02:42** como `t10-a2`, con `run10m.sh t10-a2 ram postingedge-mem10m-c2751f4b61.test`.
-- **Calculo 3.5–4.2 h,** por la carga de 3.35 h de la primera vez. Acabaría entre las 6:15 y las 6:55.
+- **Salió a las 02:41:07** como `t10-a2`, con `run10m.sh t10-a2 ram postingedge-mem10m-c2751f4b61.test`. Decía 02:42, escrito antes de lanzarla; corregido a las 02:42.
+- **Calculo 3.5–4.2 h,** por la carga de 3.35 h de la primera vez. Acabaría entre las 6:10 y las 6:55. El marcador del guion sigue diciendo 2.0–3.5 h, porque esa cifra va escrita en el guion.
 - **El disco:** quedan 94 GiB libres, frente a un pico de 69 GiB más 10.
 
 **Lo que queda pendiente del usuario:** si el arreglo se lleva también a las ramas de PR (m2, integration, backup y none-direct). A las ramas de Rodrigo no.
+
+### Corrida a) de 10M, otra vez: acaba bien (`t10-a2`, de 02:41:07 a 06:22:55; escrito a las 06:26)
+
+**Acabó bien, en 3.69 h,** dentro de lo calculado para la repetición (3.5–4.2 h):
+- nadie tocó la Mac: el tiempo de inactividad crece sin reiniciarse en las 443 muestras;
+- `Settle` hizo **una sola pasada** (423.3 s, generación 6) y después corrieron el frío, B y el cambio a filas;
+- su índice se borró al acabar.
+
+| | a), 10M × 768d, bloques en RAM con volcado, efConstruction 96 | lo esperado (*mío*) |
+|---|---|---|
+| asentado | 9 990 000 vectores en 12 049.5 s (3.35 h): **829 por segundo**, 7.08 ms de CPU por vector con 5.87 núcleos. Asienta al acabar la carga | 1.5–2.2 h: **fuera** |
+| heap en RAM, asentado | **3 938.6 MB**, con las memtables vacías (0.0 MB de WAL); 3 795.0 del índice (menos los 143.6 del cerrado). Códigos de ruta 858.2, de escaneo 1 054.1, aristas y distancias 1 307.5, resto 718.7 | unos 4.2 GB |
+| heap tras el cambio a filas | **1 266.3 MB**; 1 132.3 del índice, con 2 606.7 MB soltados | 1.5–2 GB: por debajo |
+| huella máxima | **14.62 GB**, durante la carga. El RSS llega a 20.88 GiB porque cuenta las páginas de los ficheros mapeados | — |
+| volcado durante la carga | **121 659.3 MB** en 255 rondas, 4 328 913 postings reescritos; 6 801.9 s de trabajo, 2 502.2 s de ellos con el índice sujeto (un 20.8 % del reloj de la carga) | 15–25 GB: **de 5 a 8 veces más** |
+| B: cierre ordenado y reabrir | cierre en 0.01 s, sin nada que volcar. Abre hasta poder buscar en **44.77 s**: 40 309 filas, 1 120.6 MB en 37.01 s; 0 listas descartadas, 0 vectores reparados. **0 de 1 000 respuestas cambian** | idénticas: **se cumple** |
+| el cambio a filas | **0.010 s**; el giro, 0.86 ms tras esperar 8.77 ms a las búsquedas. **0 de 1 000 respuestas cambian,** ni ids ni distancias. No queda retenido ninguno de los 40 309 bloques | idénticas: **se cumple** |
+| disco | el índice llega a 65.30 GiB (70.11 GB) en la pasada de `Settle` y acaba en 39.41 GB; el libre baja a 28.25 GiB | pico de 69 GiB |
+
+**Calidad y latencia.** 1 000 consultas, rescore 150, 8 hilos con budget 8; en frío, 200 consultas de una en una tras vaciar la caché de páginas. El recall y las cargas son los mismos en las tres columnas, porque las respuestas son las mismas.
+
+| | en RAM | en RAM, reabierto (B) | en filas, tras el cambio |
+|---|---|---|---|
+| 0.95: ef 27, recall 0.9505, 21.06 cargas | p50 1.78 ms, p99 6.73, 3 734 QPS | 1.76, 6.16, 3 843 | 2.31, 10.76, 2 750 |
+| 0.99: ef 128, recall 0.9900, 72.72 cargas | p50 3.71 ms, p99 20.52, 1 543 QPS | 3.71, 20.53, 1 545 | 6.45, 35.54, 911 |
+| ef 160 | recall 0.9917, 87.64 cargas, 1 308 QPS | 1 293 | 808 |
+| en frío a ef 27 (recall 0.9545) | p50 6.71 ms, p99 12.22; 2 026 KB leídos por consulta | 6.18, 11.24; 2 025 KB | 11.29, 22.62; 5 214 KB y 117.5 page-ins |
+| en frío a ef 128 (recall 0.9900) | p50 9.18 ms, p99 22.69; 2 234 KB | 8.85, 22.84; 2 234 KB | 20.88, 56.22; 11 640 KB y 364.3 page-ins |
+
+**La calidad frente a noviembre.** El pre-registro decía «dentro de lo que la base dio a 10M en noviembre», sin umbral escrito:
+- el 10M crecido de noviembre, la base en filas con **efConstruction 160**, dio 19.53 cargas a 0.95 y 62.90 a 0.99 la noche del 27, y 20.67 y 62.08 la del 29;
+- a) da 21.06 y 72.72: un 2–8 % más a 0.95 y un 16–17 % más a 0.99;
+- **no es comparable tal cual:** efConstruction 96 frente a 160, y son tiradas de crecimiento distintas. La primera a) dio 20.08 y 68.17, así que entre las dos tiradas de a) ya hay un 5–7 %. **La comparación a igual efConstruction la da d).**
+
+**Frente a HFresh (c), la comparación que el usuario quería primero:**
+
+| 10M × 768d | a) bloques en RAM | c) HFresh, conjunto mapeado |
+|---|---|---|
+| inserts por segundo hasta el último insert | 829 | 7 845 (9.5 veces más) |
+| hasta asentado o hasta las colas vacías | 829 | 5 349 (6.5 veces más) |
+| CPU por vector | 7.08 ms | 1.43 ms |
+| heap del índice | 3 795.0 MB asentado en RAM; 1 132.3 en filas | 609.0 MB |
+| huella máxima | 14.62 GB | 4.31 GB |
+| 0.95 | ef 27, 21.06 postings cargados | searchProbe 238 |
+| 0.99 | ef 128, 72.72 postings cargados | no se alcanza con rescoreLimit 350 |
+
+Lo que no es comparable sigue igual que en c): HFresh escribe sus vectores exactos antes del reloj, y su latencia a 0.95 (240 ms) se midió con la caché de páginas repartida, así que no la comparo.
+
+**Las escrituras del proceso,** lo que quedó por repartir en la primera a):
+- el proceso escribió **1 183.2 GB** desde el inicio hasta el último insert, 118 437 B por vector. El sistema escribió 1 330.3 GB durante la corrida;
+- los contadores del índice suman **173.0 GB:**
+  - el volcado, 121.7 GB;
+  - los vectores exactos, 30.7 GB;
+  - las cuatro pasadas de disposición de la carga (3 423 040 vectores), 10.5 GB;
+  - el diario, 6.3 GB;
+  - las filas, rutas y mapa de los miembros, 1.9 GB;
+  - los splits, 1.9 GB.
+- **el resto, 1 010.2 GB (un 85 %), no lo cuenta ningún contador del índice.** *Mío:* por debajo del índice solo escribe lsmkv, con sus WAL, sus vaciados y sus compactaciones. Si todo ese resto fuera del volcado, el volcado escribiría 8.3 veces sus bytes: cada posting se reescribe 107 veces (4 328 913 reescrituras de 40 309 postings), y cada reescritura pasa por el WAL, por un segmento y por las compactaciones. **Es una inferencia, no una medida.** Para repartirlo hace falta un contador de bytes por bucket de lsmkv, medido a 1M (propuesta, sin lanzar).
+- **Para la revisión de la regla del volcado (5 %, 60 s):** a 10M manda la de los 60 s (255 rondas, una cada 47 s), con 121.7 GB entregados al almacén durante la carga y, probablemente, cerca de 1 TB escrito en disco por su causa. El tiempo de reparar tras matar el proceso lo da b).
+
+**Frente a la primera a)** (`t10-a`, el mismo código salvo el arreglo):
+- carga, CPU y volcado coinciden: 830 frente a 829 por segundo, 7.06 frente a 7.08 ms y 121.3 frente a 121.7 GB;
+- el heap asentado baja de 4 084.7 a 3 938.6 MB, y la huella máxima de 15.45 a 14.62 GB. *Mío:* el heap de `t10-a` se tomó probablemente con la segunda pasada ya en marcha; la diferencia de huella no la sé explicar.
+
+Resultados en `testdata/bench/memedges/10m/t10-a2/`, sin perfiles ni la muestra de `sample`.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
