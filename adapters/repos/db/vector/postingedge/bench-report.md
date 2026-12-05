@@ -2550,6 +2550,25 @@ Un insert cambia unos 180 B de aristas y hoy hace reescribir, antes o después, 
 
 Resultados en `testdata/bench/memedges/10m/t10-b/`, con `result-part1.json` y `rusage-part1.txt` del proceso matado; sin perfiles ni las muestras de `sample`.
 
+### El arreglo de la pasada doble en las ramas de PR: verificado y subido (de 10:03 a 10:25; escrito a las 10:27)
+
+**Las cuatro ramas pasan la verificación y están subidas,** con un push normal, a las 10:25. Corrió en el hueco tras b), una rama tras otra, con la máquina libre.
+
+| rama | commit | el test sin el arreglo | el test con el arreglo, `-race` | el paquete, `-race` | golangci y goroutines |
+|---|---|---|---|---|---|
+| m2 | `904e6e1ecd` | falla | pasa | pasa, 139.1 s | 0 avisos; pasa |
+| integration | `d2f2d1c104` | falla | pasa | pasa, 289.3 s | 0 avisos; pasa |
+| backup | `033689bdf6` | falla | pasa | pasa, 335.7 s | 0 avisos; pasa |
+| none-direct | `44d9e7c0f6` | falla | pasa | pasa, 342.0 s | 0 avisos; pasa |
+
+- **Cómo falla sin el arreglo, igual en las cuatro:** en los dos casos del test (espera el bucle de fondo, o espera quien asienta) se hace una pasada de más. La generación queda en 3 donde se esperaba 2, con los ficheros `slots-3.u32` y `vectors-3.f32`.
+- **«Sin el arreglo»** es el `persistent_maintenance.go` del commit anterior de cada rama (`771c5546e0`, `35a9a30b2d`, `6214ac374c`, `c5da437185`), puesto con `-overlay` sin tocar el árbol.
+- **En backup,** la resolución del conflicto pasa su paquete entero, con los tests del backup.
+- **Lo que no he mirado:** el CI de los PR, que arranca con el push. No tienen Auto-fix. Lo miro cuando acabe `t10-a3`.
+- La base congelada de las medidas sigue en `771c5546e0`, las ramas de Rodrigo no se han tocado, y los commits de byposting (`e0e49777a4`, `c2751f4b61`) siguen en local.
+
+Guion: `pe-work/scratch/memedges-diag/verify-layout-once.sh`; sus registros, en `memedges-diag/layout-once/`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
