@@ -3368,7 +3368,7 @@ Antes, cada una a 100 000 con la invocación exacta.
 
 **El defecto del posting retirado, en tres líneas:**
 - **Qué falla:** el índice da por bueno lo que devuelve su grafo de centroides. Si devuelve un posting ya retirado por un split, el insert falla con «the centroid graph returned posting N, which is not live», y en filas falla además la consulta, sobre la fila de un posting sin miembros.
-- **Cuándo:** cuando el grafo (HNSW) devuelve un nodo borrado, que es el bug de HNSW de abajo: tras una limpieza de lápidas durante la que cambió su punto de entrada. Un split hace las dos cosas que lo cambian. Lo vi una vez en cuatro cargas de 10M, a los 4.18 millones; a 1M, nunca.
+- **Cuándo:** cuando el grafo (HNSW) devuelve un nodo borrado, que es el bug de HNSW de abajo: tras una limpieza de lápidas durante la que cambió su punto de entrada, y con los centroides en códigos, que es el modo por defecto. Un split hace las dos cosas que cambian el punto de entrada. Lo vi una vez en cuatro cargas de 10M, a los 4.18 millones; a 1M, nunca.
 - **Impacto:** desde ese momento falla todo insert y toda consulta que pase por ese posting, hasta reconstruir el grafo, porque nada quita el enlace. El arreglo lo deja fuera, pide más al grafo si hace falta y lo cuenta.
 
 **Lo hecho, en local, una rama tras otra como siempre** (m2, y de ahí por fusión a integration, y de integration a backup y a none-direct):
@@ -3393,6 +3393,54 @@ Antes, cada una a 100 000 con la invocación exacta.
    - Está fijado con un test rojo en una rama local aparte, `local/m2-batch-panic-held` (`493c77c879`, sobre la cabeza local de m2), **sin compilar todavía.** No está en las ramas de PR: les pondría el CI en rojo.
    - **El arreglo que propongo:** que aplicar un lote suelte el índice y lo deje parado también si entra en pánico, y que los lotes despierten a quien espera con ese error. Toca el código de concurrencia de los lotes; **no lo llevo a las ramas de PR sin que el usuario lo diga.**
    - Se compila y se corre al acabar d); si no falla como espero, lo digo.
+
+### HNSW, el id borrado: desde cuándo, qué hace un shard, la limpieza reanudable y el arreglo (punto 2; escrito a las 21:43, sin compilar nada)
+
+**Lo investigó un subagente que solo leyó** (código, historia de git y el PR en GitHub) y escribió el arreglo sin compilarlo. De lo que sigue he comprobado yo: los commits y las etiquetas, el PR, el camino de la búsqueda cuando no se puede leer el vector, lo que sirve posting-edge a su grafo, y los tres diffs del arreglo. **Lo demás es su lectura, y lo marco.**
+
+**Una corrección a lo que escribí a las 17:03: «nada lo repara después» vale solo si el vector del id borrado se sigue sirviendo.**
+- En un shard no se sirve: leer el vector de un objeto borrado falla (`shard_read.go:521`), y la búsqueda, ante ese fallo, **le vuelve a poner la lápida al id y lo salta** (`search.go:736`, `handleDeletedNode`). El ciclo siguiente reasigna al antiguo punto de entrada, que ya no lo es, y vuelve a quitar el nodo.
+- **En posting-edge sí se sirve, y por eso lo vimos:** con los centroides en códigos (el modo por defecto desde el 26 de noviembre), el grafo recupera el centroide del fichero de centroides, que conserva el de un posting retirado. Sin códigos, el índice ya contesta «no encontrado» para un posting retirado y el grafo se cura solo.
+- El test rojo `9e14ec68cd` reproduce el caso servido: su proveedor de vectores sigue dando el del id borrado.
+
+**Desde qué versión.**
+- **El lado de la limpieza: desde v1.24.2.** Lo introdujo `53390dae33` (6 de marzo de 2024, PR #4411, «Fix panics during highly concurrent tombstone cleanup»): el barrido se salta el nodo que es punto de entrada y lo reasigna aparte al final. Antes el barrido reasignaba el punto de entrada en su sitio.
+- **El lado de la búsqueda: desde siempre.** Que la capa 0 mire solo la lápida antes de dar un resultado es de `e7e49b8ad8` (2020, 0.22.16).
+- **Todas las ramas estables de v1.24 a v1.41 lo tienen** (*lectura del subagente*, rama por rama).
+- **Por qué existía el salto** (*lectura del subagente*; he comprobado que hoy la reasignación recibe un punto de entrada ficticio): en marzo de 2024 reasignar un nodo buscaba desde el punto de entrada y tenía un caso aparte para el propio punto de entrada, que era el que entraba en pánico. Desde `b39a708a1c` (v1.24.15) la reasignación parte de los enlaces del propio nodo. **El salto ya no protege nada.**
+
+**Qué hace un shard cuando la búsqueda devuelve un id borrado.**
+- **En `main`, normalmente no llega a devolverlo:** el vector no se puede leer, el id recupera su lápida y se salta. El efecto es pasajero: una lectura fallida del objeto cada vez que una búsqueda pasa por el enlace, hasta el ciclo siguiente. **Nada visible.**
+- **Si el vector se sigue sirviendo** (*lectura del subagente*, con sus referencias): en nearVector y nearObject, en híbrida, con varios vectores objetivo y en geo, el shard no encuentra el objeto de ese doc id y lo quita sin error: **un resultado de menos.** Con filtro, el id borrado no suele estar en la lista permitida: nada visible. En una agregación, las cuentas salen bien y con límite de objetos hay uno de menos.
+- **Un objeto actualizado es el mismo caso:** recibe un doc id nuevo y el viejo se borra.
+- **Los doc ids no se reutilizan en `main`.** Si se reutilizaran (PR #13036, abierto), un enlace colgante devolvería otro objeto: es lo que hay que mirar antes de que entre.
+- **HFresh:** su grafo de centroides contesta «no encontrado» para un centroide retirado, así que se cura como un shard.
+
+**Con la limpieza reanudable.**
+- **Es el PR #11680, «Resumable HNSW Tombstone Cleanup»,** abierto contra `stable/v1.37`. No está en `main`.
+- **En `main`, una limpieza interrumpida no añade ningún caso** (*lectura del subagente*): interrumpida antes de quitar nodos no quita nada, y el ciclo siguiente barre otra vez todos los nodos, también un antiguo punto de entrada.
+- **En el PR el defecto está igual, y dura más** (*lectura del subagente; no he leído ese código*): su barrido copia el salto y da por hecho al punto de entrada saltado, y la reasignación del final vuelve a leer quién es. Entre la interrupción y el final del ciclo reanudado pueden pasar horas, y cualquier cambio del punto de entrada en ese tiempo deja al antiguo sin reasignar.
+- **Y ve un hueco propio del PR:** el punto de control se sincroniza a disco y el registro de commits no se vacía antes, así que tras una caída el punto de control puede ir por delante de las reasignaciones registradas. No está fijado con test: ese código no está en la rama.
+
+**El arreglo, en la rama local `fix/hnsw-cleanup-returns-removed-node`, después del test rojo. Sin compilar; nada subido.**
+
+| commit | qué |
+|---|---|
+| `9e14ec68cd` | el test rojo de antes |
+| `97bf7563a4` | más tests rojos: el punto de entrada cambia dos veces; 4 trabajadores; se borra el punto de entrada y entra otro por encima; un ciclo posterior; un nodo quitado plantado a mano, por cada entrada de búsqueda (sin filtro, por distancia, con filtro en sus tres estrategias, comprimido); y que la limpieza no conserve ni cree enlaces a nodos quitados |
+| `99928811bc` | **A, la limpieza:** el barrido reasigna el punto de entrada como a cualquier nodo, sin saltárselo, y desaparece la reasignación aparte del final |
+| `962c1ec88e` | **B, la búsqueda:** un resultado cuyo nodo ya no existe se salta y recupera su lápida, en todas las capas. Protege a los índices que ya tienen enlaces colgantes en su registro de commits |
+| `a6c2e5b15e` | **C, la reasignación:** al reasignar un nodo no se conserva un enlace a un nodo que ya no existe, ni se toma uno como candidato |
+
+- **A es más simple que lo que yo proponía** (recordar los nodos saltados): quita el salto. Depende de que el salto ya no proteja nada; lo dirán los tests de la limpieza con concurrencia alta, que son los del PR #4411.
+- **B cuesta un cerrojo de lectura del nodo por cada resultado, en el camino caliente de toda búsqueda. Sin medir.** Si pesa, hay una variante más barata: comprobarlo solo en los k resultados finales y en los vecinos que elige un insert.
+- **B y C vuelven a poner una lápida a un id sin nodo.** Con doc ids reutilizados (#13036) eso borraría del índice al objeto nuevo; ya pasa hoy en el camino del vector no encontrado.
+- **Multi-vector y muvera** comparten el código y no tienen fila en los tests.
+- **Al acabar d):** compilar, ver que cada test rojo falla sin su arreglo y pasa con él, el paquete con `-race` y los linters. Lo que no salga como está escrito aquí, lo digo.
+
+**Para posting-edge** (*mío*): el arreglo de las ramas de PR (`nearestLive`) basta. Se puede además contestar «no encontrado» al grafo por un posting retirado también con códigos, como ya se hace sin ellos, y el grafo se curaría solo; no lo he hecho.
+
+**Otras sospechas que deja la lectura, sin test** (*del subagente*): una inversión de orden de cerrojos entre la reasignación del final y `resetIfOnlyNode` (A la quita); `selectNeighborsHeuristic` devuelve sin filtrar cuando hay menos candidatos que el máximo, y con compresión conserva un candidato cuyo vector no se pudo leer; bajo presión de memoria un fallo de caché devuelve un error que no es «no encontrado» y falla la búsqueda entera; y `WithError` en tres sitios fuera del diff.
 
 ### Los dos experimentos de la búsqueda del insert (punto 4; pre-registro, escrito a las 21:40, antes de escribir su código)
 
