@@ -422,13 +422,6 @@ func (p *Provider) getGenericArgument(name, className string,
 	return modulecomponents.GetGenericArgument(name, className, argumentType, nearTextTransformer)
 }
 
-func (p *Provider) getGenericAdditionalProperty(name string, class *models.Class) *modulecapabilities.AdditionalProperty {
-	if p.hasMultipleVectorizersConfig(class) {
-		return modulecomponents.GetGenericAdditionalProperty(name, class.Class)
-	}
-	return nil
-}
-
 // GetArguments provides GraphQL Get arguments
 func (p *Provider) GetArguments(class *models.Class) map[string]*graphql.ArgumentConfig {
 	arguments := map[string]*graphql.ArgumentConfig{}
@@ -612,15 +605,7 @@ func (p *Provider) GetAdditionalFields(class *models.Class) map[string]*graphql.
 			if arg, ok := module.(modulecapabilities.AdditionalProperties); ok {
 				for name, additionalProperty := range arg.AdditionalProperties() {
 					if additionalProperty.GraphQLFieldFunction != nil {
-						if genericAdditionalProperty := p.getGenericAdditionalProperty(name, class); genericAdditionalProperty != nil {
-							if genericAdditionalProperty.GraphQLFieldFunction != nil {
-								if _, ok := additionalProperties[name]; !ok {
-									additionalProperties[name] = genericAdditionalProperty.GraphQLFieldFunction(class.Class)
-								}
-							}
-						} else {
-							additionalProperties[name] = additionalProperty.GraphQLFieldFunction(class.Class)
-						}
+						additionalProperties[name] = additionalProperty.GraphQLFieldFunction(class.Class)
 					}
 				}
 			}

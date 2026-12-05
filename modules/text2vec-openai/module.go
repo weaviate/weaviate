@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-openai/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-openai/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -50,13 +49,12 @@ func New() *OpenAIModule {
 }
 
 type OpenAIModule struct {
-	vectorizer                   text2vecbase.TextVectorizerBatch[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *OpenAIModule) Name() string {
@@ -74,10 +72,6 @@ func (m *OpenAIModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -120,11 +114,6 @@ func (m *OpenAIModule) initVectorizer(ctx context.Context, timeout time.Duration
 	return nil
 }
 
-func (m *OpenAIModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *OpenAIModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -142,10 +131,6 @@ func (m *OpenAIModule) VectorizeBatch(ctx context.Context, objs []*models.Object
 
 func (m *OpenAIModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *OpenAIModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *OpenAIModule) VectorizeInput(ctx context.Context,

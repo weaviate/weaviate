@@ -23,7 +23,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-weaviate/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-weaviate/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/clients/weaviateembed"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
@@ -41,13 +40,12 @@ var batchSettings = batch.Settings{
 }
 
 type WeaviateEmbedModule struct {
-	vectorizer                   text2vecbase.TextVectorizerBatch[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func New() *WeaviateEmbedModule {
@@ -70,10 +68,6 @@ func (m *WeaviateEmbedModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -111,11 +105,6 @@ func (m *WeaviateEmbedModule) initVectorizer(ctx context.Context, timeout time.D
 	return nil
 }
 
-func (m *WeaviateEmbedModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *WeaviateEmbedModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -140,10 +129,6 @@ func (m *WeaviateEmbedModule) VectorizeInput(ctx context.Context,
 	input string, cfg moduletools.ClassConfig,
 ) ([]float32, error) {
 	return m.vectorizer.Texts(ctx, []string{input}, cfg)
-}
-
-func (m *WeaviateEmbedModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *WeaviateEmbedModule) MigrateProperties() []modulecapabilities.MigrateProperty {

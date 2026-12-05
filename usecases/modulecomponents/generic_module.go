@@ -79,16 +79,6 @@ func getGenericArgument(arg modulecapabilities.GraphQLArgument,
 	}
 }
 
-func GetGenericAdditionalProperty(name, className string) *modulecapabilities.AdditionalProperty {
-	switch name {
-	case additional.PropertyFeatureProjection:
-		fp := additional.NewText2VecProvider().AdditionalProperties()[additional.PropertyFeatureProjection]
-		return &fp
-	default:
-		return nil
-	}
-}
-
 func GetGenericGenerateProperty(
 	className string,
 	additionalGenerativeParameters map[string]modulecapabilities.GenerativeProperty,

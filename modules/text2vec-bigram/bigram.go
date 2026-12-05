@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/arguments/nearText"
 	libvectorizer "github.com/weaviate/weaviate/usecases/vectorizer"
 )
@@ -36,13 +35,12 @@ func New() *BigramModule {
 }
 
 type BigramModule struct {
-	vectors                      map[string][]float32
-	GraphqlProvider              modulecapabilities.GraphQLArguments
-	Searcher                     modulecapabilities.Searcher[[]float32]
-	NearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	AdditionalPropertiesProvider modulecapabilities.AdditionalProperties
-	activeVectoriser             string
+	vectors             map[string][]float32
+	GraphqlProvider     modulecapabilities.GraphQLArguments
+	Searcher            modulecapabilities.Searcher[[]float32]
+	NearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
+	activeVectoriser    string
 }
 
 func (m *BigramModule) Arguments() map[string]modulecapabilities.GraphQLArgument {
@@ -101,10 +99,6 @@ func (m *BigramModule) VectorizeObject(ctx context.Context, obj *models.Object, 
 
 func (m *BigramModule) MetaInfo() (map[string]interface{}, error) {
 	return nil, nil
-}
-
-func (m *BigramModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return additional.NewText2VecProvider().AdditionalProperties()
 }
 
 func alphabetOrdinal(letter rune) int {

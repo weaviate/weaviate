@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-aws/clients"
 	"github.com/weaviate/weaviate/modules/text2vec-aws/vectorizer"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 )
@@ -36,14 +35,13 @@ func New() *AwsModule {
 }
 
 type AwsModule struct {
-	vectorizer                   text2vecbase.TextVectorizer[[]float32]
-	batchSimple                  *batch.BatchSimple[[]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizer[[]float32]
+	batchSimple         *batch.BatchSimple[[]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *AwsModule) Name() string {
@@ -61,10 +59,6 @@ func (m *AwsModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -117,11 +111,6 @@ func (m *AwsModule) getAWSSecretAccessKey() string {
 	return os.Getenv("AWS_SECRET_KEY")
 }
 
-func (m *AwsModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *AwsModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([]float32, models.AdditionalProperties, error) {
@@ -134,10 +123,6 @@ func (m *AwsModule) VectorizeBatch(ctx context.Context, objs []*models.Object, s
 
 func (m *AwsModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *AwsModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *AwsModule) VectorizableProperties(cfg moduletools.ClassConfig) (bool, []string, error) {

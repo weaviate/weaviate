@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2multivec-jinaai/clients"
 	"github.com/weaviate/weaviate/modules/text2multivec-jinaai/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/batch"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/text2vecbase"
 )
@@ -53,13 +52,12 @@ func New() *JinaAIModule {
 type JinaAIModule struct {
 	// This needs to be changed to [][]float32 but it can't be done right now bc this interface type change
 	// is not possible now with the current implementation. Will change that later in next PR's
-	vectorizer                   text2vecbase.TextVectorizerBatch[[][]float32]
-	metaProvider                 text2vecbase.MetaProvider
-	graphqlProvider              modulecapabilities.GraphQLArguments
-	searcher                     modulecapabilities.Searcher[[][]float32]
-	nearTextTransformer          modulecapabilities.TextTransform
-	logger                       logrus.FieldLogger
-	additionalPropertiesProvider modulecapabilities.AdditionalProperties
+	vectorizer          text2vecbase.TextVectorizerBatch[[][]float32]
+	metaProvider        text2vecbase.MetaProvider
+	graphqlProvider     modulecapabilities.GraphQLArguments
+	searcher            modulecapabilities.Searcher[[][]float32]
+	nearTextTransformer modulecapabilities.TextTransform
+	logger              logrus.FieldLogger
 }
 
 func (m *JinaAIModule) Name() string {
@@ -81,10 +79,6 @@ func (m *JinaAIModule) Init(ctx context.Context,
 
 	if err := m.initVectorizer(ctx, params.GetConfig().ModuleHttpClientTimeout, m.logger); err != nil {
 		return errors.Wrap(err, "init vectorizer")
-	}
-
-	if err := m.initAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init additional properties provider")
 	}
 
 	return nil
@@ -124,11 +118,6 @@ func (m *JinaAIModule) initVectorizer(ctx context.Context, timeout time.Duration
 	return nil
 }
 
-func (m *JinaAIModule) initAdditionalPropertiesProvider() error {
-	m.additionalPropertiesProvider = additional.NewText2VecProvider()
-	return nil
-}
-
 func (m *JinaAIModule) VectorizeObject(ctx context.Context,
 	obj *models.Object, cfg moduletools.ClassConfig,
 ) ([][]float32, models.AdditionalProperties, error) {
@@ -146,10 +135,6 @@ func (m *JinaAIModule) VectorizeBatch(ctx context.Context, objs []*models.Object
 
 func (m *JinaAIModule) MetaInfo() (map[string]interface{}, error) {
 	return m.metaProvider.MetaInfo()
-}
-
-func (m *JinaAIModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return m.additionalPropertiesProvider.AdditionalProperties()
 }
 
 func (m *JinaAIModule) VectorizeInput(ctx context.Context,
