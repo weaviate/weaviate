@@ -93,6 +93,13 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	// starts until the switch is done (checkpointOf): the switch takes the
 	// files of the log away, and a checkpoint that got its name while it did
 	// would be left behind.
+	p.mu.RLock()
+	logged := p.g
+	p.mu.RUnlock()
+	if logged != nil {
+		logged.ckptMu.Lock()
+		defer logged.ckptMu.Unlock()
+	}
 
 	b := &p.batches
 	b.mu.Lock()
@@ -115,6 +122,9 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	p.mu.RUnlock()
 	if refused != nil {
 		return stats, refused
+	}
+	if g != logged {
+		return stats, errors.Wrap(errSwitchRefused, "it is not the index it was when the switch started")
 	}
 	g.dumpMu.Lock()
 	defer g.dumpMu.Unlock()

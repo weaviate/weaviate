@@ -366,7 +366,10 @@ func decodeEdgeOps(payload []byte, visit func(kind int, docID uint32, at int, ed
 // go and did not reach the disk, is not taken for it, and neither is what
 // follows it.
 func edgeFrameSum(gen int, first bool, tail uint32, payload []byte) uint32 {
-	return crc32.ChecksumIEEE(payload)
+	if first {
+		tail = uint32(gen)
+	}
+	return crc32.Update(tail, crc32.IEEETable, payload)
 }
 
 // elogFlush appends the changes of the step that ends to the log, as one
@@ -464,7 +467,7 @@ func (g *growIndex) elogAttach() error {
 	cursor := g.dumpDists.Cursor()
 	key, _ := cursor.First()
 	cursor.Close()
-	_ = key
+	g.mem.noGone = key == nil
 	if state.Checkpoint > 0 {
 		g.elogRowsStale()
 		g.elogSweep()
@@ -811,6 +814,13 @@ func (g *growIndex) checkpoint(ctx context.Context, l *edgeLog, shared, exclusiv
 	if err := locked(exclusive, func() error {
 		return g.elogPublish(gen, size, blocks, lists, time.Since(clock), lockTime)
 	}); err != nil {
+		var step edgeLogStepError
+		if !errors.As(err, &step) {
+			// No meta has it and none will: the index is no longer this one,
+			// or keeps no log. Whoever took the files of the log away may
+			// have listed them before this one had its name.
+			_ = os.Remove(path)
+		}
 		return err
 	}
 	l.died("checkpoint published", int(blocks))
@@ -937,7 +947,7 @@ func readEdgeLog(path string, gen int, bytes int64, tail uint32, visit func(offs
 			return false, nil
 		}
 		length := int64(binary.LittleEndian.Uint32(head[:]))
-		if length > edgeFrameLimit || offset+8+length > bytes {
+		if length == 0 || length > edgeFrameLimit || offset+8+length > bytes {
 			return false, nil
 		}
 		payload = resized(payload, int(length))
@@ -953,7 +963,7 @@ func readEdgeLog(path string, gen int, bytes int64, tail uint32, visit func(offs
 		}
 		offset += 8 + length
 	}
-	return true, nil
+	return sum == tail, nil
 }
 
 // loadEdgeLog fills the blocks of an index in memory laid out by posting, as

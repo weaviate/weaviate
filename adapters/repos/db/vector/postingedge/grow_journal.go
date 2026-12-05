@@ -651,11 +651,27 @@ func (g *growIndex) step(write func() error) (err error) {
 	if j == nil {
 		return write()
 	}
+	if j.broken != nil {
+		return j.broken
+	}
 	if j.depth == 0 && !g.sharedWrite {
 		j.readBack = true
 	}
 	j.depth++
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		j.depth, j.readBack = 0, false
+		j.reset()
+		g.elogDiscard()
+		if j.broken == nil {
+			j.broken = errors.New("a write of the index panicked: nothing is written to it from here on")
+		}
+	}()
 	err = write()
+	returned = true
 	j.depth--
 	if j.depth > 0 {
 		return err
