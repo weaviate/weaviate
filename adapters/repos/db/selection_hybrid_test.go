@@ -266,3 +266,100 @@ func TestDiversifyResultsUnnormalizedCosineSmallNorm(t *testing.T) {
 	assert.Equal(t, strfmtUUID(0), out[0].ID)
 	assert.Equal(t, strfmtUUID(3), out[1].ID, "expected diverse candidate, got %v", ids(out))
 }
+
+func TestDiversifyResultsMinDistance(t *testing.T) {
+	ctx := context.Background()
+	prov := distancer.NewCosineDistanceProvider()
+
+	// The three cluster-A vectors are within 0.001 cosine distance of each other.
+	clusterA1 := []float32{1, 0, 0}
+	clusterA2 := []float32{0.99, 0.01, 0}
+	clusterA3 := []float32{0.98, 0.02, 0}
+	clusterB := []float32{0, 0, 1}
+	clusterC := []float32{0, 1, 0}
+
+	tests := []struct {
+		name        string
+		vecs        [][]float32
+		limit       uint32
+		balance     float32
+		minDistance float32
+		want        []int
+	}{
+		{
+			name: "zero keeps the full-length output",
+			vecs: [][]float32{clusterA1, clusterA2, clusterA3, clusterB}, limit: 2, balance: 1,
+			want: []int{0, 1, 2, 3},
+		},
+		{
+			name: "short page is not backfilled with the dropped results",
+			vecs: [][]float32{clusterA1, clusterA2, clusterA3, clusterB}, limit: 3, balance: 1, minDistance: 0.01,
+			want: []int{0, 3},
+		},
+		{
+			name: "page is filled from deeper in the window",
+			vecs: [][]float32{clusterA1, clusterA2, clusterA3, clusterB, clusterC}, limit: 3, balance: 1, minDistance: 0.01,
+			want: []int{0, 3, 4},
+		},
+		{
+			name: "full page drops the tail past the page",
+			vecs: [][]float32{clusterA1, clusterB, clusterC, clusterA2}, limit: 2, balance: 1, minDistance: 0.01,
+			want: []int{0, 1},
+		},
+		{
+			name: "window of near results returns one",
+			vecs: [][]float32{clusterA1, clusterA2, clusterA3}, limit: 3, balance: 0, minDistance: 0.01,
+			want: []int{0},
+		},
+		{
+			name: "limit above the window size",
+			vecs: [][]float32{clusterA1, clusterA2, clusterB}, limit: 10, balance: 1, minDistance: 0.01,
+			want: []int{0, 2},
+		},
+		{
+			name: "vectorless result inside the page keeps its slot",
+			vecs: [][]float32{clusterA1, nil, clusterA2, clusterB}, limit: 3, balance: 1, minDistance: 0.01,
+			want: []int{0, 1, 3},
+		},
+		{
+			name: "vectorless result past the page is not pulled in",
+			vecs: [][]float32{clusterA1, clusterA2, clusterA3, nil}, limit: 3, balance: 1, minDistance: 0.01,
+			want: []int{0},
+		},
+		{
+			name: "all vectorless keeps fused order",
+			vecs: [][]float32{nil, nil, nil}, limit: 2, balance: 1, minDistance: 0.01,
+			want: []int{0, 1, 2},
+		},
+	}
+	for _, tt := range tests {
+		for _, targetVector := range []string{"", "my_vec"} {
+			t.Run(tt.name+" target="+targetVector, func(t *testing.T) {
+				sel := mmrSelection(tt.limit, tt.balance)
+				sel.MMR.MinDistance = tt.minDistance
+				out, err := diversifyResults(ctx, sel, targetVector, prov, resultsFromVecs(targetVector, tt.vecs), false)
+				require.NoError(t, err)
+
+				want := make([]string, len(tt.want))
+				for i, id := range tt.want {
+					want[i] = string(strfmtUUID(id))
+				}
+				assert.Equal(t, want, ids(out))
+			})
+		}
+	}
+}
+
+func TestDiversifyResultsMinDistanceFromDist(t *testing.T) {
+	prov := distancer.NewL2SquaredProvider()
+	results := []search.Result{
+		resultFromVecDist(0, []float32{0, 0}, 0.1),
+		resultFromVecDist(1, []float32{0.1, 0}, 0.2),
+		resultFromVecDist(2, []float32{5, 0}, 0.3),
+	}
+	sel := mmrSelection(3, 1)
+	sel.MMR.MinDistance = 0.05
+	out, err := diversifyResults(context.Background(), sel, "", prov, results, true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{string(strfmtUUID(0)), string(strfmtUUID(2))}, ids(out))
+}
