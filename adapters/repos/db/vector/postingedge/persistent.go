@@ -432,6 +432,12 @@ type PersistentConfig struct {
 	// the index held once (growOpen.edgeLogHold): the tests that change the
 	// index between two postings of a checkpoint set it to 1.
 	edgeLogHold int
+	// edgeLogFloor is the least log a checkpoint of the lists is written for,
+	// edgeLogFloor if 0, and edgeLogCheckEvery how often whoever writes them
+	// in the background looks, dumpCheckEvery if 0: for the tests, which have
+	// neither a megabyte of log nor a second to wait.
+	edgeLogFloor      int64
+	edgeLogCheckEvery time.Duration
 	// edgeLogCrash, in the tests, is called at every point a process can die
 	// at while it writes to the log of the lists or one of its checkpoints,
 	// with how many blocks the checkpoint has written where that is the point
@@ -701,6 +707,7 @@ func (p *Persistent) growOpen() growOpen {
 		memPages:      p.cfg.memPages,
 		edgeLog:       !p.cfg.rowDump,
 		edgeLogHold:   p.cfg.edgeLogHold,
+		edgeLogFloor:  p.cfg.edgeLogFloor,
 		edgeLogCrash:  p.cfg.edgeLogCrash,
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),

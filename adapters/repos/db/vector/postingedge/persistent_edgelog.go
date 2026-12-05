@@ -114,7 +114,11 @@ func (p *Persistent) startCheckpoints(ctx context.Context) (wait func()) {
 	done := make(chan struct{})
 	enterrors.GoWrapper(func() {
 		defer close(done)
-		tick := time.NewTicker(dumpCheckEvery)
+		every := dumpCheckEvery
+		if p.cfg.edgeLogCheckEvery > 0 {
+			every = p.cfg.edgeLogCheckEvery
+		}
+		tick := time.NewTicker(every)
 		defer tick.Stop()
 		var failedAt time.Time
 		for {

@@ -289,7 +289,7 @@ func TestPersistentDumpNextToEverything(t *testing.T) {
 	ctx := persistentCtx()
 	const total = persistentBase + 400
 	f := memFixture(t, total, func(cfg *PersistentConfig) {
-		cfg.noBackground = false
+		cfg.noBackground, cfg.rowDump = false, true
 		cfg.dumpEvery = 5 * time.Millisecond
 	})
 	f.add(t, 0, persistentBase)

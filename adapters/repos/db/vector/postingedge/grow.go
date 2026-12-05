@@ -504,11 +504,13 @@ type growIndex struct {
 	// elog is the log of the lists of an index in memory laid out by posting
 	// that keeps one (grow_edgelog.go), nil otherwise. elogWanted tells that
 	// the index was opened to keep it, elogHold how many postings one of its
-	// checkpoints reads with the index held once, and elogCrash is of the
-	// tests. ckptMu is for one checkpoint at a time.
+	// checkpoints reads with the index held once, elogFloor the least log one
+	// is due for, and elogCrash is of the tests. ckptMu is for one checkpoint
+	// at a time.
 	elog       *edgeLog
 	elogWanted bool
 	elogHold   int
+	elogFloor  int64
 	elogCrash  func(point string, n int)
 	ckptMu     sync.Mutex
 	// retiredEntries counts the postings the centroid graph returned that the
@@ -1023,9 +1025,11 @@ type growOpen struct {
 	// changes to its lists, with checkpoints (grow_edgelog.go), where it
 	// otherwise dumps them to the rows of its store (grow_dump.go).
 	// edgeLogHold is how many postings a checkpoint reads with the index held
-	// once, edgeLogHold if 0, and edgeLogCrash is of the tests.
+	// once, edgeLogHold if 0, edgeLogFloor the least log a checkpoint is due
+	// for, edgeLogFloor if 0, and edgeLogCrash is of the tests.
 	edgeLog      bool
 	edgeLogHold  int
+	edgeLogFloor int64
 	edgeLogCrash func(point string, n int)
 }
 
@@ -1526,7 +1530,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
 		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
-		elogWanted: opts.edgeLog, elogHold: opts.edgeLogHold, elogCrash: opts.edgeLogCrash,
+		elogWanted: opts.edgeLog, elogHold: opts.edgeLogHold, elogFloor: opts.edgeLogFloor, elogCrash: opts.edgeLogCrash,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
 		return nil, errors.Wrap(err, "parse the meta")

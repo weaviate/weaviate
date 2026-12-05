@@ -411,8 +411,12 @@ func (g *growIndex) elogDue() bool {
 	if g.elog == nil {
 		return false
 	}
+	floor := g.elogFloor
+	if floor <= 0 {
+		floor = edgeLogFloor
+	}
 	state := &g.meta.EdgeLog
-	return state.since() >= max(state.CheckpointBytes, edgeLogFloor)
+	return state.since() >= max(state.CheckpointBytes, floor)
 }
 
 // elogOpen gives an index that opened from its checkpoint and its log

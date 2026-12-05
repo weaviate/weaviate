@@ -91,6 +91,7 @@ func (f *persistentFixture) openedFrom(t *testing.T, root string) *persistentFix
 	}
 	c.cfg.RootPath = root
 	c.cfg.switchHook = nil
+	c.cfg.edgeLogCrash = nil
 	c.open(t)
 	t.Cleanup(func() {
 		if c.index != nil {

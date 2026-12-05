@@ -137,25 +137,6 @@ func (f *persistentFixture) edgeLogFiles(t *testing.T) []string {
 	return names
 }
 
-// openedFrom opens a copy of the files of an index that was taken at root, as
-// crashed does of the files as they are now.
-func (f *persistentFixture) openedFrom(t *testing.T, root string) *persistentFixture {
-	t.Helper()
-	c := &persistentFixture{
-		root: root, cfg: f.cfg, uc: f.uc, vectors: f.vectors, normalized: f.normalized, queries: f.queries,
-		provider: f.provider,
-	}
-	c.cfg.RootPath = root
-	c.cfg.edgeLogCrash = nil
-	c.open(t)
-	t.Cleanup(func() {
-		if c.index != nil {
-			c.close(t)
-		}
-	})
-	return c
-}
-
 // Killed, with nothing flushed and nothing closed: the index that opens from
 // the files as the process left them is the one it was after its last
 // insert. Every list comes from the checkpoint and the log, in the order they
@@ -629,5 +610,177 @@ func TestPersistentEdgeLogCheckpointsNextToCallers(t *testing.T) {
 	require.EqualValues(t, checkpoints.Load()+1, stats.Checkpoints)
 
 	c := f.crashed(t)
+	c.edgeLogSame(t, "after the kill", view, ids, dists)
+}
+
+// A log or a checkpoint that is not whole when the index opens: the end of
+// the log that the system had not written yet when the machine went down, a
+// file that is gone, a byte that changed. Nothing of it is trusted. The index
+// opens all the same, with every list repaired with the search of the insert
+// and every vector covered, leaves no file of the log it could not read,
+// starts its log again with a checkpoint, and a kill after that loses
+// nothing.
+func TestPersistentEdgeLogDamaged(t *testing.T) {
+	t.Parallel()
+	cut := func(t *testing.T, path string) {
+		t.Helper()
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Greater(t, info.Size(), int64(64), "%s holds something to cut", path)
+		require.NoError(t, os.Truncate(path, info.Size()/2))
+	}
+	flip := func(t *testing.T, path string) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Greater(t, len(data), 64, "%s holds something to change", path)
+		data[len(data)/2] ^= 0x40
+		require.NoError(t, os.WriteFile(path, data, 0o644))
+	}
+	gone := func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.Remove(path))
+	}
+	tests := []struct {
+		name string
+		// ending is that of the file that is damaged, and damage what is done
+		// to it.
+		ending string
+		damage func(t *testing.T, path string)
+	}{
+		{name: "the log cut short", ending: ".log", damage: cut},
+		{name: "a byte of the log changed", ending: ".log", damage: flip},
+		{name: "the log gone", ending: ".log", damage: gone},
+		{name: "the checkpoint cut short", ending: ".ckpt", damage: cut},
+		{name: "a byte of the checkpoint changed", ending: ".ckpt", damage: flip},
+		{name: "the checkpoint gone", ending: ".ckpt", damage: gone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := persistentCtx()
+			const total = persistentBase + 520
+			f := edgeLogFixture(t, total, nil)
+			f.add(t, 0, persistentBase+160)
+			require.NoError(t, f.index.checkpointNow(ctx))
+			edgeLogChurn(t, f, persistentBase+160, persistentBase+400, 5)
+			f.covered(t, "grown")
+			f.index.mu.RLock()
+			live := 0
+			for _, in := range f.index.g.live {
+				if in {
+					live++
+				}
+			}
+			f.index.mu.RUnlock()
+
+			root := t.TempDir()
+			require.NoError(t, os.CopyFS(root, os.DirFS(f.root)))
+			var paths []string
+			require.NoError(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !entry.IsDir() && strings.HasPrefix(entry.Name(), "edges-") && strings.HasSuffix(entry.Name(), tt.ending) {
+					paths = append(paths, path)
+				}
+				return nil
+			}))
+			require.Len(t, paths, 1, "the file to damage: %v", paths)
+			tt.damage(t, paths[0])
+
+			c := f.openedFrom(t, root)
+			_, load, _ := c.dumpState(t)
+			require.False(t, load.Valid, "the lists are read from a log that is not whole")
+			require.EqualValues(t, live, load.Repaired, "every vector is repaired with the search of the insert")
+			c.covered(t, "opened from what was left")
+			_, state, on := c.index.edgeLogCounts()
+			require.True(t, on, "the index keeps the log of its lists again")
+			require.Positive(t, state.Checkpoint, "the log starts again with a checkpoint")
+			files := c.edgeLogFiles(t)
+			require.Len(t, files, 2, "one checkpoint and one segment of the log, none of what could not be read: %v", files)
+			c.edgeLogNoRows(t, "opened from what was left")
+			found, _ := c.answersWithDists(t, 10)
+			for q := range found {
+				require.Len(t, found[q], 10, "the answers of query %d", q)
+			}
+
+			// It goes on, and a kill finds the log it started.
+			edgeLogChurn(t, c, persistentBase+400, total, 3)
+			view := c.healView(t)
+			ids, dists := c.answersWithDists(t, 10)
+			again := c.crashed(t)
+			again.edgeLogSame(t, "after a kill of the index that started its log again", view, ids, dists)
+		})
+	}
+}
+
+// The checkpoints the index writes in the background, when the log since the
+// last one is as long as it, next to everything: the inserts of several
+// callers, searches, removals and the cleanup that merges postings. The
+// index that settles is the one that opens after a close in order, and the
+// one that opens after a kill, with nothing repaired either time.
+func TestPersistentEdgeLogNextToEverything(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total = persistentBase + 400
+	f := memFixture(t, total, func(cfg *PersistentConfig) {
+		cfg.noBackground = false
+		// A checkpoint every few kilobytes of log, looked for every few
+		// milliseconds.
+		cfg.edgeLogFloor, cfg.edgeLogCheckEvery = 4<<10, 5*time.Millisecond
+	})
+	f.add(t, 0, persistentBase)
+	var searches atomic.Int64
+	errs, watched := f.addConcurrently(ctx, persistentBase, total, 4, 20, func(stop *atomic.Bool) error {
+		for !stop.Load() {
+			for _, query := range f.queries[:4] {
+				if _, _, err := f.index.SearchByVector(ctx, query, 10, nil); err != nil {
+					return err
+				}
+				searches.Add(1)
+			}
+			var gone []uint64
+			for id := uint64(searches.Load() % 7); id < persistentBase; id += 37 {
+				if f.index.ContainsDoc(id) {
+					gone = append(gone, id)
+				}
+			}
+			if err := f.index.Delete(gone...); err != nil {
+				return err
+			}
+			if err := f.index.clean(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.NoError(t, watched)
+	require.Positive(t, searches.Load())
+	require.NoError(t, f.index.Settle(ctx))
+	stats, _, on := f.index.edgeLogCounts()
+	require.True(t, on, "the index keeps the log of its lists")
+	// The first one is of the open.
+	require.Greater(t, stats.Checkpoints, int64(1), "checkpoints in the background")
+	f.covered(t, "grown")
+	view := f.healView(t)
+	ids, dists := f.answersWithDists(t, 10)
+
+	f.restart(t)
+	f.edgeLogSame(t, "closed in order and opened again", view, ids, dists)
+
+	// Killed: nobody writes to the files while they are copied, not whoever
+	// writes the checkpoints in the background either.
+	f.index.mu.RLock()
+	g := f.index.g
+	f.index.mu.RUnlock()
+	g.ckptMu.Lock()
+	f.index.writeMu.Lock()
+	c := f.crashed(t)
+	f.index.writeMu.Unlock()
+	g.ckptMu.Unlock()
 	c.edgeLogSame(t, "after the kill", view, ids, dists)
 }
