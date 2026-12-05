@@ -2362,6 +2362,13 @@ Lo que no es comparable sigue igual que en c): HFresh escribe sus vectores exact
 
 Resultados en `testdata/bench/memedges/10m/t10-a2/`, sin perfiles ni la muestra de `sample`.
 
+### Corrida b) de 10M: salida (anotado a las 06:27, antes de lanzarla)
+
+- **Sale a las 06:27,** con `run10m.sh t10-b kill postingedge-mem10m-c2751f4b61.test`. Según `run.log` salió a las 06:26:53; corregido a las 06:28. Es el binario arreglado de a): el primer proceso se mata con SIGKILL a los 5 000 000 de vectores, y el segundo abre, repara y sigue hasta 10M.
+- **Calculo 3.5–4.1 h** (*mío*): la carga de a) tardó 3.35 h; a eso se suman abrir y reparar (unos minutos), la pasada de `Settle` (7 min) y los puntos y el frío, sin B ni cambio. Acabaría entre las 10:00 y las 10:35. El marcador del guion dice 1.9–3.3 h, porque esa cifra va escrita en el guion.
+- **El disco:** quedan 93 GiB libres, frente a un pico de 69 GiB más 10.
+- La hora exacta de salida la da `run.log`; si no coincide, se corrige aquí.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
