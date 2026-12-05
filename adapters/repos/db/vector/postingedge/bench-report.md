@@ -3203,6 +3203,16 @@ Antes, cada una a 100 000 con la invocación exacta.
 
 **Duración y disco** (*mío*): de 3.0 a 3.6 h cada una. El pico de disco es el de a), 69 GiB, así que el guion exige 79 GiB libres.
 
+### Corrida d) de 10M, la base en filas con efConstruction 96: salida (`t10-d`; anotado a las 17:59, antes de lanzarla)
+
+- **Sale a las 17:59,** con `run10m.sh t10-d base`. La hora exacta la da `run.log`.
+- **El binario:** la base congelada (`771c5546e0`, sin tocar su árbol) con su arnés y, superpuestos al compilar, los tres ficheros del arreglo del posting retirado (*mío*, anotado a las 12:50). Compilado a las 17:56:58. He comprobado que esos tres ficheros solo difieren de los de la base en el arreglo. El binario sin el arreglo queda guardado como `postingedge-base-heap10m-nofix.test`.
+- **La prueba a 50 000** (`smoke-d`, invocación exacta) pasa: 784.4 inserts por segundo y 7.46 ms de CPU por vector a ese tamaño.
+- **El disco:** 94 GiB libres tras borrar la caché de compilación de Go (11 GB), frente a los 78 que exige el guion.
+- **Calculo de 6.5 a 8 h:** acabaría entre las 00:30 y las 02:00 del domingo.
+- **Después,** con la máquina libre: compilar el binario de 10M de la opción A, sus pruebas a 100 000, y `t10-e` y `t10-f`, una tras otra.
+- **Mientras corre** no se compila nada.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
