@@ -381,7 +381,7 @@ func mergeProps(previous *storobj.Object,
 		propParsed = append(propParsed, ref.To.SingleRef())
 		if prop, err := schema.GetPropertyByName(cls, ref.From.Property.String()); err == nil {
 			if prop.DisableDuplicatedReferences != nil && *prop.DisableDuplicatedReferences {
-				properties[propName] = dedupRefs(propParsed)
+				properties[propName] = objects.DedupReferences(propParsed)
 				continue
 			}
 		}
@@ -407,19 +407,6 @@ func mergeProps(previous *storobj.Object,
 	next.SetProperties(properties)
 
 	return next
-}
-
-func dedupRefs(refs models.MultipleRef) models.MultipleRef {
-	seen := make(map[string]struct{})
-	var deduped models.MultipleRef
-	for _, ref := range refs {
-		key := fmt.Sprintf("%s|%s", ref.Beacon, ref.Class)
-		if _, ok := seen[key]; !ok {
-			seen[key] = struct{}{}
-			deduped = append(deduped, ref)
-		}
-	}
-	return deduped
 }
 
 func vectorsAsMap(in models.Vectors) map[string][]float32 {

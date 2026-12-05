@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-openapi/strfmt"
 
@@ -164,8 +165,12 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 	cls, id := updates.Class, updates.ID
 	class := fetchedClass[cls].Class
 	primitive, refs := m.splitPrimitiveAndRefs(updates.Properties.(map[string]interface{}), cls, id)
+	vectorizeProps := primitive
+	if len(refs) > 0 {
+		vectorizeProps = mergedReferenceProps(class, prevObj.Properties, primitive, refs)
+	}
 	objWithVec, err := m.mergeObjectSchemaAndVectorize(ctx, prevObj.Properties,
-		primitive, prevObj.Vector, updates.Vector, prevObj.Vectors, updates.Vectors, updates.ID, tenant, class)
+		vectorizeProps, prevObj.Vector, updates.Vector, prevObj.Vectors, updates.Vectors, updates.ID, tenant, class)
 	if err != nil {
 		return &Error{"merge and vectorize", StatusInternalServerError, err}
 	}
@@ -214,6 +219,53 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 	}
 
 	return nil
+}
+
+// mergedReferenceProps returns primitive plus, for each property the patch's
+// refs touch, the list the stored object holds after the merge: the previous
+// references followed by the patch's, in the order the shard appends them.
+func mergedReferenceProps(class *models.Class, prevProps models.PropertySchema,
+	primitive map[string]interface{}, refs BatchReferences,
+) map[string]interface{} {
+	prev, _ := prevProps.(map[string]interface{})
+	lists := map[string]models.MultipleRef{}
+	for _, ref := range refs {
+		propName := ref.From.Property.String()
+		list, ok := lists[propName]
+		if !ok {
+			previous, _ := prev[propName].(models.MultipleRef)
+			list = slices.Clone(previous)
+		}
+		lists[propName] = append(list, ref.To.SingleRef())
+	}
+
+	out := make(map[string]interface{}, len(primitive)+len(lists))
+	for propName, value := range primitive {
+		out[propName] = value
+	}
+	for propName, list := range lists {
+		if prop, err := schema.GetPropertyByName(class, propName); err == nil &&
+			prop.DisableDuplicatedReferences != nil && *prop.DisableDuplicatedReferences {
+			list = DedupReferences(list)
+		}
+		out[propName] = list
+	}
+	return out
+}
+
+// DedupReferences drops repeated references, keeping the first occurrence of
+// each beacon and class pair.
+func DedupReferences(refs models.MultipleRef) models.MultipleRef {
+	seen := make(map[string]struct{})
+	var deduped models.MultipleRef
+	for _, ref := range refs {
+		key := fmt.Sprintf("%s|%s", ref.Beacon, ref.Class)
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			deduped = append(deduped, ref)
+		}
+	}
+	return deduped
 }
 
 func (m *Manager) validateInputs(updates *models.Object) error {
