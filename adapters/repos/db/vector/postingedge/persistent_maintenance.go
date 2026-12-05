@@ -183,13 +183,22 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 		}
 	}
 
+	// stillDue is asked again once the pass has its turn: whoever settles
+	// the index and what runs in the background may both find it due when
+	// the index comes to rest, and the one that waits for the other must not
+	// write every vector again once the first has. Nor does it start one
+	// while a backup holds the index, if one came to hold it meanwhile.
+	stillDue := func() bool {
+		due, _ := p.layoutDueLocked(atRest)
+		return due
+	}
 	p.mu.RLock()
 	due, slots := p.layoutDueLocked(atRest)
 	p.mu.RUnlock()
 	if !due {
 		return nil
 	}
-	if err := p.layOut(ctx); err != nil {
+	if err := p.layOutIf(ctx, stillDue); err != nil {
 		// A pass writes every vector again: one that failed is not tried
 		// again with every insert, but once the index has grown by a tenth
 		// more.
@@ -226,11 +235,19 @@ func (p *Persistent) layoutDueLocked(atRest bool) (bool, int64) {
 // came in since it started and swaps the files. If it fails, or the index is
 // shut down first, the index keeps the files it had.
 func (p *Persistent) layOut(ctx context.Context) error {
+	return p.layOutIf(ctx, nil)
+}
+
+// layOutIf is layOut for whoever found a pass due before it had its turn:
+// once it has it, due tells, under mu, whether the pass still is, and it
+// does not start if not. Another pass may have ended meanwhile. With a nil
+// due the pass always starts.
+func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	// One pass at a time: two would write the files of the same generation.
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
 	p.mu.RLock()
-	if p.closed || p.failed != nil || p.g == nil {
+	if p.closed || p.failed != nil || p.g == nil || (due != nil && !due()) {
 		p.mu.RUnlock()
 		return nil
 	}
