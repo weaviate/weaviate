@@ -928,6 +928,7 @@ func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 		principalNS   string
 		limit         int
 		existingCount int
+		leaderEmpty   bool
 		wantErr       bool
 	}{
 		{
@@ -951,6 +952,15 @@ func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 			existingCount: 0,
 			wantErr:       false,
 		},
+		{
+			// this node's schema lags the leader, e.g. right after a delete
+			name:          "full namespace locally with room on the leader succeeds",
+			principalNS:   "customer1",
+			limit:         1,
+			existingCount: 1,
+			leaderEmpty:   true,
+			wantErr:       false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -959,6 +969,15 @@ func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(tt.limit)
 
 			sm.On("CollectionsCount", tt.principalNS).Return(tt.existingCount)
+			if tt.existingCount >= tt.limit {
+				// the leader holds the same classes unless it already applied a delete;
+				// another namespace's class never counts
+				leader := models.Schema{Classes: []*models.Class{{Class: "other:Movies"}}}
+				if !tt.leaderEmpty {
+					leader.Classes = append(leader.Classes, &models.Class{Class: tt.principalNS + ":Existing"})
+				}
+				sm.On("QuerySchema").Return(leader, nil)
+			}
 			if !tt.wantErr {
 				sm.On("AddClass", mock.MatchedBy(func(c *models.Class) bool {
 					return c.Class == tt.principalNS+":Movies"
