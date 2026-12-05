@@ -63,6 +63,9 @@ type centroidIndex struct {
 	// a store the index does not own, which closes with the graph.
 	store  *lsmkv.Store
 	bucket string
+	// returned, in the tests, changes what the graph returned to nearest: a
+	// graph that returns a posting it was told to delete.
+	returned func(ids []uint64) []uint64
 }
 
 // appendVectors adds the centroids of new postings. Whoever calls it holds
@@ -245,6 +248,9 @@ func (c *centroidIndex) nearest(ctx context.Context, query []float32, limit int)
 	ids, _, err := c.graph.SearchByVector(ctx, query, limit, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "search centroid graph")
+	}
+	if c.returned != nil {
+		ids = c.returned(ids)
 	}
 	return ids, nil
 }

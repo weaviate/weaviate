@@ -329,8 +329,12 @@ type growStats struct {
 	Batches       int `json:"batches,omitempty"`
 	BatchInserts  int `json:"batchInserts,omitempty"`
 	PlansReassign int `json:"plansReassigned,omitempty"`
-	PlansStale    int `json:"plansWithStaleLists,omitempty"`
-	StaleLists    int `json:"staleLists,omitempty"`
+	// RetiredEntries counts the postings the centroid graph returned to a
+	// search or to an insert that the index had retired, and that were left
+	// out (centroidIndex.nearestLive).
+	RetiredEntries int64 `json:"retiredEntries,omitempty"`
+	PlansStale     int   `json:"plansWithStaleLists,omitempty"`
+	StaleLists     int   `json:"staleLists,omitempty"`
 }
 
 // growPending is what waits in memory of a posting with consolidated edges:
