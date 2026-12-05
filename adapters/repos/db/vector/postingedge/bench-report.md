@@ -2550,7 +2550,7 @@ Un insert cambia unos 180 B de aristas y hoy hace reescribir, antes o después, 
 
 Resultados en `testdata/bench/memedges/10m/t10-b/`, con `result-part1.json` y `rusage-part1.txt` del proceso matado; sin perfiles ni las muestras de `sample`.
 
-### El arreglo de la pasada doble en las ramas de PR: verificado y subido (de 10:03 a 10:25; escrito a las 10:27)
+### El arreglo de la pasada doble en las ramas de PR: verificado y subido (de 10:03 a 10:25; escrito a las 10:26)
 
 **Las cuatro ramas pasan la verificación y están subidas,** con un push normal, a las 10:25. Corrió en el hueco tras b), una rama tras otra, con la máquina libre.
 
@@ -2568,6 +2568,54 @@ Resultados en `testdata/bench/memedges/10m/t10-b/`, con `result-part1.json` y `r
 - La base congelada de las medidas sigue en `771c5546e0`, las ramas de Rodrigo no se han tocado, y los commits de byposting (`e0e49777a4`, `c2751f4b61`) siguen en local.
 
 Guion: `pe-work/scratch/memedges-diag/verify-layout-once.sh`; sus registros, en `memedges-diag/layout-once/`.
+
+### Órdenes del usuario (10:27 y 10:30; anotadas a las 10:31, antes de lanzar `t10-a3`)
+
+A las 10:27:
+
+«Volcado: adelante con la opción A, registro de cambios de aristas en el diario por lote, con puntos de control. Escríbela ya en una rama nueva desde byposting, con sus tests rojos primero:
+- recuperar tras matar el proceso;
+- reabrir tras un cierre ordenado con respuestas idénticas;
+- un punto de control a medio escribir.
+
+No compiles mientras corra una medida.
+
+Cuando esté verificada, mídela a 1M (escrituras del proceso, CPU por vector, tiempo de recuperar tras matar) y después a 10M, después de d).
+
+En t10-a3, da los µs por posting por cada millón de vectores. Si sin volcado siguen cerca de 89, reparte ese coste entre recoger extremos, distancias de ruta y escaneo, igual que a 1M.»
+
+A las 10:30:
+
+«1. No cambies la regla del volcado: la opción A la sustituye.
+2. Después de t10-a3, mira el CI de las cuatro ramas de PR y dime si algo falla.»
+
+**El orden desde aquí:**
+1. `t10-a3`, ahora;
+2. mientras corre, la opción A escrita **sin compilar**, en una rama nueva desde byposting, con los tests primero;
+3. en el hueco tras `t10-a3`: el CI de las cuatro ramas de PR, y compilar y verificar la opción A (los tests fallan sin ella y pasan con ella);
+4. la opción A medida a 1M;
+5. d);
+6. la opción A a 10M.
+
+La regla del volcado (5 %, 60 s) no se toca.
+
+### Corrida a) de 10M sin volcado de fondo: salida (`t10-a3`; anotado a las 10:31, antes de lanzarla)
+
+- **Sale a las 10:32,** con `run10m.sh t10-a3 ram postingedge-mem10m-c2751f4b61-a3.test PE_NODUMP=1 PE_MEMSPLIT=1`. La hora exacta la da `run.log`; si no coincide, se corrige aquí.
+- **Calculo de 3.0 a 3.8 h** (*mío*): acabaría entre las 13:30 y las 14:20.
+- **El disco:** 90 GiB libres, frente a los 79 que exige el guion.
+- **El binario** se compiló dos veces (md5 del que corre: `adb63225aad98980eee7c1c2c454b19e`). La primera prueba a 100k pasó, pero dio «0 postings» para el volcado del cierre: el arnés leía los contadores con el índice ya cerrado, cuando ya no los tiene. **Es un defecto de lectura del arnés, no del índice:** el volcado se había hecho, y B reabría con 0 respuestas distintas. Corregido en la copia `harness-a3`: los contadores se leen del índice que se cerró. En `t10-a2` la misma línea decía «sin nada que volcar» con un cierre de 0.01 s, así que allí era cierto.
+- **La segunda prueba a 100k** (`smoke100k-a3b`, invocación exacta) pasa:
+  - 0 rondas de volcado durante la carga;
+  - el volcado del cierre escribe 403 postings, 9.3 MB, en 0.22 s;
+  - B reabre con 403 filas, 0 vectores reparados y 0 de 1 000 respuestas distintas; el cambio a filas, 0 distintas;
+  - `memsplit.tsv` y el perfil del heap se escriben, y el lector da su tabla.
+
+**Añadido al pre-registro de las 08:26, antes de lanzarla:**
+- **Los µs por posting, por cada millón de vectores,** como pide el usuario: salen de `memsplit.tsv`, una fila por millón, con las cargas por insert al lado.
+- **El reparto entre recoger extremos, distancias de ruta y escaneo lo doy en cualquier caso** (*mío*), sigan o no cerca de 89: sale del perfil de CPU de la corrida, que el guion ya toma, con el mismo reparto que a 1M. Es de toda la carga, no por millón. En `t10-a2` fue: recoger extremos 32.69 µs de CPU por posting, distancias de ruta 28.49, escaneo 6.06, de 77.92 de la búsqueda entera.
+- **Dos medidas distintas llevan el nombre «µs por posting»,** y se dan las dos con su nombre: los 89.4 son reloj de las búsquedas de los inserts, con sus esperas; los 77.92 son CPU según el perfil. En macOS el perfil carga de más a las llamadas al sistema, como ya está anotado.
+- **Las lecturas del proceso desde disco,** al lado de las escrituras: b) las dio de 51.8 GB en la primera mitad y 1 235.9 GB en la segunda.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
