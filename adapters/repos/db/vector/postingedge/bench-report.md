@@ -2123,6 +2123,116 @@ La de d) es más larga de lo pre-registrado: la base de 10M de noviembre, con ef
   - quedan 97 GB libres, frente a un pico de 69 GiB más 10.
 - **La máquina:** el subagente de Rodrigo ha terminado y no queda ninguna compilación ni servidor suyo.
 
+### HFresh a 10M con el tope de memoria: lo que decide si vale (pre-registro, escrito a las 21:58, con a) en marcha)
+
+**La orden** (21:5x): «HFresh con el tope de 40 GiB: da la CPU que gasta su GC y sus inserts por segundo, y compáralos con los de su corrida de 10M de noviembre (3 000–4 450 por segundo). Si queda más de un 10 % por debajo, la comparación no vale tal cual. En ese caso, haz que su arnés lea el conjunto desde disco en vez de guardarlo en el heap y repítela, o anótalo bien visible si no da tiempo. El orden: a), c) HFresh, b) y d).»
+
+**La referencia de noviembre** (`pe-work/scratch/hf10m/section-result.md`, 28 de noviembre, 8 escritores y la misma configuración):
+- **4 450 inserts por segundo hasta el último insert** (2 247 s);
+- **3 036 por segundo hasta dejar las colas vacías** (3 293 s).
+
+**Cómo se mide c)** (*mío*):
+- **El GC:** con `GODEBUG=gctrace=1` en el entorno del lanzamiento, que no cambia ningún guion: el runtime escribe una línea por ciclo en `grow.log`.
+- **La CPU del GC** es la suma de sus milisegundos de CPU por ciclo, frente a la CPU total del proceso (rusage). Noviembre no midió el GC, así que solo se da la de c).
+- **Los inserts por segundo** se dan hasta el último insert y hasta las colas vacías, como en noviembre.
+
+**La regla** (la del usuario; el umbral exacto es *mío*): la comparación no vale tal cual si cualquiera de las dos queda más de un 10 % por debajo de noviembre:
+- **menos de 4 005 por segundo** hasta el último insert;
+- **o menos de 2 732** hasta las colas vacías.
+
+**Si no vale:**
+- se repite c) con un arnés que lea el conjunto desde el fichero en lugar de guardarlo en el heap;
+- el subagente lo prepara ya, sin compilar mientras corre a);
+- se compila y se prueba en el hueco entre corridas;
+- se lanza en cuanto acabe c), antes de b);
+- si no diera tiempo, se anota bien visible.
+
+**El orden sigue siendo a), c), b), d).**
+
+**Cambio del usuario** (22:1x; anotado a las 22:13): «Si la variante de HFresh que mapea el conjunto (run10m-hfdisk.sh) pasa su prueba de 50k, lanza c) directamente con ella, sin tope de memoria, en vez de la del tope de 40 GiB. Compara igualmente sus inserts por segundo con noviembre. La del tope, solo si la variante falla.»
+
+**La variante** (escrita por el subagente, sin compilar todavía; `memedges-diag/tenm/hfdisk-prep.txt`):
+- **el conjunto se mapea del fichero en solo lectura,** sin copiarlo al heap de Go. Quedan solo las cabeceras de slice, 240 MB, como antes;
+- **la fase de lectura recorre el fichero una vez en orden,** fuera del reloj, para dejarlo en la caché de páginas como hacía la versión en el heap;
+- **todo lo demás es igual:** la configuración de la noche, 8 escritores de uno en uno, las consultas, la sonda y el paso del heap;
+- **el GC se mide de dos maneras:** la traza del GC, encendida por defecto en su guion, y `runtime/metrics` por fase;
+- **sin `GOMEMLIMIT`.**
+
+**El plan, al acabar a):**
+1. compilar la variante (`buildhfdisk.sh`, solo con `-overlay` sobre `prop/integ`);
+2. su humo a 50k con la invocación exacta;
+3. **si pasa,** c) se lanza con ella: `run10m-hfdisk.sh t10-c-disk`;
+4. **si no pasa,** con la del tope: `GODEBUG=gctrace=1 run10m.sh t10-c hfresh`.
+
+En los dos casos se comparan los inserts por segundo con los de noviembre, con el umbral de arriba.
+
+### Corrida a) de 10M: falla en el frío por un defecto de la pasada de disposición (`t10-a`, de 21:34:01 a 01:03:26; escrito a las 01:27)
+
+**Lo que pasó:**
+- la carga de 10M acabó, en 12 042.5 s;
+- el `Settle` sin cronometrar hizo la pasada de disposición en reposo: 457.1 s, generación 6, 10 000 000 vectores dispuestos;
+- se midieron el heap asentado y los puntos en caliente;
+- **la fase en frío falló** al abrir `vectors-6.f32`: «no such file or directory». **No hay frío, ni B, ni cambio a filas.**
+
+**La causa es un defecto del índice, no del arnés:**
+- `layOut` (`persistent_maintenance.go`) toma `passMu` y lanza la pasada **sin volver a comprobar que sigue tocando**;
+- `Settle` y el bucle de mantenimiento de fondo comprueban si toca antes de tomar `passMu`;
+- aquí los dos vieron que tocaba:
+  - `Settle` hizo la pasada;
+  - el bucle esperó su turno en `passMu` y, al tenerlo, **hizo otra pasada entera que ya no tocaba**, la generación 7;
+  - al acabar, borró `vectors-6.f32`, el fichero que la fase en frío acababa de nombrar.
+- **`disk.txt` lo enseña:**
+  - el índice sube de 45 a 66.8 GB en 320 s: la primera pasada;
+  - baja a 38.2 GB al acabar;
+  - vuelve a subir a 64.7 GB en 40 s: la segunda, que lee en orden un fichero ya dispuesto.
+- **Con un solo llamador no pasa.** Durante la carga solo el bucle llama a `layOut`, así que la parte cronometrada no se ve afectada. Lo que sí queda tocado es lo medido tras `Settle`: los puntos en caliente de a) corrieron al lado de la segunda pasada.
+- **Dónde está:**
+  - `Settle` solo lo llaman los tests y los arneses, no el servidor;
+  - pero el código está en todas las ramas del índice: byposting, m2, integration, backup, none-direct, consolidated con sus arreglos, y ram-switch. No está en main.
+- **También afecta a b) y d):** las dos acaban con una pasada en reposo y miden después.
+
+**Lo que a) sí dio.** Es parcial, y no se compara con nada hasta repetirla. Resultados archivados en `testdata/bench/memedges/10m/t10-a/`.
+
+| | a), 10M × 768d, bloques en RAM con volcado, efConstruction 96 |
+|---|---|
+| carga | 9 990 000 vectores en 12 042.5 s: **830 por segundo** (al final, 480–650 por segundo) |
+| CPU por vector | 7.06 ms, 5.86 núcleos |
+| heap asentado | 4 084.7 MB tras vaciar las memtables (4 101.6 antes). Del índice: códigos de ruta 858.2, de escaneo 1 054.2, listas 1 307.7, miembros 86.4 |
+| huella máxima | 15.45 GB |
+| disco | el índice llega a 63.7 GiB (68.4 GB); el libre baja hasta 34.1 GiB |
+| puntos en caliente | 0.95 a ef 25 (20.08 cargas); 0.99 a ef 118 (68.17 cargas); 0.9922 a ef 160. Su latencia y su QPS no valen: corrieron con la segunda pasada al lado |
+
+**La duración:** calculé 2.0–3.5 h para toda la corrida, y solo la carga tardó 3.35 h. *Mío:* para la repetición calculo 3.5–4.2 h.
+
+**El volcado durante la carga**, que es lo que pide la revisión de la regla del 5 %:
+- **255 rondas,** todas escribiendo, una cada 47 s. A 10M manda la regla de los 60 s, no la del 5 %. A 1M mandaba la del 5 %: 62 rondas, una cada 7.7 s;
+- **121 263.5 MB escritos,** 12.1 KB por vector. A 1M fueron 1 512 MB;
+- **4 316 254 postings reescritos,** unos 16 900 por ronda, de 40 369 vivos;
+- **6 775.8 s de trabajo del volcado,** de ellos **2 487.6 s con el índice sujeto**, un 21 % del reloj de la carga;
+- **las escrituras totales:** el proceso escribió 1 182.6 GB (118 384 B por vector) y el sistema 1 364 GB durante la corrida. Todavía no sé repartir el resto entre las compactaciones de lsmkv, las pasadas de disposición y los vectores; lo miro con la repetición.
+- El tiempo de reparar tras matar el proceso lo dará b).
+
+**El plan desde aquí** (*mío*):
+1. **c) sale ahora** con la variante que mapea el conjunto, que pasó su prueba a 50k (abajo).
+2. **Mientras corre c),** escribo, sin compilar, el test rojo y el arreglo: con `passMu` tomado, `layOut` vuelve a comprobar que la pasada sigue tocando.
+3. **En el hueco tras c):**
+   - el test rojo y el arreglo, en commits aparte;
+   - `-race` y lint;
+   - recompilar el binario de 10M y su humo.
+4. **Después, a) otra vez con el binario arreglado, y luego b) y d).** Se mantiene el orden del usuario, con la repetición de a) detrás de c).
+5. **d):** la base congelada lleva el mismo defecto. Mientras corre c), miro si su arnés lo pisa y cómo evitarlo sin tocar la base.
+
+### Corrida c) de 10M: salida (anotado a las 01:27)
+
+- **La prueba a 50k de la variante pasó** (`smoke50k-cdisk`, 37 s):
+  - 17 529 inserts por segundo y 0.70 ms de CPU por vector;
+  - 0.9519 a searchProbe 20;
+  - 0.99 no se alcanza, como se esperaba con rescoreLimit 350;
+  - el GC, por fases, sale de la traza y de `runtime/metrics`.
+- **Sale ahora,** con `run10m-hfdisk.sh t10-c-disk`, sin tope de memoria y con la traza del GC.
+- **Calculo 1.2–2.3 h,** así que acabaría entre las 2:45 y las 3:50.
+- **El disco:** quedan 90 GiB libres, frente a un pico de 59 GiB más 10.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
