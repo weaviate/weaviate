@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -172,14 +173,36 @@ func postingEdgeTestShard(t *testing.T, repo *DB) *Shard {
 // as it was. What the index does not do fails the query with an error that
 // says what.
 func TestPostingEdge_ThroughAShard(t *testing.T) {
-	postingEdgeThroughAShard(t, false, "routing")
+	postingEdgeThroughAShard(t, false, "routing", false)
+}
+
+// With the healing by blocks a node turns on (POSTINGEDGE_BLOCK_HEAL, on by
+// default), a vector comes in with a provisional list and workers of the
+// index build its edges in the background: the class behaves as it does
+// without it once the pending gauge of the healing the shard publishes has
+// fallen to 0, and the gauge stays there at rest.
+func TestPostingEdge_ThroughAShardWithBlockHealing(t *testing.T) {
+	postingEdgeThroughAShard(t, false, "routing", true)
+}
+
+// And so with async indexing, where the shared workers of the node bring the
+// vectors, several at once, and wait for the brake of the healing.
+func TestPostingEdge_ThroughAShardWithBlockHealingAndAsyncIndexing(t *testing.T) {
+	postingEdgeThroughAShard(t, true, "routing", true)
+}
+
+// A class with no codes in memory cannot heal by blocks: its index opens
+// without the healing on a node that has it on, publishes no gauge of it, and
+// behaves as it does on a node that has it off.
+func TestPostingEdge_ThroughAShardWithBlockHealingAndNoCodesInMemory(t *testing.T) {
+	postingEdgeThroughAShard(t, false, "none", true)
 }
 
 // A class that keeps no code of its index in memory (rq.cacheMode "none")
 // behaves as one that keeps them: the same steps, with what the searches rank
 // the postings by read from disk with every posting.
 func TestPostingEdge_ThroughAShardWithNoCodesInMemory(t *testing.T) {
-	postingEdgeThroughAShard(t, false, "none")
+	postingEdgeThroughAShard(t, false, "none", false)
 }
 
 // With async indexing the vectors reach the index from the shared workers of
@@ -187,16 +210,44 @@ func TestPostingEdge_ThroughAShardWithNoCodesInMemory(t *testing.T) {
 // holds, and so do the deletes: the class behaves as it does without it, once
 // the queue has been through.
 func TestPostingEdge_ThroughAShardWithAsyncIndexing(t *testing.T) {
-	postingEdgeThroughAShard(t, true, "routing")
+	postingEdgeThroughAShard(t, true, "routing", false)
 }
 
 // And so with no codes in memory: the searches of the inserts of several
 // workers read the codes they need from disk at once.
 func TestPostingEdge_ThroughAShardWithAsyncIndexingAndNoCodesInMemory(t *testing.T) {
-	postingEdgeThroughAShard(t, true, "none")
+	postingEdgeThroughAShard(t, true, "none", false)
 }
 
-func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
+// postingEdgeHealGauge reads the pending gauge of the healing by blocks of
+// the shard of the test class, vector_index_pending_background_operations
+// with operation "heal", and tells whether the shard publishes one.
+func postingEdgeHealGauge(t *testing.T, shard string) (float64, bool) {
+	t.Helper()
+	// A registry of its own gathers the family, which the default one holds
+	// too.
+	reg := prometheus.NewRegistry()
+	require.NoError(t, reg.Register(monitoring.GetMetrics().VectorIndexPendingBackgroundOperations))
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	want := map[string]string{"operation": "heal", "class_name": postingEdgeTestClass, "shard_name": shard}
+	for _, family := range families {
+		for _, m := range family.GetMetric() {
+			held := 0
+			for _, label := range m.GetLabel() {
+				if want[label.GetName()] == label.GetValue() {
+					held++
+				}
+			}
+			if held == len(want) {
+				return m.GetGauge().GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string, blockHeal bool) {
 	const (
 		dims  = 64
 		base  = 1000
@@ -225,9 +276,49 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 			// postings: the default is ten times as many.
 			config.PostingEdgeBaseSize = base
 			config.AsyncIndexingEnabled = async
+			config.PostingEdgeBlockHeal = blockHeal
 		}, nil, class)
 	}
 	repo := open()
+	shardName := postingEdgeTestShard(t, repo).Name()
+	t.Cleanup(func() {
+		require.NoError(t, monitoring.GetMetrics().DeleteShard(postingEdgeTestClass, shardName))
+	})
+	// heals tells that the index heals by blocks: a class with no codes in
+	// memory cannot.
+	heals := blockHeal && cacheMode != "none"
+	// healed waits, where the index heals by blocks, for the pending gauge
+	// of the healing the shard publishes to fall to 0, and to stay there a
+	// while: nothing is left that can change an edge. Elsewhere the shard
+	// publishes no such gauge.
+	healed := func(t *testing.T, repo *DB) {
+		t.Helper()
+		shard := postingEdgeTestShard(t, repo).Name()
+		if !heals {
+			_, published := postingEdgeHealGauge(t, shard)
+			require.False(t, published, "a shard whose index does not heal publishes no gauge of a healing")
+			return
+		}
+		// The index publishes the gauge once a second at least, and as soon as
+		// what it counts changes: a 0 is taken once it lasted past two of
+		// those seconds, the one read before the index looked again aside.
+		var zeroSince time.Time
+		require.Eventually(t, func() bool {
+			pending, published := postingEdgeHealGauge(t, shard)
+			if !published || pending != 0 {
+				zeroSince = time.Time{}
+				return false
+			}
+			if zeroSince.IsZero() {
+				zeroSince = time.Now()
+			}
+			return time.Since(zeroSince) >= 2500*time.Millisecond
+		}, 5*time.Minute, 10*time.Millisecond, "the pending gauge of the healing falls to 0")
+		require.Never(t, func() bool {
+			pending, _ := postingEdgeHealGauge(t, shard)
+			return pending != 0
+		}, 1500*time.Millisecond, 50*time.Millisecond, "and stays at 0 at rest")
+	}
 	closed := false
 	// indexed waits, with async indexing, for the queue of the shard to have
 	// been through: what was written is in the index, or out of it.
@@ -332,6 +423,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 
 	t.Run("imported, the objects are found close to brute force", func(t *testing.T) {
 		importRange(t, repo, base/2, total)
+		healed(t, repo)
 		got := recall(t, repo, total)
 		t.Logf("recall@%d after importing %d objects: %.4f", k, total, got)
 		assert.Greater(t, got, 0.9)
@@ -349,6 +441,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 			deleted[i] = true
 		}
 		indexed(t, repo)
+		healed(t, repo)
 		got := recall(t, repo, total)
 		t.Logf("recall@%d with a quarter of the objects deleted: %.4f", k, got)
 		assert.Greater(t, got, 0.9)
@@ -369,6 +462,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 			got := search(t, repo, query, 1)
 			require.Equal(t, []strfmt.UUID{corpus.ids[i]}, got, "object %d is the nearest to the vector it was given", i)
 		}
+		healed(t, repo)
 		assert.Greater(t, recall(t, repo, total), 0.9)
 	})
 
@@ -385,6 +479,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		repo = open()
 		closed = false
 		indexed(t, repo)
+		healed(t, repo)
 
 		for i, query := range corpus.queries {
 			require.Equal(t, before[i], search(t, repo, query, k), "query %d", i)

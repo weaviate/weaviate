@@ -232,6 +232,17 @@ type growStats struct {
 	// InverseListReads counts the lists of neighbors the search of the
 	// insert had not left behind, read again from the store.
 	InverseListReads int `json:"inverseListReads"`
+	// Of the inserts whose search did not rescore (rescoreLimit 0):
+	// OwnSorted counts the own lists the exact distances put in another
+	// order than the estimates of the search, InverseExact the offers of
+	// inverse edges decided by the exact distance in place of the estimate,
+	// and InverseExactReads the vectors of neighbors read for those, where
+	// the own list had no edge to the neighbor and the insert had not read
+	// its vector. The refreshes of the edges count in them too, unlike in
+	// InverseChecks. All three stay 0 when the searches rescore.
+	OwnSorted         int    `json:"ownListsSorted"`
+	InverseExact      int    `json:"inverseExact"`
+	InverseExactReads growIO `json:"inverseExactReads"`
 
 	// The search of every insert for its edges.
 	SearchLoads    int    `json:"searchLoads"`
@@ -242,6 +253,13 @@ type growStats struct {
 	InverseVectors growIO `json:"inverseVectorReads"`
 	SplitRows      growIO `json:"splitRowReads"`
 	SplitVectors   growIO `json:"splitVectorReads"`
+	// With the vectors of the splits read ahead of them
+	// (growOpen.splitPrefetch): SplitPrefetched counts the vectors the splits
+	// took from those read ahead, which they did not read and SplitVectors
+	// does not count, and SplitPrefetchReads the vectors read ahead, taken by
+	// a split or not.
+	SplitPrefetched    growIO `json:"splitVectorsPrefetched"`
+	SplitPrefetchReads growIO `json:"splitPrefetchVectorReads"`
 
 	MemberRow     growIO `json:"memberRow"`
 	MemberMap     growIO `json:"memberMap"`
@@ -410,6 +428,14 @@ type growIndex struct {
 	// ones a search reads (state.deleted).
 	marks   *growBucket
 	deleted []bool
+	// markedPostings tells, by posting, whether it holds a vector that is
+	// marked deleted, in an index opened to keep it (growOpen.postingMarks):
+	// nil otherwise. It is the table a search asks before it reads the mark of
+	// any member of a posting (state.markedPostings). Whatever marks a vector
+	// tells of its posting (markPosting), and whatever takes vectors out of a
+	// posting or moves them to another tells again of those it leaves them in
+	// (remarkPosting): a posting that holds a marked vector is always told of.
+	markedPostings []bool
 	// edgeStore keeps the edges of the postings (growEdges): every list as a
 	// value of the bucket of postings (growLists), unless the meta asks for
 	// consolidated edges (growRows).
@@ -424,6 +450,39 @@ type growIndex struct {
 	pending        map[uint32]*growPending
 	pendingMembers int64
 	pendingBytes   int64
+	// pendingMu is for the entries of pending, where the index heals by
+	// blocks: the apply of a block adds and takes them next to the searches
+	// (pendingOf, grow_heal_locks.go). What an entry holds is read with its
+	// posting locked.
+	pendingMu sync.RWMutex
+	// sharedWrite tells that the write that runs holds the lock of the index
+	// for reading only, next to the searches: the apply of a block of the
+	// healing, which locks the postings it writes (Persistent.healStepClocked,
+	// growHeal.apply). Its step keeps nothing to be read back
+	// (growJournal.readBack), and it writes no row because what waits is past
+	// its budget (capOwed). Only the writer reads it.
+	sharedWrite bool
+	// broken is the failure of such a write, set by it while it still holds
+	// locked the postings it wrote, and what the healing keeps (breakOff):
+	// whoever reads the index next to it checks it once it holds a posting,
+	// and a search before it returns, and stops with the error of a stopped
+	// index (brokenErr). Its owner marks the index failed for good once the
+	// write has let go of the lock it reads under (Persistent.failed).
+	broken atomic.Pointer[growBroken]
+	// budgetRows is how many rows a hold of the index writes at most because
+	// what waits is past its budget (growOpen.budgetRows), 0 for no limit.
+	// budgetHeld tells that the write that runs is of such a hold (beginHold),
+	// and budgetLeft how many of those rows the hold may still write. capping
+	// tells that what waits passed its budget in a hold and is not down to
+	// nine tenths of it yet; capOrder has the postings that had changes
+	// waiting when the order was last taken, the one with the most first, and
+	// capAt how many of them the holds have looked at (capPendingInHold).
+	budgetRows int
+	budgetHeld bool
+	budgetLeft int
+	capping    bool
+	capOrder   []uint32
+	capAt      int
 	// pendingBudget caps the heap of what waits (growOpen.pendingBudget).
 	pendingBudget int64
 	flush         cyclemanager.CycleCallbackGroup
@@ -449,6 +508,29 @@ type growIndex struct {
 	// store asks, from wherever it runs.
 	retiredMu sync.RWMutex
 	retired   []bool
+	// rowSeq counts, by posting, the writes to its row of members and to its
+	// row of edges (rowWritten): a posting past its end has had none. A block
+	// of the healing that read the rows of a posting with no lock of the index
+	// held uses them only if the count is still the one it noted before the
+	// read (grow_heal_prefetch.go). Whoever writes a row writes alone, and
+	// whoever reads the count holds what a search holds; next to the apply of
+	// a block of the healing, which counts its writes with the lock of the
+	// index held for reading only, the count of a posting it may write is
+	// read with the posting locked (grow_heal_locks.go). It has room for
+	// every posting from the opening on, which that apply never grows.
+	rowSeq []uint64
+	// memberSeq counts, by posting, the writes to its row of members alone
+	// (membersWritten), each of which counts in rowSeq too: the members the
+	// healing keeps in memory are those of the count they were read at
+	// (grow_heal_kept.go). Whoever writes a row writes alone, and whoever
+	// reads the count holds what a search holds.
+	memberSeq []uint64
+	// freeMu keeps the buckets of the index open for the reads that run with
+	// no lock of the index held (healBlock.prefetch): they hold it for
+	// reading, and look at freeGone first; release takes it for writing and
+	// sets freeGone before it closes anything.
+	freeMu   sync.RWMutex
+	freeGone bool
 
 	sums  []float64
 	l2    distancer.Provider
@@ -497,6 +579,15 @@ type growIndex struct {
 	// lost has the doc ids whose exact vector the file does not hold as it
 	// was written (loseVector): marked deleted, and never read.
 	lost map[uint64]struct{}
+	// splitPrefetch has a batch of inserts read the exact vectors of the
+	// postings its inserts will split before it takes the index
+	// (growOpen.splitPrefetch, prefetchSplits). prefetched has those vectors
+	// by doc id while the batch is applied, nil otherwise: a split takes the
+	// vector of a member from there if it is there, and reads it as ever if
+	// it is not. A doc id that is given a vector, or taken out of the index,
+	// leaves it: what is there is always the vector the file holds.
+	splitPrefetch bool
+	prefetched    map[uint64][]float32
 	// vectorReads counts the exact vectors read from the file.
 	vectorReads atomic.Int64
 	// fanouts counts the rounds whose rows were read by goroutines of their
@@ -517,7 +608,9 @@ type growIndex struct {
 	// (growPlan.seq): the search of an insert can run while other inserts
 	// write, and what they wrote since is not what it kept. applying is the
 	// count of the plan that is being applied, and reread the postings its
-	// writes have read again.
+	// writes have read again. The apply of a block of the healing moves seq
+	// next to the plans and the picks that read it (sharedWrite): it adds to
+	// it atomically (wrote), and they load it so (seqNow).
 	seq        uint64
 	listSeq    []uint64
 	removedSeq uint64
@@ -546,6 +639,10 @@ type growIndex struct {
 	// edges. Without it that search runs with the ef of the index, as the
 	// queries do.
 	insertEF int
+	// heal, when set, has the vectors come in without a search and their
+	// edges healed by blocks afterwards (grow_heal.go): nil unless the index
+	// was opened to (growOpen.heal), and then everything is as it ever was.
+	heal *growHeal
 }
 
 // growPlan is what the search of an insert leaves for its writes: where the
@@ -558,9 +655,12 @@ type growPlan struct {
 	// entry are the postings the centroid graph gave the vector, the first
 	// of them its posting.
 	entry []uint64
-	// neighbors and dists are what the search returned.
+	// neighbors and dists are what the search returned. estimated tells that
+	// the search did not rescore (rescoreLimit 0): dists are then the
+	// estimates of the codes, not the exact distances the lists keep.
 	neighbors []uint64
 	dists     []float32
+	estimated bool
 	// kept has the edges of the postings the search loaded, and keptAt
 	// where those of each posting are.
 	kept   []growKept
@@ -596,6 +696,18 @@ type growPlan struct {
 	// haloSeq is the count of the writes the index had applied when the halo
 	// was read: one that was written whole since is read again.
 	haloSeq uint64
+	// Of a vector that arrives without a search (grow_heal.go): arrival is
+	// the posting its provisional list was read from, arrivalRows the bytes of
+	// the two rows read for it, and companions and endpoints the members and
+	// the endpoints scored by code for it.
+	arrival               uint32
+	arrivalRows           int
+	companions, endpoints int
+	// admitted tells that the brake of the healing let the vector in before
+	// its plan (grow_heal_brake.go): it counts there until it arrives, which
+	// clears it, or until whoever let it in gives it back. growIndex.plan
+	// leaves it as it is.
+	admitted bool
 }
 
 func newGrowPlan() *growPlan {
@@ -766,6 +878,23 @@ type growOpen struct {
 	// it, the rows of the postings with the most waiting are written before
 	// their share of changes, down to nine tenths of it. Zero leaves no cap.
 	pendingBudget int64
+	// budgetRows, when positive, is how many of those rows a hold of the index
+	// by a batch of inserts writes at most (growIndex.beginHold): the holds
+	// that follow write the rest, each up to as many, until what waits is down
+	// to nine tenths of the budget. Zero has the insert that passes the budget
+	// write them all, as ever.
+	budgetRows int
+	// postingMarks has the index keep, by posting, whether it holds a vector
+	// that is marked deleted (growIndex.markedPostings), which the scan of a
+	// posting asks before it reads the mark of any of its members. Only an
+	// index opened with deletes has marks to keep them of.
+	postingMarks bool
+	// splitPrefetch has a batch of inserts read, before it takes the index,
+	// the exact vectors of the postings its inserts will split
+	// (growIndex.prefetchSplits), several at once: the split then finds them
+	// read. Without it a split reads the vectors of its posting one after
+	// another with the index taken, as ever.
+	splitPrefetch bool
 	// dropBuilt has the index keep no table in memory of when the edges of
 	// its vectors were built: only a refresh of the edges reads it. The file
 	// is written as ever, so that an index opened to refresh reads it whole.
@@ -780,6 +909,9 @@ type growOpen struct {
 	// its halo, and a write reads the codes it needs from their bucket. Only
 	// an index whose postings carry their halo opens so (growMeta.Halo).
 	noCodes bool
+	// heal, when set, opens the index to heal by blocks (grow_heal.go): its
+	// vectors come in without a search. Nil leaves the insert of always.
+	heal *healConfig
 	// farLater opens an index that has no file of its list of far vectors
 	// it can trust without making the list: whoever opened it makes it in
 	// the background (growIndex.openFar, Persistent.rebuildFar).
@@ -979,6 +1111,7 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 				return errors.Wrapf(err, "write the vector of doc %d", docID)
 			}
 		}
+		g.membersWritten(uint32(p))
 		if err := g.postings.SetAdd(diskKey(uint32(p), diskBlockMembers), members); err != nil {
 			return errors.Wrapf(err, "write the members of posting %d", p)
 		}
@@ -1232,7 +1365,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
-		pendingBudget: opts.pendingBudget,
+		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
 		return nil, errors.Wrap(err, "parse the meta")
@@ -1418,6 +1551,11 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	g.haloAdded, g.haloWholeSeq = make([]uint32, meta.Postings), make([]uint64, meta.Postings)
 	g.listSeq = make([]uint64, meta.Postings)
+	// The counts of the writes to the rows have room for every posting there
+	// is: the apply of a block of the healing counts its writes next to the
+	// readers, and must not grow them (rowWritten). Only a split adds
+	// postings, with the index held for writing.
+	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.
 	g.sinceMerge = live
@@ -1454,6 +1592,18 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	if err := g.loseVectors(missing); err != nil {
 		return nil, err
 	}
+	if opts.postingMarks && g.deleted != nil {
+		// Which postings hold a vector that is marked, from the marks and the
+		// map as they are now, with the vectors that were just left out: the
+		// table is nowhere on disk.
+		g.markedPostings = make([]bool, meta.Postings)
+		for docID, gone := range g.deleted {
+			if p := side.postingOf[docID]; gone && p != unplaced {
+				g.markedPostings[p] = true
+			}
+		}
+		g.st.markedPostings = g.markedPostings
+	}
 
 	// Every split adds two postings, and there is at most one per insert.
 	g.scratchPostings = meta.Postings + 2*(meta.Keys-live) + 2
@@ -1489,6 +1639,9 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}, uc)
 	if err != nil {
 		return nil, errors.Wrap(err, "configure the search")
+	}
+	if err := g.openHeal(opts.heal); err != nil {
+		return nil, err
 	}
 	// The list of far vectors: that of its file, or after a crash, which may
 	// have left the file behind the index, made again.
@@ -1573,6 +1726,11 @@ func (g *growIndex) close(ctx context.Context) error {
 // meta stays as the last sync left it. It is how close ends, and what is left
 // to do with an index that a write left halfway.
 func (g *growIndex) release(ctx context.Context) error {
+	// The reads with no lock of the index held that are in flight end first,
+	// and those that come after find the index gone and read nothing.
+	g.freeMu.Lock()
+	g.freeGone = true
+	g.freeMu.Unlock()
 	var first error
 	keep := func(err error) {
 		if first == nil {
@@ -1595,6 +1753,9 @@ func (g *growIndex) release(ctx context.Context) error {
 	}
 	if g.journal != nil && g.journal.file != nil {
 		keep(g.journal.file.Close())
+	}
+	if g.heal != nil {
+		keep(g.heal.close())
 	}
 	return first
 }
@@ -1687,26 +1848,41 @@ func (g *growIndex) row(p uint32, block byte) ([][]byte, error) {
 }
 
 func (g *growIndex) fetchMembers(p uint32, dp *diskPosting) error {
-	values, err := g.row(p, diskBlockMembers)
+	return readMembers(g.postings, g.meta.ScanCodeWords, p, int(g.size[p]), dp)
+}
+
+// growSetReader reads the rows of a bucket of sets: the bucket of postings
+// as the writes of the index see it (growBucket), or as the store holds it
+// (lsmkv.Bucket) for a read with no lock of the index held.
+type growSetReader interface {
+	SetList(key []byte) ([][]byte, error)
+	SetRawList(key []byte) ([][]byte, error)
+}
+
+// readMembers is fetchMembers from the given reader of the bucket of
+// postings, for a posting of size members whose codes take words words. It
+// reads nothing of the index in memory: with the lock of the index not held
+// it reads the row as the store holds it (healBlock.prefetch).
+func readMembers(set growSetReader, words int, p uint32, size int, dp *diskPosting) error {
+	values, err := set.SetRawList(diskKey(p, diskBlockMembers))
 	if err != nil {
-		return err
+		return errors.Wrapf(err, "read row %d of posting %d", diskBlockMembers, p)
 	}
-	words := g.meta.ScanCodeWords
 	n := len(values)
-	if n != int(g.size[p]) {
+	if n != size {
 		// A member that a cleanup took out (grow_clean.go) is under a
 		// tombstone until the store compacts it away, and the row as the
 		// store holds it has more values than the posting has members: it
 		// is read again with its tombstones resolved, which keeps the order
 		// of those that are left. Without a cleanup the two counts are the
 		// same, and this is not on the way of a search.
-		if values, err = g.postings.SetList(diskKey(p, diskBlockMembers)); err != nil {
+		if values, err = set.SetList(diskKey(p, diskBlockMembers)); err != nil {
 			return errors.Wrapf(err, "read row %d of posting %d", diskBlockMembers, p)
 		}
 		n = len(values)
 	}
-	if n != int(g.size[p]) {
-		return errors.Errorf("the row of posting %d holds %d members, the index counts %d", p, n, g.size[p])
+	if n != size {
+		return errors.Errorf("the row of posting %d holds %d members, the index counts %d", p, n, size)
 	}
 	dp.docIDs, dp.codes = resized(dp.docIDs, n), resized(dp.codes, n*words)
 	bytes := 0
@@ -1795,8 +1971,23 @@ func (g *growIndex) fetchCounting(round *diskRound, picks []scored) error {
 }
 
 // fetch reads the two rows of every posting given, all at once, and leaves
-// each posting ready to be visited.
+// each posting ready to be visited. Where the index heals by blocks the
+// postings are locked for reading from their reads to their join: the apply
+// of a block writes their rows, and what waits of them, next to the searches
+// (grow_heal_locks.go).
 func (g *growIndex) fetch(round *diskRound, picks []scored) error {
+	if h := g.heal; h != nil {
+		round.stripes = round.stripes[:0]
+		for _, pick := range picks {
+			round.stripes = append(round.stripes, uint32(pick.id))
+		}
+		round.stripes = healStripesOf(round.stripes)
+		h.stripes.rlock(round.stripes)
+		defer h.stripes.runlock(round.stripes)
+		if err := g.brokenErr(); err != nil {
+			return err
+		}
+	}
 	if cap(round.postings) < len(picks) {
 		round.postings = append(round.postings[:cap(round.postings)], make([]diskPosting, len(picks)-cap(round.postings))...)
 	}
@@ -1873,6 +2064,10 @@ func (g *growIndex) fetch(round *diskRound, picks []scored) error {
 		}
 		dp.took[diskBlockEdges] += time.Since(clock)
 		dp.post = posting{docIDs: dp.docIDs, codes: dp.codes, edges: dp.edges, edgeStart: dp.edgeStart, byDocID: true}
+		if g.heal != nil {
+			// The notices its members hold are followed as their edges are.
+			g.heal.withNotices(uint32(pick.id), dp)
+		}
 	}
 	return nil
 }
@@ -2039,6 +2234,9 @@ func (g *growIndex) extend(keys int) error {
 		copy(deleted, g.deleted)
 		g.deleted = deleted
 	}
+	if g.heal != nil {
+		g.heal.extend(keys)
+	}
 	g.meta.Keys = keys
 	g.restate(side)
 	return nil
@@ -2068,11 +2266,40 @@ func (g *growIndex) restate(side *sidecar) {
 		deleted:              g.deleted,
 		skipDeletedEndpoints: old.skipDeletedEndpoints,
 		deletedAsSources:     old.deletedAsSources,
+		markedPostings:       g.markedPostings,
 		far:                  old.far,
 	}
 	capacity := g.scratchPostings
 	st.scratch.New = func() any { return newSearchScratch(capacity) }
 	g.st = st
+}
+
+// markPosting notes that posting p holds a vector that is marked deleted, in
+// an index that keeps which postings do (markedPostings).
+func (g *growIndex) markPosting(p uint32) {
+	if int(p) < len(g.markedPostings) {
+		g.markedPostings[p] = true
+	}
+}
+
+// remarkPosting tells again whether posting p holds a vector that is marked
+// deleted, from the members it is left with: after some of its members were
+// taken out, or others were moved into it. A posting left with no member holds
+// none.
+func (g *growIndex) remarkPosting(p uint32, members []uint64) {
+	if int(p) < len(g.markedPostings) {
+		g.markedPostings[p] = g.anyMarked(members)
+	}
+}
+
+// anyMarked tells whether one of the given vectors is marked deleted.
+func (g *growIndex) anyMarked(docIDs []uint64) bool {
+	for _, docID := range docIDs {
+		if g.deleted[docID] {
+			return true
+		}
+	}
+	return false
 }
 
 // remove marks a vector deleted, on disk and in memory. It keeps its place
@@ -2097,6 +2324,12 @@ func (g *growIndex) remove(docID uint64) (bool, error) {
 	}
 	g.deleted[docID] = true
 	g.deletedCount++
+	g.markPosting(g.st.side.postingOf[docID])
+	if g.heal != nil {
+		if err := g.heal.marked(uint32(docID)); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
 }
 
@@ -2229,7 +2462,7 @@ func (g *growIndex) insert(ctx context.Context, docID uint64, vector []float32) 
 // at once as long as no insert is being applied.
 func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vector []float32) error {
 	st := g.st
-	plan.docID, plan.vector, plan.seq = docID, vector, g.seq
+	plan.docID, plan.vector, plan.seq = docID, vector, g.seqNow()
 	plan.kept = plan.kept[:0]
 	clear(plan.keptAt)
 	clear(plan.captured)
@@ -2252,7 +2485,14 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	plan.assignTime = time.Since(clock)
 	// The halo of its posting, which its search reads where the index has no
 	// codes in memory.
-	plan.haloOf, plan.haloKept, plan.wantHalo, plan.haloSeq = uint32(entry[0]), false, g.noCodes, g.seq
+	plan.haloOf, plan.haloKept, plan.wantHalo, plan.haloSeq = uint32(entry[0]), false, g.noCodes, g.seqNow()
+	if g.heal != nil {
+		// It comes without a search: its provisional list is read from its
+		// posting alone, and its edges are healed afterwards.
+		plan.searched, plan.searchTime = diskSearchStats{}, 0
+		plan.codes, plan.codeReads = plan.codes[:0], growIO{}
+		return g.heal.provisional(plan)
+	}
 
 	clock = time.Now()
 	search := g.searcher()
@@ -2268,6 +2508,7 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	if err != nil {
 		return errors.Wrapf(err, "search the neighbors of doc %d", docID)
 	}
+	plan.estimated = plan.searched.Rescored == 0
 	if err := g.planCodes(plan); err != nil {
 		return err
 	}
@@ -2284,6 +2525,10 @@ func (g *growIndex) apply(ctx context.Context, plan *growPlan) error {
 
 // applyWrites is apply, inside its step.
 func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
+	if g.heal != nil {
+		// The writes of a vector that came without a search.
+		return g.heal.arrive(ctx, plan)
+	}
 	st := g.st
 	docID, vector := plan.docID, plan.vector
 	// A neighbor that was marked deleted since the search is not one.
@@ -2334,7 +2579,16 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		}
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, dist)
 	}
+	if plan.estimated {
+		// The search ranked the neighbors by the estimates of their codes:
+		// the list is laid nearest first by the exact distances it keeps, as
+		// every list of the index is, which whoever offers it an edge counts
+		// on (enterNeighbors). The list of a search that rescored comes in the
+		// order of those distances, and is left as it came.
+		g.sortOwn(edges, edgeDists)
+	}
 	member := growMemberValue(docID, scanCode)
+	g.membersWritten(p)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
 	}
@@ -2366,6 +2620,9 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	if g.meta.VectorGen > 0 {
 		at = uint64(g.nextSlot)
 	}
+	// Whatever a batch read ahead under this doc id (prefetchSplits) was the
+	// vector of whoever had the doc id before: a split reads this one.
+	delete(g.prefetched, docID)
 	if err := g.writeVector(raw, int64(at)*int64(len(raw))); err != nil {
 		return errors.Wrapf(err, "write the vector of doc %d", docID)
 	}
@@ -2398,7 +2655,8 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.stats.WriteTime += time.Since(clock)
 
 	clock = time.Now()
-	if err := g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists); err != nil {
+	err = g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists, plan.estimated, edges, edgeDists)
+	if err != nil {
 		return err
 	}
 	readsAfter, bytesAfter, err = g.counted()
@@ -2457,6 +2715,11 @@ func (g *growIndex) begin(plan *growPlan) {
 	g.applying = plan.seq
 	g.reread = g.reread[:0]
 }
+
+// seqNow returns the count of the writes of the index, read atomically: the
+// apply of a block of the healing moves it next to whoever reads it here
+// (growIndex.seq, wrote).
+func (g *growIndex) seqNow() uint64 { return atomic.LoadUint64(&g.seq) }
 
 // outdated tells whether a vector left the index since the plan searched: its
 // doc id may have been given again, to another vector, and what the plan
@@ -2621,8 +2884,17 @@ func (g *growIndex) refresh(ctx context.Context, plan *growPlan) error {
 // that were stored with them. dists are the distances of the search from
 // the vector to its neighbors, and code the routing code of the vector, which
 // goes into the halo of every posting where it enters a list.
+//
+// A list is nearest first by the exact distances it keeps: its worst edge is
+// its last. When the search did not rescore (estimated), dists are the
+// estimates of the codes, and an offer is decided and placed by the exact
+// distance instead: the one the own list of the vector keeps for its edge to
+// the neighbor (ownEdges, ownDists; distances are symmetric), or, where it
+// has none, the one computed from the vector of the neighbor (exactTo). A
+// search that rescored returned the exact distances, and its offers are
+// decided by them as they always were.
 func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64, p uint32, neighbors []uint64,
-	dists []float32,
+	dists []float32, estimated bool, ownEdges []uint32, ownDists []float32,
 ) error {
 	var written []uint32
 	for i, u := range neighbors {
@@ -2652,23 +2924,31 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 		if len(edgeDists) != len(edges) {
 			return errors.Errorf("doc %d has %d edges and %d distances", u, len(edges), len(edgeDists))
 		}
-		if dists[i] >= edgeDists[len(edges)-1] {
+		dist := dists[i]
+		if estimated {
+			if dist, err = g.exactTo(u, vector, ownEdges, ownDists); err != nil {
+				return err
+			}
+		}
+		if dist >= edgeDists[len(edges)-1] {
 			continue
 		}
 		at := len(edges) - 1
-		for at > 0 && edgeDists[at-1] > dists[i] {
+		for at > 0 && edgeDists[at-1] > dist {
 			at--
 		}
-		// The distance that is stored for the new edge is the one the
-		// streaming index would compute for it later: from the neighbor to
-		// the vector.
-		from, err := g.vectorOfNeighbor(u)
-		if err != nil {
-			return err
-		}
-		exact, err := g.provider.SingleDist(from, vector)
-		if err != nil {
-			return err
+		exact := dist
+		if !estimated {
+			// The distance that is stored for the new edge is the one the
+			// streaming index would compute for it later: from the neighbor
+			// to the vector.
+			from, err := g.vectorOfNeighbor(u)
+			if err != nil {
+				return err
+			}
+			if exact, err = g.provider.SingleDist(from, vector); err != nil {
+				return err
+			}
 		}
 		updated := make([]uint32, 0, len(edges))
 		updated = append(append(append(updated, edges[:at]...), uint32(docID)), edges[at:len(edges)-1]...)
@@ -2706,11 +2986,158 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 	return nil
 }
 
+// splitPrefetchReads is how many exact vectors a batch reads at once ahead of
+// its splits.
+const splitPrefetchReads = 8
+
+// prefetchSplits reads the exact vectors the splits of a batch of inserts
+// will want, before the batch takes the index. A split reads the vector of
+// every member of its posting, one after another, with the index taken: at
+// 10M vectors that was 14 of the 17 ms a split held it. entries has the
+// posting every plan of the batch chose. A posting that passes its threshold
+// with the plans that chose it has the vectors of its members read, several
+// at once, and they come back by doc id: nil if no posting will split, or if
+// the index was not opened to read ahead (growOpen.splitPrefetch).
+//
+// It is a head start and nothing else. A split takes from it the vectors
+// that are there and reads the others (split), so a posting it did not
+// foresee, a member it could not read, one that came with the batch, or a
+// plan that ends in another posting cost what they cost without it, and what
+// a split leaves is the same. It writes nothing and changes nothing of the
+// index. The caller holds what a search holds, and is the one writer: no
+// vector changes until it writes.
+func (g *growIndex) prefetchSplits(entries []uint64) map[uint64][]float32 {
+	if !g.splitPrefetch || len(entries) == 0 {
+		return nil
+	}
+	// The postings the plans chose, in the order they first come, with how
+	// many chose each.
+	chosen := make([]uint64, 0, len(entries))
+	plans := make(map[uint64]int, len(entries))
+	for _, p := range entries {
+		if plans[p]++; plans[p] == 1 {
+			chosen = append(chosen, p)
+		}
+	}
+	var docIDs []uint64
+	var dp diskPosting
+	for _, p := range chosen {
+		if p >= uint64(len(g.size)) || p >= uint64(len(g.retired)) || g.retired[p] ||
+			int(g.size[p])+plans[p] <= g.meta.Threshold {
+			continue
+		}
+		if err := g.fetchMembers(uint32(p), &dp); err != nil {
+			// Left to the split, which reads the row again and says what
+			// failed.
+			continue
+		}
+		for _, docID := range dp.docIDs {
+			if _, lost := g.lost[docID]; !lost {
+				docIDs = append(docIDs, docID)
+			}
+		}
+	}
+	if len(docIDs) == 0 {
+		return nil
+	}
+	// As the rescore of a search reads its vectors: every reader takes one
+	// vector of every so many, into a place of its own.
+	vectors := make([][]float32, len(docIDs))
+	readers := min(splitPrefetchReads, len(docIDs))
+	eg := enterrors.NewErrorGroupWrapper(g.logger)
+	for reader := range readers {
+		eg.Go(func() error {
+			var raw []byte
+			for i := reader; i < len(docIDs); i += readers {
+				var err error
+				if raw, vectors[i], err = g.exact(docIDs[i], raw, nil); err != nil {
+					// Left to the split, which reads it again and says what
+					// failed.
+					vectors[i] = nil
+				}
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		// A reader that did not end as it should: nothing of what they read
+		// is used, and the splits read as ever.
+		g.logger.WithField("action", "postingedge_split_prefetch").
+			Warnf("the vectors read ahead of the splits of a batch are left aside: %v", err)
+		return nil
+	}
+	ahead := make(map[uint64][]float32, len(docIDs))
+	for i, docID := range docIDs {
+		if vectors[i] != nil {
+			ahead[docID] = vectors[i]
+		}
+	}
+	return ahead
+}
+
+// takePrefetched gives the splits of the batch that is about to be applied
+// the vectors it read ahead of them (prefetchSplits), nil for none. The
+// caller holds the index for writing, and lets go of them once the batch is
+// applied (dropPrefetched).
+func (g *growIndex) takePrefetched(vectors map[uint64][]float32) {
+	g.prefetched = vectors
+	g.stats.SplitPrefetchReads.add(len(vectors), len(vectors)*4*g.meta.Dims)
+}
+
+// dropPrefetched lets go of the vectors a batch read ahead of its splits.
+func (g *growIndex) dropPrefetched() {
+	g.prefetched = nil
+}
+
+// exactTo returns the exact distance between the vector of an insert and its
+// neighbor u, for an offer of an inverse edge whose search did not rescore:
+// the one the own list of the vector keeps for its edge to u, distances being
+// symmetric, or, where the list has no edge to u, the one computed from the
+// vector of u, which is read for it unless the insert read it already
+// (InverseExactReads). Every neighbor outside the posting of the vector is an
+// edge of its own list, and only those are offered an edge, so the vector is
+// read only if that ever stops being so.
+func (g *growIndex) exactTo(u uint64, vector []float32, ownEdges []uint32, ownDists []float32) (float32, error) {
+	g.stats.InverseExact++
+	if at := slices.Index(ownEdges, uint32(u)); at >= 0 {
+		return ownDists[at], nil
+	}
+	if _, read := g.captured[u]; !read {
+		g.stats.InverseExactReads.add(1, 4*g.meta.Dims)
+	}
+	from, err := g.vectorOfNeighbor(u)
+	if err != nil {
+		return 0, err
+	}
+	return g.provider.SingleDist(from, vector)
+}
+
+// sortOwn lays the own list of an insert whose search did not rescore nearest
+// first by its exact distances, in place, edges at the same distance in the
+// order the search gave them, and counts it in OwnSorted if that moved an
+// edge.
+func (g *growIndex) sortOwn(edges []uint32, dists []float32) {
+	moved := false
+	for i := 1; i < len(edges); i++ {
+		for j := i; j > 0 && dists[j-1] > dists[j]; j-- {
+			edges[j-1], edges[j] = edges[j], edges[j-1]
+			dists[j-1], dists[j] = dists[j], dists[j-1]
+			moved = true
+		}
+	}
+	if moved {
+		g.stats.OwnSorted++
+	}
+}
+
 // split parts posting p in two, as the streaming index does
 // (streamIndex.split): the 2-means of the batch partition over the exact
 // vectors of its members, two new postings with their centroids, and p
 // retired. Its two rows are read whole and written again as the rows of the
 // two halves. No edge changes: only the posting map does.
+//
+// The vectors a batch read ahead of its splits (prefetchSplits) are taken as
+// read: each is the vector the file holds under its doc id.
 func (g *growIndex) split(ctx context.Context, p uint32) error {
 	st := g.st
 	var dp diskPosting
@@ -2736,6 +3163,9 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	members := make([]uint32, n)
 	var raw []byte
 	members = members[:0]
+	// ahead counts the vectors the batch that is being applied read before it
+	// took the index (prefetchSplits), which are not read again.
+	ahead := 0
 	for i, docID := range dp.docIDs {
 		if _, lost := g.lost[docID]; lost {
 			// Its vector is not read: it takes no part in the 2-means, and
@@ -2743,13 +3173,20 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 			// vectors takes it out.
 			continue
 		}
-		var err error
-		if raw, vectors[i], err = g.exact(docID, raw, nil); err != nil {
-			return err
+		if vector, found := g.prefetched[docID]; found {
+			vectors[i] = vector
+			ahead++
+		} else {
+			var err error
+			if raw, vectors[i], err = g.exact(docID, raw, nil); err != nil {
+				return err
+			}
 		}
 		members = append(members, uint32(i))
 	}
-	g.stats.SplitVectors.add(len(members), len(members)*4*g.meta.Dims)
+	read := len(members) - ahead
+	g.stats.SplitVectors.add(read, read*4*g.meta.Dims)
+	g.stats.SplitPrefetched.add(ahead, ahead*4*g.meta.Dims)
 
 	failed := func() error {
 		// A 2-means that leaves one side empty is counted, not fatal: the
@@ -2824,6 +3261,7 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	}
 	for c := range uint32(2) {
 		values := rows[c]
+		g.membersWritten(first + c)
 		if err := g.postings.SetAdd(diskKey(first+c, diskBlockMembers), values); err != nil {
 			return errors.Wrapf(err, "write row %d of posting %d", diskBlockMembers, first+c)
 		}
@@ -2880,9 +3318,20 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	g.size = append(g.size, uint32(sizes[0]), uint32(sizes[1]))
 	g.size[p] = 0
 	g.haloAdded, g.haloWholeSeq = append(g.haloAdded, 0, 0), append(g.haloWholeSeq, 0, 0)
+	if g.markedPostings != nil {
+		// The marked members of the posting went to one half, to the other or
+		// to both: each half is told of by its own, and the posting holds
+		// none. The table grew, and the state a search reads has it as it is.
+		g.markedPostings = append(g.markedPostings, g.anyMarked(halfIDs[0]), g.anyMarked(halfIDs[1]))
+		g.markedPostings[p] = false
+		st.markedPostings = g.markedPostings
+	}
 	g.meta.Postings += 2
 	g.meta.Splits++
 	g.stats.Splits++
+	if g.heal != nil {
+		g.heal.split(p, first, &halfIDs)
+	}
 	if g.meta.Postings+2 > g.scratchPostings {
 		// The next split would give out postings the scratch of a search has
 		// no room for.

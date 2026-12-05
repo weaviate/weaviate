@@ -347,6 +347,12 @@ type diskPosting struct {
 	// search reads it (grow_halo.go): its entries come in the order they
 	// were added, and not sorted as those of haloSlots.
 	halo growHalo
+	// noticed and noticedStart are, of a posting of an index that heals by
+	// blocks whose members hold notices, its edges with those notices after
+	// them, laid out by member as edges and edgeStart are, for the search to
+	// follow (growHeal.withNotices).
+	noticed      []uint32
+	noticedStart []uint32
 	// bytes is what the store returned for its blocks.
 	bytes [3]int
 	// took is what the read of each of its blocks took, from asking the
@@ -370,6 +376,9 @@ type diskRound struct {
 	// lets be in flight at once (concurrency.NumWorkers). A query without a
 	// budget gets them all at once, and so does a fetch that does not look.
 	inFlight int
+	// stripes are the locks of the postings of the round, where the index
+	// grows and heals by blocks (growIndex.fetch).
+	stripes []uint32
 }
 
 func resized[T any](buf []T, n int) []T {
@@ -466,6 +475,14 @@ type fetchedSearch struct {
 	// index: the search of an insert for its edges has its own
 	// (efConstruction), next to the queries.
 	ef int
+	// record, when set, is called once the search has loaded its last
+	// posting, with the postings it loaded, which are only valid during the
+	// call: whoever heals by what the queries load takes them from there
+	// (growHeal.record). noRescore has the search return what its scans
+	// estimated, with no exact vector read: for whoever wants only what it
+	// loaded.
+	record    func(loaded []uint32)
+	noRescore bool
 }
 
 // run searches from the given entry postings. Without any it asks the
@@ -612,8 +629,11 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 		stats.Work.Rounds = stats.Rounds
 	}
 
+	if f.record != nil {
+		f.record(sc.touched)
+	}
 	candidates := sc.pool.sorted()
-	if rescoreLimit == 0 {
+	if rescoreLimit == 0 || f.noRescore {
 		return topResults(candidates, k)
 	}
 	clock := time.Now()

@@ -14,6 +14,7 @@ package postingedge
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 )
@@ -29,11 +30,15 @@ import (
 //     the vector, by the distance between their two codes, that is held,
 //     outside the posting of the vector and not among its edges already. An
 //     edge without one is taken out. No search runs: the lists of those that
-//     leave are read once, and the codes are in memory. The substitutes go
-//     after the edges that are left, nearest first by that estimate. Their
-//     exact distances, which the index keeps for every edge, are computed
-//     from the two vectors: the one thing here the experiments did not do.
-//     The marked vectors lose their edges to those that leave too, with no
+//     leave are read once, and the codes are in memory. The exact distances
+//     of the substitutes, which the index keeps for every edge, are computed
+//     from the two vectors, and each substitute takes the place its exact
+//     distance gives it among the edges that are left, as an inverse edge
+//     does (growIndex.enterNeighbors): a list stays nearest first, which
+//     whoever offers it an edge later counts on, since the worst edge of a
+//     list is its last. The experiments did neither: they put the
+//     substitutes after the edges that were left, by the estimate. The
+//     marked vectors lose their edges to those that leave too, with no
 //     substitute.
 //  2. Every posting is written again without those that leave: once the first
 //     step is done no list leads to them, so a posting can lose its own
@@ -91,9 +96,10 @@ type growCleanStats struct {
 }
 
 // wrote counts a write of the index that is not that of a plan: a step of a
-// pass that rewrites a posting.
+// pass that rewrites a posting, or the apply of a block of the healing, which
+// runs next to whoever reads the count (seqNow): it moves atomically.
 func (g *growIndex) wrote() {
-	g.seq++
+	atomic.AddUint64(&g.seq, 1)
 	g.sinceMerge++
 }
 
@@ -106,7 +112,9 @@ func (g *growIndex) cleanDue() bool {
 // readEdges returns the lists of edges of the members of posting p as the
 // index holds them now: those of its row with what waits in memory over
 // them, in the order of the row and then that of the members that came
-// since. old is the row as the store holds it, nil if there is none.
+// since. old is the row as the store holds it, nil if there is none. Next to
+// the apply of a block of the healing, the caller holds the posting locked
+// (grow_heal_locks.go).
 func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uint32, err error) {
 	if old, err = g.getRow(p); err != nil {
 		return nil, nil, nil, errors.Wrapf(err, "read the row of edges of posting %d", p)
@@ -117,7 +125,7 @@ func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uin
 			return nil, nil, nil, errors.Wrapf(err, "posting %d", p)
 		}
 	}
-	pend := g.pending[p]
+	pend := g.pendingOf(p)
 	ids, lists = make([]uint64, 0, len(row.ids)), make([][]uint32, 0, len(row.ids))
 	inRow := make(map[uint64]struct{}, len(row.ids))
 	for i, id := range row.ids {
@@ -177,6 +185,11 @@ func (g *growIndex) retirePosting(p uint32) error {
 	g.retired[p] = true
 	g.retiredMu.Unlock()
 	g.size[p] = 0
+	// It holds no vector, marked or not.
+	g.remarkPosting(p, nil)
+	if g.heal != nil {
+		g.heal.retired(p)
+	}
 	return nil
 }
 
@@ -451,6 +464,12 @@ func (c *growClean) substitute() (bool, error) {
 		entered, enteredCodes = append(entered, subs...), append(enteredCodes, codes...)
 		c.stats.Substituted += len(subs)
 		c.stats.Without += without
+		if g.heal != nil {
+			// The edges it lost for good are the holes of its list.
+			if err := g.heal.holed(uint32(docID), without); err != nil {
+				return false, err
+			}
+		}
 		if len(subs) > 0 {
 			// The distance the index keeps for an edge is the exact one.
 			if c.raw, c.own, err = g.exact(docID, c.raw, c.own); err != nil {
@@ -467,7 +486,7 @@ func (c *growClean) substitute() (bool, error) {
 				}
 				c.stats.VectorReads++
 				c.stats.ExactDistances++
-				kept, keptDists = append(kept, sub), append(keptDists, dist)
+				kept, keptDists = placeEdge(kept, keptDists, sub, dist)
 			}
 		}
 		lists[i] = kept
@@ -508,10 +527,23 @@ func (c *growClean) substitute() (bool, error) {
 	return true, nil
 }
 
+// placeEdge puts an edge, with its distance, into a list that is nearest
+// first, at the place its distance gives it: after every edge that is not
+// farther, as growIndex.enterNeighbors places an inverse edge. The list stays
+// nearest first.
+func placeEdge(edges []uint32, dists []float32, endpoint uint32, dist float32) ([]uint32, []float32) {
+	at := len(edges)
+	for at > 0 && dists[at-1] > dist {
+		at--
+	}
+	return slices.Insert(edges, at, endpoint), slices.Insert(dists, at, dist)
+}
+
 // substitutesFor returns a substitute for each edge of a vector of posting p
 // that leads to one that leaves, where there is one, nearest first by the
-// distance between two codes: of the list of the one that leaves, the
-// endpoint nearest the vector that is held and not marked, is not the vector,
+// distance between two codes (substitute then places each in the list by its
+// exact distance): of the list of the one that leaves, the endpoint nearest
+// the vector that is held and not marked, is not the vector,
 // is outside p, and is neither among the edges the vector keeps nor among
 // the substitutes it was just given. codes has the routing code of every
 // substitute, and without counts the edges left with none.
@@ -636,6 +668,9 @@ func (c *growClean) remove() (bool, error) {
 	if c.leaving[c.next] {
 		return false, errors.Errorf("doc %d is not in the row of posting %d, where the map has it", c.next, p)
 	}
+	// Of the vectors the posting is left with, those marked since the pass
+	// started are still marked.
+	g.remarkPosting(p, stayIDs)
 	if g.size[p] == 0 {
 		if err := g.retirePosting(p); err != nil {
 			return false, err
@@ -651,7 +686,13 @@ func (c *growClean) remove() (bool, error) {
 // edges is the caller's to take out of the row of edges, and nothing may
 // lead to it any more. Its doc id is free to be given again.
 func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
+	if g.heal != nil {
+		if err := g.heal.forget(uint32(docID)); err != nil {
+			return err
+		}
+	}
 	key := growDocKey(docID)
+	g.membersWritten(p)
 	if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockMembers), member); err != nil {
 		return errors.Wrapf(err, "take doc %d out of posting %d", docID, p)
 	}
@@ -668,6 +709,9 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 		return errors.Wrapf(err, "take out the mark of doc %d", docID)
 	}
 	delete(g.lost, uint64(docID))
+	// And what a batch read ahead of its splits under the doc id
+	// (prefetchSplits): it is the vector of nobody now.
+	delete(g.prefetched, docID)
 	if g.slots != nil {
 		var none [4]byte
 		if err := g.writeFile(growTargetSlots, none[:], int64(docID)*4); err != nil {
@@ -745,12 +789,14 @@ func (c *growClean) join(p, target uint32) error {
 	}
 	words := g.meta.ScanCodeWords
 	members := make([][]byte, len(c.dp.docIDs))
+	movedLists := make([][]uint32, len(c.dp.docIDs))
 	for i, docID := range c.dp.docIDs {
 		list, found := byDoc[docID]
 		if !found {
 			return errors.Errorf("doc %d, a member of posting %d, has no list of edges", docID, p)
 		}
 		members[i] = growMemberValue(docID, c.dp.codes[i*words:(i+1)*words])
+		movedLists[i] = list
 		intoIDs, intoLists = append(intoIDs, docID), append(intoLists, list)
 	}
 	// A write of the index: the members of p are in another posting after it.
@@ -792,6 +838,7 @@ func (c *growClean) join(p, target uint32) error {
 	if err := g.retirePosting(p); err != nil {
 		return err
 	}
+	g.membersWritten(target)
 	if err := g.postings.SetAdd(diskKey(target, diskBlockMembers), members); err != nil {
 		return errors.Wrapf(err, "write the members of posting %d", target)
 	}
@@ -809,6 +856,14 @@ func (c *growClean) join(p, target uint32) error {
 		return err
 	}
 	g.size[target] += uint32(len(c.dp.docIDs))
+	// The vectors that came may be marked, as its own may.
+	g.remarkPosting(target, intoIDs)
+	if g.heal != nil {
+		// Its members are recent again in target, with their lists.
+		if err := g.heal.merged(target, c.dp.docIDs, movedLists); err != nil {
+			return err
+		}
+	}
 	g.meta.Merges++
 	c.received[target] = true
 	c.stats.Merges++

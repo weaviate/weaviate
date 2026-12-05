@@ -65,6 +65,10 @@ type insertBatches struct {
 	size    int
 	joined  func()
 	onApply func(batch []*batchEntry)
+	// onPrefetch, if set, runs with the vectors a batch read ahead of its
+	// splits (Persistent.prefetchSplits), nil for none, before the batch takes
+	// the index: for the tests, which may take vectors out of them.
+	onPrefetch func(vectors map[uint64][]float32)
 }
 
 // batchEntry is an insert in a batch: its plan, and once it is applied, its
@@ -74,6 +78,9 @@ type batchEntry struct {
 	plan *growPlan
 	err  error
 	done bool
+	// inserted tells that its write put the vector in: one whose doc id was
+	// given since is left out (Persistent.write).
+	inserted bool
 }
 
 func (b *insertBatches) init() {
@@ -84,17 +91,34 @@ func (b *insertBatches) init() {
 // addInBatches inserts the vectors of a caller once the index has its base:
 // window by window, their searches into the batch that gathers, and returns
 // once every one of them is applied, with the first error of its own.
+//
+// Where the index heals by blocks with a brake (grow_heal_brake.go), every
+// window is let in by it first, as many of its vectors as the backlog has
+// room for, waiting for room if there is none (Persistent.admitHeal); those
+// let in that do not arrive are given back once the caller's batches are
+// applied.
 func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][]float32) error {
 	entries := make([]*batchEntry, 0, len(ids))
 	var err error
-	for from := 0; from < len(ids) && err == nil; from += insertWindow {
+	for from := 0; from < len(ids) && err == nil; {
 		if err = ctx.Err(); err != nil {
 			break
 		}
 		to := min(from+insertWindow, len(ids))
+		admitted, counted, admitErr := p.admitHeal(ctx, to-from)
+		if admitErr != nil {
+			err = admitErr
+			break
+		}
+		to = from + admitted
 		var window []*batchEntry
-		window, err = p.searchWindow(ctx, ids[from:to], vectors[from:to])
+		window, err = p.searchWindow(ctx, ids[from:to], vectors[from:to], counted)
+		if counted {
+			// Those that were not planned are given back now.
+			p.releaseHeal(admitted - len(window))
+		}
 		entries = append(entries, window...)
+		from = to
 	}
 	// What this caller left in a batch is applied whatever happens to the
 	// rest of its vectors: it waits for it, and gives its plans back after.
@@ -106,19 +130,33 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		}
 	}
 	b.mu.Unlock()
+	unused, inserted := 0, 0
 	for _, e := range entries {
+		if e.err == nil && e.inserted {
+			// In, with the step of its batch.
+			inserted++
+		}
+		if e.plan.admitted {
+			// Let in, and left out or failed: it did not arrive.
+			e.plan.admitted = false
+			unused++
+		}
 		p.plans.Put(e.plan)
 		if err == nil && e.err != nil {
 			err = errors.Wrapf(e.err, "add vector of id %d", e.id)
 		}
 	}
+	p.releaseHeal(unused)
+	p.watch.inserted(inserted)
 	return err
 }
 
 // searchWindow searches for a window of a caller's vectors over the index as
 // the last batch applied left it, leaves their plans in the batch that
-// gathers, and applies the batch if it is due.
-func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][]float32) ([]*batchEntry, error) {
+// gathers, and applies the batch if it is due. admitted tells that the brake
+// of the healing let the vectors in, which their plans carry.
+func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][]float32, admitted bool,
+) ([]*batchEntry, error) {
 	b := &p.batches
 	b.mu.Lock()
 	for b.applying {
@@ -148,6 +186,7 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 				err = errors.Wrapf(err, "add vector of id %d", id)
 				break
 			}
+			plan.admitted = admitted
 			entries = append(entries, &batchEntry{id: id, plan: plan})
 		}
 	}
@@ -215,18 +254,44 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 // that owes, the index is let go for it to pay (payInLine), and the rest of
 // the batch is another step. Nothing of that runs by default but with
 // deletes, or with vectors that came while the base was built.
+//
+// With applyChunk the index is held for writing for so many inserts at most:
+// the step ends after them, as it does with an insert that owes, the index is
+// let go and taken again, so that whoever was waiting to search it gets in,
+// and the rest of the batch is another step. A process that dies then leaves
+// the first so many holds of the batch, whole, and none of the rest; a hold
+// that fails fails the inserts of it and those of the holds after it, and
+// leaves those of the holds before it in. Nobody else writes meanwhile: the
+// writer is the same all along, and no caller searches for an insert until
+// the batch is applied (insertBatches.applying).
+//
+// Every hold is one of the index's (growIndex.beginHold): the rows it writes
+// because what waits is past its budget have a quota, where the index was
+// given one.
+//
+// With splitPrefetch the vectors the splits of the batch will read are read
+// before the index is taken, once for the whole batch, however many holds it
+// is applied in (prefetchSplits): a split, with the index taken, takes those
+// that are there and reads the others. What the batch writes is the same.
 func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	ahead := p.prefetchSplits(batch)
+	if hook := p.batches.onPrefetch; hook != nil {
+		hook(ahead)
+	}
 	p.mu.Lock()
 	g := p.g
+	g.takePrefetched(ahead)
+	chunk := p.cfg.applyChunk
 	for at := 0; at < len(batch); {
 		from, owes := at, false
+		g.beginHold()
 		err := g.step(func() error {
-			for ; at < len(batch) && !owes; at++ {
+			for ; at < len(batch) && !owes && (chunk <= 0 || at-from < chunk); at++ {
 				e := batch[at]
-				e.err = p.write(applyCtx, g, e.plan)
+				e.inserted, e.err = p.write(applyCtx, g, e.plan)
 				if p.failed != nil {
 					return p.failed
 				}
@@ -234,6 +299,7 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			}
 			return nil
 		})
+		g.endHold()
 		if err != nil {
 			if p.failed == nil {
 				p.failed = err
@@ -245,15 +311,54 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			}
 			break
 		}
-		if owes {
+		switch {
+		case owes:
 			e := batch[at-1]
 			p.mu.Unlock()
 			e.err = p.payInLine(applyCtx, e.id)
 			p.mu.Lock()
+		case at < len(batch):
+			// The hold had its inserts (applyChunk). Letting the index go
+			// wakes every search that was waiting for it, and taking it again
+			// waits for them.
+			p.mu.Unlock()
+			p.mu.Lock()
 		}
 	}
+	g.dropPrefetched()
 	p.mu.Unlock()
 	p.wakeIfDue()
+}
+
+// prefetchSplits reads, for a batch that is about to be applied, the exact
+// vectors its splits will read (growIndex.prefetchSplits): next to the
+// searches, before the index is taken for writing, where a split read them
+// with everybody else kept out. It returns them by doc id, nil unless the
+// index was opened to read ahead (splitPrefetch) and a posting will split.
+//
+// The caller holds writeMu and not mu. Holding writeMu, it is the one writer:
+// every vector it reads is the one its split would read, until the batch
+// itself gives the doc id another vector or takes it out, and whoever does
+// that takes the vector out of those read ahead (growIndex.prefetched). What
+// takes mu for writing without writeMu changes no vector and no member of a
+// posting (mergeRows).
+func (p *Persistent) prefetchSplits(batch []*batchEntry) map[uint64][]float32 {
+	g := p.g
+	if g == nil || !g.splitPrefetch {
+		return nil
+	}
+	entries := make([]uint64, 0, len(batch))
+	for _, e := range batch {
+		if e.plan != nil && len(e.plan.entry) > 0 {
+			entries = append(entries, e.plan.entry[0])
+		}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.usable() != nil {
+		return nil
+	}
+	return g.prefetchSplits(entries)
 }
 
 // owesInLine tells whether an insert has a share to pay in line

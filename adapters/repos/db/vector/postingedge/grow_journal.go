@@ -87,6 +87,9 @@ const (
 	growTargetSlots
 	growTargetBuilt
 	growTargetCentroids
+	// growTargetHeal is the file of the bytes of the healing by blocks
+	// (grow_heal.go), which only an index that heals has open.
+	growTargetHeal
 	growTargets
 )
 
@@ -273,6 +276,14 @@ type growJournal struct {
 	replaced [growTargets]map[string][]byte
 	rows     map[string][]growSetChange
 	chunks   [growTargets]map[int64][]byte
+	// readBack tells that the step that runs keeps what it writes above, to
+	// be read back (readable): a step that runs with the lock of the index
+	// held for writing, set when it starts and cleared when it ends. A step
+	// next to the searches (growIndex.sharedWrite) keeps nothing there and
+	// never sets it: it reads back nothing it wrote, and whoever reads the
+	// index meanwhile reads the buckets and the files as they are, never the
+	// writes of a step that has not ended, nor the maps the step changes.
+	readBack bool
 	// meta is the meta of the last record.
 	meta []byte
 	buf  []byte
@@ -285,8 +296,12 @@ type growJournal struct {
 	crash func(point string, written int)
 }
 
-// active tells whether a step runs, and its writes wait.
+// active tells whether a step runs, and its writes wait. Only the writer asks.
 func (j *growJournal) active() bool { return j != nil && j.depth > 0 }
+
+// readable tells whether what the step that runs wrote is there to be read
+// back (readBack): whoever reads the index asks this, and not active.
+func (j *growJournal) readable() bool { return j != nil && j.readBack }
 
 func (j *growJournal) reset() {
 	j.entries = j.entries[:0]
@@ -337,6 +352,11 @@ func (g *growIndex) write(entry growEntry) (bool, error) {
 	for i, value := range entry.values {
 		entry.values[i] = bytes.Clone(value)
 	}
+	if !j.readBack {
+		// A step next to the searches: nothing of it is read back.
+		j.stage(entry)
+		return true, nil
+	}
 	switch entry.kind {
 	case growEntryPut:
 		if j.replaced[entry.target] == nil {
@@ -386,7 +406,7 @@ func (b *growBucket) Delete(key []byte) error {
 }
 
 func (b *growBucket) Get(key []byte) ([]byte, error) {
-	if j := b.g.journal; j.active() {
+	if j := b.g.journal; j.readable() {
 		if value, written := j.replaced[b.target][string(key)]; written {
 			return value, nil
 		}
@@ -419,7 +439,7 @@ func (b *growBucket) SetList(key []byte) ([][]byte, error) {
 		return nil, err
 	}
 	j := b.g.journal
-	if !j.active() {
+	if !j.readable() {
 		return values, nil
 	}
 	changes := j.rows[string(key)]
@@ -450,7 +470,7 @@ func (b *growBucket) SetRawList(key []byte) ([][]byte, error) {
 		return nil, err
 	}
 	j := b.g.journal
-	if !j.active() {
+	if !j.readable() {
 		return values, nil
 	}
 	changes := j.rows[string(key)]
@@ -515,7 +535,7 @@ func (g *growIndex) writeVector(raw []byte, offset int64) error {
 // readFile reads from one of the files of the index what was written at the
 // offset in one write: what the step that runs wrote there, or the file.
 func (g *growIndex) readFile(target growTarget, raw []byte, offset int64) error {
-	if j := g.journal; j.active() {
+	if j := g.journal; j.readable() {
 		if written, found := j.chunks[target][offset]; found && len(written) == len(raw) {
 			copy(raw, written)
 			return nil
@@ -535,6 +555,11 @@ func (g *growIndex) fileOf(target growTarget) *os.File {
 		return g.built
 	case growTargetCentroids:
 		return g.centroids
+	case growTargetHeal:
+		if g.heal != nil {
+			return g.heal.file
+		}
+		return nil
 	default:
 		// A bucket, or no target at all.
 		return nil
@@ -604,17 +629,26 @@ func (g *growIndex) hand(entry *growEntry) error {
 // ends, and handed to them after. A step inside another is part of it. If
 // it fails nothing of it was written, and what the index has in memory is
 // no longer what is on disk: whoever called stops using the index. Without
-// a journal it is the write alone. The caller writes alone.
+// a journal it is the write alone. The caller writes alone: with the lock of
+// the index held for writing, its writes are read back from the journal
+// while it runs; next to the searches (sharedWrite), nothing is
+// (growJournal.readBack).
 func (g *growIndex) step(write func() error) error {
 	j := g.journal
 	if j == nil {
 		return write()
+	}
+	if j.depth == 0 && !g.sharedWrite {
+		j.readBack = true
 	}
 	j.depth++
 	err := write()
 	j.depth--
 	if j.depth > 0 {
 		return err
+	}
+	if j.readBack {
+		j.readBack = false
 	}
 	if err != nil {
 		j.reset()
@@ -728,6 +762,9 @@ func replayGrowFiles(dir string, meta *growMeta, records []growRecord) (missing 
 		growTargetSlots:     growSlotsName(meta.VectorGen),
 		growTargetBuilt:     growBuiltFile,
 		growTargetCentroids: diskCentroidFile,
+		// Whatever the index is opened with: the bytes of the healing a step
+		// wrote are in their file once the journal is read.
+		growTargetHeal: growHealFile,
 	}
 	files := make(map[growTarget]*os.File)
 	defer func() {

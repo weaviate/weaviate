@@ -45,6 +45,8 @@ const (
 	DefaultRaftBootstrapExpect          = 1
 	DefaultRaftDir                      = "raft"
 	DefaultHNSWAcornFilterRatio         = 0.4
+	DefaultPostingEdgeBlockHeal         = true // POSTINGEDGE_BLOCK_HEAL: posting-edge indexes heal by blocks
+	DefaultPostingEdgeHealWorkers       = 8    // POSTINGEDGE_HEAL_WORKERS: the goroutines of an index that heal
 	DefaultBM25FilterTombMergeGateRatio = 1.0
 
 	DefaultRuntimeOverridesLoadInterval = 2 * time.Minute
@@ -691,6 +693,22 @@ func FromEnv(config *Config) error {
 		"HNSW_ACORN_FILTER_RATIO",
 		func(val float64) { config.HNSWAcornFilterRatio = val },
 		DefaultHNSWAcornFilterRatio,
+	); err != nil {
+		return err
+	}
+
+	if err := parseBoolOn(
+		"POSTINGEDGE_BLOCK_HEAL",
+		func(val bool) { config.PostingEdgeBlockHeal = val },
+		DefaultPostingEdgeBlockHeal,
+	); err != nil {
+		return err
+	}
+
+	if err := parsePositiveInt(
+		"POSTINGEDGE_HEAL_WORKERS",
+		func(val int) { config.PostingEdgeHealWorkers = val },
+		DefaultPostingEdgeHealWorkers,
 	); err != nil {
 		return err
 	}
@@ -1938,6 +1956,27 @@ func validatePositiveInt(val int, envName string) error {
 func validateNonNegativeInt(val int, envName string) error {
 	if val < 0 {
 		return fmt.Errorf("%s must be an integer greater than or equal 0. Got %v", envName, val)
+	}
+	return nil
+}
+
+// parseBoolOn parses a switch: on, enabled, 1 or true turn it on, and off,
+// disabled, 0 or false off, in any case; unset or empty, it is the default.
+// Any other value is an error, so that a switch that was meant to be turned
+// off is not left on, nor the other way round.
+func parseBoolOn(envName string, cb func(val bool), defaultValue bool) error {
+	v := strings.TrimSpace(os.Getenv(envName))
+	if v == "" {
+		cb(defaultValue)
+		return nil
+	}
+	switch strings.ToLower(v) {
+	case "on", "enabled", "1", "true":
+		cb(true)
+	case "off", "disabled", "0", "false":
+		cb(false)
+	default:
+		return fmt.Errorf("%s must be true or false (on/off, enabled/disabled, 1/0), got %q", envName, v)
 	}
 	return nil
 }

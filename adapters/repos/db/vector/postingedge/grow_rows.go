@@ -162,7 +162,7 @@ func (r growRows) replace(p uint32, docID uint64, _, updated []uint32, dists []f
 // ones that wait with its list, or the ones in their bucket. read is the
 // bytes it read from the bucket, 0 when they were waiting.
 func (r growRows) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
-	if pend := r.g.pending[p]; pend != nil {
+	if pend := r.g.pendingOf(p); pend != nil {
 		if dists, waiting := pend.dists[docID]; waiting {
 			return dists, 0, nil
 		}
@@ -184,7 +184,11 @@ func (r growRows) retire(p uint32) error {
 }
 
 // settle writes the rows of edges of the postings the insert changed, once
-// they have their share of changes. A posting that split has none left.
+// they have their share of changes. A posting that split has none left. Next
+// to the searches (sharedWrite) it writes those alone, the postings of the
+// write, which it holds locked: what waits past its budget would be rows of
+// other postings, and is written after it, with the index held for writing
+// (capOwed).
 func (r growRows) settle() error {
 	g := r.g
 	for _, q := range g.touched {
@@ -194,7 +198,27 @@ func (r growRows) settle() error {
 			}
 		}
 	}
+	if g.sharedWrite {
+		return nil
+	}
 	return g.capPending()
+}
+
+// capOwed tells whether what waits is past its budget, or the holds have not
+// yet written it down to nine tenths of it: what a write next to the
+// searches leaves to a hold of its own (capHold). The caller writes alone.
+func (g *growIndex) capOwed() bool {
+	return g.pendingBudget > 0 && (g.capping || g.pendingHeap() > g.pendingBudget)
+}
+
+// capHold writes what waits past its budget, as a write of its own in a hold
+// with the quota of rows of one (beginHold): what the apply of a block of the
+// healing left, applied next to the searches. The caller writes alone, with
+// the index held for writing.
+func (g *growIndex) capHold() error {
+	g.beginHold()
+	defer g.endHold()
+	return g.step(g.capPending)
 }
 
 // The heap a change that waits takes besides its edges and their distances,
@@ -217,20 +241,20 @@ func (g *growIndex) pendingHeap() int64 {
 // changes, until it takes nine tenths of the budget: each of those rows is
 // written whole a few changes earlier than it would have been, and the
 // budget is met again only after a tenth of it has come back.
+//
+// A write of a hold with a quota of rows (beginHold) goes by the same rule, a
+// few rows a hold (capPendingInHold).
 func (g *growIndex) capPending() error {
-	if g.pendingBudget <= 0 || g.pendingHeap() <= g.pendingBudget {
+	if g.pendingBudget <= 0 {
 		return nil
 	}
-	postings := make([]uint32, 0, len(g.pending))
-	for p := range g.pending {
-		postings = append(postings, p)
+	if g.budgetHeld {
+		return g.capPendingInHold()
 	}
-	slices.SortFunc(postings, func(a, b uint32) int {
-		if c := cmp.Compare(g.pending[b].bytes, g.pending[a].bytes); c != 0 {
-			return c
-		}
-		return cmp.Compare(a, b)
-	})
+	if g.pendingHeap() <= g.pendingBudget {
+		return nil
+	}
+	postings := g.pendingByBytes(make([]uint32, 0, len(g.pending)))
 	low := g.pendingBudget / 10 * 9
 	for _, p := range postings {
 		if g.pendingHeap() <= low {
@@ -240,6 +264,82 @@ func (g *growIndex) capPending() error {
 			return err
 		}
 	}
+	// Whatever the holds had left to write is written.
+	g.capping, g.capOrder, g.capAt = false, g.capOrder[:0], 0
+	return nil
+}
+
+// pendingByBytes adds to postings the postings that have changes waiting,
+// the one with the most bytes of them first, and returns them.
+func (g *growIndex) pendingByBytes(postings []uint32) []uint32 {
+	for p := range g.pending {
+		postings = append(postings, p)
+	}
+	slices.SortFunc(postings, func(a, b uint32) int {
+		if c := cmp.Compare(g.pending[b].bytes, g.pending[a].bytes); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	return postings
+}
+
+// beginHold starts a hold of the index by a batch of inserts
+// (Persistent.applyBatch): the writes that run until endHold write between
+// them at most budgetRows rows because what waits is past its budget, and
+// leave the rest to the holds that follow. A write of a row is what a hold
+// costs whoever waits for the index: at 10M vectors the insert that passed the
+// budget wrote some two thousand of them at once. Without budgetRows it
+// changes nothing, and whoever writes outside a hold goes by the budget as
+// ever. The caller writes alone, as for a step.
+func (g *growIndex) beginHold() {
+	g.budgetHeld, g.budgetLeft = g.budgetRows > 0, g.budgetRows
+}
+
+// endHold ends the hold beginHold started.
+func (g *growIndex) endHold() {
+	g.budgetHeld = false
+}
+
+// capPendingInHold is capPending for a write of a hold with a quota of rows:
+// once what waits takes more heap than its budget, this hold and the ones
+// that follow write the rows of the postings with the most waiting, each hold
+// up to its quota, until what waits takes nine tenths of the budget. The
+// postings are taken in the order they had when the budget was passed, which
+// is not taken again for every hold: one whose row was written since, by its
+// share of changes or by a split, is passed over, and the order is taken again
+// if it runs out before what waits is down.
+func (g *growIndex) capPendingInHold() error {
+	if !g.capping {
+		if g.pendingHeap() <= g.pendingBudget {
+			return nil
+		}
+		g.capping, g.capOrder, g.capAt = true, g.pendingByBytes(g.capOrder[:0]), 0
+	}
+	low := g.pendingBudget / 10 * 9
+	for g.pendingHeap() > low {
+		if g.budgetLeft <= 0 {
+			// The holds that follow go on from here.
+			return nil
+		}
+		if g.capAt >= len(g.capOrder) {
+			g.capOrder, g.capAt = g.pendingByBytes(g.capOrder[:0]), 0
+			if len(g.capOrder) == 0 {
+				// Nothing waits: there is no row left to write.
+				break
+			}
+		}
+		p := g.capOrder[g.capAt]
+		g.capAt++
+		if g.pending[p] == nil {
+			continue
+		}
+		if err := g.writeRow(p, &g.stats.RowWritesBudget); err != nil {
+			return err
+		}
+		g.budgetLeft--
+	}
+	g.capping, g.capOrder, g.capAt = false, g.capOrder[:0], 0
 	return nil
 }
 
@@ -324,7 +424,25 @@ func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
 	}
-	values, err := g.postings.SetList(diskKey(p, diskBlockEdges))
+	return edgesRowOf(g.postings, p)
+}
+
+// getRowFree is getRow for a read with no lock of the index held
+// (healBlock.prefetch): the row as the store holds it, which is what getRow
+// reads whenever no step of the index runs, and nothing of the index in
+// memory. withMembers is growMeta.RowsWithMembers, which the caller read
+// under the lock.
+func (g *growIndex) getRowFree(p uint32, withMembers bool) ([]byte, error) {
+	if !withMembers {
+		return g.edges.Bucket.Get(growPostingKey(p))
+	}
+	return edgesRowOf(g.postings.Bucket, p)
+}
+
+// edgesRowOf reads the row of edges of posting p, next to its members, from
+// the given reader of the bucket of postings: nil if it has none.
+func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
+	values, err := set.SetList(diskKey(p, diskBlockEdges))
 	if err != nil {
 		return nil, err
 	}
@@ -337,11 +455,57 @@ func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	return nil, errors.Errorf("STOP: the store holds %d rows of edges for posting %d, not one", len(values), p)
 }
 
+// rowWritten counts a write to the row of members or to the row of edges of
+// posting p (growIndex.rowSeq). Every write to either calls it, in the step
+// that writes. The caller writes alone; next to the searches, the apply of a
+// block of the healing, with p locked, and the count already has room for p.
+func (g *growIndex) rowWritten(p uint32) {
+	if int(p) >= len(g.rowSeq) {
+		g.rowSeq = append(g.rowSeq, make([]uint64, int(p)+1-len(g.rowSeq))...)
+	}
+	g.rowSeq[p]++
+}
+
+// membersWritten counts a write to the row of members of posting p, as a
+// write to its rows (rowWritten) and as one to its members alone
+// (growIndex.memberSeq), and has the healing forget the members it keeps of
+// it. Every write to that row calls it, in the step that writes, instead of
+// rowWritten. The caller writes alone.
+func (g *growIndex) membersWritten(p uint32) {
+	g.rowWritten(p)
+	if int(p) >= len(g.memberSeq) {
+		g.memberSeq = append(g.memberSeq, make([]uint64, int(p)+1-len(g.memberSeq))...)
+	}
+	g.memberSeq[p]++
+	if g.heal != nil {
+		g.heal.forgetMembers(p)
+	}
+}
+
+// memberVersion returns the count of the writes to the row of members of
+// posting p. The caller holds what a search holds.
+func (g *growIndex) memberVersion(p uint32) uint64 {
+	if int(p) >= len(g.memberSeq) {
+		return 0
+	}
+	return g.memberSeq[p]
+}
+
+// rowVersion returns the count of the writes to the rows of posting p. The
+// caller holds what a search holds.
+func (g *growIndex) rowVersion(p uint32) uint64 {
+	if int(p) >= len(g.rowSeq) {
+		return 0
+	}
+	return g.rowSeq[p]
+}
+
 // putRow writes the row of edges of posting p, whose row so far is old, nil
 // if it has none. In a bucket of its own the new row replaces it. Next to the
 // members there is no replacing: the old row is taken out, with a tombstone
 // that carries it, and the new one is added.
 func (g *growIndex) putRow(p uint32, old, block []byte) error {
+	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
 		return g.edges.Put(growPostingKey(p), block)
 	}
@@ -365,6 +529,8 @@ func (g *growIndex) putRow(p uint32, old, block []byte) error {
 // segment: until a compaction gets to it the store still holds that row,
 // which nothing reads, because the posting is never loaded again.
 func (g *growIndex) dropRow(p uint32) error {
+	// Counted as a write either way: the rows of p are not what they were.
+	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
 		return g.edges.Delete(growPostingKey(p))
 	}
@@ -374,13 +540,34 @@ func (g *growIndex) dropRow(p uint32) error {
 // joinRows lays the edges of a fetched posting out by member, in the order
 // of its members, from its row with what waits in memory over it.
 func (g *growIndex) joinRows(p uint32, dp *diskPosting) error {
+	if err := dp.decodeRow(p); err != nil {
+		return err
+	}
+	return g.mergeRow(p, dp)
+}
+
+// decodeRow decodes the row of edges of posting p that was read (dp.block)
+// into dp.row, empty if the posting has none. It reads nothing of the index:
+// a read with no lock of the index held decodes there (healBlock.prefetch).
+func (dp *diskPosting) decodeRow(p uint32) error {
 	row := &dp.row
 	if dp.block == nil {
 		row.ids, row.start, row.edges = row.ids[:0], append(row.start[:0], 0), row.edges[:0]
-	} else if err := row.decode(dp.block); err != nil {
+		return nil
+	}
+	if err := row.decode(dp.block); err != nil {
 		return errors.Wrapf(err, "posting %d", p)
 	}
-	pend := g.pending[p]
+	return nil
+}
+
+// mergeRow is the rest of joinRows, over the row decodeRow decoded: the
+// edges laid out by member, with what waits in memory over the row. Next to
+// the apply of a block of the healing, the caller holds the posting locked
+// (grow_heal_locks.go).
+func (g *growIndex) mergeRow(p uint32, dp *diskPosting) error {
+	row := &dp.row
+	pend := g.pendingOf(p)
 	n := len(dp.docIDs)
 	dp.edgeStart, dp.edges = resized(dp.edgeStart, n+1), dp.edges[:0]
 	dp.edgeStart[0] = 0
@@ -434,12 +621,39 @@ func (g *growIndex) setPending(p uint32, docID uint64, list []uint32, dists []fl
 	return nil
 }
 
+// pendingOf returns what waits of posting p, nil if nothing does. Where the
+// index heals by blocks the entry is looked up under pendingMu: the apply of a
+// block adds and takes entries next to the searches (grow_heal_locks.go).
+// What the entry holds is read with its posting locked, or by the writer.
+func (g *growIndex) pendingOf(p uint32) *growPending {
+	if g.heal == nil {
+		return g.pending[p]
+	}
+	g.pendingMu.RLock()
+	defer g.pendingMu.RUnlock()
+	return g.pending[p]
+}
+
+// pendingSet sets what waits of posting p, nil to forget it, under pendingMu
+// where the index heals by blocks (pendingOf). The caller writes alone.
+func (g *growIndex) pendingSet(p uint32, pend *growPending) {
+	if g.heal != nil {
+		g.pendingMu.Lock()
+		defer g.pendingMu.Unlock()
+	}
+	if pend == nil {
+		delete(g.pending, p)
+		return
+	}
+	g.pending[p] = pend
+}
+
 // keepPending is setPending in memory alone.
 func (g *growIndex) keepPending(p uint32, docID uint64, list []uint32, dists []float32) {
 	pend := g.pending[p]
 	if pend == nil {
 		pend = &growPending{lists: make(map[uint64][]uint32), dists: make(map[uint64][]float32)}
-		g.pending[p] = pend
+		g.pendingSet(p, pend)
 	}
 	if old, waiting := pend.lists[docID]; waiting {
 		pend.bytes -= int64(4*len(old) + 4*len(pend.dists[docID]))
@@ -502,7 +716,7 @@ func (g *growIndex) dropPending(p uint32, writeDists bool) error {
 	}
 	g.pendingMembers -= int64(len(pend.order))
 	g.pendingBytes -= pend.bytes
-	delete(g.pending, p)
+	g.pendingSet(p, nil)
 	return nil
 }
 

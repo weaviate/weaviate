@@ -67,6 +67,122 @@ func TestGrowPendingStaysUnderItsBudget(t *testing.T) {
 	}
 }
 
+// With a quota of rows a hold (growOpen.budgetRows), what waits past its
+// budget is written a few rows a hold, and not by the one insert that passed
+// it: no hold writes more of them than its quota, the holds that follow go on,
+// each with all of its quota, until what waits is down to nine tenths of the
+// budget, and the index is the twin it grows next to all along. The list of
+// every vector is left waiting first, as it is, with a budget of a quarter of
+// that: the rows of most postings are due, more than several holds may write.
+// Whether the holds get what waits down before the inserts end is not checked:
+// with a row a hold they may add as much as they write. On the way the order the
+// rows are taken in is left as if it had run out, and the next posting of it
+// has its row written by something else: the holds go on all the same. An
+// insert outside a hold writes by the budget as ever, every row that is due
+// at once.
+func TestGrowBudgetRowsAHold(t *testing.T) {
+	t.Parallel()
+	const total, base, dims = 420, 300, 32
+	// hold is the inserts of a hold.
+	const hold = 2
+	tests := []struct {
+		name  string
+		quota int
+	}{
+		{name: "two rows a hold", quota: 2},
+		{name: "a row a hold", quota: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newSmallGrowFixture(t, total, base, dims, false, 64, 25, growConfig{consolidate: DefaultConsolidate})
+			f.how.budgetRows = tt.quota
+			f.reopen(t)
+			g := f.g
+			require.Equal(t, tt.quota, g.budgetRows, "the quota reaches the index")
+
+			// waitAll leaves the list of every member of every posting
+			// waiting, as it is, with its distances: nothing of the index
+			// changes, and all of its lists wait. The budget is a quarter of
+			// that.
+			waitAll := func() {
+				for p := range uint32(g.meta.Postings) {
+					if g.retired[p] {
+						continue
+					}
+					_, ids, lists, err := g.readEdges(p)
+					require.NoError(t, err, "posting %d", p)
+					for i, docID := range ids {
+						dists, _, err := g.distsOf(p, docID)
+						require.NoError(t, err, "doc %d", docID)
+						g.keepPending(p, docID, lists[i], dists)
+					}
+				}
+				g.pendingBudget = g.pendingHeap() / 4
+			}
+			insert := func() {
+				at := f.inserted
+				difference, err := f.insert(ctx)
+				require.NoError(t, err, "doc %d", at)
+				require.Empty(t, difference, "doc %d", at)
+			}
+
+			waitAll()
+			budget := g.pendingBudget
+			require.Positive(t, budget)
+			// forced counts what was done to the order on the way, and longest
+			// is the most holds in a row that left rows to the next.
+			forced, run, longest := 0, 0, 0
+			for f.inserted < total-1 {
+				before := g.stats.RowWritesBudget
+				g.beginHold()
+				for i := 0; i < hold && f.inserted < total-1; i++ {
+					insert()
+				}
+				g.endHold()
+				wrote := g.stats.RowWritesBudget - before
+				require.LessOrEqual(t, wrote, tt.quota, "the rows a hold wrote by the budget, with %d docs in", f.inserted)
+				if !g.capping {
+					require.LessOrEqual(t, g.pendingHeap(), budget, "nothing is left to the next hold, with %d docs in", f.inserted)
+					run = 0
+					continue
+				}
+				require.Equal(t, tt.quota, wrote, "a hold that leaves rows to the next wrote all it may, with %d docs in", f.inserted)
+				run++
+				longest = max(longest, run)
+				switch {
+				case forced == 0:
+					// The order as if it had run out: the next hold takes it
+					// again.
+					g.capAt = len(g.capOrder)
+					forced++
+				case forced == 1 && g.capAt < len(g.capOrder):
+					// The next posting of the order has its row written by
+					// something else: the next hold passes it over.
+					var other int
+					require.NoError(t, g.writeRow(g.capOrder[g.capAt], &other))
+					forced++
+				}
+			}
+			require.Greater(t, longest, 1, "the rows that were due took several holds")
+			require.Equal(t, 2, forced, "the order ran out, and a posting of it had its row written, under the holds")
+
+			// Outside a hold, every row that is due is written at once.
+			waitAll()
+			before := g.stats.RowWritesBudget
+			insert()
+			require.Greater(t, g.stats.RowWritesBudget-before, tt.quota, "an insert outside a hold writes every row that is due")
+			require.False(t, g.capping, "nothing is left to a hold")
+			require.LessOrEqual(t, g.pendingHeap(), g.pendingBudget/10*9)
+
+			f.same(t, "grown a few rows a hold")
+			f.reopen(t)
+			f.same(t, "opened again")
+		})
+	}
+}
+
 // An index opened with no table of when the edges of its vectors were built
 // writes the file as ever: opened to refresh, it reads from the file the
 // table an index that kept it in memory has, for the same inserts.
