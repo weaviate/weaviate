@@ -3617,6 +3617,35 @@ El último millón tarda 1.91 veces lo que el primero (2.15 en `t10-a4`): las do
 
 **Lo que no es comparable:** cada corrida es otra tirada de crecimiento; la base es el commit `771c5546e0`, otro código que el de las corridas en RAM; y el reparto de la CPU sale de un perfil escalado, no de relojes.
 
+### Los dos arreglos en las ramas de PR: verificados y subidos (de 00:24 a 00:48; escrito a las 00:52)
+
+**Los tests rojos, sin su arreglo, fallan por lo que tienen que fallar:**
+- **m2, en el commit de cada test rojo:** el del posting retirado (`14162833f5`) falla en sus dos filas con «the row of posting 0 holds 193 members, the index counts 0»; los del pánico en el diario (`284a2b6bd3`) fallan en sus ocho filas con «An error is expected but got nil».
+- **Aguas abajo, donde la fusión tuvo conflicto en los ficheros del arreglo,** quitando el arreglo a mano y volviendo a ponerlo: en integration, el del posting retirado falla igual; en backup, las ocho filas del pánico fallan igual. Los dos árboles quedaron como estaban.
+
+**Con los arreglos,** en cada rama: los tests nuevos dos veces con `-race`, el paquete entero con `-race`, `golangci-lint` y el linter de las goroutines.
+
+| rama | tests nuevos, ×2 | el paquete con `-race` | linters | subida |
+|---|---|---|---|---|
+| m2 | pasan | 226 tests, 141.8 s, ninguno falla | 0 avisos | `e1325fab8f` |
+| integration | pasan | 238 tests, 285.3 s, ninguno falla | 0 avisos | `962c8a81df` |
+| backup | pasan | 249 tests, 339.4 s, ninguno falla | 0 avisos | `d5e17662db` |
+| none-direct | pasan | 240 tests, 346.3 s, ninguno falla | 0 avisos | `76bd86459e` |
+
+- **Subidas a las 00:48,** en el orden de siempre, cada una con su remoto como antecesor. Las ramas de Rodrigo no se han tocado.
+- **#14041 (m2) no corre los tests en CI: está en conflicto con `main`,** en un solo fichero, `adapters/repos/db/shard_init_vector.go`. GitHub solo le pasa los cuatro análisis de Orca. No he fusionado `main`: lo decide el usuario.
+- **El CI de #14023 y #14013** corre con los arreglos. `protolint` ya falló en #14023; su log no está disponible hasta que acabe la corrida, y lo miro entonces (es el trabajo que choca con el límite de 20 000 líneas del diff).
+
+### El índice que queda tomado tras un pánico: reproducido (corrido a las 00:49; rama local, sin subir)
+
+Los dos tests rojos de `local/m2-batch-panic-held` (`4b3b243ce7`) compilan y **fallan como esperaba, en sus ocho filas:** tras un pánico en una escritura de un lote de inserts, y tras uno en un paso de la limpieza de borrados, en una goroutine que recupera sus pánicos, **una búsqueda, un insert, un borrado y el cierre no vuelven en 20 s:** el índice queda tomado.
+
+- **Es más ancho que el lote** (leído a las 23:20, con d) en marcha). Sueltan el cerrojo del índice sin `defer`: aplicar un lote, la búsqueda de un insert (en lote y de uno solo), ampliar las tablas por doc id, apartar un vector antes de la base, dos tramos de la construcción de la base, el paso de la limpieza de borrados y el bucle que lo llama, la reconstrucción de la lista de lejanos, y varios tramos de lectura del mantenimiento. Los lotes, además, se quedan contando un lote como «aplicándose» y a un llamador como «buscando».
+- **Solo hay tests para dos de esos caminos,** los que se alcanzan con los ganchos que el índice ya tiene. `Iterate` no lo tiene: llama a la función del usuario con el cerrojo ya suelto.
+- **El código de HNSW tiene la misma costumbre:** allí un pánico con un cerrojo tomado también deja el índice tomado. No es un defecto que solo tenga posting-edge, y hace falta otro bug, el que provoca el pánico, para verlo.
+- **No se pierde nada ni se calla nada:** con el arreglo del diario el índice no escribe a medias; lo que pasa es que deja de responder hasta que se reinicia el nodo.
+- **El arreglo no está escrito.** Sería pasar esos tramos a soltar con `defer` y a parar el índice si una escritura entra en pánico, y que los lotes despierten a quien espera. Toca los cerrojos de casi todos los escritores, en ramas en revisión: **queda escalado, a la espera de lo que diga el usuario.**
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
