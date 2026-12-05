@@ -280,6 +280,8 @@ type growJournal struct {
 	// meta is the meta of the last record.
 	meta []byte
 	buf  []byte
+	// broken is set once a step panicked: no step runs after it (step).
+	broken error
 
 	// records and bytes count what was appended since the index was opened.
 	records, bytes int64
@@ -609,22 +611,48 @@ func (g *growIndex) hand(entry *growEntry) error {
 // it fails nothing of it was written, and what the index has in memory is
 // no longer what is on disk: whoever called stops using the index. Without
 // a journal it is the write alone. The caller writes alone.
-func (g *growIndex) step(write func() error) error {
+//
+// A write that panics leaves the index as a step that fails does, and no step
+// runs after it: whoever recovers the panic and goes on with the index (the
+// goroutines of the background do, and so does whoever serves a request) is
+// told by its next write. Left counting itself open, the step would have
+// every later one run inside it, with nothing written to the journal or
+// handed to a bucket ever again, and nobody told. The same goes for a panic
+// at the end of the step, while its record is written and its writes are
+// handed to their buckets: the journal may be the only place some of them
+// are in, and it is not emptied again (sync).
+func (g *growIndex) step(write func() error) (err error) {
 	j := g.journal
 	if j == nil {
 		return write()
 	}
+	if j.broken != nil {
+		return j.broken
+	}
 	j.depth++
-	err := write()
-	j.depth--
-	if j.depth > 0 {
-		return err
-	}
-	if err != nil {
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		j.depth = 0
 		j.reset()
-		return err
+		if j.broken == nil {
+			j.broken = errors.New("a write of the index panicked: nothing is written to it from here on")
+		}
+	}()
+	err = write()
+	j.depth--
+	switch {
+	case j.depth > 0:
+		// A step inside another: its writes are of the one around it.
+	case err != nil:
+		j.reset()
+	default:
+		err = g.endStep()
 	}
-	return g.endStep()
+	ended = true
+	return err
 }
 
 // endStep appends the writes of the step that ran to the journal and hands

@@ -1628,6 +1628,11 @@ func growScan(bucket *lsmkv.Bucket, visit func(key, value []byte) error) error {
 // commit log of the centroid graph and the meta. The store logs its writes
 // as they come.
 func (g *growIndex) sync() error {
+	if g.journal != nil && g.journal.broken != nil {
+		// A write panicked (step): what is in memory is not written over
+		// what is on disk.
+		return g.journal.broken
+	}
 	// What the journal tells leaves it below: the objects of its vectors
 	// reach the system first.
 	if g.objectsFirst != nil {
