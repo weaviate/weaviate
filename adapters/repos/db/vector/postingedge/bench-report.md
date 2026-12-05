@@ -3213,6 +3213,231 @@ Antes, cada una a 100 000 con la invocación exacta.
 - **Después,** con la máquina libre: compilar el binario de 10M de la opción A, sus pruebas a 100 000, y `t10-e` y `t10-f`, una tras otra.
 - **Mientras corre** no se compila nada.
 
+### Órdenes del usuario (21:15 y hacia las 21:20; anotadas a las 21:39, con d) en marcha)
+
+**A las 21:15:**
+
+«1. Arreglos en las ramas de PR: prepara ya los commits en local sin compilar (uno por arreglo, con su test rojo). Verifica cada rama y súbelas cuando acabe d). Antes, dame en tres líneas qué es el defecto del posting retirado: qué falla, cuándo y qué impacto tiene.
+2. PR de HNSW: todavía no. Dame un resumen corto del test rojo 9e14ec68cd: qué falla, desde cuándo, en qué condiciones se da en producción y qué arreglo propones. Con eso decido cómo llevarlo.
+3. Los 7,7 KB por vector sin atribuir a 1M: comprueba si son las pasadas de disposición, que reescriben los vectores (6,1 KB por vector a 1536d), y el WAL de lsmkv. Da cuántas pasadas hubo y cuánto escribió cada una.
+4. Pásame el resultado de t10-a3: carga, CPU por vector, escrituras, µs por posting por cada millón y el reparto de la huella máxima.»
+
+**Hacia las 21:20, otra que la sustituye:**
+
+«Esta orden sustituye a la anterior. d) y la opción A a 10M siguen como están; d) con el arreglo superpuesto está bien.
+
+1. Ramas de PR: sí a los dos arreglos (posting retirado y pánico en el diario). Un commit propio cada uno con su test rojo, verificación por rama y push, cuando acabe d). Las de Rodrigo no se tocan.
+
+2. HNSW (9e14ec68cd): todavía sin PR. En una rama local desde main:
+   - desde qué versión está el defecto;
+   - qué hace un shard cuando la búsqueda devuelve un id borrado: error, un resultado de menos o nada visible;
+   - si se da también con los resumable tombstones, donde la limpieza se interrumpe y se reanuda;
+   - el arreglo, en un commit aparte después del test rojo.
+   No subas nada; lo reviso yo antes.
+
+3. Coste por posting a 10M. Primero datos, sin código:
+   - miembros por posting y extremos distintos por posting cargado, a 10M × 768d y a 1M × 1536d;
+   - si hoy se recogen los extremos de todos los miembros del posting o solo de algunos;
+   - dónde esperan los llamadores el 37 % de su reloj que no es búsqueda.
+
+4. Dos experimentos pre-registrados, detrás de un interruptor, a 1M de dbpedia (donde están las bandas) y en el primer millón de wiki-dpr 768d. Van después de la opción A a 10M:
+   a) Copiar solo los vectores exactos de los vecinos elegidos, no los 150 puntuados. Con test de identidad. Da las asignaciones, la CPU del GC y la huella.
+   b) Recoger extremos solo de los M mejores miembros de cada posting por código de escaneo: todos, 64, 32 y 16, en la búsqueda del insert y en las consultas. Da µs por posting, CPU por vector, asentado, QPS, cargas a 0,95 y 0,99 y recall a ef 160. En dbpedia vale el M más bajo dentro de las bandas del modo RAM; en wiki-dpr compara con «todos» de la misma sesión.
+   Si b) vale a 1M, se mide a 10M.
+
+5. Los 7,7 KB por vector sin atribuir a 1M: mira si son las pasadas de disposición, que reescriben los vectores, y el WAL de lsmkv.
+
+6. CI, sin prisa: propón cómo bajar el paquete de posting-edge de los 10 minutos del trabajo `unit tests (adapters)`, que hace fallar #14023 y #14013, y mira `drop-vector-index` en #14013 cuando haya hueco.»
+
+**El orden, con d) corriendo y sin compilar nada hasta que acabe** (*mío*):
+1. ahora, leyendo archivos y código: el punto 5, los datos del punto 3, los commits del punto 1 en local, el pre-registro del punto 4, y la investigación de HNSW (un subagente que solo lee y escribe el arreglo sin compilarlo);
+2. al acabar d): archivarla; verificar las cuatro ramas de PR y subirlas; compilar y verificar lo de HNSW; la corrida de cuentas de 1M de abajo;
+3. después, `t10-e` y `t10-f`, como están pre-registradas;
+4. después, los experimentos a) y b);
+5. la propuesta del CI sale de los tiempos por test que dé la verificación de las ramas.
+
+### Los 7.7 KB por vector sin atribuir a 1M: son las pasadas de disposición en su mayor parte; el WAL, no (punto 5; escrito a las 21:39, de los archivos, sin correr nada)
+
+**Las pasadas están contadas en los resultados y yo no las había sumado.** De `m1m-edgelog2` (el código final), de la salida al último insert:
+
+| qué | GB | B por vector | de dónde sale |
+|---|---:|---:|---|
+| vectores exactos, al entrar | 6.021 | 6 144 | contador |
+| **3 pasadas de disposición: 849 800 vectores escritos otra vez** | **5.221** | **5 328** | contadores (`layouts`, `layoutVectors`), por 6 144 B |
+| diario | 0.891 | 909 | contador |
+| registro de las listas | 0.135 | 137 | contador |
+| 10 puntos de control | 0.136 | 139 | contador |
+| **lo que queda** | **2.300** | **2 346** | por diferencia |
+| escrito por el proceso | 14.704 | 15 004 | |
+
+- **De los 7.7 KB por vector, 5.3 son las pasadas** (el 69 %). Quedan 2.3.
+- **Cada pasada escribe todos los vectores que el índice tiene en ese momento.** Con inserts en marcha, sale una cuando el índice tiene 4 veces lo que dejó ordenado la anterior; la base deja 10 000:
+
+| pasada | sale con | vectores que escribe | GB |
+|---|---:|---:|---:|
+| 1 | 40 000 | 40 000 a 40 022, y los que entran mientras corre | 0.25 |
+| 2 | 160 000 | 160 000 a 160 091, y los que entran | 0.98 |
+| 3 | 640 364 | 640 364, y los que entran | 3.93 |
+| las tres | | **849 800** | **5.221** |
+
+  - El total y los 640 364 de la tercera están en el resultado; las otras dos las acota la regla. Entre las tres copiaron además de 9 323 a 9 436 vectores que entraron mientras corrían. **El reparto exacto de esos no está en los archivos:** la corrida no guarda una línea por pasada.
+  - La cuarta saldría con 2.56 millones de vectores, y en reposo con el doble de 640 364: a 990 000 no sale ninguna.
+- **Las otras corridas de 1M dan lo mismo:** `m1m-edgelog`, 3 pasadas y 849 860 vectores; `m1m-dump`, 3 y 850 220.
+- **Las de matar y seguir hacen una pasada entera nada más reabrir:** 606 300 a 606 540 vectores, 3.73 GB. El índice reabre en reposo con 600 400 vectores y 160 000 ordenados, y en reposo la regla es doblar. Es la regla tal como está; lo anoto porque son 3.7 GB escritos al arrancar tras una caída.
+
+**Lo que queda, 2.3 KB por vector, no puede ser el WAL solo.**
+- Lo que el índice entrega al almacén en toda la carga son 0.636 GB (649 B por vector): las filas de miembros (0.204), las filas que reescriben los splits (0.302), los códigos de ruta (0.071), los centroides (0.049) y los mapas (0.010).
+- El WAL escribe eso una vez: unos 0.65 a 0.75 GB con sus cabeceras (*mío*: calculado, no contado). **Es como mucho un tercio de lo que queda.**
+- El resto, 1.5 a 1.6 GB, tiene que ser lo que el almacén escribe después: cada memtable a su segmento, y las compactaciones, que reescriben los segmentos; y, en pequeño, el registro del grafo de centroides, la tabla de huecos de los vectores y la meta. **Lo deduzco: ningún contador de los archivos separa el WAL de los segmentos.**
+
+**A 10M la misma cuenta dice que lo que queda no son las pasadas, es el almacén** (`t10-a4`):
+
+| qué | GB | B por vector |
+|---|---:|---:|
+| vectores exactos, al entrar | 30.689 | 3 072 |
+| 4 pasadas de disposición: 3 421 140 vectores | 10.510 | 1 052 |
+| diario | 6.286 | 629 |
+| lo que queda | 47.680 | 4 773 |
+| escrito por el proceso | 95.165 | 9 526 |
+
+- Las pasadas ya estaban en lo que a las 16:25 llamé «los contadores del índice» (51.3 GB, que cuenta además una vez los 3.82 GB que el índice entrega al almacén); a 1M no las había sumado.
+- **Lo que queda es 3.6 veces lo que el índice entrega al almacén a 1M, y 12.5 veces a 10M.** Crece con el tamaño, como una compactación por niveles; un WAL sería una vez a los dos tamaños.
+- **Lo que esto dice de la opción A a 10M** (*mío*): de los 95 GB que quedan sin el volcado, las pasadas son el 11 % y lo del almacén la mitad. Lo siguiente que se puede quitar de escritura a 10M está en las filas de miembros que van a lsmkv, no en las pasadas.
+
+**Para contarlo de verdad, una corrida de cuentas a 1M** (*mío*; pre-registrada aquí, antes de correrla):
+- **Qué:** la invocación exacta de `m1m-edgelog2` con otra etiqueta (`m1m-edgelog-count`, el mismo binario `postingedge-mem-edgelog2.test`), y al lado un muestreador que lista cada 0.2 s los ficheros del índice con su tamaño (`memedges-diag/countwrites.py`: solo lee nombres y tamaños).
+- **Qué da:** lo escrito por clase de fichero: los vectores de cada generación (lo que escribió cada pasada, a unos cientos de vectores), el WAL de cada bucket, los segmentos que salen de una memtable, los que escribe una compactación, el diario, el registro y sus puntos de control, y el registro del grafo de centroides.
+- **Lo que no ve:** un fichero creado y borrado entre dos muestras, y lo que se reescribe encima de un fichero que no crece.
+- **No es una medida de tiempo:** sus tiempos no se usan y no entra en ninguna tabla de inserts por segundo. Corre sola, sin compilar al lado, para que el almacén vuelque y compacte como en las medidas.
+- **Cuándo:** en el hueco tras d), antes de `t10-e`. Unos 10 minutos.
+- **Lo que espero:** el WAL, de 0.65 a 0.80 GB; los segmentos de memtable, de 0.5 a 0.7; las compactaciones, de 0.6 a 1.0; el registro del grafo, menos de 0.1. Y las tres pasadas, con 40 000, 160 000 y unos 649 000 vectores.
+
+### El coste por posting: los datos que hay, sin código (punto 3; escrito a las 21:39)
+
+**Miembros y extremos por posting.**
+
+| | 10M × 768d (wiki-dpr) | 1M × 1536d (dbpedia) |
+|---|---:|---:|
+| miembros por posting, media del índice asentado | 247.5 (`t10-a4`: 10 000 000 en 40 402) | 243.5 (`m1m-edgelog2`: 990 000 en 4 065) |
+| miembros por posting cargado, en las consultas (a 0.95, a 0.99, a ef 160) | 259.7, 259.1, 259.0 | 257.5, 256.2, 256.2 |
+| aristas por vector | 11.48 | **no medido** |
+| extremos distintos a los que lleva un posting, con todos sus miembros | 1 962 | **no medido** |
+| **en la búsqueda del insert, por posting cargado:** miembros | 260 | **no medido** |
+| — aristas seguidas | 1 570 | |
+| — de ellas, a un posting ya cargado | 237 | |
+| — a un extremo que esa búsqueda ya había visto | 641 | |
+| — **a un extremo nuevo, que se puntúa** | **692** | |
+
+- **Las tres últimas filas de 10M y las aristas son del diagnóstico del 28 de noviembre** («Huecos del diagnóstico», arriba): el índice crecido de entonces, en filas y con efConstruction 160 (108.6 cargas por insert; hoy, con 96, son 66.3). El conjunto, el grado máximo (16) y el umbral de split son los de hoy.
+- **Cuadran con el reparto de CPU de `t10-a4`,** así que las doy por válidas para el índice de hoy, con esa cautela:
+
+| por posting cargado | µs de CPU (`t10-a4`) | unidades (28-nov) | ns por unidad | el 28-nov medía |
+|---|---:|---:|---:|---:|
+| recoger extremos | 34.01 | 1 570 aristas | 21.7 | |
+| — de ello, el conjunto de visitados | 20.90 | 1 333 extremos fuera de lo cargado | 15.7 | 16.8 |
+| distancias de ruta | 28.75 | 692 extremos nuevos | 41.5 | 38.5 |
+| escaneo | 6.22 | 260 miembros | 23.9 | |
+
+- **A 100k del mismo conjunto** (28-nov): 7.93 aristas por vector, 979 extremos distintos por posting; por posting cargado, 252 miembros, 996 aristas seguidas, 249 a un posting ya cargado, 445 a un extremo ya visto y 302 nuevos. **Lo que crece con el tamaño son los extremos nuevos por posting:** de 302 a 692.
+- **A 1M × 1536d no hay ninguna cuenta de extremos del índice crecido:** ninguna corrida la lleva. Las de la v1 son de otro índice (construido en lote) y no valen aquí.
+- **Cómo se obtienen sin tocar el índice:** la búsqueda ya sabe llevar esas cuentas (miembros, fuentes cortadas, aristas seguidas, extremos en lo cargado, repetidos y puntuados); las usan los tests. Falta que el arnés las pida. Las doy con el brazo «todos» del experimento b), a 1M de dbpedia y en el primer millón de wiki-dpr, y a 10M si b) llega allí.
+
+**Si hoy se recogen los extremos de todos los miembros: no, de una parte.**
+- La regla (`sourceCut`): solo se siguen las aristas de los miembros cuya distancia estimada por el código de escaneo queda a menos de un margen del peor de los ef candidatos. El margen es 0.06 para coseno, el de los dos conjuntos. **Mientras la búsqueda no tiene ef candidatos, se siguen las de todos.**
+- Es la misma regla en la búsqueda del insert y en las consultas.
+- **En las cuentas del 28-nov son la mitad:** 1 570 aristas seguidas de las 2 985 de un posting cargado (260 miembros por 11.48), el 53 %, unos 137 miembros de 260. A 100k, el 50 %.
+- El experimento b) corta sobre eso: con M = 64 serían la mitad de las fuentes de hoy.
+
+**Dónde esperan los llamadores lo que no es búsqueda** (`t10-a4`: el 38.3 % de su reloj).
+
+| del reloj de un llamador (10 795.6 s) | s | % |
+|---|---:|---:|
+| buscando, con su rescore | 6 666 | 61.7 |
+| **parado en la condición de los lotes** | **3 123** | **28.9** |
+| lo demás | 1 007 | 9.3 |
+
+- **Cómo van los lotes:** cada llamador busca 4 vectores seguidos y deja sus planes; con 32 planes (los 8 llamadores por 4) el lote se aplica, **y solo cuando ya nadie está buscando:** quien acaba antes espera a los demás, y nadie empieza a buscar hasta que el lote está aplicado. A las 16:25 llamé a esa fila «esperando a que otro llamador aplique su lote»: **era inexacto.**
+- **Aplicar es poco:** sus relojes suman 512.6 s de toda la carga (escribir 307.6, splits 124.9, aristas inversas 80.1), 1.6 ms por lote de 32. Con los otros 7 llamadores parados mientras tanto, eso explica como mucho 4.2 puntos de los 28.9.
+- **Los otros 24.7 puntos son, sobre todo, esperar al llamador más lento del lote** (*mío*: deducido). Un ciclo de lote dura 34.6 ms: 21.3 de las 4 búsquedas propias, 10.0 parado y 3.2 de lo demás. Si las 4 búsquedas de un llamador se dispersan un 25 %, la más lenta de 8 tarda unos 7.6 ms más que la media, que es lo que falta.
+- **Dentro de esos 24.7 puntos va también lo de aplicar que no lleva reloj:** leer por adelantado los vectores de los splits, escribir el registro del diario y tomar el índice frente a las consultas.
+- **Lo demás, 9.3 %:** el grafo de centroides, 1.1 % (928 s en total); lo que aplica el propio llamador, 0.6 %; y 7.6 % sin reloj (normalizar, los códigos del plan, el arnés).
+- **No está medido directamente:** el camino de los lotes no lleva relojes por fase. Tres marcas de reloj por lote lo dan; las pongo en la rama de los experimentos.
+- **Lo que dice** (*mío*): no es disco ni volcado, es la barrera del lote. Con una cola común de los vectores del lote, de la que cada llamador libre toma el siguiente, nadie esperaría al más lento. Sin medir, y no lo toco sin que el usuario lo diga.
+
+### Los dos arreglos en las ramas de PR: commits hechos en local, sin compilar (punto 1; escrito a las 21:40)
+
+**El defecto del posting retirado, en tres líneas:**
+- **Qué falla:** el índice da por bueno lo que devuelve su grafo de centroides. Si devuelve un posting ya retirado por un split, el insert falla con «the centroid graph returned posting N, which is not live», y en filas falla además la consulta, sobre la fila de un posting sin miembros.
+- **Cuándo:** cuando el grafo (HNSW) devuelve un nodo borrado, que es el bug de HNSW de abajo: tras una limpieza de lápidas durante la que cambió su punto de entrada. Un split hace las dos cosas que lo cambian. Lo vi una vez en cuatro cargas de 10M, a los 4.18 millones; a 1M, nunca.
+- **Impacto:** desde ese momento falla todo insert y toda consulta que pase por ese posting, hasta reconstruir el grafo, porque nada quita el enlace. El arreglo lo deja fuera, pide más al grafo si hace falta y lo cuenta.
+
+**Lo hecho, en local, una rama tras otra como siempre** (m2, y de ahí por fusión a integration, y de integration a backup y a none-direct):
+
+| rama | cabeza en local | en origin | commits nuevos |
+|---|---|---|---|
+| m2 | `e1325fab8f` | `904e6e1ecd` | test rojo `14162833f5` y arreglo `0f105b8c1d` (posting retirado); tests rojos `284a2b6bd3` y arreglo `e1325fab8f` (pánico en el diario) |
+| integration | `962c8a81df` | `d2f2d1c104` | dos fusiones, una por arreglo: `ca9f68c705`, `962c8a81df` |
+| backup | `d5e17662db` | `033689bdf6` | dos fusiones: `c5a9ddcda4`, `d5e17662db` |
+| none-direct | `76bd86459e` | `44d9e7c0f6` | dos fusiones: `57884fb6e4`, `76bd86459e` |
+
+- **Nada está compilado ni subido.** Al acabar d): en cada rama, los tests nuevos sin el arreglo (rojos) y con él, el paquete con `-race` y los dos linters; después, el push.
+- **Dos conflictos de contexto, resueltos a mano:** en integration, `disk.go` (el filtro de la búsqueda y los dos campos del arreglo, que se quedan los dos); en backup, `grow.go` (el `sync` rechaza antes de escribir el registro de los objetos).
+- **Los commits del posting retirado son otros que los verificados a las 17:03** (`a10d191744`, `67e0d32ecd`): los rehíce para corregir la causa, que en el mensaje y en un comentario seguía siendo mi hipótesis de las 12:05 (la lápida quitada antes que el nodo). Ahora dicen la de verdad: el enlace que conserva el antiguo punto de entrada. El código difiere solo en ese comentario. **La verificación de las 17:03 no vale para los commits nuevos:** se repite.
+- **La misma causa equivocada sigue en los comentarios de las ramas locales byposting y de la opción A.** Se corrige allí con un commit después de `t10-e` y `t10-f`, para no mover el commit que miden.
+
+**El arreglo del pánico en el diario, y dos cosas que he visto al llevarlo** (regla de CLAUDE.md: ningún bug fuera de alcance):
+
+1. **Lo ya conocido:** un pánico dentro de un paso del diario, recuperado por quien llamó, dejaba el paso abierto, y toda escritura posterior corría dentro de él sin escribir nada y sin devolver error. **Se llega por un camino real:** `Delete` toma sus cerrojos con `defer`, así que tras el pánico los suelta y el índice sigue. El test tiene cinco filas: la escritura, el flush y el cierre que vienen después, con el pánico en un paso solo y en un paso dentro de otro.
+2. **Nuevo, dentro del mismo arreglo:** un pánico **al final del paso**, mientras se escribe su registro y se entregan sus escrituras a los buckets. El paso ya contaba como acabado, el índice seguía, y **el flush siguiente vaciaba el diario, que era el único sitio donde estaban las escrituras que no llegaron a su bucket,** y escribía la meta que las cuenta. Tres filas de test (antes del registro, después, y tras entregar la primera escritura) y el arreglo: un pánico en cualquier punto del paso para el índice, y el diario no se vacía; al reabrir se aplica. **El arreglo de la rama de la opción A (`4add518085`) no cubre este caso:** se añade allí después de sus medidas de 10M.
+3. **Nuevo, y fuera de los dos arreglos: lo escalo.** Quien aplica un lote de inserts toma el índice para escribir y lo suelta al final **sin `defer`**, y los lotes cuentan uno como «aplicándose» hasta que acaba. Si una escritura del lote entra en pánico en una goroutine que recupera sus pánicos (las de un nodo lo hacen), **el índice queda tomado para siempre:** toda búsqueda, todo insert, todo borrado y el cierre esperan sin fin.
+   - Está fijado con un test rojo en una rama local aparte, `local/m2-batch-panic-held` (`493c77c879`, sobre la cabeza local de m2), **sin compilar todavía.** No está en las ramas de PR: les pondría el CI en rojo.
+   - **El arreglo que propongo:** que aplicar un lote suelte el índice y lo deje parado también si entra en pánico, y que los lotes despierten a quien espera con ese error. Toca el código de concurrencia de los lotes; **no lo llevo a las ramas de PR sin que el usuario lo diga.**
+   - Se compila y se corre al acabar d); si no falla como espero, lo digo.
+
+### Los dos experimentos de la búsqueda del insert (punto 4; pre-registro, escrito a las 21:40, antes de escribir su código)
+
+**Dónde:** una rama local nueva desde la de la opción A (`4add518085`), cada experimento detrás de un interruptor que por defecto deja el índice como está. **Cuándo:** después de `t10-e` y `t10-f`.
+
+**Las dos sesiones,** con el arnés y la invocación de siempre, 8 llamadores, efConstruction 96:
+- **dbpedia 1M × 1536d** (`m1m-run.sh <etiqueta> control …`), donde están las bandas del modo RAM. Su búsqueda del insert puntúa 64 vectores exactos, no 150.
+- **el primer millón de wiki-dpr 768d** (`run10m.sh <etiqueta> ram … DIAG_N=1000000`), que puntúa 150. Su recall se mide contra la verdad de ese millón.
+- Antes de cada sesión, su prueba en pequeño con la invocación exacta. En cada sesión, todos los brazos seguidos y un control al principio.
+
+**a) Copiar solo los vectores exactos de los vecinos elegidos.**
+- **Hoy:** el rescore de la búsqueda de un insert copia cada vector exacto que puntúa (64 o 150), con un cerrojo del plan tomado. Aplicar el insert usa solo los de los vecinos elegidos que quedan fuera de su posting, 16 como mucho, para la distancia exacta de cada arista.
+- **El cambio:** el rescore no copia. Al acabar la búsqueda, con el índice tomado solo para leer, el plan lee los vectores de sus vecinos elegidos. Si aplicar necesita otro, lo lee entonces, como ya hace hoy.
+- **Test de identidad:** con un llamador y el mismo orden, el índice crecido con el interruptor y sin él es el mismo: las mismas listas con las mismas distancias y las mismas respuestas.
+- **Qué se da,** con y sin: lo asignado por vector (bytes y objetos), las recolecciones y la CPU del recolector, la huella máxima, y al lado los inserts por segundo, la CPU por vector y lo esperado por las goroutines del rescore en ese cerrojo.
+- **Lo que espero** (*mío*): en wiki-dpr, lo asignado baja entre un 75 y un 85 % (a 10M esas copias eran el 88.7 %) y las recolecciones otro tanto; la huella máxima, entre un 5 y un 10 %; la CPU por vector, menos de un 2 %; los inserts por segundo, entre 0 y +3 %. En dbpedia, con 64 copias de 6 KB, algo menos.
+- **Cómo se lee:** se dan las cifras. La calidad no puede cambiar, que es lo que dice el test de identidad; si una tirada con 8 llamadores cae fuera de las bandas, se dice y no se atribuye al cambio.
+- **A 10M:** no lo pide la orden. Si baja lo asignado como espero, propongo llevarlo en la corrida de 10M de b), y lo decide el usuario.
+
+**b) Recoger extremos solo de los M mejores miembros de cada posting.**
+- **Hoy** (arriba): se siguen las aristas de los miembros dentro del margen, alrededor de la mitad de los 260 de un posting cargado.
+- **El cambio:** de los miembros dentro del margen, solo los M de mejor distancia estimada por el código de escaneo. La misma M en la búsqueda del insert y en las consultas de una corrida.
+- **Los brazos:** «todos», 64, 32 y 16. **«Todos» es lo de hoy,** los que quedan dentro del margen (*mío*: es como leo «todos»; un brazo sin margen, con los 260, no entra si el usuario no lo pide).
+- **Test de identidad:** con una M mayor que cualquier posting, el índice y las respuestas son los de hoy.
+- **Qué se da,** por brazo: µs por posting de la búsqueda del insert, cargas por insert, CPU por vector, asentado, QPS, cargas a 0.95 y a 0.99, y recall a ef 160. Y las cuentas por posting cargado que faltan arriba: miembros, fuentes, aristas seguidas, extremos ya cargados, repetidos y nuevos.
+- **Una lectura más, barata** (*mío*): las consultas con «todos» sobre el índice construido con cada M, para separar lo que M quita al construir de lo que quita al consultar.
+- **La regla en dbpedia** (la del usuario): vale la M más baja dentro de las bandas del modo RAM con 8 llamadores: cargas a 0.95 en [17.44, 19.70], a 0.99 en [73.13, 84.73] y recall a ef 160 en [0.98787, 0.99067]. *Mío:* las tres a la vez, y fuera de una banda por el lado bueno cuenta como dentro, como quedó con efConstruction 96, cuyas diez tiradas dan recall de 0.9885 a 0.9903 y de 69.1 a 79.3 cargas a 0.99. Si el usuario lo lee de otro modo, las cifras quedan dadas.
+- **En wiki-dpr:** cada M frente a «todos» de la misma sesión, sin veredicto: no hay bandas de ese conjunto a 1M. Para saber cuánto se mueve una tirada, «todos» corre dos veces.
+- **Lo que espero** (*mío*, con poca seguridad). Recoger y puntuar extremos son 62.8 de los 80.0 µs por posting a 10M:
+
+| | fuentes por posting | µs por posting, frente a «todos» | cargas por insert | recall a ef 160 |
+|---|---:|---:|---:|---|
+| todos | ~137 | — | — | — |
+| 64 | 64 | −30 a −40 % | +3 a +8 % | dentro |
+| 32 | 32 | −50 a −60 % | +10 a +25 % | en el borde |
+| 16 | 16 | −60 a −70 % | +30 a +60 % | fuera |
+
+- **Si b) vale a 1M** (alguna M por debajo de «todos» dentro de las bandas de dbpedia), **se mide a 10M** con esa M, frente a `t10-e`. Se pre-registra entonces.
+- **Lo que no es comparable:** cada brazo es otra tirada de crecimiento; y las bandas son de tiradas con efConstruction 160 y el volcado de antes.
+
+### El CI de #14023 y #14013 (punto 6; anotado a las 21:40)
+
+- **La propuesta para bajar el paquete de los 10 minutos** necesita los tiempos por test de las ramas integration y backup, que llevan tests que m2 no lleva (m2 pasa: 216 s en ese trabajo la última vez que lo medí). Los saco de la verificación de las ramas al acabar d), que corre el paquete entero en cada una, y la escribo entonces.
+- **`drop-vector-index` en #14013:** cuando haya hueco con la máquina libre, que necesita el clúster de contenedores.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
