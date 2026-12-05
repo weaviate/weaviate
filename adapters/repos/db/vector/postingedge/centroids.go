@@ -63,6 +63,9 @@ type centroidIndex struct {
 	// a store the index does not own, which closes with the graph.
 	store  *lsmkv.Store
 	bucket string
+	// returned, in the tests, changes what the graph returned to nearest: a
+	// graph that returns a posting it was told to delete.
+	returned func(ids []uint64) []uint64
 }
 
 // appendVectors adds the centroids of new postings. Whoever calls it holds
@@ -246,7 +249,44 @@ func (c *centroidIndex) nearest(ctx context.Context, query []float32, limit int)
 	if err != nil {
 		return nil, errors.Wrap(err, "search centroid graph")
 	}
+	if c.returned != nil {
+		ids = c.returned(ids)
+	}
 	return ids, nil
+}
+
+// centroidWidest is the most postings nearestLive asks the graph for.
+const centroidWidest = 4096
+
+// nearestLive is nearest, without the postings live does not tell are of the
+// index, and how many of those the graph returned. The graph is an HNSW graph
+// with a cleanup of its own, next to the searches: a cleanup during which
+// its entrypoint changes leaves the entrypoint it had linked to nodes it then
+// removes, and a search returns them from then on, since it looks at the
+// tombstone of a node and not at whether the node is still there. So what it
+// returns is not trusted: a posting that is not live is left out, and if
+// that leaves fewer than limit the graph is asked for four times as many, up
+// to centroidWidest. Whoever calls it holds the lock of the index, which
+// live reads.
+func (c *centroidIndex) nearestLive(ctx context.Context, query []float32, limit int, live func(p uint64) bool,
+) (ids []uint64, gone int, err error) {
+	for ask := limit; ; ask *= 4 {
+		ids, err := c.nearest(ctx, query, ask)
+		if err != nil {
+			return nil, 0, err
+		}
+		found := len(ids)
+		kept := ids[:0]
+		for _, id := range ids {
+			if live(id) {
+				kept = append(kept, id)
+			}
+		}
+		gone := found - len(kept)
+		if gone == 0 || len(kept) >= limit || found < ask || ask >= centroidWidest {
+			return kept[:min(len(kept), limit)], gone, nil
+		}
+	}
 }
 
 func (c *centroidIndex) shutdown(ctx context.Context) error {
