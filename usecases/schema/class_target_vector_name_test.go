@@ -1,0 +1,347 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package schema
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/versioned"
+)
+
+var targetVectorNameCases = []struct {
+	name         string
+	targetVector string
+	valid        bool
+}{
+	{name: "path traversal", targetVector: "../../../../../../tmp/x"},
+	{name: "slash", targetVector: "a/b"},
+	{name: "backslash", targetVector: `a\b`},
+	{name: "dot dot", targetVector: ".."},
+	{name: "dot", targetVector: "a.b"},
+	{name: "NUL", targetVector: "a\x00b"},
+	{name: "trailing newline", targetVector: "abc\n"},
+	{name: "leading digit", targetVector: "1vec"},
+	{name: "dash", targetVector: "my-vec"},
+	{name: "over max length", targetVector: "a" + strings.Repeat("b", schema.TargetVectorNameMaxLength)},
+	{name: "empty", targetVector: ""},
+	{name: "single underscore", targetVector: "_", valid: true},
+	{name: "single letter", targetVector: "a", valid: true},
+	{name: "mixed", targetVector: "Vec_2", valid: true},
+	{name: "max length", targetVector: "a" + strings.Repeat("b", schema.TargetVectorNameMaxLength-1), valid: true},
+}
+
+func namedVectorConfig() models.VectorConfig {
+	return models.VectorConfig{
+		VectorIndexType: hnswT,
+		Vectorizer:      map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}},
+	}
+}
+
+func TestUpdateClass_TargetVectorNameOfAddedVector(t *testing.T) {
+	const className = "Book"
+	for _, tc := range targetVectorNameCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			stored := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stored)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: stored}}, nil)
+			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class: className,
+				VectorConfig: map[string]models.VectorConfig{
+					"existing":      namedVectorConfig(),
+					tc.targetVector: namedVectorConfig(),
+				},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+
+			err := handler.UpdateClass(context.Background(), nil, className, updated)
+			if tc.valid {
+				require.NoError(t, err)
+				fakeSchemaManager.AssertCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+				return
+			}
+			require.ErrorContains(t, err, "target vector name")
+			// Refused before the RAFT proposal: nothing can be persisted.
+			fakeSchemaManager.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// A stored invalid name must not make its class impossible to update, nor
+// let a second invalid name in.
+func TestUpdateClass_StoredInvalidTargetVectorName(t *testing.T) {
+	const (
+		className = "Book"
+		poisoned  = "../../../../../../tmp/x"
+	)
+	tests := []struct {
+		name         string
+		vectorConfig map[string]models.VectorConfig
+		wantErr      bool
+	}{
+		{
+			name:         "unrelated update keeps the stored name",
+			vectorConfig: map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig()},
+		},
+		{
+			name:         "adding a valid vector",
+			vectorConfig: map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig(), "added": namedVectorConfig()},
+		},
+		{
+			name:         "adding another invalid vector",
+			vectorConfig: map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig(), "../y": namedVectorConfig()},
+			wantErr:      true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			stored := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stored)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: stored}}, nil)
+			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class:             className,
+				Description:       "changed",
+				VectorConfig:      tt.vectorConfig,
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+
+			err := handler.UpdateClass(context.Background(), nil, className, updated)
+			if tt.wantErr {
+				require.ErrorContains(t, err, `"../y"`)
+				fakeSchemaManager.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			fakeSchemaManager.AssertCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// Create and backup restore must refuse an invalid name in the schema
+// handler itself, not only through the module provider.
+func TestAddAndRestoreClass_TargetVectorName(t *testing.T) {
+	for _, tc := range targetVectorNameCases {
+		t.Run("add/"+tc.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
+
+			class := &models.Class{
+				Class:             "Book",
+				VectorConfig:      map[string]models.VectorConfig{tc.targetVector: namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			_, _, err := handler.AddClass(context.Background(), nil, class)
+			if tc.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "target vector name")
+			fakeSchemaManager.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
+		})
+		t.Run("restore/"+tc.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
+
+			schemaBytes, err := json.Marshal(&models.Class{
+				Class:        "Book",
+				VectorConfig: map[string]models.VectorConfig{tc.targetVector: namedVectorConfig()},
+			})
+			require.NoError(t, err)
+
+			err = handler.RestoreClass(context.Background(),
+				&backup.ClassDescriptor{Name: "Book", Schema: schemaBytes}, map[string]string{}, false, false)
+			if tc.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "target vector name")
+			fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// A stored invalid name is only accepted when the leader still stores it: a
+// lagging node must not re-introduce a name the leader already removed.
+func TestUpdateClass_StoredInvalidTargetVectorNameConfirmedByLeader(t *testing.T) {
+	const (
+		className = "Book"
+		poisoned  = "../../../../../../tmp/x"
+	)
+	tests := []struct {
+		name         string
+		leaderVecs   map[string]models.VectorConfig
+		leaderErr    error
+		wantRejected bool
+	}{
+		{
+			name:       "leader still stores the name",
+			leaderVecs: map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig()},
+		},
+		{
+			name:         "leader no longer stores the name",
+			leaderVecs:   map[string]models.VectorConfig{"existing": namedVectorConfig()},
+			wantRejected: true,
+		},
+		{
+			name:         "leader cannot be read",
+			leaderErr:    errors.New("no leader"),
+			wantRejected: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			stale := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stale)
+			if tt.leaderErr != nil {
+				fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).Return(nil, tt.leaderErr)
+			} else {
+				leader := &models.Class{
+					Class:             className,
+					VectorConfig:      tt.leaderVecs,
+					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+				}
+				fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+					Return(map[string]versioned.Class{className: {Class: leader}}, nil)
+			}
+			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class:             className,
+				Description:       "changed",
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), poisoned: namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			// UpdateClassInternal: UpdateClass's authz diff against the leader
+			// would escalate on the removed name first.
+			err := UpdateClassInternal(handler, context.Background(), className, updated)
+			if !tt.wantRejected {
+				require.NoError(t, err)
+				fakeSchemaManager.AssertCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+				return
+			}
+			require.Error(t, err)
+			fakeSchemaManager.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// A drop the cleanup task would refuse must be refused before its marker is
+// applied, or the drop could never complete.
+func TestDeleteClassVectorIndex_NameRefusedByCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		targetVector string
+		refused      bool
+	}{
+		{targetVector: "../../tmp/x", refused: true},
+		{targetVector: "a/b", refused: true},
+		{targetVector: `a\b`, refused: true},
+		{targetVector: "a..b", refused: true},
+		{targetVector: "my-vec"},
+		{targetVector: "1vec"},
+		{targetVector: "foo"},
+	} {
+		t.Run(tc.targetVector, func(t *testing.T) {
+			cls := classWithVectors(map[string]models.VectorConfig{
+				"good":          {VectorIndexType: "hnsw"},
+				tc.targetVector: {VectorIndexType: "hnsw"},
+			})
+			h, sm, enq := newDropVectorHandler(t, cls)
+			sm.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			err := h.DeleteClassVectorIndex(context.Background(), nil, "C", tc.targetVector)
+			if !tc.refused {
+				require.NoError(t, err)
+				require.Equal(t, [][]string{{tc.targetVector}}, enq.enqueued)
+				return
+			}
+			require.ErrorIs(t, err, ErrValidation)
+			sm.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+			require.Empty(t, enq.enqueued)
+		})
+	}
+}
+
+// A named vector an update adds takes exactly one vectorizer, as on create.
+func TestUpdateClass_VectorizerOfAddedVector(t *testing.T) {
+	const className = "Book"
+	tests := []struct {
+		name       string
+		vectorizer any
+		wantErr    string
+	}{
+		{name: "two vectorizers", vectorizer: map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}, "none": map[string]interface{}{}}, wantErr: "must consist only 1 configuration"},
+		{name: "one vectorizer", vectorizer: map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			stored := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stored)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: stored}}, nil)
+			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class: className,
+				VectorConfig: map[string]models.VectorConfig{
+					"existing": namedVectorConfig(),
+					"added":    {VectorIndexType: hnswT, Vectorizer: tt.vectorizer},
+				},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+
+			err := handler.UpdateClass(context.Background(), nil, className, updated)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			fakeSchemaManager.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything)
+		})
+	}
+}

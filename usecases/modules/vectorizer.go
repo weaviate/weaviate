@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"runtime"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modelsext"
@@ -564,6 +565,12 @@ func (p *Provider) getModuleConfigs(class *models.Class) (map[string]map[string]
 			// index is gone and the write path rejects any object carrying the
 			// vector — computing it would fail every write to the collection
 			// until the drop finalizes, and waste the module inference call.
+			continue
+		}
+		if !helpers.TargetVectorIndexable(name, vectorConfig.VectorIndexType) {
+			// No index can be built for this name, and the write path rejects
+			// any object carrying the vector: computing it would fail every
+			// write to the collection.
 			continue
 		}
 		modConfig, ok := vectorConfig.Vectorizer.(map[string]any)

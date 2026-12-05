@@ -84,6 +84,12 @@ func (s *Shard) clearDroppedVectorDimensions(ctx context.Context, class *models.
 func (h *vectorDropIndexHelper) removeVectorIndexFiles(
 	indexPath, shardName, targetVector string, otherTargetVectors []string,
 ) error {
+	// A named vector called "" would address the legacy vector's files and
+	// dynamic state.
+	if targetVector == "" {
+		return nil
+	}
+
 	lsmDir := filepath.Join(indexPath, shardName, "lsm")
 	shardDir := filepath.Join(indexPath, shardName)
 
