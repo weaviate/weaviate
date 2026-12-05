@@ -45,6 +45,15 @@ func (s *Shard) PutObject(ctx context.Context, object *storobj.Object) error {
 	return s.putOne(ctx, uid, object)
 }
 
+// committedWriteContext returns the context for what follows an object's write
+// to the LSM store. The vector index isn't part of that write, so stopping now
+// would leave a readable object that search can't find, and nothing compares the
+// two stores to notice: once an object is stored, its write has to run to the
+// end, even if the caller has gone away.
+func committedWriteContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
+}
+
 func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object) error {
 	// Reject writes carrying a dropped vector before persisting anything.
 	if len(object.Vectors) > 0 || len(object.MultiVectors) > 0 {
@@ -63,6 +72,8 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	if status.skipUpsert {
 		return nil
 	}
+
+	ctx = committedWriteContext(ctx)
 
 	for targetVector, vector := range object.Vectors {
 		if err := s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
@@ -103,7 +114,8 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 
 // deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
 // indexes the new object carries no vector for; the indexes of vectors it does
-// carry are updated by updateVectorInVectorIndex.
+// carry are updated by updateVectorInVectorIndex. A write only visits the
+// targets it names, so nothing else would reach them. Used by put and merge.
 func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
 	var class *models.Class
 	return s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
@@ -125,7 +137,7 @@ func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocI
 		if err := queue.Delete(oldDocID); err != nil {
 			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
 		}
-		return nil
+		return queue.Flush()
 	})
 }
 
@@ -149,7 +161,10 @@ func (s *Shard) updateVectorIndexIgnoreDelete(ctx context.Context, vector []floa
 	}
 
 	_, err := s.WithVectorIndexQueue("", func(queue *VectorIndexQueue) error {
-		return queue.Insert(ctx, &common.Vector[[]float32]{ID: status.docID, Vector: vector})
+		if err := queue.Insert(ctx, &common.Vector[[]float32]{ID: status.docID, Vector: vector}); err != nil {
+			return err
+		}
+		return retractIfSuperseded(ctx, s.store, queue, status.docID)
 	})
 	if err != nil {
 		return errors.Wrapf(err, "insert doc id %d to vector index", status.docID)
@@ -179,7 +194,10 @@ func (s *Shard) updateVectorIndexesIgnoreDelete(ctx context.Context,
 
 	for targetVector, vector := range vectors {
 		_, err := s.WithVectorIndexQueue(targetVector, func(q *VectorIndexQueue) error {
-			return q.Insert(ctx, &common.Vector[[]float32]{ID: status.docID, Vector: vector})
+			if err := q.Insert(ctx, &common.Vector[[]float32]{ID: status.docID, Vector: vector}); err != nil {
+				return err
+			}
+			return retractIfSuperseded(ctx, s.store, q, status.docID)
 		})
 		if err != nil {
 			return errors.Wrapf(err, "insert doc id %d to vector index for target vector %s", status.docID, targetVector)
@@ -209,7 +227,10 @@ func (s *Shard) updateMultiVectorIndexesIgnoreDelete(ctx context.Context,
 
 	for targetVector, vector := range multiVectors {
 		_, err := s.WithVectorIndexQueue(targetVector, func(q *VectorIndexQueue) error {
-			return q.Insert(ctx, &common.Vector[[][]float32]{ID: status.docID, Vector: vector})
+			if err := q.Insert(ctx, &common.Vector[[][]float32]{ID: status.docID, Vector: vector}); err != nil {
+				return err
+			}
+			return retractIfSuperseded(ctx, s.store, q, status.docID)
 		})
 		if err != nil {
 			return errors.Wrapf(err, "insert doc id %d to multi vector index for target vector %s", status.docID, targetVector)
@@ -559,7 +580,11 @@ func (s *Shard) determineInsertStatus(prevObj, nextObj *storobj.Object) (objectI
 	// Due to geo index's (using HNSW vector index) requirement new docID for delete+insert
 	// (delete initially adds tombstone, which "overwrite" following insert of the same docID)
 	// any update of geo property needs new docID for updating geo index.
-	if preserve, skip := compareObjsForInsertStatus(prevObj, nextObj); preserve || skip {
+	//
+	// Neither applies to an object whose vector isn't in the index: it takes the
+	// regular update path below, which is what indexes it.
+	if preserve, skip := compareObjsForInsertStatus(prevObj, nextObj); (preserve || skip) &&
+		!s.needsVectorRepair(prevObj, nextObj) {
 		out.docID = prevObj.DocID
 		// Content unchanged, but if the update time advanced, take the docID-preserved
 		// path instead of skipping: it refreshes the object row, hashtree leaf and
@@ -582,6 +607,60 @@ func (s *Shard) determineInsertStatus(prevObj, nextObj *storobj.Object) (objectI
 	out.docIDChanged = true
 
 	return out, nil
+}
+
+// needsVectorRepair reports whether a write of an unchanged object has to index it.
+// A write that is behind the stored object can't: it would take its update time back.
+func (s *Shard) needsVectorRepair(prevObj, nextObj *storobj.Object) bool {
+	return nextObj.LastUpdateTimeUnix() >= prevObj.LastUpdateTimeUnix() && s.vectorMissingFromIndex(prevObj)
+}
+
+// ghostReporter is implemented by indexes in which a document can be present
+// without being reachable, see hnsw.HasGhost.
+type ghostReporter interface {
+	HasGhost(docID uint64) bool
+}
+
+// vectorMissingFromIndex reports whether one of the stored object's vectors is
+// not in its vector index for a search to find, which is what a write that failed
+// after the LSM store leaves behind.
+func (s *Shard) vectorMissingFromIndex(obj *storobj.Object) bool {
+	// the vector may just be waiting in the queue
+	if s.index.AsyncIndexingEnabled {
+		return false
+	}
+
+	if len(obj.Vector) > 0 && s.docMissingFromIndex("", obj.DocID) {
+		return true
+	}
+	for targetVector, vector := range obj.Vectors {
+		if len(vector) > 0 && s.docMissingFromIndex(targetVector, obj.DocID) {
+			return true
+		}
+	}
+	for targetVector, vector := range obj.MultiVectors {
+		if len(vector) > 0 && s.docMissingFromIndex(targetVector, obj.DocID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Shard) docMissingFromIndex(targetVector string, docID uint64) bool {
+	index, release, ok := s.AcquireVectorIndex(targetVector)
+	if !ok {
+		return false
+	}
+	defer release()
+
+	// neither can tell: noop contains nothing, hfresh's add records no version
+	if t := index.Type(); t == common.IndexTypeNoop || t == common.IndexTypeHFresh {
+		return false
+	}
+	if ghosts, ok := index.(ghostReporter); ok && ghosts.HasGhost(docID) {
+		return true
+	}
+	return !index.ContainsDoc(docID)
 }
 
 // determineMutableInsertStatus is a special version of determineInsertStatus
@@ -978,9 +1057,45 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 		return errors.Wrapf(err, "insert doc id %d to vector index", status.docID)
 	}
 
+	if err := retractIfSuperseded(ctx, shard.store, queue, status.docID); err != nil {
+		return errors.Wrapf(err, "retract doc id %d from vector index", status.docID)
+	}
+
 	if err := queue.Flush(); err != nil {
 		return errors.Wrap(err, "flush all vector index buffered WALs")
 	}
 
 	return nil
+}
+
+// retractIfSuperseded finishes an insert. When two updates of an object overlap, the
+// delete of a doc ID can overtake its insert, and an index can't be relied on to
+// remember that: a multi vector index only knows a doc by its vectors, flat has no
+// tombstones and an hnsw reset drops them. An update stores its own doc before it
+// deletes the one it replaces, so a doc ID that is still current here has its delete
+// yet to come, and that one finds the vectors. Otherwise the delete may have come too
+// early, and the insert has to undo itself.
+func retractIfSuperseded(ctx context.Context, store *lsmkv.Store, queue *VectorIndexQueue, docID uint64) error {
+	if queue.vectorIndex.Type() == common.IndexTypeNoop {
+		return nil
+	}
+
+	bucket, release := store.AcquireBucketForRead(helpers.ObjectsBucketLSM)
+	defer release()
+	if bucket == nil {
+		return fmt.Errorf("objects bucket: %w", lsmkv.ErrBucketNotFound)
+	}
+
+	docIDBytes := make([]byte, 8)
+	binary.LittleEndian.PutUint64(docIDBytes, docID)
+
+	current, err := bucket.GetBySecondary(ctx, helpers.ObjectsBucketLSMDocIDSecondaryIndex, docIDBytes)
+	if err != nil {
+		return errors.Wrap(err, "look up current doc")
+	}
+	if current != nil {
+		return nil
+	}
+
+	return queue.Delete(docID)
 }
