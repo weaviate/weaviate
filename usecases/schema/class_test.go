@@ -2548,6 +2548,7 @@ func TestRestoreClass_WithCircularRefs(t *testing.T) {
 
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classes := []*models.Class{
 		{
@@ -2620,6 +2621,7 @@ func TestRestoreClass_WithCircularRefs(t *testing.T) {
 func TestRestoreClass_StripNamespaces(t *testing.T) {
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classRaw := &models.Class{
 		Class: "ns1:Movies",
@@ -2679,6 +2681,7 @@ func TestRestoreClass_StripNamespaces(t *testing.T) {
 func TestRestoreClass_StripNamespaces_StripsAlias(t *testing.T) {
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classRaw := &models.Class{Class: "ns1:Movies", Vectorizer: "none"}
 	schemaBytes, err := json.Marshal(classRaw)
@@ -2751,6 +2754,7 @@ func TestRestoreClass_WithNodeMapping(t *testing.T) {
 	}}
 
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	for _, classRaw := range classes {
 		schemaBytes, err := json.Marshal(classRaw)
@@ -3789,4 +3793,63 @@ func TestValidatePropertyProcessing_ASCIIFoldIgnoreRequiresFold(t *testing.T) {
 		err := validatePropertyProcessing(prop, pdt, nil)
 		require.NoError(t, err)
 	})
+}
+
+func TestRestoreClass_MarksErrorsBeforeSubmission(t *testing.T) {
+	tests := []struct {
+		name          string
+		schema        []byte
+		classes       map[string]versioned.Class
+		queryErr      error
+		aliases       []*models.Alias
+		submitErr     error
+		wantErr       string
+		wantSentinel  bool
+		wantSubmitted bool
+	}{
+		{name: "submitted", wantSubmitted: true},
+		{name: "unreadable schema", schema: []byte("{"), wantErr: "unmarshal class schema", wantSentinel: true},
+		{name: "class exists on leader", classes: map[string]versioned.Class{"Class_A": {Class: &models.Class{Class: "Class_A"}}}, wantErr: "class name Class_A already exists", wantSentinel: true},
+		{name: "alias exists on leader", aliases: []*models.Alias{{Alias: "Class_A", Class: "Other"}}, wantErr: "alias name Class_A already exists", wantSentinel: true},
+		{name: "leader unreachable", queryErr: errors.New("no leader"), wantErr: "no leader", wantSentinel: true},
+		{name: "proposal fails", submitErr: errors.New("raft says no"), wantErr: "raft says no", wantSubmitted: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			var classes interface{}
+			if tc.classes != nil {
+				classes = tc.classes
+			}
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{"Class_A"}).Return(classes, tc.queryErr).Maybe()
+			fakeSchemaManager.On("GetAliases", mock.Anything, "Class_A", (*models.Class)(nil)).Return(append([]*models.Alias{}, tc.aliases...), nil).Maybe()
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(tc.submitErr).Maybe()
+			schemaBytes := tc.schema
+			if schemaBytes == nil {
+				var err error
+				schemaBytes, err = json.Marshal(&models.Class{Class: "Class_A", Vectorizer: "none"})
+				require.NoError(t, err)
+			}
+
+			err := handler.RestoreClass(context.Background(), &backup.ClassDescriptor{Name: "Class_A", Schema: schemaBytes}, map[string]string{}, false, false)
+
+			if tc.wantSubmitted {
+				fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			} else {
+				fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			}
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, tc.wantSentinel, errors.Is(err, backup.ErrRestoreClassNotSubmitted))
+			assert.NotContains(t, err.Error(), backup.ErrRestoreClassNotSubmitted.Error(), "the user-visible message must not change")
+		})
+	}
+}
+
+func expectRestoreTargetFree(m *fakeSchemaManager) {
+	m.On("QueryReadOnlyClasses", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
+	m.On("GetAliases", mock.Anything, mock.Anything, mock.Anything).Return([]*models.Alias{}, nil).Maybe()
 }

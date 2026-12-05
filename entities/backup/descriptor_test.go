@@ -13,6 +13,8 @@ package backup
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -481,6 +483,41 @@ func TestTestDistributedBackupResetStatus(t *testing.T) {
 		Status: Started,
 	}
 	assert.Equal(t, want, desc)
+}
+
+// TestDistributedBackupDescriptor_AttemptIDJSON pins the attemptId wire name and its omission when empty.
+func TestDistributedBackupDescriptor_AttemptIDJSON(t *testing.T) {
+	tests := []struct {
+		name      string
+		attemptID string
+		wantKey   bool
+	}{
+		{name: "set", attemptID: "a1", wantKey: true},
+		{name: "empty", attemptID: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(DistributedBackupDescriptor{ID: "b1", Status: Success, AttemptID: tc.attemptID})
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &fields))
+			_, has := fields["attemptId"]
+			require.Equal(t, tc.wantKey, has)
+
+			var got DistributedBackupDescriptor
+			require.NoError(t, json.Unmarshal(raw, &got))
+			require.Equal(t, tc.attemptID, got.AttemptID)
+			require.Equal(t, Success, got.Status)
+		})
+	}
+}
+
+// TestDistributedBackupDescriptor_AttemptIDFromOlderWriter pins that a descriptor without attemptId decodes with an empty one.
+func TestDistributedBackupDescriptor_AttemptIDFromOlderWriter(t *testing.T) {
+	var got DistributedBackupDescriptor
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"b1","status":"FAILED","nodes":{}}`), &got))
+	require.Empty(t, got.AttemptID)
+	require.Equal(t, Failed, got.Status)
 }
 
 func TestDistributedBackupDescriptor_UserList(t *testing.T) {
@@ -1161,4 +1198,15 @@ func TestFileListRemoveIndices(t *testing.T) {
 		f.RemoveIndices([]int{5, 10})
 		assert.Equal(t, 3, f.Len())
 	})
+}
+
+// TestNewErrRestoreClassNotSubmitted pins that the marker matches the sentinel and the cause while keeping the cause's message.
+func TestNewErrRestoreClassNotSubmitted(t *testing.T) {
+	cause := errors.New("class name Movies already exists")
+	err := fmt.Errorf("restore: %w", NewErrRestoreClassNotSubmitted(cause))
+
+	require.Equal(t, "restore: class name Movies already exists", err.Error())
+	require.ErrorIs(t, err, ErrRestoreClassNotSubmitted)
+	require.ErrorIs(t, err, cause)
+	require.NoError(t, NewErrRestoreClassNotSubmitted(nil))
 }

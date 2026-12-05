@@ -525,10 +525,11 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 	}
 	req.State.SetLocalName(nodeID)
 
-	if err := s.db.RestoreClassDir(cmd.Class); err != nil {
-		s.log.WithField("class", cmd.Class).WithError(err).
-			Error("restore class directory from backup")
-		// continue since we need to add class to the schema anyway
+	if ownsAnyShard(req.State) {
+		if err := s.db.RestoreClassDir(cmd.Class); err != nil {
+			// continue since we need to add class to the schema anyway
+			s.log.WithField("class", cmd.Class).Errorf("restore class directory from backup: %v", err)
+		}
 	}
 
 	return s.apply(
@@ -540,6 +541,16 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 			enableSchemaCallback: enableSchemaCallback,
 		},
 	)
+}
+
+// ownsAnyShard gates adoption: a node owning no shard of the class has no staged data of it, only stale staging.
+func ownsAnyShard(state *sharding.State) bool {
+	for _, p := range state.Physical {
+		if state.IsLocalPhysical(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReplaceStatesNodeName it update the node name inside sharding states.

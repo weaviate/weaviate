@@ -1512,6 +1512,12 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 
 		serverShutdownCancel(fmt.Errorf("server shutdown"))
 
+		backupCtx, backupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := appState.BackupManager.Shutdown(backupCtx); err != nil {
+			appState.Logger.WithField("action", "shutdown backup handler").Errorf("failed to gracefully shutdown: %v", err)
+		}
+		backupCancel()
+
 		if appState.DistributedTaskScheduler != nil {
 			appState.DistributedTaskScheduler.Close()
 		}

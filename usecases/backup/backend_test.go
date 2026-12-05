@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -1105,9 +1106,13 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 		materialized string
 		entries      []string
 		baseEntries  []string
+		attemptID    string
 		wantErr      string
 		wantStaged   string
 	}{
+		{name: "marker stamped", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
+		{name: "archive marker overwrites own", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
+		{name: "archive marker without attempt", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
 		{name: "only index dir", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
 		{name: "root file", descName: "Movies", materialized: "Movies", entries: []string{"classifications.db"}, wantErr: "classifications.db"},
 		{name: "other class dir", descName: "Movies", materialized: "Movies", entries: []string{"otherclass/x"}, wantErr: "otherclass"},
@@ -1146,7 +1151,7 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 
 			fw := newFileWriter(nil, nodeStore{
 				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
-			}, logrus.New())
+			}, logrus.New()).withAttemptID(tc.attemptID)
 			desc := &backup.ClassDescriptor{
 				Name:   tc.descName,
 				Shards: []*backup.ShardDescriptor{shard},
@@ -1163,6 +1168,13 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.FileExists(t, filepath.Join(classTempDir, tc.wantStaged))
+			marker, err := os.ReadFile(filepath.Join(classTempDir, stagingMarkerFile))
+			if tc.attemptID == "" {
+				require.True(t, os.IsNotExist(err), "no marker without an attempt, got %v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.attemptID, string(marker))
 		})
 	}
 }
@@ -1271,6 +1283,113 @@ func TestRestoreClassDir_OnlyAdoptsIndexDir(t *testing.T) {
 			}
 			tc.check(t, data)
 			assertAbsent(t, stage)
+		})
+	}
+}
+
+// TestFileWriter_Write_ZeroShardsResetsStaleStaging pins that a class with no local shards leaves no stale staging behind.
+func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
+	tests := []struct {
+		name         string
+		descName     string
+		materialized string
+		shards       []*backup.ShardDescriptor
+	}{
+		{name: "nil shards", descName: "Movies", materialized: "Movies"},
+		{name: "empty shards", descName: "Movies", materialized: "Movies", shards: []*backup.ShardDescriptor{}},
+		{name: "strip nil shards", descName: "ns1:Foo", materialized: "Foo"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			classTempDir := filepath.Join(tempDir, TempDirectory, tc.materialized)
+			stale := filepath.Join(classTempDir, strings.ToLower(tc.materialized), "somefile")
+			require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+			require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
+
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			fw := newFileWriter(nil, nodeStore{
+				objectStore: objectStore{backend: mockBackend, backupId: "cur/n1", node: "n1"},
+			}, logrus.New())
+			desc := &backup.ClassDescriptor{Name: tc.descName, Shards: tc.shards}
+
+			require.NoError(t, fw.Write(context.Background(), desc, tc.materialized, "", "", backup.CompressionNone))
+			_, err := os.Lstat(classTempDir)
+			require.True(t, os.IsNotExist(err), "stale staging dir %s must be removed, got %v", classTempDir, err)
+		})
+	}
+}
+
+func TestFileWriter_WriteTempFilesJoinsExtractorsBeforeReturning(t *testing.T) {
+	errChunk := errors.New("chunk unavailable")
+	tests := []struct {
+		name         string
+		cancelCaller bool
+		wantErr      error
+	}{
+		{name: "another chunk fails", wantErr: errChunk},
+		{name: "caller cancels", cancelCaller: true, wantErr: context.Canceled},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			classTempDir := filepath.Join(t.TempDir(), TempDirectory, "Movies")
+			require.NoError(t, os.MkdirAll(classTempDir, 0o755))
+			parked, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(t.TempDir()).Maybe()
+			mockBackend.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				RunAndReturn(func(ctx context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+					defer w.Close()
+					switch calls.Add(1) {
+					case 1:
+						close(parked)
+						<-release
+						return 0, ctx.Err()
+					default:
+						if tc.cancelCaller {
+							<-ctx.Done()
+							return 0, ctx.Err()
+						}
+						return 0, errChunk
+					}
+				})
+			fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend, backupId: "b1", node: "n1"}}, logrus.New())
+			fw.GoPoolSize = 2
+			joining := make(chan struct{})
+			fw.beforeJoin = func() { close(joining) }
+			desc := &backup.ClassDescriptor{Name: "Movies", Chunks: map[int32][]string{0: nil, 1: nil, 2: nil, 3: nil}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			done := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				done <- fw.writeTempFiles(ctx, classTempDir, "", "", desc, backup.CompressionNone)
+			}, logrus.New())
+			select {
+			case <-parked:
+			case <-time.After(testHangGuard):
+				t.Fatal("no extractor started")
+			}
+			if tc.cancelCaller {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				close(release)
+				t.Fatalf("writeTempFiles returned while an extractor was still running: %v", err)
+			case <-joining:
+			case <-time.After(testHangGuard):
+				t.Fatal("writeTempFiles neither returned nor joined")
+			}
+			close(release)
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, tc.wantErr)
+			case <-time.After(testHangGuard):
+				t.Fatal("writeTempFiles never returned")
+			}
 		})
 	}
 }
@@ -1409,6 +1528,7 @@ func (e *incrementalTestEnv) restore(backupID string, desc *backup.ClassDescript
 	}
 
 	classTempDir := filepath.Join(fw.tempDir, e.className)
+	require.NoError(e.t, fw.prepare(classTempDir))
 	err := fw.writeTempFiles(context.Background(), classTempDir, "", "", desc, backup.CompressionNone)
 	require.NoError(e.t, err)
 	return classTempDir
@@ -2116,7 +2236,7 @@ func TestUploaderSnapshotSkip(t *testing.T) {
 			logger := logrus.New()
 			logger.Out = io.Discard
 			bp := &backupper{logger: logger}
-			require.Empty(t, bp.lastOp.renew(backupID, "bucket/backups/"+backupID, "", ""))
+			require.Empty(t, bp.lastOp.renew(backupID, "", "bucket/backups/"+backupID, "", ""))
 
 			rbac, users := &countingSnapshotter{}, &countingSnapshotter{}
 			store := nodeStore{objectStore{backend: backend, backupId: backupID}}

@@ -1,0 +1,210 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package backup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sirupsen/logrus"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
+)
+
+const (
+	releaseQueueSize    = 64
+	releasePollInterval = 100 * time.Millisecond
+)
+
+type releaseJob struct {
+	backupID  string
+	attemptID string
+	dirs      []string
+}
+
+var (
+	errReleaseQueueFull = errors.New("restore staging release queue full")
+	errReleaserStopped  = errors.New("restore staging releaser stopped")
+)
+
+// stagingReleaser removes staging dirs a coordinator released, one job at a time, only while they still carry the released attempt's marker.
+type stagingReleaser struct {
+	logger       logrus.FieldLogger
+	stagingMu    *sync.Mutex
+	inFlight     func() string // attempt holding the restore slot
+	jobs         chan releaseJob
+	ctx          context.Context
+	cancel       context.CancelFunc
+	start        sync.Once
+	done         chan struct{}
+	pollInterval time.Duration
+
+	onInFlightWait func(attemptID string) // test hook each time a job waits for its attempt to leave the slot
+}
+
+func newStagingReleaser(logger logrus.FieldLogger, stagingMu *sync.Mutex, inFlight func() string) *stagingReleaser {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &stagingReleaser{
+		logger:       logger,
+		stagingMu:    stagingMu,
+		inFlight:     inFlight,
+		jobs:         make(chan releaseJob, releaseQueueSize),
+		ctx:          ctx,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		pollInterval: releasePollInterval,
+	}
+}
+
+// enqueue queues job for removal; an error means it was not queued, so the coordinator reports this node as keeping the staging.
+func (s *stagingReleaser) enqueue(job releaseJob) error {
+	if s.ctx.Err() != nil {
+		s.logKept(job, "shutting down")
+		return errReleaserStopped
+	}
+	s.start.Do(func() { enterrors.GoWrapper(s.run, s.logger) })
+	select {
+	case s.jobs <- job:
+		return nil
+	default:
+		s.logKept(job, "release queue full")
+		return errReleaseQueueFull
+	}
+}
+
+// shutdown stops the worker and waits for it; queued jobs are dropped and their dirs kept.
+func (s *stagingReleaser) shutdown(ctx context.Context) error {
+	s.cancel()
+	s.start.Do(func() { close(s.done) })
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *stagingReleaser) run() {
+	defer close(s.done)
+	for {
+		select {
+		case <-s.ctx.Done():
+			s.drain()
+			return
+		case job := <-s.jobs:
+			s.process(job)
+		}
+	}
+}
+
+func (s *stagingReleaser) drain() {
+	for {
+		select {
+		case job := <-s.jobs:
+			s.logKept(job, "shutting down")
+		default:
+			return
+		}
+	}
+}
+
+func (s *stagingReleaser) process(job releaseJob) {
+	// The attempt's own failure path cleans up; removing under it would leave unmarked leftovers.
+	if !s.waitUntilNotInFlight(job.attemptID) {
+		s.logKept(job, "shutting down")
+		return
+	}
+	for _, dir := range job.dirs {
+		s.remove(job, dir)
+	}
+}
+
+func (s *stagingReleaser) waitUntilNotInFlight(attemptID string) bool {
+	ticker := time.NewTicker(s.pollInterval)
+	defer ticker.Stop()
+	for attemptID != "" && s.inFlight() == attemptID {
+		if s.onInFlightWait != nil {
+			s.onInFlightWait(attemptID)
+		}
+		select {
+		case <-s.ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+	return true
+}
+
+func (s *stagingReleaser) remove(job releaseJob, dir string) {
+	logger := s.logger.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": job.backupID, "attempt_id": job.attemptID, "path": dir})
+	s.stagingMu.Lock()
+	defer s.stagingMu.Unlock()
+	if !stagingMarkerMatches(dir, job.attemptID) {
+		logger.Debugf("keep restore staging dir %s: not staged by the released attempt", dir)
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		logger.Warnf("remove released restore staging dir %s: %v", dir, err)
+		return
+	}
+	logger.Infof("removed released restore staging dir %s", dir)
+}
+
+func (s *stagingReleaser) logKept(job releaseJob, reason string) {
+	s.logger.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": job.backupID, "attempt_id": job.attemptID}).
+		Warnf("keep released restore staging dirs %v: %s", job.dirs, reason)
+}
+
+// validReleaseClass rejects wire class names that could address anything but one class staging dir.
+func validReleaseClass(name string) bool {
+	return filepath.IsLocal(name) && !strings.ContainsAny(name, `/\`) && name != "."
+}
+
+// releaseStaging queues removal of the classes a coordinator released; older coordinators never send any.
+func (r *restorer) releaseStaging(req *AbortRequest) error {
+	if len(req.ReleaseClasses) == 0 {
+		return nil
+	}
+	logger := r.logger.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": req.ID})
+	if req.AttemptID == "" {
+		logger.Warnf("ignore staging release of %v without an attempt id", req.ReleaseClasses)
+		return nil
+	}
+	backend, err := r.backends.BackupBackend(req.Backend, modulecapabilities.BackendUseCaseBackup)
+	if err != nil {
+		logger.Warnf("keep released restore staging %v: backend %q: %v", req.ReleaseClasses, req.Backend, err)
+		return fmt.Errorf("release restore staging: backend %q: %w", req.Backend, err)
+	}
+	tempDir := filepath.Join(backend.SourceDataPath(), TempDirectory)
+	dirs := make([]string, 0, len(req.ReleaseClasses))
+	for _, cls := range req.ReleaseClasses {
+		if !validReleaseClass(cls) {
+			logger.Warnf("ignore staging release of invalid class name %q", cls)
+			continue
+		}
+		dirs = append(dirs, filepath.Join(tempDir, cls))
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	if err := r.releaser.enqueue(releaseJob{backupID: req.ID, attemptID: req.AttemptID, dirs: dirs}); err != nil {
+		return fmt.Errorf("release restore staging %v: %w", req.ReleaseClasses, err)
+	}
+	return nil
+}

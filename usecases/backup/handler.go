@@ -363,10 +363,17 @@ func (m *Handler) OnAbort(ctx context.Context, req *AbortRequest) error {
 		return m.backupper.OnAbort(ctx, req)
 	case OpRestore:
 		return m.restorer.OnAbort(ctx, req)
+	case OpReleaseStaging:
+		return m.restorer.releaseStaging(req)
 	default:
 		return fmt.Errorf("%w: %s", errUnknownOp, req.Method)
 
 	}
+}
+
+// Shutdown stops the restore staging release worker and waits for it.
+func (m *Handler) Shutdown(ctx context.Context) error {
+	return m.restorer.releaser.shutdown(ctx)
 }
 
 func (m *Handler) OnStatus(ctx context.Context, req *StatusRequest) *StatusResponse {

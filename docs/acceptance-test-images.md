@@ -24,6 +24,13 @@ Use the `weaviate/test-server` tag, not a custom one. Some recovery and replicat
 `t.Setenv("TEST_WEAVIATE_IMAGE", "weaviate/test-server")` and ignore any other value, so they only
 pick up your changes when that tag is fresh.
 
+## Mixed-version clusters
+
+`WithWeaviateNodeImage(n, image)` runs node `n` on another image, and `ReplaceNodeImage(ctx, n, image)`
+swaps a running node's image while keeping its data (needs `WithWeaviateDataVolumes`).
+`PreviousReleaseImage()` returns `TEST_WEAVIATE_PREVIOUS_IMAGE`, or the latest release pinned in
+`test/docker/compose.go`; bump that pin after each patch release.
+
 ## Adding a CI job to `test/run.sh`
 
 A new `run_acceptance_*` function must call `build_weaviate_test_image` before running its tests.

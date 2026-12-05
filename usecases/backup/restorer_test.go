@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -460,7 +461,7 @@ func TestRestoreAllCancellation(t *testing.T) {
 
 		err := restorer.restoreAll(cancelledCtx, desc, 50, nodeStore{
 			objectStore: objectStore{backend: backend, backupId: backupID},
-		}, "", "", false)
+		}, "", "", false, &stagedDirs{})
 
 		assert.NotNil(t, err)
 		assert.Contains(t, err.Error(), "restore cancelled")
@@ -504,4 +505,391 @@ func tarGzWithFile(t *testing.T, names ...string) []byte {
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
+}
+
+func (r *restorer) waitForTerminalStatus(t *testing.T, backend, id string) Status {
+	t.Helper()
+	var st Status
+	require.Eventually(t, func() bool {
+		if r.lastOp.get().ID == id {
+			return false
+		}
+		got, err := r.status(backend, id)
+		if err != nil {
+			return false
+		}
+		st = got
+		return got.Status == backup.Success || got.Status == backup.Failed || got.Status == backup.Cancelled
+	}, testHangGuard, 10*time.Millisecond)
+	return st
+}
+
+const (
+	twoClassBackend  = "gcs"
+	twoClassBackupID = "staging-cleanup"
+	twoClassGood     = "Article"
+	twoClassBad      = "Paragraph"
+)
+
+func twoClassDesc(t *testing.T, cls string) backup.ClassDescriptor {
+	t.Helper()
+	state, err := json.Marshal(&sharding.State{
+		IndexID: cls,
+		Physical: map[string]sharding.Physical{"Shard1": {
+			Name:           "Shard1",
+			BelongsToNodes: []string{nodeName},
+		}},
+	})
+	require.NoError(t, err)
+	schema, err := json.Marshal(&models.Class{Class: cls})
+	require.NoError(t, err)
+	return backup.ClassDescriptor{
+		Name:          cls,
+		Schema:        schema,
+		ShardingState: state,
+		Chunks:        map[int32][]string{1: {"dir1/file1"}},
+		Shards:        []*backup.ShardDescriptor{{Name: "Shard1", Node: nodeName, Files: []string{"dir1/file1"}}},
+	}
+}
+
+// runTwoClassParticipantRestore stages twoClassGood, then fails (or, with abort, cancels) the read of twoClassBad.
+func runTwoClassParticipantRestore(t *testing.T, dataPath string, abort bool, attemptID string, setup ...func(*fakeBackend)) Status {
+	t.Helper()
+	ctx := context.Background()
+	nodeHome := twoClassBackupID + "/" + nodeName
+	meta := backup.BackupDescriptor{
+		ID:            twoClassBackupID,
+		StartedAt:     time.Now().UTC(),
+		Version:       Version,
+		ServerVersion: "1.23",
+		Status:        backup.Success,
+		Classes:       []backup.ClassDescriptor{twoClassDesc(t, twoClassGood), twoClassDesc(t, twoClassBad)},
+	}
+	started := make(chan struct{})
+	badRead := func(mock.Arguments) {}
+	if abort {
+		badRead = func(args mock.Arguments) {
+			close(started)
+			<-args.Get(0).(context.Context).Done()
+		}
+	}
+	backend := newFakeBackend()
+	backend.chunks = map[string][]byte{chunkKey(twoClassGood, 1): tarGzWithFile(t, strings.ToLower(twoClassGood)+"/Shard1/marker")}
+	backend.On("GetObject", ctx, nodeHome, BackupFile).Return(marshalMeta(meta), nil)
+	backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/backups/" + nodeHome)
+	backend.On("SourceDataPath").Return(dataPath)
+	backend.On("Read", any, nodeHome, chunkKey(twoClassGood, 1), mock.Anything).Return(int64(0), nil)
+	backend.On("Read", any, nodeHome, chunkKey(twoClassBad, 1), mock.Anything).Run(badRead).Return(int64(0), ErrAny)
+	for _, f := range setup {
+		f(backend)
+	}
+	m := createManager(&fakeSourcer{}, nil, backend, nil)
+
+	req := Request{Method: OpRestore, ID: twoClassBackupID, Backend: twoClassBackend, Classes: []string{twoClassGood, twoClassBad}, Duration: time.Hour, AttemptID: attemptID}
+	require.Empty(t, m.OnCanCommit(ctx, &req).Err)
+	require.NoError(t, m.OnCommit(ctx, &StatusRequest{Method: OpRestore, ID: twoClassBackupID, Backend: twoClassBackend}))
+	if abort {
+		select {
+		case <-started:
+		case <-time.After(testHangGuard):
+			require.FailNow(t, "second class read never started")
+		}
+		require.NoError(t, m.OnAbort(ctx, &AbortRequest{Method: OpRestore, ID: twoClassBackupID, AttemptID: attemptID}))
+	}
+	return m.restorer.waitForTerminalStatus(t, twoClassBackend, twoClassBackupID)
+}
+
+func TestParticipantRestoreLeavesNoStagingOnFailure(t *testing.T) {
+	tests := []struct {
+		name      string
+		abort     bool
+		attemptID string
+	}{
+		{name: "second class read fails"},
+		{name: "coordinator aborts after first class staged", abort: true},
+		{name: "second class read fails with attempt", attemptID: "a1"},
+		{name: "coordinator aborts attempt after first class staged", abort: true, attemptID: "a1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			st := runTwoClassParticipantRestore(t, dataPath, tc.abort, tc.attemptID)
+			require.NotEqual(t, backup.Success, st.Status)
+			for _, cls := range []string{twoClassGood, twoClassBad} {
+				_, err := os.Lstat(filepath.Join(dataPath, TempDirectory, cls))
+				assert.True(t, os.IsNotExist(err), "staging dir for %s must be removed, got %v", cls, err)
+			}
+		})
+	}
+}
+
+func TestRestorerRemoveStagedKeepsOtherAttempts(t *testing.T) {
+	tests := []struct {
+		name        string
+		attemptID   string
+		marker      string
+		wantRemoved bool
+	}{
+		{name: "own marker", attemptID: "a1", marker: "a1", wantRemoved: true},
+		{name: "newer attempt marker", attemptID: "a1", marker: "a2"},
+		{name: "marker missing", attemptID: "a1"},
+		{name: "legacy attempt", wantRemoved: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), TempDirectory, "Movies")
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "movies"), 0o755))
+			if tc.marker != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte(tc.marker), 0o644))
+			}
+			r := newRestorer(nodeName, logrus.New(), nil, nil, false)
+			staged := &stagedDirs{attemptID: tc.attemptID}
+			staged.record(dir)
+
+			r.removeStaged(twoClassBackupID, staged)
+
+			_, err := os.Lstat(dir)
+			if tc.wantRemoved {
+				require.True(t, os.IsNotExist(err), "staging dir must be removed, got %v", err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+const testHangGuard = 30 * time.Second
+
+func boundedCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), testHangGuard)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func stageDir(t *testing.T, dir, marker string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "idx"), 0o755))
+	if marker != "-" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte(marker), 0o644))
+	}
+}
+
+func TestHandlerReleasesOnlyItsAttemptsStaging(t *testing.T) {
+	tests := []struct {
+		name        string
+		class       string
+		dir         string
+		marker      string
+		attemptID   string
+		wantRemoved bool
+	}{
+		{name: "own marker", class: "Movies", dir: ".backup.tmp/Movies", marker: "a1", attemptID: "a1", wantRemoved: true},
+		{name: "newer attempt", class: "Movies", dir: ".backup.tmp/Movies", marker: "a2", attemptID: "a1"},
+		{name: "no marker", class: "Movies", dir: ".backup.tmp/Movies", marker: "-", attemptID: "a1"},
+		{name: "release without attempt", class: "Movies", dir: ".backup.tmp/Movies", marker: ""},
+		{name: "parent escape", class: "../victim", dir: "victim", marker: "a1", attemptID: "a1"},
+		{name: "nested path", class: "Movies/movies", dir: ".backup.tmp/Movies/movies", marker: "a1", attemptID: "a1"},
+		{name: "temp dir itself", class: ".", dir: ".backup.tmp", marker: "a1", attemptID: "a1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			target := filepath.Join(dataPath, tc.dir)
+			stageDir(t, target, tc.marker)
+			done := filepath.Join(dataPath, TempDirectory, "Done")
+			stageDir(t, done, tc.attemptID)
+			backend := newFakeBackend()
+			backend.On("SourceDataPath").Return(dataPath)
+			m := createManager(nil, nil, backend, nil)
+			t.Cleanup(func() { require.NoError(t, m.Shutdown(boundedCtx(t))) })
+
+			require.NoError(t, m.OnAbort(context.Background(), &AbortRequest{
+				Method: OpReleaseStaging, ID: "b1", Backend: "s3", AttemptID: tc.attemptID, ReleaseClasses: []string{tc.class, "Done"},
+			}))
+			awaitReleaserIdle(t, m.restorer.releaser, dataPath)
+
+			_, err := os.Lstat(done)
+			assert.Equal(t, tc.attemptID != "", os.IsNotExist(err), "a release with an attempt id removes its own staging, got %v", err)
+			_, err = os.Lstat(filepath.Join(target, "idx"))
+			if tc.wantRemoved {
+				require.True(t, os.IsNotExist(err), "released staging must be removed, got %v", err)
+				return
+			}
+			require.NoError(t, err, "staging of another owner must be kept")
+		})
+	}
+}
+
+func awaitReleaserIdle(t *testing.T, s *stagingReleaser, dataPath string) {
+	t.Helper()
+	sentinel := filepath.Join(dataPath, TempDirectory, "Sentinel")
+	stageDir(t, sentinel, "sentinel")
+	require.NoError(t, s.enqueue(releaseJob{backupID: "sentinel", attemptID: "sentinel", dirs: []string{sentinel}}))
+	require.Eventually(t, func() bool { _, err := os.Lstat(sentinel); return os.IsNotExist(err) }, testHangGuard, time.Millisecond)
+}
+
+func TestStagingReleaserWaitsForInFlightAttempt(t *testing.T) {
+	tests := []struct {
+		name        string
+		swapMarker  bool
+		wantRemoved bool
+	}{
+		{name: "removed once the attempt ends", wantRemoved: true},
+		{name: "kept when restaged meanwhile", swapMarker: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			dir := filepath.Join(dataPath, TempDirectory, "Movies")
+			done := filepath.Join(dataPath, TempDirectory, "Done")
+			stageDir(t, dir, "a1")
+			stageDir(t, done, "a1")
+			r := newRestorer(nodeName, logrus.New(), nil, nil, false)
+			r.releaser.pollInterval = time.Millisecond
+			waiting := make(chan struct{}, 1)
+			r.releaser.onInFlightWait = func(string) {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+			}
+			t.Cleanup(func() { require.NoError(t, r.releaser.shutdown(boundedCtx(t))) })
+			require.Empty(t, r.lastOp.renew("b1", "a1", "path", "", ""))
+
+			require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{dir}}))
+			require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{done}}))
+
+			select {
+			case <-waiting:
+			case <-time.After(testHangGuard):
+				require.FailNow(t, "the release never waited for the in-flight attempt")
+			}
+			require.DirExists(t, dir)
+			if tc.swapMarker {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte("a2"), 0o644))
+			}
+			r.lastOp.reset()
+
+			require.Eventually(t, func() bool { _, err := os.Lstat(done); return os.IsNotExist(err) }, testHangGuard, time.Millisecond)
+			_, err := os.Lstat(dir)
+			if tc.wantRemoved {
+				require.True(t, os.IsNotExist(err), "got %v", err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestStagingReleaserShutdownDropsQueuedJobs(t *testing.T) {
+	dataPath := t.TempDir()
+	queued := filepath.Join(dataPath, TempDirectory, "Queued")
+	late := filepath.Join(dataPath, TempDirectory, "Late")
+	stageDir(t, queued, "a1")
+	stageDir(t, late, "a1")
+	r := newRestorer(nodeName, logrus.New(), nil, nil, false)
+	require.Empty(t, r.lastOp.renew("b1", "a1", "path", "", ""))
+	require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}}))
+	require.NoError(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{queued}}))
+
+	require.NoError(t, r.releaser.shutdown(boundedCtx(t)))
+	r.lastOp.reset()
+	require.ErrorIs(t, r.releaser.enqueue(releaseJob{backupID: "b1", attemptID: "a1", dirs: []string{late}}), errReleaserStopped)
+
+	assert.DirExists(t, queued)
+	assert.DirExists(t, late)
+	assert.Empty(t, r.releaser.jobs)
+}
+
+func TestHandlerReportsUnqueuedStagingRelease(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, m *Handler, dataPath string)
+		wantErr error
+	}{
+		{name: "queue full", prepare: fillReleaseQueue, wantErr: errReleaseQueueFull},
+		{name: "releaser stopped", prepare: func(t *testing.T, m *Handler, _ string) {
+			require.NoError(t, m.restorer.releaser.shutdown(boundedCtx(t)))
+		}, wantErr: errReleaserStopped},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			backend := newFakeBackend()
+			backend.On("SourceDataPath").Return(dataPath)
+			stageDir(t, filepath.Join(dataPath, TempDirectory, "Movies"), "a1")
+			m := createManager(nil, nil, backend, nil)
+			t.Cleanup(func() {
+				m.restorer.lastOp.reset()
+				require.NoError(t, m.Shutdown(boundedCtx(t)))
+			})
+			tc.prepare(t, m, dataPath)
+
+			err := m.OnAbort(context.Background(), &AbortRequest{
+				Method: OpReleaseStaging, ID: "b1", Backend: "s3", AttemptID: "a1", ReleaseClasses: []string{"Movies"},
+			})
+
+			require.ErrorIs(t, err, tc.wantErr)
+			require.False(t, isUnknownOpErr(err))
+			require.False(t, isUnknownOpErr(errors.New("unexpected status code 500 (abort: "+err.Error()+")")))
+			require.DirExists(t, filepath.Join(dataPath, TempDirectory, "Movies"))
+		})
+	}
+}
+
+func fillReleaseQueue(t *testing.T, m *Handler, _ string) {
+	t.Helper()
+	require.Empty(t, m.restorer.lastOp.renew("b1", "a1", "path", "", ""))
+	waiting := make(chan struct{}, 1)
+	m.restorer.releaser.onInFlightWait = func(string) {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
+	release := &AbortRequest{Method: OpReleaseStaging, ID: "b1", Backend: "s3", AttemptID: "a1", ReleaseClasses: []string{"Movies"}}
+	require.NoError(t, m.OnAbort(context.Background(), release))
+	select {
+	case <-waiting:
+	case <-time.After(testHangGuard):
+		require.FailNow(t, "the release worker never picked up the first job")
+	}
+	for i := 0; i < releaseQueueSize; i++ {
+		require.NoError(t, m.OnAbort(context.Background(), release))
+	}
+}
+
+func TestValidReleaseClass(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{name: "Movies", want: true},
+		{name: "Movies_2", want: true},
+		{name: ""},
+		{name: "."},
+		{name: ".."},
+		{name: "../x"},
+		{name: "a/b"},
+		{name: `a\b`},
+		{name: "/abs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, validReleaseClass(tc.name))
+		})
+	}
+}
+
+// TestRestoreReleaseNeverReachesAbortChannel pins that a staging release never lands in the running attempt's coordinator channel.
+func TestRestoreReleaseNeverReachesAbortChannel(t *testing.T) {
+	backend := newFakeBackend()
+	backend.On("SourceDataPath").Return(t.TempDir())
+	m := createManager(nil, nil, backend, nil)
+	t.Cleanup(func() { require.NoError(t, m.Shutdown(boundedCtx(t))) })
+	require.Empty(t, m.restorer.lastOp.renew("b1", "a1", "p", "", ""))
+
+	require.NoError(t, m.OnAbort(context.Background(), newReleaseRequest("b1", twoClassBackend, "", "", "a1", []string{"Movies"})))
+
+	require.Zero(t, len(m.restorer.coordChan))
 }
