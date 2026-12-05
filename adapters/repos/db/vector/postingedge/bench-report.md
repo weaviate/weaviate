@@ -3646,6 +3646,36 @@ Los dos tests rojos de `local/m2-batch-panic-held` (`4b3b243ce7`) compilan y **f
 - **No se pierde nada ni se calla nada:** con el arreglo del diario el índice no escribe a medias; lo que pasa es que deja de responder hasta que se reinicia el nodo.
 - **El arreglo no está escrito.** Sería pasar esos tramos a soltar con `defer` y a parar el índice si una escritura entra en pánico, y que los lotes despierten a quien espera. Toca los cerrojos de casi todos los escritores, en ramas en revisión: **queda escalado, a la espera de lo que diga el usuario.**
 
+### HNSW, la rama local: compilada y verificada, sin subir (de 00:49 a 00:55; escrito a las 00:58)
+
+La rama `fix/hnsw-cleanup-returns-removed-node`, desde `main` (`9878f9ba44`), compila a la primera. Cada arreglo pone en verde el test que se escribió para él y ninguno más:
+
+| en el commit | el id borrado tras la limpieza (`TestCleanup_SearchNeverReturnsADeletedID`) | la búsqueda ante un nodo quitado (`TestSearch_NeverReturnsARemovedNode`) | los enlaces tras recablear (`TestCleanup_RewireDropsLinksToRemovedNodes`) |
+|---|---|---|---|
+| tests rojos, `97bf7563a4` | falla (7 de 8 filas) | falla (6 de 8 filas) | falla |
+| A, `99928811bc`: el barrido recablea también el punto de entrada | **pasa** | falla | falla |
+| B, `962c1ec88e`: la búsqueda salta el nodo quitado y le devuelve la lápida | pasa | **pasa** | falla |
+| C, `a6c2e5b15e`: la reasignación no conserva ni crea enlaces a nodos quitados | pasa | pasa | **pasa** |
+
+- **Las tres filas que pasan sin arreglo son las de guarda,** y tienen que pasar: el punto de entrada no cambia; el vector ya no se puede leer (el caso de un shard, donde la búsqueda le devuelve la lápida); y la búsqueda plana con filtro, que no recorre el grafo.
+- **Las que fallan sin arreglo:** insertar por encima del punto de entrada, una y dos veces, con uno y con cuatro trabajadores, y borrar el punto de entrada, buscando justo después del ciclo y varios ciclos después; y, con un nodo ya quitado, la búsqueda sin filtro, por distancia, con filtro (barrido, acorn y pathseer) y comprimida con rescore.
+- **En la cabeza de la rama:** el paquete de HNSW pasa con `-race` (108.6 s), y también con sus tests de integración (108.1 s); `golangci-lint` sobre el paquete, 0 avisos; el linter de las goroutines, limpio.
+- **Sin medir:** lo que cuesta B, un cerrojo de lectura del nodo por cada resultado, en el camino caliente de la búsqueda.
+- **Nada subido,** como pidió el usuario. Lo que arriba marqué como lectura del subagente (las ramas estables afectadas, lo que ve un usuario, el PR #11680) sigue siendo su lectura.
+
+### La unión a RAFT que no llega al líder: reproducida, con test rojo y arreglo en una rama local (de 00:55 a 00:57; escrito a las 00:58)
+
+Lo que leí a las 23:16 en el log de `drop-vector-index` de #14013 queda reproducido en una rama local desde `main`, `local/cluster-join-leader`:
+
+- **Tests rojos, `b20f188f76`,** los dos por la red, con el servidor y el cliente de verdad:
+  - en `cluster/rpc`, el alta pedida a un seguidor tiene que entregar la dirección de su líder: espera `10.0.0.2:8300` y recibe `""`;
+  - en `cluster/bootstrap`, con un seguidor y un líder, el alta tiene que acabar en el líder cuando el único nodo resuelto es el seguidor, sea él mismo o sea otro: falla con «could not join a cluster from map[weaviate-0:…]», el mismo mensaje del nodo que no arrancó en CI.
+  - Las filas de guarda pasan: un seguidor que aún no sigue a nadie no nombra a nadie, y el líder acepta el alta.
+- **Arreglo, `dc1afa09a8`:** el servidor mete la dirección del líder en los detalles del estado del error y `Client.Join` devuelve con ella una respuesta junto al error, que es lo que lee el `Joiner`. Con él los dos tests pasan; `cluster/rpc`, `cluster/bootstrap` y `cluster` pasan con `-race`, y los linters quedan limpios.
+- **Lo que no he hecho:** correr el test de aceptación que lo mostró. Falla una vez de 49, así que una pasada no diría nada.
+- **Una cosa que el arreglo cambia y dejo dicha:** una rama del `Joiner` que hoy no se alcanza por la red pasa a alcanzarse. Si un seguidor responde que el líder es el propio nodo que pregunta, el alta se da por hecha. Es para lo que se escribió, y ocurre también cuando el líder rearranca en la misma dirección antes de que los seguidores lo den por caído.
+- **No subo nada:** es código del clúster. Queda escalado con su test y su arreglo.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
