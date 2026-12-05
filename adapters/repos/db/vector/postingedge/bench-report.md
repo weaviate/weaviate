@@ -2364,10 +2364,129 @@ Resultados en `testdata/bench/memedges/10m/t10-a2/`, sin perfiles ni la muestra 
 
 ### Corrida b) de 10M: salida (anotado a las 06:27, antes de lanzarla)
 
-- **Sale a las 06:27,** con `run10m.sh t10-b kill postingedge-mem10m-c2751f4b61.test`. Según `run.log` salió a las 06:26:53; corregido a las 06:28. Es el binario arreglado de a): el primer proceso se mata con SIGKILL a los 5 000 000 de vectores, y el segundo abre, repara y sigue hasta 10M.
+- **Sale a las 06:27,** con `run10m.sh t10-b kill postingedge-mem10m-c2751f4b61.test`. Según `run.log` salió a las 06:26:53; corregido a las 06:27. Es el binario arreglado de a): el primer proceso se mata con SIGKILL a los 5 000 000 de vectores, y el segundo abre, repara y sigue hasta 10M.
 - **Calculo 3.5–4.1 h** (*mío*): la carga de a) tardó 3.35 h; a eso se suman abrir y reparar (unos minutos), la pasada de `Settle` (7 min) y los puntos y el frío, sin B ni cambio. Acabaría entre las 10:00 y las 10:35. El marcador del guion dice 1.9–3.3 h, porque esa cifra va escrita en el guion.
 - **El disco:** quedan 93 GiB libres, frente a un pico de 69 GiB más 10.
 - La hora exacta de salida la da `run.log`; si no coincide, se corrige aquí.
+
+### Órdenes del usuario (08:1x; anotadas a las 08:26, con b) en marcha)
+
+1. «layOut: lleva el test rojo y el arreglo a las ramas de PR (m2, integration, backup, none-direct), donde se introdujo el código y propagado, como commit propio. Verifica cada rama. Las de Rodrigo no se tocan.»
+2. «Después de b) y antes de d): pre-registra y corre a) otra vez a 10M sin volcado de fondo, con un único volcado al final.
+   - Da el tiempo de carga, la CPU por vector y las escrituras del proceso.
+   - Da las cargas por insert y los µs por posting de la búsqueda, frente a 1M.
+   - Reparte la huella máxima de 14,6 GB: qué la sube.
+
+   Con eso separamos el coste del índice del coste del volcado a 10M.»
+3. «Sin código: propón cómo volcar sin reescribir postings enteros (registro de cambios de aristas o similar), con las escrituras que darían a 10M y lo que cuesta reparar tras un fallo.»
+
+**El orden desde aquí:** b) (en marcha), a) sin volcado (`t10-a3`), d).
+
+### El arreglo de la pasada doble en las ramas de PR: preparado en local, sin verificar ni subir (anotado a las 08:26)
+
+**Dónde se introdujo:** en `feat/posting-edge-integration-m2`. De ahí llega por fusión a integration, y de integration a backup y a none-direct.
+
+| rama | commit local | qué |
+|---|---|---|
+| m2 | `904e6e1ecd` | el test y el arreglo, en un commit propio (los de byposting, `e0e49777a4` y `c2751f4b61`, aplicados sin conflicto) |
+| integration | `d2f2d1c104` | fusión de m2 |
+| backup | `033689bdf6` | fusión de integration, con un conflicto resuelto (abajo) |
+| none-direct | `44d9e7c0f6` | fusión de integration |
+
+**El conflicto de backup:** allí la regla de la pasada tiene una condición más, que ningún backup sujete el índice (`layoutDueLocked`). La regla que se vuelve a mirar al tener el turno es esa misma, así que quien esperaba tampoco empieza una pasada si entretanto un backup ha tomado el índice. Antes no era un defecto: la pasada, ya empezada, espera en su primer paso a que el backup suelte.
+
+**Sin compilar y sin subir:** b) está cronometrada. En el hueco tras b), por rama:
+- el test falla sin el arreglo (con el fichero de antes puesto por `-overlay`) y pasa con él, con `-race`;
+- el paquete entero con `-race`;
+- golangci y el linter de goroutines.
+
+Después se suben las cuatro. La base congelada de las medidas sigue en `771c5546e0` (`pe-work/reach/src`, en su rama local), y las ramas de Rodrigo no se tocan.
+
+### Corrida a) de 10M sin volcado de fondo (`t10-a3`; pre-registro, escrito a las 08:26, antes de compilar nada)
+
+**Qué corre:** lo mismo que `t10-a2`, con dos cambios, los dos en el arnés:
+- **`PE_NODUMP=1`:** el índice no vuelca sus listas en segundo plano (`dumpEvery` negativo, lo que el índice ya admite). Solo vuelca al cerrar;
+- **`PE_MEMSPLIT=1`:** un muestreo cada 10 s, descrito abajo.
+
+El código del índice es el mismo commit, `c2751f4b61`. El binario es otro, `postingedge-mem10m-c2751f4b61-a3.test`, con la copia del arnés `tenm/harness-a3`. La invocación: `run10m.sh t10-a3 ram <binario> PE_NODUMP=1 PE_MEMSPLIT=1`.
+
+**El único volcado** es el del cierre ordenado del paso B, tras asentar, los puntos y el frío. El arnés ya da sus postings, sus bytes y su tiempo. Después B reabre desde ese volcado y sigue el cambio a filas, como en a).
+
+**Lo que se da:**
+1. **La carga:** tiempo, inserts por segundo, CPU por vector y escrituras del proceso hasta el último insert, al lado de `t10-a2`. Los bytes del volcado final, aparte.
+2. **La búsqueda del insert:** cargas por insert y µs por posting cargado (el tiempo de las búsquedas de los inserts, sumado sobre los 8 llamadores, entre los postings cargados). Incluye el rescore de 150 vectores exactos por búsqueda, que es fijo: con menos cargas pesa más por posting. Frente a 1M, de dos maneras:
+   - **el primer millón de la misma corrida,** con el mismo conjunto: el muestreo guarda los contadores cada 10 s, y se da una tabla por millón de vectores;
+   - **la corrida de 1M de ayer** (`m1m-dump`, con volcado, efConstruction 96): 43.79 cargas por insert, 49.7 µs por posting y 2.18 ms de búsqueda por insert. **Es otro conjunto** (dbpedia, 1 536 dimensiones), así que no es comparable tal cual.
+   - `t10-a2` dio, en toda la carga, 66.18 cargas, 89.4 µs y 5.92 ms.
+3. **La huella:** el muestreo guarda cada 10 s la huella del proceso y lo que el runtime de Go dice de su memoria (objetos del heap, vivo tras la última recolección, spans libres sin devolver, pilas, metadatos). Cada vez que la huella supera en 256 MB la del último perfil, escribe el perfil del heap. Se da:
+   - el reparto de la huella máxima de `t10-a3` por esas clases, y su heap vivo por sitio de asignación;
+   - la parte de los 14.62 GB de `t10-a2` que es del volcado: la diferencia entre las dos huellas máximas. Son dos corridas distintas, y se dice.
+
+**Lo que no es comparable** (*mío*):
+- el muestreo toma el candado de las escrituras un instante cada 10 s, unas 1 200 veces, y escribe unos pocos perfiles. Lo doy por despreciable, pero el binario no es el de `t10-a2`;
+- el volcado del cierre queda fuera del reloj de la carga;
+- es otra tirada de crecimiento.
+
+**Lo que espero** (*mío*):
+- **la carga, de 9 000 a 11 000 s** (2.5–3.1 h), entre un 10 y un 25 % menos que los 12 049.5 s de `t10-a2`: allí el volcado sujetó el índice 2 502 s y trabajó 6 802 s;
+- **la CPU por vector, de 6.3 a 6.8 ms;**
+- **las escrituras del proceso, de 55 a 90 GB,** frente a 1 183.2 GB: sin el volcado, los contadores del índice suman 51.3 GB. Si sale así, el volcado es más del 90 % de lo que se escribe;
+- **las cargas por insert, las mismas** (64–68): el volcado no cambia la búsqueda. Los µs por posting, iguales o algo menos (80–89);
+- **la huella máxima, de 9 a 12 GB;**
+- **el volcado final:** unos 40 300 postings y 1.1 GB, en 20–60 s;
+- **la calidad,** dentro de lo que separa a las dos tiradas de a): 20.08–21.06 cargas a 0.95 y 68.17–72.72 a 0.99.
+
+**Cómo se lee** (*mío*):
+- se dan las cifras, sin veredicto;
+- si la carga queda a menos de un 5 % de la de `t10-a2`, el volcado no es lo que frena a 10M, y se dice así;
+- una respuesta distinta en B o en el cambio es un defecto, con su test rojo.
+
+**Duración y disco** (*mío*): de 3.0 a 3.8 h. El pico de disco es el de a), 69 GiB, así que el guion exige 79 GiB libres.
+
+**En el hueco tras b):** compilar el binario (`buildmem10m-a3.sh c2751f4b61`), su prueba a 100k con la invocación exacta y, si pasa, lanzarla. Las pruebas no son medidas de tiempo, así que comparten el hueco con la verificación de las ramas de PR.
+
+### Propuesta: volcar sin reescribir postings enteros (sin código; escrita a las 08:26)
+
+**Lo que el volcado escribe hoy** (medido en `t10-a2`):
+- por cada posting con algún cambio, **el posting entero:** su fila de aristas (unos 12.7 KB) y un valor de distancias por miembro (248 valores, unos 15.4 KB). En total, 28.1 KB;
+- a 10M cada ronda encuentra cambiados **16 976 postings, el 42 % de los vivos,** y tarda 26.7 s de los 47 s que separan dos rondas;
+- en 255 rondas son 4 328 913 postings y **1 074 millones de claves escritas** en lsmkv: cada posting se reescribe 107 veces;
+- **121.7 GB entregados al almacén** y, por inferencia, cerca de 1 TB en disco.
+
+**Lo que de verdad cambia con un insert** (medido en `t10-a2`):
+- la lista del vector nuevo: 11.6 aristas con sus distancias;
+- **6.19 aristas inversas,** en 4.63 postings: una arista sustituida en la lista de otro vector.
+- Un split no cambia ninguna lista: mueve miembros de posting.
+
+Un insert cambia unos 180 B de aristas y hoy hace reescribir, antes o después, entre 5 y 6 postings de 28 KB.
+
+**Tres maneras, de menos a más cambio:**
+
+| | hoy | C: un valor por miembro, y solo los cambiados | A: registro de cambios de aristas, con puntos de control |
+|---|---|---|---|
+| qué se escribe | el posting entero si cambió algo en él | la lista del miembro (aristas y distancias juntas, unos 113 B) de cada miembro cambiado: el nuevo y los 6.19 de sus aristas inversas | por lote de inserts, un registro en el diario: la lista de cada vector nuevo (98 B) y cada arista inversa (destino, hueco, vecino y distancia: 13 B). De vez en cuando, las listas enteras (el punto de control) |
+| entregado a 10M | 121.7 GB | unos 8.7 GB (872 B por insert) | unos 1.8 GB de registro (178 B por insert), más 2.9 GB de puntos de control: **4.7 GB** |
+| claves escritas en lsmkv | 1 074 millones | 72 millones | ninguna por el registro; las de los puntos de control, si van al almacén |
+| en disco, estimado | cerca de 1 TB (8.3 veces lo entregado; inferido) | unos 70 GB si la amplificación fuera la misma; probablemente menos, porque cada clave se reescribe 7 veces y no 107 | de 5 a 11 GB: el registro se escribe una vez, en orden; los puntos de control, una vez si son un fichero propio, o dos o tres si pasan por lsmkv |
+| con el índice sujeto | 2 502 s de 12 049 | menos: se codifican 7 miembros por insert, no 5 postings | nada aparte del insert: el registro sale con el lote, que ya escribe el diario |
+| tras un fallo | se pierde lo llegado desde el último volcado de cada posting: esos vectores se reparan con la búsqueda del insert (unos 5.9 ms de búsqueda cada uno a 10M). b) lo mide | igual que hoy, con la misma regla de volcado | no se repara nada con búsquedas: se lee el último punto de control y se aplica el registro en orden |
+| abrir a 10M | 44.77 s (medido en B), más la reparación | parecido | 44.77 s, más aplicar hasta 1.1 GB de registro: de 20 a 80 s en el peor caso, justo antes de un punto de control (*mío*, sin medir: unos 6 millones de listas y 36 millones de aristas, a 0.5–2 µs cada una, con un hilo) |
+| lo que cambia en el código | el formato del volcado: desaparece la fila de aristas por posting | el diario, el formato de las listas en disco y la apertura; la reparación de hoy queda de red |
+
+**Cómo iría A:**
+- **El registro va en el diario que el índice ya escribe por lote** (6.3 GB a 10M, 631 B por insert): crecería un 28 %. Las filas de los miembros y sus aristas caen o se quedan juntas, así que tras un fallo no hay vectores sin lista.
+- **Cada registro lleva su suma de comprobación.** Una cola rota se descarta entera, con sus vectores.
+- **El punto de control** son las listas enteras, como el volcado al cerrar de hoy: 1.1 GB a 10M. Regla propuesta: cuando el registro acumulado desde el último iguala su tamaño, es decir, cuando el índice ha crecido un 63 %. De 10 000 vectores a 10M son unos 14 puntos de control, 2.9 GB en total, y abrir nunca aplica más registro que un punto de control.
+- **Las etiquetas y el hash de dueño de hoy sobran para el fallo:** un doc id dado a otro vector es un registro más, en su orden. Se quedan mientras la reparación por búsqueda siga de red.
+- **El backup de #14013** ya guarda el diario como registro de rehacer para el corte. El registro de aristas entra en ese mismo mecanismo.
+
+**Lo que no sé todavía y habría que medir antes de decidir:**
+1. **La amplificación de lsmkv por bucket,** con un contador a 1M. Hoy las 8.3 veces son una inferencia, y de ellas dependen las estimaciones de la columna C.
+2. **El tiempo de reparar a 10M,** que da b).
+3. **Lo que el volcado de hoy cuesta en inserts por segundo y en huella,** que da `t10-a3`.
+4. **El tiempo de aplicar el registro,** con un prototipo: mis 20–80 s son un cálculo.
+
+**Mi recomendación** (*mía*): A. Es la única que quita a la vez las escrituras y la reparación por búsqueda. C es el paso corto si se quiere algo antes: mismo mecanismo de reparación, unas 14 veces menos bytes entregados.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
