@@ -3486,6 +3486,30 @@ Antes, cada una a 100 000 con la invocación exacta.
 - **La propuesta para bajar el paquete de los 10 minutos** necesita los tiempos por test de las ramas integration y backup, que llevan tests que m2 no lleva (m2 pasa: 216 s en ese trabajo la última vez que lo medí). Los saco de la verificación de las ramas al acabar d), que corre el paquete entero en cada una, y la escribo entonces.
 - **`drop-vector-index` en #14013:** cuando haya hueco con la máquina libre, que necesita el clúster de contenedores.
 
+#### `drop-vector-index (rolling-restart)` en #14013: no es de posting-edge; un nodo que rearranca no llega al líder si solo se resuelve a sí mismo (leído a las 23:16, con d) en marcha y sin compilar)
+
+**Qué falló** (trabajo 145624664819 de la corrida 47504191433, sobre `033689bdf6`): `TestDropVectorIndex_RollingRestart_Cluster/leader_kill_right_after_finalize`, en `rolling_restart_test.go:173`, con `StartAt[weaviate-0]: readiness check /v1/.well-known/ready failed: context deadline exceeded`. El test mata al líder (weaviate-0) sin espera, lo arranca y espera a que esté listo. Las dos clases del test son HNSW: no hay índice de posting-edge en esa corrida.
+
+**Qué dice el log del nodo** (las 300 últimas líneas, que es lo que imprime el trabajo):
+- a las 09:31:36 arranca con estado de RAFT, sigue al líder nuevo (`current leader 10.111.0.12:8300`, weaviate-2), aplica las 56 entradas del esquema, carga los dos shards y sirve HTTP a las 09:31:38;
+- desde entonces y hasta que lo paran (09:33:37), **117 líneas `attempting to join`, una por segundo, todas con `node: weaviate-0` y `remote_address: 10.111.0.10:8300`: se pide el alta a sí mismo** y a nadie más. Ni un `attempted to join and failed`, que es lo que escribe el código cuando la respuesta trae un líder.
+
+**La causa, leída en el código** (`main`, igual en la rama):
+1. Un nodo con estado de RAFT no está listo hasta que `Joiner.Rejoin` acaba bien (`cluster/service.go:309`). `Rejoin` pide el alta a los nodos de la lista de RAFT que **el gossip sabe resolver** (`ResolveRemoteNodes`).
+2. En el clúster del test, weaviate-0 no tiene `CLUSTER_JOIN` (`test/docker/compose.go:1326` y `:1338` se lo dan a los otros dos, apuntando a él). Recién arrancado, su gossip solo se conoce a sí mismo hasta que otro nodo le hace un intercambio de estado. Los otros dos no lo dieron por muerto (estuvo caído 2 s), así que no lo vuelven a llamar a propósito: le toca cuando uno de ellos lo elige al azar en su intercambio periódico.
+3. El alta pedida a un nodo que no es el líder devuelve el error y, **al lado, la dirección del líder** (`JoinPeer` en `cluster/rpc/server.go:102`: `return &cmd.JoinPeerResponse{Leader: ...}, toRPCError(err)`), y el que pide la sigue (`joiner.go:81`: `leaderAddr := resp.GetLeader()`).
+4. **gRPC no envía el mensaje de una llamada que acaba en error**, y el cliente generado devuelve `nil` (`message_grpc.pb.go:64`). Así que `resp.GetLeader()` es siempre `""` por la red: la rama que sigue al líder no se ejecuta nunca fuera de los tests, que usan un `PeerJoiner` de mentira que sí devuelve respuesta y error a la vez (`joiner_test.go`). Es el único sitio que lee el líder de una respuesta (`GetLeader()` no tiene otro uso).
+5. Con la dirección del líder en la mano bastaba: el cliente saca la dirección RPC de la de RAFT sin pasar por el gossip (`cluster/resolver/rpc.go:39`).
+
+**Cada cuánto.** En las 51 corridas de PR más recientes del flujo `Tests` que acabaron, el trabajo `rolling-restart` falló 3 veces: esta, y dos en una rama (`fix/security-anonymous-cors`) en la que fallaron los seis trabajos de `drop-vector-index` a la vez, que es otra cosa. **Una de 49, pues.** Cuadra con la causa: con dos vecinos que eligen al azar a quién llamar, que ninguno llame al nodo en dos minutos es cosa de un 1 a 2 % (*estimado mío con los intervalos por omisión de memberlist, no medido*). En `main` el trabajo no corre (solo en PR).
+
+**En producción** (*deducido, sin reproducir*): un nodo con estado que rearranca y cuyo gossip aún no conoce a nadie (sin dirección de gossip a la que unirse, o con ella caída) no pasa a listo hasta que otro nodo lo llama, aunque ya siga a un líder y tenga el esquema al día; si tarda más que `RAFT_BOOTSTRAP_TIMEOUT`, el arranque falla. No se pierde nada: es disponibilidad.
+
+**Qué hay hecho y qué no.**
+- **Dos tests rojos redactados, sin compilar** (en el scratchpad, `clusterjoin/`): uno en `cluster/rpc`, con el servidor y el cliente de verdad, que pide el alta a un seguidor y exige la dirección de su líder; otro en `cluster/bootstrap`, por la red, con un seguidor y un líder, que exige que el alta acabe en el líder cuando el único nodo resuelto es el seguidor (él mismo u otro). Los coloco en una rama local desde `main` y los corro al acabar d).
+- **El arreglo que propongo,** en un commit aparte después: el servidor mete la dirección del líder en los detalles del estado del error (como ya hace el límite de uso con `ErrorInfo`), y `Client.Join` la saca y devuelve una respuesta con ella junto al error. Un servidor viejo no manda el detalle y un cliente viejo lo ignora: en un clúster con versiones mezcladas queda como hoy.
+- **No subo nada:** es código del clúster, de otro equipo. Queda escalado aquí.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
