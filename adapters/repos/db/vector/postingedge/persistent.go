@@ -428,6 +428,10 @@ type PersistentConfig struct {
 	// dump of before, for the tests of it and of the switch to rows it
 	// prepares.
 	rowDump bool
+	// edgeLogHold is how many postings a checkpoint of the lists reads with
+	// the index held once (growOpen.edgeLogHold): the tests that change the
+	// index between two postings of a checkpoint set it to 1.
+	edgeLogHold int
 	// edgeLogCrash, in the tests, is called at every point a process can die
 	// at while it writes to the log of the lists or one of its checkpoints,
 	// with how many blocks the checkpoint has written where that is the point

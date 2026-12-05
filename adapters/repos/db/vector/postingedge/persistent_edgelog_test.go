@@ -16,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +37,9 @@ import (
 func edgeLogFixture(t *testing.T, n int, change func(cfg *PersistentConfig)) *persistentFixture {
 	t.Helper()
 	return memFixture(t, n, func(cfg *PersistentConfig) {
-		cfg.noBackground = true
+		// A posting a hold: the tests change the index between two postings
+		// of a checkpoint.
+		cfg.noBackground, cfg.edgeLogHold = true, 1
 		if change != nil {
 			change(cfg)
 		}
@@ -65,18 +69,36 @@ func edgeLogChurn(t *testing.T, f *persistentFixture, from, to int, seed uint64)
 // dropped and none repaired with the search of the insert.
 func (f *persistentFixture) edgeLogSame(t *testing.T, at string, view healView, ids [][]uint64, dists [][]float32) {
 	t.Helper()
-	f.covered(t, at)
 	_, load, _ := f.dumpState(t)
 	require.Zero(t, load.Repaired, "%s: vectors repaired with the search of the insert", at)
 	require.True(t, load.Valid, "%s: the lists are read from the checkpoint and the log", at)
 	require.Zero(t, load.ListsDropped(), "%s: lists dropped", at)
+	f.edgeLogUnchanged(t, at, view, ids, dists)
+}
+
+// edgeLogUnchanged is edgeLogSame of an index that may not have been opened
+// from its log: the one that grew in this process.
+func (f *persistentFixture) edgeLogUnchanged(t *testing.T, at string, view healView, ids [][]uint64, dists [][]float32) {
+	t.Helper()
+	f.covered(t, at)
 	again := f.healView(t)
 	require.Equal(t, view.posting, again.posting, "%s: the postings", at)
 	require.Equal(t, view.edges, again.edges, "%s: the lists", at)
 	require.Equal(t, view.dists, again.dists, "%s: the distances", at)
-	gotIDs, gotDists := f.answersWithDists(t, 10)
-	require.Equal(t, ids, gotIDs, "%s: the answers", at)
-	require.Equal(t, dists, gotDists, "%s: the distances of the answers", at)
+	// The answers, unless the graph over the centroids was built again: a
+	// process that died after a split leaves it marked, and the index that
+	// opens enters by other postings than the one that died did
+	// (rebuildCentroidGraph). That is of the graph, whatever the lists.
+	f.index.mu.RLock()
+	rebuilt := f.index.g.recovered.GraphRebuilt
+	f.index.mu.RUnlock()
+	if rebuilt {
+		t.Logf("%s: the graph over the centroids was built again, the answers are not compared", at)
+	} else {
+		gotIDs, gotDists := f.answersWithDists(t, 10)
+		require.Equal(t, ids, gotIDs, "%s: the answers", at)
+		require.Equal(t, dists, gotDists, "%s: the distances of the answers", at)
+	}
 	_, state, on := f.index.edgeLogCounts()
 	require.True(t, on, "%s: the index keeps the log of its lists", at)
 	require.Positive(t, state.Checkpoint, "%s: the index has a checkpoint", at)
@@ -285,7 +307,7 @@ func TestPersistentEdgeLogCheckpointHalfWritten(t *testing.T) {
 			require.NotEmpty(t, copied, "the checkpoint never reached %q", tt.point)
 			_, after, _ := f.index.edgeLogCounts()
 			require.Equal(t, before.Checkpoint+1, after.Checkpoint, "the checkpoint that was written is the next one")
-			f.edgeLogSame(t, "after the checkpoint, in the process that wrote it", view, ids, dists)
+			f.edgeLogUnchanged(t, "after the checkpoint, in the process that wrote it", view, ids, dists)
 
 			c := f.openedFrom(t, copied)
 			c.edgeLogSame(t, "after the kill", view, ids, dists)
@@ -400,7 +422,9 @@ func TestPersistentEdgeLogKilledInABatch(t *testing.T) {
 			ctx := persistentCtx()
 			const total = persistentBase + 360
 			const first = persistentBase + 240
-			f := edgeLogFixture(t, total, nil)
+			// Nothing is owed in line and the batch is applied in one hold: it
+			// is one step.
+			f := edgeLogFixture(t, total, func(cfg *PersistentConfig) { cfg.noMaintenance, cfg.applyChunk = true, -1 })
 			f.add(t, 0, first)
 			require.NoError(t, f.index.Flush())
 			before := f.healView(t)
@@ -506,4 +530,104 @@ func TestPersistentEdgeLogFromADump(t *testing.T) {
 	require.Empty(t, c.edgeLogFiles(t), "the files of the log are gone")
 	c.add(t, persistentBase+300, total)
 	c.covered(t, "grown, dumping to its rows")
+}
+
+// The switch to rows of an index that keeps the log of its lists: the rows of
+// its store hold none of them until then, so the dump of the switch writes
+// every posting, and the index in rows has every posting, list, distance and
+// answer the index in memory had. The log ends there: its files go, and the
+// index opens again as rows, after a kill as after a close.
+func TestPersistentEdgeLogSwitchToRows(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total = persistentBase + 400
+	f := edgeLogFixture(t, total, nil)
+	grownWithCleanup(t, f, total)
+	require.NoError(t, f.index.checkpointNow(ctx))
+	// And changes the checkpoint does not have: vectors out, and their doc
+	// ids given again.
+	var gone []uint64
+	for id := uint64(4); id < total; id += 9 {
+		gone = append(gone, id)
+	}
+	require.NoError(t, f.index.Delete(gone...))
+	require.NoError(t, f.index.clean(ctx))
+	require.NoError(t, f.index.AddBatch(ctx, gone, near(f.vectors[5], len(gone), 13)))
+	f.covered(t, "grown")
+	view := f.healView(t)
+	ids, dists := f.answersWithDists(t, 10)
+	f.index.mu.RLock()
+	postings := 0
+	for _, b := range f.index.g.mem.blocks {
+		if b != nil {
+			postings++
+		}
+	}
+	f.index.mu.RUnlock()
+
+	stats, err := f.index.switchToRows(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, postings, stats.DumpPostings, "the dump of the switch writes every posting")
+	same := func(t *testing.T, f *persistentFixture, at string) {
+		t.Helper()
+		require.False(t, f.isMem(t), "%s: the index is in rows", at)
+		_, _, on := f.index.edgeLogCounts()
+		require.False(t, on, "%s: no log of the lists is kept", at)
+		require.Empty(t, f.edgeLogFiles(t), "%s: the files of the log are gone", at)
+		f.covered(t, at)
+		after := f.healView(t)
+		require.Equal(t, view.posting, after.posting, "%s: the postings", at)
+		require.Equal(t, view.edges, after.edges, "%s: the lists", at)
+		require.Equal(t, view.dists, after.dists, "%s: the distances", at)
+		gotIDs, gotDists := f.answersWithDists(t, 10)
+		require.Equal(t, ids, gotIDs, "%s: the answers", at)
+		require.Equal(t, dists, gotDists, "%s: the distances of the answers", at)
+	}
+	same(t, f, "switched")
+	require.NoError(t, f.index.Flush())
+	same(t, f.crashed(t), "killed after the switch")
+	f.restart(t)
+	same(t, f, "opened again")
+}
+
+// Under the race detector: checkpoints written one after another next to
+// callers that insert at once and to searches. Each reads the postings with
+// the index held for reading and starts and ends with it held for writing,
+// between two batches. Killed after it, the index is the one it was.
+func TestPersistentEdgeLogCheckpointsNextToCallers(t *testing.T) {
+	t.Parallel()
+	ctx := concurrentCtx()
+	const total = persistentBase + 400
+	f := memFixture(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })
+	f.add(t, 0, persistentBase)
+	var checkpoints atomic.Int64
+	errs, watched := f.addConcurrently(ctx, persistentBase, total-40, 3, 5, func(stop *atomic.Bool) error {
+		for !stop.Load() {
+			if err := f.index.checkpointNow(ctx); err != nil {
+				return err
+			}
+			checkpoints.Add(1)
+			if _, _, err := f.index.SearchByVector(ctx, f.queries[0], 10, nil); err != nil {
+				return err
+			}
+			time.Sleep(readerPause)
+		}
+		return nil
+	})
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.NoError(t, watched)
+	require.Positive(t, checkpoints.Load(), "checkpoints written next to the callers")
+	f.add(t, total-40, total)
+	view := f.healView(t)
+	ids, dists := f.answersWithDists(t, 10)
+	stats, state, on := f.index.edgeLogCounts()
+	require.True(t, on)
+	// The first one, of the open, and one for every time it was asked.
+	require.EqualValues(t, state.Checkpoint, stats.Checkpoints, "every checkpoint that started ended")
+	require.EqualValues(t, checkpoints.Load()+1, stats.Checkpoints)
+
+	c := f.crashed(t)
+	c.edgeLogSame(t, "after the kill", view, ids, dists)
 }

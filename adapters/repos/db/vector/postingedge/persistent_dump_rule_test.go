@@ -49,6 +49,7 @@ func TestPersistentDumpRuleAsGiven(t *testing.T) {
 			watched, hook := watchedBy(t, class)
 			f := memFixture(t, persistentBase+20, func(cfg *PersistentConfig) {
 				watched(cfg)
+				cfg.rowDump = true
 				cfg.DumpInsertsPercent, cfg.DumpSeconds = tt.percent, tt.seconds
 			})
 			on := healLines(hook, "postingedge_dump")
@@ -124,6 +125,7 @@ func TestPersistentDumpRuleInTheBackground(t *testing.T) {
 			t.Parallel()
 			const total = persistentBase + 40
 			f := memFixture(t, total, func(cfg *PersistentConfig) {
+				cfg.rowDump = true
 				cfg.DumpInsertsPercent, cfg.DumpSeconds = tt.percent, tt.seconds
 			})
 			f.add(t, 0, persistentBase)
@@ -154,6 +156,7 @@ func TestPersistentDumpRuleShareSinceOpen(t *testing.T) {
 	t.Parallel()
 	const total = persistentBase + 40
 	f := memFixture(t, total, func(cfg *PersistentConfig) {
+		cfg.rowDump = true
 		cfg.DumpInsertsPercent, cfg.DumpSeconds = 10, 3600
 	})
 	f.add(t, 0, persistentBase)
