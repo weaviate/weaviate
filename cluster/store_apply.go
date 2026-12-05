@@ -25,6 +25,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
@@ -231,6 +232,9 @@ func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *ap
 	if err := st.admitReplicaMovement(req); err != nil {
 		return err
 	}
+	if err := st.admitTaskAdd(task, collection); err != nil {
+		return err
+	}
 	if err := st.admitTaskOrMovement(req.Type, collection); err != nil {
 		return err
 	}
@@ -381,6 +385,13 @@ func (st *Store) admitNamespaceUpdate(req *api.ApplyRequest) error {
 		return err
 	}
 	return usecasesNamespaces.AdmitNamespaceUpdate(st.namespaceManager, ns)
+}
+
+func (st *Store) admitTaskAdd(task *api.AddDistributedTaskRequest, collection string) error {
+	if task == nil || task.Namespace != db.ReindexNamespace {
+		return nil
+	}
+	return usecasesNamespaces.RequireActive(st.namespaceManager, namespacing.NamespaceFromQualified(collection))
 }
 
 // admitCreateLike refuses a create-like, property or class update command
