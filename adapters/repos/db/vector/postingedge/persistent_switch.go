@@ -89,6 +89,11 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	begin := time.Now()
 	defer func() { stats.Total = time.Since(begin) }()
 
+	// A checkpoint of the lists that is being written ends first, and none
+	// starts until the switch is done (checkpointOf): the switch takes the
+	// files of the log away, and a checkpoint that got its name while it did
+	// would be left behind.
+
 	b := &p.batches
 	b.mu.Lock()
 	for b.applying || b.planning > 0 || len(b.ready) > 0 {

@@ -287,6 +287,8 @@ type growJournal struct {
 	// meta is the meta of the last record.
 	meta []byte
 	buf  []byte
+	// broken is set once a step panicked: no step runs after it (step).
+	broken error
 
 	// records and bytes count what was appended since the index was opened.
 	records, bytes int64
@@ -637,7 +639,14 @@ func (g *growIndex) hand(entry *growEntry) error {
 // the index held for writing, its writes are read back from the journal
 // while it runs; next to the searches (sharedWrite), nothing is
 // (growJournal.readBack).
-func (g *growIndex) step(write func() error) error {
+//
+// A write that panics leaves the index as a step that fails does, and no step
+// runs after it: whoever recovers the panic and goes on with the index (the
+// goroutines of the background do, and so does whoever serves a request) is
+// told by its next write. Left counting itself open, the step would have
+// every later one run inside it, with nothing written to the journal or
+// handed to a bucket ever again, and nobody told.
+func (g *growIndex) step(write func() error) (err error) {
 	j := g.journal
 	if j == nil {
 		return write()
@@ -646,7 +655,7 @@ func (g *growIndex) step(write func() error) error {
 		j.readBack = true
 	}
 	j.depth++
-	err := write()
+	err = write()
 	j.depth--
 	if j.depth > 0 {
 		return err

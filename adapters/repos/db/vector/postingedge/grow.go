@@ -1861,6 +1861,11 @@ func growScan(bucket *lsmkv.Bucket, visit func(key, value []byte) error) error {
 // commit log of the centroid graph and the meta. The store logs its writes
 // as they come.
 func (g *growIndex) sync() error {
+	if g.journal != nil && g.journal.broken != nil {
+		// A write panicked (step): what is in memory is not written over
+		// what is on disk.
+		return g.journal.broken
+	}
 	// What was logged of the lists with no step around it, if anything
 	// (grow_edgelog.go): the meta written below says how long the log is.
 	if err := g.elogFlush(); err != nil {

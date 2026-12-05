@@ -16,11 +16,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 // The log of the changes to the lists of an index in memory laid out by
@@ -783,4 +786,138 @@ func TestPersistentEdgeLogNextToEverything(t *testing.T) {
 	f.index.writeMu.Unlock()
 	g.ckptMu.Unlock()
 	c.edgeLogSame(t, "after the kill", view, ids, dists)
+}
+
+// An index that keeps the log of its lists and never dumped them to its rows
+// keeps no list of the doc ids that left: no dump has anything of theirs to
+// take out of the store, and nothing would let go of the list while the index
+// dumps to no row. One that dumped to its rows before it kept the log keeps
+// it, and the dump of its switch to rows takes their distances out.
+func TestPersistentEdgeLogDocIDsGone(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		dumped bool
+	}{
+		{name: "an index that never dumped to its rows"},
+		{name: "an index that dumped to its rows before", dumped: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := persistentCtx()
+			const total = persistentBase + 400
+			const grown = persistentBase + 200
+			var f *persistentFixture
+			if tt.dumped {
+				f = dumpFixture(t, total, nil)
+				f.add(t, 0, grown)
+				require.NoError(t, f.index.dumpNow(ctx))
+				f.close(t)
+				f.cfg.rowDump = false
+				f.open(t)
+			} else {
+				f = edgeLogFixture(t, total, nil)
+				f.add(t, 0, grown)
+			}
+			_, _, on := f.index.edgeLogCounts()
+			require.True(t, on, "the index keeps the log of its lists")
+			var gone []uint64
+			for id := uint64(3); id < grown; id += 5 {
+				gone = append(gone, id)
+			}
+			require.NoError(t, f.index.Delete(gone...))
+			require.NoError(t, f.index.clean(ctx))
+			f.index.mu.RLock()
+			kept := len(f.index.g.mem.gone)
+			f.index.mu.RUnlock()
+			if tt.dumped {
+				require.Equal(t, len(gone), kept, "the doc ids gone, for the dump that takes their distances out")
+			} else {
+				require.Zero(t, kept, "doc ids gone kept for a dump that has nothing of theirs to take out")
+			}
+
+			_, err := f.index.switchToRows(ctx)
+			require.NoError(t, err)
+			f.covered(t, "switched")
+			f.index.mu.RLock()
+			defer f.index.mu.RUnlock()
+			g := f.index.g
+			for _, id := range gone {
+				value, err := g.dists.Bucket.Get(growDocKey(id))
+				require.NoError(t, err)
+				require.Nil(t, value, "the store has distances of doc %d, which left", id)
+			}
+			value, err := g.dists.Bucket.Get(growDocKey(0))
+			require.NoError(t, err)
+			require.NotNil(t, value, "the store has the distances of a doc that stayed")
+		})
+	}
+}
+
+// A switch to rows next to a checkpoint that is being written. The switch
+// takes the files of the log away, and a checkpoint that got its name between
+// the moment the switch listed them and the moment it removed them was left
+// behind for good: an index in rows never looks for the files of a log again.
+// The checkpoint ends first, and the switch after it leaves none.
+func TestPersistentEdgeLogSwitchNextToACheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total = persistentBase + 300
+	var f *persistentFixture
+	var armed atomic.Bool
+	listed, release := make(chan struct{}), make(chan struct{})
+	switched := make(chan error, 1)
+	var start, list, free sync.Once
+	f = edgeLogFixture(t, total, func(cfg *PersistentConfig) {
+		cfg.edgeLogCrash = func(point string, _ int) {
+			if !armed.Load() {
+				return
+			}
+			switch point {
+			case "checkpoint written":
+				// Whole, under the name of one that has not ended. The switch
+				// starts here, and the checkpoint goes on once the switch has
+				// listed the files it will remove, or cannot get that far.
+				start.Do(func() {
+					enterrors.GoWrapper(func() {
+						_, err := f.index.switchToRows(ctx)
+						switched <- err
+					}, f.index.logger)
+					select {
+					case <-listed:
+					case <-time.After(500 * time.Millisecond):
+					}
+				})
+			case "checkpoint renamed":
+				free.Do(func() { close(release) })
+			case "forget listed":
+				list.Do(func() { close(listed) })
+				<-release
+			}
+		}
+	})
+	f.add(t, 0, persistentBase+200)
+	edgeLogChurn(t, f, persistentBase+200, total, 5)
+	f.covered(t, "grown")
+	view := f.healView(t)
+	ids, dists := f.answersWithDists(t, 10)
+
+	armed.Store(true)
+	err := f.index.checkpointNow(ctx)
+	require.NoError(t, <-switched, "the switch")
+	armed.Store(false)
+	if err != nil {
+		require.ErrorIs(t, err, errDumpStopped, "a checkpoint the switch stopped")
+	}
+	require.False(t, f.isMem(t), "the index is in rows")
+	require.Empty(t, f.edgeLogFiles(t), "files of the log left behind by the switch")
+	f.covered(t, "switched")
+	after := f.healView(t)
+	require.Equal(t, view.posting, after.posting, "the postings")
+	require.Equal(t, view.edges, after.edges, "the lists")
+	require.Equal(t, view.dists, after.dists, "the distances")
+	gotIDs, gotDists := f.answersWithDists(t, 10)
+	require.Equal(t, ids, gotIDs, "the answers")
+	require.Equal(t, dists, gotDists, "the distances of the answers")
 }

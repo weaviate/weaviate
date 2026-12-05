@@ -160,42 +160,83 @@ func TestEdgeLogOps(t *testing.T) {
 	require.False(t, whole, "a change with no doc id")
 }
 
-// edgeFrame is a frame of the log as it is written: the length of its
-// payload, its checksum and the payload.
-func edgeFrame(payload []byte) []byte {
-	frame := binary.LittleEndian.AppendUint32(nil, uint32(len(payload)))
-	frame = binary.LittleEndian.AppendUint32(frame, crc32.ChecksumIEEE(payload))
-	return append(frame, payload...)
+// edgeFrames returns the frames a segment of a generation of the log holds
+// for the payloads, one after another as the index writes them, and the
+// checksum of each.
+func edgeFrames(gen int, payloads ...[]byte) (frames [][]byte, sums []uint32) {
+	var sum uint32
+	for i, payload := range payloads {
+		sum = edgeFrameSum(gen, i == 0, sum, payload)
+		frame := binary.LittleEndian.AppendUint32(nil, uint32(len(payload)))
+		frame = binary.LittleEndian.AppendUint32(frame, sum)
+		frames, sums = append(frames, append(frame, payload...)), append(sums, sum)
+	}
+	return frames, sums
 }
 
 // A segment of the log is read up to what its meta says is the index, frame
 // by frame, with where each starts. Bytes past that are of a step that never
-// happened and are not read; bytes short of it, a frame cut or one whose
-// checksum fails, and the segment is not whole.
+// happened and are not read. Bytes short of it, a frame cut, one whose
+// checksum fails, one with no changes (bytes the system never wrote), one
+// that was written elsewhere or after another frame than the one before it
+// (a step that never happened, left where a later one did not reach the
+// disk), or a last frame that is not the one the meta has: the segment is not
+// whole.
 func TestEdgeLogRead(t *testing.T) {
 	t.Parallel()
-	first := edgeFrame(appendEdgeSet(nil, 7, []uint32{3}, []float32{0.5}))
-	second := edgeFrame(appendEdgeGone(appendEdgeInsert(nil, 3, 0, 7, 0.5), 9))
-	both := append(slices.Clone(first), second...)
+	one := appendEdgeSet(nil, 7, []uint32{3}, []float32{0.5})
+	two := appendEdgeGone(appendEdgeInsert(nil, 3, 0, 7, 0.5), 9)
+	// As long as each, with other changes: of steps that never happened.
+	oneNever := appendEdgeSet(nil, 8, []uint32{4}, []float32{0.25})
+	twoNever := appendEdgeGone(appendEdgeInsert(nil, 5, 0, 7, 0.5), 9)
+	require.Len(t, oneNever, len(one))
+	require.Len(t, twoNever, len(two))
+	frames, sums := edgeFrames(1, one, two)
+	first, second := frames[0], frames[1]
+	both := slices.Concat(first, second)
 	damaged := slices.Clone(both)
 	damaged[len(first)+9] ^= 0x40
+	never, _ := edgeFrames(1, one, twoNever)
+	neverFirst, _ := edgeFrames(1, oneNever)
+	other, otherSums := edgeFrames(2, one, two)
+	whole := int64(len(both))
 	tests := []struct {
 		name string
-		// file is what the segment holds, nil for one that is not there, and
-		// bytes how much of it the meta says is the index.
+		// file is what the segment holds, nil for one that is not there, bytes
+		// how much of it the meta says is the index, and tail the checksum of
+		// its last frame, which the meta has.
 		file   []byte
 		bytes  int64
+		tail   uint32
 		whole  bool
 		frames []int64
 	}{
-		{name: "both frames", file: both, bytes: int64(len(both)), whole: true, frames: []int64{0, int64(len(first))}},
-		{name: "the first frame, the second of a step that never happened", file: both, bytes: int64(len(first)), whole: true, frames: []int64{0}},
+		{name: "both frames", file: both, bytes: whole, tail: sums[1], whole: true, frames: []int64{0, int64(len(first))}},
+		{
+			name: "the first frame, the second of a step that never happened", file: both,
+			bytes: int64(len(first)), tail: sums[0], whole: true, frames: []int64{0},
+		},
 		{name: "nothing of it", file: both, whole: true},
 		{name: "no segment and nothing of it", whole: true},
-		{name: "no segment", bytes: int64(len(first))},
-		{name: "a frame cut by the meta", file: both, bytes: int64(len(both) - 3), frames: []int64{0}},
-		{name: "a file shorter than the meta says", file: both[:len(both)-3], bytes: int64(len(both)), frames: []int64{0}},
-		{name: "a frame whose checksum fails", file: damaged, bytes: int64(len(both)), frames: []int64{0}},
+		{name: "no segment", bytes: int64(len(first)), tail: sums[0]},
+		{name: "a frame cut by the meta", file: both, bytes: whole - 3, tail: sums[1], frames: []int64{0}},
+		{name: "a file shorter than the meta says", file: both[:len(both)-3], bytes: whole, tail: sums[1], frames: []int64{0}},
+		{name: "a frame whose checksum fails", file: damaged, bytes: whole, tail: sums[1], frames: []int64{0}},
+		{
+			name: "zeros where the second frame was to go", file: slices.Concat(first, make([]byte, len(second))),
+			bytes: whole, tail: sums[1], frames: []int64{0},
+		},
+		{name: "zeros and nothing else", file: make([]byte, len(both)), bytes: whole, tail: sums[1]},
+		{
+			name: "a frame of a step that never happened where the last one was to go",
+			file: slices.Concat(first, never[1]), bytes: whole, tail: sums[1], frames: []int64{0, int64(len(first))},
+		},
+		{
+			name: "a frame of a step that never happened where the first one was to go",
+			file: slices.Concat(neverFirst[0], second), bytes: whole, tail: sums[1], frames: []int64{0},
+		},
+		{name: "the last frame of the meta is not the last of the file", file: both, bytes: int64(len(first)), tail: sums[1], frames: []int64{0}},
+		{name: "the frames of the segment of another generation", file: slices.Concat(other...), bytes: whole, tail: otherSums[1]},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,7 +246,7 @@ func TestEdgeLogRead(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, tt.file, 0o644))
 			}
 			var frames []int64
-			whole, err := readEdgeLog(path, tt.bytes, func(offset int64, payload []byte) bool {
+			whole, err := readEdgeLog(path, 1, tt.bytes, tt.tail, func(offset int64, payload []byte) bool {
 				frames = append(frames, offset)
 				_, ok := edgeOpsOf(payload)
 				return ok

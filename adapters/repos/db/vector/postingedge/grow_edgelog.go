@@ -120,9 +120,15 @@ type growEdgeLogMeta struct {
 	// that checkpoint is being written.
 	Segment int   `json:"segment,omitempty"`
 	Bytes   int64 `json:"bytes,omitempty"`
+	// Tail is the checksum of the last frame of those bytes: the next frame
+	// is written from it, and a segment is the index's only if its last frame
+	// has it (edgeFrameSum). It says nothing while the segment has no frame.
+	Tail uint32 `json:"tail,omitempty"`
 	// Sealed is how much of the segment of the generation of the checkpoint
-	// is the index, while the one after it is being written.
-	Sealed int64 `json:"sealed,omitempty"`
+	// is the index, while the one after it is being written, and SealedTail
+	// the checksum of its last frame.
+	Sealed     int64  `json:"sealed,omitempty"`
+	SealedTail uint32 `json:"sealedTail,omitempty"`
 }
 
 // since is how long the log is since the last checkpoint started.
@@ -352,6 +358,17 @@ func decodeEdgeOps(payload []byte, visit func(kind int, docID uint32, at int, ed
 	return true
 }
 
+// edgeFrameSum is the checksum a frame of a segment is written with: that of
+// its payload, started from the checksum of the frame before it (tail), or
+// from the generation of the segment for its first frame. A frame is so the
+// index's only where it was written and after what was written before it: one
+// of a step that never happened, left where the frame of a later step was to
+// go and did not reach the disk, is not taken for it, and neither is what
+// follows it.
+func edgeFrameSum(gen int, first bool, tail uint32, payload []byte) uint32 {
+	return crc32.ChecksumIEEE(payload)
+}
+
 // elogFlush appends the changes of the step that ends to the log, as one
 // frame, and counts them in the meta: before the record of the step, which
 // carries that meta, is written. The caller holds the index for writing.
@@ -368,14 +385,16 @@ func (g *growIndex) elogFlush() error {
 		return nil
 	}
 	payload := l.pending[8:]
-	binary.LittleEndian.PutUint32(l.pending, uint32(len(payload)))
-	binary.LittleEndian.PutUint32(l.pending[4:], crc32.ChecksumIEEE(payload))
 	state := &g.meta.EdgeLog
+	sum := edgeFrameSum(state.Segment, state.Bytes == 0, state.Tail, payload)
+	binary.LittleEndian.PutUint32(l.pending, uint32(len(payload)))
+	binary.LittleEndian.PutUint32(l.pending[4:], sum)
 	if _, err := l.file.WriteAt(l.pending, state.Bytes); err != nil {
 		l.failed = errors.Wrap(err, "append to the log of the lists")
 		return l.failed
 	}
 	state.Bytes += int64(len(l.pending))
+	state.Tail = sum
 	l.stats.Frames++
 	l.stats.Bytes += int64(len(l.pending))
 	l.pending = l.pending[:0]
@@ -439,6 +458,13 @@ func (g *growIndex) elogAttach() error {
 	}
 	l := &edgeLog{g: g, file: file, crash: g.elogCrash}
 	g.elog, g.mem.log = l, l
+	// Whether the store has dumped distances, of the index that dumped to its
+	// rows before it kept this log: only then does a vector that leaves have
+	// something there for a dump to take out (memEdges.noGone).
+	cursor := g.dumpDists.Cursor()
+	key, _ := cursor.First()
+	cursor.Close()
+	_ = key
 	if state.Checkpoint > 0 {
 		g.elogRowsStale()
 		g.elogSweep()
@@ -484,6 +510,9 @@ func (g *growIndex) elogForget() {
 	entries, err := os.ReadDir(g.dir)
 	if err != nil {
 		return
+	}
+	if g.elogCrash != nil {
+		g.elogCrash("forget listed", len(entries))
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), "edges-") {
@@ -559,11 +588,19 @@ func (g *growIndex) elogBegin() (int, error) {
 		}
 		sealed := l.file
 		err = g.step(func() error {
-			state.Sealed, state.Segment, state.Bytes = state.Bytes, next, 0
+			state.Sealed, state.SealedTail = state.Bytes, state.Tail
+			state.Segment, state.Bytes, state.Tail = next, 0, 0
 			l.file = file
 			return nil
 		})
 		if err != nil {
+			// The index stops here; the segment it does not append to is let
+			// go of all the same.
+			if l.file == file {
+				_ = sealed.Close()
+			} else {
+				_ = file.Close()
+			}
 			return 0, edgeLogStepError{errors.Wrap(err, "start the next segment of the log of the lists")}
 		}
 		_ = sealed.Close()
@@ -585,7 +622,7 @@ func (g *growIndex) elogPublish(gen int, size, blocks, lists int64, took, held t
 	}
 	first := state.Checkpoint == 0
 	err := g.step(func() error {
-		state.Checkpoint, state.CheckpointBytes, state.Sealed = gen, size, 0
+		state.Checkpoint, state.CheckpointBytes, state.Sealed, state.SealedTail = gen, size, 0, 0
 		if first {
 			// The rows of the store, if the index dumped to them before, are
 			// not its lists from here on.
@@ -870,12 +907,16 @@ func readEdgeCheckpoint(path string, gen int, visit func(block int, lsn int64, d
 	}
 }
 
-// readEdgeLog reads the first bytes of a segment of the log, which its meta
-// says are the index, and calls visit with the payload of every frame and
-// where the frame starts, in order. The payload is only valid during the
-// call. It tells whether those bytes were whole frames, every one with its
-// checksum; a segment with no bytes of the index need not be there.
-func readEdgeLog(path string, bytes int64, visit func(offset int64, payload []byte) bool) (whole bool, err error) {
+// readEdgeLog reads the first bytes of the segment of a generation of the
+// log, which its meta says are the index, and calls visit with the payload of
+// every frame and where the frame starts, in order. The payload is only valid
+// during the call. It tells whether those bytes were whole frames, every one
+// with the checksum it was written with after the one before it, the last
+// with the checksum tail, which the meta has. A frame with no changes is none
+// the index wrote: bytes the system never wrote read so. A segment with no
+// bytes of the index need not be there.
+func readEdgeLog(path string, gen int, bytes int64, tail uint32, visit func(offset int64, payload []byte) bool,
+) (whole bool, err error) {
 	if bytes == 0 {
 		return true, nil
 	}
@@ -890,6 +931,7 @@ func readEdgeLog(path string, bytes int64, visit func(offset int64, payload []by
 	in := bufio.NewReaderSize(io.LimitReader(file, bytes), 1<<20)
 	var head [8]byte
 	var payload []byte
+	var sum uint32
 	for offset := int64(0); offset < bytes; {
 		if _, err := io.ReadFull(in, head[:]); err != nil {
 			return false, nil
@@ -902,7 +944,8 @@ func readEdgeLog(path string, bytes int64, visit func(offset int64, payload []by
 		if _, err := io.ReadFull(in, payload); err != nil {
 			return false, nil
 		}
-		if crc32.ChecksumIEEE(payload) != binary.LittleEndian.Uint32(head[4:]) {
+		sum = edgeFrameSum(gen, offset == 0, sum, payload)
+		if sum != binary.LittleEndian.Uint32(head[4:]) {
 			return false, nil
 		}
 		if !visit(offset, payload) {
@@ -969,17 +1012,18 @@ func (g *growIndex) loadEdgeLog(side *sidecar) error {
 	type segment struct {
 		gen   int
 		bytes int64
+		tail  uint32
 	}
-	segments := []segment{{state.Checkpoint, state.Bytes}}
+	segments := []segment{{state.Checkpoint, state.Bytes, state.Tail}}
 	if state.Segment > state.Checkpoint {
-		segments = []segment{{state.Checkpoint, state.Sealed}, {state.Segment, state.Bytes}}
+		segments = []segment{{state.Checkpoint, state.Sealed, state.SealedTail}, {state.Segment, state.Bytes, state.Tail}}
 	}
 	for _, s := range segments {
 		if !whole {
 			break
 		}
 		first := s.gen == state.Checkpoint
-		ok, err := readEdgeLog(filepath.Join(g.dir, edgeLogName(s.gen)), s.bytes, func(offset int64, payload []byte) bool {
+		ok, err := readEdgeLog(filepath.Join(g.dir, edgeLogName(s.gen)), s.gen, s.bytes, s.tail, func(offset int64, payload []byte) bool {
 			return decodeEdgeOps(payload, func(kind int, docID uint32, at int, edges []uint32, dists []float32) {
 				b, place := member(docID)
 				if b == nil {

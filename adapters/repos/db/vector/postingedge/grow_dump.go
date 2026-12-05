@@ -298,6 +298,9 @@ func (g *growIndex) dumpRound(ctx context.Context, hold func(func() error) error
 			}
 		}
 		gone, m.gone = m.gone, nil
+		// From here on the store has dumped distances: those of whoever
+		// leaves are taken out by the next round.
+		m.noGone = false
 		return nil
 	})
 	lockTime += time.Since(held)

@@ -132,6 +132,12 @@ type memEdges struct {
 	dirty  []bool
 	dirtyN atomic.Int64
 	gone   []uint32
+	// noGone tells that no doc id gone is kept: the index keeps the log of
+	// its lists and its store has no dumped distances, so there is nothing a
+	// dump would take out for a vector that left, and nothing would ever let
+	// go of the list while the index dumps to no row (grow_edgelog.go). A
+	// dump that writes to the store, the one of a switch to rows, clears it.
+	noGone bool
 	// fresh has, by posting, whether a posting the index had when it opened
 	// with no dump it could read still waits for its first dump, and freshN
 	// how many do: until none does, a row of edges of before may be in the
@@ -655,7 +661,9 @@ func (m *memEdges) removeMember(p, docID uint32) {
 		}
 		m.place[docID] = diskNoSlot
 		m.touch(p)
-		m.gone = append(m.gone, docID)
+		if !m.noGone {
+			m.gone = append(m.gone, docID)
+		}
 		return
 	}
 	if int(p) >= len(m.members) {
