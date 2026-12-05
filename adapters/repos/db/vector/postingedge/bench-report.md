@@ -3520,6 +3520,103 @@ Antes, cada una a 100 000 con la invocación exacta.
 - **El arreglo que propongo,** en un commit aparte después: el servidor mete la dirección del líder en los detalles del estado del error (como ya hace el límite de uso con `ErrorInfo`), y `Client.Join` la saca y devuelve una respuesta con ella junto al error. Un servidor viejo no manda el detalle y un cliente viejo lo ignora: en un clúster con versiones mezcladas queda como hoy.
 - **No subo nada:** es código del clúster, de otro equipo. Queda escalado aquí.
 
+### Corrida d) de 10M, la base en filas con efConstruction 96, entera (`t10-d`, de 17:59:20 a 00:20:10; escrito a las 00:24 del domingo)
+
+**Acabó bien.** 10 000 000 vectores, ninguno fantasma, y el índice se borró al acabar. Duró 6 h 21 min, algo menos de lo que calculé (de 6.5 a 8 h). Archivo: `testdata/bench/memedges/10m/t10-d/`.
+
+**Ruido.** Nadie tocó el teclado ni el ratón (761 muestras; la menor inactividad, 106 226 s). Mientras corría hice yo trabajo ligero en la misma máquina: cuatro commits y subidas del informe, commits locales en las ramas de PR y en la de HNSW, unas 55 llamadas a la API de GitHub y la descarga de un log de CI, lecturas de código y copias de ficheros pequeños. No se compiló ni se probó nada.
+
+**La carga, hasta el último insert:**
+
+| | d) la base en filas | `t10-a4`, RAM sin volcado de fondo | `t10-a2`, RAM con volcado |
+|---|---|---|---|
+| tiempo de carga | **22 063.7 s** | 10 795.6 s | 12 049.5 s |
+| inserts por segundo | 452.8 | 925.4 | 829.1 |
+| CPU por vector | 12.89 ms | 6.25 ms | 7.08 ms |
+| núcleos durante la carga | 5.84 | | |
+| escrito por el proceso | 517.7 GB, 51.8 KB por vector | 95.2 GB, 9.5 KB | 1 183.2 GB, 118.4 KB |
+| leído por el proceso del disco | 1 239.1 GB | 439.1 GB | 1 390.2 GB |
+| escrito por todo el sistema (ioreg) | 704.6 GB | 168.4 GB | 1 282.3 GB |
+| diario del índice | 59.24 GB | 6.29 GB | 6.31 GB |
+| huella máxima durante la carga | 15.73 GB | 9.18 GB | 14.62 GB |
+| heap asentado, tras dos recolecciones | 1 735.0 MB | 3 808.2 MB | 3 938.6 MB |
+| de él, el índice | 1 443.3 MB, 151 B por vector | 3 685.1 MB | |
+
+- **La base en filas carga en 2.04 veces el tiempo de la RAM sin volcado** y gasta 2.06 veces su CPU por vector. HFresh (`t10-c-disk`) dio 7 845.5 inserts por segundo y 1.43 ms de CPU por vector.
+- **Escribe 5.4 veces lo que la RAM sin volcado** y menos de la mitad que la RAM con el volcado de antes. Sus filas de aristas son 1 456 990 escrituras y 19.73 GB; el diario, 59.24 GB; cuatro pasadas de disposición reescriben 3 412 440 vectores (10.48 GB). Lo demás, hasta los 517.7 GB, no lo cuentan los contadores del índice (*mío*: lo que reescribe el almacén al compactar, como en `t10-a2`; no lo he contado dentro del almacén).
+- **El heap es el de un índice en filas:** 1 443.3 MB, frente a los 1 101.6 MB que dejó `t10-a4` tras su cambio a filas. De ellos, 858.2 MB son los códigos de ruta y 53.3 MB lo que espera a escribirse (609 756 miembros).
+- **La huella máxima, 15.73 GB,** es la mayor de las tres corridas, con el heap más pequeño: no está repartida (el arnés de la base no lleva el reparto de la huella).
+
+El tiempo de cada millón de vectores:
+
+| tramo | d) | `t10-a4` | d) / `t10-a4` |
+|---|---|---|---|
+| hasta 1M | 1 479 s | 655 s | 2.26 |
+| 1M–2M | 1 788 s | 847 s | 2.11 |
+| 2M–3M | 1 963 s | 948 s | 2.07 |
+| 3M–4M | 2 081 s | 1 010 s | 2.06 |
+| 4M–5M | 2 167 s | 1 068 s | 2.03 |
+| 5M–6M | 2 384 s | 1 143 s | 2.09 |
+| 6M–7M | 2 362 s | 1 168 s | 2.02 |
+| 7M–8M | 2 432 s | 1 234 s | 1.97 |
+| 8M–9M | 2 588 s | 1 302 s | 1.99 |
+| 9M–10M | 2 820 s | 1 407 s | 2.00 |
+
+El último millón tarda 1.91 veces lo que el primero (2.15 en `t10-a4`): las dos curvas suben igual, y la base va al doble desde el principio.
+
+**La búsqueda del insert:**
+
+| toda la carga | d) | `t10-a4` | `t10-a2` |
+|---|---|---|---|
+| cargas por insert | 66.14 | 66.26 | 66.18 |
+| µs por posting (reloj de las búsquedas entre postings cargados) | **165.9** | 80.6 | 89.4 |
+| búsqueda por insert | 10.97 ms | 5.34 ms | 5.92 ms |
+
+**Las mismas cargas por insert y el doble de tiempo por posting:** toda la diferencia de la carga es lo que cuesta un posting en filas.
+
+**Dónde va la CPU de un posting en filas** (perfil de CPU de la carga; el lector reparte el perfil del código Go y lo escala a la CPU de usuario, ×4.85; la búsqueda es el 82.1 % del código Go):
+
+| | µs de CPU por posting | % de la búsqueda |
+|---|---:|---:|
+| leer las filas de lsmkv | 34.50 | 23.65 |
+| decodificar los miembros | 4.77 | 3.27 |
+| componer las listas (`joinRows`) | 14.05 | 9.63 |
+| distancias de ruta de los extremos | 24.93 | 17.09 |
+| escaneo de los miembros | 13.65 | 9.36 |
+| recoger extremos | 35.98 | 24.67 |
+| montículo | 1.42 | 0.97 |
+| rescore | 0.96 | 0.66 |
+| el resto de la búsqueda | 15.62 | 10.71 |
+| **la búsqueda** | **145.9** | 100 |
+
+- **Lo que es de las filas** (leer, decodificar y componer) son 53.3 µs por posting, el 36.6 % de la búsqueda. A 1M con efConstruction 160 eran 40.9 de 78.1 µs.
+- **Recoger y puntuar extremos son 60.9 µs,** casi lo mismo que en RAM a 10M (62.8 de 80.0): esa parte no depende de dónde están las listas, y es la que ataca el experimento b).
+- Atravesando los cubos de arriba: mapas 8.79 µs por posting y asignaciones 9.00. Fuera de la búsqueda, los trabajadores del GC son el 7.12 % del código Go.
+
+**La calidad, asentado** (8 hilos, presupuesto 8; contra los vecinos del conjunto):
+
+| | d) | `t10-a4` en RAM | `t10-a4` tras su cambio a filas |
+|---|---|---|---|
+| 0.95 | ef 24, 19.69 cargas, p50 2.55 ms, 2 533 qps | ef 26, 20.59 cargas, p50 1.80 ms, 3 737 qps | ef 26, 20.59 cargas, p50 2.33 ms, 2 749 qps |
+| 0.99 | ef 107, 62.96 cargas, p50 6.85 ms, 853 qps | ef 112, 65.39 cargas, p50 3.65 ms, 1 624 qps | ef 112, 65.39 cargas, p50 5.67 ms, 1 022 qps |
+| ef 160 | recall 0.9932, 87.74 cargas, p50 8.95 ms, p99 51.21, 641 qps | recall 0.9921, 87.39 cargas, p50 4.72 ms, p99 24.02, 1 248 qps | recall 0.9921, 87.39 cargas, p50 7.33 ms, p99 40.60, 785 qps |
+
+- **La calidad a ef fijo es la de las corridas en RAM,** algo por encima (0.9932 frente a 0.9921 a ef 160; 62.96 cargas a 0.99 frente a 65.39 y 72.72). Es otra tirada de crecimiento y otro código: no lo leo como una diferencia.
+- **Las consultas en filas van más despacio que las de `t10-a4` ya cambiado a filas** (641 frente a 785 qps a ef 160). No es la misma medida: aquel índice se midió en el proceso que lo creció en RAM, recién cambiado y con las filas recién escritas enteras; este lleva las filas de toda una carga.
+
+**En frío** (200 consultas, una cada vez):
+
+| | d) | `t10-a4` en RAM | `t10-a4` en filas |
+|---|---|---|---|
+| al ef de 0.95 | p50 11.77 ms, p99 28.49; 5 835 KB leídos y 139.7 fallos de página por consulta | p50 6.24 ms, p99 12.08; 2 007 KB | p50 12.42 ms, p99 27.47; 7 437 KB y 172.0 |
+| al ef de 0.99 | p50 22.07 ms, p99 66.44; 13 465 KB y 406.9 | p50 8.46 ms, p99 21.07; 2 213 KB | p50 21.25 ms, p99 59.92; 17 241 KB y 479.8 |
+
+**El disco:** el índice ocupa 38.22 GB al acabar. El pico, 63.83 GiB, llega a los 22 558 s, en la pasada de disposición del reposo (asentar tarda 500.3 s, casi todo esa pasada); el mínimo libre, 30.89 GiB.
+
+**El arreglo del posting retirado** iba superpuesto en el binario. El arnés de la base no cuenta cuántas veces el grafo devolvió un posting retirado, así que no sé si se ejercitó; la corrida acabó sin el error que mató a `t10-a3`.
+
+**Lo que no es comparable:** cada corrida es otra tirada de crecimiento; la base es el commit `771c5546e0`, otro código que el de las corridas en RAM; y el reparto de la CPU sale de un perfil escalado, no de relojes.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

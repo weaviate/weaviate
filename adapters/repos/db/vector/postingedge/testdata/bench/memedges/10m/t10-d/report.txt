@@ -1,0 +1,53 @@
+== t10-d: base
+   built 2026-12-05 17:56:58 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src
+   771c5546e0 postingedge: the end of the pass that makes the list of far vectors again takes the lock of the writes too: it marks the index for the next flush, which reads the mark under that lock, and the two were a data race; a test that flushes next to the pass, red with -race without it
+  vectors 10000000, callers 8 x batch 100, efConstruction 96; inserts a second 452.8, settled 22063.7 s (0.0 s after the last insert), CPU a vector 12.89 ms
+  heap: settled 1735.0 MB, closed 291.7 MB (close 0.02 s): the index 1443.3 MB, 151 B a vector (collected: True); its closed store let go too 291.6 MB (collected: True): with its store 1443.4 MB; harness kept alive across the heaps: {'callerBuffers': 24576, 'order': 80000000}
+  footprint: lifetime peak 15.73 GB (rusage of the process at its end: 15.73 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB
+    base                 0.0       1.1        4.0   3.50     0.61         0.61
+    ingest               1.1   22064.1   128819.8   5.84    15.73        15.73
+    afterSettled     22065.3     500.8       90.3   0.18    15.33        15.73
+    points           22566.0     266.1      415.6   1.56     4.67        15.73
+    close            22832.2       0.1        0.2   2.81     3.86        15.73
+    finish           22832.2       6.7        6.5   0.97     3.78        15.73
+  points by ef (the neighbours the dataset ships, 8 threads, budget 8, 22 s):
+    0.95   ef 24: recall 0.9509, loads 19.69, rescored 150.0 (0.522 ms), p50 2.55 ms, p99 11.82, 2533 qps
+    0.99   ef 107: recall 0.9901, loads 62.96, rescored 150.0 (0.432 ms), p50 6.85 ms, p99 38.55, 853 qps
+    fixed  ef 160: recall 0.9932, loads 87.74, rescored 150.0 (0.434 ms), p50 8.95 ms, p99 51.21, 641 qps
+  cold ef 24: 200 queries one at a time, recall 0.9520, p50 11.77 ms, p99 28.49; 5835 KB read and 139.7 page-ins a query; resident after the eviction 0 of 1994425 pages, 5 files
+  cold ef 107: 200 queries one at a time, recall 0.9880, p50 22.07 ms, p99 66.44; 13465 KB read and 406.9 page-ins a query; resident after the eviction 0 of 1994425 pages, 5 files
+  extrapolation to 10M x 768d (from 10,000,000 x 768d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    routing codes (sidecar)                        858.2        90.0    1.000      0.900  by vector, at the routing width
+    posting by slot (sidecar)                       47.7         5.0    1.000      0.050  by vector
+    tables by doc id                                72.0         7.5    1.000      0.075  by vector
+    tables by posting, sums                          0.5         0.0    1.000      0.000  postings grow with the vectors
+    what waits (609,756 members)                    53.3         5.6    1.000      0.056  by vector, as at settled
+    the rest (centroids, graph, store, runtime)       411.6        43.2    1.000      0.432  by vector, unchanged by the width: high at 768d, the centroids halve
+    the index at 10M x 768d                                                       1.513
+      against HNSW at 10M: 4.800 GB, x0.32
+      against HFresh at 10M: 0.415 GB, x3.65
+
+
+-- the search's CPU by bucket, rows mode (profsplit_rows.py)
+== t10-d (efConstruction 96): profile of the ingest 120264.9 s, not CPU 96051.0 s, Go code 24213.9 s; user CPU start->settled 117360.0 s (x4.85); 660,747,998 postings loaded by the inserts' searches, 66.1 an insert; CPU a vector 12.89 ms
+  the search (19887.5 s of profile)             profile s % search    CPU s  us a posting
+  read: rows from lsmkv                           4703.73    23.65 22798.02         34.50
+  decode: members (fetchMembers less row)          649.91     3.27  3149.98          4.77
+  join: joinRows (edges decoded, laid out)        1915.46     9.63  9283.84         14.05
+  routing: sidecar.score                          3398.04    17.09 16469.61         24.93
+  scan: CenteredBinaryRQDistancer                 1860.52     9.36  9017.56         13.65
+  collect: collectEndpoints                       4905.27    24.67 23774.84         35.98
+  heap: topK.push                                  193.25     0.97   936.64          1.42
+  rescore: Index.rescore + readVector              131.20     0.66   635.90          0.96
+  the rest of the search                          2130.09    10.71 10324.11         15.62
+    of join: growBlock.decode                      722.35     3.63  3501.08          5.30
+    of collect: CheckAndVisit                     2342.60    11.78 11354.10         17.18
+  across the buckets above (not subtracted):
+  maps: runtime.mapaccess*/mapassign*             1198.46     6.03  5808.69          8.79
+  alloc: runtime.mallocgc                         1226.78     6.17  5945.95          9.00
+  outside the search (82.1 % of the Go code is the search), % of Go code:
+  GC workers (gcBgMarkWorker)                     1725.16     7.12  8361.50         12.65
+  the rest of the process                         2601.30    10.74 12607.97         19.08
+disk: the index at most 63.83 GiB (68.54 GB), 22558 s into the run; the least free 30.89 GiB, 22558 s in (94 GiB at the start)

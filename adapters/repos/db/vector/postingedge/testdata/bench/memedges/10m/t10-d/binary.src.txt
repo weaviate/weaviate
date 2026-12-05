@@ -1,0 +1,21 @@
+built 2026-12-05 17:56:58 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src
+771c5546e0 postingedge: the end of the pass that makes the list of far vectors again takes the lock of the writes too: it marks the index for the next flush, which reads the mark under that lock, and the two were a data race; a test that flushes next to the pass, red with -race without it
+?? adapters/repos/db/vector/postingedge/bench_heal1m_test.go
+?? adapters/repos/db/vector/postingedge/bench_heavy28_cap_test.go
+?? adapters/repos/db/vector/postingedge/bench_heavy28_test.go
+?? adapters/repos/db/vector/postingedge/bench_heavy28_trunc_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_grow_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_points_test.go
+?? adapters/repos/db/vector/postingedge/bench_night_tables_test.go
+?? adapters/repos/db/vector/postingedge/bench_reach_runaways_test.go
+?? adapters/repos/db/vector/postingedge/reach_diag_test.go
+harness laid over it (md5):
+  7d0b6e00af120115e58a848df5e8afa7 bench_base_cold_test.go
+  22eeea8c8dec52a3e1417f81a5284733 bench_base_inproc_test.go
+  ab31ef24791205d10fc1e37601aa2ae4 bench_base_phases_test.go
+  5deeff278ec4933c5a3844b7a63fd446 bench_heal1m_test.go
+the fix laid over it, the files of 67e0d32ecd of the local m2 branch (md5):
+  87cc59ebcdc24b424a34533af827cd52 centroids.go
+  81f607b5fb2d84d401c0d6b4ce6df297 disk.go
+  0498750d9595326884aef32664ff0a8a grow.go
+go: go version go1.27.0 darwin/arm64

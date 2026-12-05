@@ -1,0 +1,15 @@
+label t10-d
+kind base (PE_EFC=96)
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/postingedge-base-heap10m.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/reach/src/adapters/repos/db/vector/postingedge
+dataset /Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin
+truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/truth-wikidpr10m-1000q.bin (md5 827e246edf85a001a2eaf43a2b533343)
+extra none
+cold 1
+profiles 1
+iostat disk disk0
+index /Volumes/v40bench/memedges/t10-t10-d
+peak expected 68 GiB at 10M; free at the start 94 GiB; needed 78 GiB
+expected duration 6.5-8 h (at 10M)
+sample 1500 20
