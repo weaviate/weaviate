@@ -125,6 +125,9 @@ func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocI
 		if err := queue.Delete(oldDocID); err != nil {
 			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
 		}
+		if err := queue.Flush(); err != nil {
+			return errors.Wrapf(err, "flush vector index buffered WALs for target vector %s", targetVector)
+		}
 		return nil
 	})
 }
@@ -925,6 +928,11 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 	// vector is now optional as of
 	// https://github.com/weaviate/weaviate/issues/1800
 	if len(vector) == 0 {
+		if status.docIDChanged {
+			if err := queue.Flush(); err != nil {
+				return errors.Wrap(err, "flush all vector index buffered WALs")
+			}
+		}
 		return nil
 	}
 
