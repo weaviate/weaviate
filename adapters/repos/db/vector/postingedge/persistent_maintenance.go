@@ -139,8 +139,7 @@ func (p *Persistent) ingesting() bool {
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
 		p.mu.RLock()
-		due := !p.closed && p.failed == nil && p.g != nil &&
-			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
+		due, _ := p.layoutDueLocked(true)
 		p.mu.RUnlock()
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.farOn() {
 			return nil
@@ -187,16 +186,14 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	// stillDue is asked again once the pass has its turn: whoever settles
 	// the index and what runs in the background may both find it due when
 	// the index comes to rest, and the one that waits for the other must not
-	// write every vector again once the first has.
+	// write every vector again once the first has. Nor does it start one
+	// while a backup holds the index, if one came to hold it meanwhile.
 	stillDue := func() bool {
-		return p.layoutDue(atRest) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
+		due, _ := p.layoutDueLocked(atRest)
+		return due
 	}
 	p.mu.RLock()
-	due := !p.closed && p.failed == nil && p.g != nil && stillDue()
-	slots := int64(0)
-	if due {
-		slots = int64(p.g.nextSlot)
-	}
+	due, slots := p.layoutDueLocked(atRest)
 	p.mu.RUnlock()
 	if !due {
 		return nil
@@ -218,6 +215,18 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 		return err
 	}
 	return nil
+}
+
+// layoutDueLocked tells whether a pass over the vectors is due, by the rule
+// of an index at rest or by whether it is being ingested into (layoutDue),
+// and how many slots the file of vectors has then. None is while a backup
+// holds the index. The caller holds mu.
+func (p *Persistent) layoutDueLocked(atRest bool) (bool, int64) {
+	if p.closed || p.failed != nil || p.g == nil || p.backupHeld || !p.layoutDue(atRest) ||
+		int64(p.g.nextSlot) < p.layoutNotBefore.Load() {
+		return false, 0
+	}
+	return true, int64(p.g.nextSlot)
 }
 
 // layOut writes the exact vectors again in the order of their postings
@@ -256,7 +265,10 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	if err != nil {
 		return err
 	}
-	for done := false; !done; {
+	for step, done := 0, false; !done; step++ {
+		if p.cfg.layoutHook != nil {
+			p.cfg.layoutHook(step)
+		}
 		if err := ctx.Err(); err != nil {
 			pass.abort()
 			return err
@@ -266,6 +278,19 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 			p.mu.RUnlock()
 			pass.abort()
 			return nil
+		}
+		if p.backupHeld {
+			// A backup links the files of the generation the pass would
+			// remove: the pass waits for it to let go.
+			resumed := p.resumed
+			p.mu.RUnlock()
+			select {
+			case <-resumed:
+				continue
+			case <-ctx.Done():
+				pass.abort()
+				return ctx.Err()
+			}
 		}
 		done, err = pass.step(layoutStep)
 		p.mu.RUnlock()
@@ -280,9 +305,11 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 		return err
 	}
 
-	p.writeMu.Lock()
+	if err := p.lockOutsideBackup(ctx); err != nil {
+		pass.abort()
+		return err
+	}
 	defer p.writeMu.Unlock()
-	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || p.failed != nil || ctx.Err() != nil {
 		pass.abort()
