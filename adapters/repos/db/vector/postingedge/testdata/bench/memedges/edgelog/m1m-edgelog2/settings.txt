@@ -1,0 +1,12 @@
+label m1m-edgelog2
+arm control (no PE_HEAL)
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-edgelog2.test
+tree /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+extra PE_EFC=96
+cold 1
+blockprofilerate 100000
+mutexprofilefraction 10
+iostat disk disk0
+index /Volumes/v40bench/memedges/mem-m1m-edgelog2
+sample 1500 20

@@ -1,0 +1,14 @@
+built 2026-12-05 17:06:17 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+be68383a6d postingedge: the log of the lists, verified: its checkpoints in the background are tested next to everything (inserts of several callers, searches, removals and the cleanup that merges, then a close in order and a kill), with two knobs of the tests for it (the least log a checkpoint is due for and how often whoever writes them looks); a log or a checkpoint that is not whole at the open (cut short, a byte changed, gone) leaves every list to the search of the insert and the log started again, and a kill after that loses nothing; the test of the dump of before next to everything asks for the dump of before; a helper of the tests was declared twice
+harness laid over it (md5):
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  2cdfc46a3fdca34fd6bd9803e48f4fa0 bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  fcd50834152a19ca87ffe69954eda097 bench_memedges_phases_test.go
+  0ed4438f1ab1aaeb171f7ca0e0eeeebd bench_memedges_switch_test.go
+  f3228262b42d7583831a6521b393aca5 bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go

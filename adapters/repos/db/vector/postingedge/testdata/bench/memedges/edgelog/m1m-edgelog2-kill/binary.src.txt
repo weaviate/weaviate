@@ -1,0 +1,14 @@
+built 2026-12-05 17:33:42 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+4add518085 postingedge: the fixes of what the review of the log of the lists found: a frame takes the checksum of its payload started from the one of the frame before it (the generation of the segment for the first), the meta has that of the last frame, and a frame with no changes is none, so a run of zeros or the frame of a step that never happened is not read as the index's and the lists go to the search of the insert instead; an index that keeps the log and has no dumped distances in its store keeps no list of the doc ids gone; a switch to rows waits for the checkpoint that is being written and lets none start, and a checkpoint the index does not take removes the file it named; a write that panics leaves the index as one that fails does, and no step runs after it: the next write is refused and a sync writes nothing (the journal of every index)
+harness laid over it (md5):
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  2cdfc46a3fdca34fd6bd9803e48f4fa0 bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  fcd50834152a19ca87ffe69954eda097 bench_memedges_phases_test.go
+  0ed4438f1ab1aaeb171f7ca0e0eeeebd bench_memedges_switch_test.go
+  f3228262b42d7583831a6521b393aca5 bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go

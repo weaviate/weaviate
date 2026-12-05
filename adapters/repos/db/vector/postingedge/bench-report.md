@@ -2970,6 +2970,239 @@ Lo escrito queda fuera por los dos lados: a las 12:33 lo calculé con la cifra d
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-a4/`: el informe y `result.json`, el muestreo (`memsplit.tsv`) con su lectura (`memsplit-read.txt`), el heap por sitio en el máximo (`memsplit-peak-top.txt`), los registros y las cuentas del proceso. Sin perfiles.
 
+### El id borrado que devuelve HNSW: reproducido, con test rojo (de 16:24 a 16:40; escrito a las 17:03)
+
+**Es un bug de HNSW en `main`, y no es el hueco que yo sospechaba.** Una búsqueda devuelve un id borrado antes de que empezara, y ningún ciclo posterior lo arregla. Lo encontró un subagente leyendo el código; lo he comprobado yo corriendo su test.
+
+**El mecanismo** (`adapters/repos/db/vector/hnsw`, `main` en `9878f9ba44`):
+1. **La limpieza de lápidas se salta el punto de entrada.** Cada trabajador reasigna los enlaces de un nodo hacia los borrados salvo si ese nodo es el punto de entrada en ese momento (`reassignNeighborsOf`, `delete.go:593`).
+2. **Al acabar el barrido reasigna el punto de entrada una vez, leyéndolo de nuevo** (`delete.go:433`). Si cambió entre medias, reasigna el nuevo, y **al antiguo no lo reasigna nadie:** conserva sus enlaces a los nodos borrados.
+3. **Dos cosas cambian el punto de entrada a mitad de ciclo,** y un split de posting-edge hace las dos: un insert que cae en un nivel más alto se pone él de punto de entrada, y borrar el punto de entrada lo mueve.
+4. **Se quita la lápida y el nodo; el enlace queda** (`removeTombstonesAndNodes`).
+5. **La búsqueda solo mira la lápida** antes de dar un resultado (`search.go:770`), no si el nodo existe. La distancia se calcula porque quien sirve los vectores sigue sirviendo ese. El id borrado sale como vivo.
+6. **Nada lo repara después:** el id ya no tiene lápida, así que no vuelve a entrar en ninguna lista de borrado. Cuadra con lo que vio `t10-a3`: un posting retirado mucho antes.
+
+**El test:** `TestCleanup_SearchNeverReturnsADeletedID`, en la rama local `fix/hnsw-cleanup-returns-removed-node` (commit `9e14ec68cd`, desde `main`; árbol `pe-work/scratch/hnswwin`). Es determinista: un solo trabajador de limpieza, retenido en la lectura de un vector mientras cambia el punto de entrada.
+
+| fila | en `main` |
+|---|---|
+| el punto de entrada no cambia (guarda) | pasa |
+| un insert por encima del punto de entrada, búsqueda justo después del ciclo | **falla** |
+| lo mismo, búsqueda tras dos ciclos más | **falla** |
+| se borra el punto de entrada, búsqueda justo después del ciclo | **falla** |
+
+- **Comprobado:** 3 de 3 veces por mí; 10 de 10 con `-race` y sin él por el subagente; golangci y el linter de goroutines, limpios.
+- **La primera versión del test, la mía, no lo reproducía:** 4 000 splits, 16 000 búsquedas y 190 000 limpiezas seguidas, y pasaba.
+- **Corrección a lo que escribí a las 12:05 y a las 12:50:** el hueco entre quitar la lápida y quitar el nodo existe, pero solo importa si algo sigue enlazando al nodo. La causa es el enlace que queda en el antiguo punto de entrada. Y los inserts no enlazan a nodos con lápida.
+
+**Lo que no está hecho:**
+- **No hay arreglo en HNSW, ni PR, ni nada subido:** lo escalo al usuario. Hay dos arreglos posibles: que el ciclo reasigne todo nodo que se saltó por ser punto de entrada, o que la búsqueda descarte también los resultados cuyo nodo ya no existe (en las capas altas ya lo hace).
+- **No he mirado desde qué versión está,** ni qué hace un shard cuando HNSW le da un id cuyo objeto ya no existe.
+- **Posting-edge ya no depende de esto:** el arreglo de las 12:33 (`nearestLive`) deja fuera el posting retirado que devuelva el grafo.
+
+### El arreglo del posting retirado en m2: verificado en local, sin subir (escrito a las 17:03)
+
+- **El test rojo `a10d191744` falla sin el arreglo** (la consulta en filas: «the row of posting 0 holds 193 members, the index counts 0») **y pasa con él** (`67e0d32ecd`), con `-race`.
+- El paquete con `-race` pasa (292.0 s); golangci, 0 avisos; el linter de goroutines pasa.
+- **No está subido** ni llevado a integration, backup y none-direct: espera a que el usuario lo diga.
+
+### El Mac se duerme entre corridas (visto a las 17:03 en `pmset -g log`)
+
+**Las corridas cronometradas no lo sufren:** sus guiones corren bajo `caffeinate -i -s`. Lo que hago entre ellas, sí: en cuanto acaba una corrida, el Mac vuelve a dormirse y solo despierta a ratos para mantenimiento.
+
+| se durmió | despertó |
+|---|---|
+| 11:34:56 (al morir `t10-a3`) | a ratos hasta las 12:44:01 |
+| 16:02:45 (al acabar `t10-a4`) | 16:18:35 |
+| 16:36:29, por temperatura, con dos paquetes con `-race` a la vez | 16:45:01 |
+| 16:45:46 | 17:02:27 |
+
+- **Corrección a lo que escribí a las 12:45:** el push que «se quedó colgado en la red once minutos» no fue la red. El Mac durmió de 12:32:46 a 12:44:01, y por eso `t10-a4` salió a las 12:44:18.
+- **Lo mismo explica que el arreglo del posting retirado tardara una hora** (de 11:34 a 12:33), y que la verificación de esta tarde haya ido a trompicones.
+- **Desde las 17:03 corre un `caffeinate -i -s` de seis horas,** mío, para el trabajo entre corridas. No cambia ningún ajuste del usuario.
+- **Las horas que anoto son las del reloj,** con esos sueños dentro.
+
+### La opción A: compilada y verificada (de 16:24 a 17:05; escrito a las 17:05)
+
+**Compiló a la primera,** salvo un ayudante de test declarado dos veces (`openedFrom`, que ya existía en los tests del cambio a filas).
+
+**Los tests rojos lo son:** con el commit de los tests (`998b6cbf27`), sobre las dos funciones que no hacen nada, fallan 7 de los 8 tests del índice, en ejecución y por lo que deben (600 vectores reparados con la búsqueda tras matar, el registro sin escribir, el punto de control que nunca llega a su punto de corte). El octavo, el del cambio a filas, pasa también sin el código: es una guarda de que el cambio sigue funcionando, no un test rojo. Con el código pasan los 8 y los 4 de la codificación.
+
+**Lo que faltaba y he añadido al verificar** (*mío*; pasan a la primera, así que son guardas y no tests rojos):
+1. **Un registro o un punto de control que no está entero al abrir,** en seis casos: el registro cortado, con un byte cambiado o borrado, y lo mismo el punto de control. El índice abre igual, repara todos los vectores con la búsqueda del insert, no deja ningún fichero de lo que no pudo leer, empieza su registro de nuevo, y un kill después no pierde nada.
+2. **Los puntos de control en segundo plano no los ejercitaba ningún test:** todos los escribían a mano. Ahora hay uno junto a todo lo demás (inserts de 4 llamadores, búsquedas, borrados y la limpieza que fusiona), con cierre ordenado y con kill. Para él hay dos ajustes privados de los tests: el mínimo de registro para un punto de control (1 MB en producción) y cada cuánto se mira (1 s).
+
+**Un fallo al correr el paquete entero, del test y no del índice:** `TestPersistentDumpNextToEverything`, del volcado de antes, no pedía el volcado de antes y se quedó sin rondas de volcado. Ahora lo pide.
+
+**Verificado:**
+- los tests nuevos, con `-race`, dos veces; los tres que cambié, tres veces;
+- el paquete entero con `-race` pasa (212.4 s);
+- golangci, 0 avisos; el linter de goroutines pasa.
+
+Todo ello está en la rama local, en el commit `be68383a6d`. **Nada de la rama está subido.**
+
+**Una revisión independiente está en marcha** (un subagente que solo lee: consistencia tras una caída, repetición del registro, carreras). Lo que encuentre se anota aparte; si toca la escritura, las medidas de abajo se repiten.
+
+### La opción A a 1M: salida (anotado a las 17:07, antes de lanzar)
+
+- **El binario:** `postingedge-mem-edgelog.test`, del commit `be68383a6d` con el arnés de 1M de siempre (`buildmem.sh`), compilado a las 17:06:17.
+- **Las dos pruebas a 30 000, con la invocación exacta, pasan:**
+  - control: 30 000 listas leídas del punto de control y el registro, 0 reparadas, 0 de 1 000 respuestas distintas al reabrir; 2.35 MB de registro por 20 000 inserts (117 B por vector) y 2 puntos de control;
+  - matar y seguir: SIGKILL de verdad a los 18 800; abre en 0.08 s con las 18 800 listas y **0 reparadas.**
+- **Sale el control** (`m1m-edgelog`) a las 17:08, y al acabar, matar y seguir (`m1m-edgelog-kill`). Calculo unos 12 minutos cada una.
+- **Ruido** (*mío*): el subagente de la revisión sigue leyendo ficheros mientras corren; no compila ni ejecuta nada.
+
+### La opción A a 1M, segunda salida: con los arreglos de la revisión (anotado a las 17:34, antes de lanzar)
+
+- **La primera pareja acabó bien** (de 17:07:47 a 17:27:44); sus cifras van abajo, como primera tirada.
+- **La revisión volvió mientras corrían** y he arreglado cuatro cosas, que tocan la escritura (la suma de cada trama, y una línea más en cada paso del diario). Como dije, las medidas se repiten con el código final.
+- **El binario:** `postingedge-mem-edgelog2.test`, del commit `4add518085`, compilado a las 17:33:42. Sus dos pruebas a 30 000 pasan: 0 reparadas tras el SIGKILL y 0 respuestas distintas.
+- **Salen** `m1m-edgelog2` (control) a las 17:35 y después `m1m-edgelog2-kill`. Unos 10 minutos cada una.
+- **Ruido** (*mío*): escribo el informe mientras corren. No se compila nada.
+
+### Lo que encontró la revisión de la opción A, y sus arreglos (de 17:10 a 17:33; escrito a las 17:35)
+
+**La revisión** (un subagente que solo leyó el código, sin mi conclusión delante) **no encontró ninguna secuencia que deje listas distintas tras matar el proceso:** repasó la repetición del registro, el punto de control junto a escritores, los fallos de un paso, el sellado de segmentos, el orden de los cerrojos y la codificación. Sí encontró esto, que he reproducido con tests rojos (commit `bb1d2e168b`) y arreglado (`4add518085`):
+
+| qué | cuándo ocurre | test rojo | arreglo |
+|---|---|---|---|
+| **Una trama de ceros, o la de un paso que no ocurrió, leída como del índice.** La suma de una cabecera a cero es válida para una trama vacía, y una trama vieja con su suma correcta no se distinguía de la que debía estar en su sitio. Las listas quedaban mal **sin que nada lo dijera.** | solo si se cae la máquina (no el proceso) y el disco deja ceros o lo viejo donde iba lo nuevo | 6 casos nuevos del lector | la suma de cada trama parte de la suma de la anterior (y la primera, de la generación del segmento); la meta guarda la de la última; una trama sin cambios no es trama. Lo que no cuadra manda todas las listas a repararse |
+| **La lista de doc ids borrados crece sin fin** con el registro: solo la vaciaba un volcado a filas, que ya no ocurre. 4 B por borrado, para siempre. | siempre que se borra | el índice que nunca volcó guardaba 80 de 80 | un índice con registro y sin distancias volcadas en su almacén no guarda la lista: no hay nada que un volcado tenga que quitar |
+| **Un punto de control huérfano tras un cambio a filas.** Si el punto de control recibe su nombre entre que el cambio lista los ficheros y los borra, se queda en disco para siempre (1.3 GB a 10M). | una ventana estrecha | determinista: queda `edges-2.ckpt` | el cambio espera al punto de control en curso y no deja empezar otro; y un punto de control que el índice no toma borra su fichero |
+| **Un pánico dentro de un paso del diario, recuperado por quien llamó.** El paso se quedaba abierto y todos los siguientes corrían dentro de él: nada se escribía en el diario ni en el almacén nunca más, **y ninguna escritura devolvía error.** | tras cualquier pánico en una escritura; las goroutines de fondo recuperan los pánicos | la escritura siguiente devolvía `nil`, en filas y en memoria | el paso deja el índice como uno que falla, y ningún paso corre después: la escritura siguiente se rechaza y el índice para |
+
+- **El último no es de la opción A: es del diario de todos los índices,** y está también en las ramas de PR. Es un fallo silencioso de los que pide arreglar CLAUDE.md. Está arreglado aquí, en la rama local; **llevarlo a las ramas de PR espera a que el usuario lo diga,** como el del posting retirado.
+- **Verificado con el código final** (`4add518085`): los tests nuevos con `-race` dos veces; el paquete con `-race` (206.3 s); golangci, 0 avisos; el linter de goroutines pasa.
+- **Lo que no he arreglado, y por qué:**
+  - si la máquina se cae justo después de publicar un punto de control, puede quedar la meta apuntando al anterior con sus ficheros ya borrados. No es silencioso: al abrir se reparan todas las listas. El registro protege de la muerte del proceso, no de la de la máquina, igual que el diario;
+  - abrir un índice con registro pidiendo el volcado de antes (o páginas, o sanado por bloques) borra el registro, y volver atrás repara todo. Es lo escrito en el código, a propósito.
+- **Un fichero abierto que se quedaba sin cerrar** si fallaba el paso que sella un segmento: cerrado.
+
+### La opción A a 1M: primera tirada (`m1m-edgelog` y `m1m-edgelog-kill`, de 17:07:47 a 17:27:44; código `be68383a6d`, antes de los arreglos de la revisión; escrito a las 17:35)
+
+**Las dos acabaron bien. Ningún vector reparado tras el SIGKILL y ninguna respuesta distinta al reabrir.**
+
+| | el volcado de antes (`m1m-dump`) | el registro (`m1m-edgelog`) | esperaba |
+|---|---|---|---|
+| inserts por segundo | 2 058.9 | 2 077.5 (+0.9 %) | 2 100–2 300 |
+| CPU por vector | 2.81 ms | 2.71 ms | 2.6–2.8 |
+| escrito por el proceso | 21.71 GB, 22.2 KB por vector | **14.71 GB, 15.0 KB por vector** | 8–12 KB |
+| entregado por el volcado, o por el registro y sus puntos de control | 1.51 GB en 62 rondas | 0.135 GB de registro (137 B por vector) y 0.143 GB en 10 puntos de control | 0.18–0.20 y 0.25–0.35 GB |
+| tiempo del volcado o de los puntos de control | 76.8 s, de ellos 30.8 s sujetando el índice | **0.43 s, de ellos 0.15 s sujetando el índice** | |
+| huella máxima | 2.68 GB | 2.14 GB | igual o menos |
+| reabrir tras el cierre ordenado (B) | 3.88 s (leer, 2.96 s) | **0.85 s** (leer, 0.24 s) | 1.5–4 s |
+| respuestas distintas al reabrir | 0 de 1 000 | 0 de 1 000 | 0 |
+| cargas por insert; µs por posting | 43.79; 49.7 | 43.74; 48.3 | |
+
+| matar a los 600 400 y seguir | el volcado de antes (`m1m-kill`) | el registro (`m1m-edgelog-kill`) | esperaba |
+|---|---|---|---|
+| abrir tras el SIGKILL | 8.15 s: 1.99 s de leer y 5.65 s de reparar | **0.37 s:** 0.13 s de leer | 1.5–4 s |
+| vectores reparados con la búsqueda | 19 416 | **0** | 0 |
+| listas leídas | 580 984 | 600 400 | |
+| inserts por segundo de la segunda parte | 1 836.4 | 1 868.5 | |
+| escrito por el proceso en la segunda parte | 11.77 GB | 7.96 GB | |
+| respuestas distintas al reabrir al final | 0 de 1 000 | 0 de 1 000 | |
+
+**Con las reglas pre-registradas:**
+- **Ningún vector reparado tras el SIGKILL y ninguna respuesta distinta en B:** no hay defecto, la medida vale.
+- **Las escrituras del proceso no bajan de 15 KB por vector** (15.01), así que se dice: **lo que el proceso escribía de más no era solo el volcado.** Quitarlo ahorra 7.1 KB por vector, un tercio. De los 15.0 que quedan, los vectores son 6.1, el diario 0.9, y el registro con sus puntos de control 0.28; **los otros 7.7 KB por vector no sé de quién son** (*mío*: sospecho de las compactaciones de las filas de miembros y de las pasadas que ordenan los vectores; no lo he contado).
+- **Los inserts por segundo no se distinguen** (+0.9 %, y la regla pide más de un 5 %).
+
+**Calidad:** es otra tirada, y cae dentro de las que ya había a 1M con efConstruction 96.
+
+| a ef 160 | recall | cargas a 0.99 |
+|---|---|---|
+| seis tiradas con el volcado de antes | 0.9885–0.9903 | 69.4–78.4 |
+| `m1m-edgelog` | 0.9885 | 79.3 |
+| `m1m-edgelog-kill` | 0.9886 | 77.8 |
+
+Las dos del registro quedan en el borde bajo. No doy veredicto con dos tiradas: la segunda pareja añade otras dos.
+
+**Lo que no es comparable:**
+- el índice de `m1m-dump` es el commit `6fff1f1d55`; el de la rama parte de `c2751f4b61` y lleva además el arreglo del posting retirado;
+- **el control leyó 5.56 GB del disco y `m1m-dump` 0.02:** el conjunto de 1M ya no estaba en la caché de páginas tras las corridas de 10M. En la de matar ya estaba (0.00 GB);
+- son dos días distintos.
+
+### La opción A a 1M: segunda tirada, con el código final (`m1m-edgelog2` y `m1m-edgelog2-kill`, de 17:34:48 a 17:54:45; código `4add518085`; escrito a las 17:55)
+
+**Las dos acabaron bien, y dan lo mismo que la primera:** ningún vector reparado tras el SIGKILL, ninguna respuesta distinta al reabrir. Nadie tocó el teclado ni el ratón.
+
+| | el volcado de antes (`m1m-dump`) | el registro, primera tirada | el registro, código final |
+|---|---|---|---|
+| inserts por segundo | 2 058.9 | 2 077.5 (+0.9 %) | **2 103.8 (+2.2 %)** |
+| CPU por vector | 2.81 ms | 2.71 ms | 2.72 ms |
+| escrito por el proceso | 21.71 GB, 22.2 KB por vector | 14.71 GB, 15.0 KB | **14.70 GB, 15.0 KB por vector** |
+| registro | — | 134.6 MB, 137 B por vector | 134.7 MB, 137 B por vector |
+| puntos de control | 62 rondas de volcado, 1.51 GB, 76.8 s (30.8 s sujetando el índice) | 10, 143.1 MB, 0.43 s (0.15 s) | **10, 135.9 MB, 0.35 s (0.15 s sujetando el índice)** |
+| huella máxima | 2.68 GB | 2.14 GB | **2.14 GB** |
+| reabrir tras el cierre ordenado (B) | 3.88 s | 0.85 s | **1.11 s** |
+| respuestas distintas al reabrir | 0 de 1 000 | 0 | 0 |
+| cargas por insert; µs por posting | 43.79; 49.7 | 43.74; 48.3 | 43.68; 48.5 |
+
+| matar a los 600 400 y seguir | el volcado de antes (`m1m-kill`) | el registro, primera tirada | el registro, código final |
+|---|---|---|---|
+| abrir tras el SIGKILL | 8.15 s | 0.37 s | **0.40 s** |
+| vectores reparados con la búsqueda | 19 416 | 0 | **0** |
+| listas leídas | 580 984 | 600 400 | 600 400 |
+| inserts por segundo de la segunda parte | 1 836.4 | 1 868.5 | 1 865.7 |
+| escrito por el proceso en la segunda parte | 11.77 GB | 7.96 GB | 7.75 GB |
+| respuestas distintas al reabrir al final | 0 de 1 000 | 0 | 0 |
+
+**Lo que pidió el usuario a 1M, en una línea cada cosa:**
+- **escrituras del proceso:** 15.0 KB por vector, frente a 22.2 con el volcado de antes: un tercio menos;
+- **CPU por vector:** 2.72 ms, frente a 2.81;
+- **tiempo de recuperar tras matar:** 0.40 s, sin reparar nada, frente a 8.15 s reparando 19 416 vectores.
+
+**Con las reglas pre-registradas,** como en la primera tirada:
+- ningún vector reparado y ninguna respuesta distinta: la medida vale;
+- **las escrituras quedan en el límite de los 15 KB por vector** (15 004 B) **y no por debajo:** lo que el proceso escribía de más no era solo el volcado. Las dos tiradas dan lo mismo, a 2 B;
+- los inserts por segundo no se distinguen del volcado de antes (+2.2 %, bajo el 5 %).
+
+**Los arreglos de la revisión no cambian las cifras:** entre las dos tiradas del registro, +1.3 % de inserts por segundo y la misma escritura.
+
+**Calidad, con las cuatro tiradas del registro:**
+
+| a ef 160 | recall | cargas a 0.99 |
+|---|---|---|
+| seis tiradas con el volcado de antes | 0.9885–0.9903 | 69.4–78.4 |
+| cuatro tiradas con el registro | 0.9885, 0.9886, 0.9903, 0.9891 | 79.3, 77.8, 69.1, 77.8 |
+
+Caen en el mismo intervalo. **No veo que el registro cambie la calidad,** y no tendría por qué: no toca cómo se construyen las listas.
+
+Lo que dejaron las cuatro corridas, en `testdata/bench/memedges/edgelog/`.
+
+### La opción A a 10M (pre-registro, escrito a las 17:47, antes de compilar su binario)
+
+**Qué corre,** después de d), una cada vez, con el código final de la rama (`4add518085`) y la copia del arnés de `t10-a4` (`harness-a3`):
+1. **`t10-e`, la carga entera,** como `t10-a4`: `run10m.sh t10-e ram postingedge-mem10m-4add518085-a3.test PE_MEMSPLIT=1`. 10M × 768d, 8 llamadores, efConstruction 96. Al final, el cierre ordenado y reabrir (B), y el cambio a filas. Sin `PE_NODUMP`: con el registro el índice no vuelca a filas en segundo plano.
+2. **`t10-f`, matar a los 5 000 000 y seguir,** como `t10-b`: `run10m.sh t10-f kill <el mismo binario>`.
+
+Antes, cada una a 100 000 con la invocación exacta.
+
+**Lo que se da,** al lado de las tres corridas que ya hay:
+
+| | `t10-a2`, el volcado de antes | `t10-a4`, sin volcado de fondo | lo que espero con el registro (*mío*) |
+|---|---|---|---|
+| tiempo de carga | 12 049.5 s | 10 795.6 s | 10 700–11 400 s: lo de `t10-a4`, y el registro encima |
+| CPU por vector | 7.08 ms | 6.25 ms | 6.2–6.5 ms |
+| escrito por el proceso | 1 183.2 GB | 95.2 GB | **97–103 GB:** unos 1.5 GB de registro (137 B por vector a 1M) y de 2 a 5 GB en 10–14 puntos de control |
+| huella máxima en la carga | 14.62 GB | 9.18 GB | 9.2–9.7 GB |
+| cerrar en orden | 0.01 s | 30.93 s, su único volcado | menos de 1 s |
+| reabrir (B) | 44.77 s | 40.01 s | **8–20 s:** un punto de control de 1.1–1.4 GB y hasta otro tanto de registro |
+| el cambio a filas | 0.003 s, ya volcado | 0.003 s, ya volcado | **25–60 s:** ahora es el cambio el que escribe todos los postings |
+| abrir tras el SIGKILL a los 5M (`t10-b`) | 59.37 s, con 37.40 s de reparar 54 221 vectores | — | **4–12 s, con 0 reparados** |
+
+**Cómo se lee** (*mío*):
+- se dan las cifras, sin veredicto;
+- **un vector reparado tras el SIGKILL, o una respuesta distinta al reabrir o tras el cambio a filas, es un defecto,** con su test rojo, y la medida no vale;
+- el tiempo de carga se compara con `t10-a4`, que es el mismo índice sin registro ni volcado: si queda a menos de un 5 %, el registro no cuesta carga a 10M, y se dice así;
+- si el proceso escribe más de 110 GB, el registro y sus puntos de control cuestan más de lo que calculo, y se dice;
+- la calidad, a ef fijo y contra todas las tiradas de 10M que hay.
+
+**Lo que no es comparable:** cada corrida es otra tirada de crecimiento; `t10-a2` y `t10-b` son el commit `c2751f4b61`, y `t10-a4` lleva además el arreglo del posting retirado, como este.
+
+**Duración y disco** (*mío*): de 3.0 a 3.6 h cada una. El pico de disco es el de a), 69 GiB, así que el guion exige 79 GiB libres.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
