@@ -2786,6 +2786,14 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.t
 - **Calculo de 3.0 a 3.6 h:** acabaría entre las 15:45 y las 16:20, con la salida corregida.
 - **Mientras corre** no se compila nada. Se escribe el test de HNSW, sin compilarlo.
 
+### Lo preparado mientras corre `t10-a4`, sin compilar nada (anotado a las 12:50)
+
+- **d) llevará el arreglo del posting retirado** (*mío*). Su binario sale de la base congelada (`771c5546e0`), que tiene el mismo defecto, y su arnés limpia las lápidas del grafo de centroides cada 300 s igual: en 6.5–8 h puede morir como `t10-a3`, y en filas falla además la consulta. **El árbol congelado no se toca:** los tres ficheros del arreglo (`centroids.go`, `disk.go`, `grow.go`) se superponen al compilar, con `-overlay`, como el arnés. El índice de d) es entonces la base más ese arreglo, que no cambia nada mientras el grafo no devuelva un posting retirado. Guion: `tenm/buildbase10m-fix.sh`; se compila y se prueba en el hueco tras `t10-a4`. Si el usuario prefiere d) con la base tal cual, basta decirlo antes de que salga.
+- **El arreglo está también en la rama m2, en local y sin subir:** el test rojo `a10d191744` (sin las filas del índice en memoria, que esa rama no tiene) y el arreglo `67e0d32ecd`, con tres conflictos de contexto resueltos a mano. **Sin compilar ni verificar todavía.** No se sube sin que el usuario lo diga.
+- **La rama de la opción A** queda así: `507718c8e2` (los tests rojos, primera versión), `998b6cbf27` (los tests como quedaron al escribir el código, con el campo de configuración que usan), `03b450e576` (el código, sin compilar) y `e7692fc40a` (la fusión de byposting, que trae el arreglo del posting retirado).
+- **El test de HNSW está escrito, sin compilar:** `delete_cleanup_search_test.go`, en `pe-work/scratch/hnswwin`, desde `main` (`9878f9ba44`). Usa el índice como posting-edge usa su grafo de centroides: un escritor añade dos nodos junto a uno y borra ese, varias búsquedas a la vez el resto del tiempo, y la limpieza de lápidas ciclo tras ciclo. Falla si una búsqueda devuelve un id borrado antes de que empezara.
+- **Corrección a lo que escribí a las 12:33 sobre HNSW:** la limpieza no deja sin reasignar al punto de entrada; lo reasigna aparte, justo después del barrido, e ignora lo que esa llamada devuelva. Lo que sigue en pie es el hueco entre quitar la lápida y quitar el nodo; por qué queda un enlace hacia el nodo borrado no lo sé todavía. El test dirá si se reproduce.
+
 ### El CI de las ramas de PR tras subir el arreglo de la pasada doble (mirado a las 12:03)
 
 | PR | rama | fallan | antes del push fallaban |
