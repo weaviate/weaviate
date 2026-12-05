@@ -2658,6 +2658,36 @@ Salió a las 10:32:26, según `run.log`: esperó un minuto a que bajara la CPU d
 
 **En el hueco tras `t10-a3`:** compilar; rehacer el commit de los tests y ver que fallan sin el código y pasan con él; el paquete con `-race` y los dos linters; y la medida a 1M.
 
+### La opción A a 1M (pre-registro, escrito a las 11:05, antes de compilar nada)
+
+**Qué corre,** cuando la opción A esté verificada, con la máquina libre y una corrida cada vez:
+- **el control,** como `m1m-dump`: `m1m-run.sh m1m-edgelog control <binario> <árbol> PE_EFC=96`. dbpedia 1M × 1 536d, 8 llamadores, efConstruction 96, y al final el cierre ordenado y reabrir (B);
+- **matar y seguir,** como `m1m-kill`: `m1m-run.sh m1m-edgelog-kill kill <binario> <árbol> PE_EFC=96`, con SIGKILL a los 600 000;
+- antes, las dos a 30 000 con la invocación exacta, como prueba.
+
+El binario sale del árbol de la rama con el arnés de 1M de siempre (`buildmem.sh`). El arnés no cambia: los contadores del registro van dentro de los del volcado en `result.json`.
+
+**Lo que se da,** al lado de `m1m-dump` y `m1m-kill` (el volcado de antes, del 4 de diciembre):
+
+| | el volcado de antes | lo que espero con el registro (*mío*) |
+|---|---|---|
+| inserts por segundo | 2 058.9 | 2 100–2 300: el volcado sujetaba el índice 30.8 s de 476 |
+| CPU por vector | 2.81 ms | 2.6–2.8 ms |
+| escrituras del proceso | 22.2 KB por vector (21.7 GB) | **8–12 KB por vector:** los vectores exactos son 6.1 KB y el diario 0.9 |
+| entregado por el volcado, o por el registro y sus puntos de control | 1.51 GB en 62 rondas | 0.18–0.20 GB de registro y 0.25–0.35 GB en unos 9 puntos de control |
+| huella máxima | 2.68 GB | igual o menos |
+| reabrir tras el cierre ordenado (B) | 3.88 s; 0 de 1 000 respuestas cambian | 1.5–4 s; **0 de 1 000** |
+| abrir tras el SIGKILL a los 600 400 | 8.15 s: 1.99 s de leer y 5.65 s de reparar 19 416 vectores | **1.5–4 s, con 0 vectores reparados** |
+| calidad | 0.95 con 18.76 cargas; 0.99 con 72.30 | dentro de lo que separa a dos tiradas |
+
+**Cómo se lee** (*mío*):
+- se dan las cifras, con el reparto de las escrituras que los contadores permitan;
+- **un vector reparado tras el SIGKILL, o una respuesta distinta en B, es un defecto,** con su test rojo, y la medida no vale;
+- si las escrituras del proceso no bajan de 15 KB por vector, lo que escribía de más no era el volcado, y se dice así;
+- son dos binarios y dos días distintos: la comparación de inserts por segundo vale a más de un 5 %.
+
+**Lo que no es comparable:** el índice de ayer es el commit `6fff1f1d55`; el de la rama parte de `c2751f4b61`, que lleva además el arreglo de la pasada doble. A 1M esa pasada no entra en el reloj de la carga.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
