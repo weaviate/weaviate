@@ -2658,7 +2658,7 @@ Salió a las 10:32:26, según `run.log`: esperó un minuto a que bajara la CPU d
 
 **En el hueco tras `t10-a3`:** compilar; rehacer el commit de los tests y ver que fallan sin el código y pasan con él; el paquete con `-race` y los dos linters; y la medida a 1M.
 
-### La opción A a 1M (pre-registro, escrito a las 11:05, antes de compilar nada)
+### La opción A a 1M (pre-registro, escrito a las 11:04, antes de compilar nada)
 
 **Qué corre,** cuando la opción A esté verificada, con la máquina libre y una corrida cada vez:
 - **el control,** como `m1m-dump`: `m1m-run.sh m1m-edgelog control <binario> <árbol> PE_EFC=96`. dbpedia 1M × 1 536d, 8 llamadores, efConstruction 96, y al final el cierre ordenado y reabrir (B);
@@ -2687,6 +2687,93 @@ El binario sale del árbol de la rama con el arnés de 1M de siempre (`buildmem.
 - son dos binarios y dos días distintos: la comparación de inserts por segundo vale a más de un 5 %.
 
 **Lo que no es comparable:** el índice de ayer es el commit `6fff1f1d55`; el de la rama parte de `c2751f4b61`, que lleva además el arreglo de la pasada doble. A 1M esa pasada no entra en el reloj de la carga.
+
+### Corrida a) de 10M sin volcado de fondo: falla a los 4.18M por un error del índice (`t10-a3`, de 10:32:26 a 11:34:04; escrito a las 12:05)
+
+**No acabó.** A los 3 686 s, con 4 184 400 vectores dentro, un insert falló y el arnés paró:
+
+`add vector of id 6857084: the centroid graph returned posting 22937, which is not live`
+
+- **Es un error del índice, no del interruptor ni del muestreo:** la búsqueda del insert pide al grafo de centroides (HNSW) el posting más cercano, y el grafo devolvió uno retirado por un split anterior. El insert falla con ese error y el índice sigue en pie.
+- **La causa que veo en el código, sin reproducir todavía** (*mío*): el arnés limpia las lápidas del grafo de centroides cada 300 s, como un nodo. Al acabar una limpieza, HNSW quita primero la lápida de cada nodo borrado y después el nodo (`removeTombstonesAndNodes`), y entre las dos cosas toma otro cerrojo. En ese hueco el nodo está en el grafo sin lápida, y una búsqueda que pase por él lo devuelve como vivo. Las tres corridas anteriores de 10M no lo encontraron.
+- **Lo que toca** (regla de CLAUDE.md, ningún bug fuera de alcance): un test rojo y el arreglo en posting-edge, para que un posting retirado que devuelva el grafo no haga fallar un insert; y un test rojo que fije la carrera en HNSW, que es código de producto fuera de posting-edge y afecta a cualquier índice HNSW (un id borrado devuelto como resultado durante la limpieza). **Lo segundo lo escalo al usuario antes de tocar HNSW.**
+- **El índice se borró al acabar;** nadie tocó el teclado ni el ratón (125 muestras). El ruido mío está anotado arriba: el árbol de la rama nueva y las ediciones.
+
+**Lo que sí da, hasta 4.17M de vectores,** frente a `t10-a2` en el mismo punto. Es la primera mitad de la carga, donde el volcado pesa menos: en b) trabajó el 23.8 % del reloj hasta 5M y el 74.6 % después.
+
+| hasta 4 174 000 vectores | `t10-a2`, con volcado | `t10-a3`, sin volcado de fondo | |
+|---|---|---|---|
+| tiempo de carga | 3 774 s | 3 660 s | **−3.0 %** |
+| CPU por vector | 5.73 ms | 5.47 ms | −4.6 % |
+| tráfico del disco, lecturas y escrituras (iostat) | 260.4 GB | 102.2 GB | 2.5 veces menos |
+| escrito por el sistema (ioreg) | — | 58.6 GB, 14.0 KB por vector | b) hasta 5M: 231.0 GB del proceso, 46.3 KB por vector |
+| RSS máximo | 9.32 GiB | 6.01 GiB | |
+| huella máxima | — | 6.21 GB (hasta 4.18M) | b) hasta 5M: 8.12 GB |
+
+Por millón de vectores, el tiempo de cada tramo:
+
+| tramo | `t10-a2` | `t10-a3` | |
+|---|---|---|---|
+| hasta 1M | 657 s | 670 s | +2 % |
+| 1M–2M | 859 s | 850 s | −1 % |
+| 2M–3M | 997 s | 960 s | −4 % |
+| 3M–4M | 1 068 s | 1 000 s | −6 % |
+
+- **Hasta 4M el volcado no es lo que frena la carga:** quitarlo ahorra un 3 % del tiempo. La regla pre-registrada decía un 5 %, para la carga entera; aquí vale para la primera mitad, y la diferencia crece con el tamaño (del 0 al 6 % por tramo).
+- **Lo que sí quita es escritura:** 14.0 KB por vector frente a 46.3.
+- **No son la misma medida:** el tráfico de iostat cuenta lecturas y es de todo el disco; lo escrito según ioreg es de todo el sistema; y los 231.0 GB de b) son del proceso y llegan a 5M.
+
+**Los µs por posting, por millón de vectores** (orden del usuario de las 10:27), sin volcado. Es el reloj de las búsquedas de los inserts, sumado sobre los 8 llamadores, entre los postings cargados:
+
+| tramo | inserts por segundo | cargas por insert | µs por posting | búsqueda por insert | rondas | la búsqueda, del reloj de los llamadores |
+|---|---|---|---|---|---|---|
+| hasta 1M | 1 474.8 | 48.03 | **73.9** | 3.55 ms | 11.76 | 65.4 % |
+| 1M–2M | 1 167.0 | 58.32 | **77.0** | 4.49 ms | 14.33 | 65.5 % |
+| 2M–3M | 1 049.7 | 62.80 | **78.3** | 4.92 ms | 15.45 | 64.6 % |
+| 3M–4M | 991.6 | 65.87 | **78.6** | 5.17 ms | 16.22 | 64.1 % |
+| 4M–4.18M | 958.1 | 67.17 | **79.2** | 5.32 ms | 16.54 | 63.7 % |
+
+- **Sin volcado, hasta 4M no están cerca de 89:** van de 73.9 a 79.2, y suben poco con el tamaño (un 7 % de 1M a 4M).
+- **Lo que sube son las cargas por insert:** de 48.03 a 67.17, un 40 %. Con eso la búsqueda por insert pasa de 3.55 a 5.32 ms, y los inserts por segundo bajan de 1 475 a 958.
+- **Los 89.4 de `t10-a2` eran la media de la carga entera:** la segunda mitad de b), con volcado, dio 97.2. Si la segunda mitad sin volcado se queda cerca de 80, los 89 eran en parte del volcado; eso lo dirá la repetición.
+- **Frente a 1M:** la corrida de 1M de ayer (dbpedia, 1 536 dimensiones, con volcado) dio 43.79 cargas y 49.7 µs por posting en toda su carga. El primer millón de esta, con el mismo arnés y otro conjunto (wiki-dpr, 768 dimensiones), da 48.03 y 73.9. **No es comparable tal cual:** son conjuntos distintos.
+- **El reparto por recoger extremos, distancias de ruta y escaneo no sale de esta corrida:** el guion lo calcula del perfil de CPU con `result.json`, que una corrida que falla no escribe. El perfil está guardado; lo saco con la repetición, que es la que llega a 10M.
+
+**La huella, hasta donde llegó.** En su máximo del muestreo (5.78 GB, a los 3 670 s), según el runtime de Go:
+
+| | GB | de la huella |
+|---|---|---|
+| objetos del heap vivos tras la última recolección | 2.82 | 48.8 % |
+| objetos desde esa recolección (nuevos, o basura sin recoger) | 1.67 | 28.8 % |
+| spans libres que el runtime guarda sin devolver | 1.36 | 23.4 % |
+| el resto (pilas, metadatos) | 0.10 | 1.8 % |
+
+- **La mitad de la huella es heap vivo; la otra mitad es el margen del recolector,** que deja crecer el heap hasta el doble del vivo antes de recoger (objetivo 5.64 GB con 2.82 vivos). Las partes suman algo más que la huella (5.95 GB): 0.17 GB de lo que el runtime cuenta no está en la huella.
+- **El heap vivo, por sitio de asignación** (perfil a los 5.58 GB de huella, 2 552 MB en uso): los códigos de ruta y lo demás que se reserva al abrir, 930 MB; los bloques de los postings, 916 MB; **vectores exactos copiados, 379 MB;** el orden de llegada del arnés, 76 MB; el resto, 251 MB.
+- **Esos 379 MB de vectores copiados no los esperaba** (*mío*): son unos 123 000 vectores exactos retenidos a la vez. Vienen de `readVector` (probablemente los vectores leídos por adelantado para los splits); no lo he seguido más.
+- **Qué sube los 14.62 GB de `t10-a2`** queda por repartir con la corrida entera. Lo que esta mitad dice: la huella es unas dos veces el heap vivo, así que cada GB vivo de más (las memtables del volcado, por ejemplo) cuesta dos de huella.
+
+**Qué sigue:**
+1. el arreglo en posting-edge y su test, para que la repetición no muera igual;
+2. la repetición entera de `t10-a3`, con ese arreglo en el binario y nada más cambiado; se anota antes de lanzarla.
+
+Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.tsv`), su lector, los registros de la corrida y del test, y las cuentas del proceso. Sin `result.json`, que no se escribió, y sin perfiles.
+
+### El CI de las ramas de PR tras subir el arreglo de la pasada doble (mirado a las 12:03)
+
+| PR | rama | fallan | antes del push fallaban |
+|---|---|---|---|
+| #14041 | m2 | nada: 4 de 4 pasan | «hidden unicode characters» |
+| #14023 | integration | `unit tests (adapters)` y `protolint`; 82 pasan | esos dos, «hidden unicode characters» e «integration tests (with vectors)» |
+| #14013 | backup | `unit tests (adapters)` y `drop-vector-index (rolling-restart)`; 83 pasan | `unit tests (adapters)` y «acceptance (go-client-group-2)» |
+| — | none-direct | no tiene PR abierto: no corre CI | — |
+
+- **Nada falla por el arreglo.**
+- **`unit tests (adapters)`, en los dos:** el paquete de posting-edge pasa de los 10 minutos del trabajo y lo cortan. Es lo que ya fallaba, con la decisión pendiente de cómo repartir sus tests.
+- **`protolint` en #14023:** el diff pasa de 20 000 líneas y la herramienta no lo lee. Ya fallaba.
+- **Dos fallos que no he explicado y no tocan posting-edge:**
+  - en #14023, dentro de `unit tests (adapters)`, `TestReplicatorDeleteObjects/SuccessWithConsistencyLevelOne_MultiTenant` (`usecases/replica`): un mock esperaba tres llamadas y vio dos. En local pasa 40 veces seguidas con `-race`. Parece un test inestable; no lo he reproducido;
+  - en #14013, `TestDropVectorIndex_RollingRestart_Cluster/leader_kill_right_after_finalize`: un nodo no llega a estar listo tras matar al líder. No lo he corrido en local (necesita el clúster de contenedores). En el push anterior falló otro trabajo de aceptación distinto.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 

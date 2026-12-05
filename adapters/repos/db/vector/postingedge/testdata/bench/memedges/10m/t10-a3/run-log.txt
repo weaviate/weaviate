@@ -1,0 +1,12 @@
+built 2026-12-05 10:29:04 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m
+c2751f4b61 postingedge: a pass over the vectors that was found due is asked again once it has its turn: when an index comes to rest, Settle and the background loop may both find it due, and the one that waited for the other ran a second whole pass for nothing (layOutIf; layOut, which always starts, stays for the tests)
+== 2026-12-05 10:31:26 t10-a3 waits for a busy machine: 174.4 32893 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+== 2026-12-05 10:32:26 t10-a3: ram, n=0, profiles 1, cold 1, extra PE_NODUMP=1 PE_MEMSPLIT=1, expected 2.0-3.5 h
+time 2612, test 2617 (grow)
+10:57:38 sample of 2617 for 20 s
+== 2026-12-05 11:34:04 t10-a3 grow exit 1
+--- FAIL: TestHeal1MGrow (3685.75s)
+FAIL
+index: 15.30 GB
+disk: the index at most 14.25 GiB (15.30 GB), 3699 s into the run; the least free 75.69 GiB, 3699 s in (90 GiB at the start)
+== 2026-12-05 11:34:09 t10-a3 done
