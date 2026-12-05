@@ -12,6 +12,8 @@
 package alterschema
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,16 +81,25 @@ func testUpdateClassAfterDropVectorIndex() func(t *testing.T) {
 		})
 
 		t.Run("update class description after drop should not panic", func(t *testing.T) {
-			cls := helper.GetClass(t, className)
-			require.NotNil(t, cls)
+			// The drop's cleanup task removes the dropped entry and stays SWAPPING
+			// briefly after. Putting back a class read before that answers a
+			// retryable 422 ("still completing"), so read and update again.
+			assert.EventuallyWithT(t, func(collect *assert.CollectT) {
+				cls := helper.GetClass(t, className)
+				require.NotNil(collect, cls)
+				cls.Description = "updated description after dropping vector index"
 
-			cls.Description = "updated description after dropping vector index"
-
-			updateParams := clschema.NewSchemaObjectsUpdateParams().
-				WithClassName(className).
-				WithObjectClass(cls)
-			resp, err := helper.Client(t).Schema.SchemaObjectsUpdate(updateParams, nil)
-			helper.AssertRequestOk(t, resp, err, nil)
+				updateParams := clschema.NewSchemaObjectsUpdateParams().
+					WithClassName(className).
+					WithObjectClass(cls)
+				_, err := helper.Client(t).Schema.SchemaObjectsUpdate(updateParams, nil)
+				var unprocessable *clschema.SchemaObjectsUpdateUnprocessableEntity
+				if errors.As(err, &unprocessable) && stillCompleting(unprocessable.Payload) {
+					collect.Errorf("previous drop still completing: %v", err)
+					return
+				}
+				assert.NoError(collect, err)
+			}, 15*time.Second, 200*time.Millisecond)
 		})
 
 		t.Run("verify description updated", func(t *testing.T) {
@@ -104,4 +115,18 @@ func testUpdateClassAfterDropVectorIndex() func(t *testing.T) {
 			helper.AssertRequestOk(t, resp, err, nil)
 		})
 	}
+}
+
+// stillCompleting reports whether a 422 is the retryable refusal of an update
+// while a previous drop of a vector index on the class is still completing.
+func stillCompleting(payload *models.RestrictionViolationResponse) bool {
+	if payload == nil {
+		return false
+	}
+	for _, e := range payload.Error {
+		if e != nil && strings.Contains(e.Message, "is still completing") {
+			return true
+		}
+	}
+	return false
 }
