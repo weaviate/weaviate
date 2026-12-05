@@ -2617,6 +2617,47 @@ La regla del volcado (5 %, 60 s) no se toca.
 - **Dos medidas distintas llevan el nombre «µs por posting»,** y se dan las dos con su nombre: los 89.4 son reloj de las búsquedas de los inserts, con sus esperas; los 77.92 son CPU según el perfil. En macOS el perfil carga de más a las llamadas al sistema, como ya está anotado.
 - **Las lecturas del proceso desde disco,** al lado de las escrituras: b) las dio de 51.8 GB en la primera mitad y 1 235.9 GB en la segunda.
 
+Salió a las 10:32:26, según `run.log`: esperó un minuto a que bajara la CPU de la propia app de Claude (174 %).
+
+### La opción A del volcado: escrita, sin compilar (escrito a las 11:02, con `t10-a3` en marcha)
+
+**Dónde está:** la rama local `feat/posting-edge-edgelog`, desde byposting (`c2751f4b61`), en `pe-work/scratch/edgelog`.
+- **Los tests primero:** el commit `507718c8e2` lleva los tests y lo mínimo para que compilen (dos funciones que no hacen nada). Después de escribir el código he retocado los tests, así que ese commit se rehace con los tests finales antes de dar nada por verificado.
+- **El código está en el árbol, sin commit,** con copia en `pe-work/scratch/edgelog-wip-backup`. **No se ha compilado nada:** solo `gofmt`, que analiza la sintaxis.
+- **Ruido para `t10-a3`, mío:** crear el árbol de la rama escribió 6 350 ficheros hacia las 10:45, y desde entonces edito ficheros.
+
+**Lo que cambia frente a la propuesta de las 08:26,** al leer el código:
+1. **El registro no va dentro del fichero del diario.** El diario se vacía en cada sync, así que el registro es un fichero propio, `edges-<gen>.log`. Cada paso del diario le añade una trama con sus cambios **antes** de escribir su registro, y la meta de ese registro dice cuántos bytes del fichero son el índice. Da lo mismo que proponía: las listas y las filas de miembros de un lote entran juntas o no entran. El diario no crece el 28 % que dije: esos bytes van al fichero del registro.
+2. **Una arista inversa no es un hueco sustituido, como escribí:** entra en su sitio por distancia y sale la última. El cambio se sigue escribiendo en 13 B (destino, sitio, vecino y distancia), pero es relativo: aplicarlo dos veces estropea la lista. Por eso cada posting del punto de control lleva la longitud que tenía el registro cuando se leyó, y al abrir se salta lo que ese posting ya tenía.
+3. **Tres tipos de cambio:** la lista entera de un vector (5 B más 8 por arista: 98 B con 11.6 aristas), una arista que entra (13 B) y un vector que se va (5 B).
+
+**Cómo queda:**
+- **El punto de control** es un fichero propio, `edges-<gen>.ckpt`: se escribe con otro nombre, se sincroniza a disco, se renombra, y un paso del diario lo hace el del índice. Se lee posting a posting con el índice sujeto para lectura, 64 postings cada vez. Un punto de control empieza un segmento nuevo del registro; al acabar se borran el punto de control y el segmento anteriores.
+- **Mientras se escribe uno,** el vector que cambia de posting (un split o una fusión) vuelve a registrar su lista entera: su posting de destino puede estar ya escrito sin él.
+- **La regla:** cuando el registro desde el último punto de control iguala su tamaño, con un mínimo de 1 MB. Es la propuesta.
+- **Abrir:** leer el punto de control y aplicar el registro, en orden. **Nada se repara con búsquedas.** Si algo no está entero (una suma que falla, un fichero más corto de lo que dice la meta), no se confía en nada: se repara todo con la búsqueda del insert, como un índice sin volcado, y el registro empieza de nuevo.
+- **Cerrar** no escribe nada de las listas. Abrir tras un cierre ordenado aplica el registro desde el último punto de control.
+- **El volcado a filas de antes queda para el cambio a filas,** que entonces escribe todos los postings: ese coste pasa al cambio. Queda también tras un interruptor privado, para sus tests. **La regla del 5 % y los 60 s no se toca.**
+- **Un índice con el volcado de antes,** abierto con el registro, lee su volcado una vez y escribe su primer punto de control al abrir.
+
+**Los tests** (`persistent_edgelog_test.go` y `grow_edgelog_test.go`):
+1. matar el proceso sin flush ni cierre, con el punto de control en tres momentos; sigue, se mata otra vez y se cierra en orden;
+2. cerrar en orden y reabrir, dos veces: listas, distancias y respuestas idénticas, y ninguna fila de aristas en el almacén;
+3. un punto de control que no acaba, en cuatro puntos: a medio escribir, escrito sin su nombre, con nombre sin ser aún el del índice, y ya el del índice con los ficheros del anterior todavía ahí;
+4. un punto de control escrito junto a inserts, splits, borrados, fusiones y doc ids reutilizados, que ocurren entre dos de sus postings;
+5. morir dentro de un lote: con la trama en el registro y sin registro en el diario (el lote no ocurrió), y con el registro escrito (ocurrió entero);
+6. un índice con el volcado de antes abierto con el registro, y de vuelta;
+7. el cambio a filas con el registro;
+8. la codificación: los cambios, las tramas cortadas o con un byte cambiado, y el punto de control leído de vuelta.
+
+**Lo que no sé o no cubre** (*mío*):
+- **no ha compilado nunca:** espero errores de compilación y tests que fallen por los propios tests;
+- **tras matar el proceso, las respuestas pueden no ser idénticas aunque las listas lo sean:** un split desde el último flush deja marcado el grafo de centroides, y al abrir se construye de nuevo, como ya pasaba. Los tests de matar comparan siempre postings, listas y distancias, y las respuestas solo si el grafo no se reconstruyó. El de cierre ordenado compara siempre las respuestas;
+- el registro no se sincroniza a disco en cada lote, igual que el diario: protege de la muerte del proceso, no de la de la máquina. El punto de control sí se sincroniza;
+- los doc ids borrados se guardan en memoria (4 B cada uno) hasta un cambio a filas, para el volcado de ese cambio.
+
+**En el hueco tras `t10-a3`:** compilar; rehacer el commit de los tests y ver que fallan sin el código y pasan con él; el paquete con `-race` y los dos linters; y la medida a 1M.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
