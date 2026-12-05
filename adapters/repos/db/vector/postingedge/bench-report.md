@@ -2260,6 +2260,43 @@ En los dos casos se comparan los inserts por segundo con los de noviembre, con e
 
 Resultados en `testdata/bench/memedges/10m/t10-c-disk/`, con el informe del humo a 50k.
 
+### El arreglo de la pasada doble, y la corrida a) otra vez: salida (anotado a las 02:40)
+
+**El test rojo** (`e0e49777a4`, en la rama local `feat/posting-edge-byposting`):
+- **es una tabla con los dos órdenes:** el bucle de fondo espera a quien asienta el índice, y al revés;
+- **el test toma él mismo el turno de las pasadas:**
+  - deja que el segundo encuentre la pasada pendiente y se quede esperando ese turno;
+  - después hace la pasada del primero bajo los candados del índice.
+- **Sin el arreglo falla como en a):** el que esperaba hace una segunda pasada y el índice acaba en la generación 3, con `vectors-3.f32`.
+- **Un primer intento no servía.** Sujetaba la primera pasada en el gancho del espacio en disco, con `p.mu` tomada en lectura. Así el segundo se quedaba esperando el candado de escritura de `mergeRows` y no llegaba a mirar si tocaba. Lo corregí antes de aplicar el arreglo.
+
+**El arreglo** (`c2751f4b61`):
+- `maintain` pasa su regla a `layOutIf`, que la vuelve a mirar bajo `p.mu` una vez tiene el turno, y no empieza si la pasada ya no toca;
+- `layOut`, que siempre empieza, queda para los tests.
+
+**Comprobado:**
+- el test, en verde con `-race`;
+- el paquete entero con `-race`, en verde (196 s);
+- golangci, con 0 avisos;
+- el linter de goroutines.
+
+**Revisé las demás tareas de `maintain`:** la base, la lista de lejanos, la limpieza y el refresco ya vuelven a mirar bajo su propio candado. Solo la pasada no lo hacía.
+
+**d) sin tocar la base congelada:**
+- en su copia del arnés, `tenm/harness-base`, se para el bucle de fondo justo antes de `Settle`;
+- la carga no cambia: durante ella solo el bucle hace pasadas.
+
+**Los binarios nuevos y sus pruebas a 100k.** A 100k, la pasada en reposo toca en `Settle`, así que las pruebas recorren el camino que falló en a):
+- **a), `postingedge-mem10m-c2751f4b61.test`:** pasa entera. `Settle` hace la pasada y deja la generación 3, con 100 000 vectores dispuestos. Siguen el frío, B, el cambio a filas (0 de 1 000 respuestas cambian, ni ids ni distancias) y el frío en filas;
+- **d), `postingedge-base-heap10m.test`, con el arnés nuevo:** pasa. `Settle` hace la pasada en 0.7 s, también hasta la generación 3, y el frío funciona.
+
+**Salida de a) otra vez:**
+- **Sale a las 02:42** como `t10-a2`, con `run10m.sh t10-a2 ram postingedge-mem10m-c2751f4b61.test`.
+- **Calculo 3.5–4.2 h,** por la carga de 3.35 h de la primera vez. Acabaría entre las 6:15 y las 6:55.
+- **El disco:** quedan 94 GiB libres, frente a un pico de 69 GiB más 10.
+
+**Lo que queda pendiente del usuario:** si el arreglo se lleva también a las ramas de PR (m2, integration, backup y none-direct). A las ramas de Rodrigo no.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
