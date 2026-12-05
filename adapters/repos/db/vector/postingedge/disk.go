@@ -466,6 +466,12 @@ type fetchedSearch struct {
 	// index: the search of an insert for its edges has its own
 	// (efConstruction), next to the queries.
 	ef int
+	// live, when set, tells whether a posting the centroid graph returned is
+	// one of the index, and gone is told how many were not: an index that
+	// grows retires postings, and its graph may return one
+	// (centroidIndex.nearestLive).
+	live func(p uint64) bool
+	gone func(n int)
 }
 
 // run searches from the given entry postings. Without any it asks the
@@ -529,7 +535,15 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	if len(entryIDs) == 0 {
 		clock := time.Now()
 		var err error
-		entryIDs, err = st.centroids.nearest(ctx, query, entries)
+		if f.live != nil {
+			var gone int
+			entryIDs, gone, err = st.centroids.nearestLive(ctx, query, entries, f.live)
+			if gone > 0 && f.gone != nil {
+				f.gone(gone)
+			}
+		} else {
+			entryIDs, err = st.centroids.nearest(ctx, query, entries)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
