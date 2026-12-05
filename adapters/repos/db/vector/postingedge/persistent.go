@@ -699,6 +699,9 @@ func (p *Persistent) growOpen() growOpen {
 		// them.
 		heal:          p.cfg.blockHeal,
 		memPages:      p.cfg.memPages,
+		edgeLog:       !p.cfg.rowDump,
+		edgeLogHold:   p.cfg.edgeLogHold,
+		edgeLogCrash:  p.cfg.edgeLogCrash,
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,
@@ -867,6 +870,12 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
+	// The log of its lists, if it opened from it: what the repair below
+	// changes, if anything is left to repair, is logged (grow_edgelog.go).
+	if err := g.elogOpen(); err != nil {
+		_ = g.release(ctx)
+		return err
+	}
 	if g.mem != nil && g.mem.byPosting && base == nil {
 		// Laid out by posting it opened from its dump: what has no list it
 		// can trust is repaired with the search of the insert, before any
@@ -892,6 +901,13 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 		}).Infof("the index in memory opened from the dump of its lists: %d lists loaded, %d dropped, %d edges dropped, "+
 			"%d vectors repaired with the search of the insert", load.ListsLoaded, load.ListsDropped(),
 			load.EdgesNotLive+load.EdgesStale, load.Repaired)
+	}
+	// An index that keeps the log of its lists and has none yet, just built
+	// or opened from what it had before, starts it with its first checkpoint,
+	// before it takes an insert.
+	if err := g.elogStart(ctx); err != nil {
+		_ = g.release(ctx)
+		return errors.Wrap(err, "start the log of the lists")
 	}
 	if g.heal != nil {
 		// A query that hands over what it loaded tells the workers.

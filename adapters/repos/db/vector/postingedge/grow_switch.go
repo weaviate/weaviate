@@ -100,10 +100,21 @@ func (g *growIndex) becomeRows(rows growRowsAfterSwitch) error {
 	g.pending = make(map[uint32]*growPending)
 	g.pendingBudget, g.budgetRows = rows.pendingBudget, rows.budgetRows
 	g.edgeStore = growRows{g}
+	// The log of the lists ends here: the rows hold them, and the meta says
+	// so before its files go (grow_edgelog.go).
+	logged := g.elog != nil
+	_ = g.elogClose()
+	g.meta.EdgeLog = growEdgeLogMeta{}
 	// The lists in memory, their scan codes, the members and their places:
 	// nothing of the index points at them from here on.
 	g.mem, g.memBase = nil, false
-	return g.sync()
+	if err := g.sync(); err != nil {
+		return err
+	}
+	if logged {
+		g.elogForget()
+	}
+	return nil
 }
 
 // heapReleased is the heap of what an index in memory keeps of its lists

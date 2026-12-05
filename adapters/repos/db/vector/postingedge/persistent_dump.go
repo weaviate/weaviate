@@ -49,8 +49,11 @@ func (p *Persistent) dumpOnce(ctx context.Context, g *growIndex) error {
 func (p *Persistent) dumpNow(ctx context.Context) error {
 	p.mu.RLock()
 	g := p.dumpable()
+	logged := g != nil && g.elog != nil
 	p.mu.RUnlock()
-	if g == nil {
+	if g == nil || logged {
+		// Nothing to dump, or its lists are in their log and its
+		// checkpoints, on disk as they change (grow_edgelog.go).
 		return nil
 	}
 	return p.dumpOnce(ctx, g)
@@ -61,11 +64,17 @@ func (p *Persistent) dumpNow(ctx context.Context) error {
 func (p *Persistent) dumpCounts() (growDumpStats, growDumpLoad, bool) {
 	p.mu.RLock()
 	g := p.g
+	var logged growEdgeLogStats
+	if g != nil && g.elog != nil {
+		logged = g.elog.stats
+	}
 	p.mu.RUnlock()
 	if g == nil || g.mem == nil || !g.mem.byPosting {
 		return growDumpStats{}, growDumpLoad{}, false
 	}
-	return g.dumpStats(), g.dumpLoad, true
+	stats := g.dumpStats()
+	stats.Log = logged
+	return stats, g.dumpLoad, true
 }
 
 // startDump starts the goroutine that dumps the lists in the background,
@@ -76,6 +85,11 @@ func (p *Persistent) dumpCounts() (growDumpStats, growDumpLoad, bool) {
 func (p *Persistent) startDump(ctx context.Context) (wait func()) {
 	// The rule, with its defaults (PersistentConfig.validate).
 	every, share := p.cfg.dumpEvery, p.cfg.dumpShare
+	if !p.cfg.rowDump {
+		// The index keeps the log of its lists, and writes checkpoints in the
+		// background instead (persistent_edgelog.go).
+		return p.startCheckpoints(ctx)
+	}
 	done := make(chan struct{})
 	if every < 0 {
 		close(done)
@@ -147,6 +161,16 @@ func (p *Persistent) dumpsLists() bool {
 // rule that dumps only at close says seconds -1.
 func (p *Persistent) logDumpOn() {
 	if !p.dumpsLists() {
+		return
+	}
+	if !p.cfg.rowDump {
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_edge_log",
+			"class":  p.cfg.ClassName,
+			"shard":  p.cfg.ShardName,
+			"id":     p.cfg.ID,
+		}).Info("the posting-edge index keeps its edges in memory, and logs every change to them, with a checkpoint " +
+			"of the lists whenever the log since the last one is as long as it")
 		return
 	}
 	seconds := -1.0

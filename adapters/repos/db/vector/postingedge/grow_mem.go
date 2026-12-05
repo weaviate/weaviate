@@ -138,6 +138,10 @@ type memEdges struct {
 	// store, and the dump is not read again (growMeta.EdgesDumped).
 	fresh  []bool
 	freshN int
+	// log is the log of the changes to the lists, of an index that keeps one
+	// (grow_edgelog.go), nil otherwise: whoever changes a list tells it, with
+	// the lock of the index held for writing. Laid out by posting only.
+	log *edgeLog
 }
 
 // freshen marks every posting with a block dirty and waiting for its first
@@ -318,8 +322,15 @@ func (m *memEdges) setIn(p, docID uint32, edges []uint32, dists []float32) error
 	if b == nil {
 		return errors.Errorf("STOP: doc %d is not in the block of posting %d in memory", docID, p)
 	}
+	if m.log != nil {
+		old, oldDists := b.list(at)
+		m.log.changed(docID, old, oldDists, edges, dists)
+	}
 	b.setList(at, edges, dists)
 	m.touch(p)
+	if m.log != nil {
+		return m.log.loose()
+	}
 	return nil
 }
 
@@ -361,6 +372,10 @@ func (m *memEdges) clear(docID uint32) {
 		if b, at := m.where(docID); b != nil {
 			b.deg[at] = 0
 			clear(b.code(at, m.codeWords))
+			if m.log != nil {
+				m.log.gone(docID)
+				m.log.looseQuiet()
+			}
 		}
 		return
 	}
@@ -572,7 +587,22 @@ func (m *memEdges) splitMembers(from, p uint32, docIDs []uint64) error {
 	}
 	m.blocks[p] = b
 	m.touch(p)
-	return nil
+	return m.moved(b, 0)
+}
+
+// moved logs again the lists of the members of a block from a place on, which
+// just came into it from another posting, while a checkpoint is being
+// written (edgeLog.moving): the posting they came from, or the one they came
+// into, may be in the checkpoint already, without them.
+func (m *memEdges) moved(b *memBlock, from int) error {
+	if m.log == nil || !m.log.moving {
+		return nil
+	}
+	for i := from; i < b.len(); i++ {
+		edges, dists := b.list(i)
+		m.log.set(uint32(b.docIDs[i]), edges, dists)
+	}
+	return m.log.loose()
 }
 
 // moveMembers puts the given members of posting from last in those of
@@ -593,7 +623,8 @@ func (m *memEdges) moveMembers(from, to uint32, docIDs []uint64) error {
 		dst = &memBlock{}
 		m.blocks[to] = dst
 	}
-	dst.room(dst.len()+len(docIDs), m.codeWords)
+	first := dst.len()
+	dst.room(first+len(docIDs), m.codeWords)
 	for _, docID := range docIDs {
 		at, ok := src.find(uint32(docID), m.place)
 		if !ok {
@@ -605,7 +636,7 @@ func (m *memEdges) moveMembers(from, to uint32, docIDs []uint64) error {
 	m.blocks[from] = nil
 	m.touch(from)
 	m.touch(to)
-	return nil
+	return m.moved(dst, first)
 }
 
 // removeMember takes a doc out of the members of posting p, keeping the
@@ -1005,7 +1036,22 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	// Nothing waits for a row: the changes to the edges are the edges.
 	g.pendingBudget, g.budgetRows = 0, 0
 	g.mem, g.memBase = m, base != nil
+	// Whether it opens from the log of its lists and its last checkpoint
+	// (grow_edgelog.go). A log the index does not go on with, of an index
+	// opened to dump to its rows, or one that never had its first
+	// checkpoint, is no log: nothing would keep it up.
+	logged := byPosting && base == nil && g.elogWanted && g.meta.EdgeLog.Checkpoint > 0
+	if !logged && g.meta.EdgeLog != (growEdgeLogMeta{}) {
+		g.meta.EdgeLog = growEdgeLogMeta{}
+		if err := g.writeMeta(); err != nil {
+			return err
+		}
+		g.elogForget()
+	}
 	switch {
+	case logged:
+		// What the checkpoint and the log hold is the index.
+		return g.loadEdgeLog(side)
 	case !byPosting:
 		if g.meta.EdgesDumped {
 			// The lists the pages hold are not dumped: what was dumped before

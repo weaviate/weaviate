@@ -163,6 +163,9 @@ type growDumpStats struct {
 	ClosePostings int64         `json:"closePostings"`
 	CloseBytes    int64         `json:"closeBytes"`
 	CloseTime     time.Duration `json:"closeTimeNs"`
+	// Log is what an index that keeps the log of its lists wrote to it and
+	// to its checkpoints, in place of all the above (grow_edgelog.go).
+	Log growEdgeLogStats `json:"log"`
 }
 
 // growDumpLoad is what an index read of its dump when it opened, and what it
@@ -372,7 +375,9 @@ func (g *growIndex) dumpRound(ctx context.Context, hold func(func() error) error
 // dumpAtClose dumps every posting that is dirty, with the index held as the
 // close holds it. Only an index in memory laid out by posting dumps.
 func (g *growIndex) dumpAtClose(ctx context.Context) error {
-	if g.mem == nil || !g.mem.byPosting || g.dumpDists == nil {
+	if g.mem == nil || !g.mem.byPosting || g.dumpDists == nil || g.elog != nil {
+		// Not an index that dumps, or one whose lists are in their log
+		// (grow_edgelog.go).
 		return nil
 	}
 	g.dumpMu.Lock()
@@ -544,11 +549,18 @@ func (g *growIndex) repairLists(ctx context.Context) error {
 		if err := g.planBatch(ctx, plans[:len(docs)], docs, vectors, searchers); err != nil {
 			return errors.Wrap(err, "plan the repair")
 		}
-		for i, u := range docs {
-			if err := g.repairOne(plans[i], uint32(u), vectors[i]); err != nil {
-				return errors.Wrapf(err, "repair doc %d", u)
+		// With the log of the lists, what a batch of the repair changes of
+		// them is a step, with its frame (grow_edgelog.go).
+		if err := g.elogStep(func() error {
+			for i, u := range docs {
+				if err := g.repairOne(plans[i], uint32(u), vectors[i]); err != nil {
+					return errors.Wrapf(err, "repair doc %d", u)
+				}
+				load.Repaired++
 			}
-			load.Repaired++
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

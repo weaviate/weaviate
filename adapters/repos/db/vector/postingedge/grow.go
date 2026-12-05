@@ -233,6 +233,11 @@ type growMeta struct {
 	// be read again. An index in memory that heals by blocks, whose lists
 	// are not dumped, clears it when it opens.
 	EdgesDumped bool `json:"edgesDumped,omitempty"`
+	// EdgeLog is where the log of the lists of an index in memory laid out
+	// by posting stands, with its checkpoints (grow_edgelog.go): all zero for
+	// an index that keeps none. The rows of the store hold nothing of the
+	// lists of one that does, and EdgesDumped is false.
+	EdgeLog growEdgeLogMeta `json:"edgeLog,omitzero"`
 }
 
 // growIO counts reads or writes: how many, and their bytes.
@@ -492,6 +497,16 @@ type growIndex struct {
 	dump      growDumpStats
 	dumpLoad  growDumpLoad
 	dumpWhole atomic.Bool
+	// elog is the log of the lists of an index in memory laid out by posting
+	// that keeps one (grow_edgelog.go), nil otherwise. elogWanted tells that
+	// the index was opened to keep it, elogHold how many postings one of its
+	// checkpoints reads with the index held once, and elogCrash is of the
+	// tests. ckptMu is for one checkpoint at a time.
+	elog       *edgeLog
+	elogWanted bool
+	elogHold   int
+	elogCrash  func(point string, n int)
+	ckptMu     sync.Mutex
 	// edges is the bucket of the rows of edges, nil unless the edges are
 	// consolidated in a bucket of their own, and pending what waits of every
 	// posting. waiting is the bucket that holds what waits too, nil unless
@@ -995,6 +1010,14 @@ type growOpen struct {
 	// tests, which compare the two. An index that heals keeps the pages
 	// anyway (openMem).
 	memPages bool
+	// edgeLog has an index in memory laid out by posting keep the log of the
+	// changes to its lists, with checkpoints (grow_edgelog.go), where it
+	// otherwise dumps them to the rows of its store (grow_dump.go).
+	// edgeLogHold is how many postings a checkpoint reads with the index held
+	// once, edgeLogHold if 0, and edgeLogCrash is of the tests.
+	edgeLog      bool
+	edgeLogHold  int
+	edgeLogCrash func(point string, n int)
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -1494,6 +1517,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
 		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
+		elogWanted: opts.edgeLog, elogHold: opts.edgeLogHold, elogCrash: opts.edgeLogCrash,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
 		return nil, errors.Wrap(err, "parse the meta")
@@ -1824,6 +1848,11 @@ func growScan(bucket *lsmkv.Bucket, visit func(key, value []byte) error) error {
 // commit log of the centroid graph and the meta. The store logs its writes
 // as they come.
 func (g *growIndex) sync() error {
+	// What was logged of the lists with no step around it, if anything
+	// (grow_edgelog.go): the meta written below says how long the log is.
+	if err := g.elogFlush(); err != nil {
+		return err
+	}
 	if g.mem != nil && g.mem.byPosting {
 		// Whether the dump of the lists can be read again (grow_dump.go).
 		g.meta.EdgesDumped = g.dumpWhole.Load()
@@ -1903,6 +1932,7 @@ func (g *growIndex) release(ctx context.Context) error {
 			keep(file.Close())
 		}
 	}
+	keep(g.elogClose())
 	if g.journal != nil && g.journal.file != nil {
 		keep(g.journal.file.Close())
 	}

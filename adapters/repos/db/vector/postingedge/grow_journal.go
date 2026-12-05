@@ -656,6 +656,7 @@ func (g *growIndex) step(write func() error) error {
 	}
 	if err != nil {
 		j.reset()
+		g.elogDiscard()
 		return err
 	}
 	return g.endStep()
@@ -666,6 +667,13 @@ func (g *growIndex) step(write func() error) error {
 func (g *growIndex) endStep() error {
 	j := g.journal
 	defer j.reset()
+	// What the step changed of the lists in memory reaches their log first,
+	// and the meta of the record says how long the log is with it
+	// (grow_edgelog.go): a process that dies between the two leaves bytes the
+	// meta does not count.
+	if err := g.elogFlush(); err != nil {
+		return err
+	}
 	meta, err := json.Marshal(g.meta)
 	if err != nil {
 		return err
