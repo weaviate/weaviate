@@ -2773,7 +2773,7 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.t
 
 ### La repetición de la corrida sin volcado de fondo: salida (`t10-a4`; anotado a las 12:33, antes de lanzarla)
 
-- **Sale a las 12:34,** con `run10m.sh t10-a4 ram postingedge-mem10m-3979ceaaff-a3.test PE_NODUMP=1 PE_MEMSPLIT=1`. La hora exacta la da `run.log`.
+- **Sale a las 12:34,** con `run10m.sh t10-a4 ram postingedge-mem10m-3979ceaaff-a3.test PE_NODUMP=1 PE_MEMSPLIT=1`. La hora exacta la da `run.log`. *Corregido a las 12:45:* salió a las 12:44:18. El push de esta nota se quedó colgado en la red once minutos, y no la lancé hasta cortarlo.
 - **Qué cambia frente a `t10-a3`:** el índice es `3979ceaaff`, que es `c2751f4b61` más el test y el arreglo de arriba. No cambia nada mientras el grafo no devuelva un posting retirado. El muestreo guarda además cuántas veces lo devuelve.
 - **La prueba a 100k** (`smoke100k-a4`, invocación exacta) pasa: 0 rondas de volcado en la carga, 404 postings en el volcado del cierre, y 0 de 1 000 respuestas distintas al reabrir y tras el cambio a filas.
 - **El disco:** 89 GiB libres, frente a los 79 que exige el guion.
@@ -2783,7 +2783,7 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-a3/`: el muestreo (`memsplit.t
   - **la huella máxima, de 9 a 11 GB;**
   - **los µs por posting de la segunda mitad, de 79 a 85.** Si salen así, los 97.2 que dio la segunda mitad de b) eran en parte del volcado;
   - **el grafo devuelve algún posting retirado entre 0 y 3 veces** en toda la carga.
-- **Calculo de 3.0 a 3.6 h:** acabaría entre las 15:35 y las 16:10.
+- **Calculo de 3.0 a 3.6 h:** acabaría entre las 15:45 y las 16:20, con la salida corregida.
 - **Mientras corre** no se compila nada. Se escribe el test de HNSW, sin compilarlo.
 
 ### El CI de las ramas de PR tras subir el arreglo de la pasada doble (mirado a las 12:03)
