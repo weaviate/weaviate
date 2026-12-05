@@ -2233,6 +2233,33 @@ En los dos casos se comparan los inserts por segundo con los de noviembre, con e
 - **Calculo 1.2–2.3 h,** así que acabaría entre las 2:45 y las 3:50.
 - **El disco:** quedan 90 GiB libres, frente a un pico de 59 GiB más 10.
 
+### Corrida c) de 10M: HFresh con el conjunto mapeado (`t10-c-disk`, de 01:27:52 a 02:17:33; escrito a las 02:18)
+
+**Acabó bien, en 50 min**, por debajo de lo calculado (1.2–2.3 h). Nadie tocó la Mac: el ratón y el teclado estuvieron quietos toda la corrida.
+
+| | c), 10M × 768d, HFresh, 8 escritores de uno en uno | noviembre, 10M |
+|---|---|---|
+| hasta el último insert | 1 274.6 s: **7 845 inserts por segundo** | 2 247 s: 4 450 |
+| hasta las colas vacías | 1 869.3 s: **5 349 por segundo** (594.7 s tras el último insert) | 3 293 s: 3 036 |
+| CPU por vector | 1.43 ms | — |
+| GC | 376 s de CPU en la carga, un **3.7 %** de su CPU; 626 s en todo el proceso | no se midió |
+| heap del índice | **609.0 MB, 64 B por vector** (962.8 asentado menos 353.9 cerrado) | — |
+| huella máxima | 4.31 GB, sin el conjunto, que va mapeado fuera del heap | 57–61 GiB, con el conjunto en el heap |
+| disco | el índice llega a 60.4 GiB (64.8 GB) | 52.1 GB al acabar |
+| 0.95 | searchProbe 238: recall 0.9500, p50 240.2 ms, p99 274.9, 33 QPS con 8 hilos | 0.9503 con 256 postings |
+| 0.99 | no se alcanza, como se esperaba con rescoreLimit 350 | — |
+
+**La regla del usuario se cumple, pero la comparación tampoco vale tal cual:**
+- la regla mira si c) queda más de un 10 % por debajo de noviembre, y no: queda un **76 % por encima** en las dos cifras. El lector lo escribe como «dentro del 10 %» porque solo mira hacia abajo;
+- *mío:* una diferencia así no es del índice: es el mismo producto (`20e89f0873`), con la misma configuración. Lo más probable es que noviembre corriera frenado por la memoria: guardaba los 30.7 GB del conjunto en el heap, con una huella de 57–61 GiB y la swap en uso. A 1M el mismo arnés daba 7 174 por segundo, frente a 7 289 en noviembre;
+- **así que la cifra de HFresh a 10M es la de ahora,** y la de noviembre se quedaba corta.
+
+**Lo que no es comparable con a):**
+- HFresh escribe sus vectores exactos antes del reloj: 95.4 s, en la fase de objetos. Nosotros los escribimos dentro;
+- su latencia de 0.95, 240 ms, se midió con la caché de páginas repartida entre el fichero del conjunto mapeado (31 GB), los objetos (32 GB) y los postings. La de a) se medirá en su propio proceso, con otro reparto. No es una medida en frío ni en caliente limpia, y no la uso para comparar.
+
+Resultados en `testdata/bench/memedges/10m/t10-c-disk/`, con el informe del humo a 50k.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

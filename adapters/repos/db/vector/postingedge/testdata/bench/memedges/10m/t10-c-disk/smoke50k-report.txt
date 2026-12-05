@@ -1,0 +1,37 @@
+== smoke50k-cdisk: hfresh
+   built 2026-12-05 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+   20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+  vectors 50000, callers 8 x batch 1, efConstruction -; inserts a second 17529.1, settled 5.4 s (2.6 s after the last insert), CPU a vector 0.70 ms
+  heap: settled 362.8 MB, closed 350.2 MB, its store let go too 350.2 MB (close 0.01 s): the index 12.6 MB, 264 B a vector (collected: True); with its store (collected: True) 12.6 MB. The train set is mapped from the dataset, outside the heap and the footprint (0.15 GB of vectors); the harness holds its slice headers, 228.9 MB, in both heaps
+  the train set: a read-only mapping of the dataset, read on demand (healTrainMapped); read in order before the clock in 5.9 s
+  footprint: lifetime peak 1.70 GB (rusage of the process at its end: 1.70 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB  GC CPU s   GC %    GCs
+    read                 0.0       6.1        5.4   0.89     0.45         0.45       0.2    3.5      5
+    objects              6.1       0.6        0.7   1.15     0.65         0.65       0.0    0.0      0
+    ingest               6.7       2.9       20.7   7.16     0.92         0.92       0.9    4.5     19
+    settle               9.6       2.6       14.4   5.64     1.00         1.00       0.5    3.3     10
+    afterSettled        12.2       0.2        0.1   0.95     1.00         1.00       0.1   60.7      2
+    during              12.3       0.0        0.0   1.00     0.98         1.00       0.0    0.0      0
+    points              12.3      24.5      200.7   8.19     1.70         1.70      20.6   10.3    388
+    close               36.8       0.0        0.2   4.86     1.60         1.70       0.2   96.6      4
+    finish              36.8       0.0        0.0   0.99     1.53         1.70       0.0    0.0      0
+    the GC of the whole process (runtime/metrics, an estimate of the runtime): 22.4 s of CPU in 429 collections
+  gctrace: 429 collections, 22.8 s of GC CPU (20.1 s without the idle mark, 0.7 s of it mark assist by the goroutines that allocate); the live heap after the last 350 MB, goal 700 MB
+    read                6 collections,      0.2 s of GC CPU (3.5 % of the CPU of the phase),      0.1 s without the idle mark
+    ingest             19 collections,      0.9 s of GC CPU (4.5 % of the CPU of the phase),      0.6 s without the idle mark
+    settle             10 collections,      0.5 s of GC CPU (3.3 % of the CPU of the phase),      0.3 s without the idle mark
+    afterSettled        1 collections,      0.0 s of GC CPU (31.5 % of the CPU of the phase),      0.0 s without the idle mark
+    points            389 collections,     21.0 s of GC CPU (10.5 % of the CPU of the phase),     19.0 s without the idle mark
+    close               2 collections,      0.1 s of GC CPU (52.6 % of the CPU of the phase),      0.0 s without the idle mark
+    finish              2 collections,      0.1 s of GC CPU (15580.2 % of the CPU of the phase),      0.0 s without the idle mark
+  points by searchProbe (the truth over the vectors in, 8 threads, budget 8, 25 s):
+    0.95   searchProbe 20: recall 0.9519, loads -, rescored - (- ms), p50 1.70 ms, p99 4.74, 4325 qps
+    0.99   searchProbe 0: recall 0.0000, loads -, rescored - (- ms), p50 0.00 ms, p99 0.00, 0 qps
+  extrapolation to 10M x 768d (from 50,000 x 768d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    the index (no split)                            12.6       263.9    1.000      2.639  by vector at the same width: the centroids of its graph halve at 768d
+    the index at 10M x 768d                                                       2.639
+      against HNSW at 10M: 4.800 GB, x0.55
+      against HFresh at 10M: 0.415 GB, x6.36
+
+disk: the index at most 0.21 GiB (0.23 GB), 20 s into the run; the least free 89.90 GiB, 20 s in (90 GiB at the start)

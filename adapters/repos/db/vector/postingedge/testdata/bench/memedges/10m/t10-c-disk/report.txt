@@ -1,0 +1,38 @@
+== t10-c-disk: hfresh
+   built 2026-12-05 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+   20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+  vectors 10000000, callers 8 x batch 1, efConstruction -; inserts a second 7845.5, settled 1869.3 s (594.7 s after the last insert), CPU a vector 1.43 ms
+  heap: settled 962.8 MB, closed 353.9 MB, its store let go too 353.9 MB (close 0.08 s): the index 609.0 MB, 64 B a vector (collected: True); with its store (collected: True) 609.0 MB. The train set is mapped from the dataset, outside the heap and the footprint (30.72 GB of vectors); the harness holds its slice headers, 228.9 MB, in both heaps
+  the train set: a read-only mapping of the dataset, read on demand (healTrainMapped); read in order before the clock in 4.1 s
+  footprint: lifetime peak 4.31 GB (rusage of the process at its end: 4.31 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB  GC CPU s   GC %    GCs
+    read                 0.0       4.4        4.5   1.02     0.45         0.45       0.2    3.8      5
+    objects              4.4      95.4      147.5   1.55     1.38         1.38       7.7    5.3     72
+    ingest              99.8    1275.1    10255.0   8.04     2.67         2.67     376.2    3.7   2639
+    settle            1374.8     594.3     4086.0   6.88     3.15         3.16      94.9    2.3    492
+    afterSettled      1969.1       0.6        1.1   2.02     2.50         3.16       0.7   60.2      3
+    during            1969.7       0.2        0.2   1.06     2.43         3.16       0.0    0.0      0
+    points            1969.8     999.2     8042.1   8.05     4.31         4.31     141.1    1.8    799
+    close             2969.0       0.2        0.5   2.96     3.44         4.31       0.4   71.8      4
+    finish            2969.2       0.0        0.0   1.05     3.36         4.31       0.0    0.0      0
+    the GC of the whole process (runtime/metrics, an estimate of the runtime): 621.2 s of CPU in 4015 collections
+  gctrace: 4015 collections, 626.4 s of GC CPU (434.0 s without the idle mark, 10.7 s of it mark assist by the goroutines that allocate); the live heap after the last 353 MB, goal 708 MB
+    read                6 collections,      0.2 s of GC CPU (3.9 % of the CPU of the phase),      0.1 s without the idle mark
+    objects            72 collections,      7.7 s of GC CPU (5.2 % of the CPU of the phase),      3.0 s without the idle mark
+    ingest           2639 collections,    380.0 s of GC CPU (3.7 % of the CPU of the phase),    233.6 s without the idle mark
+    settle            492 collections,     95.4 s of GC CPU (2.3 % of the CPU of the phase),     61.4 s without the idle mark
+    afterSettled        3 collections,      0.7 s of GC CPU (59.9 % of the CPU of the phase),      0.2 s without the idle mark
+    points            799 collections,    142.1 s of GC CPU (1.8 % of the CPU of the phase),    135.6 s without the idle mark
+    close               4 collections,      0.4 s of GC CPU (71.2 % of the CPU of the phase),      0.1 s without the idle mark
+  against November's 10M: to the last insert 7,845/s against 4,450 (+76.3 %), to the queues empty 5,349/s against 3,036 (+76.2 %): both within 10 %, the comparison stands
+  points by searchProbe (the neighbours the dataset ships, 8 threads, budget 8, 999 s):
+    0.95   searchProbe 238: recall 0.9500, loads -, rescored - (- ms), p50 240.24 ms, p99 274.93, 33 qps
+    0.99   searchProbe 0: recall 0.0000, loads -, rescored - (- ms), p50 0.00 ms, p99 0.00, 0 qps
+  extrapolation to 10M x 768d (from 10,000,000 x 768d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    the index (no split)                           609.0        63.9    1.000      0.639  by vector at the same width: the centroids of its graph halve at 768d
+    the index at 10M x 768d                                                       0.639
+      against HNSW at 10M: 4.800 GB, x0.13
+      against HFresh at 10M: 0.415 GB, x1.54
+
+disk: the index at most 60.37 GiB (64.83 GB), 1945 s into the run; the least free 30.10 GiB, 1764 s in (90 GiB at the start)
