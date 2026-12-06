@@ -5299,7 +5299,7 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 
 **Acabó bien y la medida vale.** 10 000 000 vectores; **0 de 1 000 respuestas distintas al reabrir,** y **0 ids y 0 distancias distintas tras el cambio a filas;** las 10 000 000 de listas cargadas, ninguna descartada y ningún vector reparado; respuestas fantasma, 0. El índice se borró al acabar. Nadie tocó el teclado ni el ratón (288 muestras; la menor inactividad, 192 903 s).
 
-**Ruido, mío,** sin compilar ni correr tests: de 19:30 a 19:55, con la carga entre el 76 y el 93 %, lecturas de código y de informes, ediciones de texto (el informe, y los tests y el arreglo del meta, escritos sin compilar), `gofmt` varias veces sobre el paquete de la rama candidata, lecturas de los JSON archivados del punto 4, un commit con su push a las 19:54 y la nota de memoria. Los dos subagentes del punto 6 dicen que esperaron sin compilar. El último millón tarda un 13 % más que el anterior, como en `t10-e` (15 %) y en `t10-h` (15 %), que no tuvieron ese ruido.
+**Ruido, mío,** sin compilar ni correr tests: de 19:30 a 19:55, con la carga entre el 76 y el 93 %, lecturas de código y de informes, ediciones de texto (el informe, y los tests y el arreglo del meta, escritos sin compilar), `gofmt` varias veces sobre el paquete de la rama candidata, lecturas de los JSON archivados del punto 4, un commit con su push a las 19:54 y la nota de memoria. Los dos subagentes del punto 6 dicen que esperaron sin compilar, con una excepción que cuenta el del pánico en su informe: hacia las 18:00, justo al subir la marca de la corrida, corrió un test suelto de unos 10 s. Cae, como mucho, en los primeros segundos de la carga. El último millón tarda un 13 % más que el anterior, como en `t10-e` (15 %) y en `t10-h` (15 %), que no tuvieron ese ruido.
 
 **Frente a lo pre-registrado** (17:52), hasta el último insert:
 
@@ -5415,6 +5415,52 @@ De las dieciocho filas, dos quedan fuera, las dos por poco: las cargas a 0.95 (0
 **Lo que no es comparable:** lo del pre-registro (otro binario que `t10-e`, que llevaba el muestreador de ficheros; frente a `t10-g` cambian a) y el arreglo del giro, y frente a `t10-h`, el límite al construir y el arreglo; es una tirada).
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-i/`: como `t10-h`.
+
+### La durabilidad del meta alrededor del cambio a filas: los tests corridos y el arreglo (punto 3 de las 19:28; corridos de 20:33 a 20:43, con `t10-i` acabada; escrito a las 20:44)
+
+**Sin el arreglo y con él** (rama candidata; cada test con `-race`):
+
+| caso | sin el arreglo | con el arreglo |
+|---|---|---|
+| a) el meta de antes (RAM) y el registro borrado, dos variantes | **rojo:** abre con otras listas, reconstruidas con una búsqueda por vector, sin decirlo antes | verde: abre en RAM con las mismas listas y respuestas, ninguna reparada, y vuelve a llevar su registro |
+| el meta de antes y el registro aún ahí, dos variantes | verde | verde |
+| b) el meta vacío, cortado por la mitad o lleno de ceros, con el registro y sin él (seis) | verde: se niega nombrando el meta, ningún fichero cambia, y con su meta devuelto abre como era | verde |
+| el meta de después, con el registro y sin él | verde | verde |
+| un índice en RAM que pierde el registro, o su punto de control, sin listas volcadas (tres) | **rojo:** reconstruye todas las listas y sólo lo dice al acabar | verde: lo avisa antes de empezar, con cuántos vectores y por qué |
+| un cambio a filas que se para después de escribir el meta que dice que las filas tienen las listas | **rojo:** el meta lo sigue diciendo mientras las listas cambian sólo en el registro | verde: el meta lo desdice, y si además pierde el registro reconstruye con aviso en vez de leer filas viejas |
+| el orden: el meta de filas sincronizado antes de borrar el registro, con el índice suelto (tres) | no hay con qué probarlo | verde; con el borrado puesto antes de la sincronización, falla |
+| **sin meta** (tres) | **rojo:** abre vacío: 0 de 460 vectores, y de 21 a 24 ficheros no queda ninguno | **rojo, sin arreglar: escalado, abajo** |
+
+Lo esperado por la lectura se cumplió en todos los casos.
+
+**El arreglo** (rama candidata, local, sin subir: los tests rojos en `f3529b27ea`, el arreglo con el test del orden en `ac906f5986`, y el test rojo del índice sin meta, aparte y el último, en `43276f4a4f`):
+
+1. **El cambio a filas, en este orden:**
+   - antes de que ningún meta diga que las filas tienen las listas, las filas del volcado final se vuelcan a sus segmentos, que el almacén sincroniza;
+   - el giro, como estaba (0.89 ms en `t10-i`);
+   - después del giro y **con el índice suelto,** se sincroniza el meta de filas, su fichero y su directorio, y sólo entonces se borran los ficheros del registro;
+   - si la sincronización falla, los ficheros se quedan y se avisa; el índice en filas los borra al reabrir.
+2. **La apertura:** si el registro no está entero y el meta dice que las filas tienen todas las listas, las lee de las filas, sin reparar nada, y arranca el registro otra vez. Es el caso a).
+3. **Un cambio que se para** después de escribir ese meta lo desdice, en memoria y en disco, antes de que cambie ninguna lista.
+4. **Un aviso de nivel warning antes de reconstruir todas las listas,** con cuántos vectores y la razón. Vale para cualquier apertura que vaya a hacerlo, no sólo tras el cambio.
+5. **El error de un meta que no se puede leer** dice su ruta, su tamaño y que no se abre ni se cambia nada.
+
+**Lo que cuesta:** el giro no cambia: las dos sincronizaciones van después y con el índice suelto. El volcado a segmentos de antes del giro es el que `t10-i` hace justo después del cambio: 0.19 s para 29.1 MB. Ni eso ni las sincronizaciones están medidos dentro del cambio a 10M; quedan en sus contadores (`flushNs`, `metaSyncNs`) para la próxima corrida.
+
+**El paquete entero,** con `-race` y el arreglo (de 20:39:02 a 20:43:26, 252.0 s, con los dos subagentes del punto 6 corriendo sus tests a la vez): pasa todo menos el test fijado del índice sin meta, sus tres casos; ninguna carrera. Los seis tests del meta y del giro pasan además tres veces seguidas con `-race`. Los dos linters, limpios.
+
+**Escalado al usuario: un índice sin `meta.json` se descarta entero y en silencio.**
+- **Confirmado corriendo:** con el meta borrado y todo lo demás en su sitio, el índice abre vacío y ha borrado su directorio y sus buckets (`discardBase`). Test rojo fijado: `TestPersistentOpenWithItsMetaGoneRemovesNothing`, en filas y en RAM.
+- **Cuándo puede pasar:** no en el cambio a filas (el meta se sustituye con un cambio de nombre, y nunca se queda sin nombre). Sí con el primer meta de un índice: la base se da por hecha y los vectores apartados se borran sin que ese meta esté sincronizado; si la máquina se cae ahí puede quedarse sin los dos. Y si alguien o algo borra el fichero.
+- **No es sólo de la rama candidata:** `m2`, la rama del PR, trata igual un índice sin meta y tampoco sincroniza el meta al escribirlo (leído en `e1325fab8f`; allí no he corrido el test).
+- **Por qué no lo arreglo sin preguntar:** «sin meta, sin nada apartado y con ficheros del índice» es también lo que deja un borrado del índice (`Drop`) a medias, que hoy reabre como índice nuevo y así debe seguir. Distinguirlos pide una marca que `Drop` no deja.
+- **Lo que propongo:** que `Drop` cambie primero el nombre del directorio (la marca) y la apertura acabe ese borrado si la encuentra; con eso, la apertura se niega cuando no hay meta, no hay nada apartado y quedan ficheros o buckets del índice. Y sincronizar el primer meta antes de soltar lo apartado.
+
+**Otros dos sitios con el mismo hueco, leídos y sin test propio:**
+- **Tras cada punto de control se borran el punto de control y el tramo de registro anteriores** sin que el registro del diario que nombra los nuevos esté sincronizado. Si la máquina se cae en esa ventana, el meta que quede nombra ficheros borrados y el índice reconstruye todas las listas al abrir; desde hoy, avisándolo. Dos salidas, sin decidir: conservar una generación más (*mío, sin medir:* del orden de un 60 % más sobre los 1.0–1.2 GB que ocupan el punto de control y el registro a 10M), o sincronizar el diario antes de barrer.
+- **Cada flush escribe el meta y vacía el diario** sin sincronizar ninguno; una caída puede dejar el meta viejo con el diario ya vacío. Sincronizar en cada flush no es opción: un shard hace flush tras cada petición que escribe.
+
+**Un detalle del almacén que salió al paso:** tras un cambio que se para y otro que acaba, un posting retirado entre los dos puede conservar su fila de aristas en un segmento, porque el almacén deja fuera de un flush lo que se escribe de un posting retirado, la marca de borrado incluida (`skipKey`). Nadie lee esa fila y una compactación la quita. Sólo lo ve la comprobación estricta de los tests.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
