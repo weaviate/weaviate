@@ -4433,6 +4433,14 @@ Lo que dejó, en `testdata/bench/memedges/exp/wd/`: por brazo, el informe, `resu
 
 **Lo que calculo que dura:** de 2.5 a 2.9 h: la carga, de 2.2 a 2.4 h, y después el asentado, los puntos dos veces, reabrir y el cambio a filas, unos 20 min.
 
+### b) a 10M con M = 64 (`t10-g`): la prueba en pequeño y la salida (anotado a las 11:21, antes de lanzarla)
+
+- **La prueba en pequeño pasa** (`smoke100k-g`, 100 000 vectores, la invocación exacta, de 11:20:04 a 11:21:26): el índice abre con su límite de 64 fuentes; 0 de 1 000 respuestas cambian al reabrir, y 0 ids y 0 distancias tras el cambio a filas; sin respuestas fantasma. Deja lo que la lectura necesita: las líneas del muestreo, las cuentas de 1 000 planes (53.3 fuentes por posting cargado) y los puntos repetidos sin límite en las consultas. Sus cifras no son medidas.
+- **El disco:** 87 GiB libres, y hacen falta 79. No hay otro índice de 10M, y el de la prueba se borró. No hace falta borrar la caché de Go.
+- **Sale en cuanto suba esta nota:** `bash run10m.sh t10-g ram postingedge-mem-exp-da22a6019c-c.test PE_MEMSPLIT=1 PE_SOURCES=64 PE_PLAN_COUNTS=1000 PE_POINTS_ALL_SOURCES=1`. La hora exacta la da su `run.log`.
+- **Calculo de 2.5 a 2.9 h:** acabaría entre las 13:55 y las 14:20.
+- **Mientras corre** no se compila ni se cronometra nada más.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
