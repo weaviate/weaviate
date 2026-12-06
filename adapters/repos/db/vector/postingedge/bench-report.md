@@ -3694,6 +3694,72 @@ Rama `local/pe-insert-search-experiments`, desde `4add518085`, sin subir.
 - **Es un defecto del test, no del producto:** el código del índice lee y cambia esos datos siempre bajo su cerrojo.
 - **Dónde más está** (comprobado en `origin`): el mismo ayudante, sin ese cerrojo, y el mismo test están en la rama `feat/posting-edge-heal-consolidated` (`3446c2e9ad`), la que usa Rodrigo, que no toco. Allí el mismo test puede fallar una vez de cada cuarenta con `-race`. El arreglo se puede llevar con un `cherry-pick` cuando el usuario lo diga. Las ramas de PR (m2, integration, backup, none-direct) no tienen el sanado por bloques ni ese ayudante.
 
+### Lo que escribe una carga de 1M, contado por fichero (`m1m-edgelog-count`, de 01:12:48 a 01:22:37; escrito a las 01:28)
+
+La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mismo binario (`4add518085`), con el muestreador al lado. Corrió sola. Archivo: `testdata/bench/memedges/edgelog/m1m-edgelog-count/`.
+
+**Reproduce a `m1m-edgelog2`:** el proceso escribe 14.688 GB hasta el último insert (14.704 entonces), 14 988 B por vector, con 3 pasadas y 849 440 vectores reescritos (849 800). Nadie tocó el teclado ni el ratón (20 muestras; la menor inactividad, 132 234 s); mientras corría hice un commit y una subida del informe.
+
+**Las pasadas de disposición, una por una** (el tamaño final de cada generación del fichero de vectores es lo que reescribe la pasada siguiente):
+
+| pasada | vectores que reescribe | escribe |
+|---|---:|---:|
+| 1.ª, a los 40 560 vectores | 40 560 | 0.249 GB |
+| 2.ª, a los 161 920 | 161 920 | 0.995 GB |
+| 3.ª, a los 646 800 | 646 800 | 3.974 GB |
+| las tres | 849 280 | **5.218 GB, 5 325 B por vector** |
+
+- Cada una llega al cuádruple de la anterior, que es la regla, más lo que entra mientras dura.
+- La cuarta generación acaba con los 990 000 vectores (6.083 GB): son los 6.082 GB que se escriben una vez, con los 10 000 de la base.
+
+**Todo lo que crecen los ficheros del índice hasta el último insert, por clase:**
+
+| | GB | B por vector |
+|---|---:|---:|
+| vectores exactos, las cuatro generaciones | 11.301 | 11 532 |
+| el almacén (lsmkv), todo | 3.672 | 3 747 |
+| — su WAL | 0.791 | 807 |
+| — segmentos que salen de una memtable | 1.641 | 1 675 |
+| — segmentos que escribe una compactación | 1.222 | 1 247 |
+| — filtros y metadatos de segmento | 0.018 | 18 |
+| diario del índice (su contador; el muestreador ve 0.440, porque el fichero se trunca y se reescribe) | 0.892 | 910 |
+| puntos de control del registro de listas | 0.144 | 147 |
+| registro de listas | 0.134 | 137 |
+| centroides, meta y tablas del índice | 0.058 | 59 |
+| tablas de posiciones de los vectores | 0.020 | 20 |
+| registro del grafo de centroides | 0.006 | 6 |
+| **suma** | **16.248** | 16 580 |
+| **escrito por el proceso según el sistema** | **14.688** | 14 988 |
+
+- **La suma es 1.56 GB mayor que lo que el sistema dice que el proceso escribió.** *Mío:* el contador del sistema cuenta lo que llega al disco, y lo que crece un fichero que se borra o se trunca antes de volcarse no llega; el WAL de un bucket, que se borra al volcar su memtable, y el diario, que se vacía en cada flush, son los candidatos. No lo he separado.
+- **El almacén por bucket:**
+
+| bucket | WAL | de memtable | de compactación | todo |
+|---|---:|---:|---:|---:|
+| filas de miembros (`postings`) | 554.3 MB | 1 087.5 MB | 837.0 MB | **2 479.0 MB** |
+| códigos de ruta (`routing`) | 97.0 MB | 303.2 MB | 183.3 MB | 590.3 MB |
+| mapa de doc id a posting (`map`) | 75.5 MB | 166.8 MB | 198.0 MB | 451.0 MB |
+| vectores apartados antes de la base (`staging`) | 51.2 MB | 55.8 MB | 0 | 107.0 MB |
+| códigos de los centroides | 12.9 MB | 28.0 MB | 4.2 MB | 45.1 MB |
+
+**Lo que respondía la orden** (punto 5: si los 7.7 KB por vector sin atribuir eran las pasadas y el WAL):
+- **Las pasadas, sí: 5 325 B por vector,** el 69 %, como salió de los archivos.
+- **El WAL, no:** crece 807 B por vector. El almacén entero crece 3 747, y **de eso el WAL es el 22 %, los segmentos de memtable el 45 % y las compactaciones el 33 %.** Dos tercios son de las filas de miembros.
+- **Frente a lo que esperaba:**
+
+| | esperaba | sale |
+|---|---|---|
+| WAL | 0.65–0.80 GB | 0.791 GB, dentro |
+| segmentos de memtable | 0.5–0.7 GB | **1.641 GB, fuera: 2.3 veces el máximo** |
+| compactaciones | 0.6–1.0 GB | 1.222 GB, fuera por arriba |
+| registro del grafo | menos de 0.1 GB | 0.006 GB, dentro |
+| las tres pasadas | 40 000, 160 000 y unos 649 000 vectores | 40 560, 161 920 y 646 800 |
+
+- **Lo que no sabía:** un segmento que sale de una memtable ocupa el doble que el WAL de los mismos datos (1 087.5 frente a 554.3 MB en las filas de miembros). El índice entrega al almacén unos 0.29 GB de miembros nuevos (208 B de fila, 72 de código de ruta y 4 de mapa por vector) y el resto son las filas que reescriben los splits.
+- **Lo que no ve el muestreador:** un fichero creado y borrado entre dos muestras de 0.2 s, y lo que se escribe encima de un fichero que no crece. Por eso el diario va por su contador.
+
+**Qué dice de 10M** (*mío*): allí lo que queda sin atribuir es la mitad de lo escrito (47.7 de 95.2 GB) y crece con el tamaño. Con este reparto, lo que crece son las compactaciones de las filas de miembros. El muestreador puede ir al lado de `t10-e` sin tocar el arnés: solo lee nombres y tamaños; **lo pongo, con una muestra cada 2 s** (a 10M hay muchos más ficheros), y lo digo en la salida de la corrida.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
