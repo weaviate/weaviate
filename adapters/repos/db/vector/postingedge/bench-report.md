@@ -5535,7 +5535,7 @@ Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, 
 
 **Una decisión que queda para el usuario:** posting-edge recibe los ajustes por petición y **no los usa.** HNSW respeta el `ef` por petición y HFresh el `searchProbe`; para posting-edge lo natural sería el `ef`. Lo dejo ignorado: respetarlo es una función nueva, con su test, y no una fusión.
 
-**Lo que no he hecho:** los linters sobre el árbol fusionado, ni las otras tres ramas.
+**Los linters sobre el árbol fusionado** (anotado a las 21:42): limpios los dos en el paquete. **Lo que no he hecho:** las otras tres ramas.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
