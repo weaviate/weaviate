@@ -14,6 +14,8 @@ package postingedge
 import (
 	"context"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -69,6 +71,130 @@ type insertBatches struct {
 	// splits (Persistent.prefetchSplits), nil for none, before the batch takes
 	// the index: for the tests, which may take vectors out of them.
 	onPrefetch func(vectors map[uint64][]float32)
+	// clocks, if set, adds up where the time of the callers goes
+	// (batchClocks): an experiment, nil unless the config asks for them.
+	clocks *batchClocks
+}
+
+// batchPhase is what the batches are doing: gathering the plans of the one
+// that comes, waiting for the searches that run to end before one is
+// applied, or applying one.
+type batchPhase int
+
+const (
+	batchGathers batchPhase = iota
+	batchDrains
+	batchApplies
+	batchPhases
+)
+
+// batchClocks adds up where the time of the callers of the batches goes
+// (bench-report.md of feat/posting-edge-index, "El coste por posting": where
+// the callers wait the part of their clock that is not their search). An
+// experiment: an index has them only if its config asks for them
+// (PersistentConfig.batchClocks). All but plans is read and written with the
+// lock of the batches held.
+type batchClocks struct {
+	// at is when the waits below were last added up, since when the batches
+	// are in their phase, and phase that phase.
+	at, since time.Time
+	phase     batchPhase
+	// entering counts the callers that wait to start the searches of a
+	// window, and leaving those that wait for the plans they left to be
+	// applied.
+	entering, leaving int
+	// enterWait and appliedWait are what those callers waited, in
+	// nanoseconds of caller, by the phase the batches were in meanwhile.
+	enterWait, appliedWait [batchPhases]int64
+	// phaseTime is how long the batches were in each phase: draining is the
+	// wait of whoever applies a batch for the searches that run, and
+	// applying the writes of the batches, with the wait for the index.
+	phaseTime [batchPhases]int64
+	// plans is the searches of the windows, with their wait for the index
+	// for reading, in nanoseconds of caller: several run at once.
+	plans atomic.Int64
+	// windows counts the windows searched, and batches the batches applied.
+	windows, batches int64
+}
+
+// tick adds what the callers that wait have waited since the last time to
+// the phase the batches were in. The caller holds the lock of the batches.
+func (c *batchClocks) tick(now time.Time) {
+	passed := int64(now.Sub(c.at))
+	c.enterWait[c.phase] += int64(c.entering) * passed
+	c.appliedWait[c.phase] += int64(c.leaving) * passed
+	c.at = now
+}
+
+// enter and leave count a caller in, or out, of those that wait to start a
+// window and of those that wait for their plans to be applied. turn has the
+// batches change phase. None does anything without clocks. The caller holds
+// the lock of the batches.
+func (c *batchClocks) enter(callers int) {
+	if c == nil {
+		return
+	}
+	c.tick(time.Now())
+	c.entering += callers
+}
+
+func (c *batchClocks) leave(callers int) {
+	if c == nil {
+		return
+	}
+	c.tick(time.Now())
+	c.leaving += callers
+}
+
+func (c *batchClocks) turn(phase batchPhase) {
+	if c == nil {
+		return
+	}
+	now := time.Now()
+	c.tick(now)
+	c.phaseTime[c.phase] += int64(now.Sub(c.since))
+	if c.phase == batchApplies {
+		c.batches++
+	}
+	c.phase, c.since = phase, now
+}
+
+// batchClockTotals is what the clocks of the batches add up to.
+type batchClockTotals struct {
+	// PlansNs is the searches of the windows, in nanoseconds of caller.
+	PlansNs int64 `json:"plansNs"`
+	// EnterWaitNs is the wait of the callers to start a window, and
+	// AppliedWaitNs their wait for the plans they left to be applied, in
+	// nanoseconds of caller, by what the batches were doing: gathering,
+	// waiting for the searches that run, applying.
+	EnterWaitNs   [batchPhases]int64 `json:"enterWaitNs"`
+	AppliedWaitNs [batchPhases]int64 `json:"appliedWaitNs"`
+	// PhaseNs is how long the batches were gathering, waiting for the
+	// searches that run and applying: the last two are of whoever applies.
+	PhaseNs [batchPhases]int64 `json:"phaseNs"`
+	Windows int64              `json:"windows"`
+	Batches int64              `json:"batches"`
+}
+
+// batchClockTotals returns what the clocks of the batches add up to so far,
+// and false if the index has none.
+func (p *Persistent) batchClockTotals() (batchClockTotals, bool) {
+	b := &p.batches
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.clocks
+	if c == nil {
+		return batchClockTotals{}, false
+	}
+	now := time.Now()
+	c.tick(now)
+	totals := batchClockTotals{
+		PlansNs: c.plans.Load(), EnterWaitNs: c.enterWait, AppliedWaitNs: c.appliedWait, PhaseNs: c.phaseTime,
+		Windows: c.windows, Batches: c.batches,
+	}
+	// The phase the batches are in, up to now.
+	totals.PhaseNs[c.phase] += int64(now.Sub(c.since))
+	return totals, true
 }
 
 // batchEntry is an insert in a batch: its plan, and once it is applied, its
@@ -124,11 +250,13 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 	// rest of its vectors: it waits for it, and gives its plans back after.
 	b := &p.batches
 	b.mu.Lock()
+	b.clocks.leave(1)
 	for _, e := range entries {
 		for !e.done {
 			b.cond.Wait()
 		}
 	}
+	b.clocks.leave(-1)
 	b.mu.Unlock()
 	unused, inserted := 0, 0
 	for _, e := range entries {
@@ -159,13 +287,21 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 ) ([]*batchEntry, error) {
 	b := &p.batches
 	b.mu.Lock()
-	for b.applying {
-		b.cond.Wait()
+	if b.applying {
+		b.clocks.enter(1)
+		for b.applying {
+			b.cond.Wait()
+		}
+		b.clocks.enter(-1)
 	}
 	b.planning++
 	b.mu.Unlock()
 	if b.joined != nil {
 		b.joined()
+	}
+	var searching time.Time
+	if b.clocks != nil {
+		searching = time.Now()
 	}
 
 	// The search of an insert reads as the budget of its caller allows, as
@@ -194,6 +330,10 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 
 	b.mu.Lock()
 	b.planning--
+	if c := b.clocks; c != nil {
+		c.plans.Add(int64(time.Since(searching)))
+		c.windows++
+	}
 	b.ready = append(b.ready, entries...)
 	p.applyIfDue(ctx)
 	b.mu.Unlock()
@@ -216,11 +356,13 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 	defer b.cond.Broadcast()
 	for b.due() {
 		b.applying = true
+		b.clocks.turn(batchDrains)
 		// The searches that run end on the index as it is, and their plans
 		// join this batch: nobody starts one until it is applied.
 		for b.planning > 0 {
 			b.cond.Wait()
 		}
+		b.clocks.turn(batchApplies)
 		batch := b.ready
 		b.ready = nil
 		if b.onApply != nil {
@@ -235,6 +377,7 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 		b.applied++
 		b.largest = max(b.largest, len(batch))
 		b.applying = false
+		b.clocks.turn(batchGathers)
 		b.cond.Broadcast()
 	}
 }

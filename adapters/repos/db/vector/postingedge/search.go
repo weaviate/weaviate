@@ -97,6 +97,9 @@ type searchScratch struct {
 	// laid out by posting, in order, and their postings (collectStrided).
 	edgesOut    []uint32
 	postingsOut []uint32
+	// sourceDist has the estimates of the members of a posting within its
+	// source cut, for a search with a limit of sources (limitSources).
+	sourceDist []float32
 }
 
 func newSearchScratch(postings int) *searchScratch {
@@ -238,6 +241,7 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 		stop = &sc.stop
 	}
 	search := st.newPostingSearch(sc, query, stop, margin, stats)
+	search.sourceLimit = int(ix.sourceLimit.Load())
 
 	var clock time.Time
 	if len(entryIDs) == 0 {
@@ -360,7 +364,11 @@ type postingSearch struct {
 	estimator codeEstimator
 	stop      *topK
 	margin    float32 // source margin, 0 for none
-	stats     *SearchStats
+	// sourceLimit, when positive, is the most members of a loaded posting
+	// whose edges are followed: those of the best estimates within the
+	// source cut (limitSources). 0 follows those of every member within it.
+	sourceLimit int
+	stats       *SearchStats
 	// scoreEndpoints, when set, estimates the distance to the endpoints of
 	// the posting being visited in place of the sidecar: the given slots,
 	// into dists. A layout that keeps the codes of the endpoints with the
@@ -468,6 +476,9 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 	// already loaded.
 	side := s.st.side
 	cut := s.sourceCut()
+	if s.sourceLimit > 0 {
+		cut = sc.limitSources(cut, s.sourceLimit)
+	}
 
 	if s.stats != nil {
 		s.stats.ScanTime += time.Since(clock)
@@ -533,6 +544,73 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 		}
 	}
 	return nil
+}
+
+// limitSources returns the source cut that leaves the posting just scanned
+// with at most limit sources: the cut it is given while no more members than
+// limit are within it, and otherwise the estimate of the limit-th nearest of
+// them, so that the sources are the members of the best estimates. Members
+// at that very estimate are sources too, which may leave a few more than
+// limit. The estimates are in sc.memberDist: that of a deleted member is not
+// a number, and is within no cut.
+func (sc *searchScratch) limitSources(cut float32, limit int) float32 {
+	within := sc.sourceDist[:0]
+	for _, dist := range sc.memberDist {
+		if dist <= cut {
+			within = append(within, dist)
+		}
+	}
+	sc.sourceDist = within
+	if len(within) <= limit {
+		return cut
+	}
+	return nthSmallest(within, limit-1)
+}
+
+// nthSmallest returns the n-th smallest of the values, counting from 0, and
+// leaves them in another order. None of them is a NaN, and n is one of their
+// positions.
+func nthSmallest(values []float32, n int) float32 {
+	lo, hi := 0, len(values)-1
+	for lo < hi {
+		// The pivot is the median of the first, the middle and the last.
+		mid := lo + (hi-lo)/2
+		if values[mid] < values[lo] {
+			values[mid], values[lo] = values[lo], values[mid]
+		}
+		if values[hi] < values[lo] {
+			values[hi], values[lo] = values[lo], values[hi]
+		}
+		if values[hi] < values[mid] {
+			values[hi], values[mid] = values[mid], values[hi]
+		}
+		pivot := values[mid]
+		i, j := lo, hi
+		for i <= j {
+			for values[i] < pivot {
+				i++
+			}
+			for values[j] > pivot {
+				j--
+			}
+			if i <= j {
+				values[i], values[j] = values[j], values[i]
+				i++
+				j--
+			}
+		}
+		// Up to j nothing is over the pivot, from i on nothing is under it,
+		// and what is between them is the pivot.
+		switch {
+		case n <= j:
+			hi = j
+		case n >= i:
+			lo = i
+		default:
+			return values[n]
+		}
+	}
+	return values[n]
 }
 
 // collectEndpoints lists in sc.unscored the endpoints the sources of a loaded

@@ -368,6 +368,21 @@ type PersistentConfig struct {
 	// passes that are on.
 	noMaintenance bool
 	noBackground  bool
+	// captureChosen has the search of an insert keep no copy of the exact
+	// vectors its rescore reads: once the search is done, the plan reads
+	// those of the neighbors it chose, which are the ones its writes use
+	// (growIndex.captureChosen). An experiment: the index keeps a copy of
+	// every vector the rescore reads without it.
+	captureChosen bool
+	// sourceLimit, when positive, is the most members of a loaded posting
+	// whose edges a search follows, of the insert or of a query: those of
+	// the best estimates within the source margin (postingSearch.sourceLimit).
+	// An experiment: every member within the margin is a source without it.
+	sourceLimit int
+	// batchClocks has the batches of the inserts add up where the time of
+	// their callers goes (batchClocks). An experiment: there are none
+	// without it.
+	batchClocks bool
 	// layoutQuiet is how long after its last insert the index still counts
 	// as being ingested into, and lays its vectors out less often
 	// (Persistent.layoutDue): DefaultLayoutQuiet when zero, never when
@@ -609,6 +624,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	}
 	p.plans.New = func() any { return newGrowPlan() }
 	p.batches.init()
+	if cfg.batchClocks {
+		now := time.Now()
+		p.batches.clocks = &batchClocks{at: now, since: now}
+	}
 	// What the index tells of itself, the healing by blocks with it.
 	p.watch = newHealWatch(&p.cfg)
 	if p.cfg.blockHeal != nil {
@@ -877,6 +896,8 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
+	g.captureChosen = p.cfg.captureChosen
+	g.ix.sourceLimit.Store(int32(p.cfg.sourceLimit))
 	// The log of its lists, if it opened from it: what the repair below
 	// changes, if anything is left to repair, is logged (grow_edgelog.go).
 	if err := g.elogOpen(); err != nil {

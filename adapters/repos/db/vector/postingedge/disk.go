@@ -535,6 +535,7 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 		stop = &sc.stop
 	}
 	search := st.newPostingSearch(sc, query, stop, margin, stats.Work)
+	search.sourceLimit = int(ix.sourceLimit.Load())
 	var visiting *diskPosting
 	blocks := 2
 	switch {

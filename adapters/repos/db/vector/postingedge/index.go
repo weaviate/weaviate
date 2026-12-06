@@ -63,6 +63,9 @@ type Index struct {
 	entryPostings atomic.Int64
 	loadBatch     atomic.Int64
 	sourceMargin  atomic.Uint32 // the bits of a float32
+	// sourceLimit, when positive, is the most sources of a loaded posting
+	// (postingSearch.sourceLimit): an experiment, 0 by default.
+	sourceLimit atomic.Int32
 
 	dims atomic.Int32
 

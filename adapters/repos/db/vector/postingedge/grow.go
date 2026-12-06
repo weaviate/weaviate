@@ -722,6 +722,14 @@ type growIndex struct {
 	// edges. Without it that search runs with the ef of the index, as the
 	// queries do.
 	insertEF int
+	// captureChosen has the rescore of the search of an insert keep no copy
+	// of the vectors it reads (readVector): once its search is done, the
+	// plan reads those of the neighbors it chose (captureNeighbors), which
+	// are the ones its writes use. A vector the writes need and the plan
+	// does not have is read then, as always (vectorOfNeighbor). An
+	// experiment, off by default: the refresh of the edges of a vector,
+	// whose plans go the same way, reads every vector it needs then.
+	captureChosen bool
 	// heal, when set, has the vectors come in without a search and their
 	// edges healed by blocks afterwards (grow_heal.go): nil unless the index
 	// was opened to (growOpen.heal), and then everything is as it ever was.
@@ -753,7 +761,13 @@ type growPlan struct {
 	captureMu   sync.Mutex
 	captured    map[uint64][]float32
 	vectorReads int
-	searched    diskSearchStats
+	// chosen has the vectors of the neighbors the search chose, of an index
+	// whose rescore keeps no copy (growIndex.captureChosen), and chosenRaw
+	// the bytes they are read into: kept from one insert of the plan to the
+	// next.
+	chosen    [][]float32
+	chosenRaw []byte
+	searched  diskSearchStats
 	// work, when set, takes the work of the search.
 	work *SearchStats
 	// assignTime and searchTime are what the centroid graph and the search
@@ -2025,7 +2039,9 @@ func (g *growIndex) readVector(ctx context.Context, docID uint64, container *com
 	}
 	if plan, _ := ctx.Value(growPlanKey{}).(*growPlan); plan != nil {
 		plan.captureMu.Lock()
-		plan.captured[docID] = slices.Clone(container.Slice)
+		if !g.captureChosen {
+			plan.captured[docID] = slices.Clone(container.Slice)
+		}
 		plan.vectorReads++
 		plan.captureMu.Unlock()
 	}
@@ -2422,6 +2438,25 @@ func (g *growIndex) counted() (reads, bytes uint64, err error) {
 	return g.storeReads()
 }
 
+// captureNeighbors reads into the plan the exact vectors of the neighbors
+// its search chose, of an index whose rescore keeps no copy (captureChosen):
+// into vectors the plan keeps from one insert to the next. It reads the
+// index and writes nothing of it, as the search before it. A vector that
+// cannot be read is left out: the writes of the insert read it again if they
+// need it (vectorOfNeighbor), and fail then, as they do without the switch.
+func (g *growIndex) captureNeighbors(plan *growPlan) {
+	for i, u := range plan.neighbors {
+		if i == len(plan.chosen) {
+			plan.chosen = append(plan.chosen, nil)
+		}
+		var err error
+		if plan.chosenRaw, plan.chosen[i], err = g.exact(u, plan.chosenRaw, plan.chosen[i]); err != nil {
+			continue
+		}
+		plan.captured[u] = plan.chosen[i]
+	}
+}
+
 // vectorOfNeighbor returns the exact vector of a neighbor of the insert that
 // runs: the one its rescore read, or read again.
 func (g *growIndex) vectorOfNeighbor(docID uint64) ([]float32, error) {
@@ -2757,6 +2792,9 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 		entry, &plan.searched)
 	if err != nil {
 		return errors.Wrapf(err, "search the neighbors of doc %d", docID)
+	}
+	if g.captureChosen {
+		g.captureNeighbors(plan)
 	}
 	plan.estimated = plan.searched.Rescored == 0
 	if err := g.planCodes(plan); err != nil {
