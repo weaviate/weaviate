@@ -1,0 +1,454 @@
+== the diagnosis t10-h
+   built 2026-12-06 14:36:11 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+   84de289d77 postingedge: the plan of an insert reads the vectors of the neighbors it chose, and the search of an insert has its own limit of sources
+   label t10-h
+   kind ram (PE_EFC=96 PE_REOPEN_SWITCH=1)
+   vectors 0 (0 = every row)
+   binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-cand-84de289d77.test
+   package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m/adapters/repos/db/vector/postingedge
+   dataset /Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin
+   truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/truth-wikidpr10m-1000q.bin (md5 827e246edf85a001a2eaf43a2b533343)
+   extra PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64
+   cold 1
+   profiles 1
+   iostat disk disk0
+   index /Volumes/v40bench/memedges/t10-t10-h
+   peak expected 69 GiB at 10M; free at the start 85 GiB; needed 79 GiB
+   expected duration 2.0-3.5 h (at 10M)
+   sample 1500 20
+
+-- the run
+vectors 10000000, base 10000, timed 9990000, callers 8, procs 10, heal None
+inserts a second 1790.9 over 5578.1 s; settled 5578.1 s after the start, 0.0 s after the last insert
+CPU start->settled 33319.2 s over 5578.1 s = 5.97 cores; to the last insert 33319.1 s over 5578.1 s = 5.97 cores
+CPU a timed vector 3.34 ms (to the last insert 3.34); a recent vector settled 33319155.88 ms
+of it user 25124.9 s, system 8194.2 s; queries during 278814, busy 565.0 s
+rusage of the whole process: 6644.10 real     25625.75 user      9031.36 sys
+  maximum resident set size 13,464,387,584; block input operations 0; block output operations 0; voluntary context switches 18,532,306; involuntary context switches 57,669,894; instructions retired 260,384,136,230,644; cycles elapsed 101,887,694,070,857; peak memory footprint 8,887,202,432
+ps every 10 s, 663 samples: cores from the CPU time mean 5.22, median 6.09, max 8.30; RSS max 12.54 GiB
+iostat of the disk (663 intervals of 10 s, the whole physical disk): MB/s mean 77.0, max 458.9; tps mean 3339, max 21064
+ioreg: the system wrote 176.78 GB during the run, 17696 B a timed vector
+
+-- the work a recent vector settled: 0 settled (0 postings), 0 arrived, 0 blocks applied
+                                                          total        /settled       /block
+  blocks applied                                              0           0.000        0.000
+    of seeds (votes)                                          0           0.000        0.000
+    completions                                               0           0.000        0.000
+  blocks dropped                                              0           0.000        0.000
+    of seeds                                                  0           0.000        0.000
+    completions                                               0           0.000        0.000
+    at their apply                                            0           0.000        0.000
+  seeds picked                                                0           0.000        0.000
+    votes that waited (voteSeedsThatWaited)                   0           0.000        0.000
+    votes whose seed was retired                              0           0.000        0.000
+    votes whose seed was not open                             0           0.000        0.000
+  completions checked (vectors)                               0           0.000        0.000
+    badly covered                                             0           0.000        0.000
+    completions with nobody badly covered                     0           0.000        0.000
+    completions back in line for postings                     0           0.000        0.000
+  postings loaded                                             0           0.000        0.000
+    by seeds                                                  0           0.000        0.000
+    by completions                                            0           0.000        0.000
+  members loaded by seeds                                     0           0.000        0.000
+  members loaded by completions                               0           0.000        0.000
+  ranked in seeds (recent)                                    0           0.000        0.000
+    of the seed posting                                       0           0.000        0.000
+    in blocks applied                                         0           0.000        0.000
+  ranked in completions (badly covered)                       0           0.000        0.000
+  candidates kept                                             0           0.000        0.000
+  estimators made                                             0           0.000        0.000
+  estimators kept from a crossing before                      0           0.000        0.000
+  code distances (crossing)                                   0           0.000        0.000
+    of completions                                            0           0.000        0.000
+  vote entries, first hop                                     0           0.000        0.000
+  vote entries, second hop                                    0           0.000        0.000
+  vote centroid distances                                     0           0.000        0.000
+  vote recounts                                               0           0.000        0.000
+  centroid graph queries (blocks)                             0           0.000        0.000
+  centroid graph queries (completions)                        0           0.000        0.000
+  exact distances                                             0           0.000        0.000
+    in the offers                                             0           0.000        0.000
+    in the flush of deposits                                  0           0.000        0.000
+    in completions                                            0           0.000        0.000
+  inverse exact reads (decide)                                0           0.000        0.000
+  settle exact reads (wantFlush entries)                      0           0.000        0.000
+  entered                                                     0           0.000        0.000
+  edges written by the applies                                0           0.000        0.000
+  store reads:
+  member rows                                                 0           0.000        0.000   bytes                0            0 a settled
+  edge rows                                                   0           0.000        0.000   bytes                0            0 a settled
+  exact vectors                                               0           0.000        0.000   bytes                0            0 a settled
+    to rank                                                   0           0.000        0.000   bytes                0            0 a settled
+    for the offers                                            0           0.000        0.000   bytes                0            0 a settled
+    for the flush                                             0           0.000        0.000   bytes                0            0 a settled
+    to detect (completions)                                   0           0.000        0.000   bytes                0            0 a settled
+    by completions (detect too)                               0           0.000        0.000   bytes                0            0 a settled
+  distance rows                                               0           0.000        0.000   bytes                0            0 a settled
+    by completions                                            0           0.000        0.000   bytes                0            0 a settled
+  lists taken to offer to (store or waiting)                  0           0.000        0.000
+  vote rows                                                   0           0.000        0.000   bytes                0            0 a settled
+  arrival rows (inserts' provisional lists)                   0           0.000        0.000   bytes                0            0 a settled
+  writes:
+  lists                                                       0           0.000        0.000   bytes                0            0 a settled
+  marks                                                       0           0.000        0.000   bytes                0            0 a settled
+  pending log                                                 0           0.000        0.000   bytes                0            0 a settled
+  rows of edges                                               0           0.000        0.000   bytes                0            0 a settled
+  journal                                                     0           0.000        0.000   bytes                0            0 a settled
+
+-- the index in memory: reads of the store and of the exact vectors
+  store (lsmkv) reads, start->last insert: 0 reads, 0 B = 0.0 B an arrival
+  store (lsmkv) reads, last insert->settled: 0 reads, 0 B; start->settled 0.0 B a settled vector
+  exact vectors read by the index, start->settled: 1,714,589,477
+  the rows of the healing (rows mode; 0 in memory): member 0 B, edge 0 B, vote 0 B, dist 0 B, arrival 0 B an arrival
+  exact-vector reads of the healing: 0 (0.00 GB), 0.0 and 0.0 KB a settled vector; bucket storeVectors (pread and decoding, apart from the distances) 0.0 s = 0.00% of the workers' wall, 0.0 us a read, 0.000 ms a settled vector (0 stretches)
+    to rank                       0     0.00 a settled vector
+    for the offers                0     0.00 a settled vector
+    for the flush                 0     0.00 a settled vector
+    to detect                     0     0.00 a settled vector
+    by completions                0     0.00 a settled vector
+  exact reads of the inserts: by the splits 14,549,022 (1.46 an insert), by the searches of the inserts 1,498,377,474 (149.99), by their inverse edges 0 (0.00); the arrival itself reads none
+  kept estimators: 0 not kept (made per block), now 0.0 MB, at most 0.0 MB, cap 0 MB; made 0, reused 0
+  at the marks (what the index counts it keeps):
+    start      recents         0, deposits         0, estimators      0.0 MB (at most      0.0), pool 0 blocks      0.0 MB, deposit index     0.0 MB
+    lastInsert recents         0, deposits         0, estimators      0.0 MB (at most      0.0), pool 0 blocks      0.0 MB, deposit index     0.0 MB
+    settled    recents         0, deposits         0, estimators      0.0 MB (at most      0.0), pool 0 blocks      0.0 MB, deposit index     0.0 MB
+
+-- in the process of the grow, settled (rowEdges False, 819 s in all)
+  heap at settled: HeapAlloc 3774.2 MB, HeapInuse 4125.4 MB, Sys 8673.9 MB, footprint 4967.0 MB; 10000000 vectors
+    part                                                 MB   B a vector
+    routing codes (sidecar, by doc id room)           858.2         90.0
+    scan codes of the members (pages)                1053.9        110.5
+    edges + distances + degree (pages)               1307.3        137.1
+    kept estimators with their vectors, now             0.0          0.0
+      at most since the index opened                    0.0          0.0
+    the rest (HeapAlloc minus the four above)         554.7         58.2
+      postingOf (by doc id room)                       47.7          5.0
+      slotOf (by doc id room)                          48.1          5.0
+      live, deleted, state of the healing              23.8          2.5
+      member lists (capacity, with headers)            86.4          9.1
+      per-posting arrays                                3.6          0.4
+      recents (estimated, 140 B each)                   0.0          0.0
+      deposits (estimated, 176 B each)                  0.0          0.0
+      members kept by the healing (rows mode)           0.0          0.0
+      buffers of the 0 blocks kept for reuse            0.0          0.0
+      index of the deposits by member (0 entries)        0.0          0.0
+      unsplit: centroids, store metadata, runtime, harness      297.0         31.1
+      places of the doc ids in their blocks            48.1          5.0
+    laid out by posting: 40345 blocks, 10,000,000 members, room for 10,626,400 (6.3 % slack); scan code words 13, routing code words 9, keys 12499156
+    settled: the store flushed first (0.00 s): HeapAlloc 3774.2 MB before the flush, with 0 write-ahead logs of 0.0 MB; 3774.2 MB after it (-0.0 MB let go: the memtables, counted in the heap before)
+    points (the neighbours the dataset ships, 8 threads, budget 8, 13 s):
+      0.95     ef 27: recall 0.9506, loads 21.25, rescored 150.0 (0.696 ms), p50 1.77 ms, p99 5.90, 3796 qps
+      0.99     ef 133: recall 0.9901, loads 75.21, rescored 150.0 (0.589 ms), p50 3.91 ms, p99 20.98, 1501 qps
+      ef 160   ef 160: recall 0.9917, loads 87.69, rescored 150.0 (0.590 ms), p50 4.44 ms, p99 25.15, 1298 qps
+    cold ef 27: 200 queries one at a time, recall 0.9435, p50 5.97 ms, p99 11.39, mean 6.29; 2037 KB read from disk and 0.0 page-ins a query; rescored 150.0 (4.12 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.568 s an eviction
+    cold ef 133: 200 queries one at a time, recall 0.9885, p50 8.38 ms, p99 21.78, mean 9.39; 2237 KB read from disk and 0.0 page-ins a query; rescored 150.0 (4.00 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.572 s an eviction
+-- no reopen (the control: nothing would heal it)
+
+-- the layout of the vectors: 4 passes from the start to settled (3,435,960 vectors); after the Settle that follows (243.5 s, untimed): generation 6, 10,000,000 vectors laid out of 10,000,000
+
+-- the dump of the lists (A)
+  at lastInsert: 0 rounds, 0 that wrote, 0 postings (0 retired deleted, 0 distances of vectors that left deleted), 0.0 MB, 0.00 s, of it 0.00 s holding the index
+  at settled: 0 rounds, 0 that wrote, 0 postings (0 retired deleted, 0 distances of vectors that left deleted), 0.0 MB, 0.00 s, of it 0.00 s holding the index
+
+-- B: closed in order and opened again from the dump, in the process
+  close 0.00 s; the dump at close: 0 postings, 0.0 MB, 0.00 s
+  heap: settled 3774.2 MB, closed 88.5 MB: the index 3685.7 MB (after two collections each)
+  open until searchable 13.08 s (the store before it 0.00 s)
+  load: valid True: 27,004 rows read (0 of retired postings, 0 invalid), 1238.9 MB, 5.94 s; lists loaded 10,000,000, dropped 0 (no distances 0, length 0, owner 0, not a member 0); edges dropped 0 not live + 0 of another vector; repaired 0 in 0.00 s
+  the 1000 queries at ef 160: 0 give other answers after the open
+  heap opened again: HeapAlloc 3765.2 MB, HeapInuse 3915.4 MB, Sys 9535.1 MB, footprint 4923.6 MB; 10000000 vectors
+    part                                                 MB   B a vector
+    routing codes (sidecar, by doc id room)           858.2         90.0
+    scan codes of the members (pages)                1053.9        110.5
+    edges + distances + degree (pages)               1307.3        137.1
+    kept estimators with their vectors, now             0.0          0.0
+      at most since the index opened                    0.0          0.0
+    the rest (HeapAlloc minus the four above)         545.7         57.2
+      postingOf (by doc id room)                       47.7          5.0
+      slotOf (by doc id room)                          47.7          5.0
+      live, deleted, state of the healing              23.8          2.5
+      member lists (capacity, with headers)            86.3          9.0
+      per-posting arrays                                3.2          0.3
+      recents (estimated, 140 B each)                   0.0          0.0
+      deposits (estimated, 176 B each)                  0.0          0.0
+      members kept by the healing (rows mode)           0.0          0.0
+      buffers of the 0 blocks kept for reuse            0.0          0.0
+      index of the deposits by member (0 entries)        0.0          0.0
+      unsplit: centroids, store metadata, runtime, harness      288.9         30.3
+      places of the doc ids in their blocks            48.1          5.0
+    laid out by posting: 40345 blocks, 10,000,000 members, room for 10,626,400 (6.3 % slack); scan code words 13, routing code words 9, keys 12499156
+    opened again: the store flushed first (0.00 s): HeapAlloc 3765.2 MB before the flush, with 0 write-ahead logs of 0.0 MB; 3765.2 MB after it (-0.0 MB let go: the memtables, counted in the heap before)
+    points (the neighbours the dataset ships, 8 threads, budget 8, 12 s):
+      0.95     ef 27: recall 0.9506, loads 21.25, rescored 150.0 (0.679 ms), p50 1.83 ms, p99 6.91, 3575 qps
+      0.99     ef 133: recall 0.9901, loads 75.21, rescored 150.0 (0.609 ms), p50 4.15 ms, p99 23.17, 1416 qps
+      ef 160   ef 160: recall 0.9917, loads 87.69, rescored 150.0 (0.583 ms), p50 4.77 ms, p99 26.08, 1232 qps
+    cold ef 27: 200 queries one at a time, recall 0.9435, p50 5.47 ms, p99 10.84, mean 5.72; 2017 KB read from disk and 0.0 page-ins a query; rescored 150.0 (3.65 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.576 s an eviction
+    cold ef 133: 200 queries one at a time, recall 0.9885, p50 8.30 ms, p99 21.35, mean 9.33; 2237 KB read from disk and 0.0 page-ins a query; rescored 150.0 (3.87 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.577 s an eviction
+
+-- the switch to rows, in the process, after B: of the index B opened again from its dump
+  the call 33.449 s; by step: wait for the batches, writeMu and dumpMu 0.000 s; final dump 1 rounds, 40,345 postings, 1119.3 MB in 33.209 s (16.893 s held for reading); bucket of what waits 0.000 s; meta of memory 0.000 s; the turn 239.21 ms after 0.23 ms waiting for the searches; total 33.449 s; released 2495.7 MB
+  the probe (one caller, ef 160, back to back): 206 queries before (p50 3.90 ms, max 24.77), 6507 during (p50 3.64, max 266.81: the longest wait of a search with the search), 57 after (p50 12.92, max 48.42)
+  heap after two collections, the store flushed first: right before the switch (in memory) 3765.5 MB, switched 1182.0 MB, closed 89.1 MB: the index 3676.5 MB before, 1093.0 MB after (2583.5 MB let go); close 0.01 s; at settled (A) it was 3774.2 MB
+    right before the switch: the store flushed first (0.00 s): HeapAlloc 3765.5 MB before the flush, with 0 write-ahead logs of 0.0 MB; 3765.5 MB after it (-0.0 MB let go: the memtables, counted in the heap before)
+    switched: the store flushed first (0.45 s): HeapAlloc 1356.5 MB before the flush, with 2 write-ahead logs of 90.6 MB; 1182.0 MB after it (174.5 MB let go: the memtables, counted in the heap before)
+  held after the switch and two collections (weak pointers taken before it): {} of {'blocks': 40345, 'codes': 40345, 'deg': 40345, 'dists': 40345, 'docIDs': 40345, 'edges': 40345, 'memEdges': 1, 'place': 1}
+  the 1000 queries at ef 160: 0 give other ids after the switch, 0 other distances
+  heap in rows: HeapAlloc 1172.3 MB, HeapInuse 1196.8 MB, Sys 9983.6 MB, footprint 6134.0 MB; 10000000 vectors
+    part                                                 MB   B a vector
+    routing codes (sidecar, by doc id room)           858.2         90.0
+    scan codes of the members (pages)                   0.0          0.0
+    edges + distances + degree (pages)                  0.0          0.0
+    kept estimators with their vectors, now             0.0          0.0
+      at most since the index opened                    0.0          0.0
+    the rest (HeapAlloc minus the four above)         314.1         32.9
+      postingOf (by doc id room)                       47.7          5.0
+      slotOf (by doc id room)                          47.7          5.0
+      live, deleted, state of the healing              23.8          2.5
+      member lists (capacity, with headers)             0.0          0.0
+      per-posting arrays                                3.2          0.3
+      recents (estimated, 140 B each)                   0.0          0.0
+      deposits (estimated, 176 B each)                  0.0          0.0
+      members kept by the healing (rows mode)           0.0          0.0
+      buffers of the 0 blocks kept for reuse            0.0          0.0
+      index of the deposits by member (0 entries)        0.0          0.0
+      unsplit: centroids, store metadata, runtime, harness      191.6         20.1
+    pages 0, directory 0, scan code words 13, routing code words 9, keys 12499156
+    in rows: the store flushed first (0.00 s): HeapAlloc 1172.3 MB before the flush, with 0 write-ahead logs of 0.0 MB; 1172.3 MB after it (-0.0 MB let go: the memtables, counted in the heap before)
+    what waits of the rows, switched: 0 members, 0.0 MB estimated
+    what waits of the rows, in rows, measured: 0 members, 0.0 MB estimated
+  in rows:
+    points (the neighbours the dataset ships, 8 threads, budget 8, 18 s):
+      0.95     ef 27: recall 0.9506, loads 21.25, rescored 150.0 (0.535 ms), p50 2.30 ms, p99 9.30, 2751 qps
+      0.99     ef 133: recall 0.9901, loads 75.21, rescored 150.0 (0.450 ms), p50 6.50 ms, p99 36.03, 897 qps
+      ef 160   ef 160: recall 0.9917, loads 87.69, rescored 150.0 (0.436 ms), p50 7.55 ms, p99 42.14, 765 qps
+    cold ef 27: 200 queries one at a time, recall 0.9435, p50 11.59 ms, p99 25.62, mean 12.72; 7236 KB read from disk and 181.0 page-ins a query; rescored 150.0 (2.78 ms); resident after the eviction 0 of 1982728 pages, 7 files, 0.583 s an eviction
+    cold ef 133: 200 queries one at a time, recall 0.9885, p50 23.59 ms, p99 67.77, mean 26.92; 19547 KB read from disk and 563.0 page-ins a query; rescored 150.0 (2.89 ms); resident after the eviction 0 of 1982728 pages, 7 files, 0.591 s an eviction
+  in memory (A, the same process), for the comparison:
+    points (the neighbours the dataset ships, 8 threads, budget 8, 13 s):
+      0.95     ef 27: recall 0.9506, loads 21.25, rescored 150.0 (0.696 ms), p50 1.77 ms, p99 5.90, 3796 qps
+      0.99     ef 133: recall 0.9901, loads 75.21, rescored 150.0 (0.589 ms), p50 3.91 ms, p99 20.98, 1501 qps
+      ef 160   ef 160: recall 0.9917, loads 87.69, rescored 150.0 (0.590 ms), p50 4.44 ms, p99 25.15, 1298 qps
+    cold ef 27: 200 queries one at a time, recall 0.9435, p50 5.97 ms, p99 11.39, mean 6.29; 2037 KB read from disk and 0.0 page-ins a query; rescored 150.0 (4.12 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.568 s an eviction
+    cold ef 133: 200 queries one at a time, recall 0.9885, p50 8.38 ms, p99 21.78, mean 9.39; 2237 KB read from disk and 0.0 page-ins a query; rescored 150.0 (4.00 ms); resident after the eviction 0 of 1951613 pages, 4 files, 0.572 s an eviction
+
+-- the phases (footprint sampled every 250 ms; lifetime peak of the footprint 8.89 GB)
+  phase            start s    wall s      CPU s  cores  peak GB  samples  lifetime GB at end
+  base                 0.0       1.2        4.0   3.32     0.82        6                0.82
+  ingest               1.2    5578.2    33319.2   5.97     8.82    22315                8.82
+  afterSettled      5579.4     243.8       69.2   0.28     8.83      977                8.83
+  points            5823.2     258.2      413.1   1.60     5.49     1035                8.83
+  close             6081.4       0.1        0.2   2.54     5.48        2                8.83
+  reopen            6081.5      13.9       16.7   1.20     5.43       58                8.83
+  reopened          6095.4     248.7      341.4   1.37     5.29      997                8.83
+  switch            6344.1      36.7       94.5   2.57     8.89      149                8.89
+  rows              6380.8     261.1      396.7   1.52     6.53     1046                8.89
+  close             6641.9       0.0        0.0   1.77     2.69        2                8.89
+  finish            6641.9       1.7        1.7   0.97     2.67        9                8.89
+
+-- the workers: 0 wakes, 0 ticks, 0 with nothing to cross; 0 steps, 0 that found nothing
+   flushes: by the workers 0 (0 synced), by the callers 0 (0), others 0 (0)
+   brake: 0 waits, 0.0 s, 0 blocks crossed by callers, B 0, the most recent at once 0
+   the timers of the blocks, always on (summed over blocks, all goroutines): pick 0.0 s, load 0.0 s, rank 0.0 s, offer 0.0 s, apply 0.0 s
+
+-- no split of the wall time: the run was not timed (PE_HEAL_TIMING)
+
+-- a check of the CPU profile: 25372.0 s of its samples are in syscalls and the libc calls of the scheduler (flat), against 9031.4 s of system time of the whole process (rusage), of 30678.0 s sampled
+   THE PROFILE OVER-ATTRIBUTES THE KERNEL (darwin): its flat top and its cumulative shares do not split the CPU; the wall split and the counters above do
+
+-- sample(1): the leaves of the stacks of every thread, running or waiting (Sort by top of stack)
+  1,169,333 thread samples (the list stops at 5 or more a leaf): 1,085,808 in waits of the kernel, 83,525 of threads that run or are in another call
+  __psynch_cvwait  (in libsystem_kernel.dylib)        1061256
+  pread  (in libsystem_kernel.dylib)        22554
+  __semwait_signal  (in libsystem_kernel.dylib)        12665
+  kevent  (in libsystem_kernel.dylib)        11820
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited.(*SparseSet).CheckAndVisit  (in postingedge-mem-cand-84de289d77.test)        6762
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*searchScratch).collectStrided  (in postingedge-mem-cand-84de289d77.test)        5183
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).exact  (in postingedge-mem-cand-84de289d77.test)        4811
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.hamming_bitwise.abi0  (in postingedge-mem-cand-84de289d77.test)        4646
+  _sigtramp  (in libsystem_platform.dylib)        3883
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*postingSearch).visit  (in postingedge-mem-cand-84de289d77.test)        3464
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.(*CappedCenteredBinaryRQDistancer).Distance  (in postingedge-mem-cand-84de289d77.test)        3352
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.weightedHammingAsm.abi0  (in postingedge-mem-cand-84de289d77.test)        3035
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.HammingBitwise  (in postingedge-mem-cand-84de289d77.test)        2055
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.weightedHammingNEON  (in postingedge-mem-cand-84de289d77.test)        1955
+  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.(*CenteredBinaryRQDistancer).Distance  (in postingedge-mem-cand-84de289d77.test)        1765
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.nthSmallest  (in postingedge-mem-cand-84de289d77.test)        1569
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*searchScratch).selectBatch  (in postingedge-mem-cand-84de289d77.test)        1383
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*sidecar).score  (in postingedge-mem-cand-84de289d77.test)        1273
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*topK).push  (in postingedge-mem-cand-84de289d77.test)        1193
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*searchScratch).limitSources  (in postingedge-mem-cand-84de289d77.test)        1075
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.dot_neon.abi0  (in postingedge-mem-cand-84de289d77.test)        1064
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*topK).siftDown  (in postingedge-mem-cand-84de289d77.test)        782
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw.(*neighborFinderConnector).processRecursively  (in postingedge-mem-cand-84de289d77.test)        760
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.dotByteUDOTAsm.abi0  (in postingedge-mem-cand-84de289d77.test)        730
+  runtime.memclrNoHeapPointers  (in postingedge-mem-cand-84de289d77.test)        409
+  github.com/tphakala/simd/f32.scaleNEON.abi0  (in postingedge-mem-cand-84de289d77.test)        397
+  github.com/weaviate/weaviate/adapters/repos/db/priorityqueue.(*Queue[go.shape.interface {}]).heapify  (in postingedge-mem-cand-84de289d77.test)        372
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited.(*Pool).Return  (in postingedge-mem-cand-84de289d77.test)        360
+  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*sidecar).prefetch  (in postingedge-mem-cand-84de289d77.test)        340
+  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.PrefetchN.abi0  (in postingedge-mem-cand-84de289d77.test)        310
+
+-- the ten lines of most CPU: go tool pprof -top -lines -nodecount=10
+File: postingedge-mem-cand-84de289d77.test
+Type: cpu
+Time: 2026-12-06 14:40:22 CET
+Duration: 1.85hrs, Total samples = 8.52hrs (461.75%)
+Showing nodes accounting for 7.32hrs, 85.95% of 8.52hrs total
+Dropped 5566 nodes (cum <= 0.04hrs)
+Showing top 10 nodes out of 83
+      flat  flat%   sum%        cum   cum%
+   5.68hrs 66.65% 66.65%    5.68hrs 66.65%  syscall.rawsyscalln runtime/sys_darwin.go:49
+   1.30hrs 15.24% 81.89%    1.30hrs 15.24%  runtime.pthread_cond_signal runtime/sys_darwin.go:491
+   0.07hrs  0.82% 82.70%    0.07hrs  0.82%  runtime.pthread_cond_wait runtime/sys_darwin.go:470
+   0.06hrs   0.7% 83.40%    0.06hrs   0.7%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited.(*SparseSet).CheckAndVisit github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited/sparse_set.go:210
+   0.05hrs   0.6% 84.00%    0.05hrs   0.6%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited.(*SparseSet).CheckAndVisit github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited/sparse_set.go:212
+   0.05hrs  0.59% 84.59%    0.25hrs  2.97%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*searchScratch).collectStrided github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:675
+   0.05hrs  0.58% 85.17%    0.05hrs  0.58%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*searchScratch).collectStrided github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:669
+   0.03hrs   0.3% 85.46%    0.17hrs  1.95%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm.HammingBitwise github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer/asm/hamming_stub_arm64.go:109
+   0.02hrs  0.25% 85.72%    0.18hrs  2.06%  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.(*RQMultiBitCode).weightedHamming github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers/rq1_weighted_hamming.go:28
+   0.02hrs  0.24% 85.95%    0.22hrs  2.62%  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.HammingDistSIMD github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers/binary_rotational_quantization.go:389
+
+-- the thirty functions of most cumulative CPU: go tool pprof -top -cum -nodecount=30
+File: postingedge-mem-cand-84de289d77.test
+Type: cpu
+Time: 2026-12-06 14:40:22 CET
+Duration: 1.85hrs, Total samples = 30678.01s (461.75%)
+Showing nodes accounting for 25135.26s, 81.93% of 30678.01s total
+Dropped 1739 nodes (cum <= 153.39s)
+Showing top 30 nodes out of 77
+      flat  flat%   sum%        cum   cum%
+     0.04s 0.00013% 0.00013%  25062.86s 81.70%  golang.org/x/sync/errgroup.(*Group).Go.func1
+     0.07s 0.00023% 0.00036%  25062.52s 81.70%  github.com/weaviate/weaviate/entities/errors.(*ErrorGroupWrapper).withRecovery.func1
+     0.06s 0.0002% 0.00055%     20449s 66.66%  syscall.syscalln
+ 20447.04s 66.65% 66.65%  20447.26s 66.65%  syscall.rawsyscalln
+     0.07s 0.00023% 66.65%  20298.65s 66.17%  syscall.syscall6
+     0.02s 6.5e-05% 66.65%  19806.49s 64.56%  os.(*File).ReadAt
+     0.12s 0.00039% 66.65%  19806.47s 64.56%  os.(*File).pread (inline)
+     0.07s 0.00023% 66.65%  19806.35s 64.56%  internal/poll.(*FD).Pread
+     0.03s 9.8e-05% 66.65%  19805.26s 64.56%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 66.65%  19805.26s 64.56%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+     0.04s 0.00013% 66.65%  19805.23s 64.56%  syscall.Pread (inline)
+     0.05s 0.00016% 66.65%  19805.19s 64.56%  syscall.pread
+     8.50s 0.028% 66.68%  19680.47s 64.15%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).exact
+     0.06s 0.0002% 66.68%  19659.13s 64.08%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).readFile
+     0.61s 0.002% 66.68%  18651.99s 60.80%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).rescore.func1
+     0.06s 0.0002% 66.68%  18651.37s 60.80%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).exactOrGone
+     0.28s 0.00091% 66.68%  18651.31s 60.80%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).exactDistance
+     1.06s 0.0035% 66.69%  18646.49s 60.78%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).readVector
+         0     0% 66.69%   6260.15s 20.41%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func7
+         0     0% 66.69%   6170.25s 20.11%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch
+     0.02s 6.5e-05% 66.69%   6169.99s 20.11%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches
+     0.02s 6.5e-05% 66.69%   6169.94s 20.11%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).searchWindow
+     0.12s 0.00039% 66.69%   5584.33s 18.20%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).plan
+     0.55s 0.0018% 66.69%   4823.15s 15.72%  runtime.systemstack
+     1.56s 0.0051% 66.69%      4782s 15.59%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*fetchedSearch).run
+     0.26s 0.00085% 66.70%   4707.32s 15.34%  runtime.wakep
+     0.17s 0.00055% 66.70%   4681.41s 15.26%  runtime.newproc.func1
+     0.01s 3.3e-05% 66.70%   4677.53s 15.25%  runtime.semawakeup
+  4674.34s 15.24% 81.93%   4674.34s 15.24%  runtime.pthread_cond_signal
+     0.03s 9.8e-05% 81.93%   4674.06s 15.24%  runtime.notewakeup
+
+-- the ten lines of most blocking (delay): go tool pprof -top -lines -nodecount=10 -sample_index=delay
+File: postingedge-mem-cand-84de289d77.test
+Type: delay
+Time: 2026-12-06 16:31:06 CET
+Showing nodes accounting for 91480.96s, 99.54% of 91905.40s total
+Dropped 328 nodes (cum <= 459.53s)
+Showing top 10 nodes out of 39
+      flat  flat%   sum%        cum   cum%
+ 59293.99s 64.52% 64.52%  59293.99s 64.52%  runtime.selectgo runtime/select.go:535
+ 13284.84s 14.45% 78.97%  13284.84s 14.45%  sync.(*Cond).Wait sync/cond.go:71
+ 12258.27s 13.34% 92.31%  12258.27s 13.34%  sync.(*WaitGroup).Wait sync/waitgroup.go:206
+  6643.87s  7.23% 99.54%   6643.87s  7.23%  runtime.chanrecv1 runtime/chan.go:509
+         0     0% 99.54%   6553.98s  7.13%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).rescore github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:770
+         0     0% 99.54%  19695.86s 21.43%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent.go:1072
+         0     0% 99.54%  18736.60s 20.39%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:241
+         0     0% 99.54%    959.26s  1.04%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:256
+         0     0% 99.54%   1632.20s  1.78%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyIfDue github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:363
+         0     0% 99.54%  10693.45s 11.64%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).searchWindow github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:293
+
+-- the ten lines of most blocking (delay) that is not a select, a channel or a WaitGroup: go tool pprof -top -lines -nodecount=10 -sample_index=delay -ignore=runtime\.selectgo|runtime\.chanrecv|sync\.\(\*WaitGroup\)\.Wait|sync\.\(\*Cond\)\.Wait
+File: postingedge-mem-cand-84de289d77.test
+Type: delay
+Time: 2026-12-06 16:31:06 CET
+Active filters:
+   ignore=runtime\.selectgo|runtime\.chanrecv|sync\.\(\*WaitGroup\)\.Wait|sync\.\(\…
+Showing nodes accounting for 424.36s, 0.46% of 91905.40s total
+Dropped 185 nodes (cum <= 459.53s)
+Showing top 10 nodes out of 32
+      flat  flat%   sum%        cum   cum%
+   238.43s  0.26%  0.26%    238.43s  0.26%  sync.(*Mutex).Lock sync/mutex.go:46 (inline)
+   100.98s  0.11%  0.37%    100.98s  0.11%  sync.(*RWMutex).RLock sync/rwmutex.go:74 (inline)
+    84.94s 0.092%  0.46%     84.94s 0.092%  sync.(*RWMutex).Lock sync/rwmutex.go:155
+         0     0%  0.46%      2.58s 0.0028%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Store).runJobOnBuckets.func1 github.com/weaviate/weaviate/adapters/repos/db/lsmkv/store.go:453
+         0     0%  0.46%     12.74s 0.014%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).exactDistance github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:811
+         0     0%  0.46%     12.74s 0.014%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).exactOrGone github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:779
+         0     0%  0.46%     12.74s 0.014%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).rescore.func1 github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/search.go:761
+         0     0%  0.46%    110.09s  0.12%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent.go:1072
+         0     0%  0.46%    110.09s  0.12%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:241
+         0     0%  0.46%     19.11s 0.021%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyBatch github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge/persistent_batches.go:427
+
+-- the ten lines of most mutex delay: go tool pprof -top -lines -nodecount=10 -sample_index=delay
+File: postingedge-mem-cand-84de289d77.test
+Type: delay
+Time: 2026-12-06 16:31:06 CET
+Showing nodes accounting for 240.54s, 100% of 240.63s total
+Dropped 676 nodes (cum <= 1.20s)
+Showing top 10 nodes out of 78
+      flat  flat%   sum%        cum   cum%
+   127.48s 52.98% 52.98%    127.48s 52.98%  sync.(*RWMutex).Unlock sync/rwmutex.go:216
+    80.78s 33.57% 86.55%     80.78s 33.57%  sync.(*RWMutex).RUnlock sync/rwmutex.go:122
+    19.77s  8.22% 94.77%     19.81s  8.23%  sync.(*Mutex).Unlock sync/mutex.go:65 (partial-inline)
+    12.51s  5.20%   100%     12.51s  5.20%  runtime.unlock runtime/lock_spinbit.go:270 (partial-inline)
+         0     0%   100%      2.11s  0.88%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).SetRawList github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket_set_raw.go:25
+         0     0%   100%      2.11s  0.88%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).setRawListFromConsistentView github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bucket_set_raw.go:31
+         0     0%   100%      1.69s   0.7%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).getCollectionBytes github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segment_group.go:1222
+         0     0%   100%      1.45s   0.6%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).getCollectionBytes github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segment_collection_strategy.go:91
+         0     0%   100%      1.62s  0.67%  github.com/weaviate/weaviate/adapters/repos/db/vector/common.(*ShardedRWLocks).Unlock github.com/weaviate/weaviate/adapters/repos/db/vector/common/sharded_locks.go:163 (inline)
+         0     0%   100%      2.88s  1.20%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw.(*hnsw).reassignNeighbor github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/delete.go:675
+
+-- the twenty functions of most cumulative mutex delay: go tool pprof -top -cum -nodecount=20 -sample_index=delay
+File: postingedge-mem-cand-84de289d77.test
+Type: delay
+Time: 2026-12-06 16:31:06 CET
+Showing nodes accounting for 228.04s, 94.77% of 240.63s total
+Dropped 444 nodes (cum <= 1.20s)
+Showing top 20 nodes out of 73
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%    153.21s 63.67%  github.com/weaviate/weaviate/entities/errors.GoWrapper.func1
+   127.48s 52.98% 52.98%    129.70s 53.90%  sync.(*RWMutex).Unlock
+         0     0% 52.98%     98.76s 41.04%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).maintain
+         0     0% 52.98%     98.66s 41.00%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).startMaintenance.func3
+         0     0% 52.98%     93.68s 38.93%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).mergeRows
+         0     0% 52.98%     93.68s 38.93%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).mergeRows.deferwrap1
+    80.78s 33.57% 86.55%     80.78s 33.57%  sync.(*RWMutex).RUnlock
+         0     0% 86.55%     78.43s 32.59%  golang.org/x/sync/errgroup.(*Group).Go.func1
+         0     0% 86.55%     78.40s 32.58%  github.com/weaviate/weaviate/entities/errors.(*ErrorGroupWrapper).withRecovery.func1
+         0     0% 86.55%     59.59s 24.77%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func7
+         0     0% 86.55%     59.59s 24.76%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).AddBatch
+         0     0% 86.55%     59.45s 24.70%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).addInBatches
+         0     0% 86.55%     59.44s 24.70%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).searchWindow
+         0     0% 86.55%     53.26s 22.13%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.heal1mSearch
+         0     0% 86.55%     52.69s 21.90%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func3.1
+         0     0% 86.55%     52.69s 21.90%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func3.1.2
+         0     0% 86.55%     36.39s 15.12%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyIfDue
+         0     0% 86.55%     36.39s 15.12%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Persistent).applyBatch
+    19.77s  8.22% 94.77%     19.81s  8.23%  sync.(*Mutex).Unlock (partial-inline)
+         0     0% 94.77%     12.94s  5.38%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*Index).exactDistance
+
+-- the search's CPU by bucket (profsplit.py)
+== t10-h: profile 30678.0 s, not CPU 25512.1 s, Go code 5165.9 s; user CPU 25625.8 s (x4.96); 598,577,221 postings loaded by the inserts' searches, 59.9 an insert; CPU a vector 3.34 ms
+  bucket                              profile s  % of Go    CPU s  us a posting
+  copy: fetchMembers                       0.01     0.00     0.05          0.00
+  copy: growMem.join                       0.02     0.00     0.10          0.00
+  copy: viewMem                           30.72     0.59   152.39          0.25
+  collect: collectEndpoints             1344.52    26.03  6669.61         11.14
+    of it CheckAndVisit                  736.28    14.25  3652.38          6.10
+  routing: sidecar.score                1434.80    27.77  7117.45         11.89
+  scan: CenteredBinaryRQDistancer        752.50    14.57  3732.84          6.24
+  heap: topK.push                        201.04     3.89   997.28          1.67
+  rankPostings                             0.00     0.00     0.00          0.00
+  selectBatch                            229.64     4.45  1139.15          1.90
+  visit (all of it)                     4389.69    84.97 21775.44         36.38
+  search: fetchedSearch.run             4782.00    92.57 23721.53         39.63
+disk: the index at most 60.89 GiB (65.38 GB), 5812 s into the run; the least free 23.85 GiB, 5812 s in (85 GiB at the start)

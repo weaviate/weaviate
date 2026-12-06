@@ -1,0 +1,8 @@
+== t10-h: captureChosen True, insertSources 32 (negative: none), querySources 0
+   load: 1790.9 inserts/s over 5578.1 s, CPU 3.335 ms a vector, written 96.75 GB (9684 B a vector), footprint of the ingest 8.82 GB
+   search of an insert: 59.92 loads, 44.2 us a posting, 2.65 ms an insert, 14.73 rounds; of the callers' clock 59.3 %
+   allocated from 0.0 s to 5578.2 s (9990000 vectors): 574.98 GB, 57556 B and 247.5 objects a vector; 232 collections; CPU of the collector 18.9 s (0.002 ms a vector), of it assists 0.3 s (0.000 ms a vector)
+   settled: heap 3957.6 MB, 247 collections since the start
+   points: ef 27: recall 0.9506, 21.25 loads, 3796 qps | ef 133: recall 0.9901, 75.21 loads, 1501 qps | ef 160: recall 0.9917, 87.69 loads, 1298 qps
+   points, with the limit of PE_POINTS_QUERY_SOURCES in the queries: ef 28: recall 0.9516, 21.59 loads, 4518 qps | ef 142: recall 0.9900, 76.82 loads, 2054 qps | ef 160: recall 0.9910, 84.76 loads, 1773 qps
+   1000 plans, limit 32: 54.00 loads a plan; a loaded posting: 259.2 members, 27.9 sources, 329.0 edges followed, 57.1 to a loaded posting, 69.0 seen before, 202.8 new

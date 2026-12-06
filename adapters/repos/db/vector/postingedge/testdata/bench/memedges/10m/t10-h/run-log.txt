@@ -1,0 +1,11 @@
+built 2026-12-06 14:36:11 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+84de289d77 postingedge: the plan of an insert reads the vectors of the neighbors it chose, and the search of an insert has its own limit of sources
+== 2026-12-06 14:40:22 t10-h: ram, n=0, profiles 1, cold 1, extra PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64, expected 2.0-3.5 h
+time 23523, test 23528 (grow)
+15:05:22 sample of 23528 for 20 s
+== 2026-12-06 16:31:06 t10-h grow exit 0
+--- PASS: TestHeal1MGrow (6643.68s)
+PASS
+index: 36.27 GB
+disk: the index at most 60.89 GiB (65.38 GB), 5812 s into the run; the least free 23.85 GiB, 5812 s in (85 GiB at the start)
+== 2026-12-06 16:31:18 t10-h done
