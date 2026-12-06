@@ -5519,6 +5519,24 @@ Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, 
 
 **Con esto el arreglo cumple lo que pedía la orden** (un test rojo por camino, verificado con `-race`, y una corrida de 1M sin cambio de velocidad). **Lo que falta para llevarlo a las ramas de PR en su commit:** la orden lo pone después de reducir los tests y de fusionar `main` en `m2`, y el subagente de los tests no ha acabado. No he subido nada.
 
+### La fusión de `main` en `m2`, probada en una copia aparte (punto 6 de las 14:15; escrito a las 21:41; nada tocado en la rama ni subido)
+
+**Qué he hecho:** en una copia aparte de la punta de `m2` (`e1325fab8f`), fusionar `main` (`9878f9ba44`, 659 commits por delante) sin hacer el commit, arreglar lo que no compila y correr los tests de posting-edge. La fusión de verdad va después de que entren los tests reducidos, como manda la orden.
+
+**Lo que la fusión pide, además del conflicto de imports que ya se sabía** (`shard_init_vector.go`: se quedan los dos):
+
+- **`main` cambió la interfaz de búsqueda de los índices vectoriales** (`de1eaa59e4`): `SearchByVector`, `SearchByVectorDistance` y `SearchByMultiVector` reciben un argumento más, los ajustes por petición (`ef`, `searchProbe` y la estrategia de filtro). En el paquete de `m2` son 67 sitios entre firmas y llamadas, casi todos de tests. Los porta un guion que se puede volver a pasar (`port_searchparams.py`), porque las otras tres ramas y la candidata lo necesitarán con más llamadas.
+- **Dos llamadas de los tests de integración del shard** (`postingedge_integration_test.go`): `GetIndex` pide ahora el contexto, y `ObjectVectorSearch`, un argumento más.
+
+**Con eso:**
+- el repositorio entero compila, y sus tests, con y sin la etiqueta de integración (lo que `go vet` señala es de `main`, no de posting-edge);
+- el paquete pasa con `-race` (161.2 s), sin carreras, y el de su configuración también;
+- los tests de integración del shard con posting-edge pasan con `-race` (178.7 s).
+
+**Una decisión que queda para el usuario:** posting-edge recibe los ajustes por petición y **no los usa.** HNSW respeta el `ef` por petición y HFresh el `searchProbe`; para posting-edge lo natural sería el `ef`. Lo dejo ignorado: respetarlo es una función nueva, con su test, y no una fusión.
+
+**Lo que no he hecho:** los linters sobre el árbol fusionado, ni las otras tres ramas.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
