@@ -126,6 +126,7 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // they were found at, 20 000 vectors of 1 536 dimensions, are under the
 // integration tag (search_far_integration_test.go).
 func TestSearchFarFromEverything(t *testing.T) {
+	t.Parallel()
 	const (
 		k          = 10
 		n          = 8000

@@ -59,6 +59,7 @@ import (
 // The list of far vectors (far.go) fixes it: every search scores the vectors
 // far from the centroid of their posting, whatever it loads.
 func TestSearchOfAFarVectorFindsItself(t *testing.T) {
+	t.Parallel()
 	const (
 		k    = 10
 		n    = 20000
