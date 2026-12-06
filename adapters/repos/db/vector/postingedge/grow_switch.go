@@ -14,6 +14,7 @@ package postingedge
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -79,16 +80,19 @@ type growRowsAfterSwitch struct {
 // version growFormatRowsDumped, and writes its meta: the meta on disk is the
 // one of memory or the one of rows, whole. The caller holds the lock of the
 // index for writing and is the only writer; nothing is read from the store.
-func (g *growIndex) becomeRows(rows growRowsAfterSwitch) error {
+// It tells whether the index kept a log of its lists, whose files are the
+// caller's to remove once it has released the index (elogForget): the meta
+// written here no longer names them. The time of its steps goes to stats.
+func (g *growIndex) becomeRows(rows growRowsAfterSwitch, stats *growSwitchStats) (logged bool, err error) {
 	m := g.mem
 	switch {
 	case m == nil || !m.byPosting || g.dumpDists == nil:
-		return errors.New("the index is not in memory laid out by posting, with its lists dumped")
+		return false, errors.New("the index is not in memory laid out by posting, with its lists dumped")
 	case g.heal != nil:
-		return errors.New("the index heals by blocks: its lists are not dumped")
+		return false, errors.New("the index heals by blocks: its lists are not dumped")
 	case m.dirtyN.Load() > 0 || len(m.gone) > 0 || m.freshN > 0 || !g.dumpWhole.Load():
-		return errors.Errorf("the lists are not all dumped: %d postings dirty, %d doc ids gone, %d postings never dumped",
-			m.dirtyN.Load(), len(m.gone), m.freshN)
+		return false, errors.Errorf("the lists are not all dumped: %d postings dirty, %d doc ids gone, %d postings never "+
+			"dumped", m.dirtyN.Load(), len(m.gone), m.freshN)
 	}
 	g.meta.Version, g.meta.MemEdges, g.meta.EdgesDumped = growFormatRowsDumped, false, false
 	g.meta.Consolidate, g.meta.RowsWithMembers = DefaultConsolidate, true
@@ -101,20 +105,20 @@ func (g *growIndex) becomeRows(rows growRowsAfterSwitch) error {
 	g.pendingBudget, g.budgetRows = rows.pendingBudget, rows.budgetRows
 	g.edgeStore = growRows{g}
 	// The log of the lists ends here: the rows hold them, and the meta says
-	// so before its files go (grow_edgelog.go).
-	logged := g.elog != nil
+	// so before its files go (grow_edgelog.go). Closing it hands nothing to
+	// the disk: a log is never synced.
+	logged = g.elog != nil
+	clock := time.Now()
 	_ = g.elogClose()
+	stats.TurnClose = time.Since(clock)
 	g.meta.EdgeLog = growEdgeLogMeta{}
 	// The lists in memory, their scan codes, the members and their places:
 	// nothing of the index points at them from here on.
 	g.mem, g.memBase = nil, false
-	if err := g.sync(); err != nil {
-		return err
-	}
-	if logged {
-		g.elogForget()
-	}
-	return nil
+	clock = time.Now()
+	err = g.sync()
+	stats.TurnMeta = time.Since(clock)
+	return logged, err
 }
 
 // heapReleased is the heap of what an index in memory keeps of its lists

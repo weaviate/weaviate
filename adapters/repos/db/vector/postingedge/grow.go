@@ -1761,6 +1761,10 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 		if err := g.openMem(side, opts.baseEdges, opts.heal == nil && !opts.memPages); err != nil {
 			return nil, err
 		}
+	} else {
+		// What a switch to rows that was cut before it removed the files of
+		// its log left behind (grow_edgelog.go).
+		g.elogLeftover()
 	}
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.

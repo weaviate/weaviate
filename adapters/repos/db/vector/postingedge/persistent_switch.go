@@ -44,7 +44,13 @@ import (
 //     (EdgesDumped): what a process that dies from here on opens again,
 //     from its dump, with nothing to repair;
 //  7. the turn, with the index held for writing, the only wait of the
-//     searches: the index in rows, and its meta (growIndex.becomeRows).
+//     searches: the index in rows, the log of its lists closed, and its meta
+//     (growIndex.becomeRows);
+//  8. the files of the log of the lists and of its checkpoint removed, with
+//     the index released: the meta says the index is in rows before they
+//     go, and an index in rows that finds any when it opens removes them
+//     (growIndex.elogLeftover). They are a gigabyte at 10M, and the turn
+//     took 28 to 239 ms while it removed them itself.
 //
 // A switch that fails before the turn leaves the index in memory as it was;
 // one that fails in it, with the index turned and its meta not written,
@@ -67,10 +73,15 @@ type growSwitchStats struct {
 	Sync time.Duration `json:"syncNs"`
 	// TurnWait is the wait for the index held for writing, behind the
 	// searches that ran, and Turn the turn itself with the index held: the
-	// searches that came wait for both.
-	TurnWait time.Duration `json:"turnWaitNs"`
-	Turn     time.Duration `json:"turnNs"`
-	Total    time.Duration `json:"totalNs"`
+	// searches that came wait for both. Of the turn, TurnClose is closing the
+	// log of the lists and TurnMeta writing the meta of the index in rows.
+	// Forget is step 8, the files of the log removed, after the turn.
+	TurnWait  time.Duration `json:"turnWaitNs"`
+	Turn      time.Duration `json:"turnNs"`
+	TurnClose time.Duration `json:"turnCloseNs"`
+	TurnMeta  time.Duration `json:"turnMetaNs"`
+	Forget    time.Duration `json:"forgetNs"`
+	Total     time.Duration `json:"totalNs"`
 	// Released is the heap of the lists in memory let go, as the index
 	// counted it: scan codes, lists, members and places.
 	Released int64 `json:"releasedBytes"`
@@ -183,7 +194,8 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	stats.TurnWait = time.Since(clock)
 	turned := time.Now()
 	stats.Released = g.mem.heapReleased()
-	err = g.becomeRows(rows)
+	var hadLog bool
+	hadLog, err = g.becomeRows(rows, &stats)
 	if err != nil && g.mem == nil {
 		// Turned in memory, and its meta not written: what is on disk is
 		// not known to be this index.
@@ -194,6 +206,14 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	if err != nil {
 		return stats, errors.Wrap(err, "switch the index to rows")
 	}
+	if hadLog {
+		// The files of the log, with the index released: the meta on disk
+		// says the index is in rows, and no write or dump runs until the
+		// switch returns.
+		clock = time.Now()
+		g.elogForget()
+		stats.Forget = time.Since(clock)
+	}
 	p.logger.WithFields(logrus.Fields{
 		"action":         "postingedge_switch_to_rows",
 		"class":          p.cfg.ClassName,
@@ -202,6 +222,7 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		"dump_postings":  stats.DumpPostings,
 		"dump_seconds":   stats.DumpTime.Seconds(),
 		"turn_seconds":   stats.Turn.Seconds(),
+		"forget_seconds": stats.Forget.Seconds(),
 		"total_seconds":  time.Since(begin).Seconds(),
 		"released_bytes": stats.Released,
 	}).Info("the posting-edge index switched from its edges in memory to its rows on disk")

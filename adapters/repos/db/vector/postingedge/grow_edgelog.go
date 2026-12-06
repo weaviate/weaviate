@@ -524,6 +524,18 @@ func (g *growIndex) elogForget() {
 	}
 }
 
+// elogLeftover removes the files of a log of the lists that an index in rows
+// finds when it opens: those of a switch to rows that was cut after its turn,
+// with the meta of the index in rows written, and before it removed them
+// (Persistent.switchToRows). The rows hold the lists, and nothing of those
+// files is read.
+func (g *growIndex) elogLeftover() {
+	if g.mem != nil || g.meta.EdgeLog != (growEdgeLogMeta{}) {
+		return
+	}
+	g.elogForget()
+}
+
 // elogSweep removes the files of the log and of its checkpoints that the meta
 // has no use for: the checkpoints of other generations than its own, the
 // segments before it, and whatever a checkpoint that did not end left. No
