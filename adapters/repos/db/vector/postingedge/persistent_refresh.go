@@ -50,36 +50,13 @@ func (p *Persistent) refreshStep(ctx context.Context) (bool, error) {
 	}
 	plan := g.own
 	plan.work = nil
-
-	p.mu.RLock()
-	if p.closed || p.failed != nil {
-		p.mu.RUnlock()
-		return false, nil
-	}
-	var err error
-	if p.refreshing == nil {
-		if !p.refreshDue() {
-			p.mu.RUnlock()
-			return false, nil
-		}
-		if p.refreshing, err = g.beginRefresh(); err != nil {
-			p.mu.RUnlock()
-			return false, err
-		}
-	}
-	pass := p.refreshing
-	docID, found := pass.nextStale()
-	if found {
-		p.at("a step of the refresh that reads")
-		err = g.planRefresh(ctx, plan, docID)
-	}
-	p.mu.RUnlock()
-	if err != nil {
+	pass, found, err := p.refreshRead(ctx, g, plan)
+	if pass == nil || err != nil {
 		return false, err
 	}
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	if !found {
 		// The pass is done: the next is due when the index holds twice what
 		// it held when this one started.
@@ -104,6 +81,35 @@ func (p *Persistent) refreshStep(ctx context.Context) (bool, error) {
 	}
 	p.dirty = true
 	return true, nil
+}
+
+// refreshRead starts the refresh if it is due, and searches for the edges of
+// the next vector of the pass that is on, which only reads: next to the
+// searches. It tells the pass, nil for none, and whether a vector is left.
+// One that panics leaves that vector with its edges, and the pass goes on
+// without it. The caller holds writeMu.
+func (p *Persistent) refreshRead(ctx context.Context, g *growIndex, plan *growPlan,
+) (pass *growRefresh, found bool, err error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.failed != nil {
+		return nil, false, nil
+	}
+	if p.refreshing == nil {
+		if !p.refreshDue() {
+			return nil, false, nil
+		}
+		if p.refreshing, err = g.beginRefresh(); err != nil {
+			return nil, false, err
+		}
+	}
+	pass = p.refreshing
+	docID, found := pass.nextStale()
+	if found {
+		p.at("a step of the refresh that reads")
+		err = g.planRefresh(ctx, plan, docID)
+	}
+	return pass, found, err
 }
 
 // refreshDue tells whether a pass of the refresh is due: never, with the
@@ -141,9 +147,7 @@ func (p *Persistent) refresh(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p.writeMu.Lock()
-		found, err := p.refreshStep(ctx)
-		p.writeMu.Unlock()
+		found, err := p.refreshStepAlone(ctx)
 		if err != nil {
 			return err
 		}
@@ -161,6 +165,13 @@ func (p *Persistent) refresh(ctx context.Context) error {
 		}
 	}
 	return p.Flush()
+}
+
+// refreshStepAlone is refreshStep for whoever does not hold writeMu.
+func (p *Persistent) refreshStepAlone(ctx context.Context) (bool, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return p.refreshStep(ctx)
 }
 
 // refreshOn tells whether a refresh of the edges is on or due.

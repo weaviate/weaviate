@@ -98,14 +98,7 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 	}
 	// What this caller left in a batch is applied whatever happens to the
 	// rest of its vectors: it waits for it, and gives its plans back after.
-	b := &p.batches
-	b.mu.Lock()
-	for _, e := range entries {
-		for !e.done {
-			b.cond.Wait()
-		}
-	}
-	b.mu.Unlock()
+	p.waitApplied(ctx, entries)
 	for _, e := range entries {
 		p.plans.Put(e.plan)
 		if err == nil && e.err != nil {
@@ -113,6 +106,24 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		}
 	}
 	return err
+}
+
+// waitApplied waits for the plans of a caller to be applied. A batch that is
+// due and that nobody applies, because whoever was to panicked, this caller
+// applies.
+func (p *Persistent) waitApplied(ctx context.Context, entries []*batchEntry) {
+	b := &p.batches
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, e := range entries {
+		for !e.done {
+			if b.due() {
+				p.applyIfDue(ctx)
+				continue
+			}
+			b.cond.Wait()
+		}
+	}
 }
 
 // searchWindow searches for a window of a caller's vectors over the index as
@@ -126,6 +137,32 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 	}
 	b.planning++
 	b.mu.Unlock()
+	entries, err := p.planWindow(ctx, ids, vectors)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.planning--
+	b.ready = append(b.ready, entries...)
+	p.applyIfDue(ctx)
+	return entries, err
+}
+
+// planWindow is the search of a window of a caller's vectors, which counts
+// as one of the batches (planning). If it panics it no longer counts, and
+// whoever waits for the searches to end is told: its plans are lost with the
+// caller, and nothing of the index changed.
+func (p *Persistent) planWindow(ctx context.Context, ids []uint64, vectors [][]float32) (_ []*batchEntry, err error) {
+	b := &p.batches
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		b.mu.Lock()
+		b.planning--
+		b.cond.Broadcast()
+		b.mu.Unlock()
+	}()
 	if b.joined != nil {
 		b.joined()
 	}
@@ -136,8 +173,8 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 	// caller alone with them out of it (bench-report.md of
 	// feat/posting-edge-index, "El paso 1, con todo").
 	entries := make([]*batchEntry, 0, len(ids))
-	var err error
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if err = p.usable(); err == nil {
 		p.at("the search of an insert")
 		g := p.g
@@ -152,13 +189,7 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 			entries = append(entries, &batchEntry{id: id, plan: plan})
 		}
 	}
-	p.mu.RUnlock()
-
-	b.mu.Lock()
-	b.planning--
-	b.ready = append(b.ready, entries...)
-	p.applyIfDue(ctx)
-	b.mu.Unlock()
+	ended = true
 	return entries, err
 }
 
@@ -172,7 +203,8 @@ func (b *insertBatches) due() bool {
 // applyIfDue applies the batch that gathers if it has its plans, or if
 // nobody is left searching, and wakes whoever waits on the batches. Plans
 // left once a batch is applied, which nobody searching could apply, are
-// applied too. The caller holds batches.mu, which it is given back held.
+// applied too. The caller holds batches.mu, which it is given back held, if
+// the apply panics too.
 func (p *Persistent) applyIfDue(ctx context.Context) {
 	b := &p.batches
 	defer b.cond.Broadcast()
@@ -185,20 +217,48 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 		}
 		batch := b.ready
 		b.ready = nil
-		if b.onApply != nil {
-			b.onApply(batch)
-		}
-		b.mu.Unlock()
-		p.applyBatch(ctx, batch)
-		b.mu.Lock()
+		p.applyOne(ctx, batch)
+	}
+}
+
+// errBatchPanicked is the error of the inserts of a batch whose apply
+// panicked before it told them theirs.
+var errBatchPanicked = errors.New("the apply of the batch of the insert panicked")
+
+// applyOne applies a batch and marks its inserts done, and that no batch is
+// being applied, if the apply panics too: the inserts it did not tell an
+// error of get errBatchPanicked, and whoever waits for them is woken. The
+// caller holds batches.mu, which it is given back held.
+func (p *Persistent) applyOne(ctx context.Context, batch []*batchEntry) {
+	b := &p.batches
+	ended := false
+	defer func() {
 		for _, e := range batch {
+			if !ended && e.err == nil {
+				e.err = errBatchPanicked
+			}
 			e.done = true
 		}
-		b.applied++
-		b.largest = max(b.largest, len(batch))
+		if ended {
+			b.applied++
+			b.largest = max(b.largest, len(batch))
+		}
 		b.applying = false
 		b.cond.Broadcast()
+	}()
+	if b.onApply != nil {
+		b.onApply(batch)
 	}
+	b.mu.Unlock()
+	p.applyBatchUnheld(ctx, batch)
+	ended = true
+}
+
+// applyBatchUnheld is applyBatch for whoever holds batches.mu, which it lets
+// go meanwhile and takes again, if the apply panics too.
+func (p *Persistent) applyBatchUnheld(ctx context.Context, batch []*batchEntry) {
+	defer p.batches.mu.Lock()
+	p.applyBatch(ctx, batch)
 }
 
 // applyBatch applies the plans of a batch, in their order, with the index
@@ -220,41 +280,49 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	p.mu.Lock()
-	g := p.g
 	for at := 0; at < len(batch); {
-		from, owes := at, false
-		err := g.step(func() error {
-			for ; at < len(batch) && !owes; at++ {
-				e := batch[at]
-				e.err = p.write(applyCtx, g, e.plan)
-				if p.failed != nil {
-					return p.failed
-				}
-				owes = e.err == nil && p.owesInLine()
-			}
-			return nil
-		})
-		if err != nil {
-			if p.failed == nil {
-				p.failed = err
-			}
-			for _, e := range batch[from:] {
-				if e.err == nil {
-					e.err = err
-				}
-			}
+		var owes bool
+		if at, owes = p.applySteps(applyCtx, batch, at); !owes {
 			break
 		}
-		if owes {
-			e := batch[at-1]
-			p.mu.Unlock()
-			e.err = p.payInLine(applyCtx, e.id)
-			p.mu.Lock()
-		}
+		e := batch[at-1]
+		e.err = p.payInLine(applyCtx, e.id)
 	}
-	p.mu.Unlock()
 	p.wakeIfDue()
+}
+
+// applySteps applies the plans of a batch from the given one on, as one step
+// of the journal, with the index held for writing, until a plan owes its
+// share of the passes that are on. It tells where it stopped, and whether the
+// plan before it owes. The caller holds writeMu.
+func (p *Persistent) applySteps(ctx context.Context, batch []*batchEntry, at int) (int, bool) {
+	p.mu.Lock()
+	defer p.unlockWrite()
+	g := p.g
+	from, owes := at, false
+	err := g.step(func() error {
+		for ; at < len(batch) && !owes; at++ {
+			e := batch[at]
+			e.err = p.write(ctx, g, e.plan)
+			if p.failed != nil {
+				return p.failed
+			}
+			owes = e.err == nil && p.owesInLine()
+		}
+		return nil
+	})
+	if err != nil {
+		if p.failed == nil {
+			p.failed = err
+		}
+		for _, e := range batch[from:] {
+			if e.err == nil {
+				e.err = err
+			}
+		}
+		return at, false
+	}
+	return at, owes
 }
 
 // owesInLine tells whether an insert has a share to pay in line

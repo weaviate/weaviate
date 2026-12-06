@@ -94,10 +94,7 @@ func (p *Persistent) baseHook(point string) error {
 func (p *Persistent) settleBase(ctx context.Context) error {
 	// Whoever calls with nothing of this to do takes no lock that a writer
 	// waits for.
-	p.mu.RLock()
-	build := p.building || p.baseDue()
-	p.mu.RUnlock()
-	if build {
+	if p.buildOn() {
 		if err := p.buildBase(ctx, false); err != nil {
 			return errors.Wrap(err, "build the first postings")
 		}
@@ -106,19 +103,36 @@ func (p *Persistent) settleBase(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p.mu.RLock()
-		aside := p.g != nil && len(p.staged) > 0
-		p.mu.RUnlock()
-		if !aside {
+		if !p.asideNextToBase() {
 			return nil
 		}
-		p.writeMu.Lock()
-		more, err := p.drainStep(ctx)
-		p.writeMu.Unlock()
+		more, err := p.drainStepAlone(ctx)
 		if err != nil || !more {
 			return err
 		}
 	}
+}
+
+// buildOn tells whether the base is being built or due.
+func (p *Persistent) buildOn() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.building || p.baseDue()
+}
+
+// asideNextToBase tells whether the index has its base and vectors still
+// aside.
+func (p *Persistent) asideNextToBase() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.g != nil && len(p.staged) > 0
+}
+
+// drainStepAlone is drainStep for whoever does not hold writeMu.
+func (p *Persistent) drainStepAlone(ctx context.Context) (bool, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return p.drainStep(ctx)
 }
 
 // drainInLine has an insert pay its share of the vectors that are still
@@ -142,28 +156,11 @@ func (p *Persistent) drainInLine(ctx context.Context) error {
 // between the two leaves a vector the index holds aside, which leaves when
 // the index opens. The caller holds writeMu.
 func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
-	p.mu.RLock()
-	if p.closed || p.failed != nil || p.g == nil || len(p.staged) == 0 {
-		p.mu.RUnlock()
+	id, raw, staged, on, err := p.nextAside()
+	if !on {
 		return false, nil
 	}
-	p.at("a step of the drain that reads")
-	if len(p.aside) == 0 {
-		for id := range p.staged {
-			p.aside = append(p.aside, id)
-		}
-		slices.Sort(p.aside)
-	}
-	id := p.aside[0]
-	p.aside = p.aside[1:]
-	_, staged := p.staged[id]
-	var raw []byte
-	var err error
-	if staged {
-		raw, err = p.staging.Get(growDocKey(id))
-	}
 	dims := int(p.dims.Load())
-	p.mu.RUnlock()
 	if !staged {
 		// It was deleted since the list was made.
 		return true, nil
@@ -192,7 +189,7 @@ func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
 	}
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	if err := p.staging.Delete(growDocKey(id)); err != nil {
 		return false, errors.Wrapf(err, "forget the vector kept aside of doc %d", id)
 	}
@@ -204,6 +201,32 @@ func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
 	}
 	p.aside = nil
 	return false, p.dropStaging(ctx)
+}
+
+// nextAside reads the next vector still aside, the one of the lowest doc id,
+// which only reads: next to the searches. It tells whether there is one, and
+// whether it is still aside, deleted since the list was made if not. One
+// that panics leaves the vector aside, for when the list is made again. The
+// caller holds writeMu, which guards the list.
+func (p *Persistent) nextAside() (id uint64, raw []byte, staged, on bool, err error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.failed != nil || p.g == nil || len(p.staged) == 0 {
+		return 0, nil, false, false, nil
+	}
+	p.at("a step of the drain that reads")
+	if len(p.aside) == 0 {
+		for id := range p.staged {
+			p.aside = append(p.aside, id)
+		}
+		slices.Sort(p.aside)
+	}
+	id = p.aside[0]
+	p.aside = p.aside[1:]
+	if _, staged = p.staged[id]; staged {
+		raw, err = p.staging.Get(growDocKey(id))
+	}
+	return id, raw, staged, true, err
 }
 
 // settleGone lets go of the marks of the vectors that were deleted while a

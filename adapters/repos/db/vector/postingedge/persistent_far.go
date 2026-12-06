@@ -25,7 +25,7 @@ const farStep = 64
 func (p *Persistent) farOn() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return !p.closed && p.failed == nil && p.g != nil && p.g.far != nil && p.g.far.rebuild != nil
+	return p.farRebuilding()
 }
 
 // rebuildFar makes the list of far vectors again (growIndex.openFar), next to
@@ -50,34 +50,56 @@ func (p *Persistent) rebuildFarSteps(ctx context.Context, steps, postings int) (
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		p.mu.RLock()
-		if p.closed || p.failed != nil || p.g == nil || p.g.far == nil || p.g.far.rebuild == nil {
-			p.mu.RUnlock()
+		on, read, err := p.farStepRead(postings)
+		if !on {
 			return true, nil
 		}
-		// It only reads: next to the searches.
-		p.at("a step of the far list")
-		read, err := p.g.farRebuildStep(postings)
-		p.mu.RUnlock()
 		if err != nil {
 			return false, err
 		}
 		if !read {
 			continue
 		}
-		// The end keeps everybody else out, the writes and the flush too: it
-		// marks the index for the next flush, which the writers' lock guards.
-		p.writeMu.Lock()
-		p.mu.Lock()
-		if !p.closed && p.failed == nil && p.g != nil && p.g.far != nil && p.g.far.rebuild != nil {
-			p.at("the end of the far list")
-			p.g.finishFarRebuild()
-			// Its file goes to disk with the next flush.
-			p.dirty = true
-		}
-		p.mu.Unlock()
-		p.writeMu.Unlock()
+		p.endFar()
 		return true, nil
 	}
 	return false, nil
+}
+
+// farRebuilding tells whether the list of far vectors is being made again.
+// The caller holds mu.
+func (p *Persistent) farRebuilding() bool {
+	return !p.closed && p.failed == nil && p.g != nil && p.g.far != nil && p.g.far.rebuild != nil
+}
+
+// farStepRead takes a step of the pass, which only reads the index: next to
+// the searches. It tells whether the pass is on, and whether it has read
+// every posting. What it reads is the list the pass ends with: one that
+// panics part-way stops the index. The caller holds farMu.
+func (p *Persistent) farStepRead(postings int) (on, read bool, err error) {
+	defer p.stopOnPanicUnheld()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if !p.farRebuilding() {
+		return false, false, nil
+	}
+	p.at("a step of the far list")
+	read, err = p.g.farRebuildStep(postings)
+	return true, read, err
+}
+
+// endFar ends the pass, with everybody else kept out, the writes and the
+// flush too: it marks the index for the next flush, which the writers' lock
+// guards.
+func (p *Persistent) endFar() {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	p.mu.Lock()
+	defer p.unlockWrite()
+	if p.farRebuilding() {
+		p.at("the end of the far list")
+		p.g.finishFarRebuild()
+		// Its file goes to disk with the next flush.
+		p.dirty = true
+	}
 }
