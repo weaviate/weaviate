@@ -5612,6 +5612,28 @@ Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, 
 
 **La rama de integración** (fusión local, sin subir): el paquete pasa con `-race` (203.3 s), los tests del shard también (173.3 s) y los linters están limpios. Con las opciones del CI tardó 710.9 s, medidos a la vez que otras comprobaciones: los suyos propios pesan (`TestPersistentFilteredSearch` 196.9 s, `TestPersistentFlatSearchTwins` 78.2, `TestGrowFilteredSearchEqualsMemory` 61.6, `TestGrowFlatSearch` 44.8). Hay que rehacerla sobre `m2` con estos arreglos y reducir esos tests antes de subirla.
 
+### La propagación a las otras tres ramas: subidas (escrito a las 23:50)
+
+Las tres cuelgan de `m2`: integración, y de ella backup y none-direct. En cada una: fusionar la de abajo en una rama local aparte, pasar el guion del porte por los paquetes vectoriales, verificar, y sólo entonces avanzar la rama del PR y subirla.
+
+| | integración (#14023) | backup (#14013) | none-direct |
+|---|---|---|---|
+| de dónde a dónde | `962c8a81df` → `60769bebe7` | `d5e17662db` → `e5ca18741e` | `76bd86459e` → `7cff2c8503` |
+| conflictos | 4, sencillos | 1, fusionado a mano | ninguno |
+| lo portado además, que la de abajo no tiene | 16 llamadas del paquete y dos ficheros de banco de `hfresh` y `hnsw` | 2 llamadas del paquete y una del test de transferencia del shard | nada |
+| los tests de todo el repositorio compilan, con cada etiqueta | sí | sí | sí |
+| el paquete con `-race`, con el interruptor del CI y sin él | 283.7 y 252.0 s | 392.5 y 393.3 s | 410.0 y 368.7 s |
+| carreras | 0 | 0 | 0 |
+| los tests de integración del shard, con el interruptor | 323.7 s | 250.6 s | 176.4 s |
+| los dos linters, en los paquetes vectoriales y en el del shard | limpios | limpios | limpios |
+| el job de integración del CI recoge posting-edge | no | no | no |
+
+- **Los cuatro conflictos de integración:** en los cuatro se queda lo de esa rama, que acepta la búsqueda con filtro donde `m2` la rechaza, con el argumento nuevo de `main`; y en la configuración, los ganchos de test de las dos partes.
+- **El conflicto de backup,** en la pasada que ordena los vectores: esa rama la hace esperar mientras un backup sujeta el índice y acabar fuera de uno; el arreglo del pánico la había partido en funciones que sueltan los cerrojos con `defer`. Se quedan las dos cosas: el paso que lee avisa de que un backup sujeta el índice y la pasada espera a que lo suelte; el final toma el índice fuera de un backup y lo para si entra en pánico. Los tests de backup de esa rama y los del pánico pasan.
+- **Los tiempos son con las tres verificaciones y un subagente corriendo a la vez:** valen como «pasa», no como medida.
+- **Lo que falta en las tres:** reducir sus tests propios. Integración tarda 710.9 s con las opciones del CI (medidos con otras cosas corriendo); un subagente está reduciendo sus tests de filtros y de búsqueda plana, y lo que entregue irá como commits aparte, verificados, a integración y de ahí a las otras dos.
+- **No he mirado el CI de ninguna de las cuatro ramas tras estas subidas,** salvo la primera pasada de `m2`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
