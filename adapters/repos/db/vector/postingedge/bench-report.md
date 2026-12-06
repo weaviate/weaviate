@@ -3772,6 +3772,53 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 - **Una cosa añadida a lo pre-registrado** (*mío*): el muestreador de ficheros de la corrida de 1M corre al lado, con una muestra cada 2 s, para tener a 10M el reparto de lo escrito por clase de fichero. Solo lista nombres y tamaños del directorio del índice; no toca el arnés ni el binario. Si la carga queda rozando el 5 % de `t10-a4`, lo cuento como posible ruido.
 - **Mientras corre** no se compila nada.
 
+### El paquete de posting-edge y los 10 minutos del CI: los datos y la propuesta (punto 6; escrito a las 01:30, con `t10-e` en marcha)
+
+**Qué hace el trabajo** (`test/run.sh`, `unit tests (adapters)`): `go test -race -coverprofile=… -covermode=atomic -count 1` sobre todos los paquetes de `adapters/` a la vez, con el límite por omisión de 10 minutos por paquete.
+
+**Dónde estaba el paquete cuando lo cortaron** (#14023, corrida de la mañana): a los 600 s seguía en la pasada de los tests **que no son paralelos**, en `persistent_meta_test.go`, el fichero 81 de 100. Los paralelos, que solo arrancan cuando acaba esa pasada, no habían empezado.
+
+**Los tiempos por test, de la verificación de esta noche** (con `-race`, sin cobertura, la máquina sola):
+
+| rama | el paquete | los tests no paralelos | los paralelos, el más largo |
+|---|---:|---:|---:|
+| m2 | 141.8 s | 7 tests, 83.9 s | 51.8 s |
+| integration | 285.3 s | 19 tests, 220.9 s | 52.8 s |
+| backup | 339.4 s | 30 tests, 269.8 s | 48.8 s |
+| none-direct | 346.3 s | 21 tests, 279.5 s | 50.1 s |
+
+- **El paquete es casi todo su pasada en serie.** Los 215 tests paralelos acaban en poco más de lo que tarda el más largo.
+- **Los tests en serie que pesan** (none-direct; los demás, menos de 6 s):
+
+| test | s | de qué rama viene |
+|---|---:|---|
+| `TestPersistentFilteredSearch` | 63.7 | integration |
+| `TestSearchOfAFarVectorFindsItself` | 44.9 | m2 |
+| `TestPersistentFlatSearchTwins` | 31.4 | integration |
+| `TestPersistentNoneFlatCutoffDefault` | 30.6 | none-direct |
+| `TestPersistentNoneFlatCutoff` | 30.5 | none-direct |
+| `TestPersistentBackupRestoresTheIndexItTook` | 26.4 | backup |
+| `TestGrowFilteredSearchEqualsMemory` | 16.6 | integration |
+| `TestPersistentFarListMadeAgainInTheBackground` | 14.3 | m2 |
+| `TestPersistentFarVectorsOfABackup` | 11.6 | backup |
+| `TestPersistentFarVectorsAfterACrash` | 11.5 | m2 |
+| `TestPersistentFarVectorsFindThemselves` | 10.7 | m2 |
+| `TestGrowFlatSearch` | 8.6 | integration |
+
+- **No veo por qué son en serie:** cada uno abre su índice en un directorio temporal propio, y ninguno cambia variables del paquete ni del entorno (no hay `Setenv` en los tests). Les falta la llamada a `t.Parallel()`. Son tests añadidos después de la ronda de reducción del 26 de noviembre, cuando m2 pasaba el trabajo en 216 s.
+
+**La propuesta:**
+1. **Hacer paralelos los tests en serie,** en la rama donde nace cada uno (7 en m2, 12 más en integration, 11 más en backup y 2 más en none-direct), comprobando con `-race` que ninguno comparte estado. No cambia lo que prueban ni su tamaño.
+2. **Si no basta, reducir las tres familias que más pesan:** la búsqueda con filtro (3 000 vectores por dos modos de caché, 156 s entre cuatro tests), los vectores lejanos a 1 536 dimensiones (20 000 vectores, 45 s en serie y 52 s el paralelo más largo) y la restauración de una copia (26 s).
+3. **Lo que no propongo:** pasar tests al trabajo de integración, que es más lento; marcarlos como lentos con una etiqueta, que el usuario descartó el 26 de noviembre; ni subir el límite de 10 minutos, que es un cambio del CI de todos (HNSW y HFresh pasan con 244 a 532 s).
+
+**Lo que falta para decir cuánto baja** (*mío*): una medida en local con las opciones del CI, de none-direct tal cual y de una copia con los 21 tests ya paralelos (la copia está hecha, sin commit, en un worktree aparte). Son unos 20 minutos de máquina; van en un hueco entre corridas, y entonces doy el tiempo y la estimación para el CI con el factor de noviembre (CI ≈ 2.6 veces mi local con esas opciones).
+
+**El CI de esta noche, tras subir los arreglos:**
+- **#14023 y #14013: solo falla `unit tests (adapters)`,** a los 20 min 45 s y 20 min 54 s, como por la mañana; el log sale cuando acabe la corrida entera (queda un trabajo). En #14023 falla además `protolint`, que es el límite de 20 000 líneas del diff («406 … the diff exceeded the maximum number of lines»), no un aviso del linter.
+- **`drop-vector-index (rolling-restart)` pasa en #14013** esta vez, como corresponde a un fallo de una vez de cada 49.
+- **#14041 (m2) sigue sin correr los tests,** por el conflicto con `main`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
