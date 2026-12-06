@@ -4578,6 +4578,71 @@ Todo a 10M × 768d con 8 llamadores y efConstruction 96, salvo las dos últimas 
 - **Queda a decisión del usuario:** si se adopta el límite de 64 fuentes y dónde (en la búsqueda del insert y en las consultas, como se midió, o solo en la del insert); y si a) va a una corrida de 10M.
 - **Sin explicar:** el disco de `t10-g` y de `t10-d` (de 6 a 7 GiB de espacio libre que faltan fuera del índice durante 47 y 27 minutos).
 
+### Órdenes del usuario (hacia las 14:15 del domingo; anotadas a las 14:19, antes de lanzar nada)
+
+1. «a) se adopta: resultados idénticos y un 82 % menos asignado. Va en la rama candidata.»
+2. «b): separa el M de construir del M de consultar, en dos ajustes. Según tu medida, el índice construido con 64 o con 32 da lo mismo que el de hoy consultado sin límite; lo que baja la calidad es aplicar M en las consultas.»
+   - «Mide en dbpedia 1M el índice construido con M = 16 y consultado sin límite.»
+   - «De la sesión de wiki-dpr, da lo mismo para 64, 32 y 16: la calidad consultando sin límite.»
+   - «Regla nueva: el M de construir es el más bajo cuyo índice, consultado sin límite, queda dentro de las tres bandas en dbpedia y dentro del ruido de la sesión en wiki-dpr. Anota que la regla se escribe después de ver dbpedia.»
+   - «El M de consultar queda apagado por omisión. Con lo ya medido, da el QPS a 0,95 y a 0,99 con 64 frente a sin límite; no lances corridas nuevas para eso.»
+3. «10M, una sola corrida: opción A + a) + el M de construir elegido, con consultas sin límite, frente a t10-e.»
+4. «Después, a 1M con esa misma configuración: 8 frente a 15 llamadores (lo que usa el servidor en esta Mac, 1,5 × núcleos), y HFresh con 15. Da asentado, núcleos usados, el reparto de las esperas y la calidad.»
+5. «Tras el SIGKILL, lsmkv avisa de que el WAL de los códigos de los centroides acaba a medias. Comprueba con un test que un posting creado justo antes del corte sigue alcanzable al reabrir. Si no lo es, es un defecto: test rojo y arreglo.»
+6. «Cuando no corra nada cronometrado, y después de los puntos 2 a 4:» reducir en m2 los tests de vectores lejanos, comprobando que siguen fallando sin su arreglo (la variante grande, si aporta, a los tests con etiqueta de integración), después la familia de filtros y el paralelo de los 17, y propagar a las otras tres ramas; fusionar `main` en m2, verificar y propagar; y el arreglo del índice tomado tras un pánico en la rama local, con un test rojo por camino, verificado con `-race` y con una corrida de 1M que confirme que la velocidad no cambia, y entonces a las ramas de PR en un commit propio.
+7. «HNSW y la unión a RAFT: nada subido. Los reviso yo el lunes.»
+
+**Cómo lo leo** (*mío*):
+- **«La rama candidata» es `feat/posting-edge-edgelog`** (local, `4add518085`: la de la opción A, sobre la que está la rama de los experimentos). Si es otra, se mueve.
+- **El orden:** primero la tirada de dbpedia del punto 2, que no pide código. Después el código de 1 y 2 en la rama candidata y, a la vez, el test del punto 5: los dos compilan, y entonces no corre nada cronometrado. Después 3, 4 y 6.
+
+### El M de construir y el M de consultar: lo ya medido, la regla y la segunda tirada de 16 en dbpedia (escrito a las 14:19, antes de lanzarla)
+
+**La regla es del usuario y se escribe después de ver dbpedia:** el M de construir es el más bajo cuyo índice, consultado sin límite, queda dentro de las tres bandas en dbpedia y dentro del ruido de la sesión en wiki-dpr.
+
+**dbpedia 1M: el índice construido con M y consultado sin límite ya está medido para los tres,** en la sesión de esta mañana (los brazos de 64, 32 y 16 llevaban los puntos repetidos sin límite). Esta mañana escribí «64 o 32» porque el de 16 queda fuera de una banda:
+
+| construido con | cargas a 0.95, banda 17.44–19.70 | cargas a 0.99, banda 73.13–84.73 | recall a ef 160, banda 0.98787–0.99067 | |
+|---|---|---|---|---|
+| todos (tres tiradas) | 19.37, 18.37 y 18.93 | 75.72, 77.74 y 77.50 | 0.9891, 0.9890 y 0.9882 | dentro |
+| 64 | 19.18 | 74.77 | 0.9891 | dentro |
+| 32 | 19.25 | 75.22 | 0.9892 | dentro |
+| 16 | **20.28** | 76.58 | 0.9888 | **fuera en las cargas a 0.95, por 0.58** |
+
+A ef fijo, sin límite: a ef 30, 0.9618, 0.9615 y 0.9599 con 64, 32 y 16; a ef 80, 0.9820, 0.9813 y 0.9799.
+
+**wiki-dpr 1M, lo mismo** (de la sesión de esta mañana; el ruido es el de las cuatro tiradas del índice de hoy):
+
+| construido con | cargas a 0.95 | cargas a 0.99 | recall a ef 30 | a ef 40 | a ef 80 | a ef 160 |
+|---|---|---|---|---|---|---|
+| hoy, cuatro tiradas | 20.92–21.94 | 55.82–71.34 | 0.9526–0.9556 | 0.9649–0.9658 | 0.9815–0.9858 | 0.9903–0.9925 |
+| 64 | 20.40 | 66.26 | 0.9575 | 0.9692 | 0.9839 | 0.9906 |
+| 32 | 21.76 | 69.87 | 0.9539 | 0.9654 | 0.9830 | 0.9905 |
+| 16 | 21.90 | 65.44 | 0.9534 | 0.9655 | 0.9841 | 0.9908 |
+
+Los tres quedan dentro del ruido de la sesión, o mejor (64 a 0.95 y a ef 30 y 40).
+
+**Con lo medido, la regla da M = 32:** 16 queda fuera de una banda en dbpedia, y 32 queda dentro de las tres y del ruido de wiki-dpr.
+
+**La segunda tirada de 16 en dbpedia** (la orden pide medirlo; ya hay una tirada, y la repito):
+- **Qué corre:** `m1m-run.sh exp-db2-s16 control postingedge-mem-exp-da22a6019c-c.test <árbol> PE_EFC=96 PE_MEMSPLIT=1 PE_SOURCES=16 PE_PLAN_COUNTS=1000 PE_POINTS_ALL_SOURCES=1`: la invocación del brazo de 16 de esta mañana, con el mismo binario.
+- **Cómo la leo** (*mío*): la regla pide que el índice quede dentro de las tres bandas, y una tirada de 16 ya queda fuera. La segunda no puede hacer que 16 valga; dice si el 20.28 se repite. Si cae dentro, lo digo y queda a decisión del usuario, y sigo con 32.
+- **Lo que espero** (*mío*): sin límite, de 19.6 a 20.6 cargas a 0.95, de 74 a 80 a 0.99 y de 0.9880 a 0.9895 de recall a ef 160; de 3 300 a 3 500 inserts por segundo.
+- **Sin prueba en pequeño** (*mío*): es la invocación que corrió esta mañana, una sola corrida de 7 a 9 min.
+- **Sale en cuanto suba esta nota.** La hora exacta la da su `run.log`.
+
+**El M de consultar queda apagado por omisión** (orden del usuario). Lo que da con 64, con lo ya medido (en memoria, sobre el mismo índice y en el mismo proceso, el construido con 64):
+
+| | 0.95, sin límite | 0.95, con 64 | | 0.99, sin límite | 0.99, con 64 | |
+|---|---|---|---|---|---|---|
+| dbpedia 1M | 6 633 consultas por segundo, 19.18 cargas | 7 737, 19.44 | +16.6 % | 2 353, 74.77 | 2 864, 80.01 | +21.7 % |
+| wiki-dpr 1M | 4 124, 20.40 | 4 716, 20.33 | +14.4 % | 1 859, 66.26 | 2 308, 74.01 | +24.2 % |
+| wiki-dpr 10M | 4 036, 20.00 | 4 421, 20.41 | +9.5 % | 1 572, 70.84 | 1 822, 87.92 | +15.9 % |
+
+- **En memoria, de +10 a +17 % a 0.95 y de +16 a +24 % a 0.99,** con más cargas a 0.99 (de +7 a +24 %).
+- **En filas no hay punto emparejado.** A 10M, frente a `t10-e` (otro índice): +11.5 % a 0.95 y −2.8 % a 0.99, y en frío a 0.99 se lee un 54 % más por consulta.
+- **No está medido con el índice construido con 32:** las tres filas son del construido con 64.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
