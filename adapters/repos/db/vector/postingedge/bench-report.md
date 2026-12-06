@@ -4932,6 +4932,19 @@ De las dieciséis filas, cuatro quedan fuera: la carga va más rápido de lo que
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-h/`: como `t10-g`. En `testdata/bench/memedges/cand/`: los tres ficheros del arnés que cambian frente al de los experimentos, el lector, el guion de compilar, los dos guiones de las sesiones del punto 4 y las dos copias de los lanzadores. El arnés archivado es el del punto 4; el de `t10-h` es el mismo sin la medida en filas con límite (`PE_ROWS_QUERY_SOURCES`), que esta corrida no usa.
 
+### Las dos sesiones del punto 4: las pruebas en pequeño y la salida (anotado a las 16:38, antes de lanzarlas)
+
+- **El binario:** `postingedge-mem-cand-84de289d77-b.test`: el commit de producto de `t10-h` con el arnés que añade la medida en filas con límite en las consultas. HFresh, con los binarios de las noches (`hfresh-heap.test` y `hfresh-heap10m-disk.test`, del 4 y del 5 de diciembre).
+- **Las dos sesiones en pequeño pasan,** con la invocación exacta (dbpedia a 30 000 vectores, de 16:32:10 a 16:34:55; wiki-dpr a 50 000, de 16:34:55 a 16:38:11):
+  - `c8` corre con 8 llamadores y `c15` con 15, los dos con a), 32 fuentes al construir, ninguna en las consultas y los relojes de los lotes;
+  - `c8` cierra, reabre, cambia a filas y mide allí dos veces, sin límite y con 64 fuentes en las consultas, con sus consultas en frío; 0 respuestas distintas al reabrir y tras el cambio;
+  - HFresh corre con 15 escritores, y su segunda corrida deja los perfiles de bloqueo y de mutex;
+  - ninguna respuesta fantasma; los índices se borraron. Sus cifras no son medidas.
+- **El disco:** 84 GiB libres.
+- **Salen en cuanto suba esta nota,** una tras otra: `CAND_BIN=… bash cand-session-db.sh` y después `CAND_BIN=… bash cand-session-wd.sh`. Las horas exactas las dan sus salidas.
+- **Calculo de 30 a 40 min la de dbpedia y de 35 a 45 min la de wiki-dpr:** acabarían entre las 17:45 y las 18:05.
+- **Mientras corren** no se compila ni se cronometra nada más.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
