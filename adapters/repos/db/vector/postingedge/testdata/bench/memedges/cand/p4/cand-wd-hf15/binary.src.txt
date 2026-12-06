@@ -1,0 +1,14 @@
+built 2026-12-05 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+ M adapters/repos/db/vector/testinghelpers/raw_dataset.go
+ M adapters/repos/db/vector/testinghelpers/raw_dataset_test.go
+?? adapters/repos/db/bench_shard_e2e_test.go
+?? adapters/repos/db/shard_batch_crash_integration_test.go
+?? adapters/repos/db/vector/hfresh/bench_heal1m_test.go
+harness laid over it (md5):
+  adfa81ed5892a6aa343bb1b4f2678175 bench_heal1m_heap_test.go
+  eb9a6052378f82fd1b27bfe493441fe3 bench_heal1m_test.go
+the harness of c) (tenm/harness-hfresh/hfresh, md5), of which this one is the disk variant:
+  31b765b6a4e4278382dba7f2cbe76a82 bench_heal1m_heap_test.go
+  d37ac140950bd7101a9fa4c19f658fd6 bench_heal1m_test.go
+go: go version go1.27.0 darwin/arm64

@@ -1,0 +1,14 @@
+2026-12-06 16:38:48 the session cand-db starts
+2026-12-06 16:49:53 cand-db-c8 exit 0
+--- PASS: TestHeal1MGrow (592.15s)
+PASS
+2026-12-06 16:56:56 cand-db-c15 exit 0
+--- PASS: TestHeal1MGrow (420.45s)
+PASS
+2026-12-06 17:04:49 cand-db-hf15 exit 0
+--- PASS: TestHFreshHeal1M (469.69s)
+PASS
+2026-12-06 17:12:41 cand-db-hf15prof exit 0
+--- PASS: TestHFreshHeal1M (461.93s)
+PASS
+2026-12-06 17:12:41 the session cand-db is done

@@ -1,0 +1,28 @@
+== cand-db-c8: captureChosen True, insertSources 32 (negative: none), querySources 0
+   load: 2980.5 inserts/s over 328.8 s, CPU 1.857 ms a vector, written 14.04 GB (14329 B a vector), footprint of the ingest 1.58 GB
+   search of an insert: 40.93 loads, 34.0 us a posting, 1.39 ms an insert, 9.99 rounds; of the callers' clock 51.9 %
+   allocated from 0.0 s to 328.9 s (980000 vectors): 83.41 GB, 85116 B and 216.6 objects a vector; 165 collections; CPU of the collector 11.7 s (0.012 ms a vector), of it assists 0.2 s (0.000 ms a vector)
+   settled: heap 577.7 MB, 181 collections since the start
+   points: ef 20: recall 0.9502, 18.32 loads, 6546 qps | ef 212: recall 0.9900, 85.74 loads, 1888 qps | ef 160: recall 0.9875, 70.72 loads, 2218 qps
+   batch clocks: {"plansNs": 1436877387648, "enterWaitNs": [10553914295, 238617857793, 582830952512], "appliedWaitNs": [19770569245, 13617256291, 31867180073], "phaseNs": [155466317528, 86029584250, 89869942514], "windows": 245000, "batches": 17771}
+== cand-db-c15: captureChosen True, insertSources 32 (negative: none), querySources 0
+   load: 3224.6 inserts/s over 303.9 s, CPU 1.876 ms a vector, written 14.41 GB (14701 B a vector), footprint of the ingest 1.77 GB
+   search of an insert: 40.86 loads, 53.4 us a posting, 2.18 ms an insert, 9.97 rounds; of the callers' clock 46.9 %
+   allocated from 0.0 s to 304.0 s (980000 vectors): 84.06 GB, 85771 B and 217.9 objects a vector; 146 collections; CPU of the collector 11.3 s (0.012 ms a vector), of it assists 0.3 s (0.000 ms a vector)
+   settled: heap 577.7 MB, 161 collections since the start
+   points: ef 22: recall 0.9513, 19.35 loads, 6176 qps | ef 201: recall 0.9900, 82.36 loads, 1969 qps | ef 160: recall 0.9885, 70.36 loads, 2251 qps
+   batch clocks: {"plansNs": 2218374588599, "enterWaitNs": [100952070176, 499072205574, 1146022219412], "appliedWaitNs": [15330118840, 27282723011, 48276948936], "phaseNs": [139456245506, 76670374638, 90180974981], "windows": 245000, "batches": 12675}
+== cand-wd-c8: captureChosen True, insertSources 32 (negative: none), querySources 0
+   load: 2436.1 inserts/s over 406.4 s, CPU 2.753 ms a vector, written 8.06 GB (8141 B a vector), footprint of the ingest 3.51 GB
+   search of an insert: 44.14 loads, 46.4 us a posting, 2.05 ms an insert, 10.79 rounds; of the callers' clock 62.3 %
+   allocated from 0.0 s to 406.5 s (990000 vectors): 52.43 GB, 52962 B and 222.5 objects a vector; 36 collections; CPU of the collector 2.5 s (0.003 ms a vector), of it assists 0.0 s (0.000 ms a vector)
+   settled: heap 1414.4 MB, 50 collections since the start
+   points: ef 28: recall 0.9510, 21.39 loads, 4044 qps | ef 139: recall 0.9900, 65.64 loads, 1923 qps | ef 160: recall 0.9909, 72.83 loads, 1778 qps
+   batch clocks: {"plansNs": 2094020466785, "enterWaitNs": [9889123759, 256533439449, 440542630858], "appliedWaitNs": [24613098905, 17397746529, 24120449248], "phaseNs": [224701229160, 116832048025, 67861998774], "windows": 247500, "batches": 17972}
+== cand-wd-c15: captureChosen True, insertSources 32 (negative: none), querySources 0
+   load: 2665.2 inserts/s over 371.5 s, CPU 2.710 ms a vector, written 7.97 GB (8056 B a vector), footprint of the ingest 3.46 GB
+   search of an insert: 44.16 loads, 74.3 us a posting, 3.28 ms an insert, 10.79 rounds; of the callers' clock 58.3 %
+   allocated from 0.0 s to 371.5 s (990000 vectors): 52.58 GB, 53107 B and 223.2 objects a vector; 35 collections; CPU of the collector 2.8 s (0.003 ms a vector), of it assists 0.0 s (0.000 ms a vector)
+   settled: heap 1413.7 MB, 48 collections since the start
+   points: ef 29: recall 0.9512, 21.90 loads, 4010 qps | ef 137: recall 0.9900, 65.13 loads, 1929 qps | ef 160: recall 0.9910, 72.62 loads, 1741 qps
+   batch clocks: {"plansNs": 3324236910000, "enterWaitNs": [130814682490, 615302109511, 857177025905], "appliedWaitNs": [20484059282, 33756190344, 35620745007], "phaseNs": [203390464158, 102066671353, 67251831322], "windows": 247500, "batches": 12759}

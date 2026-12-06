@@ -1,0 +1,10 @@
+built 2026-12-05 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+== 2026-12-06 17:35:22 cand-wd-hf15prof: hfresh from the disk, n=1000000, gctrace 1, extra -bench.hfresh.writers=15 -test.blockprofile=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/cand-wd-hf15prof/block.pprof -test.mutexprofile=/Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/cand-wd-hf15prof/mutex.pprof, expected 1.2-2.3 h
+time 79684, test 79689
+== 2026-12-06 17:39:38 cand-wd-hf15prof exit 0
+--- PASS: TestHFreshHeal1M (256.06s)
+PASS
+index: 4.75 GB
+disk: the index at most 5.28 GiB (5.67 GB), 140 s into the run; the least free 79.27 GiB, 140 s in (84 GiB at the start)
+== 2026-12-06 17:39:43 cand-wd-hf15prof done

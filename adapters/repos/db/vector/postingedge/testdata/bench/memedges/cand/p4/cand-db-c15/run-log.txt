@@ -1,0 +1,8 @@
+built 2026-12-06 16:32:01 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+84de289d77 postingedge: the plan of an insert reads the vectors of the neighbors it chose, and the search of an insert has its own limit of sources
+== 2026-12-06 16:49:53 cand-db-c15: arm control, grow and measure in one process, n=0, profiles 1, cold 1
+time 65910, test 65915 (grow)
+== 2026-12-06 16:56:54 cand-db-c15 grow exit 0
+--- PASS: TestHeal1MGrow (420.45s)
+PASS
+index: 6.71 GB

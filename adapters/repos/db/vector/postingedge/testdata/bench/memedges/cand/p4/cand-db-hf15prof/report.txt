@@ -1,0 +1,26 @@
+== cand-db-hf15prof: hfresh
+   built 2026-12-04 18:29:39 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+   20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+  vectors 990000, callers 15 x batch 1, efConstruction -; inserts a second 8990.5, settled 198.1 s (87.9 s after the last insert), CPU a vector 1.49 ms
+  heap: settled 5992.3 MB, closed 5845.4 MB, its store let go too 5845.4 MB (close 0.01 s): the index 147.0 MB, 156 B a vector (collected: True); with its store (collected: True) 147.0 MB. The harness holds the train set in memory, 6.08 GB, in both heaps and in the footprint
+  footprint: lifetime peak 13.61 GB (rusage of the process at its end: 13.61 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB
+    read                 0.0       1.9        1.9   1.03     6.23         6.23
+    objects              1.9      15.2       23.1   1.52    11.32        11.32
+    ingest              17.1     110.2      932.7   8.46    12.96        12.96
+    settle             127.3      87.8      538.7   6.13    13.28        13.28
+    afterSettled       215.1       0.5        0.8   1.71    13.29        13.29
+    during             215.6       0.0        0.0   1.02    13.26        13.29
+    points             215.6     246.0     1983.6   8.06    13.61        13.61
+    close              461.7       0.2        0.6   2.51    13.61        13.61
+    finish             461.9       0.0        0.0   0.86    13.43        13.61
+  points by searchProbe (the neighbours the dataset ships, 8 threads, budget 8, 246 s):
+    0.95   searchProbe 127: recall 0.9500, loads -, rescored - (- ms), p50 22.47 ms, p99 26.67, 352 qps
+    0.99   searchProbe 852: recall 0.9900, loads -, rescored - (- ms), p50 127.62 ms, p99 147.34, 62 qps
+  extrapolation to 10M x 768d (from 990,000 x 1536d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    the index (no split)                           147.0       155.6    1.000      1.556  by vector at the same width: the centroids of its graph halve at 768d
+    the index at 10M x 768d                                                       1.556
+      against HNSW at 10M: 4.800 GB, x0.32
+      against HFresh at 10M: 0.415 GB, x3.75
+

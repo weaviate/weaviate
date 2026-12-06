@@ -1,0 +1,10 @@
+label cand-db-hf15
+kind hfresh
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/hfresh-heap.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ/adapters/repos/db/vector/hfresh
+extra -bench.hfresh.writers=15
+cold 1 (base only)
+cpu profile 0
+iostat disk disk0
+index /Volumes/v40bench/memedges/heap-cand-db-hf15

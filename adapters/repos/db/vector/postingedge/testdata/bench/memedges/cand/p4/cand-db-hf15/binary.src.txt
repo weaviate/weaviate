@@ -1,0 +1,12 @@
+built 2026-12-04 18:29:39 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+ M adapters/repos/db/vector/testinghelpers/raw_dataset.go
+ M adapters/repos/db/vector/testinghelpers/raw_dataset_test.go
+?? adapters/repos/db/bench_shard_e2e_test.go
+?? adapters/repos/db/shard_batch_crash_integration_test.go
+?? adapters/repos/db/vector/hfresh/bench_heal1m_test.go
+harness laid over it (md5):
+  31b765b6a4e4278382dba7f2cbe76a82 bench_heal1m_heap_test.go
+  d37ac140950bd7101a9fa4c19f658fd6 bench_heal1m_test.go
+the harness of the night (heal1m/harness/hfresh/bench_heal1m_test.go, md5):
+  ab300d9c7256abf401839f9111ad0b1b

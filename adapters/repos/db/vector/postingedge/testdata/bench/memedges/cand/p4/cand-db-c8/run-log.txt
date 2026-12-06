@@ -1,0 +1,9 @@
+built 2026-12-06 16:32:01 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+84de289d77 postingedge: the plan of an insert reads the vectors of the neighbors it chose, and the search of an insert has its own limit of sources
+== 2026-12-06 16:38:49 cand-db-c8 waits for a busy machine: 175.0 32893 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+== 2026-12-06 16:39:49 cand-db-c8: arm control, grow and measure in one process, n=0, profiles 1, cold 1
+time 62459, test 62464 (grow)
+== 2026-12-06 16:49:41 cand-db-c8 grow exit 0
+--- PASS: TestHeal1MGrow (592.15s)
+PASS
+index: 6.79 GB

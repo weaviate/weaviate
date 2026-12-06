@@ -1,0 +1,14 @@
+2026-12-06 17:12:41 the session cand-wd starts, 1000000 vectors
+2026-12-06 17:22:26 cand-wd-c8 exit 0
+--- PASS: TestHeal1MGrow (579.58s)
+PASS
+2026-12-06 17:30:50 cand-wd-c15 exit 0
+--- PASS: TestHeal1MGrow (496.76s)
+PASS
+2026-12-06 17:35:21 cand-wd-hf15 exit 0
+--- PASS: TestHFreshHeal1M (264.44s)
+PASS
+2026-12-06 17:39:43 cand-wd-hf15prof exit 0
+--- PASS: TestHFreshHeal1M (256.06s)
+PASS
+2026-12-06 17:39:43 the session cand-wd is done

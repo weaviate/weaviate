@@ -1,0 +1,14 @@
+label cand-wd-hf15
+kind hfresh, the train set mapped from the dataset (the disk variant)
+vectors 1000000 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/hfresh-heap10m-disk.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ/adapters/repos/db/vector/hfresh
+dataset /Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin
+truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/truth-wikidpr10m-1000q.bin (md5 827e246edf85a001a2eaf43a2b533343)
+extra -bench.hfresh.writers=15
+GOMEMLIMIT none (unset)
+gctrace 1
+iostat disk disk0
+index /Volumes/v40bench/memedges/t10-cand-wd-hf15
+peak expected 59 GiB at 10M; free at the start 84 GiB; needed 16 GiB
+expected duration 1.2-2.3 h (at 10M)

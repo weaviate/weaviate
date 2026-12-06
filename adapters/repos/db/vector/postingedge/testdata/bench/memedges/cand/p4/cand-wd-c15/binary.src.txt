@@ -1,0 +1,16 @@
+built 2026-12-06 16:32:01 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+84de289d77 postingedge: the plan of an insert reads the vectors of the neighbors it chose, and the search of an insert has its own limit of sources
+harness laid over it (md5):
+  33173befb5c26cdd744cf6f6445630cd bench_exp_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  a977a9aaed910213e72137e70ab1cd9c bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  86ec2fd2cdb2767c2caa4719a0fd71e6 bench_memedges_memsplit_test.go
+  8245409c5fdbd1a4354d8f3247524d04 bench_memedges_phases_test.go
+  aa9b0f4b03231681a3b9ee6fd08d6cd2 bench_memedges_switch_test.go
+  4678c8c0c226eb9d6d5fd8ff9c94fead bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go

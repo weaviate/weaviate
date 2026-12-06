@@ -1,0 +1,37 @@
+File: hfresh-heap10m-disk.test
+Type: delay
+Time: 2026-12-06 17:39:38 CET
+Showing nodes accounting for 3871.66s, 94.23% of 4108.80s total
+Dropped 250 nodes (cum <= 20.54s)
+Showing top 30 nodes out of 73
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   2967.37s 72.22%  github.com/weaviate/weaviate/entities/errors.GoWrapper.func1
+  2635.38s 64.14% 64.14%   2635.38s 64.14%  runtime.selectgo
+         0     0% 64.14%   1717.07s 41.79%  github.com/weaviate/weaviate/adapters/repos/db/queue.(*Scheduler).Start.func1
+         0     0% 64.14%   1717.07s 41.79%  github.com/weaviate/weaviate/adapters/repos/db/queue.(*Worker).Run
+     4.05s 0.099% 64.24%    957.37s 23.30%  sync.(*RWMutex).Lock
+   953.79s 23.21% 87.45%    953.79s 23.21%  sync.(*Mutex).Lock (inline)
+         0     0% 87.45%    917.03s 22.32%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*ResultSet).Iter.func1 (inline)
+         0     0% 87.45%    911.74s 22.19%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).append
+         0     0% 87.45%    708.39s 17.24%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Bucket).SetAdd
+         0     0% 87.45%    708.21s 17.24%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*Memtable).append
+         0     0% 87.45%    671.10s 16.33%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*PostingStore).Append
+         0     0% 87.45%    643.56s 15.66%  github.com/weaviate/weaviate/entities/errors.(*ErrorGroupWrapper).withRecovery.func1
+         0     0% 87.45%    643.56s 15.66%  golang.org/x/sync/errgroup.(*Group).Go.func1
+         0     0% 87.45%    642.97s 15.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).Add
+         0     0% 87.45%    642.97s 15.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).add
+         0     0% 87.45%    642.97s 15.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.TestHFreshHeal1M.func8
+         0     0% 87.45%    642.48s 15.64%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).add-range1 (inline)
+         0     0% 87.45%    497.87s 12.12%  testing.tRunner
+         0     0% 87.45%    482.58s 11.75%  github.com/weaviate/weaviate/entities/cyclemanager.(*cycleManager).Start.func1
+         0     0% 87.45%    460.15s 11.20%  github.com/weaviate/weaviate/entities/cyclemanager.(*cycleManager).isStopRequested
+         0     0% 87.45%    327.88s  7.98%  github.com/weaviate/weaviate/adapters/repos/db/queue.(*Worker).do
+   278.43s  6.78% 94.23%    278.43s  6.78%  runtime.chanrecv1
+         0     0% 94.23%    275.41s  6.70%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).doReassign
+         0     0% 94.23%    275.41s  6.70%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*ReassignTask).Execute
+         0     0% 94.23%    269.64s  6.56%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).appendReassignReplicas
+         0     0% 94.23%    269.64s  6.56%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.(*HFresh).appendReassignReplicas-range1 (inline)
+         0     0% 94.23%    256.06s  6.23%  github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh.TestMain
+         0     0% 94.23%    256.06s  6.23%  main.main
+         0     0% 94.23%    256.06s  6.23%  runtime.main
+         0     0% 94.23%    256.06s  6.23%  testing.(*M).Run

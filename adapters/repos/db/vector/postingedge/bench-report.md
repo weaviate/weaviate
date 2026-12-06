@@ -4971,6 +4971,136 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-h/`: como `t10-g`. En `testdat
 
 **Lo que propongo** (*mío*): borrar los ficheros después del giro, con el índice ya suelto. El meta ya dice que el registro acabó antes de que sus ficheros se vayan, y el cambio sigue teniendo los cerrojos de las escrituras hasta el final. Con un test en el que una búsqueda corre mientras se borran. Lo hago en la rama candidata cuando no corra nada cronometrado.
 
+### El punto 4: la configuración candidata a 1M con 8 y con 15 llamadores, y HFresh con 15 (sesiones de 16:38:48 a 17:12:41 y de 17:12:41 a 17:39:43; escrito a las 17:42)
+
+**Las ocho corridas acabaron bien:** 0 de 1 000 respuestas cambian al reabrir en las cuatro de posting-edge, y 0 ids y 0 distancias tras el cambio a filas en las tres que cambian; ninguna respuesta fantasma; los índices se borraron. Nadie tocó el teclado ni el ratón. Mi ruido, sin compilar nada: entre las 16:40 y las 16:46, la sección del giro del cambio a filas (lecturas de código y de informes, dos ediciones y un commit con su push) y la nota de memoria, con `c8` de dbpedia en marcha.
+
+#### El M de construir pasa a 64: la segunda tirada de 32 en dbpedia queda fuera de dos bandas
+
+`c8` es el índice construido con 32 fuentes, consultado sin límite:
+
+| | cargas a 0.95 | cargas a 0.99 | recall a ef 160 | |
+|---|---|---|---|---|
+| dbpedia, las bandas | 17.44–19.70 | 73.13–84.73 | 0.98787–0.99067 | |
+| dbpedia, 32, esta mañana | 19.25 | 75.22 | 0.9892 | dentro |
+| dbpedia, 32, `c8` | 18.32 | **85.74: fuera, por 1.01** | **0.9875: fuera, por 0.0004** | **fuera** |
+| dbpedia, 32, `c15` | 19.35 | 82.36 | 0.9885 | dentro |
+| wiki-dpr, el ruido de la sesión de esta mañana | hasta 21.94 | hasta 71.34 | desde 0.9903 | |
+| wiki-dpr, 32, `c8` | 21.39 | 65.64 | 0.9909 | dentro |
+| wiki-dpr, 32, `c15` | 21.90 | 65.13 | 0.9910 | dentro |
+
+- **Por la regla del usuario, el M de construir pasa a 64,** y así queda por omisión en la rama candidata (`DefaultInsertSources`).
+- **Lo que hay de cada uno:** con 32, tres tiradas en dbpedia (dos dentro y una fuera por poco) y tres en wiki-dpr (dentro); con 64, una en cada conjunto (dentro) y la de 10M (dentro en todos los ef). Con 64 no hay segunda tirada a 1M.
+- **No repito** la corrida de 10M ni el punto 4 con 64 sin que el usuario lo diga: `t10-g` es el 64 a 10M, sin a).
+
+#### 8 frente a 15 llamadores, y HFresh con 15
+
+**dbpedia 1M × 1536d:**
+
+| | `c8` | `c15` | HFresh, 15 escritores |
+|---|---|---|---|
+| asentado | 328.8 s | 303.9 s | 201.4 s (el último insert, a los 110.6 s) |
+| inserts por segundo, hasta asentado | 2 980.5 | 3 224.6 (+8.2 %) | 4 916 (8 960.5 hasta el último insert) |
+| CPU por vector | 1.86 ms | 1.88 ms | 1.50 ms |
+| núcleos usados en la carga | 5.53 | 6.05 | 8.47 en la ingesta, 6.03 vaciando colas |
+| búsqueda del insert: reloj por posting, y por insert | 34.0 µs, 1.39 ms | 53.4 µs, 2.18 ms | |
+| reloj de los llamadores: buscando | 54.6 % | 48.7 % | |
+| esperando para empezar una ventana | 31.6 % (22.2 mientras el lote se aplica, 9.1 mientras espera a las búsquedas, 0.4 reuniendo) | 38.3 % (25.1, 10.9 y 2.2) | |
+| esperando a sus propios planes | 2.5 % | 2.0 % | |
+| aplicando el lote | 6.7 % | 3.7 % | |
+| fuera de estos relojes | 4.6 % | 7.4 % | |
+| lotes, y ventanas por lote | 17 771, 13.8 | 12 675, 19.3 | |
+| 0.95 | ef 20, 18.32 cargas, 6 546 QPS | ef 22, 19.35, 6 176 | searchProbe 135, 332 QPS |
+| 0.99 | ef 212, 85.74 cargas, 1 888 QPS | ef 201, 82.36, 1 969 | searchProbe 896, 60 QPS |
+| recall a ef 160 | 0.9875 | 0.9885 | |
+| huella máxima de la carga | 1.58 GB | 1.77 GB | 13.55 GB, con 6.08 del arnés |
+| escrito por el proceso | 14.0 GB | 14.4 GB | 14.1 GB, y 12.4 antes del reloj |
+
+**El primer millón de wiki-dpr × 768d:**
+
+| | `c8` | `c15` | HFresh, 15 escritores |
+|---|---|---|---|
+| asentado | 406.4 s | 371.5 s | 121.9 s (el último insert, a los 75.3 s) |
+| inserts por segundo, hasta asentado | 2 436.1 | 2 665.2 (+9.4 %) | 8 203 (13 300.7 hasta el último insert) |
+| CPU por vector | 2.75 ms | 2.71 ms | 0.96 ms |
+| núcleos usados en la carga | 6.71 | 7.22 | 8.39 en la ingesta, 6.93 vaciando colas |
+| búsqueda del insert: reloj por posting, y por insert | 46.4 µs, 2.05 ms | 74.3 µs, 3.28 ms | |
+| reloj de los llamadores: buscando | 64.4 % | 59.7 % | |
+| esperando para empezar una ventana | 21.7 % (13.6, 7.9 y 0.3) | 28.8 % (15.4, 11.0 y 2.3) | |
+| esperando a sus propios planes | 2.0 % | 1.6 % | |
+| aplicando el lote | 5.7 % | 3.0 % | |
+| fuera de estos relojes | 6.1 % | 6.9 % | |
+| lotes, y ventanas por lote | 17 972, 13.8 | 12 759, 19.4 | |
+| 0.95 | ef 28, 21.39 cargas, 4 044 QPS | ef 29, 21.90, 4 010 | searchProbe 110, 489 QPS |
+| 0.99 | ef 139, 65.64 cargas, 1 923 QPS | ef 137, 65.13, 1 929 | no se alcanza |
+| recall a ef 160 | 0.9909 | 0.9910 | |
+
+- **Con 15 llamadores, de un 8 a un 9 % más de inserts, con medio núcleo más.** La CPU por vector no cambia. Lo que cambia es el reloj: cada búsqueda tarda un 57–60 % más (compiten por los núcleos), y los llamadores esperan más para empezar una ventana (del 31.6 al 38.3 % y del 21.7 al 28.8 %).
+- **Los lotes se hacen más grandes y son menos:** de 13.8 a 19.3 ventanas por lote. El tiempo de aplicar no baja: sigue siendo quien marca cuánto esperan (22–25 % del reloj en dbpedia, 14–15 % en wiki-dpr).
+- **La calidad no baja con 15:** en dbpedia `c15` queda dentro de las tres bandas (y `c8` fuera de dos); en wiki-dpr los dos, dentro del ruido.
+- **HFresh con 15 escritores:** 8 960 inserts por segundo hasta el último insert en dbpedia (7 182 con 8, el 4 de diciembre: +24.8 %) y asentado en 201.4 s (215.0 con 8). Usa 8.4–8.5 núcleos en la ingesta.
+- **Dónde esperan los escritores de HFresh** (el perfil de bloqueo de `hf15prof`, que cargó como `hf15`): el 55.9 % de su reloj en dbpedia y el 55.5 % en wiki-dpr, casi todo en el cerrojo de la memtable del bucket de postings (`HFresh.append` → `PostingStore.Append` → `lsmkv.Memtable.append`), que comparten con los trabajadores de sus colas. No es el mismo reparto que los relojes de posting-edge: es tiempo bloqueado, por función.
+- **Frente a `c8`, HFresh con 15 asienta 1.6 veces más rápido en dbpedia y 3.3 veces en wiki-dpr,** con el 0.95 a 332 y 489 QPS frente a 6 546 y 4 044.
+
+**Frente a lo que esperaba** (14:32): dentro, los inserts de `c8` en dbpedia (2 950–3 200), sus núcleos, su espera para empezar una ventana, la ganancia de `c15` en los dos conjuntos (de +5 a +35 % y a +30 %) y HFresh. Fuera: los núcleos de `c15` (esperaba de 7 a 9 y de 7.5 a 9.3; son 6.05 y 7.22), los inserts de `c8` en wiki-dpr por 14 (2 450–2 650), lo que buscan los llamadores de `c8` (algo más de lo que calculé en los dos conjuntos), las esperas para empezar una ventana en wiki-dpr (21.7 y 28.8 %; esperaba 24–30 y 30–45), y la calidad de `c8` en dbpedia, fuera de dos bandas.
+
+#### El M de consultar en filas y en frío (`c8`, tras el cambio a filas; emparejado, sobre el mismo índice y en el mismo proceso)
+
+| | sin límite | con 64 fuentes | |
+|---|---|---|---|
+| dbpedia, 0.95, en caliente | ef 20, 18.32 cargas, 3 754 QPS | ef 21, 18.80, 4 100 | +9.2 % de QPS |
+| dbpedia, 0.99, en caliente | ef 212, 85.74, 911 | ef 228, 87.23, 1 054 | +15.7 % |
+| **dbpedia, 0.95, p50 en frío** | **9.22 ms,** 5 523 KB leídos | **8.88 ms,** 5 685 KB | −3.7 %; +2.9 % de bytes |
+| **dbpedia, 0.99, p50 en frío** | **21.86 ms,** 19 602 KB | **21.50 ms,** 19 875 KB | −1.6 %; +1.4 % |
+| wiki-dpr, 0.95, en caliente | ef 28, 21.39, 2 992 | ef 29, 21.76, 3 388 | +13.2 % |
+| wiki-dpr, 0.99, en caliente | ef 139, 65.64, 1 164 | ef 165, 72.37, 1 320 | +13.4 % |
+| **wiki-dpr, 0.95, p50 en frío** | **8.97 ms,** 5 322 KB | **8.62 ms,** 5 367 KB | −3.9 %; +0.8 % |
+| **wiki-dpr, 0.99, p50 en frío** | **15.39 ms,** 11 159 KB | **15.17 ms,** 11 966 KB | −1.4 %; +7.2 % |
+
+- **En frío y en filas, a 1M, el límite de 64 en las consultas ni ayuda ni estorba:** la p50 queda de un 1 a un 4 % por debajo, con de un 1 a un 7 % más de bytes leídos.
+- **Esperaba lo contrario** (de igual a +12 % a 0.95 y de +5 a +25 % a 0.99): la comparación de 10M que me lo hacía esperar era entre dos índices distintos.
+- **En caliente y en filas da de un 9 a un 16 % más de consultas por segundo.**
+- El recall de las 200 consultas en frío no es el del punto: 0.9495 y 0.9920 sin límite y 0.9525 y 0.9925 con 64 en dbpedia; 0.9490 y 0.9895, y 0.9505 y 0.9880, en wiki-dpr.
+
+Lo que dejaron, en `testdata/bench/memedges/cand/p4/`: por corrida, el informe, `result.json` y las cuentas del proceso; las cimas del perfil de bloqueo de HFresh; la lectura y las salidas de las dos sesiones.
+
+### La tabla única: HFresh, la base en filas y la candidata en RAM, a 1M (dbpedia) y a 10M (wiki-dpr) (punto 3 de las 15:30 y punto 1 de las 16:42; escrita a las 17:42)
+
+Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asentado; en HFresh, hasta vaciar sus colas, con el último insert entre paréntesis.
+
+| | HFresh, 1M | base en filas, 1M | candidata en RAM, 1M | HFresh, 10M | base en filas, 10M | candidata en RAM, 10M (`t10-h`: 32 fuentes y a)) | construida con 64, sin a), 10M (`t10-g`) |
+|---|---|---|---|---|---|---|---|
+| corrida | `hfresh1m-heap`, 4 dic | `base1m-efc96`, 4 dic | `c8`, hoy | `t10-c-disk`, 5 dic | `t10-d`, 5 dic | `t10-h`, hoy | `t10-g`, hoy |
+| carga, s | 215.0 (137.9) | 1 160.9 | 328.8 | 1 869.3 (1 274.6) | 22 063.7 | 5 578.1 | 7 739.3 |
+| inserts por segundo | 4 605 (7 182) | 844.2 | 2 980.5 | 5 349 (7 845) | 452.8 | 1 790.9 | 1 290.8 |
+| CPU por vector | 1.64 ms | 7.45 ms | 1.86 ms | 1.43 ms | 12.89 ms | 3.34 ms | 4.35 ms |
+| heap del índice | 146.3 MB | 147.9 MB | 475.6 MB | 609.0 MB | 1 443.3 MB | 3 685.7 MB | 3 688.7 MB |
+| heap del índice tras el cambio a filas | | | 113.5 MB | | | 1 093.0 MB | 1 108.4 MB |
+| huella máxima | 13.65 GB, con 6.08 del arnés | 3.56 GB | 1.58 GB | 4.31 GB | 15.73 GB | 8.82 GB | 9.17 GB |
+| GB escritos | 15.5, y 12.3 antes del reloj | 25.7 | 14.0 | 110.3, y 63.3 antes del reloj | 517.7 | 96.7 | 95.6 |
+| 0.95 | searchProbe 137, 311 QPS | ef 20, 18.43 cargas, 2 800 QPS | ef 20, 18.32 cargas, 6 546 QPS | searchProbe 238, 33 QPS | ef 24, 19.69 cargas, 2 533 QPS | ef 27, 21.25 cargas, 3 796 QPS | ef 25, 20.00 cargas, 4 036 QPS |
+| 0.99 | searchProbe 917, 55 QPS | ef 168, 74.05 cargas, 851 QPS | ef 212, 85.74 cargas, 1 888 QPS | no se alcanza | ef 107, 62.96 cargas, 853 QPS | ef 133, 75.21 cargas, 1 501 QPS | ef 124, 70.84 cargas, 1 572 QPS |
+| 0.95 y 0.99 tras el cambio a filas | | | 3 754 y 911 QPS | | | 2 751 y 897 QPS | |
+
+**El recall por ef a 10M, consultando sin límite, frente a las cinco tiradas del índice de hoy:**
+
+| | ef 20 | ef 25 | ef 30 | ef 40 | ef 80 | ef 160 |
+|---|---|---|---|---|---|---|
+| el índice de hoy, cinco tiradas | 0.9356–0.9408 | 0.9468–0.9532 | 0.9553–0.9609 | 0.9677–0.9711 | 0.9826–0.9847 | 0.9913–0.9921 |
+| construido con 64 (`t10-g`) | 0.9387 | 0.9516 | 0.9584 | 0.9683 | 0.9846 | 0.9923 |
+| construido con 32 (`t10-h`) | 0.9329 | 0.9464 | 0.9548 | 0.9676 | 0.9840 | 0.9917 |
+| 32 frente a la peor de las cinco | −0.0027 | −0.0004 | −0.0005 | −0.0001 | dentro | dentro |
+| cargas a ese ef: las cinco, 64 y 32 | 17.02–17.50, 17.03, 17.12 | 19.74–20.34, 20.00, 20.14 | 22.58–22.96, 22.78, 22.97 | 28.28–28.52, 28.45, 28.83 | 49.06–49.44, 49.64, 49.88 | 86.98–87.64, 87.36, 87.69 |
+
+**Para leerla:**
+- **Las filas de 1M no son del mismo día ni del mismo binario:** HFresh y la base en filas son del 4 de diciembre (la base, la rama congelada `771c5546e0`; HFresh, `20e89f0873`), y la candidata, de hoy. La candidata de 1M es `c8`: construida con 32 y con los relojes de los lotes puestos.
+- **Entre `t10-g` y `t10-h` cambian dos cosas,** el límite al construir (64 y 32) y a) (`t10-h` lo lleva y `t10-g` no). A 1M a) sola dio de +1.8 a +3.4 % de inserts en wiki-dpr. La carga de `t10-g` no es, pues, la de «64 con a)»: esa no está medida a 10M.
+- **El QPS de `t10-g` es consultando sin límite,** como `t10-h`. Tal como corrió, con 64 también en las consultas, dio 4 421 a 0.95 y 1 822 a 0.99.
+- **HFresh escribe sus vectores exactos antes de su reloj** (la columna «antes del reloj»); posting-edge los escribe dentro. Su huella de 1M lleva los 6.08 GB del conjunto que guarda su arnés; a 10M el conjunto va mapeado y no cuenta.
+- **El 0.95 de HFresh a 10M** (33 QPS) se midió con la caché de páginas repartida con el conjunto mapeado: no es una medida limpia, como se dijo entonces.
+- **El heap del índice** es asentado menos cerrado, tras dos recolecciones, en todas.
+- **32 o 64 al construir, a 10M:** el 32 carga un 39 % más rápido que el 64 (con a) de su lado), y a ef de 20 a 40 queda de 0.0001 a 0.0027 por debajo de la peor de las cinco tiradas, donde el 64 queda dentro. A ef 80 y 160 los dos quedan dentro. Es una tirada de cada uno.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

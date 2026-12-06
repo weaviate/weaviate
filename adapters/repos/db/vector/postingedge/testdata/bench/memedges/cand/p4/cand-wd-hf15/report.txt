@@ -1,0 +1,37 @@
+== cand-wd-hf15: hfresh
+   built 2026-12-05 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/prop/integ
+   20e89f0873 Merge feat/posting-edge-integration-m2 into feat/posting-edge-integration: the build constraints of the two files of the free room of a disk
+  vectors 1000000, callers 15 x batch 1, efConstruction -; inserts a second 13300.7, settled 121.9 s (46.7 s after the last insert), CPU a vector 0.96 ms
+  heap: settled 418.3 MB, closed 350.9 MB, its store let go too 350.9 MB (close 0.04 s): the index 67.5 MB, 71 B a vector (collected: True); with its store (collected: True) 67.5 MB. The train set is mapped from the dataset, outside the heap and the footprint (3.07 GB of vectors); the harness holds its slice headers, 228.9 MB, in both heaps
+  the train set: a read-only mapping of the dataset, read on demand (healTrainMapped); read in order before the clock in 16.7 s
+  footprint: lifetime peak 3.18 GB (rusage of the process at its end: 3.18 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB  GC CPU s   GC %    GCs
+    read                 0.0      16.9        6.7   0.40     0.45         0.45       0.2    2.8      5
+    objects             16.9       9.2       14.0   1.52     1.07         1.07       0.5    3.7      8
+    ingest              26.1      75.3      631.6   8.39     1.12         1.12      29.1    4.6    372
+    settle             101.4      46.7      323.6   6.93     1.30         1.30      16.5    5.1    155
+    afterSettled       148.0       0.2        0.4   1.67     1.19         1.30       0.2   64.4      3
+    during             148.2       0.0        0.0   1.07     1.09         1.30       0.0    0.0      0
+    points             148.3     116.0      967.3   8.34     3.18         3.18      60.6    6.3    725
+    close              264.3       0.1        0.3   3.19     2.93         3.18       0.2   75.6      4
+    finish             264.4       0.0        0.0   1.00     2.83         3.18       0.0    0.0      0
+    the GC of the whole process (runtime/metrics, an estimate of the runtime): 107.3 s of CPU in 1273 collections
+  gctrace: 1273 collections, 108.4 s of GC CPU (82.2 s without the idle mark, 2.4 s of it mark assist by the goroutines that allocate); the live heap after the last 350 MB, goal 702 MB
+    read                6 collections,      0.2 s of GC CPU (2.8 % of the CPU of the phase),      0.1 s without the idle mark
+    objects             8 collections,      0.5 s of GC CPU (3.6 % of the CPU of the phase),      0.2 s without the idle mark
+    ingest            372 collections,     29.5 s of GC CPU (4.7 % of the CPU of the phase),     18.2 s without the idle mark
+    settle            155 collections,     16.6 s of GC CPU (5.1 % of the CPU of the phase),      9.0 s without the idle mark
+    afterSettled        3 collections,      0.2 s of GC CPU (64.2 % of the CPU of the phase),      0.1 s without the idle mark
+    points            725 collections,     61.2 s of GC CPU (6.3 % of the CPU of the phase),     54.7 s without the idle mark
+    close               4 collections,      0.2 s of GC CPU (74.7 % of the CPU of the phase),      0.1 s without the idle mark
+  points by searchProbe (the truth over the vectors in, 8 threads, budget 8, 116 s):
+    0.95   searchProbe 110: recall 0.9503, loads -, rescored - (- ms), p50 15.55 ms, p99 30.43, 489 qps
+    0.99   searchProbe 0: recall 0.0000, loads -, rescored - (- ms), p50 0.00 ms, p99 0.00, 0 qps
+  extrapolation to 10M x 768d (from 1,000,000 x 768d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    the index (no split)                            67.5        70.7    1.000      0.707  by vector at the same width: the centroids of its graph halve at 768d
+    the index at 10M x 768d                                                       0.707
+      against HNSW at 10M: 4.800 GB, x0.15
+      against HFresh at 10M: 0.415 GB, x1.70
+
+disk: the index at most 5.26 GiB (5.64 GB), 140 s into the run; the least free 79.30 GiB, 140 s in (84 GiB at the start)
