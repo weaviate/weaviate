@@ -194,7 +194,11 @@ type growDumpLoad struct {
 	Repaired     int64         `json:"repaired"`
 	RepairTime   time.Duration `json:"repairTimeNs"`
 	RepairFailed int64         `json:"repairFailed,omitempty"`
-	repair       []uint32
+	// Why says why the index had no log or dump it could read, where it had
+	// none (Valid): what whoever opens it is told before every list is built
+	// again.
+	Why    string `json:"why,omitempty"`
+	repair []uint32
 }
 
 // ListsDropped is the lists the open did not take from the dump.

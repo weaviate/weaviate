@@ -39,21 +39,34 @@ import (
 //  4. the final dump, with the index held for reading a posting at a time,
 //     so that the searches go on: every posting dirty, the values of the doc
 //     ids gone, and those never dumped (growIndex.dumpRound);
-//  5. the bucket of what waits opened, empty, with nothing of the index held;
+//  5. the bucket of what waits opened, empty, with nothing of the index held,
+//     and every memtable of the index flushed to a segment: the rows the
+//     final dump wrote are on disk before any meta says they are the lists;
 //  6. the meta written still in memory, with its lists dumped
 //     (EdgesDumped): what a process that dies from here on opens again,
-//     from its dump, with nothing to repair;
+//     from its log, with nothing to repair, or from its dump if its log is
+//     not whole (openMem);
 //  7. the turn, with the index held for writing, the only wait of the
 //     searches: the index in rows, the log of its lists closed, and its meta
 //     (growIndex.becomeRows);
-//  8. the files of the log of the lists and of its checkpoint removed, with
-//     the index released: the meta says the index is in rows before they
-//     go, and an index in rows that finds any when it opens removes them
+//  8. with the index released, the meta of the index in rows synced, its
+//     file and the directory that gives it its name (growIndex.syncMeta),
+//     and only then the files of the log of the lists and of its checkpoint
+//     removed: an index in rows that finds any when it opens removes them
 //     (growIndex.elogLeftover). They are a gigabyte at 10M, and the turn
 //     took 28 to 239 ms while it removed them itself.
 //
-// A switch that fails before the turn leaves the index in memory as it was;
-// one that fails in it, with the index turned and its meta not written,
+// The order of step 8 is for a machine that goes down, which keeps of what
+// was written only what was synced (the user's order of 6 December,
+// «durabilidad del meta»): the meta is written to a file that is given its
+// name, and neither was synced, so the files of the log could be gone with
+// the meta on disk still the one of the index in memory, which named them. A
+// meta that cannot be synced keeps the files where they are: the index is in
+// rows, and whichever meta the machine leaves finds its lists.
+//
+// A switch that fails before the turn leaves the index in memory as it was,
+// its rows no longer taken for its lists if its meta said so (step 6); one
+// that fails in the turn, with the index turned and its meta not written,
 // stops the index, as a write that fails halfway does.
 
 // growSwitchStats is what a switch took, by step.
@@ -68,18 +81,22 @@ type growSwitchStats struct {
 	DumpBytes    int64         `json:"dumpBytes"`
 	DumpTime     time.Duration `json:"dumpTimeNs"`
 	DumpLockTime time.Duration `json:"dumpLockTimeNs"`
-	// Open is step 5, Sync step 6.
-	Open time.Duration `json:"openNs"`
-	Sync time.Duration `json:"syncNs"`
+	// Open is step 5, of which Flush the memtables of the index flushed to
+	// their segments, and Sync step 6.
+	Open  time.Duration `json:"openNs"`
+	Flush time.Duration `json:"flushNs"`
+	Sync  time.Duration `json:"syncNs"`
 	// TurnWait is the wait for the index held for writing, behind the
 	// searches that ran, and Turn the turn itself with the index held: the
 	// searches that came wait for both. Of the turn, TurnClose is closing the
 	// log of the lists and TurnMeta writing the meta of the index in rows.
-	// Forget is step 8, the files of the log removed, after the turn.
+	// MetaSync and Forget are step 8, after the turn: the meta of the index
+	// in rows synced, and the files of the log removed.
 	TurnWait  time.Duration `json:"turnWaitNs"`
 	Turn      time.Duration `json:"turnNs"`
 	TurnClose time.Duration `json:"turnCloseNs"`
 	TurnMeta  time.Duration `json:"turnMetaNs"`
+	MetaSync  time.Duration `json:"metaSyncNs"`
 	Forget    time.Duration `json:"forgetNs"`
 	Total     time.Duration `json:"totalNs"`
 	// Released is the heap of the lists in memory let go, as the index
@@ -178,6 +195,13 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 			return stats, errors.Wrap(err, "open the bucket of what waits")
 		}
 	}
+	// The rows of the final dump, to their segments, which a flush syncs:
+	// from here on a meta may say that the rows hold the lists.
+	flushing := time.Now()
+	if err := g.flushAll(); err != nil {
+		return stats, errors.Wrap(err, "flush the rows of the final dump")
+	}
+	stats.Flush = time.Since(flushing)
 	stats.Open = time.Since(clock)
 
 	clock = time.Now()
@@ -185,6 +209,28 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		return stats, errors.Wrap(err, "write the meta of the index in memory, its lists dumped")
 	}
 	stats.Sync = time.Since(clock)
+	// The meta on disk says that the rows hold every list, and it names the
+	// log too. An index that goes on in memory from here, its switch stopped,
+	// changes its lists in its log alone: its meta stops saying so first, and
+	// no flush says it again until a dump has every posting (sync). What the
+	// index knows of its rows stays: which postings changed since, and which
+	// were retired with a row to take out, for the dump of the switch that
+	// comes.
+	turned := false
+	defer func() {
+		if turned {
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.g == g && g.mem != nil && g.elog != nil && g.meta.EdgesDumped {
+			g.dumpWhole.Store(false)
+			g.meta.EdgesDumped = false
+			if err := g.writeMeta(); err != nil && p.failed == nil {
+				p.failed = errors.Wrap(err, "write the meta of an index whose switch to rows stopped")
+			}
+		}
+	}()
 	if err := p.switchHook("synced"); err != nil {
 		return stats, err
 	}
@@ -192,7 +238,7 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 	clock = time.Now()
 	p.mu.Lock()
 	stats.TurnWait = time.Since(clock)
-	turned := time.Now()
+	turnedAt := time.Now()
 	stats.Released = g.mem.heapReleased()
 	var hadLog bool
 	hadLog, err = g.becomeRows(rows, &stats)
@@ -201,15 +247,28 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		// not known to be this index.
 		p.failed = errors.Wrap(err, "switch the index to rows")
 	}
-	stats.Turn = time.Since(turned)
+	stats.Turn = time.Since(turnedAt)
+	turned = err == nil || g.mem == nil
 	p.mu.Unlock()
 	if err != nil {
 		return stats, errors.Wrap(err, "switch the index to rows")
 	}
-	if hadLog {
-		// The files of the log, with the index released: the meta on disk
-		// says the index is in rows, and no write or dump runs until the
-		// switch returns.
+	// With the index released, and no write or dump until the switch
+	// returns: the meta of the index in rows reaches the disk, and only then
+	// do the files of the log go.
+	clock = time.Now()
+	syncErr := g.syncMeta()
+	stats.MetaSync = time.Since(clock)
+	switch {
+	case syncErr != nil:
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_switch_to_rows",
+			"class":  p.cfg.ClassName,
+			"shard":  p.cfg.ShardName,
+			"id":     p.cfg.ID,
+		}).Warnf("the meta of the posting-edge index in rows could not be synced, and the files of the log of its "+
+			"lists stay until the index opens again: %v", syncErr)
+	case hadLog:
 		clock = time.Now()
 		g.elogForget()
 		stats.Forget = time.Since(clock)
@@ -222,6 +281,7 @@ func (p *Persistent) switchToRows(ctx context.Context) (stats growSwitchStats, e
 		"dump_postings":  stats.DumpPostings,
 		"dump_seconds":   stats.DumpTime.Seconds(),
 		"turn_seconds":   stats.Turn.Seconds(),
+		"sync_seconds":   stats.MetaSync.Seconds(),
 		"forget_seconds": stats.Forget.Seconds(),
 		"total_seconds":  time.Since(begin).Seconds(),
 		"released_bytes": stats.Released,

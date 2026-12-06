@@ -1029,6 +1029,9 @@ func (g *growIndex) loadEdgeLog(side *sidecar) error {
 	if err != nil {
 		return err
 	}
+	if !whole {
+		load.Why = fmt.Sprintf("the checkpoint of its lists, %s, is not there or is not whole", edgeCkptName(state.Checkpoint))
+	}
 	load.Rows, load.ReadBytes = blocks, bytes
 
 	type segment struct {
@@ -1083,6 +1086,10 @@ func (g *growIndex) loadEdgeLog(side *sidecar) error {
 			return err
 		}
 		whole = ok
+		if !ok {
+			load.Why = fmt.Sprintf("the log of its lists, %s, is not there or is not the %d bytes its meta says", edgeLogName(s.gen),
+				s.bytes)
+		}
 		load.ReadBytes += s.bytes
 	}
 

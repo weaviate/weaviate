@@ -31,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
@@ -512,7 +513,10 @@ type growIndex struct {
 	elogHold   int
 	elogFloor  int64
 	elogCrash  func(point string, n int)
-	ckptMu     sync.Mutex
+	// fsync, of the tests, syncs a file or a directory in the place of
+	// diskio.Fsync.
+	fsync  func(path string) error
+	ckptMu sync.Mutex
 	// retiredEntries counts the postings the centroid graph returned that the
 	// index had retired (nearestPostings): by the searches, which hold the
 	// index for reading, so not in stats, which takes it from here when an
@@ -1055,6 +1059,9 @@ type growOpen struct {
 	edgeLogHold  int
 	edgeLogFloor int64
 	edgeLogCrash func(point string, n int)
+	// fsync, of the tests, syncs a file or a directory in the place of
+	// diskio.Fsync (syncMeta).
+	fsync func(path string) error
 }
 
 // centroidCodes is how the centroid graph of an index opened so keeps its
@@ -1330,6 +1337,23 @@ func (g *growIndex) writeMeta() error {
 	return errors.Wrap(os.Rename(path+".tmp", path), "write the meta")
 }
 
+// syncMeta hands the meta to the disk: its file, and the directory that gives
+// it its name. writeMeta syncs neither, as nothing of the index is synced
+// with every write: a machine that goes down keeps the meta of some moment
+// before, and the journal and the logs of the store that go with it. Whoever
+// is about to remove what an older meta needs syncs the newer one first (the
+// switch to rows, and the files of the log of the lists).
+func (g *growIndex) syncMeta() error {
+	sync := g.fsync
+	if sync == nil {
+		sync = diskio.Fsync
+	}
+	if err := sync(filepath.Join(g.dir, diskMetaFile)); err != nil {
+		return errors.Wrap(err, "sync the meta")
+	}
+	return errors.Wrap(sync(g.dir), "sync the directory of the meta")
+}
+
 // skipKey tells the store that a row is of a posting that was split: nothing
 // reads it again, and a flush or a compaction can leave it out.
 func (g *growIndex) skipKey(key []byte, _ context.Context) (bool, error) {
@@ -1555,9 +1579,14 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
 		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
 		elogWanted: opts.edgeLog, elogHold: opts.edgeLogHold, elogFloor: opts.edgeLogFloor, elogCrash: opts.edgeLogCrash,
+		fsync: opts.fsync,
 	}
 	if err := json.Unmarshal(raw, &g.meta); err != nil {
-		return nil, errors.Wrap(err, "parse the meta")
+		// A meta is written whole to a file that is then given its name
+		// (writeMeta): one that does not parse is what a machine that went
+		// down left of it, and nothing says which index the files are.
+		return nil, errors.Wrapf(err, "parse the meta (%s, %d bytes), which is not whole: nothing of the index is "+
+			"opened or changed", path(diskMetaFile), len(raw))
 	}
 	// What the journal holds happened after that meta was written: the index
 	// is the one of its last record.

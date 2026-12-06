@@ -479,6 +479,9 @@ type PersistentConfig struct {
 	// with how many blocks the checkpoint has written where that is the point
 	// (grow_edgelog.go).
 	edgeLogCrash func(point string, n int)
+	// fsync, in the tests, syncs a file or a directory in the place of
+	// diskio.Fsync, and tells which it was asked to (growIndex.syncMeta).
+	fsync func(path string) error
 }
 
 const (
@@ -752,6 +755,7 @@ func (p *Persistent) growOpen() growOpen {
 		edgeLogHold:   p.cfg.edgeLogHold,
 		edgeLogFloor:  p.cfg.edgeLogFloor,
 		edgeLogCrash:  p.cfg.edgeLogCrash,
+		fsync:         p.cfg.fsync,
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,
@@ -933,6 +937,21 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 		// Laid out by posting it opened from its dump: what has no list it
 		// can trust is repaired with the search of the insert, before any
 		// insert (grow_dump.go).
+		if !g.dumpLoad.Valid && len(g.dumpLoad.repair) > 0 {
+			// No log and no dump it can read: the list of every vector is
+			// built again before the index opens, which takes as long as
+			// inserting them did. Said before it starts, not once it is done.
+			p.logger.WithFields(logrus.Fields{
+				"action":  "postingedge_lists_rebuild",
+				"class":   p.cfg.ClassName,
+				"shard":   p.cfg.ShardName,
+				"id":      p.cfg.ID,
+				"vectors": len(g.dumpLoad.repair),
+				"reason":  g.dumpLoad.Why,
+			}).Warnf("the posting-edge index in memory has no log or dump of its lists it can read (%s): the list of "+
+				"every vector, %d of them, is built again with a search each before the index opens", g.dumpLoad.Why,
+				len(g.dumpLoad.repair))
+		}
 		if err := g.repairLists(ctx); err != nil {
 			_ = g.release(ctx)
 			return errors.Wrap(err, "repair the lists the dump did not have")

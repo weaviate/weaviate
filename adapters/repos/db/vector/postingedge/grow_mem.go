@@ -1059,7 +1059,31 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	switch {
 	case logged:
 		// What the checkpoint and the log hold is the index.
-		return g.loadEdgeLog(side)
+		if err := g.loadEdgeLog(side); err != nil {
+			return err
+		}
+		if g.dumpLoad.Valid || !g.meta.EdgesDumped {
+			return nil
+		}
+		// The log is not whole, and the meta says that the rows hold every
+		// list: it is the meta a switch to rows writes before its turn, with
+		// its rows flushed (Persistent.switchToRows, step 6), and no list has
+		// changed since, or the meta would not say so. It is what a machine
+		// that went down after the turn leaves when it keeps the meta of
+		// before and not the files of the log, which were removed. The lists
+		// are read from the rows, as an index that dumps to them reads them,
+		// with nothing repaired, and the log starts again with its first
+		// checkpoint (elogStart).
+		why := g.dumpLoad.Why
+		g.dumpLoad = growDumpLoad{}
+		g.dumpWhole.Store(true)
+		if err := g.loadDump(side); err != nil {
+			return err
+		}
+		g.logger.WithField("action", "postingedge_lists_from_rows").
+			Warnf("the posting-edge index in memory could not read the log of its lists (%s): its meta says its rows "+
+				"hold them all, and it read %d lists from them", why, g.dumpLoad.ListsLoaded)
+		return nil
 	case !byPosting:
 		if g.meta.EdgesDumped {
 			// The lists the pages hold are not dumped: what was dumped before
@@ -1080,6 +1104,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		// No dump it can read: every live vector is repaired, and every
 		// posting dumped again (repairLists).
 		g.dumpLoad.Valid = false
+		g.dumpLoad.Why = "its meta says its rows do not hold its lists, and it kept no log of them"
 		m.freshen()
 		for _, b := range m.blocks {
 			if b == nil {
