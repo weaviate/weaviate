@@ -5468,13 +5468,13 @@ Lo esperado por la lectura se cumplió en todos los casos.
 
 **Lo que he verificado yo hasta ahora:**
 - **Los tests fallan sin el arreglo:** en `308845a54b`, con `-race`, fallan los 28 casos de `TestPersistentPanicLetsTheIndexGo` y `TestPersistentPanicInABatchWithOtherCallers` (46.7 s; 18 de ellos, porque una llamada no vuelve nunca).
-- **Con el arreglo:** corriendo ahora sus tests tres veces, el paquete entero con `-race` y los dos linters. Lo anoto al acabar.
-- **Lo que no he hecho todavía:** leer el arreglo entero (1 454 líneas en 11 ficheros; he leído los lotes y los tres ayudantes).
+- **Con el arreglo** (`2f2d69d187`; anotado a las 20:47): sus tests y los dos del pánico que ya había pasan tres veces con `-race` (23.6 s); el paquete entero pasa con `-race` (155.7 s), sin ninguna carrera; los dos linters, limpios.
+- **Lo que he leído y lo que no** (1 454 líneas en 11 ficheros): leídos, sin encontrar nada, los lotes, los ayudantes que sueltan los cerrojos, el insert de uno en uno, el mantenimiento en segundo plano y el vaciado de lo apartado; son reordenaciones que hacen lo mismo con un `defer`. Sin leer: la limpieza, el refresco, la lista de lejanos y la construcción de la base.
 
 **La corrida de 1M: que la velocidad no cambia** (la orden: «Verifícalo con -race y con una corrida de 1M que confirme que la velocidad no cambia»).
 
 - **Qué corre:** dbpedia 1M en filas, con la invocación de `base1m-efc96` (8 llamadores en tandas de 100, efConstruction 96, las consultas durante la carga), sin las consultas en frío, que no hacen falta para esto. Dos binarios con el mismo arnés (el de la base congelada, puesto encima de cada árbol): **antes,** `m2` en `e1325fab8f`; **después,** `2f2d69d187`. Primero antes y luego después.
-- **Lo que no sé todavía:** si ese arnés compila sobre el árbol de `m2`, que no es el de la base congelada. Si no compila, lo digo y busco otra medida.
+- **Lo que no sé todavía:** si ese arnés compila sobre el árbol de `m2`, que no es el de la base congelada. Si no compila, lo digo y busco otra medida. *(Anotado a las 20:49: no compilaba, le faltaban los ficheros de banco de la noche, que en el árbol congelado están sin seguir; puestos también encima de cada árbol, leídos del congelado sin tocarlo, compilan los dos binarios. Los guiones son copias: `buildbase-tree.sh` y `heap1m-run-bin.sh`.)*
 - **Qué comparo:** inserts por segundo hasta asentado y CPU por vector.
 - **La regla** (*mía*): la velocidad no cambia si las dos quedan a menos de un 3 % de las de antes. Si alguna se sale, repito la pareja en el orden contrario y decido con las cuatro: cambia sólo si la diferencia pasa del 3 % en las dos parejas y hacia el mismo lado.
 - **Lo que espero** (*mío*): menos de un 1 % de diferencia. El arreglo añade un par de `defer` por ventana de 4 inserts y por lote, y ninguno por vector en el camino de los lotes.
@@ -5483,6 +5483,15 @@ Lo esperado por la lectura se cumplió en todos los casos.
 - **Antes de lanzarlas:** cada una en pequeño, a 30 000 vectores, con la invocación exacta.
 - **Mientras corran:** el subagente de los tests no compila; se lo digo antes.
 - **Lo que calculo que dura:** unos 25 min cada una.
+
+### La corrida de 1M de antes y después del arreglo del pánico: las pruebas en pequeño y la salida (anotado a las 20:50, antes de lanzarlas)
+
+- **Los binarios:** `postingedge-base-panic-before.test`, del árbol en `e1325fab8f`, y `postingedge-base-panic-after.test`, del árbol en `2f2d69d187`; los dos con el arnés de la base congelada y los tres ficheros de banco de la noche encima.
+- **Las dos pruebas en pequeño pasan** (30 000 vectores, la invocación exacta, de 20:48:54 a 20:49:51): antes, 26.6 s; después, 24.9 s. Sus cifras no son medidas.
+- **El disco:** 77 GiB libres; hacen falta 16.
+- **Nadie más compila:** el subagente de los tests está parado hasta que yo le avise, y el del pánico ha acabado.
+- **Salen en cuanto suba esta nota,** una detrás de otra: `DIAG_COLD=0 RUN_BIN=<binario> RUN_PKG=<paquete de su árbol> bash heap1m-run-bin.sh panic1m-before base PE_EFC=96` y, al acabar, lo mismo con `panic1m-after`. La hora exacta la da el `run.log` de cada una.
+- **Calculo unos 25 min cada una:** acabarían hacia las 21:40.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
