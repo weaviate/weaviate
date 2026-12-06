@@ -187,20 +187,20 @@ func TestHnswSearchByVectorDistanceIsOneSearch(t *testing.T) {
 		query := randomVector()
 
 		// with a maximum, the answer is that of the search of the second page
-		want, wantDists, err := index.SearchByVector(ctx, query, secondPage, nil)
+		want, wantDists, err := index.SearchByVector(ctx, query, secondPage, nil, nil)
 		require.NoError(t, err)
 		require.Len(t, want, secondPage)
-		ids, dists, err := index.SearchByVectorDistance(ctx, query, anyDistance, 10_000, nil)
+		ids, dists, err := index.SearchByVectorDistance(ctx, query, anyDistance, 10_000, nil, nil)
 		require.NoError(t, err)
 		requireNoIDTwice(t, ids)
 		require.Equal(t, want, ids)
 		require.Equal(t, wantDists, dists)
 
 		// without one, that of the search of the third page
-		want, wantDists, err = index.SearchByVector(ctx, query, thirdPage, nil)
+		want, wantDists, err = index.SearchByVector(ctx, query, thirdPage, nil, nil)
 		require.NoError(t, err)
 		require.Greater(t, len(want), secondPage)
-		ids, dists, err = index.SearchByVectorDistance(ctx, query, anyDistance, -1, nil)
+		ids, dists, err = index.SearchByVectorDistance(ctx, query, anyDistance, -1, nil, nil)
 		require.NoError(t, err)
 		requireNoIDTwice(t, ids)
 		require.Equal(t, want, ids)

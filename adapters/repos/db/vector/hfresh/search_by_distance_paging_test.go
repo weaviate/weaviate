@@ -104,10 +104,10 @@ func TestSearchByDistanceGoesPastItsFirstPage(t *testing.T) {
 		tf, probe := populateRandomSingleVectorIndex(t, docs, dim, 42)
 		tf.Index.waitForMaintenance(t)
 
-		all, allDists, err := tf.Index.SearchByVector(t.Context(), probe, docs+page, nil)
+		all, allDists, err := tf.Index.SearchByVector(t.Context(), probe, docs+page, nil, nil)
 		require.NoError(t, err)
 		run(t, func(distance float32, maxLimit int64) ([]uint64, []float32, error) {
-			return tf.Index.SearchByVectorDistance(t.Context(), probe, distance, maxLimit, nil)
+			return tf.Index.SearchByVectorDistance(t.Context(), probe, distance, maxLimit, nil, nil)
 		}, all, allDists)
 	})
 
@@ -120,10 +120,10 @@ func TestSearchByDistanceGoesPastItsFirstPage(t *testing.T) {
 		tf.Index.waitForMaintenance(t)
 		probe := randomMultiVector(rng, 2, dim)
 
-		all, allDists, err := tf.Index.SearchByMultiVector(t.Context(), probe, docs+page, nil)
+		all, allDists, err := tf.Index.SearchByMultiVector(t.Context(), probe, docs+page, nil, nil)
 		require.NoError(t, err)
 		run(t, func(distance float32, maxLimit int64) ([]uint64, []float32, error) {
-			return tf.Index.SearchByMultiVectorDistance(t.Context(), probe, distance, maxLimit, nil)
+			return tf.Index.SearchByMultiVectorDistance(t.Context(), probe, distance, maxLimit, nil, nil)
 		}, all, allDists)
 	})
 }
@@ -183,9 +183,9 @@ func TestSearchByDistanceIsOneSearch(t *testing.T) {
 				probe[i] = rng.Float32()
 			}
 			run(t, func(k int) ([]uint64, []float32, error) {
-				return tf.Index.SearchByVector(t.Context(), probe, k, nil)
+				return tf.Index.SearchByVector(t.Context(), probe, k, nil, nil)
 			}, func(maxLimit int64) ([]uint64, []float32, error) {
-				return tf.Index.SearchByVectorDistance(t.Context(), probe, math.MaxFloat32, maxLimit, nil)
+				return tf.Index.SearchByVectorDistance(t.Context(), probe, math.MaxFloat32, maxLimit, nil, nil)
 			}, secondPage, thirdPage)
 		}
 	})
@@ -205,9 +205,9 @@ func TestSearchByDistanceIsOneSearch(t *testing.T) {
 		for range 5 {
 			probe := randomMultiVector(rng, 2, dim)
 			run(t, func(k int) ([]uint64, []float32, error) {
-				return tf.Index.SearchByMultiVector(t.Context(), probe, k, nil)
+				return tf.Index.SearchByMultiVector(t.Context(), probe, k, nil, nil)
 			}, func(maxLimit int64) ([]uint64, []float32, error) {
-				return tf.Index.SearchByMultiVectorDistance(t.Context(), probe, math.MaxFloat32, maxLimit, nil)
+				return tf.Index.SearchByMultiVectorDistance(t.Context(), probe, math.MaxFloat32, maxLimit, nil, nil)
 			}, secondPage, secondPage)
 		}
 	})
