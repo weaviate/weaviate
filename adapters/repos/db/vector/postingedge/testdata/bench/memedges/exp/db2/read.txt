@@ -1,0 +1,8 @@
+== exp-db2-s16: captureChosen False, sourceLimit 16
+   load: 3259.9 inserts/s over 300.6 s, CPU 1.706 ms a vector, written 14.34 GB (14628 B a vector), footprint of the ingest 2.11 GB
+   search of an insert: 38.34 loads, 31.2 us a posting, 1.20 ms an insert, 9.35 rounds; of the callers' clock 48.7 %
+   allocated from 0.0 s to 300.7 s (980000 vectors): 469.01 GB, 478583 B and 281.1 objects a vector; 633 collections; CPU of the collector 47.7 s (0.049 ms a vector), of it assists 0.9 s (0.001 ms a vector)
+   settled: heap 577.9 MB, 647 collections since the start
+   points: ef 29: recall 0.9502, 20.81 loads, 8232 qps | ef 335: recall 0.9900, 100.67 loads, 3262 qps | ef 160: recall 0.9839, 61.30 loads, 4784 qps
+   points, no limit in the queries: ef 23: recall 0.9504, 19.72 loads, 6426 qps | ef 230: recall 0.9901, 90.34 loads, 1779 qps | ef 160: recall 0.9877, 70.54 loads, 2354 qps
+   1000 plans, limit 16: 44.22 loads a plan; a loaded posting: 255.6 members, 14.9 sources, 149.0 edges followed, 44.2 to a loaded posting, 23.9 seen before, 80.9 new

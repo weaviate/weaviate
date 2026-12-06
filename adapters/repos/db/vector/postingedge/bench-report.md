@@ -4643,6 +4643,79 @@ Los tres quedan dentro del ruido de la sesión, o mejor (64 a 0.95 y a ef 30 y 4
 - **En filas no hay punto emparejado.** A 10M, frente a `t10-e` (otro índice): +11.5 % a 0.95 y −2.8 % a 0.99, y en frío a 0.99 se lee un 54 % más por consulta.
 - **No está medido con el índice construido con 32:** las tres filas son del construido con 64.
 
+### La segunda tirada de 16 en dbpedia (`exp-db2-s16`, de 14:20:12 a 14:27:19; escrito a las 14:29): el M de construir es 32
+
+**Acabó bien:** 0 de 1 000 respuestas cambian al reabrir, ninguna respuesta fantasma, su índice se borró. El teclado y el ratón no se tocaron.
+
+**Construido con 16 y consultado sin límite, las dos tiradas frente a las bandas:**
+
+| | cargas a 0.95, banda 17.44–19.70 | cargas a 0.99, banda 73.13–84.73 | recall a ef 160, banda 0.98787–0.99067 |
+|---|---|---|---|
+| esta mañana | 20.28: **fuera, por 0.58** | 76.58 | 0.9888 |
+| ahora | 19.72: **fuera, por 0.02** | 90.34: **fuera, por 5.61** | 0.9877: **fuera, por 0.0002** |
+
+- **Con 16 el índice queda fuera de las bandas en las dos tiradas,** y en la segunda, en las tres a la vez. A ef fijo y sin límite da 0.9596 a ef 30 y 0.9792 a ef 80 (esta mañana 0.9599 y 0.9799; con 64, 0.9618 y 0.9820).
+- **Por la regla, el M de construir es 32:** es el más bajo cuyo índice, consultado sin límite, queda dentro de las tres bandas en dbpedia (19.25, 75.22 y 0.9892) y dentro del ruido de la sesión en wiki-dpr.
+- **De 32 hay una tirada en cada conjunto.** La regla no pide más; lo anoto.
+
+**Frente a lo que esperaba:** las cargas a 0.95, dentro (19.6–20.6); las de 0.99, fuera por arriba (esperaba 74–80); el recall, fuera por abajo (0.9880–0.9895); y 3 259.9 inserts por segundo, fuera por abajo (3 300–3 500; esta mañana, 3 393.3).
+
+**Ruido, mío:** mientras corría edité el código de la rama candidata y la copia del arnés sin compilar, y hacia las 14:25 creé un árbol de git para el test del punto 5 (un checkout entero, escrito en el mismo disco) y arranqué el subagente que lo escribe, que entonces solo leía. Puede pesar en los inserts por segundo de esta tirada (−3.9 % frente a la de esta mañana), no en la calidad del índice.
+
+Lo que dejó: `testdata/bench/memedges/exp/db2/` (el informe, `result.json`, el muestreo, las cuentas del proceso y la lectura).
+
+### La configuración candidata a 10M (`t10-h`): pre-registro (escrito a las 14:27, antes de compilar su binario)
+
+**Por qué:** el punto 3 de la orden: «10M, una sola corrida: opción A + a) + el M de construir elegido, con consultas sin límite, frente a t10-e».
+
+**El código** (rama candidata, `feat/posting-edge-edgelog`, sobre `da22a6019c`; sin compilar todavía):
+- **a) es lo que hace el índice al abrir:** el rescore de la búsqueda de un insert no guarda copia de los vectores que lee, y el plan lee los de los vecinos elegidos. Las copias de antes quedan detrás de un interruptor (`rescoreCopies`) para el test que compara los dos índices lista a lista. *Mío:* no borro el camino de antes; si el usuario lo quiere fuera, se quita.
+- **Dos ajustes en lugar de uno:** `insertSources`, el límite de fuentes por posting cargado en la búsqueda de un insert (32 por omisión, la constante `DefaultInsertSources`; negativo, ninguno), y `querySources`, el de las consultas (0 por omisión: ninguno). La búsqueda del insert lleva su límite como lleva su ef.
+- **Son ajustes internos de `PersistentConfig`,** no de la configuración de la clase. *Mío:* exponerlos al usuario de Weaviate es otra decisión.
+
+**Qué corre:** `run10m.sh t10-h ram <binario de la rama candidata> PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64`: 10M × 768d, 8 llamadores, efConstruction 96, sin ninguna variable de los ajustes (lo que abre un índice: a), 32 fuentes al construir y consultas sin límite). Al final, como `t10-e`: asentado, los puntos, cerrar y reabrir (B) y el cambio a filas.
+
+**Lo que añado** (*mío*, después de la medida y antes de cerrar, como los puntos sin límite de `t10-g`): las cuentas de 1 000 planes y los puntos otra vez con 64 fuentes en las consultas, sobre el mismo índice. No es una corrida nueva: son unos minutos al final, y dan el QPS con el M de consultar sobre el índice construido con 32, que no está medido.
+
+**Frente a qué:** la carga, frente a `t10-e`; la calidad, frente a las cinco tiradas de 10M del índice de hoy (recall a ef 160 de 0.9913 a 0.9921, cargas a 0.95 de 19.75 a 21.06 y a 0.99 de 65.39 a 79.40).
+
+**Lo que espero** (*mío*), con el primer millón de esta mañana (32 fuentes: +63.9 % de inserts) y con lo que `t10-g` dio de más a 10M que a 1M:
+
+| | `t10-e` | `t10-g`, 64 fuentes, sin a) | espero en `t10-h` |
+|---|---|---|---|
+| tiempo de carga | 10 670.4 s | 7 739.3 s | 5 900–6 900 s |
+| inserts por segundo | 936.2 | 1 290.8 | 1 450–1 700 (+55 a +82 %) |
+| búsqueda del insert, reloj por posting | 80.2 µs | 58.0 µs | 44–50 µs |
+| búsqueda del insert, CPU por posting (el perfil) | 80.20 µs | 53.89 µs | 38–45 µs |
+| cargas por insert | 66.16 | 63.62 | 59–62.5 |
+| CPU por vector | 6.25 ms | 4.35 ms | 3.2–3.8 ms |
+| escrito por el proceso | 100.4 GB | 95.6 GB | 93–100 GB |
+| asignado por vector | 519 KB (de `t10-g`; `t10-e` no lo midió) | 519 KB | 50–85 KB |
+| recolecciones en la carga | 1 836 | 1 838 | 150–450 |
+| heap asentado | 3 808.9 MB | 3 798.0 MB | igual, a menos de un 1 % |
+| huella máxima de la carga | 9.64 GB | 9.17 GB | 8.0–9.1 GB |
+| recall a ef 160, sin límite en las consultas | 0.9919 | 0.9923 (sin límite) | 0.9908–0.9925 |
+| cargas a 0.95 y a 0.99 | 19.75 y 69.96 | 20.00 y 70.84 (sin límite) | dentro de las cinco tiradas |
+| consultas por segundo a ef 160 | 1 294 | 1 314 (sin límite) | 1 250–1 350 |
+| con 64 fuentes en las consultas, sobre el mismo índice | | +9.5 % a 0.95 y +15.9 % a 0.99 | de +8 a +17 % a 0.95 y de +14 a +24 % a 0.99 |
+| cerrar, reabrir y el cambio a filas | 0.004 s, 8.39 s y 34.07 s | 0.003 s, 13.17 s y 33.32 s | menos de 1 s, 8–14 s y 25–60 s |
+
+**Cómo se lee** (*mío*; la regla del usuario elige el M a 1M, y a 10M la orden pide la corrida frente a `t10-e`):
+- **La carga:** la ganancia es la de los inserts por segundo frente a `t10-e`.
+- **La calidad:** si el recall a ef 160 y las cargas a 0.95 y a 0.99 caen dentro de las cinco tiradas, no la separo de una tirada del índice de hoy. Si el recall cae por debajo de 0.9913, digo cuánto y doy las cargas a recall igual.
+- **Defecto, y entonces la medida no vale:** una respuesta distinta al reabrir o tras el cambio a filas, un vector reparado o perdido, o una respuesta fantasma.
+- **No hay veredicto de adopción a 10M:** es del usuario.
+
+**Lo que no es comparable:**
+- **Es otro binario que el de `t10-e`,** y lleva dos cambios a la vez (a) y el límite al construir): la corrida no los separa. A 1M están separados.
+- **`t10-e` llevaba al lado el muestreador de ficheros.**
+- **Es una tirada.**
+- **El ruido del disco de `t10-g`** (de 6 a 7 GiB de espacio libre que faltan, y el doble de tráfico) puede repetirse; lo miro igual.
+
+**Antes de lanzarla:** los tests del paquete con `-race` y los dos linters en la rama candidata, su prueba en pequeño con la invocación exacta a 100 000 vectores, y el disco: hacen falta 79 GiB y hay 88.
+
+**Lo que calculo que dura:** de 2.0 a 2.3 h: la carga, de 1.65 a 1.9 h, y después unos 20 min.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
