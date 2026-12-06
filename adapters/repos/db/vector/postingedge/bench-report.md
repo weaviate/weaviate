@@ -4804,6 +4804,28 @@ Antes de abrir comprueba que el corte quitó los códigos que debía (lsmkv, sob
 - **Todo esto vale para un proceso que muere.** Ante una caída de la máquina nada de esto se sincroniza a disco, como ya dice el diario; no está probado.
 - **No está comprobado** si el índice de 10M reabierto tras el SIGKILL (`t10-f`) necesitó recuperar algún código: ese camino no deja rastro.
 
+### Órdenes del usuario (hacia las 15:30; anotadas a las 15:34, con `t10-h` en marcha) y lo que cambian del punto 4
+
+1. «M = 32 tiene una sola tirada por conjunto. El brazo de 8 llamadores del punto 4 cuenta como su repetición, en dbpedia y en wiki-dpr. Si consultando sin límite queda fuera de las bandas, el M de construir pasa a 64 y me avisas.»
+2. «En la sesión de 1M del punto 4, añade para el M de consultar: después del cambio a filas, la p50 en frío a 0,95 y a 0,99, con 64 y sin límite.»
+3. «Cuando acaben t10-h y el punto 4, dame una sola tabla, a 1M y a 10M, con HFresh, la base en filas y la candidata en RAM:» carga y CPU por vector; heap en RAM y tras el cambio a filas, y huella máxima; GB escritos; calidad y QPS a 0,95 y 0,99.
+
+**Enmienda al pre-registro del punto 4** (antes de compilar su binario y de sus pruebas en pequeño):
+
+- **`c8` es la segunda tirada del índice construido con 32, en los dos conjuntos.** La regla, del usuario: si consultado sin límite queda fuera de las bandas, el M de construir pasa a 64 y aviso.
+  - **En dbpedia,** las tres bandas del modo RAM: cargas a 0.95 de 17.44 a 19.70, a 0.99 de 73.13 a 84.73, y recall a ef 160 de 0.98787 a 0.99067.
+  - **En wiki-dpr no hay bandas** (*mío*): leo «fuera» como fuera del ruido de la sesión de esta mañana, que es lo que pide la regla del M para ese conjunto: cargas a 0.95 por encima de 21.94, a 0.99 por encima de 71.34, o recall a ef 160 por debajo de 0.9903. Mejor que el rango no es «fuera».
+  - **Qué hago si queda fuera** (*mío*): pongo 64 por omisión en la rama candidata, aviso, y no repito la corrida de 10M sin que el usuario lo diga: `t10-g` ya es el límite de 64 a 10M.
+  - **Lo que no es igual a la tirada de esta mañana:** `c8` lleva a) y los relojes de los lotes, y sus consultas durante la carga van sin límite; el brazo de 32 de esta mañana no llevaba a) y limitaba también las consultas.
+- **`c8` lleva además la medida del M de consultar en filas:** al acabar, cerrar y reabrir (B), el cambio a filas, la medida en filas de siempre (sin límite) y la misma medida otra vez con 64 fuentes en las consultas: los puntos a 0.95 y a 0.99 y, a esos ef, 200 consultas en frío de una en una. Con límite los ef que dan 0.95 y 0.99 son otros, y cada medida usa los suyos.
+  - En dbpedia el lanzador de 1M no cambia a filas por sí solo: `c8` lleva `PE_REOPEN_SWITCH=1`, como las corridas de 10M. En wiki-dpr ya lo hace.
+  - `c15` no lo lleva: lo que se mide es el índice y el límite, no los llamadores.
+  - **Es un cambio del arnés** (`PE_ROWS_QUERY_SOURCES`), así que el binario del punto 4 se compila otra vez cuando acabe `t10-h`: el mismo commit de producto (`84de289d77`), otro arnés.
+  - **Lo que espero** (*mío*), con 64 frente a sin límite, en frío y en filas: la p50 a 0.95, de igual a +12 %; a 0.99, de +5 a +25 %, con de +5 a +35 % de bytes leídos por consulta. A 10M, entre dos índices distintos (`t10-g` y `t10-e`), fueron +12 % y +26 %.
+- **Añade unos minutos a `c8`** (las consultas en frío vacían la caché antes de cada una): calculo de 5 a 8 min más por sesión.
+
+**La tabla única del punto 3** sale al acabar las dos sesiones, con `t10-h`, `t10-d` y `t10-c-disk` a 10M y, a 1M, con `c8` y lo que ya hay de la base en filas y de HFresh con 8 escritores en dbpedia (4 de diciembre). Diré de qué día y de qué binario es cada fila.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
