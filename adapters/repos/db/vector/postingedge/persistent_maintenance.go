@@ -13,13 +13,16 @@ package postingedge
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	entsentry "github.com/weaviate/weaviate/entities/sentry"
 )
 
 // What the index a shard opens does in the background: one goroutine of its
@@ -73,16 +76,39 @@ func (p *Persistent) startMaintenance() {
 			case <-p.wake:
 			case <-tick.C:
 			}
-			if err := p.maintain(ctx, false); err != nil && ctx.Err() == nil {
-				p.logger.WithFields(logrus.Fields{
-					"action": "postingedge_maintenance",
-					"id":     p.cfg.ID,
-				}).Errorf("the maintenance of the index stopped before it ended: %v", err)
-			}
+			p.maintainInBackground(ctx)
 		}
 	}, p.logger)
 	// Whatever was due when the index was last open.
 	p.wakeMaintenance()
+}
+
+// maintainInBackground does what is due, for the goroutine of the index. A
+// panic of it is logged as the goroutines of a node log theirs, and the
+// goroutine goes on: whatever panicked let go of what it held of the index,
+// and stopped the index if it was a write left part-way. Without it nothing
+// would build the base, take the deleted vectors out or lay the vectors out
+// again, until the node opened the index again.
+func (p *Persistent) maintainInBackground(ctx context.Context) {
+	defer func() {
+		if entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
+			return
+		}
+		if r := recover(); r != nil {
+			p.logger.WithFields(logrus.Fields{
+				"action": "postingedge_maintenance",
+				"id":     p.cfg.ID,
+			}).Errorf("the maintenance of the index panicked: %v", r)
+			entsentry.Recover(r)
+			enterrors.PrintStack(p.logger)
+		}
+	}()
+	if err := p.maintain(ctx, false); err != nil && ctx.Err() == nil {
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_maintenance",
+			"id":     p.cfg.ID,
+		}).Errorf("the maintenance of the index stopped before it ended: %v", err)
+	}
 }
 
 // wakeMaintenance tells the goroutine there may be work. It never waits.
@@ -138,10 +164,7 @@ func (p *Persistent) ingesting() bool {
 // may make more work due.
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
-		p.mu.RLock()
-		due := !p.closed && p.failed == nil && p.g != nil &&
-			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
-		p.mu.RUnlock()
+		due, _ := p.layoutDueNow(func() bool { return p.layoutDue(true) })
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.farOn() {
 			return nil
 		}
@@ -191,21 +214,11 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	stillDue := func() bool {
 		return p.layoutDue(atRest) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
 	}
-	p.mu.RLock()
-	due := !p.closed && p.failed == nil && p.g != nil && stillDue()
-	slots := int64(0)
-	if due {
-		slots = int64(p.g.nextSlot)
-	}
-	p.mu.RUnlock()
+	due, slots := p.layoutDueNow(stillDue)
 	if !due {
 		return nil
 	}
-	if err := p.layOutIf(ctx, stillDue); err != nil {
-		// A pass writes every vector again: one that failed is not tried
-		// again with every insert, but once the index has grown by a tenth
-		// more.
-		p.layoutNotBefore.Store(slots + max(slots/10, layoutStep))
+	if err := p.layOutOrWait(ctx, stillDue, slots); err != nil {
 		if errors.Is(err, errLayoutNoRoom) {
 			// Nothing of the index is wrong: its vectors stay in the order
 			// they are in, and whoever settles it is not told of an error.
@@ -218,6 +231,34 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 		return err
 	}
 	return nil
+}
+
+// layoutDueNow tells whether a pass that lays the vectors out is due, by the
+// given rule, and how many slots the file of vectors has.
+func (p *Persistent) layoutDueNow(due func() bool) (bool, int64) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.failed != nil || p.g == nil {
+		return false, 0
+	}
+	slots := int64(p.g.nextSlot)
+	return due() && slots >= p.layoutNotBefore.Load(), slots
+}
+
+// layOutOrWait is layOutIf for whoever found a pass due over the given slots.
+// A pass writes every vector again: one that failed, or panicked, is not
+// tried again with every insert, but once the index has grown by a tenth
+// more.
+func (p *Persistent) layOutOrWait(ctx context.Context, due func() bool, slots int64) (err error) {
+	ended := false
+	defer func() {
+		if !ended || err != nil {
+			p.layoutNotBefore.Store(slots + max(slots/10, layoutStep))
+		}
+	}()
+	err = p.layOutIf(ctx, due)
+	ended = true
+	return err
 }
 
 // layOut writes the exact vectors again in the order of their postings
@@ -237,10 +278,43 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	// One pass at a time: two would write the files of the same generation.
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
+	g, pass, err := p.beginLayoutIf(due)
+	if pass == nil || err != nil {
+		return err
+	}
+	// A pass that panics before its end leaves nothing of it: its files are
+	// not the index's. Its end does not abort it: that is what it ended
+	// with, or the end aborted it itself.
+	ending := false
+	defer func() {
+		if !ending {
+			pass.abort()
+		}
+	}()
+	for done := false; !done; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var on bool
+		if on, done, err = p.layoutStepRead(pass); !on || err != nil {
+			return err
+		}
+	}
+	// The bulk of the new file reaches the disk before anybody waits for it.
+	if err := pass.settle(); err != nil {
+		return err
+	}
+	ending = true
+	return p.endLayout(ctx, g, pass)
+}
+
+// beginLayoutIf starts a pass, if due tells it is still due, and the disk
+// has room for it. It tells the pass, nil for none.
+func (p *Persistent) beginLayoutIf(due func() bool) (*growIndex, *growLayout, error) {
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if p.closed || p.failed != nil || p.g == nil || (due != nil && !due()) {
-		p.mu.RUnlock()
-		return nil
+		return nil, nil, nil
 	}
 	g := p.g
 	// A pass writes every vector again next to the files the index has. One
@@ -248,46 +322,42 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	// inserts and for everything else that writes to it: it does not start.
 	writes := g.layoutBytes()
 	if free, err := p.cfg.diskFree(g.dir); err == nil && free < layoutRoom(writes) {
-		p.mu.RUnlock()
-		return errors.Wrapf(errLayoutNoRoom, "%d bytes free in %s, and the pass writes %d", free, g.dir, writes)
+		return nil, nil, errors.Wrapf(errLayoutNoRoom, "%d bytes free in %s, and the pass writes %d", free, g.dir, writes)
 	}
 	pass, err := g.beginLayout()
-	p.mu.RUnlock()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	for done := false; !done; {
-		if err := ctx.Err(); err != nil {
-			pass.abort()
-			return err
-		}
-		p.mu.RLock()
-		if p.closed || p.failed != nil {
-			p.mu.RUnlock()
-			pass.abort()
-			return nil
-		}
-		done, err = pass.step(layoutStep)
-		p.mu.RUnlock()
-		if err != nil {
-			pass.abort()
-			return err
-		}
-	}
-	// The bulk of the new file reaches the disk before anybody waits for it.
-	if err := pass.settle(); err != nil {
-		pass.abort()
-		return err
-	}
+	return g, pass, nil
+}
 
+// layoutStepRead copies the next vectors of a pass, next to the searches. It
+// tells whether the index is still open, and whether the pass has copied
+// every vector.
+func (p *Persistent) layoutStepRead(pass *growLayout) (on, done bool, err error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.failed != nil {
+		return false, false, nil
+	}
+	p.at("a step of the layout")
+	done, err = pass.step(layoutStep)
+	return true, done, err
+}
+
+// endLayout ends a pass, with everybody else kept out: it copies what came in
+// since it started and swaps the files. It aborts the pass if it does not
+// end it. If it panics part-way the index stops.
+func (p *Persistent) endLayout(ctx context.Context, g *growIndex, pass *growLayout) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	if p.closed || p.failed != nil || ctx.Err() != nil {
 		pass.abort()
 		return ctx.Err()
 	}
+	p.at("the end of the layout")
 	if err := pass.finish(); err != nil {
 		return err
 	}

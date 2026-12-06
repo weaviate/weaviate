@@ -2980,11 +2980,7 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	}
 	centroids.release(p)
 
-	g.retiredMu.Lock()
-	g.retired = append(g.retired, false, false)
-	g.listSeq = append(g.listSeq, g.seq, g.seq)
-	g.retired[p] = true
-	g.retiredMu.Unlock()
+	g.splitRetired(p)
 	g.size = append(g.size, uint32(sizes[0]), uint32(sizes[1]))
 	g.size[p] = 0
 	g.haloAdded, g.haloWholeSeq = append(g.haloAdded, 0, 0), append(g.haloWholeSeq, 0, 0)
@@ -3038,4 +3034,21 @@ func (g *growIndex) storedDists(docID uint64) (dists []float32, read int, err er
 // memory. After it nothing waits: what the index is, is in its store.
 func (g *growIndex) flushPending() error {
 	return g.edgeStore.flush()
+}
+
+// splitRetired retires posting p, split, and gives room to the two that take
+// its place, under retiredMu.
+func (g *growIndex) splitRetired(p uint32) {
+	g.retiredMu.Lock()
+	defer g.retiredMu.Unlock()
+	g.retired = append(g.retired, false, false)
+	g.listSeq = append(g.listSeq, g.seq, g.seq)
+	g.retired[p] = true
+}
+
+// retire retires posting p, under retiredMu.
+func (g *growIndex) retire(p uint32) {
+	g.retiredMu.Lock()
+	defer g.retiredMu.Unlock()
+	g.retired[p] = true
 }

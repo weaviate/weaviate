@@ -1399,7 +1399,7 @@ func buildFilterHNSW(t *testing.T, ctx context.Context, logger logrus.FieldLogge
 	require.NoError(t, err)
 	index.PostStartup(ctx)
 	h.searchFn = func(ctx context.Context, vector []float32, k int, allow helpers.AllowList) ([]uint64, error) {
-		ids, _, err := index.SearchByVector(ctx, vector, k, allow)
+		ids, _, err := index.SearchByVector(ctx, vector, k, allow, nil)
 		return ids, err
 	}
 	h.update = func(uc enthnsw.UserConfig) error {

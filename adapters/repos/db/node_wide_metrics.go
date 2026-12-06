@@ -22,6 +22,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
+	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
+	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/tenantactivity"
@@ -616,19 +618,21 @@ func (o *nodeWideMetricsObserver) publishVectorMetrics(ctx context.Context) {
 				className := index.Config.ClassName.String()
 
 				var indexTotal DimensionMetrics
+				var configs map[string]schemaConfig.VectorIndexConfig
 				// Avoid loading cold shards, as it may create I/O spikes.
-				index.ForEachLoadedShard(func(shardName string, sl ShardLike) error {
-					index.shardCreateLocks.RLock(shardName)
-					defer index.shardCreateLocks.RUnlock(shardName)
-
-					// Skip sl unless index.shards still holds it loaded, or QuantizedDimensions
-					// would reload a released sl outside the map. Holding preventShutdown in
-					// place of shardCreateLocks would fail an unload that retries for 2s.
-					if index.shards.Loaded(shardName) != sl {
+				index.shards.Range(func(shardName string, sl ShardLike) error {
+					lazy, _ := sl.(*LazyLoadShard)
+					// Loaded first: an unload publishes idleUnloaded before the shard reads as unloaded.
+					if !shardIsLoaded(sl) && (lazy == nil || !lazy.idleUnloaded.Load()) {
 						return nil
 					}
-
-					dim := calculateShardDimensionMetrics(ctx, sl)
+					if lazy != nil && configs == nil {
+						configs = index.GetVectorIndexConfigs()
+					}
+					dim, ok := shardDimensionMetrics(ctx, index, shardName, sl, lazy, configs)
+					if !ok {
+						return nil
+					}
 					indexTotal = indexTotal.Add(dim)
 
 					// Report metrics per-shard if grouping is disabled.
@@ -667,6 +671,85 @@ func (o *nodeWideMetricsObserver) publishVectorMetrics(ctx context.Context) {
 	}
 }
 
+// shardDimensionMetrics is the dimension figures of the loaded or idle-unloaded
+// shard sl, and false for a shard the gauges skip. configs is the index's
+// current vector index configs, needed only when lazy is set.
+func shardDimensionMetrics(ctx context.Context, index *Index, shardName string, sl ShardLike,
+	lazy *LazyLoadShard, configs map[string]schemaConfig.VectorIndexConfig,
+) (DimensionMetrics, bool) {
+	index.shardCreateLocks.RLock(shardName)
+	defer index.shardCreateLocks.RUnlock(shardName)
+
+	if lazy != nil {
+		if dims, ok := lazy.idleUnloadedDimensionality(); ok {
+			// A deactivated tenant leaves the map; it stops counting, as a loaded one does.
+			if index.shards.Load(shardName) != sl {
+				return DimensionMetrics{}, false
+			}
+			return savedDimensionMetrics(configs, dims), true
+		}
+	}
+
+	// Skip sl unless index.shards still holds it loaded, or QuantizedDimensions
+	// would reload a released sl outside the map. Holding preventShutdown in
+	// place of shardCreateLocks would fail an unload that retries for 2s.
+	if index.shards.Loaded(shardName) == sl {
+		return calculateShardDimensionMetrics(ctx, sl), true
+	}
+	if lazy == nil || index.shards.Load(shardName) != sl {
+		return DimensionMetrics{}, false
+	}
+	return lazy.coldDimensionMetrics(ctx, configs)
+}
+
+// coldDimensionMetrics is the dimension figures of an idle-unloaded shard whose
+// saved figures are unknown. It reads them off disk once, under the load mutex
+// so the shard cannot load meanwhile, and saves them; it never loads the shard.
+func (l *LazyLoadShard) coldDimensionMetrics(ctx context.Context, configs map[string]schemaConfig.VectorIndexConfig) (DimensionMetrics, bool) {
+	release := l.blockLoading()
+	defer release()
+
+	// Loaded since the walk read it as unloaded; read live like any loaded shard.
+	if shard := l.currentShard(); shard != nil {
+		return calculateShardDimensionMetrics(ctx, shard), true
+	}
+	if !l.idleUnloaded.Load() {
+		return DimensionMetrics{}, false
+	}
+	if dims, ok := l.idleUnloadedDimensionality(); ok {
+		return savedDimensionMetrics(configs, dims), true
+	}
+
+	idx := l.shardOpts.index
+	targets := make(map[string]int, len(configs))
+	for targetVector := range configs {
+		targets[targetVector] = 0
+	}
+	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, idx.logger, idx.path(), l.shardOpts.name, targets)
+	if err != nil {
+		idx.logger.WithField("action", "observe_node_wide_metrics").WithField("shard", l.shardOpts.name).
+			Warnf("read the vector dimensions of an unloaded shard; it is skipped until they can be read: %v", err)
+		return DimensionMetrics{}, false
+	}
+	dims := make(map[string]usagetypes.Dimensionality, len(scans))
+	for targetVector, scan := range scans {
+		dims[targetVector] = scan.Raw
+	}
+	l.savedDims.Store(&dims)
+	return savedDimensionMetrics(configs, dims), true
+}
+
+// savedDimensionMetrics applies the current configs to saved raw figures; a vector missing from either counts 0, as after a reload.
+func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]usagetypes.Dimensionality) DimensionMetrics {
+	var total DimensionMetrics
+	for targetVector, cfg := range configs {
+		if d, ok := dims[targetVector]; ok {
+			total = total.Add(dimensionMetricsFrom(cfg, d))
+		}
+	}
+	return total
+}
+
 // Set vector_dimensions=DimensionMetrics.Uncompressed and vector_segments=DimensionMetrics.Compressed gauges.
 func (o *nodeWideMetricsObserver) sendVectorDimensions(className, shardName, namespace string, dm DimensionMetrics) {
 	if g, err := o.db.promMetrics.VectorDimensionsSum.GetMetricWithLabelValues(className, shardName, namespace); err == nil {
@@ -690,16 +773,33 @@ func calculateShardDimensionMetrics(ctx context.Context, sl ShardLike) Dimension
 
 // Calculate vector dimensions for a vector index in a shard.
 func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName string, vecCfg schemaConfig.VectorIndexConfig) DimensionMetrics {
-	switch dimInfo := GetDimensionCategoryLegacy(vecCfg); dimInfo.category {
-	case DimensionCategoryPQ:
+	dimInfo := GetDimensionCategoryLegacy(vecCfg)
+	if dimInfo.category == DimensionCategoryPQ {
 		count, _ := sl.QuantizedDimensions(ctx, vecName, dimInfo.segments)
 		return DimensionMetrics{Uncompressed: 0, Compressed: count}
+	}
+	count, _ := sl.Dimensions(ctx, vecName)
+	return dimInfo.dimensionMetrics(count)
+}
+
+// dimensionMetricsFrom is calcVectorDimensionMetrics for a vector's raw figures,
+// multiplied out as Shard.Dimensions and Shard.QuantizedDimensions do.
+func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d usagetypes.Dimensionality) DimensionMetrics {
+	dimInfo := GetDimensionCategoryLegacy(vecCfg)
+	if dimInfo.category == DimensionCategoryPQ {
+		return DimensionMetrics{Uncompressed: 0, Compressed: quantizedDimensions(d, dimInfo.segments)}
+	}
+	return dimInfo.dimensionMetrics(totalDimensions(d))
+}
+
+// dimensionMetrics is the gauge figures of count dimensions for every category but PQ, which counts segments.
+func (dimInfo DimensionInfo) dimensionMetrics(count int) DimensionMetrics {
+	switch dimInfo.category {
 	case DimensionCategoryBQ:
 		// BQ: 1 bit per dimension, packed into uint64 blocks (8 bytes per 64 dimensions)
 		// [1..64] dimensions -> 8 bytes, [65..128] dimensions -> 16 bytes, etc.
 		// Roundup is required because BQ packs bits into uint64 blocks - you can't have
 		// a partial uint64 block. Even 1 dimension needs a full 8-byte uint64 block.
-		count, _ := sl.Dimensions(ctx, vecName)
 		bytes := (count + 63) / 64 * 8 // Round up to next uint64 block, then multiply by 8 bytes
 		return DimensionMetrics{Uncompressed: 0, Compressed: bytes}
 	case DimensionCategoryRQ:
@@ -707,7 +807,6 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 		// For bits=1: equivalent to BQ (1 bit per dimension, packed in uint64 blocks)
 		// For bits=4: 4 bits per dimension (two dimensions per byte)
 		// For bits=8: 8 bits per dimension (1 byte per dimension)
-		count, _ := sl.Dimensions(ctx, vecName)
 		bits := dimInfo.bits
 		// RQ 8 Bit : DimensionMetrics{Uncompressed: bytes, Compressed: 0}
 		// RQ 4 Bit : DimensionMetrics{Uncompressed: 0, Compressed: bytes}
@@ -725,7 +824,6 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 		// bits=8: 8 bits per dimension (1 byte per dimension)
 		return DimensionMetrics{Uncompressed: count, Compressed: 0}
 	default:
-		count, _ := sl.Dimensions(ctx, vecName)
 		return DimensionMetrics{Uncompressed: count, Compressed: 0}
 	}
 }

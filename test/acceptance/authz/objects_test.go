@@ -14,6 +14,7 @@ package authz
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -26,6 +27,59 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
+
+// A role on a case variant of a collection name must not reach the stored collection.
+func TestAuthZObjectsCaseVariantCollection(t *testing.T) {
+	const (
+		adminKey   = "admin-key"
+		customUser = "custom-user"
+		customKey  = "custom-key"
+		className  = "AuthZCaseVariantSecret"
+		roleName   = "AuthZCaseVariantRole"
+	)
+	variant := strings.ToUpper(className)
+	adminAuth := helper.CreateAuth(adminKey)
+
+	_, down := composeUpShared(t)
+	defer down()
+
+	deleteObjectClass(t, className, adminAuth)
+	require.NoError(t, createClass(t, &models.Class{
+		Class:      className,
+		Properties: []*models.Property{{Name: "prop", DataType: schema.DataTypeText.PropString()}},
+	}, adminAuth))
+	defer deleteObjectClass(t, className, adminAuth)
+
+	obj := &models.Object{ID: strfmt.UUID(uuid.New().String()), Class: className, Properties: map[string]interface{}{"prop": "secret"}}
+	_, err := createObject(t, obj, adminKey)
+	require.NoError(t, err)
+
+	readData, deleteData := authorization.ReadData, authorization.DeleteData
+	helper.CreateRole(t, adminKey, &models.Role{Name: String(roleName), Permissions: []*models.Permission{
+		{Action: &readData, Data: &models.PermissionData{Collection: String(variant)}},
+		{Action: &deleteData, Data: &models.PermissionData{Collection: String(variant)}},
+	}})
+	defer helper.DeleteRole(t, adminKey, roleName)
+	helper.AssignRoleToUser(t, adminKey, roleName, customUser)
+	defer helper.RevokeRoleFromUser(t, adminKey, roleName, customUser)
+
+	_, err = getObject(t, variant, obj.ID, nil, customKey)
+	var getNotFound *objects.ObjectsClassGetNotFound
+	require.ErrorAs(t, err, &getNotFound)
+
+	_, err = helper.Client(t).Objects.ObjectsList(objects.NewObjectsListParams().WithClass(String(variant)), helper.CreateAuth(customKey))
+	var listNotFound *objects.ObjectsListNotFound
+	require.ErrorAs(t, err, &listNotFound)
+
+	// A delete from a collection that does not exist is a 500.
+	_, err = deleteObject(t, variant, obj.ID, nil, customKey)
+	var deleteMissing *objects.ObjectsClassDeleteInternalServerError
+	require.ErrorAs(t, err, &deleteMissing)
+
+	got, err := getObject(t, className, obj.ID, nil, adminKey)
+	require.NoError(t, err, "the object must survive the refused delete")
+	require.Equal(t, "secret", got.Payload.Properties.(map[string]interface{})["prop"])
+}
 
 func TestAuthZObjectsEndpoints(t *testing.T) {
 	adminKey := "admin-key"

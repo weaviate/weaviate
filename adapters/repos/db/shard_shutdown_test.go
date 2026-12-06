@@ -224,7 +224,7 @@ func initIndexAndPopulateWithLogger(t *testing.T, dirName string, logger *logrus
 		require.NoError(t, err)
 	}
 
-	index = repo.GetIndex(schema.ClassName(className))
+	index = repo.GetIndex(context.Background(), schema.ClassName(className))
 	runCleanup = false // all good, let caller cleanup
 	return index, cleanup
 }

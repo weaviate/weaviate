@@ -242,7 +242,7 @@ func diskRecall(b *haloBench, ef, rescore int, margin float32) float64 {
 	err := parallelChunks(b.ctx, b.logger, len(data.queries), 8, func(_, start, end int) error {
 		found, wanted := 0, 0
 		for i := start; i < end; i++ {
-			ids, _, err := b.index.SearchByVector(searchCtx, data.queries[i], *benchK, nil)
+			ids, _, err := b.index.SearchByVector(searchCtx, data.queries[i], *benchK, nil, nil)
 			if err != nil {
 				return err
 			}

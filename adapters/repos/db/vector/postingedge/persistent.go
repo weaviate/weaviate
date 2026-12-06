@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -311,6 +312,10 @@ type PersistentConfig struct {
 	// with a base and vectors still aside. baseHook is called with the lock
 	// of the index held, and a search would wait for it.
 	drainHook func()
+	// testPoint, in the tests, is called inside the stretches that hold a
+	// lock of the index, with where it is (Persistent.at): a test panics
+	// there. Nil but in the tests.
+	testPoint func(point string)
 }
 
 func (c *PersistentConfig) validate() error {
@@ -599,6 +604,65 @@ func (p *Persistent) Type() common.IndexType {
 	return common.IndexTypePostingEdge
 }
 
+// at calls the test point of the config, if there is one
+// (PersistentConfig.testPoint).
+func (p *Persistent) at(point string) {
+	if p.cfg.testPoint != nil {
+		p.cfg.testPoint(point)
+	}
+}
+
+// A panic while the index is held leaves it as a write that fails does, or
+// as a read that ends: every lock is let go with a defer, and a write that
+// panics part-way stops the index first (failed), since what it left in
+// memory and in the store is not known to be an index. Whoever recovers the
+// panic, as the goroutines of a node do, finds the index refusing what it is
+// asked, until the node opens it again. A read that panics, a search, only
+// lets go of what it held.
+
+// unlockWrite lets mu go at the end of a write that holds it, and writeMu,
+// deferred: if the write panics, the index stops first.
+func (p *Persistent) unlockWrite() {
+	if r := recover(); r != nil {
+		p.stopForPanic(r)
+		p.mu.Unlock()
+		panic(r)
+	}
+	p.mu.Unlock()
+}
+
+// stopOnPanic, deferred by a write that holds writeMu and not mu, stops the
+// index if the write panics.
+func (p *Persistent) stopOnPanic() {
+	if r := recover(); r != nil {
+		p.mu.Lock()
+		p.stopForPanic(r)
+		p.mu.Unlock()
+		panic(r)
+	}
+}
+
+// stopOnPanicUnheld, deferred by a write that holds neither writeMu nor mu
+// when it panics, stops the index if it does.
+func (p *Persistent) stopOnPanicUnheld() {
+	if r := recover(); r != nil {
+		p.writeMu.Lock()
+		p.mu.Lock()
+		p.stopForPanic(r)
+		p.mu.Unlock()
+		p.writeMu.Unlock()
+		panic(r)
+	}
+}
+
+// stopForPanic stops the index after a write that panicked. The caller holds
+// writeMu and mu.
+func (p *Persistent) stopForPanic(r any) {
+	if p.failed == nil {
+		p.failed = errors.Errorf("a write of the index panicked part-way: %v", r)
+	}
+}
+
 // usable tells why the index takes no call, if it does not.
 func (p *Persistent) usable() error {
 	if p.closed {
@@ -637,41 +701,45 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 		return errors.Errorf("addBatch called with empty lists")
 	}
 
-	p.writeMu.Lock()
-	based, err := p.admit(ids, vectors)
-	if err == nil {
-		// A doc id the index holds is left out: the batch is a replay of the
-		// queue, or a conflict, logged (persistent_replay.go).
-		ids, vectors = p.leaveOutReplayed(ids, vectors)
-		if len(ids) == 0 {
-			p.writeMu.Unlock()
-			return nil
-		}
+	ids, vectors, err := p.addAlone(ctx, ids, vectors)
+	if err != nil || len(ids) == 0 {
+		return err
 	}
-	if err != nil || !based {
-		defer p.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		// Without a base the vectors are kept aside, one after another, and
-		// the one that completes the base builds it. Those after it are
-		// inserted, by this caller alone.
-		for i, vec := range vectors {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := p.add(ctx, ids[i], distancer.Normalize(vec)); err != nil {
-				return errors.Wrapf(err, "add vector of id %d", ids[i])
-			}
-			if err := p.payInLine(ctx, ids[i]); err != nil {
-				return err
-			}
-		}
-		p.wakeIfDue()
-		return nil
-	}
-	p.writeMu.Unlock()
 	return p.addInBatches(ctx, ids, vectors)
+}
+
+// addAlone admits the vectors of a call, with writeMu held, and adds them if
+// the index has no base. It returns the vectors left to add in batches, none
+// if there are none.
+func (p *Persistent) addAlone(ctx context.Context, ids []uint64, vectors [][]float32,
+) ([]uint64, [][]float32, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	based, err := p.admit(ids, vectors)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A doc id the index holds is left out: the batch is a replay of the
+	// queue, or a conflict, logged (persistent_replay.go).
+	if ids, vectors = p.leaveOutReplayed(ids, vectors); len(ids) == 0 || based {
+		return ids, vectors, nil
+	}
+	// Without a base the vectors are kept aside, one after another, and the
+	// one that completes the base builds it. Those after it are inserted, by
+	// this caller alone.
+	for i, vec := range vectors {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if err := p.add(ctx, ids[i], distancer.Normalize(vec)); err != nil {
+			return nil, nil, errors.Wrapf(err, "add vector of id %d", ids[i])
+		}
+		if err := p.payInLine(ctx, ids[i]); err != nil {
+			return nil, nil, err
+		}
+	}
+	p.wakeIfDue()
+	return nil, nil, nil
 }
 
 // insertWindow is how many inserts of a caller search before it leaves their
@@ -711,14 +779,20 @@ func (p *Persistent) admit(ids []uint64, vectors [][]float32) (based bool, err e
 		return false, nil
 	}
 	if last := slices.Max(ids); last >= uint64(p.g.meta.Keys) {
-		p.mu.Lock()
-		err := p.g.extend(keysFor(last))
-		p.mu.Unlock()
-		if err != nil {
+		if err := p.widen(p.g, last); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// widen gives the tables by doc id of the index room for the given one. The
+// caller holds writeMu.
+func (p *Persistent) widen(g *growIndex, docID uint64) error {
+	p.mu.Lock()
+	defer p.unlockWrite()
+	p.at("widen the tables")
+	return g.extend(keysFor(docID))
 }
 
 // write applies the writes of an insert whose search is done. They are not
@@ -802,10 +876,7 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 		return p.stage(ctx, id, vector)
 	}
 	if id >= uint64(g.meta.Keys) {
-		p.mu.Lock()
-		err := g.extend(keysFor(id))
-		p.mu.Unlock()
-		if err != nil {
+		if err := p.widen(g, id); err != nil {
 			return err
 		}
 	}
@@ -818,23 +889,30 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	// the node, several at once.
 	plan := g.own
 	plan.work = nil
-	p.mu.RLock()
-	err := g.plan(ctx, plan, id, vector)
-	p.mu.RUnlock()
-	if err != nil {
+	if err := p.planAlone(ctx, g, plan, id, vector); err != nil {
 		return err
 	}
 
 	// Its writes, in order. No search runs next to them, and they are not
 	// left halfway because whoever asked stopped waiting.
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
+	p.at("the writes of a single insert")
 	if err := g.apply(context.WithoutCancel(ctx), plan); err != nil {
 		p.failed = err
 		return err
 	}
 	p.dirty = true
 	return nil
+}
+
+// planAlone is the search of a single insert, which only reads. The caller
+// holds writeMu.
+func (p *Persistent) planAlone(ctx context.Context, g *growIndex, plan *growPlan, id uint64, vector []float32) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	p.at("the search of a single insert")
+	return g.plan(ctx, plan, id, vector)
 }
 
 // stage keeps a vector aside while there is no base, and builds the base
@@ -844,17 +922,9 @@ func (p *Persistent) stage(ctx context.Context, id uint64, vector []float32) err
 	for i, x := range vector {
 		putFloat32(raw[4*i:], x)
 	}
-	p.mu.Lock()
-	if err := p.staging.Put(growDocKey(id), raw); err != nil {
-		p.mu.Unlock()
-		return errors.Wrap(err, "keep the vector aside")
-	}
-	p.staged[id] = struct{}{}
-	p.dirty = true
-	due := p.baseDue()
-	p.mu.Unlock()
-	if !due {
-		return nil
+	due, err := p.keepAside(id, raw)
+	if err != nil || !due {
+		return err
 	}
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		// Nothing runs in the background: the base is built here, by
@@ -863,6 +933,20 @@ func (p *Persistent) stage(ctx context.Context, id uint64, vector []float32) err
 	}
 	p.wakeMaintenance()
 	return nil
+}
+
+// keepAside writes a vector aside and tells whether the base is due. The
+// caller holds writeMu.
+func (p *Persistent) keepAside(id uint64, raw []byte) (bool, error) {
+	p.mu.Lock()
+	defer p.unlockWrite()
+	p.at("keep a vector aside")
+	if err := p.staging.Put(growDocKey(id), raw); err != nil {
+		return false, errors.Wrap(err, "keep the vector aside")
+	}
+	p.staged[id] = struct{}{}
+	p.dirty = true
+	return p.baseDue(), nil
 }
 
 // readStaged reads the vectors kept aside, in the order of their doc ids.
@@ -905,33 +989,19 @@ func (p *Persistent) readStaged() (ids []uint64, vectors [][]float32, err error)
 func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err error) {
 	p.baseMu.Lock()
 	defer p.baseMu.Unlock()
-	p.mu.Lock()
-	if p.closed || p.failed != nil || !p.baseDue() {
-		p.mu.Unlock()
-		return nil
-	}
-	ids, vectors, err := p.readStaged()
-	if err == nil && len(ids) != len(p.staged) {
-		err = errors.Errorf("%d vectors kept aside in the store, %d counted", len(ids), len(p.staged))
-	}
-	if err != nil {
-		p.buildFailed = len(p.staged)
-		p.mu.Unlock()
+	ids, vectors, due, err := p.readForBase()
+	if err != nil || !due {
 		return err
 	}
-	p.building = true
-	p.mu.Unlock()
+	// ended tells that the build got to its end, where whatever goes wrong
+	// stops the index. Before it, an error or a panic is a build that
+	// failed: the vectors stay aside, and those deleted meanwhile are gone.
+	ended := false
 	defer func() {
-		if err == nil {
+		if err == nil && ended {
 			return
 		}
-		// The vectors stay aside, and those deleted meanwhile are gone.
-		p.mu.Lock()
-		p.building, p.buildFailed = false, len(ids)
-		if settled := p.settleGone(); settled != nil {
-			p.logger.Errorf("forget the vectors deleted while a base was built: %v", settled)
-		}
-		p.mu.Unlock()
+		p.baseFailed(len(ids))
 	}()
 	if err := p.baseHook("the vectors of the base are read"); err != nil {
 		return err
@@ -1064,12 +1134,13 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 	// what is left to do is not left halfway because whoever runs the build
 	// was told to stop.
 	ctx = context.WithoutCancel(ctx)
+	ended = true
 	if !holdsWriteMu {
 		p.writeMu.Lock()
 		defer p.writeMu.Unlock()
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	p.building = false
 	if p.closed {
 		// The base is whole on disk: it is the index when the shard opens.
@@ -1094,6 +1165,41 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		"leftAside": len(p.staged),
 	}).Info("built the first postings of the index")
 	return nil
+}
+
+// readForBase reads the vectors kept aside for a build of the base, if it is
+// due, and marks it as being built.
+func (p *Persistent) readForBase() (ids []uint64, vectors [][]float32, due bool, err error) {
+	// It only reads, and nothing of the index changes but that a build
+	// starts, at its end.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.failed != nil || !p.baseDue() {
+		return nil, nil, false, nil
+	}
+	p.at("read the vectors aside")
+	ids, vectors, err = p.readStaged()
+	if err == nil && len(ids) != len(p.staged) {
+		err = errors.Errorf("%d vectors kept aside in the store, %d counted", len(ids), len(p.staged))
+	}
+	if err != nil {
+		p.buildFailed = len(p.staged)
+		return nil, nil, false, err
+	}
+	p.building = true
+	return ids, vectors, true, nil
+}
+
+// baseFailed ends a build of the base that failed, or panicked, before its
+// end: the vectors stay aside, and those deleted meanwhile are gone. The base
+// is tried again once more than the given number are aside.
+func (p *Persistent) baseFailed(built int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.building, p.buildFailed = false, built
+	if settled := p.settleGone(); settled != nil {
+		p.logger.Errorf("forget the vectors deleted while a base was built: %v", settled)
+	}
 }
 
 // Delete marks the vectors deleted. A doc id the index never held, or one
@@ -1124,7 +1230,7 @@ func (p *Persistent) Delete(ids ...uint64) error {
 // many it marked. The caller holds writeMu.
 func (p *Persistent) mark(ids []uint64) (int, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	marks := 0
 	for _, id := range ids {
 		if _, staged := p.staged[id]; !staged {
@@ -1175,6 +1281,7 @@ func (p *Persistent) mark(ids []uint64) (int, error) {
 // An index without vectors returns none.
 func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	if k < 1 {
 		return nil, nil, errors.Errorf("k must be positive, got %d", k)
@@ -1259,6 +1366,7 @@ func (p *Persistent) searchStaged(ctx context.Context, query []float32, k int, a
 // SearchByVectorDistance is not supported yet.
 func (p *Persistent) SearchByVectorDistance(ctx context.Context, vector []float32, dist float32,
 	maxLimit int64, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return nil, nil, errors.Wrap(ErrNotSupported, "search by distance")
 }
@@ -1304,8 +1412,22 @@ func (p *Persistent) ContainsDoc(docID uint64) bool {
 	return p.g != nil && p.g.holds(docID)
 }
 
+// Iterate calls fn with every doc id the index holds, lowest first, with none
+// of the locks of the index held: fn may call the index, and whatever it
+// does, panic too, holds nothing of it.
 func (p *Persistent) Iterate(fn func(docID uint64) bool) {
+	for _, id := range p.heldIDs() {
+		if !fn(id) {
+			return
+		}
+	}
+}
+
+// heldIDs lists the doc ids the index holds, lowest first.
+func (p *Persistent) heldIDs() []uint64 {
 	p.mu.RLock()
+	defer p.mu.RUnlock()
+	p.at("list the doc ids")
 	ids := make([]uint64, 0, len(p.staged))
 	for id := range p.staged {
 		ids = append(ids, id)
@@ -1318,13 +1440,7 @@ func (p *Persistent) Iterate(fn func(docID uint64) bool) {
 		}
 	}
 	slices.Sort(ids)
-	p.mu.RUnlock()
-
-	for _, id := range ids {
-		if !fn(id) {
-			return
-		}
-	}
+	return ids
 }
 
 func (p *Persistent) Compressed() bool {

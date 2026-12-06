@@ -38,7 +38,7 @@ func (f *persistentFixture) filteredAnswers(t *testing.T, n, k int, allow helper
 	answers := make([][]uint64, len(f.queries))
 	hits, want := 0, 0
 	for i, query := range f.queries {
-		ids, dists, err := f.index.SearchByVector(ctx, query, k, allow)
+		ids, dists, err := f.index.SearchByVector(ctx, query, k, allow, nil)
 		require.NoError(t, err, "%s, query %d", at, i)
 		require.True(t, slices.IsSorted(dists), "%s, query %d", at, i)
 		for _, id := range ids {
@@ -143,7 +143,7 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 			}
 		}
 	}
-	empty, _, err := f.index.SearchByVector(ctx, f.queries[0], k, helpers.NewAllowList())
+	empty, _, err := f.index.SearchByVector(ctx, f.queries[0], k, helpers.NewAllowList(), nil)
 	require.NoError(t, err)
 	require.Empty(t, empty, "an empty filter")
 	f.covered(t, "searched with filters")
@@ -276,7 +276,7 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 					if !filter.Contains(id) {
 						continue
 					}
-					ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], 1, filter)
+					ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], 1, filter, nil)
 					require.NoError(t, err, "%s: doc %d", at, id)
 					require.Equal(t, []uint64{id}, ids, "%s: doc %d is its own nearest", at, id)
 				}

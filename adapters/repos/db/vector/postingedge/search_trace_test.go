@@ -274,7 +274,7 @@ func TestEdgeTraceOfABuild(t *testing.T) {
 					require.NoError(t, index.UpdateUserConfig(uc, func() {}))
 					for qi, query := range queries {
 						name := fmt.Sprintf("margin %.0f batch %d ef %d query %d", margin, batch, ef, qi)
-						ids, dists, err := index.SearchByVector(ctx, query, k, nil)
+						ids, dists, err := index.SearchByVector(ctx, query, k, nil, nil)
 						require.NoError(t, err)
 						traced := SearchStats{trace: newEdgeTrace()}
 						tracedIDs, tracedDists, err := index.search(ctx, query, k, nil, &traced)

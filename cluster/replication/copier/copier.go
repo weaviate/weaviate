@@ -330,6 +330,16 @@ func (c *Copier) downloadWorker(ctx context.Context, client FileReplicationServi
 			}
 		}
 
+		// filepath.IsLocal refuses an empty name and an absolute name. It also
+		// refuses a name whose cleaned form starts with a ".." element, such as
+		// "../shard/fileA", even though that name comes back into the shard
+		// directory. IsLocal accepts a name that cleans to ".". That name is the
+		// shard directory itself, and its ".tmp" file would sit beside the
+		// directory, so the check refuses it too. The check reads only the
+		// name's text, because the shard directory may not exist yet.
+		if !filepath.IsLocal(meta.FileName) || filepath.Clean(meta.FileName) == "." {
+			return fmt.Errorf("file name %q from source node is not a path inside the shard directory", meta.FileName)
+		}
 		localFilePath := filepath.Join(shardBase, meta.FileName)
 
 		_, checksum, err := integrity.CRC32(localFilePath)
@@ -442,7 +452,7 @@ func (c *Copier) downloadWorker(ctx context.Context, client FileReplicationServi
 }
 
 func (c *Copier) LoadLocalShard(ctx context.Context, collectionName, shardName string) error {
-	idx := c.dbWrapper.GetIndex(schema.ClassName(collectionName))
+	idx := c.dbWrapper.GetIndex(ctx, schema.ClassName(collectionName))
 	if idx == nil {
 		return fmt.Errorf("index for collection %s not found", collectionName)
 	}
@@ -452,7 +462,7 @@ func (c *Copier) LoadLocalShard(ctx context.Context, collectionName, shardName s
 
 // PromoteRecoveredShard hands a recovered shard back to the index's load policy instead of forcing a load.
 func (c *Copier) PromoteRecoveredShard(ctx context.Context, collectionName, shardName string) error {
-	idx := c.dbWrapper.GetIndex(schema.ClassName(collectionName))
+	idx := c.dbWrapper.GetIndex(ctx, schema.ClassName(collectionName))
 	if idx == nil {
 		return fmt.Errorf("index for collection %s not found", collectionName)
 	}
@@ -463,7 +473,7 @@ func (c *Copier) PromoteRecoveredShard(ctx context.Context, collectionName, shar
 // DropLocalShard removes the local shard and its on-disk files. It is the
 // teardown counterpart to LoadLocalShard. Idempotent on an absent/unloaded shard.
 func (c *Copier) DropLocalShard(ctx context.Context, collectionName, shardName string) error {
-	idx := c.dbWrapper.GetIndex(schema.ClassName(collectionName))
+	idx := c.dbWrapper.GetIndex(ctx, schema.ClassName(collectionName))
 	if idx == nil {
 		return fmt.Errorf("index for collection %s not found", collectionName)
 	}
@@ -594,7 +604,7 @@ func depth(path string) int {
 // AddAsyncReplicationTargetNode adds a target node override for a shard.
 func (c *Copier) AddAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error {
 	if targetNodeOverride.SourceNode == c.nodeName {
-		index := c.dbWrapper.GetIndex(schema.ClassName(targetNodeOverride.CollectionID))
+		index := c.dbWrapper.GetIndex(ctx, schema.ClassName(targetNodeOverride.CollectionID))
 		if index == nil {
 			return nil
 		}
@@ -612,7 +622,7 @@ func (c *Copier) AddAsyncReplicationTargetNode(ctx context.Context, targetNodeOv
 // RemoveAsyncReplicationTargetNode removes a target node override for a shard.
 func (c *Copier) RemoveAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
 	if targetNodeOverride.SourceNode == c.nodeName {
-		index := c.dbWrapper.GetIndex(schema.ClassName(targetNodeOverride.CollectionID))
+		index := c.dbWrapper.GetIndex(ctx, schema.ClassName(targetNodeOverride.CollectionID))
 		if index == nil {
 			return nil
 		}
@@ -628,7 +638,7 @@ func (c *Copier) RemoveAsyncReplicationTargetNode(ctx context.Context, targetNod
 }
 
 func (c *Copier) InitAsyncReplicationLocally(ctx context.Context, collectionName, shardName string) error {
-	index := c.dbWrapper.GetIndex(schema.ClassName(collectionName))
+	index := c.dbWrapper.GetIndex(ctx, schema.ClassName(collectionName))
 	if index == nil {
 		return fmt.Errorf("index for collection %s not found", collectionName)
 	}
@@ -636,7 +646,7 @@ func (c *Copier) InitAsyncReplicationLocally(ctx context.Context, collectionName
 }
 
 func (c *Copier) RevertAsyncReplicationLocally(ctx context.Context, collectionName, shardName string) error {
-	index := c.dbWrapper.GetIndex(schema.ClassName(collectionName))
+	index := c.dbWrapper.GetIndex(ctx, schema.ClassName(collectionName))
 	if index == nil {
 		return fmt.Errorf("index for collection %s not found", collectionName)
 	}

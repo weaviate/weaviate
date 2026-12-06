@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -23,12 +24,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -41,6 +46,7 @@ var errAuthzFake = errors.New("just a test fake")
 
 func Test_Kinds_Authorization(t *testing.T) {
 	type testCase struct {
+		name              string
 		methodName        string
 		additionalArgs    []interface{}
 		expectedVerb      string
@@ -55,10 +61,20 @@ func Test_Kinds_Authorization(t *testing.T) {
 		// through, and expectedClass the class the namespace gate receives.
 		expectedMethod mocks.AuthZMethod
 		expectedClass  string
+		prepare        func(*fakeSchemaManager, *fakeObjectFinder)
 	}
 
 	queryTenant := "tenant"
 	principal := &models.Principal{}
+	targetID := strfmt.UUID("11111111-1111-1111-1111-111111111111")
+	targetURI := strfmt.URI("weaviate://localhost/Target/" + string(targetID))
+	referenceClass := &models.Class{Class: "Class", Properties: []*models.Property{{
+		Name: "someProp", DataType: []string{"Target"},
+	}}}
+	prepareReference := func(schemaManager *fakeSchemaManager, vectorRepo *fakeObjectFinder) {
+		schemaManager.GetSchemaResponse.Objects = &models.Schema{Classes: []*models.Class{referenceClass}}
+		vectorRepo.On("Exists", "Target", targetID).Return(false, nil).Maybe()
+	}
 
 	tests := []testCase{
 		// single kind
@@ -186,6 +202,7 @@ func Test_Kinds_Authorization(t *testing.T) {
 
 		// reference on objects
 		{
+			name:       "source update",
 			methodName: "AddObjectReference",
 			additionalArgs: []interface{}{
 				&AddReferenceInput{Class: "class", ID: strfmt.UUID("foo"), Property: "someProp"},
@@ -196,6 +213,7 @@ func Test_Kinds_Authorization(t *testing.T) {
 			expectedMethod:    mocks.MethodAuthorize,
 		},
 		{ // getAuthorizedFromClass gates the class read, after the write check
+			name:       "class read after source update",
 			methodName: "AddObjectReference",
 			additionalArgs: []interface{}{
 				&AddReferenceInput{Class: "class", ID: strfmt.UUID("foo"), Property: "someProp"},
@@ -211,6 +229,30 @@ func Test_Kinds_Authorization(t *testing.T) {
 			expectedClass:     "Class",
 		},
 		{
+			name:       "target read after source update",
+			methodName: "AddObjectReference",
+			additionalArgs: []interface{}{
+				&AddReferenceInput{
+					Class: "class", ID: strfmt.UUID("foo"), Property: "someProp",
+					Ref: models.SingleRef{Beacon: targetURI},
+				},
+				(*additional.ReplicationProperties)(nil), "tenant",
+			},
+			precedingCalls: []mocks.AuthZReq{{
+				Principal: principal, Verb: authorization.UPDATE,
+				Resources: authorization.ShardsData("class", "tenant"), Method: mocks.MethodAuthorize,
+			}, {
+				Principal: principal, Verb: authorization.READ,
+				Resources: authorization.CollectionsMetadata("class"),
+				Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+			}},
+			expectedVerb:      authorization.READ,
+			expectedResources: authorization.ShardsData("Target", "tenant"),
+			expectedMethod:    mocks.MethodAuthorize,
+			prepare:           prepareReference,
+		},
+		{
+			name:       "source read",
 			methodName: "DeleteObjectReference",
 			additionalArgs: []interface{}{
 				&DeleteReferenceInput{Class: "class", ID: strfmt.UUID("foo"), Property: "someProp"},
@@ -220,7 +262,8 @@ func Test_Kinds_Authorization(t *testing.T) {
 			expectedResources: authorization.ShardsData("class", "tenant"),
 			expectedMethod:    mocks.MethodAuthorize,
 		},
-		{ // DeleteObjectReference authorizes READ then UPDATE, so this row pins the second check
+		{
+			name:       "source update after read",
 			methodName: "DeleteObjectReference",
 			additionalArgs: []interface{}{
 				&DeleteReferenceInput{Class: "class", ID: strfmt.UUID("foo"), Property: "someProp"},
@@ -235,6 +278,7 @@ func Test_Kinds_Authorization(t *testing.T) {
 			expectedMethod:    mocks.MethodAuthorize,
 		},
 		{
+			name:       "source update",
 			methodName: "UpdateObjectReferences",
 			additionalArgs: []interface{}{
 				&PutReferenceInput{Class: "class", ID: strfmt.UUID("foo"), Property: "someProp"},
@@ -244,6 +288,34 @@ func Test_Kinds_Authorization(t *testing.T) {
 			expectedResources: authorization.ShardsData("class", "tenant"),
 			expectedMethod:    mocks.MethodAuthorizeAndRequireActiveNamespace,
 			expectedClass:     "Class",
+		},
+		{
+			name:       "target read after source update",
+			methodName: "UpdateObjectReferences",
+			additionalArgs: []interface{}{
+				&PutReferenceInput{
+					Class: "class", ID: strfmt.UUID("foo"), Property: "someProp",
+					Refs: models.MultipleRef{{Beacon: targetURI}},
+				},
+				(*additional.ReplicationProperties)(nil), "tenant",
+			},
+			precedingCalls: []mocks.AuthZReq{{
+				Principal: principal, Verb: authorization.UPDATE,
+				Resources: authorization.ShardsData("class", "tenant"),
+				Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+			}, {
+				Principal: principal, Verb: authorization.READ,
+				Resources: authorization.CollectionsMetadata("class"),
+				Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+			}},
+			expectedVerb:      authorization.READ,
+			expectedResources: authorization.ShardsData("Target", "tenant"),
+			expectedMethod:    mocks.MethodAuthorize,
+			prepare: func(schemaManager *fakeSchemaManager, vectorRepo *fakeObjectFinder) {
+				prepareReference(schemaManager, vectorRepo)
+				vectorRepo.On("Object", "Class", strfmt.UUID("foo"), mock.Anything, mock.Anything, "tenant").
+					Return(&search.Result{ClassName: "Class"}, nil).Once()
+			},
 		},
 	}
 
@@ -261,7 +333,11 @@ func Test_Kinds_Authorization(t *testing.T) {
 	t.Run("verify the tested methods require correct permissions from the authorizer", func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
 		for _, test := range tests {
-			t.Run(test.methodName, func(t *testing.T) {
+			testName := test.methodName
+			if test.name != "" {
+				testName += "/" + test.name
+			}
+			t.Run(testName, func(t *testing.T) {
 				schemaManager := &fakeSchemaManager{}
 				if test.authorizedBySchemaManager {
 					schemaManager.GetschemaErr = errAuthzFake
@@ -270,6 +346,9 @@ func Test_Kinds_Authorization(t *testing.T) {
 				authorizer := mocks.NewMockAuthorizer()
 				authorizer.SetErrAfter(len(test.precedingCalls), errAuthzFake)
 				vectorRepo := &fakeObjectFinder{}
+				if test.prepare != nil {
+					test.prepare(schemaManager, vectorRepo)
+				}
 				manager := NewManager(schemaManager,
 					cfg, logger, authorizer,
 					vectorRepo, getFakeModulesProvider(), &fakeMetrics{}, nil,
@@ -309,10 +388,13 @@ func expectedAuthZReqs(preceding []mocks.AuthZReq, denied mocks.AuthZReq) []mock
 
 func Test_BatchKinds_Authorization(t *testing.T) {
 	type testCase struct {
+		name              string
 		methodName        string
 		additionalArgs    []interface{}
 		expectedVerb      string
 		expectedResources []string
+		deniedError       error
+		wantForbidden     bool
 		// precedingCalls are the checks the authorizer allows before it denies
 		// the one this row pins.
 		precedingCalls []mocks.AuthZReq
@@ -320,6 +402,7 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 		// through, and expectedClass the class the namespace gate receives.
 		expectedMethod mocks.AuthZMethod
 		expectedClass  string
+		prepare        func(*fakeSchemaManager, *fakeObjectFinder)
 	}
 
 	uri := strfmt.URI("weaviate://localhost/Class/" + uuid.New().String())
@@ -327,6 +410,7 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 
 	tests := []testCase{
 		{
+			name:       "source update",
 			methodName: "AddObjects",
 			additionalArgs: []interface{}{
 				[]*models.Object{{Class: "class", Tenant: "tenant"}},
@@ -337,7 +421,8 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			expectedResources: authorization.ShardsData("class", "tenant"),
 			expectedMethod:    mocks.MethodAuthorize,
 		},
-		{ // AddObjects authorizes UPDATE, then CREATE through the gate
+		{
+			name:       "source create after update",
 			methodName: "AddObjects",
 			additionalArgs: []interface{}{
 				[]*models.Object{{Class: "class", Tenant: "tenant"}},
@@ -353,7 +438,8 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			expectedMethod:    mocks.MethodAuthorizeAndRequireActiveNamespace,
 			expectedClass:     "Class",
 		},
-		{ // AddReferences authorizes UPDATE through the gate only
+		{
+			name:       "source update",
 			methodName: "AddReferences",
 			additionalArgs: []interface{}{
 				[]*models.BatchReference{{From: uri + "/ref", To: uri, Tenant: "tenant"}},
@@ -365,6 +451,29 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			expectedClass:     "Class",
 		},
 		{
+			name:       "target read after source update",
+			methodName: "AddReferences",
+			additionalArgs: []interface{}{
+				[]*models.BatchReference{{From: uri + "/ref", To: uri, Tenant: "tenant"}},
+				&additional.ReplicationProperties{},
+			},
+			precedingCalls: []mocks.AuthZReq{{
+				Principal: principal, Verb: authorization.UPDATE,
+				Resources: authorization.ShardsData("Class", "tenant"),
+				Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+			}},
+			expectedVerb:      authorization.READ,
+			expectedResources: authorization.ShardsData("Class", ""),
+			expectedMethod:    mocks.MethodAuthorize,
+			prepare: func(schemaManager *fakeSchemaManager, vectorRepo *fakeObjectFinder) {
+				schemaManager.GetSchemaResponse.Objects = &models.Schema{Classes: []*models.Class{{
+					Class: "Class", Properties: []*models.Property{{Name: "ref", DataType: []string{"Class"}}},
+				}}}
+				vectorRepo.On("AddBatchReferences", mock.Anything).Return(nil).Maybe()
+			},
+		},
+		{
+			name:       "source delete",
 			methodName: "DeleteObjects",
 			additionalArgs: []interface{}{
 				&models.BatchDeleteMatch{Class: "class"},
@@ -379,6 +488,7 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			expectedMethod:    mocks.MethodAuthorize,
 		},
 		{ // the gate runs on the class lookup's READ, so DELETE is checked once
+			name:       "class read after source delete",
 			methodName: "DeleteObjects",
 			additionalArgs: []interface{}{
 				&models.BatchDeleteMatch{Class: "class", Where: &models.WhereFilter{
@@ -401,6 +511,38 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 			expectedResources: authorization.CollectionsMetadata("Class"),
 			expectedMethod:    mocks.MethodAuthorizeAndRequireActiveNamespace,
 			expectedClass:     "Class",
+			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "schema/collections/Class/shards/#"),
+			wantForbidden:     true,
+		},
+		{
+			name:       "filter read after class read",
+			methodName: "DeleteObjects",
+			additionalArgs: []interface{}{
+				&models.BatchDeleteMatch{Class: "class", Where: &models.WhereFilter{
+					Path: []string{"name"}, Operator: "Equal", ValueText: ptString("x"),
+				}},
+				(*int64)(nil),
+				(*bool)(nil),
+				(*string)(nil),
+				&additional.ReplicationProperties{},
+				"tenant",
+			},
+			precedingCalls: []mocks.AuthZReq{
+				{
+					Principal: principal, Verb: authorization.DELETE,
+					Resources: authorization.ShardsData("class", "tenant"), Method: mocks.MethodAuthorize,
+				},
+				{
+					Principal: principal, Verb: authorization.READ,
+					Resources: authorization.CollectionsMetadata("Class"),
+					Method:    mocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Class",
+				},
+			},
+			expectedVerb:      authorization.READ,
+			expectedResources: authorization.Collections("Class"),
+			expectedMethod:    mocks.MethodAuthorize,
+			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "data/collections/Class/shards/*/objects/*"),
+			wantForbidden:     true,
 		},
 	}
 
@@ -419,7 +561,11 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 	t.Run("verify the tested methods require correct permissions from the authorizer", func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
 		for _, test := range tests {
-			t.Run(test.methodName, func(t *testing.T) {
+			testName := test.methodName
+			if test.name != "" {
+				testName += "/" + test.name
+			}
+			t.Run(testName, func(t *testing.T) {
 				// DeleteObjects reaches its gate only with a class and a where clause
 				// whose property resolves.
 				schemaManager := &fakeSchemaManager{GetSchemaResponse: schema.Schema{Objects: &models.Schema{
@@ -430,8 +576,15 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 				}}}
 				cfg := &config.WeaviateConfig{}
 				authorizer := mocks.NewMockAuthorizer()
-				authorizer.SetErrAfter(len(test.precedingCalls), errAuthzFake)
+				deniedError := test.deniedError
+				if deniedError == nil {
+					deniedError = errAuthzFake
+				}
+				authorizer.SetErrAfter(len(test.precedingCalls), deniedError)
 				vectorRepo := &fakeObjectFinder{}
+				if test.prepare != nil {
+					test.prepare(schemaManager, vectorRepo)
+				}
 				modulesProvider := getFakeModulesProvider()
 				manager := NewBatchManager(vectorRepo, modulesProvider, schemaManager, cfg, logger, authorizer, nil,
 					NewAutoSchemaManager(schemaManager, vectorRepo, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
@@ -447,8 +600,15 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 
 				returned := out[len(out)-1]
 				require.False(t, returned.IsNil(), "execution must abort with an error")
-				require.ErrorIs(t, returned.Interface().(error), errAuthzFake,
-					"execution must abort with the denial")
+				returnedError := returned.Interface().(error)
+				if test.wantForbidden {
+					var forbidden authzerrors.Forbidden
+					require.ErrorAs(t, returnedError, &forbidden,
+						"execution must abort with the denial")
+				} else {
+					require.ErrorIs(t, returnedError, deniedError,
+						"execution must abort with the denial")
+				}
 			})
 		}
 	})
@@ -486,4 +646,153 @@ methodLoop:
 	}
 
 	return methods
+}
+
+func Test_Kinds_CaseVariantCollection(t *testing.T) {
+	ctx := context.Background()
+	ref := &models.SingleRef{Beacon: strfmt.URI(crossref.NewLocalhost(caseVariantTarget, caseVariantRefID).String())}
+	wantCode := func(code int) func(*testing.T, error) {
+		return func(t *testing.T, err error) {
+			var objErr *Error
+			require.ErrorAs(t, err, &objErr)
+			assert.Equal(t, code, objErr.Code, objErr.Error())
+		}
+	}
+
+	tests := []struct {
+		method string
+		call   func(m *Manager) error
+		// wantMissing asserts what the method returns for a collection that does not exist.
+		wantMissing func(t *testing.T, err error)
+	}{
+		{
+			method: "GetObject",
+			call: func(m *Manager) error {
+				_, err := m.GetObject(ctx, nil, caseVariant, caseVariantID, additional.Properties{}, nil, "")
+				return err
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrNotFound{}) },
+		},
+		{
+			method: "HeadObject",
+			call: func(m *Manager) error {
+				ok, err := m.HeadObject(ctx, nil, caseVariant, caseVariantID, nil, "")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errObjectAbsent
+				}
+				return nil
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorIs(t, err, errObjectAbsent) },
+		},
+		{
+			method: "Query",
+			call: func(m *Manager) error {
+				_, err := m.Query(ctx, nil, &QueryParams{Class: caseVariant})
+				return errOf(err)
+			},
+			wantMissing: wantCode(StatusNotFound),
+		},
+		{
+			method: "DeleteObject",
+			call: func(m *Manager) error {
+				return m.DeleteObject(ctx, nil, caseVariant, caseVariantID, nil, "")
+			},
+			wantMissing: func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrInternal{}) },
+		},
+		{
+			method: "UpdateObjectReferences",
+			call: func(m *Manager) error {
+				input := &PutReferenceInput{Class: caseVariant, ID: caseVariantID, Property: "friend", Refs: models.MultipleRef{ref}}
+				return errOf(m.UpdateObjectReferences(ctx, nil, input, nil, ""))
+			},
+			wantMissing: wantCode(StatusNotFound),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			m, _ := newCaseVariantManager(t)
+			tt.wantMissing(t, tt.call(m))
+		})
+	}
+}
+
+// A write naming a case variant must not reveal whether its id is stored under another spelling.
+func Test_Kinds_CaseVariantWriteProbe(t *testing.T) {
+	ctx := context.Background()
+	newObject := func() *models.Object {
+		return &models.Object{Class: caseVariant, ID: caseVariantID, Properties: map[string]interface{}{}}
+	}
+	tests := []struct {
+		method string
+		call   func(m *Manager) error
+		// wantMissing asserts what the method returns for a collection that does not exist.
+		wantMissing func(t *testing.T, err error)
+	}{
+		{"AddObject", func(m *Manager) error {
+			_, err := m.AddObject(ctx, nil, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrInvalidUserInput{}) }},
+		{"UpdateObject", func(m *Manager) error {
+			_, err := m.UpdateObject(ctx, nil, caseVariant, caseVariantID, newObject(), nil)
+			return err
+		}, func(t *testing.T, err error) { require.ErrorAs(t, err, &ErrNotFound{}) }},
+		{"MergeObject", func(m *Manager) error {
+			return errOf(m.MergeObject(ctx, nil, newObject(), nil))
+		}, func(t *testing.T, err error) {
+			var objErr *Error
+			require.ErrorAs(t, err, &objErr)
+			assert.Equal(t, StatusNotFound, objErr.Code, objErr.Error())
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			respond := func(stored bool) error {
+				m, repo := newCaseVariantManager(t)
+				// Storage folds the case of the collection name.
+				folded := mock.MatchedBy(func(class string) bool { return strings.EqualFold(class, storedClass) })
+				var obj *search.Result
+				if stored {
+					obj = &search.Result{ClassName: storedClass, ID: caseVariantID}
+				}
+				repo.On("Exists", folded, caseVariantID).Return(stored, nil).Maybe()
+				repo.On("Object", folded, caseVariantID, mock.Anything, mock.Anything, "").Return(obj, nil).Maybe()
+				return tt.call(m)
+			}
+			got := respond(true)
+			tt.wantMissing(t, got)
+			assert.Equal(t, fmt.Sprint(respond(false)), fmt.Sprint(got))
+		})
+	}
+}
+
+const (
+	storedClass = "Secret"
+	caseVariant = "SECRET"
+	// caseVariantTarget is the collection the "friend" reference points to.
+	caseVariantTarget = "Target"
+	caseVariantID     = strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	caseVariantRefID  = strfmt.UUID("8b1fc0c1-1a1c-4bd4-9a0b-9f4b7b1f0c2d")
+)
+
+var errObjectAbsent = errors.New("object absent")
+
+// newCaseVariantManager builds a Manager that stores storedClass, allows every request,
+// and whose storage fails the test on any call left unmocked.
+func newCaseVariantManager(t *testing.T) (*Manager, *fakeObjectFinder) {
+	schemaManager := &fakeSchemaManager{GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{
+		{Class: storedClass, Properties: []*models.Property{{Name: "friend", DataType: []string{caseVariantTarget}}}},
+		{Class: caseVariantTarget},
+	}}}}
+	repo := &fakeObjectFinder{}
+	repo.Test(t)
+	cfg := &config.WeaviateConfig{}
+	cfg.Config.QueryDefaults.Limit = 20
+	cfg.Config.QueryMaximumResults = 200
+	logger, _ := test.NewNullLogger()
+	m := NewManager(schemaManager, cfg, logger, mocks.NewMockAuthorizer(), repo, getFakeModulesProvider(), &fakeMetrics{}, nil,
+		NewAutoSchemaManager(schemaManager, repo, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+	return m, repo
 }

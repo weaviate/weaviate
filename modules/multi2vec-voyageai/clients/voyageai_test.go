@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/weaviate/weaviate/modules/multi2vec-voyageai/ent"
+
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -34,7 +36,8 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
 		expected := &modulecomponents.VectorizationCLIPResult[[]float32]{
 			TextVectors:  [][]float32{{0.1, 0.2, 0.3}},
 			ImageVectors: [][]float32{{0.4, 0.5, 0.6}},
@@ -51,7 +54,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
 
@@ -69,7 +72,8 @@ func TestClient(t *testing.T) {
 			serverError: "nope, not gonna happen",
 		})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
 		_, err := c.Vectorize(context.Background(), []string{"text"}, []string{"image"}, nil,
 			fakeClassConfig{classConfig: map[string]any{"Model": "voyage-multimodal-3", "baseURL": server.URL}},
 		)
@@ -81,7 +85,7 @@ func TestClient(t *testing.T) {
 	t.Run("when VoyageAI key is passed using header", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/multimodalembeddings"}, nullLogger())}
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Voyageai-Api-Key", []string{"some-key"})
 

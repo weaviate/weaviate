@@ -554,7 +554,7 @@ func TestIntegrationScale(t *testing.T) {
 						if q >= len(data.queries) {
 							return nil
 						}
-						ids, _, err := p.SearchByVector(ctx, data.queries[q], k, nil)
+						ids, _, err := p.SearchByVector(ctx, data.queries[q], k, nil, nil)
 						if err != nil {
 							return err
 						}

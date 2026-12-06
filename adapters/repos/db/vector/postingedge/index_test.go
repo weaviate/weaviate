@@ -317,7 +317,7 @@ func TestIndexLifecycle(t *testing.T) {
 
 	// An empty index has nothing to build or to search.
 	require.Error(t, index.Build(ctx))
-	_, _, err = index.SearchByVector(ctx, vectors[0], 5, nil)
+	_, _, err = index.SearchByVector(ctx, vectors[0], 5, nil, nil)
 	require.ErrorIs(t, err, ErrNotBuilt)
 
 	// Ids need not start at zero.
@@ -332,7 +332,7 @@ func TestIndexLifecycle(t *testing.T) {
 	assert.False(t, index.ContainsDoc(1160))
 
 	// Added but not built: still not searchable.
-	_, _, err = index.SearchByVector(ctx, vectors[0], 5, nil)
+	_, _, err = index.SearchByVector(ctx, vectors[0], 5, nil, nil)
 	require.ErrorIs(t, err, ErrNotBuilt)
 
 	require.NoError(t, index.Build(ctx))
@@ -352,7 +352,7 @@ func TestIndexLifecycle(t *testing.T) {
 	assert.LessOrEqual(t, stats.CandidatesRescored, n*int64(uc.RescueLimit))
 	assert.Positive(t, stats.CandidatesRescored)
 
-	got, _, err := index.SearchByVector(ctx, vectors[7], 5, nil)
+	got, _, err := index.SearchByVector(ctx, vectors[7], 5, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, got, 5)
 	assert.Equal(t, uint64(1007), got[0], "results carry the doc ids the vectors were added under")
@@ -462,7 +462,7 @@ func TestAddBatchRejectsWhatItCannotStore(t *testing.T) {
 			assert.False(t, index.ContainsDoc(8))
 
 			require.NoError(t, index.Build(ctx), "the vectors that did get in must still build")
-			ids, _, err := index.SearchByVector(ctx, vectors[0], 3, nil)
+			ids, _, err := index.SearchByVector(ctx, vectors[0], 3, nil, nil)
 			require.NoError(t, err)
 			assert.Len(t, ids, 3)
 		})
@@ -481,7 +481,7 @@ func TestAddBatchRejectsWhatItCannotStore(t *testing.T) {
 		require.NoError(t, index.ValidateBeforeInsert(large))
 		require.NoError(t, index.AddBatch(ctx, sequentialIDs(8, 0), stored[:8]))
 		require.NoError(t, index.Build(ctx))
-		ids, dists, err := index.SearchByVector(ctx, large, 1, nil)
+		ids, dists, err := index.SearchByVector(ctx, large, 1, nil, nil)
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{7}, ids)
 		assert.Equal(t, []float32{0}, dists)
@@ -543,7 +543,7 @@ func TestCosineIndexNormalizesACopy(t *testing.T) {
 		for j := range query {
 			query[j] *= 3
 		}
-		ids, dists, err := index.SearchByVector(ctx, query, 5, nil)
+		ids, dists, err := index.SearchByVector(ctx, query, 5, nil, nil)
 		require.NoError(t, err)
 		want := exactNearest(t, truth, distancer.Normalize(query), 5, -1, provider)
 		for j, w := range want {
@@ -568,7 +568,7 @@ func TestOperationsThisVersionLeavesOutFailLoudly(t *testing.T) {
 	// A filter is taken: the search returns nothing it leaves out. This index
 	// has no flat search, and the allowed vectors of a filter this small may
 	// lie where no edge of the clusters of this test leads.
-	ids, _, err := index.SearchByVector(ctx, vectors[0], 5, helpers.NewAllowList(1, 2, 3))
+	ids, _, err := index.SearchByVector(ctx, vectors[0], 5, helpers.NewAllowList(1, 2, 3), nil)
 	require.NoError(t, err)
 	require.Subset(t, []uint64{1, 2, 3}, ids)
 
@@ -854,7 +854,7 @@ func TestCappedCodes(t *testing.T) {
 			exhaustive.EntryPostings, exhaustive.RescoreLimit = n, n
 			require.NoError(t, index.UpdateUserConfig(exhaustive, func() {}))
 			for _, query := range queries[:3] {
-				ids, _, err := index.SearchByVector(context.Background(), query, k, nil)
+				ids, _, err := index.SearchByVector(context.Background(), query, k, nil, nil)
 				require.NoError(t, err)
 				want := exactNearest(t, truth, distancer.Normalize(query), k, -1, provider)
 				for i, w := range want {
@@ -992,7 +992,7 @@ func TestScanCodes(t *testing.T) {
 			exhaustive.EntryPostings, exhaustive.RescoreLimit = n, n
 			require.NoError(t, index.UpdateUserConfig(exhaustive, func() {}))
 			for _, query := range queries[:3] {
-				ids, _, err := index.SearchByVector(context.Background(), query, k, nil)
+				ids, _, err := index.SearchByVector(context.Background(), query, k, nil, nil)
 				require.NoError(t, err)
 				want := exactNearest(t, truth, distancer.Normalize(query), k, -1, provider)
 				for i, w := range want {
@@ -1025,7 +1025,7 @@ func TestShutdownAndDrop(t *testing.T) {
 		require.NoError(t, index.Shutdown(ctx))
 		require.NoError(t, index.Shutdown(ctx), "shutting down twice is fine")
 
-		_, _, err := index.SearchByVector(ctx, vectors[0], 5, nil)
+		_, _, err := index.SearchByVector(ctx, vectors[0], 5, nil, nil)
 		require.ErrorIs(t, err, ErrNotBuilt)
 		require.Error(t, index.AddBatch(ctx, []uint64{900}, vectors[:1]))
 		require.Error(t, index.Build(ctx))
@@ -1068,10 +1068,10 @@ func TestBuildStopsOnCancelledContext(t *testing.T) {
 	require.ErrorIs(t, index.Build(cancelled), context.Canceled)
 
 	// A failed build leaves the index as it was: it can be built again.
-	_, _, err = index.SearchByVector(context.Background(), vectors[0], 5, nil)
+	_, _, err = index.SearchByVector(context.Background(), vectors[0], 5, nil, nil)
 	require.ErrorIs(t, err, ErrNotBuilt)
 	require.NoError(t, index.Build(context.Background()))
-	ids, _, err := index.SearchByVector(context.Background(), vectors[0], 5, nil)
+	ids, _, err := index.SearchByVector(context.Background(), vectors[0], 5, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), ids[0])
 }
@@ -1104,7 +1104,7 @@ func TestSearchDuringBuild(t *testing.T) {
 					return
 				default:
 				}
-				ids, _, err := index.SearchByVector(ctx, vectors[i%len(vectors)], 5, nil)
+				ids, _, err := index.SearchByVector(ctx, vectors[i%len(vectors)], 5, nil, nil)
 				index.ContainsDoc(uint64(i % len(vectors)))
 				if err == nil && len(ids) == 5 {
 					continue
@@ -1125,7 +1125,7 @@ func TestSearchDuringBuild(t *testing.T) {
 	require.NoError(t, index.Build(ctx))
 	// Let the searchers run against the built index for a moment.
 	for i := 0; i < 20; i++ {
-		_, _, err := index.SearchByVector(ctx, vectors[i], 5, nil)
+		_, _, err := index.SearchByVector(ctx, vectors[i], 5, nil, nil)
 		require.NoError(t, err)
 	}
 	close(stop)
@@ -1155,7 +1155,7 @@ func TestReplaceEdges(t *testing.T) {
 	search := func() [][]uint64 {
 		out := make([][]uint64, len(queries))
 		for i, q := range queries {
-			ids, _, err := index.SearchByVector(ctx, q, 10, nil)
+			ids, _, err := index.SearchByVector(ctx, q, 10, nil, nil)
 			require.NoError(t, err)
 			out[i] = ids
 		}
@@ -1324,7 +1324,7 @@ func TestReplaceEdgesDuringSearches(t *testing.T) {
 				default:
 				}
 				doc := i % len(vectors)
-				ids, _, err := index.SearchByVector(ctx, vectors[doc], 5, nil)
+				ids, _, err := index.SearchByVector(ctx, vectors[doc], 5, nil, nil)
 				if err == nil && !slices.Contains(ids, uint64(doc)) {
 					err = fmt.Errorf("vector %d not found with itself as the query: %v", doc, ids)
 				}
