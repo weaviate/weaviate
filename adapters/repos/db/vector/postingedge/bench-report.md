@@ -5583,6 +5583,35 @@ Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, 
 
 **Sale a la rama del PR en cuanto suba esta nota.** Después, las otras tres ramas, que cuelgan de `m2`.
 
+### `m2` subida, y lo que su CI encontró que mi verificación no había cubierto (escrito a las 23:24)
+
+**`m2` está en su rama del PR** (#14041) en `1e4048d7a9`. La subí a las 22:22 en `4c14f45134`, con la verificación de la sección anterior, y el CI encontró dos cosas que esa verificación no cubría. Las dos son fallos míos de verificación, no del CI.
+
+**1. Cuatro tests de fuera del paquete no compilaban tras la fusión de `main`.**
+- **Qué:** los tests de la paginación de la búsqueda por distancia que la rama añade en `flat`, `hnsw`, `dynamic` y `hfresh` llamaban a las búsquedas sin el argumento que `main` añadió.
+- **Por qué se me pasó:** compilé el repositorio (`go build ./...`), que no compila los tests, y sólo pasé `go vet` al paquete de posting-edge y al del shard.
+- **Arreglo, subido** (`4c0f3b04cd`, 22:32): portados con el mismo guion, que ahora cubre también las búsquedas multivector; los cuatro pasan. **Desde ahora compilo los tests del repositorio entero,** con y sin la etiqueta de integración: 0 errores.
+
+**2. Los tests del pánico tumbaban el binario de tests en el job de integración.**
+- **Qué:** ese job corre con `DISABLE_RECOVERY_ON_PANIC=true` (`test/integration/run.sh`). Con eso las gorutinas de un nodo no recuperan sus pánicos, y los tests dejaban esa recuperación a `GoWrapper`: el binario moría en el primer pánico inyectado.
+- **Por qué se me pasó:** corrí los tests sin ese interruptor, ni yo ni el subagente lo conocíamos.
+- **Arreglo, subido** (`385e530b30`, 23:24): las gorutinas de los tests recuperan por sí mismas. Los cuatro casos cuyo pánico cae, o puede caer, en la gorutina de mantenimiento del índice se saltan cuando el interruptor está puesto: ahí el producto deja morir el proceso a propósito, como el resto del nodo.
+- **Verificado:** los tests del pánico, dos veces con el interruptor y dos sin él; el paquete con `-race`, con él (60.1 s) y sin él (56.8 s), sin carreras.
+
+**3. Las dos variantes grandes de los tests de lejanos no pueden ir con la etiqueta de integración: corrijo mi corrección.**
+- **Qué:** el job de integración de los paquetes vectoriales corre, con `-race` y la cobertura de todo `adapters/repos`, cada paquete cuyos tests cambian con la etiqueta. Al poner ahí las dos variantes grandes, pasó a correr el paquete entero de posting-edge, que antes no corría.
+- **Medido,** lanzando el paquete como ese job (de 22:35 a 23:20, a la vez que otras comprobaciones mías): **2 700 s.** Las dos variantes grandes tardan 2 644 y 2 606 s; el job tiene 3 000 s para todos sus paquetes.
+- **Arreglo, subido** (`1e4048d7a9`): pasan a la etiqueta de los tests lentos de integración, que ningún job corre con este paquete. Se corren a mano, en 9 s sin `-race`. Con eso el job vuelve a no tocar posting-edge, como antes.
+- **Queda para el usuario:** la orden pedía la etiqueta de integración para no borrarlas. Así siguen sin borrarse, pero no las corre el CI. La otra salida es borrarlas, como proponía el subagente.
+
+**Otras dos cosas del CI, sin arreglar:**
+- **`TestLSMKV_ReplaceBucket`** (aceptación de lsmkv) falló por latencia: de 2 a 5 consultas de unos 7 millones pasan de 100 ms (127–145 ms). Parece ruido del runner; la rama toca la compactación de lsmkv y no lo he descartado. Miraré si se repite.
+- **protolint** falla por el límite de 20 000 líneas de diff del PR, como ya se sabía.
+
+**Sin referencia previa:** el workflow de tests llevaba días sin correr en este PR, porque GitHub no lo lanza mientras el PR tiene conflictos con `main`.
+
+**La rama de integración** (fusión local, sin subir): el paquete pasa con `-race` (203.3 s), los tests del shard también (173.3 s) y los linters están limpios. Con las opciones del CI tardó 710.9 s, medidos a la vez que otras comprobaciones: los suyos propios pesan (`TestPersistentFilteredSearch` 196.9 s, `TestPersistentFlatSearchTwins` 78.2, `TestGrowFilteredSearchEqualsMemory` 61.6, `TestGrowFlatSearch` 44.8). Hay que rehacerla sobre `m2` con estos arreglos y reducir esos tests antes de subirla.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
