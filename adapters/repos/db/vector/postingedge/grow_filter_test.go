@@ -12,7 +12,6 @@
 package postingedge
 
 import (
-	"context"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -118,7 +117,12 @@ func filteredTruth(t *testing.T, provider distancer.Provider, vectors [][]float3
 // the endpoints in memory and in the halos of the postings.
 func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	// A budget of one worker: the inserts and the searches rescore in the
+	// goroutine of the test, as those of the persistent fixture do
+	// (persistentCtx). The default starts a goroutine for every vector it
+	// rescores, which with the race detector and atomic coverage costs more
+	// than the read it waits for.
+	ctx := persistentCtx()
 	tests := []struct {
 		name   string
 		format growConfig
@@ -194,7 +198,10 @@ func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 // vectors have near ties a code cannot tell apart.
 func TestGrowFlatSearch(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	// A budget of one worker, as in TestGrowFilteredSearchEqualsMemory: a
+	// flat search that rescores every allowed vector reads each from disk,
+	// and the default reads each in a goroutine of its own.
+	ctx := persistentCtx()
 	// 600 inserts over a base of 600: the inserts, made on disk and in
 	// memory, are most of what the test costs with the race detector and
 	// atomic coverage (1 200 over 1 000 took 39 s). The best 40 rescored are

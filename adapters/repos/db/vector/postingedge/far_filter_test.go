@@ -12,7 +12,6 @@
 package postingedge
 
 import (
-	"context"
 	"math"
 	"testing"
 
@@ -29,14 +28,25 @@ import (
 // in both ways of keeping its codes, searched through the index and flat.
 func TestFarVectorsOutOfAFilter(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	// A budget of one worker: a search rescores in the goroutine of the test,
+	// as those of the persistent fixture do (persistentCtx). The default
+	// starts a goroutine for every vector it rescores, which with the race
+	// detector and atomic coverage costs more than the read it waits for.
+	ctx := persistentCtx()
 	const k = 10
 
 	t.Run("built in batch", func(t *testing.T) {
 		t.Parallel()
-		const n, count = 3000, 5
+		// 1 500 vectors, past the 1 000 a list of far vectors needs
+		// (farMinCount), and a build probe of 32 in place of 256: the list
+		// follows from the posting each vector is assigned to, not from the
+		// probe of the edges (TestFarListOfABatch). With 3 000 and the
+		// default probe the build took most of 265 s of CPU with the race
+		// detector and atomic coverage.
+		const n, count = 1500, 5
 		uc := NewDefaultUserConfig()
 		uc.TargetPostingSize = 10
+		uc.BuildProbe = 32
 		vectors := normalizedCopy(append(manifoldVectors(n, 64, 8, 0.1, 3), farVectors(count, 64, 5)...))
 		index := buildTestIndex(t, vectors, distancer.NewCosineDistanceProvider(), uc)
 		var farIDs []uint64
