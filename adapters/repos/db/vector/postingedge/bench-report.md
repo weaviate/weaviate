@@ -3805,7 +3805,7 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 | `TestPersistentFarVectorsFindThemselves` | 10.7 | m2 |
 | `TestGrowFlatSearch` | 8.6 | integration |
 
-- **No veo por qué son en serie:** cada uno abre su índice en un directorio temporal propio, y ninguno cambia variables del paquete ni del entorno (no hay `Setenv` en los tests). Les falta la llamada a `t.Parallel()`. Son tests añadidos después de la ronda de reducción del 26 de noviembre, cuando m2 pasaba el trabajo en 216 s.
+- **No veo por qué son en serie:** cada uno abre su índice en un directorio temporal propio, y ninguno cambia variables del paquete ni del entorno (no hay `Setenv` en los tests). Les falta la llamada a `t.Parallel()`. La ronda de reducción del 26 de noviembre fue sobre m2, que entonces pasaba el trabajo en 216 s; los tests de vectores lejanos de m2 son del 1 de diciembre, posteriores a ella, y los de filtros de integration, del 23 de noviembre.
 
 **La propuesta:**
 1. **Hacer paralelos los tests en serie,** en la rama donde nace cada uno (7 en m2, 12 más en integration, 11 más en backup y 2 más en none-direct), comprobando con `-race` que ninguno comparte estado. No cambia lo que prueban ni su tamaño.
