@@ -1,0 +1,8 @@
+== t10-g: captureChosen False, sourceLimit 64
+   load: 1290.8 inserts/s over 7739.3 s, CPU 4.347 ms a vector, written 95.62 GB (9571 B a vector), footprint of the ingest 9.17 GB
+   search of an insert: 63.62 loads, 58.0 us a posting, 3.69 ms an insert, 15.66 rounds; of the callers' clock 59.5 %
+   allocated from 0.0 s to 7739.4 s (9990000 vectors): 5186.23 GB, 519142 B and 399.5 objects a vector; 1838 collections; CPU of the collector 117.3 s (0.012 ms a vector), of it assists 3.8 s (0.000 ms a vector)
+   settled: heap 3982.4 MB, 1853 collections since the start
+   points: ef 26: recall 0.9502, 20.41 loads, 4421 qps | ef 169: recall 0.9901, 87.92 loads, 1822 qps | ef 160: recall 0.9897, 84.26 loads, 1916 qps
+   points, no limit in the queries: ef 25: recall 0.9516, 20.00 loads, 4036 qps | ef 124: recall 0.9902, 70.84 loads, 1572 qps | ef 160: recall 0.9923, 87.36 loads, 1314 qps
+   1000 plans, limit 64: 55.94 loads a plan; a loaded posting: 260.0 members, 49.7 sources, 585.6 edges followed, 91.1 to a loaded posting, 158.8 seen before, 335.7 new
