@@ -1,0 +1,23 @@
+2026-12-06 09:52:59 the session exp-wd starts, 1000000 vectors
+2026-12-06 10:06:13 exp-wd-all exit 0
+--- PASS: TestHeal1MGrow (791.77s)
+PASS
+2026-12-06 10:19:07 exp-wd-chosen exit 0
+--- PASS: TestHeal1MGrow (762.20s)
+PASS
+2026-12-06 10:29:50 exp-wd-s64 exit 0
+--- PASS: TestHeal1MGrow (640.21s)
+PASS
+2026-12-06 10:38:44 exp-wd-s32 exit 0
+--- PASS: TestHeal1MGrow (529.86s)
+PASS
+2026-12-06 10:46:47 exp-wd-s16 exit 0
+--- PASS: TestHeal1MGrow (479.32s)
+PASS
+2026-12-06 10:59:51 exp-wd-all2 exit 0
+--- PASS: TestHeal1MGrow (776.47s)
+PASS
+2026-12-06 11:12:55 exp-wd-clocks exit 0
+--- PASS: TestHeal1MGrow (776.96s)
+PASS
+2026-12-06 11:12:55 the session exp-wd is done

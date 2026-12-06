@@ -1,0 +1,10 @@
+built 2026-12-06 08:51:27 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/expwt
+da22a6019c postingedge: the switches of two experiments on the search of an insert, off by default, and the clocks of the batches
+== 2026-12-06 10:46:47 exp-wd-all2: ram, n=1000000, profiles 1, cold 1, extra PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000, expected 2.0-3.5 h
+time 47606, test 47611 (grow)
+== 2026-12-06 10:59:44 exp-wd-all2 grow exit 0
+--- PASS: TestHeal1MGrow (776.47s)
+PASS
+index: 3.72 GB
+disk: the index at most 3.73 GiB (4.00 GB), 381 s into the run; the least free 84.06 GiB, 381 s in (87 GiB at the start)
+== 2026-12-06 10:59:51 exp-wd-all2 done

@@ -1,0 +1,15 @@
+label exp-wd-clocks
+kind ram (PE_EFC=96 PE_REOPEN_SWITCH=1)
+vectors 1000000 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-exp-da22a6019c-c.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m/adapters/repos/db/vector/postingedge
+dataset /Users/abdel/Documents/datasets/wikidpr-10m-e5-inplace.bin
+truth /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/tenm/truth-wikidpr10m-1000q.bin (md5 827e246edf85a001a2eaf43a2b533343)
+extra PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1
+cold 1
+profiles 1
+iostat disk disk0
+index /Volumes/v40bench/memedges/t10-exp-wd-clocks
+peak expected 69 GiB at 10M; free at the start 87 GiB; needed 17 GiB
+expected duration 2.0-3.5 h (at 10M)
+sample 1500 20

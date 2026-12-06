@@ -4252,6 +4252,187 @@ Resultados en `testdata/bench/memedges/10m/t10-f/`, con `result-part1.json`, `ru
 
 Lo que dejó, en `testdata/bench/memedges/exp/`: por brazo (`db/<brazo>/`), el informe, `result.json`, el muestreo y las cuentas del proceso; la lectura de los seis (`db/read.txt`) con su lector; los guiones de las dos sesiones; y los dos ficheros del arnés que cambian (`harness/`). Sin perfiles.
 
+### Los dos experimentos a 1M, la sesión del primer millón de wiki-dpr (de 09:52:59 a 11:12:55; escrito a las 11:17)
+
+**Acabó entera, en 1 h 20 min** (calculé de 1.7 a 2.2 h: cada corrida dura de 8 a 13 min, no de 14 a 19). Siete corridas del primer millón de wiki-dpr 768d, 8 llamadores, efConstruction 96, el mismo binario que en dbpedia. En las siete, 0 de 1 000 respuestas cambian al reabrir, 0 ids y 0 distancias cambian tras el cambio a filas, ningún vector se repara y no hay respuestas fantasma. Los índices se borraron.
+
+**Ruido:** el teclado y el ratón no se tocaron (la inactividad crece en las 164 muestras). **Mío,** durante la primera corrida (`exp-wd-all`, de 09:52:59 a 10:06:13): edité el informe y las notas de 09:53 a 09:57, hice el commit y el push de la sesión de dbpedia a las 09:57 y escribí en el chat. Su carga es la más lenta de las tres de «todos», un 1.5 % por debajo de la segunda; no sé si es eso o la tirada. Después no hice nada hasta el final.
+
+**El binario sin interruptores carga como el de `t10-e`:** las tres corridas de «todos» meten su millón en 652.9, 642.9 y 648.0 s; el primer millón de `t10-e` tardó 656 s (de −0.5 a −2.0 %).
+
+**Lo que da, en tres líneas:**
+- **a) baja lo asignado un 89 % y la huella máxima un 19 %,** sin cambiar la calidad. La velocidad sube de un 1.8 a un 3.4 % según con cuál de las tres tiradas de «todos» se compare, y entre sí difieren un 1.6 %.
+- **b), sin veredicto, que aquí no hay bandas:** con M = 64 los inserts van un 31–33 % más rápido. El recall a ef 160 queda en 0.9896, 0.0007 por debajo de la peor de las cuatro tiradas del índice de hoy (de 0.9903 a 0.9925); hasta ef 80 queda entre ellas. Con 32 y con 16 la pérdida se ve en todos los ef.
+- **Las cargas a 0.99 no separan brazos en este conjunto:** las tres tiradas de «todos» dan 55.8, 71.3 y 67.1. El recall a ef fijo sí los separa.
+
+#### a) Copiar solo los vectores exactos de los vecinos elegidos
+
+«Todos» corre tres veces: el control, la repetición y el brazo de los relojes de los lotes, que es el mismo índice.
+
+| | «todos» | «todos» otra vez | «todos», con los relojes | a) | a) frente al primer «todos» | esperaba (*mío*) |
+|---|---|---|---|---|---|---|
+| asignado por vector | 515 423 B | 515 546 B | 515 452 B | **54 462 B** | **−89.4 %** | −75 a −85 % |
+| objetos asignados por vector | 379.1 | 379.9 | 378.6 | 228.9 | −39.6 % | — |
+| recolecciones en la carga | 289 | 289 | 289 | 38 | −86.9 % | otro tanto |
+| CPU del recolector | 14.0 s | 14.3 s | 14.7 s | 2.0 s | −85.7 % | — |
+| huella máxima de la carga | 4.04 GB | 4.02 GB | 4.05 GB | **3.26 GB** | **−19.3 %** | −5 a −10 % |
+| CPU por vector | 4.248 ms | 4.262 ms | 4.275 ms | 4.182 ms | −1.6 % | menos de un 2 % |
+| inserts por segundo | 1 516.3 | 1 539.9 | 1 527.7 | 1 568.1 | +3.4 % | 0 a +3 % |
+| espera de las goroutines del rescore en el cerrojo del plan | 1 311.4 s | 1 343.7 s | 1 326.3 s | **1.4 s** | — | — |
+| búsqueda del insert, por posting | 72.7 µs | 73.3 µs | 73.7 µs | 71.7 µs | −1.4 % | — |
+| recall a ef 160 | 0.9925 | 0.9903 | 0.9907 | 0.9910 | | no puede cambiar |
+| cargas a 0.95 y a 0.99 | 20.92 y 55.82 | 21.38 y 71.34 | 21.94 y 67.05 | 21.94 y 68.05 | | |
+| heap asentado | 1 414.9 MB | 1 414.7 MB | 1 415.4 MB | 1 415.2 MB | | |
+
+- **Lo asignado y la huella bajan más de lo que esperaba:** −89.4 % donde esperaba de −75 a −85, y −19.3 % donde esperaba de −5 a −10. En el máximo de la carga son 0.78 GB menos.
+- **La CPU por vector baja un 1.6 %,** dentro de lo que esperaba. El recolector pesaba el 0.3 % de la CPU de la carga (14.0 de 4 205 s).
+- **La velocidad:** +3.4, +1.8 y +2.6 % frente a cada «todos», que entre sí difieren un 1.6 %. Con las dos comparaciones de dbpedia (+4.0 y +1.7 %) son cinco del mismo signo y ninguna grande. *Mío:* la leo como «no más lenta, y quizá un 2 % más rápida».
+- **El cerrojo del plan:** las goroutines del rescore esperaban en él 1 311 s en toda la carga, 1.32 ms por insert; con a), 1.4 s.
+- **La calidad no cambia:** a) es otra tirada del mismo índice, y su recall a ef 160 cae entre los de las tres de «todos».
+
+#### b) Recoger extremos solo de los M mejores miembros de cada posting
+
+Los porcentajes, frente al primer «todos».
+
+| | «todos» | «todos» otra vez | 64 | 32 | 16 |
+|---|---|---|---|---|---|
+| fuentes por posting cargado | 98.9 | 99.4 | 51.0 | 28.7 | 15.2 |
+| búsqueda del insert, reloj por posting | 72.7 µs | 73.3 µs | 56.1 µs (−22.8 %) | 46.6 µs (−35.9 %) | 42.5 µs (−41.5 %) |
+| búsqueda del insert, CPU por posting (el perfil) | 70.66 µs | 72.26 µs | 51.14 µs (−27.6 %) | 39.06 µs (−44.7 %) | 30.17 µs (−57.3 %) |
+| — recoger extremos | 31.95 | 32.37 | 17.96 | 11.05 | 6.76 |
+| — distancias de ruta | 23.58 | 24.60 | 16.43 | 11.39 | 7.16 |
+| — escaneo | 6.91 | 6.83 | 6.51 | 6.65 | 6.65 |
+| cargas por insert | 47.32 | 47.29 | 46.17 (−2.4 %) | 44.19 (−6.6 %) | 41.12 (−13.1 %) |
+| buscar, por insert | 3.44 ms | 3.47 ms | 2.59 ms | 2.06 ms | 1.75 ms |
+| **inserts por segundo** | 1 516.3 | 1 539.9 | **2 011.4 (+32.7 %)** | 2 484.9 (+63.9 %) | 2 886.0 (+90.3 %) |
+| CPU por vector | 4.248 ms | 4.262 ms | 3.301 ms (−22.3 %) | 2.744 ms (−35.4 %) | 2.391 ms (−43.7 %) |
+| escrito por el proceso | 8.75 GB | 8.66 GB | 8.23 GB | 7.99 GB | 7.98 GB |
+| heap asentado | 1 414.9 MB | 1 414.7 MB | 1 419.6 MB | 1 414.7 MB | 1 413.7 MB |
+| a 0.95: cargas (ef), QPS | 20.92 (27), 4 117 | 21.38 (28), 4 076 | 20.33 (26), 4 716 | 22.66 (32), 5 046 | 23.16 (35), 5 410 |
+| a 0.99: cargas (ef), QPS | 55.82 (110), 2 188 | 71.34 (155), 1 827 | 74.01 (170), 2 308 | 76.75 (190), 2 622 | 96.93 (294), 2 957 |
+| a ef 160: recall, cargas, QPS | 0.9925, 73.00, 1 747 | 0.9903, 72.94, 1 755 | 0.9896, 70.92, 2 288 | 0.9878, 67.98, 2 867 | 0.9850, 62.86, 3 690 |
+
+**El recall a ef fijo** (recall / cargas), con las cuatro tiradas del índice de hoy que hay en la sesión: las tres de «todos» y la de a), que es el mismo índice:
+
+| ef | «todos» | «todos» otra vez | «todos», con los relojes | a) | 64 | 32 | 16 |
+|---|---|---|---|---|---|---|---|
+| 30 | 0.9556 / 22.4 | 0.9526 / 22.2 | 0.9535 / 22.5 | 0.9533 / 22.5 | 0.9556 / 22.1 | 0.9488 / 21.7 | 0.9428 / 21.2 |
+| 40 | 0.9652 / 27.1 | 0.9656 / 27.0 | 0.9658 / 27.2 | 0.9649 / 27.1 | 0.9667 / 26.9 | 0.9584 / 25.9 | 0.9553 / 25.1 |
+| 80 | 0.9858 / 44.4 | 0.9815 / 44.2 | 0.9830 / 44.4 | 0.9830 / 44.2 | 0.9820 / 43.4 | 0.9772 / 41.9 | 0.9735 / 39.3 |
+| 160 | 0.9925 / 73.0 | 0.9903 / 72.9 | 0.9907 / 73.2 | 0.9910 / 72.8 | 0.9896 / 70.9 | 0.9878 / 68.0 | 0.9850 / 62.9 |
+
+- **Cuánto se mueve una tirada:** el primer «todos» es una tirada mejor que las otras tres a ef alto (0.9858 frente a 0.9815–0.9830 a ef 80; 0.9925 frente a 0.9903–0.9910 a ef 160). Por eso llega a 0.99 con ef 110 y 55.8 cargas, y los otros con ef de 142 a 155 y de 67.1 a 71.3. Cerca de 0.99 la curva es plana, y de 0.002 a 0.003 de recall mueven el punto 15 cargas.
+- **64:** hasta ef 80 queda entre las cuatro tiradas del índice de hoy, y a ef 30 y 40 iguala o supera a la mejor. A ef 160 da 0.9896, 0.0007 por debajo de la peor, con un 2.8 % menos de cargas a ese ef. A cargas iguales (ef 170, 74.0 cargas) da 0.9902, en el borde bajo de las cuatro.
+- **32 y 16:** por debajo de las cuatro en los cuatro ef: de 0.003 a 0.007 bajo la peor con 32, y de 0.005 a 0.010 con 16.
+- **Sin veredicto:** aquí no hay bandas. Lo que se lee es que 64 cuesta en el recall alto algo del tamaño de lo que separa a dos tiradas, como en dbpedia, y que 32 y 16 cuestan más.
+- **Consultas por segundo a ef 160:** +31 % con 64, +64 % con 32 y +111 % con 16.
+
+**Contra lo que esperaba** (*mío*):
+- **El coste por posting baja algo menos:** −27.6, −44.7 y −57.3 % de CPU, donde esperaba de −30 a −40, de −50 a −60 y de −60 a −70. Queda más cerca que en dbpedia: aquí recoger extremos y puntuarlos son 55.5 de los 70.7 µs, la misma parte que a 10M (62.8 de 80.0).
+- **Las cargas por insert bajan en vez de subir,** como en dbpedia: −2.4, −6.6 y −13.1 %.
+- **Los inserts por segundo suben lo que baja buscar por insert:** con 64, buscar baja un 24.7 % y el tiempo por insert un 24.6 %. Las esperas de los llamadores bajan con ello, porque casi todas son esperas a búsquedas.
+
+**Las cuentas por posting cargado** (1 000 planes sobre el índice ya asentado, sin aplicarlos, con la M del brazo):
+
+| | «todos» | «todos» otra vez | 64 | 32 | 16 |
+|---|---:|---:|---:|---:|---:|
+| cargas por plan | 50.65 | 50.36 | 49.28 | 47.53 | 44.44 |
+| miembros | 258.8 | 259.4 | 260.8 | 259.8 | 262.6 |
+| fuentes | 98.9 | 99.4 | 51.0 | 28.7 | 15.2 |
+| aristas seguidas | 1 085.8 | 1 093.6 | 561.3 | 318.8 | 169.7 |
+| extremos en un posting ya cargado | 195.7 | 198.1 | 118.4 | 72.2 | 42.1 |
+| extremos ya vistos | 433.6 | 436.8 | 155.5 | 65.8 | 25.3 |
+| extremos nuevos, que se puntúan | 456.4 | 458.6 | 287.5 | 180.8 | 102.4 |
+
+- **Con «todos», de 1 086 aristas seguidas por posting, 456 llevan a un extremo nuevo.** Con 64 se sigue la mitad y se pierde el 37 % de los nuevos; los repetidos bajan a la tercera parte.
+- **Añade al punto 3 de la orden las cuentas a 1M × 768d:** 259 miembros por posting cargado, de ellos 99 fuentes (los que quedan dentro del margen), con 1 086 aristas y 456 extremos nuevos. En dbpedia 1M × 1536d: 256 miembros, 105 fuentes, 1 027 aristas y 376 nuevos.
+
+**Las consultas con «todos» sobre el índice construido con cada M:**
+
+| índice construido con | cargas a 0.95 | cargas a 0.99 | recall a ef 80 | recall a ef 160 | QPS a 0.95, a 0.99 y a ef 160 |
+|---|---:|---:|---:|---:|---|
+| «todos» | 20.92 | 55.82 | 0.9858 | 0.9925 | 4 117, 2 188 y 1 747 |
+| «todos» otra vez | 21.38 | 71.34 | 0.9815 | 0.9903 | 4 076, 1 827 y 1 755 |
+| 64 | 20.40 | 66.26 | 0.9839 | 0.9906 | 4 124, 1 859 y 1 740 |
+| 32 | 21.76 | 69.87 | 0.9830 | 0.9905 | 4 020, 1 713 y 1 596 |
+| 16 | 21.90 | 65.44 | 0.9841 | 0.9908 | 3 903, 1 920 y 1 741 |
+
+- **Aquí construir con M no quita calidad ni con 16:** consultados sin límite, los tres índices caen entre las cuatro tiradas del de hoy en todas las cifras. En dbpedia el de 16 se salía en las cargas a 0.95.
+- **Lo que M quita, lo quita en las consultas,** como en dbpedia. La variante con el límite solo en la búsqueda del insert (*mía*, no pedida) daría aquí, con M = 16, un 90 % más de inserts por segundo con las consultas de hoy; en dbpedia, hasta 32. Sigue sin veredicto.
+
+#### Dónde esperan los llamadores (el brazo de los relojes de los lotes, sobre «todos»)
+
+| del reloj de los 8 llamadores (5 184 s) | s | |
+|---|---:|---:|
+| buscar: los planes de sus ventanas, con su espera del índice para leer | 3 532.0 | 68.1 % |
+| **esperar para empezar una ventana** | 1 025.0 | **19.8 %** |
+| — mientras el lote espera a las búsquedas en curso | 579.8 | 11.2 % |
+| — mientras el lote se aplica | 435.4 | 8.4 % |
+| — mientras se reúnen planes | 9.7 | 0.2 % |
+| quien aplica el lote: esperar a las búsquedas en curso (4.1 %) y escribir (1.3 %) | 282.2 | 5.4 % |
+| esperar a que se apliquen los planes propios | 109.8 | 2.1 % |
+| fuera de estos relojes | 235.3 | 4.5 % |
+
+- **Del 32 % del reloj que no es buscar, el 62 % es esperar para empezar la ventana siguiente,** como en dbpedia (dos tercios del 42 %).
+- **Aquí pesa más la espera «al buscador más lento» que aplicar:** 11.2 % de los llamadores y 4.1 % de quien aplica, frente al 8.4 % y el 1.3 % de aplicar. En dbpedia era al revés (12.4 y 3.9 frente a 15.5 y 2.4). *Mío:* allí una búsqueda dura 2.1 ms por insert y aquí 3.5, y aplicar escribe vectores del doble de tamaño.
+- **Los lotes:** 18 028, de 13.7 ventanas de 4 inserts cada uno. Del reloj de la carga, el 56.7 % reuniendo planes, el 33.2 % esperando a las búsquedas en curso y el 10.4 % aplicando.
+- Los relojes no frenan: 1 527.7 inserts por segundo, entre los dos «todos» sin ellos.
+- **Es 1M.** El 37 % de la pregunta era de 10M, y su reparto a 10M no está medido: los relojes van aparte de los brazos que se comparan.
+
+**Lo que no es comparable:** cada brazo es otra tirada de crecimiento; las cuatro tiradas del índice de hoy dicen cuánto se mueve una. No hay bandas de este conjunto a 1M.
+
+Lo que dejó, en `testdata/bench/memedges/exp/wd/`: por brazo, el informe, `result.json`, el muestreo y las cuentas del proceso; la lectura de los siete (`read.txt`) y la salida de la sesión. Sin perfiles.
+
+### b) a 10M con M = 64 (`t10-g`): pre-registro (escrito a las 11:17, antes de su prueba en pequeño)
+
+**Por qué:** la orden dice «Si b) vale a 1M, se mide a 10M», y el pre-registro, «con esa M, frente a `t10-e`». En dbpedia vale M = 64 por la regla de las bandas.
+
+**Qué corre:** `run10m.sh t10-g ram postingedge-mem-exp-da22a6019c-c.test PE_MEMSPLIT=1 PE_SOURCES=64 PE_PLAN_COUNTS=1000 PE_POINTS_ALL_SOURCES=1`. Es la invocación de `exp-wd-s64` de esta mañana sin el tope de vectores: 10M × 768d, 8 llamadores, efConstruction 96, con 64 fuentes como mucho por posting cargado en las búsquedas de los inserts y en las consultas. Al final, como `t10-e`: asentado, los puntos, cerrar y reabrir (B) y el cambio a filas; y además las cuentas de 1 000 planes y los puntos repetidos sin límite en las consultas.
+
+**Lo que no lleva** (*mío*):
+- **a) no va.** El pre-registro dejó en manos del usuario llevarla en esta corrida, y la pregunta está hecha y sin respuesta. Así la corrida tiene un solo cambio frente a `t10-e`.
+- **Los relojes de los lotes no van:** el pre-registro los deja fuera de los brazos que se comparan.
+- **El muestreador de ficheros no va:** el reparto de lo escrito ya está con `t10-e`.
+
+**Frente a qué:** la carga, frente a `t10-e`; la calidad, frente a las cinco tiradas de 10M que hay (`t10-a2`, `t10-b`, `t10-a4`, `t10-e` y `t10-f`): recall a ef 160 de 0.9913 a 0.9921, cargas a 0.95 de 19.75 a 21.06 y a 0.99 de 65.39 a 79.40.
+
+**Lo que espero** (*mío*), con lo del primer millón de esta mañana:
+
+| | `t10-e` | espero en `t10-g` |
+|---|---|---|
+| tiempo de carga | 10 670.4 s | 7 900–8 700 s |
+| inserts por segundo | 936.2 | 1 150–1 265 (+23 a +35 %) |
+| búsqueda del insert, reloj por posting | 80.2 µs | 60–65 µs |
+| búsqueda del insert, CPU por posting (el perfil) | 80.20 µs | 56–62 µs |
+| cargas por insert | 66.16 | 63.5–65.5 |
+| CPU por vector | 6.25 ms | 4.7–5.1 ms |
+| escrito por el proceso | 100.4 GB | 94–101 GB |
+| heap asentado | 3 808.9 MB | igual, a menos de un 1 % |
+| huella máxima de la carga | 9.64 GB | 9.2–10.1 GB |
+| recall a ef 160 | 0.9919 | 0.9903–0.9915 |
+| cargas a ef 160 | 86.98 | 84–86 |
+| cargas a 0.95 | 19.75 | dentro de las cinco tiradas |
+| cargas a 0.99 | 69.96 | 70–90 |
+| consultas por segundo a ef 160 | 1 294 | 1 600–1 750 |
+| sin límite en las consultas, sobre el índice de 64 | | recall y cargas dentro de las cinco tiradas |
+| cerrar, reabrir y el cambio a filas | 0.004 s, 8.39 s y 34.07 s | menos de 1 s, 8–14 s y 25–60 s |
+
+**Cómo se lee** (*mío*; la orden pide medirlo y no da regla a 10M, así que no hay veredicto de adopción, que es del usuario):
+- **La carga:** la ganancia es la de los inserts por segundo frente a `t10-e`. Entre `t10-a4`, `t10-e` y `t10-f` la carga entera difiere menos de un 2 %, y un tramo de un millón, hasta un 5.8 %.
+- **La calidad:** si el recall a ef 160 cae dentro de las cinco tiradas (0.9913–0.9921), no lo separo de una tirada. Si cae por debajo, digo cuánto, y doy las cargas a recall igual.
+- **Los puntos sin límite** dicen si el índice construido con 64 es el de hoy a 10M, como a 1M.
+- **Defecto, y entonces la medida no vale:** una respuesta distinta al reabrir o tras el cambio a filas, un vector reparado o perdido, o una respuesta fantasma.
+
+**Lo que no es comparable:**
+- **Es otro binario que el de `t10-e`** (`da22a6019c` con el arnés de los experimentos, frente a `4add518085-a3`). La comprobación que hay: sus tres «todos» de esta mañana cargan el primer millón como `t10-e` (de −0.5 a −2.0 %).
+- **`t10-e` llevaba al lado el muestreador de ficheros** (una lista del directorio cada 2 s); `t10-g` no.
+- **Es una tirada.**
+- **Las cuentas de planes y los puntos sin límite** añaden minutos después de la medida, no en la carga.
+
+**Antes de lanzarla:** su prueba en pequeño con la invocación exacta a 100 000 vectores (`smoke100k-g`), y la comprobación del disco: hacen falta 79 GiB (el máximo de 69 más 10) y hay 87. No hay otro índice de 10M.
+
+**Lo que calculo que dura:** de 2.5 a 2.9 h: la carga, de 2.2 a 2.4 h, y después el asentado, los puntos dos veces, reabrir y el cambio a filas, unos 20 min.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
