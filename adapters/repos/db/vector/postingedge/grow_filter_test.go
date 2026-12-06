@@ -117,6 +117,7 @@ func filteredTruth(t *testing.T, provider distancer.Provider, vectors [][]float3
 // work, and none of them is one the filter leaves out. So with the codes of
 // the endpoints in memory and in the halos of the postings.
 func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tests := []struct {
 		name   string
@@ -129,7 +130,12 @@ func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			const total, base, dims, k = 2200, 1000, 64, 10
+			t.Parallel()
+			// 700 inserts over a base of 700: every insert is made twice, on
+			// disk and in memory, and with the race detector and atomic
+			// coverage they are most of what the test costs (1 200 over 1 000
+			// took 19 s for each format).
+			const total, base, dims, k = 1400, 700, 64, 10
 			f := newGrowFixtureFormat(t, total, base, dims, false, tt.bits, 60, tt.format)
 			for f.inserted < total {
 				difference, err := f.insert(ctx)
@@ -187,8 +193,13 @@ func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 // is for the tests of the index a shard opens: the tight clusters of these
 // vectors have near ties a code cannot tell apart.
 func TestGrowFlatSearch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	const total, base, dims, k = 2200, 1000, 64, 10
+	// 600 inserts over a base of 600: the inserts, made on disk and in
+	// memory, are most of what the test costs with the race detector and
+	// atomic coverage (1 200 over 1 000 took 39 s). The best 40 rescored are
+	// still fewer than the filters of a tenth and of half allow.
+	const total, base, dims, k = 1200, 600, 64, 10
 	f := newCleanFixtureFormat(t, total, base, dims, false, 60, haloFormat(8, true))
 	f.insertSome(t, total-base)
 	g := f.g
