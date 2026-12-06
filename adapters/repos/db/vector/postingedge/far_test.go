@@ -430,6 +430,11 @@ func TestFarListOfABatch(t *testing.T) {
 	provider := distancer.NewCosineDistanceProvider()
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
+	// The list follows from the posting each vector is assigned to, not
+	// from the probe of the edges. A probe of 32 in place of 256 takes the
+	// test from 30 s to 8 s with the race detector and atomic coverage,
+	// where an index of 300 postings is probed almost whole.
+	uc.BuildProbe = 32
 
 	vectors := manifoldVectors(farMinCount-1, 64, 8, 0.1, 3)
 	index := buildTestIndex(t, normalizedCopy(vectors), provider, uc)
