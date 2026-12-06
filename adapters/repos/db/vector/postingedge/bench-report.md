@@ -3760,6 +3760,18 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 
 **Qué dice de 10M** (*mío*): allí lo que queda sin atribuir es la mitad de lo escrito (47.7 de 95.2 GB) y crece con el tamaño. Con este reparto, lo que crece son las compactaciones de las filas de miembros. El muestreador puede ir al lado de `t10-e` sin tocar el arnés: solo lee nombres y tamaños; **lo pongo, con una muestra cada 2 s** (a 10M hay muchos más ficheros), y lo digo en la salida de la corrida.
 
+### La opción A a 10M, la carga entera: salida (`t10-e`; anotado a las 01:29, antes de lanzarla)
+
+- **Sale a las 01:30,** con `run10m.sh t10-e ram postingedge-mem10m-4add518085-a3.test PE_MEMSPLIT=1`, la invocación pre-registrada. La hora exacta la da `run.log`.
+- **El binario:** el código final de la opción A (`4add518085`) con la copia del arnés de `t10-a4`, compilado a la 01:25:28.
+- **Las dos pruebas a 100 000,** con la invocación exacta, pasan:
+  - la carga entera (`smoke100k-e`): 0 de 1 000 respuestas distintas al reabrir, y 0 ids y 0 distancias distintas tras el cambio a filas;
+  - matar y seguir (`smoke100k-f`): muerto a los 50 000; abre en 0.34 s con las 50 000 listas cargadas y **0 vectores reparados**; 0 respuestas distintas al final.
+- **El disco:** 89 GiB libres, frente a los 79 que exige el guion.
+- **Calculo de 3.0 a 3.6 h:** acabaría entre las 04:30 y las 05:10. Después, `t10-f`, otro tanto.
+- **Una cosa añadida a lo pre-registrado** (*mío*): el muestreador de ficheros de la corrida de 1M corre al lado, con una muestra cada 2 s, para tener a 10M el reparto de lo escrito por clase de fichero. Solo lista nombres y tamaños del directorio del índice; no toca el arnés ni el binario. Si la carga queda rozando el 5 % de `t10-a4`, lo cuento como posible ruido.
+- **Mientras corre** no se compila nada.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
