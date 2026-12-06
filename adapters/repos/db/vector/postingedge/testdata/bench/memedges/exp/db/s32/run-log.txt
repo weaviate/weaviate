@@ -1,0 +1,8 @@
+built 2026-12-06 08:51:27 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/expwt
+da22a6019c postingedge: the switches of two experiments on the search of an insert, off by default, and the clocks of the batches
+== 2026-12-06 09:28:50 exp-db-s32: arm control, grow and measure in one process, n=0, profiles 1, cold 1
+time 23053, test 23058 (grow)
+== 2026-12-06 09:36:15 exp-db-s32 grow exit 0
+--- PASS: TestHeal1MGrow (445.48s)
+PASS
+index: 6.73 GB

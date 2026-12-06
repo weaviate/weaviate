@@ -4136,6 +4136,122 @@ Resultados en `testdata/bench/memedges/10m/t10-f/`, con `result-part1.json`, `ru
 - **El disco:** 87 GiB libres. Cada corrida borra su índice al acabar (unos 20 GB en dbpedia), y nunca hay dos a la vez.
 - **Mientras corren** no se compila nada. Los resultados de dbpedia los escribo con la sesión de wiki-dpr en marcha, y lo anoto allí como ruido.
 
+### Los dos experimentos a 1M, la sesión de dbpedia (de 09:00:49 a 09:52:59; escrito a las 09:56, con la sesión de wiki-dpr en marcha)
+
+**Acabó entera, en 52 min** (calculé de 1.0 a 1.3 h: los brazos de b) cargan más rápido). Seis corridas de dbpedia 1M × 1536d, 8 llamadores, efConstruction 96, un binario. En las seis, 0 de 1 000 respuestas cambian al reabrir y no hay respuestas fantasma.
+
+**Ruido:** el teclado y el ratón no se tocaron (la inactividad crece en las 108 muestras), y yo no hice nada mientras corría.
+
+**Lo que da, en dos líneas:**
+- **a) baja lo asignado un 82 % y la huella máxima un 17 %,** sin cambiar la calidad. La velocidad sube un 4 %, que una tirada no separa del ruido.
+- **b) vale con M = 64 según la regla:** es la M más baja dentro de las tres bandas, con un 24 % más de inserts por segundo. **Se mide a 10M,** como dice la orden; lo pre-registro al acabar la sesión de wiki-dpr.
+
+#### a) Copiar solo los vectores exactos de los vecinos elegidos
+
+«Todos» corre dos veces en la sesión: el control y el brazo de los relojes de los lotes, que es el mismo índice. Su diferencia dice cuánto se mueve una tirada.
+
+| | «todos» | «todos», con los relojes | a) | a) frente a «todos» | esperaba (*mío*) |
+|---|---|---|---|---|---|
+| asignado por vector | 479 455 B | 479 417 B | **86 222 B** | **−82.0 %** | −75 a −85 % en wiki-dpr; aquí algo menos |
+| objetos asignados por vector | 282.4 | 282.4 | 218.5 | −22.6 % | — |
+| recolecciones en la carga | 637 | 638 | 169 | −73.5 % | otro tanto |
+| CPU del recolector | 37.9 s | 38.0 s | 10.3 s | −72.8 % | — |
+| huella máxima de la carga | 2.14 GB | 2.15 GB | **1.77 GB** | **−17.4 %** | −5 a −10 % |
+| CPU por vector | 2.711 ms | 2.679 ms | 2.599 ms | −4.1 % | menos de un 2 % |
+| inserts por segundo | 2 086.2 | 2 133.9 | 2 169.7 | +4.0 % | 0 a +3 % |
+| espera de las goroutines del rescore en el cerrojo del plan | 615.5 s | 603.4 s | **0.3 s** | — | — |
+| búsqueda del insert, por posting | 48.2 µs | 48.0 µs | 47.4 µs | −1.7 % | — |
+| recall a ef 160 | 0.9891 | 0.9882 | 0.9890 | | no puede cambiar |
+| cargas a 0.95 y a 0.99 | 19.37 y 75.72 | 18.93 y 77.50 | 18.37 y 77.74 | | dentro de las bandas |
+| heap asentado | 583.3 MB | 583.2 MB | 582.3 MB | | |
+
+- **Lo asignado baja lo que esperaba, y la huella máxima baja más:** un 17.4 %, no entre un 5 y un 10.
+- **La velocidad: no la separo del ruido.** a) da un 4.0 % más de inserts por segundo que el control, pero las dos tiradas de «todos» ya difieren un 2.3 %. Frente a la de los relojes, a) es un 1.7 % más rápida.
+- **El recolector pesaba poco:** 37.9 s de los 2 657 s de CPU de la carga, el 1.4 %. Por eso la CPU por vector apenas se mueve aunque las recolecciones bajen a la cuarta parte.
+- **El cerrojo del plan:** las goroutines del rescore esperaban en él 615.5 s en toda la carga (el perfil de bloqueo), 0.63 ms por insert. Con a) son 0.3 s. Son segundos de goroutine, no de llamador: el rescore de un insert se reparte entre varias.
+- **La calidad no cambia:** las tres tiradas caen en las tres bandas.
+
+#### b) Recoger extremos solo de los M mejores miembros de cada posting
+
+| | «todos» | 64 | 32 | 16 |
+|---|---|---|---|---|
+| fuentes por posting cargado | 105.2 | 49.8 | 27.9 | 14.9 |
+| búsqueda del insert, reloj por posting | 48.2 µs | 39.1 µs (−18.9 %) | 33.7 µs (−30.1 %) | 30.7 µs (−36.3 %) |
+| búsqueda del insert, CPU por posting (el perfil) | 46.33 µs | 35.19 µs (−24.0 %) | 27.52 µs (−40.6 %) | 22.81 µs (−50.8 %) |
+| — recoger extremos | 16.89 | 9.40 | 5.78 | 3.66 |
+| — distancias de ruta | 14.16 | 9.53 | 6.32 | 4.05 |
+| — escaneo | 8.50 | 8.30 | 7.64 | 7.51 |
+| cargas por insert | 43.77 | 42.45 (−3.0 %) | 40.84 (−6.7 %) | 38.37 (−12.3 %) |
+| buscar, por insert | 2.11 ms | 1.66 ms | 1.37 ms | 1.18 ms |
+| **inserts por segundo** | 2 086.2 | **2 593.6 (+24.3 %)** | 3 016.5 (+44.6 %) | 3 393.3 (+62.7 %) |
+| CPU por vector | 2.711 ms | 2.203 ms (−18.7 %) | 1.908 ms (−29.6 %) | 1.687 ms (−37.8 %) |
+| heap asentado | 583.3 MB | 580.0 MB | 578.5 MB | 585.2 MB |
+| a 0.95: cargas (ef), QPS | 19.37 (22), 6 439 | 19.44 (23), 7 737 | **20.11** (25), 8 491 | **21.39** (30), 8 520 |
+| a 0.99: cargas (ef), QPS | 75.72 (175), 2 090 | 80.01 (200), 2 864 | **90.42** (257), 3 101 | **90.28** (288), 3 526 |
+| a ef 160: recall, cargas, QPS | 0.9891, 71.21, 2 202 | 0.9885, 68.57, 3 263 | **0.9870,** 65.79, 4 073 | **0.9846,** 61.01, 4 911 |
+| dentro de las tres bandas | sí | **sí** | no, fuera de las tres | no, fuera de las tres |
+
+**La regla** (cargas a 0.95 en [17.44, 19.70], a 0.99 en [73.13, 84.73] y recall a ef 160 en [0.98787, 0.99067]):
+- **Vale M = 64:** 19.44, 80.01 y 0.9885. Con 32 y con 16 las tres cifras quedan fuera, por el lado malo.
+- **El margen de 64 es corto en el recall:** 0.9885, a 0.0006 del borde, y las dos tiradas de «todos» dan 0.9891 y 0.9882. Lo que 64 quita al recall a ef 160 es del tamaño de lo que separa a dos tiradas.
+
+**Contra lo que esperaba** (*mío*):
+- **El coste por posting baja menos:** −24, −41 y −51 % de CPU, donde esperaba de −30 a −40, de −50 a −60 y de −60 a −70. Aquí recoger extremos y puntuarlos son 31.1 de los 46.3 µs; a 10M en wiki-dpr eran 62.8 de 80.0, y con eso hice la cuenta.
+- **Las cargas por insert bajan en vez de subir:** −3.0, −6.7 y −12.3 %, donde esperaba +3 a +8, +10 a +25 y +30 a +60. Con menos extremos recogidos la búsqueda descubre menos postings.
+- **El recall:** 64 dentro, como esperaba; 32 fuera, donde esperaba el borde; 16 fuera.
+
+**Las cuentas por posting cargado** (1 000 planes sobre el índice ya asentado, sin aplicarlos, con la M del brazo):
+
+| | «todos» | 64 | 32 | 16 |
+|---|---:|---:|---:|---:|
+| cargas por plan | 50.40 | 48.46 | 46.48 | 43.58 |
+| miembros | 255.9 | 254.5 | 256.3 | 255.9 |
+| fuentes | 105.2 | 49.8 | 27.9 | 14.9 |
+| aristas seguidas | 1 027.3 | 488.7 | 276.1 | 148.6 |
+| extremos en un posting ya cargado | 234.2 | 127.5 | 76.2 | 44.1 |
+| extremos ya vistos | 417.0 | 138.2 | 59.4 | 23.8 |
+| extremos nuevos, que se puntúan | 376.1 | 223.1 | 140.6 | 80.7 |
+
+- **Con «todos», de 1 027 aristas seguidas por posting solo 376 llevan a un extremo nuevo:** 234 caen en un posting ya cargado y 417 ya se habían visto.
+- **Con 64 se sigue la mitad de las aristas y se pierde el 41 % de los extremos nuevos;** lo que más baja son los repetidos, a la tercera parte.
+
+**Las consultas con «todos» sobre el índice construido con cada M** (la lectura barata del pre-registro, *mía*):
+
+| índice construido con | cargas a 0.95 | cargas a 0.99 | recall a ef 160 | QPS a 0.95, a 0.99 y a ef 160 |
+|---|---:|---:|---:|---|
+| «todos» | 19.37 | 75.72 | 0.9891 | 6 439, 2 090 y 2 202 |
+| 64 | 19.18 | 74.77 | 0.9891 | 6 633, 2 353 y 2 479 |
+| 32 | 19.25 | 75.22 | 0.9892 | 6 594, 1 862 y 2 017 |
+| 16 | **20.28** | 76.58 | 0.9888 | 6 282, 2 164 y 2 362 |
+
+- **Construir con M no quita calidad al índice hasta 32:** consultado sin límite, el de 64 y el de 32 dan lo mismo que el de hoy, dentro de las tres bandas. El de 16 se sale solo en las cargas a 0.95.
+- **Lo que M quita, lo quita en las consultas.**
+- *Mío,* y la orden no lo pide: queda a la vista una variante con el límite solo en la búsqueda del insert. Con M = 32 los inserts van un 44.6 % más rápido y las consultas quedan como hoy. No doy veredicto; la corrida de 10M puede dar las dos lecturas a la vez, repitiendo los puntos sin límite.
+- **En las consultas con límite, las cargas a 0.99 suben** (80.0, 90.4 y 90.3 frente a 75.7) **y las consultas por segundo a igual recall también** (+37, +48 y +69 % a 0.99): cada carga cuesta menos. Las bandas son de cargas, que es lo que se lee de disco en el otro modo; doy las dos cifras. Entre medidas iguales las consultas por segundo se mueven: de 1 862 a 2 353 a 0.99 en las seis medidas sin límite de la sesión.
+
+#### Dónde esperan los llamadores (el brazo de los relojes de los lotes, sobre «todos»)
+
+| del reloj de los 8 llamadores (3 674 s) | s | |
+|---|---:|---:|
+| buscar: los planes de sus ventanas, con su espera del índice para leer | 2 133.3 | 58.1 % |
+| **esperar para empezar una ventana** | 1 036.9 | **28.2 %** |
+| — mientras el lote se aplica | 569.5 | 15.5 % |
+| — mientras el lote espera a las búsquedas en curso | 456.9 | 12.4 % |
+| — mientras se reúnen planes | 10.5 | 0.3 % |
+| quien aplica el lote: esperar a las búsquedas en curso (3.9 %) y escribir (2.4 %) | 231.9 | 6.3 % |
+| esperar a que se apliquen los planes propios | 90.6 | 2.5 % |
+| fuera de estos relojes | 181.4 | 4.9 % |
+
+- **Del 42 % del reloj que no es buscar, dos tercios son esperar para empezar la ventana siguiente:** un llamador que acabó su ventana no empieza otra mientras un lote espera a las búsquedas en curso o se aplica.
+- **La espera «al buscador más lento» es el 12.4 % del reloj de los llamadores,** y el 3.9 % de quien aplica. Aplicar pesa más: el 15.5 %.
+- **Los lotes:** 17 909, de 13.7 ventanas de 4 inserts cada uno. Del reloj de la carga, el 49.8 % reuniendo planes, el 31.3 % esperando a las búsquedas en curso y el 19.2 % aplicando.
+- Los relojes no frenan: el brazo va un 2.3 % más rápido que el control, dentro de lo que separa a dos tiradas.
+- Es dbpedia a 1M. El 37 % de la pregunta era de 10M en wiki-dpr; su brazo de relojes a 1M sale de la otra sesión.
+
+**Lo que no es comparable:** cada brazo es otra tirada de crecimiento, una por brazo; las bandas son de otro arnés, con efConstruction 160 y el volcado de antes. Los tests de identidad de los dos interruptores pasaron al escribir su código.
+
+Lo que dejó, en `testdata/bench/memedges/exp/`: por brazo (`db/<brazo>/`), el informe, `result.json`, el muestreo y las cuentas del proceso; la lectura de los seis (`db/read.txt`) con su lector; los guiones de las dos sesiones; y los dos ficheros del arnés que cambian (`harness/`). Sin perfiles.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

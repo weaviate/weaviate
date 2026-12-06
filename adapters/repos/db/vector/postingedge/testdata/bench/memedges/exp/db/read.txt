@@ -1,0 +1,44 @@
+== exp-db-all: captureChosen False, sourceLimit 0
+   load: 2086.2 inserts/s over 469.7 s, CPU 2.711 ms a vector, written 14.77 GB (15069 B a vector), footprint of the ingest 2.14 GB
+   search of an insert: 43.77 loads, 48.2 us a posting, 2.11 ms an insert, 10.69 rounds; of the callers' clock 55.0 %
+   allocated from 0.0 s to 469.8 s (980000 vectors): 469.87 GB, 479455 B and 282.4 objects a vector; 637 collections; CPU of the collector 37.9 s (0.039 ms a vector), of it assists 0.8 s (0.001 ms a vector)
+   settled: heap 583.3 MB, 650 collections since the start
+   points: ef 22: recall 0.9510, 19.37 loads, 6439 qps | ef 175: recall 0.9900, 75.72 loads, 2090 qps | ef 160: recall 0.9891, 71.21 loads, 2202 qps
+   1000 plans, limit 0: 50.40 loads a plan; a loaded posting: 255.9 members, 105.2 sources, 1027.3 edges followed, 234.2 to a loaded posting, 417.0 seen before, 376.1 new
+== exp-db-chosen: captureChosen True, sourceLimit 0
+   load: 2169.7 inserts/s over 451.7 s, CPU 2.599 ms a vector, written 14.77 GB (15068 B a vector), footprint of the ingest 1.77 GB
+   search of an insert: 43.64 loads, 47.4 us a posting, 2.07 ms an insert, 10.66 rounds; of the callers' clock 56.1 %
+   allocated from 0.0 s to 451.7 s (980000 vectors): 84.50 GB, 86222 B and 218.5 objects a vector; 169 collections; CPU of the collector 10.3 s (0.010 ms a vector), of it assists 0.3 s (0.000 ms a vector)
+   settled: heap 582.3 MB, 182 collections since the start
+   points: ef 20: recall 0.9501, 18.37 loads, 6802 qps | ef 182: recall 0.9900, 77.74 loads, 2155 qps | ef 160: recall 0.9890, 71.07 loads, 2378 qps
+== exp-db-s64: captureChosen False, sourceLimit 64
+   load: 2593.6 inserts/s over 377.9 s, CPU 2.203 ms a vector, written 14.28 GB (14568 B a vector), footprint of the ingest 2.03 GB
+   search of an insert: 42.45 loads, 39.1 us a posting, 1.66 ms an insert, 10.36 rounds; of the callers' clock 53.7 %
+   allocated from 0.0 s to 377.9 s (980000 vectors): 469.03 GB, 478601 B and 280.9 objects a vector; 633 collections; CPU of the collector 42.9 s (0.044 ms a vector), of it assists 0.8 s (0.001 ms a vector)
+   settled: heap 580.0 MB, 646 collections since the start
+   points: ef 23: recall 0.9500, 19.44 loads, 7737 qps | ef 200: recall 0.9900, 80.01 loads, 2864 qps | ef 160: recall 0.9885, 68.57 loads, 3263 qps
+   points, no limit in the queries: ef 22: recall 0.9513, 19.18 loads, 6633 qps | ef 173: recall 0.9900, 74.77 loads, 2353 qps | ef 160: recall 0.9891, 70.78 loads, 2479 qps
+   1000 plans, limit 64: 48.46 loads a plan; a loaded posting: 254.5 members, 49.8 sources, 488.7 edges followed, 127.5 to a loaded posting, 138.2 seen before, 223.1 new
+== exp-db-s32: captureChosen False, sourceLimit 32
+   load: 3016.5 inserts/s over 324.9 s, CPU 1.908 ms a vector, written 14.35 GB (14647 B a vector), footprint of the ingest 2.13 GB
+   search of an insert: 40.84 loads, 33.7 us a posting, 1.37 ms an insert, 9.97 rounds; of the callers' clock 51.8 %
+   allocated from 0.0 s to 324.9 s (980000 vectors): 468.95 GB, 478516 B and 281.5 objects a vector; 632 collections; CPU of the collector 46.0 s (0.047 ms a vector), of it assists 0.9 s (0.001 ms a vector)
+   settled: heap 578.5 MB, 645 collections since the start
+   points: ef 25: recall 0.9514, 20.11 loads, 8491 qps | ef 257: recall 0.9900, 90.42 loads, 3101 qps | ef 160: recall 0.9870, 65.79 loads, 4073 qps
+   points, no limit in the queries: ef 22: recall 0.9510, 19.25 loads, 6594 qps | ef 175: recall 0.9900, 75.22 loads, 1862 qps | ef 160: recall 0.9892, 70.77 loads, 2017 qps
+   1000 plans, limit 32: 46.48 loads a plan; a loaded posting: 256.3 members, 27.9 sources, 276.1 edges followed, 76.2 to a loaded posting, 59.4 seen before, 140.6 new
+== exp-db-s16: captureChosen False, sourceLimit 16
+   load: 3393.3 inserts/s over 288.8 s, CPU 1.687 ms a vector, written 14.64 GB (14942 B a vector), footprint of the ingest 2.05 GB
+   search of an insert: 38.37 loads, 30.7 us a posting, 1.18 ms an insert, 9.35 rounds; of the callers' clock 49.9 %
+   allocated from 0.0 s to 288.9 s (980000 vectors): 468.79 GB, 478352 B and 278.8 objects a vector; 631 collections; CPU of the collector 47.5 s (0.048 ms a vector), of it assists 0.9 s (0.001 ms a vector)
+   settled: heap 585.2 MB, 644 collections since the start
+   points: ef 30: recall 0.9507, 21.39 loads, 8520 qps | ef 288: recall 0.9901, 90.28 loads, 3526 qps | ef 160: recall 0.9846, 61.01 loads, 4911 qps
+   points, no limit in the queries: ef 24: recall 0.9516, 20.28 loads, 6282 qps | ef 181: recall 0.9901, 76.58 loads, 2164 qps | ef 160: recall 0.9888, 70.16 loads, 2362 qps
+   1000 plans, limit 16: 43.58 loads a plan; a loaded posting: 255.9 members, 14.9 sources, 148.6 edges followed, 44.1 to a loaded posting, 23.8 seen before, 80.7 new
+== exp-db-clocks: captureChosen False, sourceLimit 0
+   load: 2133.9 inserts/s over 459.3 s, CPU 2.679 ms a vector, written 14.74 GB (15038 B a vector), footprint of the ingest 2.15 GB
+   search of an insert: 43.75 loads, 48.0 us a posting, 2.10 ms an insert, 10.69 rounds; of the callers' clock 56.0 %
+   allocated from 0.0 s to 459.3 s (980000 vectors): 469.83 GB, 479417 B and 282.4 objects a vector; 638 collections; CPU of the collector 38.0 s (0.039 ms a vector), of it assists 0.7 s (0.001 ms a vector)
+   settled: heap 583.2 MB, 651 collections since the start
+   points: ef 21: recall 0.9506, 18.93 loads, 6573 qps | ef 181: recall 0.9902, 77.50 loads, 2232 qps | ef 160: recall 0.9882, 71.20 loads, 2434 qps
+   batch clocks: {"plansNs": 2133255363729, "enterWaitNs": [10455467525, 456878989277, 569528878332], "appliedWaitNs": [34801158131, 25016396596, 30809478800], "phaseNs": [228622071128, 143714727446, 88174323885], "windows": 245000, "batches": 17909}

@@ -1,0 +1,12 @@
+label exp-db-all
+arm control (no PE_HEAL)
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-exp-da22a6019c-c.test
+tree /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/expwt
+extra PE_EFC=96 PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000
+cold 1
+blockprofilerate 100000
+mutexprofilefraction 10
+iostat disk disk0
+index /Volumes/v40bench/memedges/mem-exp-db-all
+sample 1500 20

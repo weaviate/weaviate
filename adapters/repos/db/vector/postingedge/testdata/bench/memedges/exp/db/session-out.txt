@@ -1,0 +1,20 @@
+2026-12-06 09:00:49 the session exp-db starts
+2026-12-06 09:10:42 exp-db-all exit 0
+--- PASS: TestHeal1MGrow (588.88s)
+PASS
+2026-12-06 09:20:16 exp-db-chosen exit 0
+--- PASS: TestHeal1MGrow (570.99s)
+PASS
+2026-12-06 09:28:49 exp-db-s64 exit 0
+--- PASS: TestHeal1MGrow (502.20s)
+PASS
+2026-12-06 09:36:22 exp-db-s32 exit 0
+--- PASS: TestHeal1MGrow (445.48s)
+PASS
+2026-12-06 09:43:15 exp-db-s16 exit 0
+--- PASS: TestHeal1MGrow (405.28s)
+PASS
+2026-12-06 09:52:58 exp-db-clocks exit 0
+--- PASS: TestHeal1MGrow (579.97s)
+PASS
+2026-12-06 09:52:59 the session exp-db is done
