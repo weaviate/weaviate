@@ -3676,6 +3676,24 @@ Lo que leí a las 23:16 en el log de `drop-vector-index` de #14013 queda reprodu
 - **Una cosa que el arreglo cambia y dejo dicha:** una rama del `Joiner` que hoy no se alcanza por la red pasa a alcanzarse. Si un seguidor responde que el líder es el propio nodo que pregunta, el alta se da por hecha. Es para lo que se escribió, y ocurre también cuando el líder rearranca en la misma dirección antes de que los seguidores lo den por caído.
 - **No subo nada:** es código del clúster. Queda escalado con su test y su arreglo.
 
+### El código de los dos experimentos: compilado y verificado en una rama local (de 00:57 a 01:12; escrito a las 01:13)
+
+Rama `local/pe-insert-search-experiments`, desde `4add518085`, sin subir.
+
+- **`da22a6019c`, los tres interruptores, apagados por omisión:** no copiar los vectores del rescore (`captureChosen`), el límite de fuentes por posting (`sourceLimit`) y los relojes de los lotes (`batchClocks`). Compiló a la primera y sus tests pasan con `-race`:
+  - **identidad:** con un llamador y el mismo orden, el índice crecido con `captureChosen`, con un límite que ningún posting alcanza, y con los dos, es el mismo que el de control hasta la última lista y distancia, y responde lo mismo con las mismas distancias, también reabierto;
+  - **el límite hace lo que dice:** en una carga de posting hecha a mano, las aristas seguidas y cortadas son las de la regla, miembro a miembro, sin límite, con uno de ocho, con uno de uno y con margen; la selección del M-ésimo coincide con una ordenación en 23 casos, con empates y con infinitos;
+  - **lo que guarda el plan:** por omisión, una copia de cada vector que leyó el rescore; con el interruptor, los de los vecinos elegidos y ninguno más, y son los que tiene el índice;
+  - **los relojes** cuadran con el tiempo de los llamadores, con uno y con cuatro.
+- **El paquete entero pasa con `-race`** (206.1 s) y los dos linters quedan limpios. El binario de los experimentos, con el arnés de 10M y sus interruptores, compila: `postingedge-mem-exp-da22a6019c.test`.
+
+**Una carrera en un ayudante de los tests del sanado por bloques, vista en la primera pasada del paquete; arreglada (`9e6c0303a9`).** No es del código de los experimentos: ya estaba en la rama de la opción A.
+- **Qué es:** el ayudante que comprueba el estado del sanado (`checkHeal`) leía los postings de los bloques en curso con el índice tomado pero sin el cerrojo con el que los trabajadores los cambian. Un trabajador suelta los postings de su bloque sin tener nada del índice, después de su última escritura, así que un test que comprueba en cuanto no queda ningún vector reciente puede adelantársele.
+- **Cada cuánto:** 1 de 40 pasadas de `TestPersistentHealKeptAsideComeInAtThePaceOfTheWorkers` con `-race`. Cuando salta, el detector marca como fallidos los tests que corrían en ese momento y los que acaban después (82 esta vez).
+- **El arreglo, solo en el ayudante:** lee bajo ese cerrojo, en el orden en que lo toman los trabajadores, y espera hasta 5 s a que se suelte el bloque. 200 pasadas con `-race`, ninguna falla.
+- **Es un defecto del test, no del producto:** el código del índice lee y cambia esos datos siempre bajo su cerrojo.
+- **Dónde más está** (comprobado en `origin`): el mismo ayudante, sin ese cerrojo, y el mismo test están en la rama `feat/posting-edge-heal-consolidated` (`3446c2e9ad`), la que usa Rodrigo, que no toco. Allí el mismo test puede fallar una vez de cada cuarenta con `-race`. El arreglo se puede llevar con un `cherry-pick` cuando el usuario lo diga. Las ramas de PR (m2, integration, backup, none-direct) no tienen el sanado por bloques ni ese ayudante.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
