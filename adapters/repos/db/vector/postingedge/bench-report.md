@@ -5493,7 +5493,7 @@ Lo esperado por la lectura se cumplió en todos los casos.
 - **Salen en cuanto suba esta nota,** una detrás de otra: `DIAG_COLD=0 RUN_BIN=<binario> RUN_PKG=<paquete de su árbol> bash heap1m-run-bin.sh panic1m-before base PE_EFC=96` y, al acabar, lo mismo con `panic1m-after`. La hora exacta la da el `run.log` de cada una.
 - **Calculo unos 25 min cada una:** acabarían hacia las 21:40.
 
-### La corrida de 1M de antes y después del arreglo del pánico: la velocidad no cambia (`panic1m-before`, de 20:50:26 a 21:10:14, y `panic1m-after`, de 21:10:21 a 21:29:58; escrito a las 21:31)
+### La corrida de 1M de antes y después del arreglo del pánico: la velocidad no cambia (`panic1m-before`, de 20:50:26 a 21:10:14, y `panic1m-after`, de 21:10:21 a 21:29:58; escrito a las 21:30)
 
 **Las dos acabaron bien:** sin respuestas fantasma, y los índices se borraron. Nadie tocó el teclado ni el ratón (la menor inactividad, 202 892 s). **Sin ruido mío:** no corrí ni edité nada mientras duraron; los dos subagentes estaban parados.
 
