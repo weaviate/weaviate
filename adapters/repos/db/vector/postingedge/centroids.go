@@ -245,7 +245,7 @@ func centroidUserConfig(ef int) enthnsw.UserConfig {
 // nearest returns the ids of the postings whose centroids are nearest to the
 // query, nearest first.
 func (c *centroidIndex) nearest(ctx context.Context, query []float32, limit int) ([]uint64, error) {
-	ids, _, err := c.graph.SearchByVector(ctx, query, limit, nil)
+	ids, _, err := c.graph.SearchByVector(ctx, query, limit, nil, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "search centroid graph")
 	}

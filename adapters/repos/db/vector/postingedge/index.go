@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/searchparams"
 )
 
 var (
@@ -403,6 +404,7 @@ func (ix *Index) QueryVectorDistancer(queryVector []float32) common.QueryVectorD
 // SearchByVectorDistance is not supported yet.
 func (ix *Index) SearchByVectorDistance(ctx context.Context, vector []float32, dist float32,
 	maxLimit int64, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return nil, nil, errors.Wrap(ErrNotSupported, "search by distance")
 }

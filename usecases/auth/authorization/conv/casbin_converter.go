@@ -50,6 +50,29 @@ func PermissionToPolicies(permissions ...*models.Permission) ([]*authorization.P
 	return policies, nil
 }
 
+// PermissionToLookupPolicies returns the rows remove and has-permission look up.
+// Each permission's policy is followed, where it differs, by the row that
+// expanding every '*' gives ("M..*" for "M.*"), a form roles can hold.
+func PermissionToLookupPolicies(permissions ...*models.Permission) ([]*authorization.Policy, error) {
+	policies := []*authorization.Policy{}
+	for _, permission := range permissions {
+		stored, err := policy(permission)
+		if err != nil {
+			return nil, fmt.Errorf("policy: %w", err)
+		}
+		policies = append(policies, stored)
+
+		everyStar, err := rewrittenPolicy(permission, doubleDotStar)
+		if err != nil {
+			return nil, fmt.Errorf("policy: %w", err)
+		}
+		if everyStar.Resource != stored.Resource {
+			policies = append(policies, everyStar)
+		}
+	}
+	return policies, nil
+}
+
 func PathToPermission(verb, path string) (*models.Permission, error) {
 	parts := strings.Split(path, "/")
 	if len(parts) < 1 {

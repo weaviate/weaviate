@@ -224,7 +224,7 @@ func TestStreamInserts(t *testing.T) {
 			// The new vectors are where a search finds them.
 			hits := 0
 			for id := uint64(batch); id < total; id++ {
-				ids, _, err := s.ix.SearchByVector(ctx, all[id], 1, nil)
+				ids, _, err := s.ix.SearchByVector(ctx, all[id], 1, nil, nil)
 				require.NoError(t, err)
 				if len(ids) == 1 && ids[0] == id {
 					hits++

@@ -58,6 +58,12 @@ func (o *BackupsRestoreStatusReader) ReadResponse(response runtime.ClientRespons
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewBackupsRestoreStatusUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewBackupsRestoreStatusInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -318,6 +324,74 @@ func (o *BackupsRestoreStatusNotFound) GetPayload() *models.ErrorResponse {
 }
 
 func (o *BackupsRestoreStatusNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
+
+	return nil
+}
+
+// NewBackupsRestoreStatusUnprocessableEntity creates a BackupsRestoreStatusUnprocessableEntity with default headers values
+func NewBackupsRestoreStatusUnprocessableEntity() *BackupsRestoreStatusUnprocessableEntity {
+	return &BackupsRestoreStatusUnprocessableEntity{}
+}
+
+/*
+BackupsRestoreStatusUnprocessableEntity describes a response with status code 422, with default header values.
+
+Invalid request to check backup restoration status.
+*/
+type BackupsRestoreStatusUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this backups restore status unprocessable entity response has a 2xx status code
+func (o *BackupsRestoreStatusUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this backups restore status unprocessable entity response has a 3xx status code
+func (o *BackupsRestoreStatusUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this backups restore status unprocessable entity response has a 4xx status code
+func (o *BackupsRestoreStatusUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this backups restore status unprocessable entity response has a 5xx status code
+func (o *BackupsRestoreStatusUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this backups restore status unprocessable entity response a status code equal to that given
+func (o *BackupsRestoreStatusUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the backups restore status unprocessable entity response
+func (o *BackupsRestoreStatusUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *BackupsRestoreStatusUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[GET /backups/{backend}/{id}/restore][%d] backupsRestoreStatusUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *BackupsRestoreStatusUnprocessableEntity) String() string {
+	return fmt.Sprintf("[GET /backups/{backend}/{id}/restore][%d] backupsRestoreStatusUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *BackupsRestoreStatusUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *BackupsRestoreStatusUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
 
 	o.Payload = new(models.ErrorResponse)
 

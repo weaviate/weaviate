@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -185,6 +186,7 @@ func (sc *searchScratch) markLoaded(p uint32) {
 // SearchByVector returns the k nearest vectors to the query, nearest first.
 func (ix *Index) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return ix.search(ctx, vector, k, allow, nil)
 }

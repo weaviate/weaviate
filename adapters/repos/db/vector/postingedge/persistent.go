@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -1160,6 +1161,7 @@ func (p *Persistent) mark(ids []uint64) (int, error) {
 // An index without vectors returns none.
 func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	// A filter that is dropped would return what the filter leaves out, and
 	// nothing above the index checks.
@@ -1241,6 +1243,7 @@ func (p *Persistent) searchStaged(ctx context.Context, query []float32, k int) (
 // SearchByVectorDistance is not supported yet.
 func (p *Persistent) SearchByVectorDistance(ctx context.Context, vector []float32, dist float32,
 	maxLimit int64, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return nil, nil, errors.Wrap(ErrNotSupported, "search by distance")
 }

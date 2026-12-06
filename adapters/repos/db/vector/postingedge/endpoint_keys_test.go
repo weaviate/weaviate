@@ -266,7 +266,7 @@ func TestEndpointKeysReplay(t *testing.T) {
 			var searches []recordedSearch
 			want := 0
 			for _, query := range queries {
-				ids, dists, err := index.SearchByVector(ctx, query, k, nil)
+				ids, dists, err := index.SearchByVector(ctx, query, k, nil, nil)
 				require.NoError(t, err)
 				rec, recordedIDs, err := recordSearch(ctx, index, query, k)
 				require.NoError(t, err)

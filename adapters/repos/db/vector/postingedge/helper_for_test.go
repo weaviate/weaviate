@@ -145,7 +145,7 @@ func recallAt(t testing.TB, index *Index, truth [][]float32, queries [][]float32
 	t.Helper()
 	hits, total := 0, 0
 	for _, query := range queries {
-		ids, _, err := index.SearchByVector(context.Background(), query, k, nil)
+		ids, _, err := index.SearchByVector(context.Background(), query, k, nil, nil)
 		require.NoError(t, err)
 		want := exactNearest(t, truth, query, k, -1, provider)
 		for _, w := range want {

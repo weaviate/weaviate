@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema/local"
+	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
@@ -109,8 +110,14 @@ func (e *executor) Close(ctx context.Context) error {
 	return e.migrator.Shutdown(ctx)
 }
 
+// applyContext is the ctx for work SchemaManager.apply runs: a schema version
+// wait on it fails at once instead of waiting for the apply running it.
+func applyContext() context.Context {
+	return types.WithinApply(context.Background())
+}
+
 func (e *executor) AddClass(pl api.AddClassRequest) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.AddClass(ctx, pl.Class); err != nil {
 		return fmt.Errorf("apply add class: %w", err)
 	}
@@ -124,7 +131,7 @@ func (e *executor) AddReplicaToShard(class string, shard string, targetNode stri
 	if err := e.requireShardReplica(class, shard, targetNode); err != nil {
 		return err
 	}
-	return e.migrator.LoadShardForNewReplica(context.Background(), class, shard)
+	return e.migrator.LoadShardForNewReplica(applyContext(), class, shard)
 }
 
 // AddReplicaToShardForMovement loads the target shard of a replica movement.
@@ -132,7 +139,7 @@ func (e *executor) AddReplicaToShardForMovement(class string, shard string, targ
 	if err := e.requireShardReplica(class, shard, targetNode); err != nil {
 		return err
 	}
-	return e.migrator.LoadShardForMovement(context.Background(), class, shard)
+	return e.migrator.LoadShardForMovement(applyContext(), class, shard)
 }
 
 // requireShardReplica fails unless the schema already lists targetNode among the
@@ -149,7 +156,7 @@ func (e *executor) requireShardReplica(class, shard, targetNode string) error {
 }
 
 func (e *executor) DeleteReplicaFromShard(class string, shard string, targetNode string) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if replicas, err := e.schemaReader.ShardReplicas(class, shard); err != nil {
 		return fmt.Errorf("error reading replicas for collection %s shard %s: %w", class, shard, err)
 	} else if slices.Contains(replicas, targetNode) {
@@ -159,7 +166,7 @@ func (e *executor) DeleteReplicaFromShard(class string, shard string, targetNode
 }
 
 func (e *executor) ReconcileAsyncReplicationForShard(class string, shard string) error {
-	return e.migrator.ReconcileAsyncReplicationForShard(context.Background(), class, shard)
+	return e.migrator.ReconcileAsyncReplicationForShard(applyContext(), class, shard)
 }
 
 func (e *executor) LoadShard(class string, shard string) {
@@ -192,7 +199,7 @@ func (e *executor) RestoreClassDir(class string) error {
 
 func (e *executor) UpdateClass(req api.UpdateClassRequest) error {
 	className := req.Class.Class
-	ctx := context.Background()
+	ctx := applyContext()
 
 	if cfg, ok := req.Class.VectorIndexConfig.(schemaConfig.VectorIndexConfig); ok {
 		if err := e.migrator.UpdateVectorIndexConfig(ctx, className, cfg); err != nil {
@@ -256,7 +263,7 @@ func (e *executor) UpdateClass(req api.UpdateClassRequest) error {
 }
 
 func (e *executor) DeleteClass(cls string, hasFrozen bool) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.DropClass(ctx, cls, hasFrozen); err != nil {
 		e.logger.WithFields(logrus.Fields{
 			"action": "delete_class",
@@ -273,7 +280,7 @@ func (e *executor) DeleteClass(cls string, hasFrozen bool) error {
 }
 
 func (e *executor) AddProperty(className string, req api.AddPropertyRequest) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.AddProperty(ctx, className, req.Properties...); err != nil {
 		return err
 	}
@@ -286,7 +293,7 @@ func (e *executor) AddProperty(className string, req api.AddPropertyRequest) err
 }
 
 func (e *executor) UpdateProperty(className string, req api.UpdatePropertyRequest) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.UpdateProperty(ctx, className, req.Property); err != nil {
 		return err
 	}
@@ -313,7 +320,7 @@ func (e *executor) AddTenants(class string, req *api.AddTenantsRequest) error {
 	if cls == nil {
 		return fmt.Errorf("class %q: %w", class, ErrNotFound)
 	}
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.NewTenants(ctx, cls, updates); err != nil {
 		return fmt.Errorf("migrator.new_tenants: %w", err)
 	}
@@ -321,7 +328,7 @@ func (e *executor) AddTenants(class string, req *api.AddTenantsRequest) error {
 }
 
 func (e *executor) UpdateTenants(class string, req *api.UpdateTenantsRequest, preFreezeStatuses map[string]string) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	cls := e.schemaReader.ReadOnlyClass(class)
 	if cls == nil {
 		return fmt.Errorf("class %q: %w", class, ErrNotFound)
@@ -348,7 +355,7 @@ func (e *executor) UpdateTenants(class string, req *api.UpdateTenantsRequest, pr
 }
 
 func (e *executor) UpdateTenantsProcess(class string, req *api.TenantProcessRequest) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	cls := e.schemaReader.ReadOnlyClass(class)
 	if cls == nil {
 		return fmt.Errorf("class %q: %w", class, ErrNotFound)
@@ -382,7 +389,7 @@ func (e *executor) UpdateTenantsProcess(class string, req *api.TenantProcessRequ
 }
 
 func (e *executor) DeleteTenants(class string, tenants []*models.Tenant) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	if err := e.migrator.DeleteTenants(ctx, class, tenants); err != nil {
 		e.logger.WithFields(logrus.Fields{
 			"action": "delete_tenants",
@@ -394,7 +401,7 @@ func (e *executor) DeleteTenants(class string, tenants []*models.Tenant) error {
 }
 
 func (e *executor) UpdateShardStatus(req *api.UpdateShardStatusRequest) error {
-	ctx := context.Background()
+	ctx := applyContext()
 	return e.migrator.UpdateShardStatus(ctx, req.Class, req.Shard, req.Status, req.SchemaVersion)
 }
 

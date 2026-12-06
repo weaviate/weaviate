@@ -130,7 +130,7 @@ func TestRescoreLeavesOutVectorsThatAreGone(t *testing.T) {
 					}
 				}
 				for _, query := range queries {
-					got, dists, err := index.SearchByVector(budget.ctx, query, k, nil)
+					got, dists, err := index.SearchByVector(budget.ctx, query, k, nil, nil)
 					if tt.wantErr != nil {
 						require.ErrorIs(t, err, tt.wantErr)
 						continue

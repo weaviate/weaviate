@@ -36,6 +36,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -406,6 +407,7 @@ func TestRankDoesNotFollowARedirect(t *testing.T) {
 				w.WriteHeader(tt.status)
 			}))
 			t.Cleanup(redirecting.Close)
+			credentialtest.AllowBaseURL(t, redirecting.URL)
 			classBaseURL := redirecting.URL
 			ctx := context.Background()
 			if tt.fromHeader {
@@ -587,7 +589,7 @@ func TestRankSendsNothingForAClassBaseURLWithoutAScheme(t *testing.T) {
 	_, err := newTestClient(defaultFakeKey).Rank(context.Background(), churn, "text",
 		[]string{noRefund}, classConfig("api.typesafe.ai", nil))
 
-	require.EqualError(t, err, `send TypeSafe AI request: Post "api.typesafe.ai/v1/systemone": unsupported protocol scheme ""`)
+	require.EqualError(t, err, "request URL is not a valid ASCII scheme://host[:port] URL; send the X-Typesafeai-Api-Key header")
 }
 
 // The cut of the quoted body drops bytes, and the search for the error_type
@@ -1050,6 +1052,7 @@ func newFake(t *testing.T) *fakeTypeSafeAI {
 	}
 	f.server.Start()
 	t.Cleanup(f.server.Close)
+	credentialtest.AllowBaseURL(t, f.server.URL)
 	return f
 }
 

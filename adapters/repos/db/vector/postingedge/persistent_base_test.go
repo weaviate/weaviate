@@ -74,7 +74,7 @@ func (f *persistentFixture) expect(t *testing.T, at string, n int, held func(id 
 	f.covered(t, at)
 	f.vectorsIntact(t, at)
 	for q, query := range f.queries {
-		ids, _, err := f.index.SearchByVector(ctx, query, k, nil)
+		ids, _, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 		require.NoError(t, err, "%s: query %d", at, q)
 		for _, id := range ids {
 			require.True(t, id < uint64(n) && held(id), "%s: query %d returned doc %d, which is not held", at, q, id)
@@ -121,7 +121,7 @@ func TestPersistentBuildsItsBaseInTheBackground(t *testing.T) {
 	exact := func(at string, n int) {
 		t.Helper()
 		for q, query := range f.queries {
-			ids, _, err := f.index.SearchByVector(ctx, query, k, nil)
+			ids, _, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 			require.NoError(t, err, "%s: query %d", at, q)
 			require.Equal(t, f.truth(t, query, n, k, held), ids, "%s: query %d", at, q)
 		}
@@ -191,7 +191,7 @@ func TestPersistentBuildsItsBaseInTheBackground(t *testing.T) {
 		if id == written-5 {
 			continue
 		}
-		ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], 1, nil)
+		ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], 1, nil, nil)
 		require.NoError(t, err, "doc %d", id)
 		require.Equal(t, []uint64{uint64(id)}, ids, "a search for the vector of doc %d", id)
 	}
@@ -200,7 +200,7 @@ func TestPersistentBuildsItsBaseInTheBackground(t *testing.T) {
 		f.index.mu.RLock()
 		aside := len(f.index.staged)
 		f.index.mu.RUnlock()
-		ids, _, err := f.index.SearchByVector(ctx, query, k, nil)
+		ids, _, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 		require.NoError(t, err, "query %d", q)
 		for _, id := range ids {
 			require.True(t, held(id), "query %d returned doc %d, which was deleted", q, id)
@@ -277,7 +277,7 @@ func TestPersistentBuildsItsBaseAgainAfterAFailure(t *testing.T) {
 	require.Empty(t, f.index.gone)
 	f.index.mu.RUnlock()
 	for q, query := range f.queries {
-		ids, _, err := f.index.SearchByVector(ctx, query, 10, nil)
+		ids, _, err := f.index.SearchByVector(ctx, query, 10, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, f.truth(t, query, base, 10, held), ids, "query %d", q)
 	}

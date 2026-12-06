@@ -155,7 +155,7 @@ func postingEdgeTestClassOf(t *testing.T, config map[string]interface{}) *models
 func postingEdgeTestShard(t *testing.T, repo *DB) *Shard {
 	t.Helper()
 	var shard *Shard
-	require.NoError(t, repo.GetIndex(postingEdgeTestClass).ForEachShard(func(_ string, s ShardLike) error {
+	require.NoError(t, repo.GetIndex(context.Background(), postingEdgeTestClass).ForEachShard(func(_ string, s ShardLike) error {
 		loaded, ok := s.(*Shard)
 		require.True(t, ok, "a shard of %T: the test opens its shards at once", s)
 		shard = loaded
@@ -427,7 +427,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		require.ErrorContains(t, err, "not supported")
 
 		_, _, err = shard.ObjectVectorSearch(ctx, []models.Vector{corpus.queries[0]}, []string{""}, 0.5, -1,
-			nil, nil, nil, additional.Properties{}, nil, nil)
+			nil, nil, nil, additional.Properties{}, nil, nil, nil)
 		require.ErrorContains(t, err, "search by distance")
 		require.ErrorContains(t, err, "not supported")
 

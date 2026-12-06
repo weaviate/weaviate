@@ -42,7 +42,7 @@ func checkpointShardNames(n int) []string {
 func newChunkingFinderClient(t *testing.T) (replica.FinderClient, *replica.MockRClient) {
 	logger, _ := test.NewNullLogger()
 	cl := replica.NewMockRClient(t)
-	return replica.NewFinderClient(cl, logger), cl
+	return replica.NewFinderClient(cl, nil, logger), cl
 }
 
 func TestFinderClientAsyncCheckpointChunking(t *testing.T) {

@@ -87,7 +87,7 @@ func persistentAddsFromSeveralCallers(t *testing.T, cacheMode string) {
 				for id := range gone {
 					gone[id] = deleted[id].Load()
 				}
-				ids, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil)
+				ids, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil, nil)
 				if err != nil {
 					return errors.Wrapf(err, "query %d", q)
 				}

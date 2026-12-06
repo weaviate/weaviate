@@ -233,7 +233,7 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 			f.index.mu.RUnlock()
 			require.True(t, rebuilding, "the list is made again")
 			require.Nil(t, list, "and the searches have none meanwhile")
-			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil)
+			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil, nil)
 			require.NoError(t, err)
 			require.NotEmpty(t, found, "a search without the list")
 

@@ -26,7 +26,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
@@ -37,7 +36,6 @@ import (
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
-	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
@@ -130,6 +128,9 @@ type DB struct {
 	reindexLookupsMu                   sync.RWMutex
 	shardReindexActivityLookupBuilder  ShardReindexActivityLookupBuilder
 	reindexCleanupInProgressLookupBldr CleanupInProgressLookupBuilder
+	// unloadGateOnce builds unloadGate, the reindex gate every idle unload shares.
+	unloadGateOnce sync.Once
+	unloadGate     reindexGate
 
 	// Both carry their own lock; see [migrationUnitSeals] and
 	// [migrationClusterReconciler].
@@ -194,7 +195,7 @@ func (db *DB) ShardPath(collection, shard string) string {
 
 // LoadLocalShard is the self-recovery promote callback: never creates a shard, wraps the *NotRegistered sentinels for the orchestrator.
 func (db *DB) LoadLocalShard(ctx context.Context, collection, shard string) error {
-	idx := db.GetIndex(schema.ClassName(collection))
+	idx := db.GetIndex(ctx, schema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("load local shard: index %q: %w", collection, enterrors.ErrIndexNotRegistered)
 	}
@@ -437,6 +438,10 @@ func New(logger logrus.FieldLogger, localNodeName string, config Config,
 		}
 	}
 
+	if config.ShardUnloader != nil {
+		startAccessClock(db.shutdown, db.logger)
+	}
+
 	schedulerOK = true
 	return db, nil
 }
@@ -532,33 +537,31 @@ type Config struct {
 	OperationalMode *configRuntime.DynamicValue[string]
 
 	DisableDimensionMetrics *configRuntime.DynamicValue[bool]
+
+	// ShardUnloader is the licensed unloading policy; nil (the default) keeps
+	// every shard path exactly as without unloading.
+	ShardUnloader ShardUnloader
 }
 
-// GetIndex returns the index if it exists or nil if it doesn't
-// by default it will retry 3 times between 0-150 ms to get the index
-// to handle the eventual consistency.
-func (db *DB) GetIndex(className schema.ClassName) *Index {
-	var (
-		index  *Index
-		exists bool
-	)
-	// TODO-RAFT remove backoff. Eventual consistency handled by versioning
-	backoff.Retry(func() error {
-		db.indexLock.RLock()
-		defer db.indexLock.RUnlock()
+// ShardUnloader returns the configured unloading policy, nil when unloading is off.
+func (db *DB) ShardUnloader() ShardUnloader { return db.config.ShardUnloader }
 
-		index, exists = db.indices[indexID(className)]
-		if !exists {
-			return fmt.Errorf("index for class %v not found locally", index)
-		}
-		return nil
-	}, utils.NewBackoff())
-
+// GetIndex returns className's index, or nil. On a miss for a class the local
+// schema holds, it first waits until this node has applied that class version
+// or ctx is done; a failed wait is logged and returns nil. Inside
+// SchemaManager.apply the ctx is marked and the wait fails at once: use
+// registeredIndex there.
+func (db *DB) GetIndex(ctx context.Context, className schema.ClassName) *Index {
+	// TODO: return a failed wait instead of logging it.
+	index, err := db.indexForRead(ctx, className)
+	if err != nil {
+		db.logger.WithField("class", className).Warnf("look up index: %v", err)
+	}
 	return index
 }
 
 // registeredIndex returns the index registered for className, or nil, without
-// GetIndex's retries.
+// waiting.
 func (db *DB) registeredIndex(className schema.ClassName) *Index {
 	db.indexLock.RLock()
 	defer db.indexLock.RUnlock()
@@ -567,8 +570,9 @@ func (db *DB) registeredIndex(className schema.ClassName) *Index {
 
 // indexForRead returns className's index, or nil and no error if this node has
 // none. On a miss for a class the local schema holds, it first waits until this
-// node has applied that class version. Never call it from SchemaManager.apply,
-// which would wait for its own version.
+// node has applied that class version; an index registered while that wait
+// failed is still returned. Never call it from SchemaManager.apply, which would
+// wait for its own version.
 func (db *DB) indexForRead(ctx context.Context, className schema.ClassName) (*Index, error) {
 	if index := db.registeredIndex(className); index != nil {
 		return index, nil
@@ -578,6 +582,9 @@ func (db *DB) indexForRead(ctx context.Context, className schema.ClassName) (*In
 		return nil, nil
 	}
 	if err := db.schemaReader.WaitForUpdate(ctx, version); err != nil {
+		if index := db.registeredIndex(className); index != nil {
+			return index, nil
+		}
 		return nil, fmt.Errorf("wait for class %s to be applied locally: %w", className, err)
 	}
 	return db.registeredIndex(className), nil
@@ -673,13 +680,13 @@ var ErrIndexClosing = stderrors.New("collection index is closing")
 // ErrIndexClosing means the index is closing for a delete, or DB.Shutdown has
 // begun. A call that finds DB.Shutdown holding indexLock waits for DB.Shutdown to
 // return. cluster/schema.ErrClassNotFound means this node holds no index for the
-// class, and comes back after about 150 ms of DB.GetIndex retries.
+// class.
 func (db *DB) OpenLocalShardNames(collection string) ([]string, error) {
 	if db.shuttingDown() {
 		return nil, errIndexClosingForShutdown
 	}
 
-	index := db.GetIndex(schema.ClassName(collection))
+	index := db.GetIndex(context.Background(), schema.ClassName(collection))
 	if index == nil {
 		return nil, fmt.Errorf("%w: collection %q", clusterSchema.ErrClassNotFound, collection)
 	}
@@ -722,7 +729,7 @@ func (db *DB) UnloadShard(ctx context.Context, className, shardName string) (Sha
 		return ShardUnloadOutcomeIndexClosing, fmt.Errorf("%w: %w", ErrIndexClosing, errIndexShutdown)
 	}
 
-	index := db.GetIndex(schema.ClassName(className))
+	index := db.GetIndex(ctx, schema.ClassName(className))
 	if index == nil {
 		return ShardUnloadOutcomeFailed, fmt.Errorf("%w: collection %q", clusterSchema.ErrClassNotFound, className)
 	}
@@ -731,7 +738,7 @@ func (db *DB) UnloadShard(ctx context.Context, className, shardName string) (Sha
 
 // IndexExists returns if an index exists
 func (db *DB) IndexExists(className schema.ClassName) bool {
-	return db.GetIndex(className) != nil
+	return db.registeredIndex(className) != nil
 }
 
 // TODO-RAFT: Because of interfaces and import order we can't have this function just return the same index interface
@@ -752,6 +759,44 @@ func (db *DB) GetIndexForIncomingSharding(ctx context.Context, className schema.
 	}
 
 	return index
+}
+
+// IndexForIncomingRead returns the index indexForIncoming finds for a read
+// another node sent, or nil. A failed wait is logged here and also returns nil,
+// as in GetIndexForIncomingSharding, so callers report it as a missing index.
+func (db *DB) IndexForIncomingRead(ctx context.Context, className schema.ClassName,
+	schemaVersion uint64,
+) remote.IndexIncomingRepo {
+	index, err := db.indexForIncoming(ctx, className, schemaVersion)
+	if err != nil {
+		db.logger.WithField("class", className).Warnf("look up index for incoming request: %v", err)
+		return nil
+	}
+	if index == nil {
+		return nil
+	}
+	return index
+}
+
+// indexForIncoming answers a read another node sent with the class as that node
+// has it: it waits for the asker's class version only, never for this node's
+// own, which may be an apply still in flight here that the asker has not seen.
+// Older nodes send no version and get no wait. If the wait fails, an index this
+// node has still answers; the wait error is returned only when it has none.
+func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
+	schemaVersion uint64,
+) (*Index, error) {
+	var waitErr error
+	if schemaVersion > 0 {
+		waitErr = db.schemaReader.WaitForUpdate(ctx, schemaVersion)
+	}
+	if index := db.registeredIndex(className); index != nil {
+		return index, nil
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("wait for class %s to be applied locally: %w", className, waitErr)
+	}
+	return nil, nil
 }
 
 // DropOrphanedClass removes the data of a class the schema already dropped.
@@ -818,7 +863,7 @@ func (db *DB) DeleteIndex(className schema.ClassName) error {
 // leaves it alone: DELETE_CLASS validates nothing, so a name differing only by
 // case reaches the store while the schema keeps the live class.
 func (db *DB) deleteIndex(className schema.ClassName) (collided bool, err error) {
-	index := db.GetIndex(className)
+	index := db.registeredIndex(className)
 	if index == nil {
 		return false, nil
 	}
@@ -860,6 +905,12 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	if db.selfRecoveryOrchestrator != nil {
 		if err := db.selfRecoveryOrchestrator.Close(ctx); err != nil {
 			db.logger.Warnf("self-recovery: Close did not drain in time; workers may still be running: %v", err)
+		}
+	}
+	// Stop the unloader before any index shuts down so no unload races an index teardown.
+	if u := db.config.ShardUnloader; u != nil {
+		if err := u.Close(ctx); err != nil {
+			db.logger.Warnf("idle shard collector: Close did not drain in time; workers may still be running: %v", err)
 		}
 	}
 	db.bitmapBufPoolClose()
