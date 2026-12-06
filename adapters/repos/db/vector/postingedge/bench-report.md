@@ -5184,6 +5184,112 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 - **Calculo de 2.3 a 2.6 h:** acabaría entre las 20:25 y las 20:45.
 - **Mientras corre,** ni yo ni los dos subagentes compilamos: escriben sin compilar, como manda la orden.
 
+### Órdenes del usuario (hacia las 19:28; anotadas a las 19:44, con `t10-i` en marcha)
+
+> 1. Punto 4: no lo repitas con 64; la conclusión no depende de M.
+>
+> 2. La espera para empezar una ventana es ahora el mayor coste que no es búsqueda. Sin código:
+>    - explica en pocas líneas cómo funcionan hoy las ventanas y los lotes del insert;
+>    - propón cómo dejar que la búsqueda del insert siguiente empiece sin esperar a la ventana ni al apply del lote anterior;
+>    - di qué garantías cambian (qué ve una búsqueda de lo que aún no se aplicó) y cuánto esperas ganar en núcleos e inserts por segundo.
+>
+> 3. Durabilidad del meta. Escribe tests que simulen, sin cortar la corriente, una caída de la máquina alrededor del cambio a filas:
+>    a) el meta se queda con el valor anterior (RAM) y los ficheros del registro ya no están;
+>    b) el meta queda vacío o a medias.
+>    El índice tiene que abrir bien o negarse con un error claro. Nunca debe servir listas equivocadas en silencio, ni ponerse a reparar todos los vectores sin avisar. Si falla, test rojo y arreglo. Si el arreglo es sincronizar el meta en el cambio de modo, que el sync quede fuera del tramo con el índice tomado.
+>
+> 4. Al acabar t10-i: su fila en la tabla única, el giro por pasos y la medida en filas y en frío con 64 y sin límite.
+
+### Las ventanas y los lotes del insert: cómo funcionan hoy y cómo dejar de esperar (punto 2 de las 19:28; sin código; escrito a las 19:44, leyendo el código de la rama candidata y los relojes del punto 4, con `t10-i` en marcha)
+
+**Cómo funcionan hoy** (`persistent_batches.go`):
+
+- **La ventana.** Cada llamador busca sus vectores de 4 en 4 (`insertWindow`): toma el índice para leer, hace los 4 planes (el posting del vector, sus vecinos y los vectores de los vecinos elegidos), suelta el índice y deja los planes en el lote que se reúne. Un plan no escribe nada.
+- **El lote.** Se aplica cuando reúne 32 planes (`insertBatchSize`) o cuando ya no busca nadie. Lo aplica quien dejó el último plan: cierra la entrada (nadie empieza otra ventana), espera a que acaben las ventanas en curso, cuyos planes entran en el mismo lote, y escribe todos en su orden con el índice tomado para escribir una sola vez.
+- **Mientras se aplica no busca nadie,** ni inserts ni consultas. Un llamador vuelve cuando sus planes están aplicados.
+- **Lo que ve una búsqueda:** el índice como lo dejó el último lote aplicado, y nada de su propio lote. Un plan se aplica sobre un índice que tiene además los planes de su lote que van antes que él. Lo que cambió desde su búsqueda se vuelve a leer al escribir (`listOf`, por el número de escritura), un vecino borrado desde entonces se quita (`heldNeighbors`), y si un vector salió del índice el plan se rehace (`outdated`).
+
+**Dónde se va la espera** (los relojes de las cuatro corridas del punto 4):
+
+| | dbpedia, 8 | dbpedia, 15 | wiki-dpr, 8 | wiki-dpr, 15 |
+|---|---|---|---|---|
+| planes por lote | 55.1 | 77.3 | 55.1 | 77.6 |
+| un lote: reuniendo | 8.75 ms | 11.00 ms | 12.50 ms | 15.94 ms |
+| esperando a las ventanas en curso | 4.84 ms | 6.05 ms | 6.50 ms | 8.00 ms |
+| aplicando | 5.06 ms | 7.11 ms | 3.78 ms | 5.27 ms |
+| del reloj: reuniendo, esperando, aplicando | 46.9, 26.0 y 27.1 % | 45.5, 25.0 y 29.4 % | 54.9, 28.5 y 16.6 % | 54.6, 27.4 y 18.0 % |
+| llamadores parados a la entrada: mientras se espera, y mientras se aplica | 2.77 y 6.49 | 6.51 y 12.71 | 2.20 y 6.49 | 6.03 y 12.75 |
+| reloj de llamador por plan | 2 684 µs | 4 652 µs | 3 284 µs | 5 628 µs |
+| de él, buscando | 1 466 µs | 2 264 µs | 2 115 µs | 3 358 µs |
+| parado (a la entrada, y quien aplica mientras espera) | 937 µs, el 34.9 % | 1 860 µs, el 40.0 % | 832 µs, el 25.3 % | 1 723 µs, el 30.6 % |
+| aplicar un plan | 91.7 µs | 92.0 µs | 68.5 µs | 67.9 µs |
+| de ello: escribir, split, aristas inversas, el resto | 38.7, 20.7, 5.7 y 26.6 µs | 39.4, 21.1, 5.7 y 25.8 µs | 25.8, 12.1, 6.5 y 24.2 µs | 25.4, 12.1, 6.4 y 24.1 µs |
+
+- **Los lotes salen de 55 y de 77 planes, no de 32:** cuando llegan los 32, la mitad de los llamadores va por su segunda ventana, y el lote la espera.
+- **El índice está parado para todos la mitad del reloj:** un 26–28 % esperando a que acaben las ventanas en curso y un 17–29 % aplicando.
+- **De los 92 µs de aplicar un plan, sólo las aristas inversas (5.7 µs) y poco más tocan la memoria que leen las búsquedas.** «Escribir» son los dos códigos del vector y las escrituras al almacén y al fichero de vectores; el split es su cálculo y sus filas (4 031 splits, 5.0 ms cada uno); «el resto» no está medido por separado: la lectura adelantada de los vectores de los splits, el registro del diario, el del log de las listas y la toma del índice.
+
+**La propuesta, en tres pasos, de menos a más cambio:**
+
+1. **Soltar el índice plan a plan, no por ventana,** y dejar cada plan en el lote al acabarlo. Quien aplica espera al plan más largo en curso y no a la ventana más larga: de 4.8–8.0 ms por lote a 1.2–2 ms (estimado: un plan son 1.5 ms de reloj en dbpedia y 2.1 en wiki-dpr). Los lotes salen de unos 36–40 planes. **No cambia ninguna garantía:** cada plan sigue viendo el índice como lo dejó el lote anterior, y deja de ver menos planes de su lote que hoy.
+
+2. **Sacar del tramo con el índice tomado lo que no toca la memoria que leen las búsquedas, y abrir la entrada al acabar ese tramo y no al acabar el lote:**
+   - los dos códigos del vector, al plan, que corre en paralelo;
+   - las escrituras al almacén, al diario y al log de las listas: el diario ya las reúne por tramo y las entrega al final (`endStep`); se entregarían después de soltar el índice y antes de dar el lote por aplicado. El vector exacto tiene que poder leerse antes de soltar, porque las búsquedas leen los vectores de los vecinos que eligen: se escribe dentro del tramo o antes de tomarlo;
+   - el cálculo del split, fuera; dentro, sólo publicarlo.
+
+   Con el índice tomado quedan el miembro nuevo, las aristas inversas, los mapas y publicar el split: estimo 10–20 µs por plan en vez de 92, sin medirlo.
+
+   **Qué cambia:** las búsquedas siguen viendo un corte entre lotes. Lo nuevo es que **ven en memoria un lote cuyo registro del diario aún no está escrito** (hoy se escribe con el índice tomado). Si el proceso muere ahí, una consulta pudo devolver un vector cuyo insert no llegó a confirmarse y que al reabrir no está en el índice; el llamador sigue volviendo sólo cuando el diario lo tiene. Y si el split se publica un lote después, un posting pasa del umbral en lo que entre de un lote antes de partirse: el índice deja de ser idéntico al de hoy y la calidad se vuelve a medir contra las bandas.
+
+3. **Que el lote escriba sin parar a nadie,** sólo si después de 1 y 2 sigue mereciendo la pena: un cerrojo por franja de postings, los que ya usa el sanado por bloques (`grow_heal_locks.go`). La búsqueda toma la franja de un posting mientras lo recorre, y quien aplica, la de cada posting que cambia, unos microsegundos. El índice entero se toma sólo para lo raro: extender los doc ids, el cambio a filas, y el split mientras no se haga por franjas.
+
+   **Qué cambia: desaparece el corte entre lotes.** Una búsqueda ve cada posting como está cuando lo lee: puede ver un vector del lote en curso en su posting sin todas sus aristas inversas, y medio lote sí y medio no. No ve una lista a medias ni un vector dos veces. Vale igual para las consultas. Un split se publica de una vez, y una búsqueda que llega a un posting retirado tiene que seguir a sus dos hijos. Es cambiar las reglas de los cerrojos del índice en memoria (I1 a I3 de la auditoría): lo más caro de verificar de los tres.
+
+**Lo que espero ganar** (cálculo mío con los relojes de arriba; nada medido):
+
+| 8 llamadores, en esta Mac | hoy | con 1 | con 1 y 2 | con 1, 2 y 3 |
+|---|---|---|---|---|
+| dbpedia: llamador parado por plan | 937 µs | unos 800 µs | unos 290 µs | cerca de 0 |
+| dbpedia: inserts por segundo | 2 980 | +5 % | +18 a +31 % (3 500–3 900) | +24 a +33 % (3 700–3 950) |
+| dbpedia: núcleos | 5.5 | 5.8 | 6.6–7.3 | 6.9–7.4 |
+| wiki-dpr: inserts por segundo | 2 436 | +6 % | +5 a +17 % (2 550–2 850) | poco más |
+| wiki-dpr: núcleos | 6.7 | 7.1 | 7.0–7.8 | 7.5–8 |
+
+- **Lo incierto es cuánto se alarga cada búsqueda al correr más a la vez.** La Mac tiene 8 núcleos rápidos y 2 lentos; con 15 llamadores cada búsqueda tardó un 57–60 % más sin que subiera la CPU por vector. El extremo alto de cada rango supone que no se alarga; el bajo, un 15 % más larga.
+- **En esta Mac el paso 3 añade poco sobre el 2:** lo que queda por recuperar se lo comen los núcleos. En una máquina con núcleos de sobra el paso 3 daría hasta un +49 % en dbpedia sobre hoy.
+- **Con 15 llamadores aquí espero poco, de un 5 a un 15 %:** la máquina ya está llena mientras se reúne el lote. Donde más se gana es con más núcleos que llamadores.
+- **Mi recomendación:** el paso 1 y los códigos al plan primero (pocas líneas, ninguna garantía cambia), medidos con estos mismos relojes; después el paso 2 por partes, cada una con su medida de calidad; el paso 3 sólo con esos números delante.
+
+### La durabilidad del meta alrededor del cambio a filas: lo que hay hoy y los tests (punto 3 de las 19:28; escrito a las 19:44, leyendo el código, sin compilar ni correr nada: `t10-i` sigue en marcha)
+
+**Lo que hace hoy el código, leído:**
+
+- **El meta se escribe a un fichero de al lado y se le cambia el nombre** (`writeMeta`), sin sincronizar ni el fichero ni el directorio. Un proceso que muere deja el meta de antes o el de después, entero. Una máquina que se cae puede dejar otra cosa.
+- **Nada del cambio a filas se sincroniza:** ni el meta, ni el diario, ni los WAL del almacén. Los ficheros del registro se borran después del giro sin que el meta de filas esté en el disco.
+- **Un meta de RAM que nombra un registro que no está:** la apertura da el registro por no entero y **reconstruye la lista de todos los vectores con la búsqueda del insert, antes de abrir**, y sólo lo dice al acabar, en un mensaje de nivel info (`loadEdgeLog`, `repairLists`). A 10M son horas dentro de la apertura.
+- **Un meta vacío o a medias:** la apertura falla al leerlo («parse the meta») antes de tocar nada.
+- **Un índice sin meta se toma por una base a medio construir y se descarta:** se borran su directorio y sus buckets (`discardBase`). No está en la orden; lo he visto al leer.
+
+**Los tests** (`persistent_meta_machine_test.go`, rama candidata; escritos, sin compilar). Hacen un cambio a filas, guardan el meta de justo antes del giro (de RAM, con las listas volcadas y el registro) y copian el índice justo después del giro; de ahí montan lo que deja la máquina:
+
+| caso | qué exijo | qué espero hoy, por lo leído |
+|---|---|---|
+| a) el meta de antes y el registro borrado | abre en RAM con todas sus listas, ninguna reparada | **rojo:** repara todos los vectores sin avisar |
+| el meta de antes y el registro aún ahí | lo mismo | verde |
+| los dos anteriores, con el meta de después a medias al lado | lo mismo | como los dos anteriores |
+| b) el meta vacío, cortado por la mitad o lleno de ceros, con el registro y sin él | se niega, el error nombra el meta, ningún fichero cambia, y con su meta devuelto abre como era | verde |
+| sin meta | lo mismo | **rojo:** descarta el índice y abre vacío |
+| el meta de después, con el registro y sin él | abre en filas | verde |
+| aparte: un índice en RAM que pierde el registro o su punto de control, sin listas volcadas | repara, pero lo avisa antes de empezar, con cuántos vectores | **rojo:** sólo lo dice al acabar |
+
+**Decisiones mías, a revisar:**
+
+- **En a) exijo que abra bien, no que se niegue:** el meta de antes del giro dice que las filas tienen todas las listas (`EdgesDumped`), así que la apertura puede leerlas de ahí sin reparar nada. Para que eso sea cierto siempre, un cambio a filas que se para después de escribir ese meta tiene que desdecirlo.
+- **Cuando no hay de dónde leer las listas, reparar con aviso y no negarse:** el índice tiene todo lo necesario para reconstruirlas. Si se prefiere que se niegue, es una línea.
+- **El arreglo de fondo, como dice la orden:** sincronizar el meta de filas (el fichero y su directorio) después del giro, con el índice suelto, y sólo entonces borrar el registro.
+- **Lo que estos tests no cubren:** una caída de la máquina en general. El diario, los WAL del almacén y el fichero de vectores tampoco se sincronizan; una caída puede perder inserts recientes en cualquier momento, no sólo en el cambio.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
