@@ -722,13 +722,23 @@ type growIndex struct {
 	// edges. Without it that search runs with the ef of the index, as the
 	// queries do.
 	insertEF int
+	// insertSources is the most sources of a loaded posting in the search of
+	// an insert for its edges (fetchedSearch.sources): none when negative,
+	// and the one of the queries when zero, as a growIndex nobody set it for
+	// has it. An index consulted with no limit that was built with a limit
+	// of 32 answers as one built with none, and the search of an insert
+	// follows less than a third of the edges (bench-report.md of
+	// feat/posting-edge-index, "El M de construir y el M de consultar").
+	insertSources int
 	// captureChosen has the rescore of the search of an insert keep no copy
 	// of the vectors it reads (readVector): once its search is done, the
 	// plan reads those of the neighbors it chose (captureNeighbors), which
 	// are the ones its writes use. A vector the writes need and the plan
-	// does not have is read then, as always (vectorOfNeighbor). An
-	// experiment, off by default: the refresh of the edges of a vector,
-	// whose plans go the same way, reads every vector it needs then.
+	// does not have is read then, as always (vectorOfNeighbor). It is how a
+	// Persistent opens its index; without it the plan keeps a copy of every
+	// vector its rescore reads, most of the bytes an insert allocates.
+	// The refresh of the edges of a vector, whose plans go the same way,
+	// reads every vector it needs then.
 	captureChosen bool
 	// heal, when set, has the vectors come in without a search and their
 	// edges healed by blocks afterwards (grow_heal.go): nil unless the index
@@ -2782,7 +2792,7 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 		// they read the lists themselves (listOf).
 		search.loaded = plan.keep
 	}
-	search.ef = g.insertEF
+	search.ef, search.sources = g.insertEF, g.insertSources
 	plan.searched = diskSearchStats{}
 	if plan.work != nil {
 		*plan.work = SearchStats{}

@@ -258,6 +258,16 @@ const (
 	// vectors out of order while the index grows is not measured yet.
 	DefaultLayoutQuiet = time.Minute
 	layoutIngestFactor = 3
+	// DefaultInsertSources is the most members of a loaded posting whose
+	// edges the search of an insert follows: those of the best estimates
+	// within the source margin (postingSearch.sourceLimit). It is the lowest
+	// limit whose index, consulted with no limit, was told apart from one
+	// built with none neither at dbpedia 1M (inside its three bands) nor at
+	// the first million of wiki-dpr (within the draws of its session), with
+	// 45 and 64 % more inserts a second; with 16 the index of dbpedia loads
+	// 3 % more postings at recall 0.95 than the band allows (bench-report.md
+	// of feat/posting-edge-index, "El M de construir y el M de consultar").
+	DefaultInsertSources = 32
 
 	growBucketPrefix = "postingedge_grow_"
 )
@@ -368,17 +378,24 @@ type PersistentConfig struct {
 	// passes that are on.
 	noMaintenance bool
 	noBackground  bool
-	// captureChosen has the search of an insert keep no copy of the exact
-	// vectors its rescore reads: once the search is done, the plan reads
-	// those of the neighbors it chose, which are the ones its writes use
-	// (growIndex.captureChosen). An experiment: the index keeps a copy of
-	// every vector the rescore reads without it.
-	captureChosen bool
-	// sourceLimit, when positive, is the most members of a loaded posting
-	// whose edges a search follows, of the insert or of a query: those of
-	// the best estimates within the source margin (postingSearch.sourceLimit).
-	// An experiment: every member within the margin is a source without it.
-	sourceLimit int
+	// rescoreCopies has the search of an insert keep a copy of every exact
+	// vector its rescore reads, as it did until the plan read those of the
+	// neighbors it chose once the search is done, which are the ones its
+	// writes use (growIndex.captureChosen). The two grow the same index, to
+	// the last list and distance, and the copies are most of the bytes an
+	// insert allocates (82 and 89 % of them at dbpedia and wiki-dpr 1M): it
+	// stays for the test that says so.
+	rescoreCopies bool
+	// insertSources is the most members of a loaded posting whose edges the
+	// search of an insert follows: those of the best estimates within the
+	// source margin (postingSearch.sourceLimit). DefaultInsertSources when
+	// zero, and every member within the margin when negative.
+	// querySources, when positive, is that limit in the searches of the
+	// queries, which have none by default: a limit there gives more queries
+	// a second in memory and takes recall at a given ef, and reads more of
+	// the store at a given recall where the postings are rows.
+	insertSources int
+	querySources  int
 	// batchClocks has the batches of the inserts add up where the time of
 	// their callers goes (batchClocks). An experiment: there are none
 	// without it.
@@ -519,6 +536,9 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.layoutQuiet == 0 {
 		c.layoutQuiet = DefaultLayoutQuiet
+	}
+	if c.insertSources == 0 {
+		c.insertSources = DefaultInsertSources
 	}
 	if c.dumpShare == 0 {
 		c.dumpShare = DefaultDumpShare
@@ -896,8 +916,9 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
-	g.captureChosen = p.cfg.captureChosen
-	g.ix.sourceLimit.Store(int32(p.cfg.sourceLimit))
+	g.captureChosen = !p.cfg.rescoreCopies
+	g.insertSources = p.cfg.insertSources
+	g.ix.sourceLimit.Store(int32(max(p.cfg.querySources, 0)))
 	// The log of its lists, if it opened from it: what the repair below
 	// changes, if anything is left to repair, is logged (grow_edgelog.go).
 	if err := g.elogOpen(); err != nil {

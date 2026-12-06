@@ -477,6 +477,12 @@ type fetchedSearch struct {
 	// index: the search of an insert for its edges has its own
 	// (efConstruction), next to the queries.
 	ef int
+	// sources, when not zero, is the most sources of a loaded posting of this
+	// search in place of the one of the queries of the index
+	// (Index.sourceLimit), and none when negative: the search of an insert
+	// for its edges has its own (growIndex.insertSources), next to the
+	// queries.
+	sources int
 	// record, when set, is called once the search has loaded its last
 	// posting, with the postings it loaded, which are only valid during the
 	// call: whoever heals by what the queries load takes them from there
@@ -536,6 +542,9 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	}
 	search := st.newPostingSearch(sc, query, stop, margin, stats.Work)
 	search.sourceLimit = int(ix.sourceLimit.Load())
+	if f.sources != 0 {
+		search.sourceLimit = max(f.sources, 0)
+	}
 	var visiting *diskPosting
 	blocks := 2
 	switch {

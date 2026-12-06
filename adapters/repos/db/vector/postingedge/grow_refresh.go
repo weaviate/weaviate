@@ -189,7 +189,7 @@ func (g *growIndex) planRefresh(ctx context.Context, plan *growPlan, docID uint6
 
 	search := g.searcher()
 	search.loaded = plan.keep
-	search.ef = g.insertEF
+	search.ef, search.sources = g.insertEF, g.insertSources
 	plan.searched = diskSearchStats{}
 	plan.neighbors, plan.dists, err = search.run(context.WithValue(ctx, growPlanKey{}, plan), vector, g.meta.Neighbors+1,
 		plan.entry, &plan.searched)
