@@ -70,6 +70,7 @@ func (p *Persistent) refreshStep(ctx context.Context) (bool, error) {
 	pass := p.refreshing
 	docID, found := pass.nextStale()
 	if found {
+		p.at("a step of the refresh that reads")
 		err = g.planRefresh(ctx, plan, docID)
 	}
 	p.mu.RUnlock()

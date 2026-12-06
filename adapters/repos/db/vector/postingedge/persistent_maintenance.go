@@ -267,6 +267,7 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 			pass.abort()
 			return nil
 		}
+		p.at("a step of the layout")
 		done, err = pass.step(layoutStep)
 		p.mu.RUnlock()
 		if err != nil {
@@ -288,6 +289,7 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 		pass.abort()
 		return ctx.Err()
 	}
+	p.at("the end of the layout")
 	if err := pass.finish(); err != nil {
 		return err
 	}

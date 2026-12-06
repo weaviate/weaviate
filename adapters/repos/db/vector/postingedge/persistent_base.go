@@ -147,6 +147,7 @@ func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
 		p.mu.RUnlock()
 		return false, nil
 	}
+	p.at("a step of the drain that reads")
 	if len(p.aside) == 0 {
 		for id := range p.staged {
 			p.aside = append(p.aside, id)

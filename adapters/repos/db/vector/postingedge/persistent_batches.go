@@ -139,6 +139,7 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 	var err error
 	p.mu.RLock()
 	if err = p.usable(); err == nil {
+		p.at("the search of an insert")
 		g := p.g
 		for i, id := range ids {
 			plan := p.plans.Get().(*growPlan)

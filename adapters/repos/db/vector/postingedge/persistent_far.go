@@ -56,6 +56,7 @@ func (p *Persistent) rebuildFarSteps(ctx context.Context, steps, postings int) (
 			return true, nil
 		}
 		// It only reads: next to the searches.
+		p.at("a step of the far list")
 		read, err := p.g.farRebuildStep(postings)
 		p.mu.RUnlock()
 		if err != nil {
@@ -69,6 +70,7 @@ func (p *Persistent) rebuildFarSteps(ctx context.Context, steps, postings int) (
 		p.writeMu.Lock()
 		p.mu.Lock()
 		if !p.closed && p.failed == nil && p.g != nil && p.g.far != nil && p.g.far.rebuild != nil {
+			p.at("the end of the far list")
 			p.g.finishFarRebuild()
 			// Its file goes to disk with the next flush.
 			p.dirty = true

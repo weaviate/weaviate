@@ -298,6 +298,10 @@ type PersistentConfig struct {
 	// baseHook, in the tests, is called at every point of the build of the
 	// base and of what follows it, with what has just happened.
 	baseHook func(point string) error
+	// testPoint, in the tests, is called inside the stretches that hold a
+	// lock of the index, with where it is (Persistent.at): a test panics
+	// there. Nil but in the tests.
+	testPoint func(point string)
 }
 
 func (c *PersistentConfig) validate() error {
@@ -628,6 +632,14 @@ func (p *Persistent) Type() common.IndexType {
 	return common.IndexTypePostingEdge
 }
 
+// at calls the test point of the config, if there is one
+// (PersistentConfig.testPoint).
+func (p *Persistent) at(point string) {
+	if p.cfg.testPoint != nil {
+		p.cfg.testPoint(point)
+	}
+}
+
 // usable tells why the index takes no call, if it does not.
 func (p *Persistent) usable() error {
 	if p.closed {
@@ -741,6 +753,7 @@ func (p *Persistent) admit(ids []uint64, vectors [][]float32) (based bool, err e
 	}
 	if last := slices.Max(ids); last >= uint64(p.g.meta.Keys) {
 		p.mu.Lock()
+		p.at("widen the tables")
 		err := p.g.extend(keysFor(last))
 		p.mu.Unlock()
 		if err != nil {
@@ -832,6 +845,7 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	}
 	if id >= uint64(g.meta.Keys) {
 		p.mu.Lock()
+		p.at("widen the tables")
 		err := g.extend(keysFor(id))
 		p.mu.Unlock()
 		if err != nil {
@@ -848,6 +862,7 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	plan := g.own
 	plan.work = nil
 	p.mu.RLock()
+	p.at("the search of a single insert")
 	err := g.plan(ctx, plan, id, vector)
 	p.mu.RUnlock()
 	if err != nil {
@@ -858,6 +873,7 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	// left halfway because whoever asked stopped waiting.
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.at("the writes of a single insert")
 	if err := g.apply(context.WithoutCancel(ctx), plan); err != nil {
 		p.failed = err
 		return err
@@ -874,6 +890,7 @@ func (p *Persistent) stage(ctx context.Context, id uint64, vector []float32) err
 		putFloat32(raw[4*i:], x)
 	}
 	p.mu.Lock()
+	p.at("keep a vector aside")
 	if err := p.staging.Put(growDocKey(id), raw); err != nil {
 		p.mu.Unlock()
 		return errors.Wrap(err, "keep the vector aside")
@@ -934,6 +951,7 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		p.mu.Unlock()
 		return nil
 	}
+	p.at("read the vectors aside")
 	ids, vectors, err := p.readStaged()
 	if err == nil && len(ids) != len(p.staged) {
 		err = errors.Errorf("%d vectors kept aside in the store, %d counted", len(ids), len(p.staged))
@@ -1291,6 +1309,7 @@ func (p *Persistent) ContainsDoc(docID uint64) bool {
 
 func (p *Persistent) Iterate(fn func(docID uint64) bool) {
 	p.mu.RLock()
+	p.at("list the doc ids")
 	ids := make([]uint64, 0, len(p.staged))
 	for id := range p.staged {
 		ids = append(ids, id)

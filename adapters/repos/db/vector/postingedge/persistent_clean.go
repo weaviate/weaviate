@@ -68,6 +68,7 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 	done := false
 	if pass.gathers() {
 		// It only reads: next to the searches.
+		p.at("a step of the cleanup that reads")
 		done, err = pass.step(ctx, cleanGatherStep)
 		p.mu.RUnlock()
 		if err != nil {
@@ -76,6 +77,7 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 	} else {
 		p.mu.RUnlock()
 		p.mu.Lock()
+		p.at("a step of the cleanup that writes")
 		// What it writes of a posting is not left halfway because whoever
 		// asked stopped waiting.
 		done, err = pass.step(context.WithoutCancel(ctx), 1)
