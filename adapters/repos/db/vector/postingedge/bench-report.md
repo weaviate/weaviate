@@ -4945,6 +4945,32 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-h/`: como `t10-g`. En `testdat
 - **Calculo de 30 a 40 min la de dbpedia y de 35 a 45 min la de wiki-dpr:** acabarían entre las 17:45 y las 18:05.
 - **Mientras corren** no se compila ni se cronometra nada más.
 
+### Órdenes del usuario (hacia las 16:42; anotadas a las 16:45, con la sesión de dbpedia en marcha)
+
+1. «En la tabla única, añade a 10M la corrida construida con 64 (t10-g) junto a t10-h: carga, CPU por vector, QPS a 0,95 y 0,99, y el recall por ef de 20 a 160 de las dos frente a las cinco tiradas. Con eso decido entre 32 y 64 al construir.»
+2. «La búsqueda que esperó 266,8 ms durante el cambio a filas en t10-h: cuando haya hueco, mira qué la retuvo. Si el giro sujeta el índice más tiempo con el registro que con el volcado de antes, dímelo.»
+
+### El giro del cambio a filas sujeta el índice más tiempo con el registro que con el volcado de antes (punto 2; escrito a las 16:45, leyendo el código y los informes, sin correr nada)
+
+**Sí.** El giro es el único tramo del cambio en que el índice queda tomado para escribir y las búsquedas esperan. Lo que dura, en todas las corridas que cambian a filas:
+
+| | corridas | lo que vuelca el cambio | el giro |
+|---|---|---|---|
+| con el volcado de antes, 1M (dbpedia) | `m1m-switch` y `m1m-switch2` | nada, ya volcado | 0.33 y 0.35 ms |
+| con el volcado de antes, 10M | `t10-a2` y `t10-a4` | nada, ya volcado | 0.86 y 0.75 ms |
+| con el registro, 100 000 | `smoke100k-g` y `smoke100k-h` | 9.3 MB | 0.81 y 0.82 ms |
+| con el registro, 1M (wiki-dpr) | las siete de esta mañana | 104 MB | de 1.90 a 5.28 ms |
+| con el registro, 10M | `t10-e`, `t10-g` y `t10-h` | 1 119–1 120 MB | **28.09, 79.22 y 239.21 ms** |
+
+- **La búsqueda más larga de la sonda es el giro más su propia búsqueda:** 47.0, 90.2 y 266.8 ms en las tres de 10M.
+- **Con el registro el giro crece con el tamaño del índice;** con el volcado de antes no pasa de 1 ms.
+
+**Qué lo retiene** (leído en `persistent_switch.go`, `grow_switch.go` y `grow_edgelog.go`): con el índice tomado para escribir, `becomeRows` cierra el fichero del registro, escribe el meta (`sync`) y **borra los ficheros del registro y de su punto de control** (`elogForget`: lista el directorio y borra cada `edges-*`). A 10M son 977 MB en `t10-e` (el punto de control de 954 MB y 23 MB de registro), 1 232 MB en `t10-g` y 1 239 MB en `t10-h`. Con el volcado de antes no hay nada que cerrar ni que borrar en el giro.
+
+**Lo que no está medido:** no he cronometrado el giro por pasos, así que no separo el cierre, el `sync` y el borrado. Que crezca con el tamaño (0.8 ms, 2–5 ms y 28–239 ms) cuadra con el borrado; que tres corridas con casi los mismos bytes den 28, 79 y 239 ms dice que hay algo más (el disco acaba de recibir los 1.1 GB del volcado final), y no lo he separado.
+
+**Lo que propongo** (*mío*): borrar los ficheros después del giro, con el índice ya suelto. El meta ya dice que el registro acabó antes de que sus ficheros se vayan, y el cambio sigue teniendo los cerrojos de las escrituras hasta el final. Con un test en el que una búsqueda corre mientras se borran. Lo hago en la rama candidata cuando no corra nada cronometrado.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
