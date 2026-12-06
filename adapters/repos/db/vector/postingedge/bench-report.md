@@ -3828,7 +3828,7 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 | `TestPersistentFarVectorsFindThemselves` | 10.7 | m2 |
 | `TestGrowFlatSearch` | 8.6 | integration |
 
-- **No veo por qué son en serie:** cada uno abre su índice en un directorio temporal propio, y ninguno cambia variables del paquete ni del entorno (no hay `Setenv` en los tests). Les falta la llamada a `t.Parallel()`. La ronda de reducción del 26 de noviembre fue sobre m2, que entonces pasaba el trabajo en 216 s; los tests de vectores lejanos de m2 son del 1 de diciembre, posteriores a ella, y los de filtros de integration, del 23 de noviembre.
+- **No veo por qué son en serie:** cada uno abre su índice en un directorio temporal propio, y ninguno cambia variables del paquete ni del entorno (no hay `Setenv` en los tests). Les falta la llamada a `t.Parallel()`. ***Corregido el domingo a las 05:35: es falso para cuatro de ellos,** que cambian una variable del paquete y dicen en su comentario que por eso no son paralelos. La medida y la propuesta corregida, más abajo («El paquete con las opciones del CI, medido»).* La ronda de reducción del 26 de noviembre fue sobre m2, que entonces pasaba el trabajo en 216 s; los tests de vectores lejanos de m2 son del 1 de diciembre, posteriores a ella, y los de filtros de integration, del 23 de noviembre.
 
 **La propuesta:**
 1. **Hacer paralelos los tests en serie,** en la rama donde nace cada uno (7 en m2, 12 más en integration, 11 más en backup y 2 más en none-direct), comprobando con `-race` que ninguno comparte estado. No cambia lo que prueban ni su tamaño.
@@ -3986,6 +3986,53 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-e/`: el informe y `result.json
 - **Sin el muestreador de ficheros:** el reparto de lo escrito ya está con `t10-e`.
 - **Por qué no salió al acabar `t10-e`** (*mío*): en el hueco corrió la medida del paquete con las opciones del CI (punto 6), que es una medida de tiempo y no puede coincidir con una corrida. Calculé 20 minutos y fueron 46 (de 04:47 a 05:33): con cobertura el paquete tarda 4.4 veces más. Su resultado va en la sección siguiente, que escribo con `t10-f` en marcha.
 - **Mientras corre** no se compila nada.
+
+### El paquete con las opciones del CI, medido (punto 6; de 04:47 a 05:33; escrito a las 05:35, con `t10-f` en marcha)
+
+**Qué corrió:** el paquete de none-direct (`76bd86459e`), solo en la máquina, con las opciones de `test/run.sh` (`go test -race -coverprofile=… -covermode=atomic -count 1`) y el límite del paquete subido a 30 minutos, para medir el tiempo entero. Tres pasadas: tal cual; con los 21 tests en serie hechos paralelos (la copia sin commit); y esa copia sin cobertura. Mientras corría leí resultados de `t10-e` y escribí su sección; no compilé ni corrí nada más.
+
+**Tal cual:**
+
+| | sin cobertura (la verificación de la noche) | con las opciones del CI | |
+|---|---:|---:|---|
+| el paquete | 346.3 s | **1 529.8 s** | 4.4 veces |
+| sus 21 tests en serie | 279.5 s | **1 035.9 s** | 3.7 veces |
+| el test paralelo más largo | 50.1 s | 443.3 s | 8.8 veces |
+
+- **Con las opciones del CI el paquete no cabe en 10 minutos ni en mi máquina sola:** a los 600 s sigue en la pasada en serie, que es donde lo corta el CI.
+- **La cobertura no pesa igual en todos los tests:**
+
+| test | sin cobertura | con cobertura | veces | |
+|---|---:|---:|---:|---|
+| `TestSearchOfAFarQueryLoadsAtMostTheLimit` | 50.1 s | 443.3 s | 8.8 | paralelo |
+| `TestSearchOfAFarVectorFindsItself` | 44.9 s | 374.5 s | 8.3 | en serie |
+| `TestPersistentFilteredSearch` | 63.7 s | 213.5 s | 3.4 | en serie |
+| `TestPersistentFlatSearchTwins` | 31.4 s | 74.7 s | 2.4 | en serie |
+| `TestPersistentNoneFlatCutoff` | 30.5 s | 71.3 s | 2.3 | en serie |
+| `TestPersistentNoneFlatCutoffDefault` | 30.6 s | 71.2 s | 2.3 | en serie |
+| `TestFarListOfABatch` | 1.9 s | 59.9 s | 31.4 | paralelo |
+| `TestGrowFilteredSearchEqualsMemory` | 16.6 s | 59.0 s | 3.6 | en serie |
+| `TestGrowFlatSearch` | 8.6 s | 48.1 s | 5.6 | en serie |
+
+- **Los dos tests de búsqueda de vectores lejanos son 818 s de los 1 530.** Son los de 20 000 vectores de 1 536 dimensiones. *Mío,* sin medir: la cobertura atómica pone un contador compartido en cada bloque de código, y esos tests pasan casi todo su tiempo en bucles del paquete, con todos los núcleos escribiendo en los mismos contadores.
+
+**Los 21 en paralelo: no vale tal cual, y corrige lo que escribí a la 01:30.**
+- **El paquete falla,** con 71 tests rotos y el detector de carreras señalando una variable del paquete.
+- **Cuatro de los 21 cambian una variable del paquete mientras corren:** `searchLoadLimit`, el límite de cargas de una búsqueda (`search.go`), que es una función guardada en una variable. `checkFar` (`far_test.go`), que usan los tres tests `TestPersistentFar…`, la pone a cero cargas mientras comprueba; `TestSearchOfAFarVectorFindsItself` la cambia en cada caso. En paralelo, las búsquedas de los demás tests ven ese límite.
+- **Por eso están en serie, y lo dice su comentario** («Not parallel: it lifts the limit of loads»). Escribí «no veo por qué son en serie … ninguno cambia variables del paquete»: **es falso para esos cuatro.** Busqué `Setenv` y no leí los comentarios de los tests; y propuse el cambio sin haber corrido la copia paralela, que es lo que hacía esta medida.
+- **No es un defecto del producto ni de los tests como están:** en serie nadie más busca mientras la variable está cambiada, y el paquete pasa con `-race` en las cuatro ramas.
+- **Los tiempos de las dos pasadas paralelas no valen como medida:** con el límite a cero, los tests rotos no hacen el trabajo que deben (1 078.1 s con cobertura y 120.8 s sin ella, las dos con fallos).
+
+**Lo que sí dice la medida, y cómo queda la propuesta:**
+1. **Hacerlos paralelos no basta, ni aunque se pudiera con todos.** Los cuatro que cambian la variable son 455.4 s en serie con cobertura, y la fase paralela no baja de los 443.3 s de su test más largo. Aunque los otros 17 (580.4 s) pasaran a paralelo sin coste, quedarían unos 900 s en mi máquina.
+2. **Lo primero es reducir los dos tests de búsqueda de vectores lejanos** (818 s): menos vectores o menos dimensiones, comprobando que siguen fallando sin su arreglo.
+3. **Después, la familia de filtros y de búsqueda plana:** sus seis tests en serie son 537.8 s con cobertura.
+4. **Y entonces el paralelo,** para los 17 que no tocan la variable. Para los otros cuatro, el límite de cargas tendría que ser del índice (un campo de su configuración) y no del paquete: es un cambio pequeño de código de producto, en m2.
+5. **Cuánto hay que bajar** (*mío*): con el factor de noviembre (el CI tarda unas 2.6 veces lo que mi máquina con esas opciones; no lo he vuelto a medir), el paquete tendría que tardar aquí menos de 230 s con cobertura. Hoy tarda 1 530: **es bajar casi siete veces, no un retoque.**
+
+**No lo he hecho:** la orden pedía la propuesta, y cada paso cambia tests de ramas de PR, con su verificación. Lo que retiro es el paso 1 de la propuesta de la 01:30 tal como estaba.
+
+Lo que dejó, en `testdata/bench/ci-package-time/20261206/`: el resumen de las tres pasadas, el guion y el diff de la copia paralela (que no se debe aplicar tal cual). Los tiempos de cada test, en `pe-work/scratch/citime-out/`, fuera del repositorio.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 

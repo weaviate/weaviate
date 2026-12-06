@@ -1,0 +1,40 @@
+== asis 2026-12-06 04:47:29 76bd86459e Merge feat/posting-edge-integration into feat/pos
+0
+asis: exit 0 05:13:12
+  the package: pass 1529.8 s; 236 tests, failed: none
+  not parallel: 21 tests, 1035.9 s; parallel: 215 tests, the longest 443.3 s, their sum 972.5 s
+    TestSearchOfAFarQueryLoadsAtMostTheLimit                      443.3 s 
+    TestSearchOfAFarVectorFindsItself                             374.5 s (not parallel)
+    TestPersistentFilteredSearch                                  213.5 s (not parallel)
+    TestPersistentFlatSearchTwins                                  74.7 s (not parallel)
+    TestPersistentNoneFlatCutoff                                   71.3 s (not parallel)
+    TestPersistentNoneFlatCutoffDefault                            71.2 s (not parallel)
+    TestFarListOfABatch                                            59.9 s 
+    TestGrowFilteredSearchEqualsMemory                             59.0 s (not parallel)
+== parallel 2026-12-06 05:13:12 76bd86459e Merge feat/posting-edge-integration into feat/pos
+10
+parallel: exit 1 05:31:20
+  the package: fail 1078.1 s; 236 tests, failed: TestGrowFlatSearch, TestGrowFilteredSearchEqualsMemory, TestWarmSegmentIndexes, TestFarListOfABatch, TestWhySample, TestStreamEdgeRecallAtInsert, TestPersistentFarVectorsAfterACrash, TestStreamInserts, TestPersistentDeletes, TestPersistentRestarts, TestSearchFromEntryPostings, TestPersistentGrowsFromEmpty, TestPersistentAStepWhoseEndPanics, TestPersistentFarListMadeAgainInTheBackground, TestPersistentCentroidGraphReturnsARetiredPosting, TestPersistentAWriteThatPanics, TestPersistentTakesAReplayedBatch, TestLoadScansPostingCodesAndRanksWithSidecarCodes, TestPersistentFarVectorsFindThemselves, TestPersistentSearchesReadAsTheirCallerAllows, TestGrowBatchOfOneEqualsMemory, TestPersistentNoneFlatCutoff, TestStreamCheckCoverage, TestPersistentLaysOutOnlyWithRoomOnTheDisk, TestPersistentLaysOutOnceTheIngestEnds, TestHaloPostings, TestGrowBatchPlansDoNotDependOnSearchers, TestPersistentNoneFlatCutoffDefault, TestGrowRefreshEqualsMemory, TestPersistentMaintenanceNextToEverything, TestGrowPendingStaysUnderItsBudget, TestGrowOpensWhatASyncLeft, TestGrowSlotsAndPendingEqualMemory, TestGrowOpensWhatACrashLeft, TestGrowHaloThroughBatches, TestGrowHaloEntries, TestGrowEdgesBlock, TestGrowHaloIsWrittenWholeAgain, TestGrowSearchTimesItsRows, TestGrowConsolidatedEqualsMemory, TestGrowCoverageCatches, TestScanCodes, TestPersistentCleanStops, TestGrowReorganized, TestPersistentFlatSearchTwins, TestQueryVectorDistancerIsExact, TestPersistentBatchesTheInsertsOfItsCallers, TestPersistentCentroidsFollowTheLivePostings, TestUpdateUserConfig, TestGrowCleanEqualsMemory, TestSearchIsExactWhenEverythingIsLoadedAndRescored, TestPersistentAddsFromSeveralCallers, TestGrowBatchCoverage, TestPersistentInterruptedBase, TestDeleteSubstitutes, TestDeleteSearchIsPhysicalRemoval, TestDeleteSources, TestDeleteChurn, TestBuildEdgesMatchesTheExactNeighborsUnderFullCoverage, TestGrowInsertsEqualMemory, TestDeleteCleanup, TestGrowCleanMerges, TestPersistentOpen
+  not parallel: 0 tests, 0.0 s; parallel: 236 tests, the longest 1013.9 s, their sum 7720.6 s
+    TestPersistentFilteredSearch                                 1013.9 s 
+    TestSearchOfAFarVectorFindsItself                             973.3 s 
+    TestSearchOfAFarQueryLoadsAtMostTheLimit                      920.7 s 
+    TestGrowRowCount                                              746.7 s 
+    TestPersistentFlatSearchTwins                                 650.5 s 
+    TestPersistentNoneFlatCutoffDefault                           616.8 s 
+    TestPersistentNoneFlatCutoff                                  614.6 s 
+    TestPersistentFarListMadeAgainInTheBackground                 330.2 s 
+== parallel-nocover 2026-12-06 05:31:21 76bd86459e Merge feat/posting-edge-integration into feat/pos
+10
+parallel-nocover: exit 1 05:33:32
+  the package: fail 120.8 s; 236 tests, failed: TestGrowFlatSearch, TestGrowFilteredSearchEqualsMemory, TestPersistentFarVectorsFindThemselves, TestPersistentSearchWithinBudget, TestPersistentBuckets, TestPersistentUserConfig, TestPersistentFarVectorsAfterACrash, TestPersistentSparseDocIDs, TestPersistentSearchesNextToWrites, TestScanCodes, TestUpdateUserConfig, TestQueryVectorDistancerIsExact, TestHaloPostings, TestGrowSearchTimesItsRows, TestGrowRefreshEqualsMemory, TestPersistentDeletes, TestGrowPendingStaysUnderItsBudget, TestGrowOpensWhatASyncLeft, TestPersistentFarListMadeAgainInTheBackground, TestPersistentGrowsFromEmpty, TestPersistentRestarts, TestPersistentAStepWhoseEndPanics, TestGrowSlotsAndPendingEqualMemory, TestPersistentAWriteThatPanics, TestPersistentCentroidGraphReturnsARetiredPosting, TestGrowOpensWhatACrashLeft, TestPersistentTakesAReplayedBatch, TestGrowHaloIsWrittenWholeAgain, TestPersistentNoneFlatCutoff, TestGrowEdgesBlock, TestPersistentNoneFlatCutoffDefault, TestPersistentFlatSearchTwins, TestPersistentSearchesReadAsTheirCallerAllows, TestGrowHaloThroughBatches, TestGrowConsolidatedEqualsMemory, TestPersistentLaysOutOnceTheIngestEnds, TestPersistentCentroidsFollowTheLivePostings, TestPersistentAddsFromSeveralCallers, TestPersistentBatchesTheInsertsOfItsCallers, TestPersistentLaysOutOnlyWithRoomOnTheDisk, TestGrowHaloEntries, TestBuildEdgesMatchesTheExactNeighborsUnderFullCoverage, TestStreamEdgeRecallAtInsert, TestPersistentCleanStops, TestStreamCheckCoverage, TestStreamInserts, TestDeleteSearchIsPhysicalRemoval, TestDeleteCleanup, TestSearchFromEntryPostings, TestWhySample, TestLoadScansPostingCodesAndRanksWithSidecarCodes, TestDeleteSubstitutes, TestDeleteSources, TestGrowCoverageCatches, TestPersistentMaintenanceNextToEverything, TestGrowReorganized, TestSearchOfAFarQueryLoadsAtMostTheLimit, TestGrowCleanMerges, TestGrowBatchCoverage, TestGrowBatchPlansDoNotDependOnSearchers, TestGrowBatchOfOneEqualsMemory, TestSearchIsExactWhenEverythin
+  not parallel: 0 tests, 0.0 s; parallel: 236 tests, the longest 110.5 s, their sum 722.3 s
+    TestPersistentFilteredSearch                                  110.5 s 
+    TestGrowRowCount                                               90.3 s 
+    TestSearchOfAFarVectorFindsItself                              70.3 s 
+    TestSearchOfAFarQueryLoadsAtMostTheLimit                       68.7 s 
+    TestPersistentFlatSearchTwins                                  58.2 s 
+    TestPersistentNoneFlatCutoffDefault                            57.4 s 
+    TestPersistentNoneFlatCutoff                                   54.8 s 
+    TestPersistentFarListMadeAgainInTheBackground                  20.4 s 
+== done 05:33:32
