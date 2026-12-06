@@ -1,0 +1,30 @@
+== go tool pprof -top -sample_index=inuse_space, the heap profile at the highest footprint sampled (memsplit-peak.pprof)
+File: postingedge-mem10m-4add518085-a3.test
+Type: inuse_space
+Time: 2026-12-06 04:16:54 CET
+Showing nodes accounting for 4054.68MB, 98.17% of 4130.10MB total
+Dropped 141 nodes (cum <= 20.65MB)
+Showing top 22 nodes out of 68
+      flat  flat%   sum%        cum   cum%
+ 2438.94MB 59.05% 59.05%  2438.94MB 59.05%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memBlock).room (inline)
+  929.78MB 22.51% 81.56%   977.90MB 23.68%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.openGrowIndex
+  329.46MB  7.98% 89.54%   329.46MB  7.98%  slices.Clone[go.shape.[]float32,go.shape.float32] (inline)
+   76.30MB  1.85% 91.39%    76.30MB  1.85%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.nightOrder
+   67.63MB  1.64% 93.03%    76.46MB  1.85%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow.func3.1.2
+   48.12MB  1.17% 94.19%    48.12MB  1.17%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growLayout).room
+   48.12MB  1.17% 95.36%    48.12MB  1.17%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memEdges).grow
+   38.15MB  0.92% 96.28%  1097.36MB 26.57%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.TestHeal1MGrow
+   38.01MB  0.92% 97.20%    38.01MB  0.92%  github.com/bits-and-blooms/bitset.New
+   27.02MB  0.65% 97.86%    27.02MB  0.65%  github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers.NewRQCode (inline)
+    4.54MB  0.11% 97.97%      334MB  8.09%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).readVector
+    3.50MB 0.085% 98.05%   249.20MB  6.03%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*memEdges).splitMembers
+    3.50MB 0.085% 98.13%    34.92MB  0.85%  github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw.(*hnsw).AddBatch
+    1.61MB 0.039% 98.17%   290.06MB  7.02%  github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge.(*growIndex).split
+         0     0% 98.17%    38.01MB  0.92%  github.com/bits-and-blooms/bloom/v3.New
+         0     0% 98.17%    38.01MB  0.92%  github.com/bits-and-blooms/bloom/v3.NewWithEstimates
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOnceAbortable
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOrCleanup
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).compactOrCleanup.func1
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*SegmentGroup).preinitializeNewSegment
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).computeAndStoreBloomFilter
+         0     0% 98.17%    38.01MB  0.92%  github.com/weaviate/weaviate/adapters/repos/db/lsmkv.(*segment).initBloomFilter

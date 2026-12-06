@@ -1,0 +1,62 @@
+the timed inserts start 3.0 s before the first sample; the last insert 468.3 s after it
+
+-- by class as countwrites.py classed them (the series): files and GB grown, at the last insert and at the end
+  centroid-graph-log         3     0.006 |       5     0.006
+  edge-checkpoint           10     0.144 |      10     0.144
+  edge-log                  10     0.133 |      10     0.134
+  journal                    1     0.435 |       1     0.440
+  other                   3512     0.058 |    3548     0.058
+  slots                      4     0.020 |       4     0.020
+  store-compacted           13     1.046 |      15     1.222
+  store-flushed             59     1.597 |      63     1.641
+  store-other               72     0.014 |      78     0.018
+  store-wal                 43     0.785 |      43     0.791
+  vectors                    4    11.245 |       4    11.301
+  all                             15.481 |            15.775
+
+-- the store by bucket, its segments classed by level: files and GB, first seen before the last insert | after it
+  postingedge_map_main                           flushed from a memtable (l0)        8    0.116 |      1    0.008
+  postingedge_map_main                           other (bloom, counts)              14    0.009 |      2    0.002
+  postingedge_map_main                           output of a compaction (l1+)        6    0.184 |      1    0.057
+  postingedge_map_main                           write-ahead log                     8    0.075 |      0    0.000
+  postingedge_postings_main                      flushed from a memtable (l0)       16    0.465 |      1    0.028
+  postingedge_postings_main                      other (bloom, counts)              31    0.000 |      1    0.000
+  postingedge_postings_main                      output of a compaction (l1+)       15    1.432 |      0    0.000
+  postingedge_postings_main                      write-ahead log                    16    0.554 |      0    0.000
+  postingedge_routing_main                       flushed from a memtable (l0)        8    0.120 |      1    0.008
+  postingedge_routing_main                       other (bloom, counts)              14    0.005 |      2    0.002
+  postingedge_routing_main                       output of a compaction (l1+)        6    0.239 |      1    0.120
+  postingedge_routing_main                       write-ahead log                     8    0.097 |      0    0.000
+  postingedge_staging_main                       flushed from a memtable (l0)        2    0.056 |      0    0.000
+  postingedge_staging_main                       other (bloom, counts)               2    0.000 |      0    0.000
+  postingedge_staging_main                       write-ahead log                     3    0.051 |      0    0.000
+  vectors_compressed_postingedge_centroids_main  flushed from a memtable (l0)        7    0.013 |      1    0.001
+  vectors_compressed_postingedge_centroids_main  other (bloom, counts)              11    0.000 |      1    0.000
+  vectors_compressed_postingedge_centroids_main  output of a compaction (l1+)        4    0.019 |      0    0.000
+  vectors_compressed_postingedge_centroids_main  write-ahead log                     8    0.013 |      0    0.000
+
+  postingedge_map_main                           all                                      0.384 |           0.067
+  postingedge_postings_main                      all                                      2.451 |           0.028
+  postingedge_routing_main                       all                                      0.461 |           0.129
+  postingedge_staging_main                       all                                      0.107 |           0.000
+  vectors_compressed_postingedge_centroids_main  all                                      0.044 |           0.001
+
+  every bucket                                   flushed from a memtable (l0)             0.769 |           0.045    22.3 % of the load's
+  every bucket                                   other (bloom, counts)                    0.014 |           0.004     0.4 % of the load's
+  every bucket                                   output of a compaction (l1+)             1.873 |           0.177    54.3 % of the load's
+  every bucket                                   write-ahead log                          0.791 |           0.000    22.9 % of the load's
+  every bucket                                   all                                      3.447
+
+-- the segments of the load by level (files, GB)
+  postingedge_map_main                           l0        8    0.116
+  postingedge_map_main                           l1        4    0.103
+  postingedge_map_main                           l2        2    0.081
+  postingedge_postings_main                      l0       16    0.465
+  postingedge_postings_main                      l1       15    1.432
+  postingedge_routing_main                       l0        8    0.120
+  postingedge_routing_main                       l1        4    0.120
+  postingedge_routing_main                       l2        2    0.120
+  postingedge_staging_main                       l0        2    0.056
+  vectors_compressed_postingedge_centroids_main  l0        7    0.013
+  vectors_compressed_postingedge_centroids_main  l1        3    0.011
+  vectors_compressed_postingedge_centroids_main  l2        1    0.008

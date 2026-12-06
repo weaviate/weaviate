@@ -3758,6 +3758,29 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 - **Lo que no sabía:** un segmento que sale de una memtable ocupa el doble que el WAL de los mismos datos (1 087.5 frente a 554.3 MB en las filas de miembros). El índice entrega al almacén unos 0.29 GB de miembros nuevos (208 B de fila, 72 de código de ruta y 4 de mapa por vector) y el resto son las filas que reescriben los splits.
 - **Lo que no ve el muestreador:** un fichero creado y borrado entre dos muestras de 0.2 s, y lo que se escribe encima de un fichero que no crece. Por eso el diario va por su contador.
 
+**Corrección del domingo a las 05:34: el reparto entre segmentos de memtable y de compactación de arriba está mal.** El muestreador contaba como «de compactación» solo el segmento que veía nacer con su nombre temporal; una compactación que acaba entre dos muestras solo se ve con su nombre final, y la contaba como «de memtable». Lo vi al leer la corrida de 10M. Clasificado por el nivel que lleva el nombre del segmento (nivel 0, memtable; nivel 1 o más, compactación), con los mismos ficheros y los mismos totales:
+
+| | escribí | es |
+|---|---:|---:|
+| WAL | 0.791 GB, 22 % | 0.791 GB, 22 % |
+| segmentos que salen de una memtable | 1.641 GB, 45 % | **0.814 GB, 22 %** |
+| segmentos que escribe una compactación | 1.222 GB, 33 % | **2.050 GB, 56 %** |
+| filtros y metadatos | 0.018 GB | 0.018 GB |
+| el almacén, todo | 3.672 GB | 3.672 GB |
+
+| bucket | WAL | de memtable | de compactación | todo |
+|---|---:|---:|---:|---:|
+| filas de miembros (`postings`) | 554.3 MB | 493 MB | 1 432 MB | 2 479 MB |
+| códigos de ruta (`routing`) | 97.0 MB | 128 MB | 359 MB | 591 MB |
+| mapa de doc id a posting (`map`) | 75.5 MB | 124 MB | 241 MB | 451 MB |
+| vectores apartados antes de la base (`staging`) | 51.2 MB | 56 MB | 0 | 107 MB |
+| códigos de los centroides | 12.9 MB | 14 MB | 19 MB | 45 MB |
+
+- **Lo que cambia:** más de la mitad de lo que escribe el almacén a 1M son compactaciones, no segmentos de memtable. Frente a lo que esperaba, los segmentos de memtable quedan fuera por poco (0.814 GB frente a 0.5–0.7) y **las compactaciones, al doble del máximo** (2.050 GB frente a 0.6–1.0).
+- **Lo que retiro:** «un segmento que sale de una memtable ocupa el doble que el WAL de los mismos datos». Ocupa algo menos que su WAL (493 frente a 554 MB en las filas de miembros).
+- **Lo que no cambia:** las pasadas (5.218 GB), el WAL, el total del almacén y que dos tercios son de las filas de miembros.
+- La salida del lector por nivel, en el archivo de la corrida (`writes-read-by-level.txt`).
+
 **Qué dice de 10M** (*mío*): allí lo que queda sin atribuir es la mitad de lo escrito (47.7 de 95.2 GB) y crece con el tamaño. Con este reparto, lo que crece son las compactaciones de las filas de miembros. El muestreador puede ir al lado de `t10-e` sin tocar el arnés: solo lee nombres y tamaños; **lo pongo, con una muestra cada 2 s** (a 10M hay muchos más ficheros), y lo digo en la salida de la corrida.
 
 ### La opción A a 10M, la carga entera: salida (`t10-e`; anotado a las 01:28, antes de lanzarla)
@@ -3818,6 +3841,151 @@ La corrida pre-registrada arriba: la invocación exacta de `m1m-edgelog2`, el mi
 - **#14023 y #14013: solo falla `unit tests (adapters)`,** a los 20 min 45 s y 20 min 54 s, como por la mañana; el log sale cuando acabe la corrida entera (queda un trabajo). En #14023 falla además `protolint`, que es el límite de 20 000 líneas del diff («406 … the diff exceeded the maximum number of lines»), no un aviso del linter.
 - **`drop-vector-index (rolling-restart)` pasa en #14013** esta vez, como corresponde a un fallo de una vez de cada 49.
 - **#14041 (m2) sigue sin correr los tests,** por el conflicto con `main`.
+
+### La opción A a 10M, la carga entera (`t10-e`, de 01:29:03 a 04:43:28; escrito a las 05:34)
+
+**Acabó bien.** 10 000 000 vectores; **0 de 1 000 respuestas distintas al reabrir** desde el punto de control y el registro, y **0 ids y 0 distancias distintas tras el cambio a filas.** El índice se borró al acabar. Nadie tocó el teclado ni el ratón (388 muestras; la menor inactividad, 133 209 s).
+
+**Frente a lo pre-registrado** (17:47 del sábado), hasta el último insert:
+
+| | `t10-a4`, sin volcado de fondo | esperaba con el registro | `t10-e`, con el registro | |
+|---|---|---|---|---|
+| tiempo de carga | 10 795.6 s | 10 700–11 400 s | **10 670.4 s** | −1.2 %; fuera por abajo, por 30 s |
+| inserts por segundo | 925.4 | | 936.2 | +1.2 % |
+| CPU por vector | 6.25 ms | 6.2–6.5 ms | 6.25 ms | dentro |
+| escrito por el proceso | 95.2 GB, 9.5 KB por vector | 97–103 GB | **100.4 GB,** 10.0 KB por vector | dentro; +5.2 GB |
+| huella máxima en la carga | 9.18 GB | 9.2–9.7 GB | 9.64 GB | dentro; +0.46 GB |
+| cerrar en orden | 30.93 s, su único volcado | menos de 1 s | **0.004 s** | dentro |
+| reabrir (B) | 40.01 s | 8–20 s | **8.39 s** | dentro |
+| el cambio a filas | 0.003 s, ya volcado | 25–60 s | **34.07 s** | dentro |
+
+Lo demás de la carga:
+
+| | `t10-a4` | `t10-e` |
+|---|---|---|
+| leído por el proceso del disco | 439.1 GB | 370.3 GB |
+| escrito por todo el sistema (ioreg) | 168.4 GB | 166.8 GB |
+| diario del índice | 6.29 GB | 6.42 GB |
+| heap asentado, tras dos recolecciones | 3 808.2 MB | 3 808.9 MB |
+| cargas por insert | 66.26 | 66.16 |
+| µs por posting (reloj de las búsquedas) | 80.6 | 80.2 |
+| búsqueda por insert | 5.34 ms | 5.31 ms |
+| CPU de la búsqueda por posting (perfil por cubos) | 80.01 µs | 80.20 µs |
+
+**Con las reglas pre-registradas:**
+- **La carga queda a menos de un 5 % de la de `t10-a4`** (−1.2 %): **el registro no cuesta carga a 10M.** No leo el −1.2 % como ganancia: el registro no puede acelerar la carga, y entre las dos tiradas hay tramos que difieren más que eso sin nada que lo explique (abajo).
+- **El proceso no escribe más de 110 GB:** 100.4.
+- **Ninguna respuesta distinta al reabrir ni tras el cambio a filas:** la medida vale.
+
+**Lo que escribe el registro:**
+- **El registro de listas: 1.779 GB,** en 1 333 185 marcos (9 995 054 listas nuevas y 61 793 456 aristas inversas). Son **178 B por vector;** a 1M eran 137, y con ellos calculé 1.5 GB.
+- **Los puntos de control: 17, que suman 2.708 GB** (115 655 bloques y 28 724 886 listas entre todos). Escribirlos lleva 3.79 s en toda la carga, de ellos 1.67 s sujetando el índice. Esperaba de 10 a 14 con 2–5 GB: el número queda fuera y los bytes dentro. El último ocupa 954.2 MB.
+- **Entre los dos, 4.49 GB de los 5.2 GB que el proceso escribe de más** que `t10-a4`. El diario pone otros 0.13 GB. Los 0.6 GB que faltan no los he separado: es otra tirada de crecimiento.
+
+**El tiempo de cada millón de vectores** (contando los 10 000 de la base; el último tramo, hasta el último insert):
+
+| tramo | `t10-a4` | `t10-e` | |
+|---|---|---|---|
+| hasta 1M | 655 s | 656 s | +0.2 % |
+| 1M–2M | 847 s | 845 s | −0.2 % |
+| 2M–3M | 948 s | 952 s | +0.4 % |
+| 3M–4M | 1 010 s | 1 008 s | −0.2 % |
+| 4M–5M | 1 068 s | 1 067 s | −0.1 % |
+| 5M–6M | 1 143 s | 1 130 s | −1.1 % |
+| 6M–7M | 1 168 s | 1 171 s | +0.3 % |
+| 7M–8M | 1 234 s | 1 189 s | −3.6 % |
+| 8M–9M | 1 302 s | 1 227 s | −5.8 % |
+| 9M–10M | 1 421 s | 1 425 s | +0.3 % |
+
+- **Ocho de los diez tramos quedan a menos de un 1.1 %,** y la primera mitad dura lo mismo en las dos (4 528 s).
+- **7M–8M y 8M–9M van un 3.6 % y un 5.8 % más rápido con el registro.** *Mío:* no tengo causa. Nadie tocó la máquina en ninguna de las dos corridas, y el registro no puede dar esa ventaja. Lo cuento como lo que separa a dos tiradas, y es mayor que la diferencia de toda la carga.
+- **Corrección a la tabla de `t10-a4`:** allí puse 1 407 s en su último millón, contado hasta la última muestra. Hasta el último insert son 1 421 s, y con eso los diez tramos suman la carga.
+
+**Cerrar, reabrir y cambiar a filas:**
+- **Cerrar: 0.004 s.** No vuelca nada: las listas ya están en el registro. `t10-a4` tardaba 30.93 s, su único volcado.
+- **Reabrir hasta poder buscar: 8.39 s,** frente a 40.01 s.
+  - Cargar las listas lleva 1.42 s: lee 976.9 MB (el último punto de control, de 954.2 MB, y 22.6 MB de registro posterior), con 39 869 bloques y las 10 000 000 de listas. Ninguna se descarta y **ningún vector se repara.**
+  - Los otros 7.0 s son abrir el resto del índice, como antes (7.4 s en `t10-a4`).
+- **El cambio a filas: 34.07 s.** Ahora es él quien escribe todos los postings: 40 372, con 1 119.8 MB, en 34.04 s, de ellos 17.11 s sujetando el índice para leer.
+  - **Las búsquedas siguen mientras dura:** la sonda (un llamador, ef 160) hizo 6 665 consultas durante el cambio, con p50 3.61 ms y la más larga 47.0 ms. Antes del cambio, p50 3.87 ms y la más larga 25.4 ms.
+  - El heap baja de 3 800.5 a 1 216.0 MB.
+- **El volcado ya no se paga al cerrar; se paga en el cambio a filas, y solo si se pide.**
+
+**La calidad, asentado** (8 hilos, presupuesto 8), a ef fijo y contra las tiradas de 10M que hay:
+
+| | recall a ef 160 | cargas a ef 160 | 0.95 | 0.99 |
+|---|---|---|---|---|
+| `t10-a2`, el volcado de antes | 0.9917 | 87.64 | ef 27, 21.06 cargas | ef 128, 72.72 cargas |
+| `t10-b`, matar y seguir | 0.9913 | 87.07 | ef 26, 20.40 cargas | ef 143, 79.40 cargas |
+| `t10-a4`, sin volcado de fondo | 0.9921 | 87.39 | ef 26, 20.59 cargas | ef 112, 65.39 cargas |
+| `t10-e`, con el registro | 0.9919 | 86.98 | ef 24, 19.75 cargas | ef 123, 69.96 cargas |
+
+- **Cae dentro de las otras tres:** 0.9913–0.9921 a ef 160, y de 65.4 a 79.4 cargas a 0.99. **No veo que el registro cambie la calidad.**
+- **Consultas por segundo:** 3 965 a 0.95, 1 567 a 0.99 y 1 294 a ef 160. Tras el cambio a filas, 2 937, 995 y 796.
+
+**La huella:** el máximo de la carga sube 0.46 GB (9.64 frente a 9.18), y **no es memoria viva del registro.** El heap en uso en el perfil del máximo es el mismo, 4 130.1 MB frente a 4 222.8 MB, con el mismo reparto: los bloques de los postings 2 438.9 MB, lo que se reserva al abrir 929.8 MB y los vectores copiados por las búsquedas 329.5 MB. En el máximo del muestreo (9.52 GB a los 10 660 s) hay 4.51 GB vivos, 1.19 GB desde la última recolección y 3.80 GB de spans libres que el runtime aún no ha devuelto; en `t10-a4` eran 4.50, 4.41 y 0.25. *Mío:* es el mismo techo del recolector, el doble del heap vivo, visto en otro punto de su ciclo; el registro no lo sube.
+
+**El disco:** el índice llegó a 59.20 GiB a los 10 840 s, mientras el asentado ordenaba los vectores, y lo menos que quedó libre fueron 29.84 GiB. Al acabar ocupaba 36.20 GB.
+
+**Lo que calculé y lo que duró:** de 3.0 a 3.6 h; fueron 3 h 14 min.
+
+**Lo que no es comparable:** es otra tirada de crecimiento que `t10-a4`; el muestreador de ficheros corría al lado (una lista del directorio cada 2 s), que `t10-a4` no llevaba.
+
+#### Lo que escribe la carga de 10M, por clase de fichero (el muestreador, al lado de `t10-e`)
+
+**Todo lo que crecen los ficheros del índice hasta el último insert:**
+
+| | GB | B por vector | de la suma |
+|---|---:|---:|---:|
+| vectores exactos | 41.196 | 4 124 | 36.6 % |
+| — los que llegan, una vez | 30.689 | 3 072 | |
+| — las cuatro pasadas de disposición (3 420 876 vectores reescritos) | 10.509 | 1 052 | |
+| el almacén (lsmkv), todo | 59.749 | 5 981 | **53.1 %** |
+| — su WAL | 4.952 | 496 | |
+| — segmentos que salen de una memtable (nivel 0) | 5.722 | 573 | |
+| — **segmentos que escribe una compactación** (nivel 1 o más) | **48.619** | 4 867 | **43.2 %** |
+| — filtros y metadatos de segmento | 0.420 | 42 | |
+| diario del índice (su contador; el muestreador ve 0.502) | 6.423 | 643 | 5.7 % |
+| puntos de control del registro de listas | 2.708 | 271 | 2.4 % |
+| registro de listas | 1.779 | 178 | 1.6 % |
+| centroides, meta y tablas del índice | 0.313 | 31 | |
+| tablas de posiciones de los vectores | 0.250 | 25 | |
+| registro del grafo de centroides | 0.200 | 20 | |
+| **suma** | **112.62** | 11 273 | |
+| **escrito por el proceso según el sistema** | **100.37** | 10 047 | |
+
+- Las partes del almacén son de los ficheros que aparecen antes del último insert, con lo que crecen después; suman 59.71 GB, 0.04 menos que el total de la fila, que es exacto en ese instante.
+- **La suma es 12.2 GB mayor que lo que el sistema dice que el proceso escribió** (a 1M, 1.56 de 16.25). *Mío,* como a 1M: lo que crece un fichero que se borra antes de volcarse al disco no cuenta para el sistema; el WAL (4.95 GB), que se borra al volcar su memtable, y los segmentos de nivel 0, que una compactación borra enseguida, son los candidatos. No lo he separado.
+
+**El almacén por bucket** (GB):
+
+| bucket | WAL | de memtable | de compactación | todo | de compactación / de memtable |
+|---|---:|---:|---:|---:|---:|
+| filas de miembros (`postings`) | 3.163 | 3.025 | **32.126** | **38.330** | 10.6 |
+| códigos de ruta (`routing`) | 0.973 | 1.228 | 8.355 | 10.690 | 6.8 |
+| mapa de doc id a posting (`map`) | 0.750 | 1.400 | 7.740 | 10.160 | 5.5 |
+| códigos de los centroides | 0.066 | 0.068 | 0.398 | 0.533 | 5.9 |
+
+- **A 10M lo que más escribe la carga son las compactaciones del almacén: 48.6 GB, el 43 % de todo,** y dos tercios de ellas son de las filas de miembros. Las pasadas de disposición, que a 1M eran lo mayor, son aquí el 9 %.
+- **Lo que el índice entrega al almacén son 3.8 GB** (sus contadores: 1.12 GB de miembros nuevos, 1.63 GB de filas que reescriben los splits, 0.72 GB de códigos de ruta, 0.25 GB de centroides y 0.10 GB de mapa). El almacén escribe 59.7 GB con ellos: **15.7 veces.**
+- **Por nivel:** los códigos de ruta y el mapa pasan por ocho niveles, y cada nivel pesa cerca de lo que el nivel 0 (de 0.5 a 1.4 GB): cada byte se reescribe entre cinco y siete veces. Las filas de miembros solo llegan al nivel 3, pero sus niveles 1, 2 y 3 pesan 2.9, 4.2 y 3.5 veces el nivel 0. *Mío,* leído en el código y sin medir: lsmkv deja el nivel como está cuando hay un segmento más viejo del mismo nivel (`findCompactionCandidates`), así que el nivel del nombre no cuenta las veces que un dato se reescribe.
+- **Esto responde a lo que quedaba sin atribuir en `t10-a4`** (47.7 de sus 95.2 GB): es el almacén, y dentro de él, las compactaciones.
+- **Las filas de miembros no se leen durante la carga en RAM** (`splitRowReads`: 0 bytes): se escriben para poder reabrir. *Mío:* lo que se ahorraría escribiéndolas de otro modo no está medido, y no lo propongo aquí.
+
+**Una clasificación del muestreador que estaba mal, y que corrige lo que dije a 1M.** El muestreador contaba como «compactación» solo el segmento que veía nacer con su nombre temporal. Una compactación que acaba entre dos muestras solo se ve con su nombre final, y la contaba como segmento de memtable. Aquí, con una muestra cada 2 s, eso eran 27.6 GB mal puestos. **Las tablas de arriba clasifican por el nivel que lleva el nombre del segmento** (`readwrites10m.py`, en el archivo): nivel 0 es memtable; nivel 1 o más, compactación. La corrección de 1M va en su sección.
+
+Lo que dejó, en `testdata/bench/memedges/10m/t10-e/`: el informe y `result.json`, el muestreo (`memsplit.tsv`) con su lectura y el heap por sitio en el máximo, las tablas del muestreador (`writes.tsv` y su serie) con el muestreador, el lector por nivel y su salida (`writes-read.txt`), los registros y las cuentas del proceso. Sin perfiles.
+
+### La opción A a 10M, matar a los 5 000 000 y seguir: salida (`t10-f`; anotado a las 05:34, antes de lanzarla)
+
+- **Sale en cuanto suba esta nota,** con `run10m.sh t10-f kill postingedge-mem10m-4add518085-a3.test`, la invocación pre-registrada. La hora exacta la da `run.log`.
+- **El binario:** el mismo de `t10-e`.
+- **Su prueba a 100 000** pasó antes de `t10-e` (`smoke100k-f`): muerto a los 50 000, abre en 0.34 s con 0 vectores reparados.
+- **El disco:** 88 GiB libres, frente a los 79 que exige el guion.
+- **Calculo de 3.1 a 3.5 h:** el primer proceso, unos 4 530 s hasta el SIGKILL (la primera mitad de `t10-e`); abrir, de 4 a 12 s; el segundo, unos 6 150 s; y después el asentado, los puntos, reabrir y lo demás, unos 17 min en `t10-e`. Acabaría entre las 08:45 y las 09:10.
+- **Sin el muestreador de ficheros:** el reparto de lo escrito ya está con `t10-e`.
+- **Por qué no salió al acabar `t10-e`** (*mío*): en el hueco corrió la medida del paquete con las opciones del CI (punto 6), que es una medida de tiempo y no puede coincidir con una corrida. Calculé 20 minutos y fueron 46 (de 04:47 a 05:33): con cobertura el paquete tarda 4.4 veces más. Su resultado va en la sección siguiente, que escribo con `t10-f` en marcha.
+- **Mientras corre** no se compila nada.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 

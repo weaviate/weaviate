@@ -1,0 +1,79 @@
+the timed inserts start 6.9 s before the first sample; the last insert 10663.5 s after it
+
+-- by class as countwrites.py classed them (the series): files and GB grown, at the last insert and at the end
+  centroid-graph-log         4     0.200 |       6     0.215
+  edge-checkpoint           17     2.708 |      17     2.708
+  edge-log                  17     1.775 |      17     1.776
+  journal                    1     0.502 |       1     0.502
+  other                  14190     0.313 |   14204     0.313
+  slots                      5     0.250 |       6     0.300
+  store-compacted           62    21.014 |      64    22.854
+  store-flushed           1410    33.365 |    1455    37.274
+  store-other             1471     0.420 |    1518     0.465
+  store-wal                760     4.950 |     782     6.115
+  vectors                    5    41.196 |       6    71.930
+  all                            106.693 |           144.451
+
+-- the store by bucket, its segments classed by level: files and GB, first seen before the last insert | after it
+  postingedge_edgedists_main                     flushed from a memtable (l0)        0    0.000 |     10    0.992
+  postingedge_edgedists_main                     other (bloom, counts)               0    0.000 |     17    0.044
+  postingedge_edgedists_main                     output of a compaction (l1+)        0    0.000 |      7    1.898
+  postingedge_edgedists_main                     write-ahead log                     0    0.000 |      9    0.757
+  postingedge_map_main                           flushed from a memtable (l0)      162    1.400 |      2    0.007
+  postingedge_map_main                           other (bloom, counts)             327    0.269 |      3    0.001
+  postingedge_map_main                           output of a compaction (l1+)      165    7.740 |      1    0.014
+  postingedge_map_main                           write-ahead log                   169    0.750 |      1    0.000
+  postingedge_postings_main                      flushed from a memtable (l0)      242    3.025 |     10    0.459
+  postingedge_postings_main                      other (bloom, counts)             490    0.016 |     20    0.000
+  postingedge_postings_main                      output of a compaction (l1+)      249   32.126 |     10    2.395
+  postingedge_postings_main                      write-ahead log                   253    3.163 |      9    0.406
+  postingedge_routing_main                       flushed from a memtable (l0)      162    1.228 |      2    0.006
+  postingedge_routing_main                       other (bloom, counts)             327    0.134 |      3    0.000
+  postingedge_routing_main                       output of a compaction (l1+)      165    8.355 |      1    0.012
+  postingedge_routing_main                       write-ahead log                   169    0.973 |      1    0.000
+  vectors_compressed_postingedge_centroids_main  flushed from a memtable (l0)      162    0.068 |      3    0.000
+  vectors_compressed_postingedge_centroids_main  other (bloom, counts)             325    0.001 |      6    0.000
+  vectors_compressed_postingedge_centroids_main  output of a compaction (l1+)      163    0.398 |      3    0.004
+  vectors_compressed_postingedge_centroids_main  write-ahead log                   169    0.066 |      2    0.000
+
+  postingedge_edgedists_main                     all                                      0.000 |           3.691
+  postingedge_map_main                           all                                     10.160 |           0.021
+  postingedge_postings_main                      all                                     38.330 |           3.261
+  postingedge_routing_main                       all                                     10.690 |           0.019
+  vectors_compressed_postingedge_centroids_main  all                                      0.533 |           0.004
+
+  every bucket                                   flushed from a memtable (l0)             5.722 |           1.465     9.6 % of the load's
+  every bucket                                   other (bloom, counts)                    0.420 |           0.045     0.7 % of the load's
+  every bucket                                   output of a compaction (l1+)            48.619 |           4.322    81.4 % of the load's
+  every bucket                                   write-ahead log                          4.952 |           1.163     8.3 % of the load's
+  every bucket                                   all                                     59.712
+
+-- the segments of the load by level (files, GB)
+  postingedge_map_main                           l0      162    1.400
+  postingedge_map_main                           l1       84    1.441
+  postingedge_map_main                           l2       42    1.412
+  postingedge_map_main                           l3       21    1.362
+  postingedge_map_main                           l4       10    1.230
+  postingedge_map_main                           l5        5    1.105
+  postingedge_map_main                           l6        2    0.703
+  postingedge_map_main                           l7        1    0.486
+  postingedge_postings_main                      l0      242    3.025
+  postingedge_postings_main                      l1      178    8.741
+  postingedge_postings_main                      l2       59   12.775
+  postingedge_postings_main                      l3       12   10.610
+  postingedge_routing_main                       l0      162    1.228
+  postingedge_routing_main                       l1       84    1.278
+  postingedge_routing_main                       l2       42    1.278
+  postingedge_routing_main                       l3       21    1.278
+  postingedge_routing_main                       l4       10    1.232
+  postingedge_routing_main                       l5        5    1.232
+  postingedge_routing_main                       l6        2    1.028
+  postingedge_routing_main                       l7        1    1.028
+  vectors_compressed_postingedge_centroids_main  l0      162    0.068
+  vectors_compressed_postingedge_centroids_main  l1       84    0.071
+  vectors_compressed_postingedge_centroids_main  l2       41    0.070
+  vectors_compressed_postingedge_centroids_main  l3       20    0.066
+  vectors_compressed_postingedge_centroids_main  l4       10    0.063
+  vectors_compressed_postingedge_centroids_main  l5        5    0.059
+  vectors_compressed_postingedge_centroids_main  l6        2    0.040
+  vectors_compressed_postingedge_centroids_main  l7        1    0.028

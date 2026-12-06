@@ -1,0 +1,28 @@
+-- the highest footprint of the ingest (memsplit.tsv, a line every 10 s, 1067 lines)
+  at 10660 s, 9992400 vectors in: footprint 9.52 GB (lifetime peak 9.64 GB)
+  the Go runtime holds 9.68 GB (total 10.26 less released 0.58); outside it -0.17 GB
+    heap objects, live at the last collection                      4.51 GB  47.4 %
+    heap objects since it (new, or garbage not collected yet)      1.19 GB  12.5 %
+    heap free (spans the runtime keeps, not returned)              3.80 GB  39.9 %
+    heap unused (room in spans in use)                             0.07 GB   0.7 %
+    stacks of goroutines                                           0.01 GB   0.1 %
+    stacks of threads                                              0.00 GB   0.0 %
+    metadata of the runtime                                        0.10 GB   1.0 %
+    profiling buckets                                              0.00 GB   0.0 %
+    other of the runtime                                           0.01 GB   0.1 %
+  goal of the collector 9.02 GB; collections so far 1853
+  the last line, 10670 s, 9999600 vectors: footprint 9.52 GB, live 4.48 GB, objects 5.10 GB
+  heap profiles written: 17, the last at 10070 s with 9.52 GB of footprint (memsplit-peak.pprof)
+
+-- the growth by stretch (counters of the index; the time of the searches summed over 8 callers)
+  vectors                 seconds inserts/s  loads/ins  us/posting   search ms    rounds  search%  assign%   write%   peak GB   objs GB
+  0.04M-1.01M                 660    1472.6      48.01        73.4        3.52     11.75     64.9      1.2      0.5      3.86      3.77
+  1.01M-2.01M                 850    1173.2      58.30        76.2        4.44     14.33     65.2      1.1      0.4      4.46      4.33
+  2.01M-3.01M                 950    1054.8      62.81        77.8        4.89     15.45     64.4      1.1      0.4      5.14      4.85
+  3.01M-4.01M                1010     990.7      65.89        78.4        5.16     16.22     63.9      1.1      0.4      5.64      5.39
+  4.01M-5.00M                1060     936.9      67.91        79.4        5.39     16.73     63.1      1.1      0.3      6.66      5.98
+  5.00M-6.01M                1140     882.9      69.52        80.5        5.60     17.13     61.8      1.1      0.3      7.19      6.52
+  6.01M-7.01M                1170     855.0      71.11        81.3        5.78     17.53     61.8      1.1      0.3      7.73      7.19
+  7.01M-8.01M                1190     837.7      72.00        81.5        5.87     17.75     61.4      1.1      0.3      8.76      7.75
+  8.01M-9.00M                1220     816.5      72.89        81.8        5.97     17.97     60.9      1.2      0.3      9.05      8.30
+  9.00M-10.00M               1410     707.8      73.79        87.8        6.48     18.20     57.3      1.0      0.3      9.52      8.84
