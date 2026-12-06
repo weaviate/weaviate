@@ -28,6 +28,7 @@ import (
 // nearest there is. So in an index built in batch, and in an index on disk
 // in both ways of keeping its codes, searched through the index and flat.
 func TestFarVectorsOutOfAFilter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const k = 10
 

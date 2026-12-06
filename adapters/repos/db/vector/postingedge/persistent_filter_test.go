@@ -255,8 +255,10 @@ func TestPersistentFlatSearchTwins(t *testing.T) {
 // its own nearest, and finds what brute force does; and so once the index has
 // taken them all.
 func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
 		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			const base, total, k = persistentBase, persistentBase + 250, 10
 			steps := newBaseSteps()
@@ -341,6 +343,7 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 // and ef, as the user decided on 2026-11-23: it grows with ef past 507, and a
 // limit set by hand is kept.
 func TestFlatRescore(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		rescoreLimit int
