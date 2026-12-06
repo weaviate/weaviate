@@ -5537,6 +5537,52 @@ Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, 
 
 **Los linters sobre el árbol fusionado** (anotado a las 21:42): limpios los dos en el paquete. **Lo que no he hecho:** las otras tres ramas.
 
+### Los tests reducidos y la rama `m2` montada (punto 6 de las 14:15; escrito a las 22:22, con la verificación acabada y antes de subir la rama)
+
+**Lo que entrega el subagente** (rama local `local/m2-ci-time`, cuatro commits sobre `e1325fab8f`):
+
+1. **Los dos tests de lejanos comparten un índice más pequeño:** 8 000 vectores de 768 dimensiones más 40 lejanos, en postings de 4 (2 009 postings), construido con sonda 32; antes cada uno construía 20 000 × 1 536 en postings de 10. Todas las aserciones de antes, y un brazo nuevo: la búsqueda sin cargar nada más allá de los postings de entrada.
+2. **`TestFarListOfABatch` construye con sonda 32.**
+3. **Un cambio de producto:** el límite de cargas de una búsqueda pasa de variable global, que los tests cambiaban, a campo de su índice; una lectura atómica más por búsqueda. Con su test.
+4. **Los cuatro tests que cambiaban ese límite corren en paralelo.**
+
+- **Las dos variantes grandes no se borran:** quedan con la etiqueta de integración. *Mío, corrigiendo su plan:* la del límite de cargas muestra el fallo con el ancho de código por omisión (512 bits a 1 536 dimensiones), que la reducida sólo alcanza con 128 bits.
+- **Dónde se iba el tiempo** (medido por el subagente): con las opciones del CI casi todo es construir el índice: la asignación exacta de cada vector a sus centroides, instrumentada por `-race` y por la cobertura. Las búsquedas tardan menos de 1 s.
+- **Lo que no aplica en `m2`:** la familia de filtros y la búsqueda plana no existen allí, y había 7 tests secuenciales, no 17; tres se quedan secuenciales, con su razón escrita. Esa parte de la orden queda para las ramas que sí los tienen.
+
+**Lo que he verificado yo:**
+
+| | |
+|---|---|
+| el test reducido sin la lista de lejanos | rojo 5 de 5 |
+| sin el límite de cargas | rojo 5 de 5 (945 cargas, tope 745) |
+| con los dos arreglos | verde 5 de 5 |
+| el paquete con las opciones del CI, a solas | 203.4 s (215.2 s con la compilación); cobertura 87.1 %; sin carreras |
+| los dos tests grandes con la etiqueta de integración | pasan |
+| los dos linters | limpios |
+
+- **El tiempo de antes, 981.5 s, es del subagente;** no lo he repetido. Mientras medía el mío hice la fusión con git y pasé el guion del porte, que es poco.
+- **Sin verificar por mí:** sus tiempos intermedios, y que el test nuevo del campo falle si el método ignora el campo (lo dice su informe).
+
+**La rama `m2` montada** (rama local `local/m2-assembled`, `4c14f45134`), sobre la punta que hay subida, en este orden:
+
+| | commit | |
+|---|---|---|
+| los cuatro commits de los tests reducidos | `ba7a282de7` a `fed12919f3` | |
+| la fusión de `main`, con el porte de la interfaz de búsqueda | `ca1180a7e1` | compila, y `go vet` sólo señala cosas de `main` |
+| los tests rojos del pánico | `f17ec7a77a` | fallan los 28 casos y el de la tanda, sobre el árbol fusionado |
+| el arreglo del pánico | `4c14f45134` | sus tests pasan tres veces con `-race` |
+
+**Su verificación completa** (de 22:13 a 22:21):
+- el repositorio entero compila;
+- el paquete pasa con `-race` (58.9 s), sin carreras, y el de su configuración;
+- los tests de integración del shard con posting-edge pasan con `-race` (174.6 s);
+- los dos tests grandes con la etiqueta pasan;
+- los dos linters, limpios, en el paquete y en el del shard;
+- **con las opciones del CI, 213.4 s** (223.6 s con la compilación; cobertura 88.1 %): por debajo de los 230 s, con poco margen. Los tests del pánico añaden unos 10 s.
+
+**Sale a la rama del PR en cuanto suba esta nota.** Después, las otras tres ramas, que cuelgan de `m2`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
