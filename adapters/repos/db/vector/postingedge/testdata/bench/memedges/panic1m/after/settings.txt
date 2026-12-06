@@ -1,0 +1,10 @@
+label panic1m-after
+kind base
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-base-panic-after.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicfix/adapters/repos/db/vector/postingedge
+extra PE_EFC=96
+cold 0 (base only)
+cpu profile 1
+iostat disk disk0
+index /Volumes/v40bench/memedges/heap-panic1m-after

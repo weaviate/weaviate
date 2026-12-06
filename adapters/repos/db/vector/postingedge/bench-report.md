@@ -5469,7 +5469,7 @@ Lo esperado por la lectura se cumplió en todos los casos.
 **Lo que he verificado yo hasta ahora:**
 - **Los tests fallan sin el arreglo:** en `308845a54b`, con `-race`, fallan los 28 casos de `TestPersistentPanicLetsTheIndexGo` y `TestPersistentPanicInABatchWithOtherCallers` (46.7 s; 18 de ellos, porque una llamada no vuelve nunca).
 - **Con el arreglo** (`2f2d69d187`; anotado a las 20:47): sus tests y los dos del pánico que ya había pasan tres veces con `-race` (23.6 s); el paquete entero pasa con `-race` (155.7 s), sin ninguna carrera; los dos linters, limpios.
-- **Lo que he leído y lo que no** (1 454 líneas en 11 ficheros): leídos, sin encontrar nada, los lotes, los ayudantes que sueltan los cerrojos, el insert de uno en uno, el mantenimiento en segundo plano y el vaciado de lo apartado; son reordenaciones que hacen lo mismo con un `defer`. Sin leer: la limpieza, el refresco, la lista de lejanos y la construcción de la base.
+- **Lo que he leído y lo que no** (1 454 líneas en 11 ficheros): leídos, sin encontrar nada, los lotes, los ayudantes que sueltan los cerrojos, el insert de uno en uno, el mantenimiento en segundo plano y el vaciado de lo apartado; son reordenaciones que hacen lo mismo con un `defer`. Leídos después, a las 20:48, también sin encontrar nada: la limpieza, la lista de lejanos y el refresco. Sin leer: la construcción de la base y el orden de los vectores.
 
 **La corrida de 1M: que la velocidad no cambia** (la orden: «Verifícalo con -race y con una corrida de 1M que confirme que la velocidad no cambia»).
 
@@ -5492,6 +5492,32 @@ Lo esperado por la lectura se cumplió en todos los casos.
 - **Nadie más compila:** el subagente de los tests está parado hasta que yo le avise, y el del pánico ha acabado.
 - **Salen en cuanto suba esta nota,** una detrás de otra: `DIAG_COLD=0 RUN_BIN=<binario> RUN_PKG=<paquete de su árbol> bash heap1m-run-bin.sh panic1m-before base PE_EFC=96` y, al acabar, lo mismo con `panic1m-after`. La hora exacta la da el `run.log` de cada una.
 - **Calculo unos 25 min cada una:** acabarían hacia las 21:40.
+
+### La corrida de 1M de antes y después del arreglo del pánico: la velocidad no cambia (`panic1m-before`, de 20:50:26 a 21:10:14, y `panic1m-after`, de 21:10:21 a 21:29:58; escrito a las 21:31)
+
+**Las dos acabaron bien:** sin respuestas fantasma, y los índices se borraron. Nadie tocó el teclado ni el ratón (la menor inactividad, 202 892 s). **Sin ruido mío:** no corrí ni edité nada mientras duraron; los dos subagentes estaban parados.
+
+| | antes (`e1325fab8f`) | después (`2f2d69d187`) | diferencia | la regla |
+|---|---|---|---|---|
+| inserts por segundo, hasta asentado | 842.9 | 851.6 | +1.0 % | a menos de un 3 %: **no cambia** |
+| CPU por vector | 7.35 ms | 7.36 ms | +0.2 % | a menos de un 3 %: **no cambia** |
+| asentado | 1 162.6 s | 1 150.7 s | −1.0 % | |
+| núcleos en la carga | 6.19 | 6.27 | | |
+| cargas por insert | 43.93 | 43.95 | | |
+| splits | 4 051 | 4 051 | | |
+| cargas a 0.95 | 19.41 (ef 22) | 18.96 (ef 21) | | |
+| cargas a 0.99 | 73.94 (ef 168) | 79.25 (ef 185) | | |
+| recall a ef 160 | 0.9891 | 0.9889 | | |
+| consultas por segundo a ef 160 | 832 | 837 | | |
+
+- **Por la regla pre-registrada, la velocidad no cambia:** las dos medidas quedan a menos de un 3 %, y no hace falta repetir la pareja.
+- **Frente a lo que esperaba** (menos de un 1 %): la CPU por vector, +0.2 %; los inserts por segundo, +1.0 %, a favor del arreglo y en el borde de lo que calculé. Es una pareja; no digo que el arreglo vaya más rápido.
+- **La calidad no se mueve más que entre dos tiradas:** el recall a ef 160 difiere en 0.0002 y las cargas a ef 160, en 0.26; el ef que da 0.99 salta de 168 a 185, como otras veces entre tiradas del mismo código.
+- **Como referencia, no como comparación:** la base congelada, otro árbol, dio 844.2 inserts por segundo y 7.45 ms el 4 de diciembre.
+
+Lo que dejaron, en `testdata/bench/memedges/panic1m/`: de cada una, el informe, el resultado, los registros, el uso de recursos y la inactividad; y las dos copias de los guiones.
+
+**Con esto el arreglo cumple lo que pedía la orden** (un test rojo por camino, verificado con `-race`, y una corrida de 1M sin cambio de velocidad). **Lo que falta para llevarlo a las ramas de PR en su commit:** la orden lo pone después de reducir los tests y de fusionar `main` en `m2`, y el subagente de los tests no ha acabado. No he subido nada.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 

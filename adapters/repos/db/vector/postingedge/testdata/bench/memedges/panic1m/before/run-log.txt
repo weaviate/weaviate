@@ -1,0 +1,8 @@
+built 2026-12-06 20:48:35 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicbase
+e1325fab8f postingedge: a write that panics leaves the index as one that fails does, and no step of the journal runs after it: the next write is refused and stops the index, and a flush or a shutdown writes nothing over what is on disk (growJournal.broken; step, sync); the same for a panic at the end of a step, while its record is written and its writes are handed to their buckets, so that the journal, which may be the only place some of them are in, is not emptied and the index that opens next applies it
+== 2026-12-06 20:50:26 panic1m-before: base, n=0, cpu profile 1, cold 0, extra PE_EFC=96
+time 51992, test 51997
+== 2026-12-06 21:10:14 panic1m-before exit 0
+--- PASS: TestHeal1MGrow (1187.43s)
+PASS
+index: 6.95 GB

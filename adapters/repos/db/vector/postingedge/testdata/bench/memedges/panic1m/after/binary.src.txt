@@ -1,0 +1,11 @@
+built 2026-12-06 20:48:53 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicfix
+2f2d69d187 postingedge: a delete whose step panics at its end stops the index, as a write that fails does: the flush after it writes nothing and returns no error, where the journal's own refusal answered before; what reached the disk is checked by the index opened from it, as before
+harness laid over it (md5):
+  7d0b6e00af120115e58a848df5e8afa7 bench_base_cold_test.go
+  22eeea8c8dec52a3e1417f81a5284733 bench_base_inproc_test.go
+  ab31ef24791205d10fc1e37601aa2ae4 bench_base_phases_test.go
+  146ea27e6045df8dd4afa1bf1d3447ba bench_heal1m_test.go
+bench files of the night laid over it, from the frozen tree (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go

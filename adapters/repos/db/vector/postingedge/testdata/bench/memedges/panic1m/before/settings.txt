@@ -1,0 +1,10 @@
+label panic1m-before
+kind base
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-base-panic-before.test
+package /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicbase/adapters/repos/db/vector/postingedge
+extra PE_EFC=96
+cold 0 (base only)
+cpu profile 1
+iostat disk disk0
+index /Volumes/v40bench/memedges/heap-panic1m-before

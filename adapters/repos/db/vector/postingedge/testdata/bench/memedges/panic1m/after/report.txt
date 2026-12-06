@@ -1,0 +1,50 @@
+== panic1m-after: base
+   built 2026-12-06 20:48:53 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicfix
+   2f2d69d187 postingedge: a delete whose step panics at its end stops the index, as a write that fails does: the flush after it writes nothing and returns no error, where the journal's own refusal answered before; what reached the disk is checked by the index opened from it, as before
+  vectors 990000, callers 8 x batch 100, efConstruction 96; inserts a second 851.6, settled 1150.7 s (0.0 s after the last insert), CPU a vector 7.36 ms
+  heap: settled 234.2 MB, closed 85.8 MB (close 0.00 s): the index 148.4 MB, 157 B a vector (collected: True); its closed store let go too 84.8 MB (collected: True): with its store 149.4 MB; harness kept alive across the heaps: {'callerBuffers': 49152, 'order': 7920000}
+  footprint: lifetime peak 3.50 GB (rusage of the process at its end: 3.50 GB)
+    phase            start s    wall s      CPU s  cores  peak GB  lifetime GB
+    base                 0.0       1.2        5.2   4.25     0.44         0.44
+    ingest               1.2    1150.9     7215.9   6.27     3.54         3.50
+    afterSettled      1152.2       0.3        0.3   0.99     2.72         3.50
+    points            1152.5      24.1      209.9   8.70     2.72         3.50
+    close             1176.6       0.0        0.1   2.92     0.77         3.50
+    finish            1176.7       0.3        0.3   1.00     0.69         3.50
+  points by ef (the neighbours the dataset ships, 8 threads, budget 8, 24 s):
+    0.95   ef 21: recall 0.9512, loads 18.96, rescored 64.0 (0.297 ms), p50 1.98 ms, p99 13.32, 2867 qps
+    0.99   ef 185: recall 0.9902, loads 79.25, rescored 64.0 (0.263 ms), p50 7.48 ms, p99 40.66, 774 qps
+    fixed  ef 160: recall 0.9889, loads 71.65, rescored 64.0 (0.284 ms), p50 7.03 ms, p99 38.97, 837 qps
+  extrapolation to 10M x 768d (from 990,000 x 1536d):
+    part                                     measured MB  B a vector  width x  at 10M GB  assumed
+    routing codes (sidecar)                         85.0        90.0    1.000      0.900  by vector, at the routing width
+    posting by slot (sidecar)                        4.7         5.0    1.000      0.050  by vector
+    tables by doc id                                 7.5         8.0    1.000      0.080  by vector
+    tables by posting, sums                          0.1         0.1    1.000      0.001  postings grow with the vectors
+    what waits (115,187 members)                     8.7         9.3    1.000      0.093  by vector, as at settled
+    the rest (centroids, graph, store, runtime)        42.4        44.9    1.000      0.449  by vector, unchanged by the width: high at 768d, the centroids halve
+    the index at 10M x 768d                                                       1.572
+      against HNSW at 10M: 4.800 GB, x0.33
+      against HFresh at 10M: 0.415 GB, x3.79
+
+
+-- the search's CPU by bucket, rows mode (profsplit_rows.py)
+== panic1m-after (efConstruction 96): profile of the ingest 6662.0 s, not CPU 5260.4 s, Go code 1401.6 s; user CPU start->settled 6637.4 s (x4.74); 43,070,783 postings loaded by the inserts' searches, 43.9 an insert; CPU a vector 7.36 ms
+  the search (681.2 s of profile)               profile s % search    CPU s  us a posting
+  read: rows from lsmkv                            183.65    26.96   869.67         20.19
+  decode: members (fetchMembers less row)           53.33     7.83   252.54          5.86
+  join: joinRows (edges decoded, laid out)          98.71    14.49   467.44         10.85
+  routing: sidecar.score                            72.42    10.63   342.94          7.96
+  scan: CenteredBinaryRQDistancer                   38.32     5.62   181.46          4.21
+  collect: collectEndpoints                        124.01    18.20   587.25         13.63
+  heap: topK.push                                    7.92     1.16    37.51          0.87
+  rescore: Index.rescore + readVector                8.97     1.32    42.48          0.99
+  the rest of the search                            93.92    13.79   444.76         10.33
+    of join: growBlock.decode                       31.90     4.68   151.06          3.51
+    of collect: CheckAndVisit                       34.69     5.09   164.27          3.81
+  across the buckets above (not subtracted):
+  maps: runtime.mapaccess*/mapassign*               83.10    12.20   393.52          9.14
+  alloc: runtime.mallocgc                           73.74    10.82   349.19          8.11
+  outside the search (48.6 % of the Go code is the search), % of Go code:
+  GC workers (gcBgMarkWorker)                      319.48    22.79  1512.89         35.13
+  the rest of the process                          400.89    28.60  1898.41         44.08

@@ -1,0 +1,8 @@
+built 2026-12-06 20:48:53 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicfix
+2f2d69d187 postingedge: a delete whose step panics at its end stops the index, as a write that fails does: the flush after it writes nothing and returns no error, where the journal's own refusal answered before; what reached the disk is checked by the index opened from it, as before
+== 2026-12-06 21:10:21 panic1m-after: base, n=0, cpu profile 1, cold 0, extra PE_EFC=96
+time 57715, test 57720
+== 2026-12-06 21:29:58 panic1m-after exit 0
+--- PASS: TestHeal1MGrow (1176.96s)
+PASS
+index: 6.91 GB

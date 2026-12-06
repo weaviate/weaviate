@@ -1,0 +1,11 @@
+built 2026-12-06 20:48:35 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/panicbase
+e1325fab8f postingedge: a write that panics leaves the index as one that fails does, and no step of the journal runs after it: the next write is refused and stops the index, and a flush or a shutdown writes nothing over what is on disk (growJournal.broken; step, sync); the same for a panic at the end of a step, while its record is written and its writes are handed to their buckets, so that the journal, which may be the only place some of them are in, is not emptied and the index that opens next applies it
+harness laid over it (md5):
+  7d0b6e00af120115e58a848df5e8afa7 bench_base_cold_test.go
+  22eeea8c8dec52a3e1417f81a5284733 bench_base_inproc_test.go
+  ab31ef24791205d10fc1e37601aa2ae4 bench_base_phases_test.go
+  146ea27e6045df8dd4afa1bf1d3447ba bench_heal1m_test.go
+bench files of the night laid over it, from the frozen tree (md5):
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
