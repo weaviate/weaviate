@@ -4127,6 +4127,15 @@ Resultados en `testdata/bench/memedges/10m/t10-f/`, con `result-part1.json`, `ru
 - **Los brazos de cada sesión,** en este orden: «todos» (el control, con las cuentas de 1 000 planes); a); b) con 64, 32 y 16 (cada uno con las cuentas de 1 000 planes y los puntos repetidos sin límite en las consultas); en wiki-dpr, «todos» otra vez; y al final «todos» con los relojes de los lotes, aparte de los que se comparan.
 - **El orden de lo que sigue:** compilar; las dos pruebas en pequeño con la invocación exacta (30 000 vectores en dbpedia y 50 000 en wiki-dpr); la sesión de dbpedia; la de wiki-dpr. La salida de cada sesión se anota antes de lanzarla, con lo que calculo que dura.
 
+### Los dos experimentos a 1M: las pruebas en pequeño y la salida de las dos sesiones (anotado a las 09:00, antes de lanzarlas)
+
+- **El binario cambió una vez más antes de medir nada, y es `postingedge-mem-exp-da22a6019c-c.test`** (*mío*). La primera prueba en pequeño enseñó que el muestreo no escribía ninguna línea en una carga de menos de 10 s, y que en una carga larga su última línea queda hasta 10 s antes del final. Ahora escribe una línea al empezar los inserts cronometrados y otra al asentarse, además de las de cada 10 s: lo asignado y la CPU del recolector se leen sobre la carga entera, la última línea menos la primera. El binario `-b` solo corrió esa primera prueba. El árbol sigue en `da22a6019c`.
+- **Las dos pruebas en pequeño pasan,** con las invocaciones exactas de las sesiones: los seis brazos de dbpedia a 30 000 vectores y los siete de wiki-dpr a 50 000. Cada brazo deja lo que su lectura necesita: las dos líneas del muestreo, las cuentas de 1 000 planes, los puntos repetidos sin límite en las consultas y los relojes de los lotes. En wiki-dpr, 0 respuestas distintas tras reabrir y tras el cambio a filas en los siete. Sus cifras no son medidas.
+- **Salen en cuanto suba esta nota, una sesión detrás de la otra,** sin esperar entre las dos: `bash exp-session-db.sh` y, si acaba entera, `bash exp-session-wd.sh`. La hora exacta de cada corrida la da su `run.log`.
+- **Lo que calculo que duran:** la de dbpedia, seis corridas de unos 11 min, de 1.0 a 1.3 h; la de wiki-dpr, siete corridas de 14 a 19 min, de 1.7 a 2.2 h. Acabarían entre las 11:50 y las 12:35.
+- **El disco:** 87 GiB libres. Cada corrida borra su índice al acabar (unos 20 GB en dbpedia), y nunca hay dos a la vez.
+- **Mientras corren** no se compila nada. Los resultados de dbpedia los escribo con la sesión de wiki-dpr en marcha, y lo anoto allí como ruido.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
