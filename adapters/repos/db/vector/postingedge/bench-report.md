@@ -4773,6 +4773,37 @@ Lo que dejó: `testdata/bench/memedges/exp/db2/` (el informe, `result.json`, el 
 
 **Antes de lanzarlas:** las dos sesiones en pequeño con la invocación exacta. **Lo que calculo que duran:** de 25 a 35 min la de dbpedia y de 30 a 40 min la de wiki-dpr.
 
+### El WAL de los códigos de los centroides tras el SIGKILL (punto 5; escrito a las 15:09, con `t10-h` en marcha; el test lo corrió un subagente antes de las 14:40 y yo aún no)
+
+**No es un defecto, según el test: un posting creado justo antes del corte sigue alcanzable al reabrir.** El test queda como guarda, sin arreglo, en una rama local (`local/pe-centroid-codes-wal`, `3a2edd578b`, sobre `da22a6019c`; sin subir).
+
+**Qué hay detrás del aviso** (`write-ahead-log ended abruptly … vectors_compressed_postingedge_centroids_main`), leído en el código y comprobado por mí en lectura:
+- **El centroide de un posting nuevo va primero al fichero de centroides, por el diario,** que se reproduce al abrir. Después entra en el grafo, y su código RQ8, en el bucket de los códigos.
+- **El WAL de ese bucket pasa por un búfer de 4 KiB** y `Flush` no lo escribe: escribe los de los buckets del índice, y el de los códigos no está entre ellos (`growIndex.buckets`). Tras un corte faltan los últimos códigos, y el último registro puede quedar a medias: es el aviso.
+- **Al reabrir, un código que falta se vuelve a codificar la primera vez que se lee,** desde el centroide del fichero (`getCompressedVectorForID` → `recoverCompressedVector`), y se guarda otra vez.
+- **Si el corte cae sin `Flush` desde el último split,** queda la marca de que el grafo cambió, y al abrir se rehacen el grafo y el bucket de códigos enteros desde el fichero.
+
+**El test** (`TestPersistentCentroidCodesTornWAL`, 13 casos): crece un índice hasta que parte postings, copia el directorio con el índice abierto y corta el WAL de los códigos de varias maneras:
+- **Como lo dejó el búfer** tras un `Flush`.
+- **Dentro del último registro,** y dentro de su suma de control (el caso del aviso de 10M).
+- **En un límite de registro:** sin el último registro, sin los códigos del último split, sin los de los dos últimos, desde el segundo centroide de la base, y vacío.
+- **Un segundo corte** justo después de abrir.
+- **Sin `Flush` tras el último split,** con sus códigos escritos y cortados, y otro corte después de rehacer el grafo.
+- **Un corte dentro de un split,** antes de su registro en el diario y con los códigos de sus mitades ya en el WAL: sus ids se vuelven a dar.
+
+Antes de abrir comprueba que el corte quitó los códigos que debía (lsmkv, sobre una copia aparte, no los tiene) y que el aviso sale en los dos cortes a medias y solo en ellos. Después de abrir, para cada posting vivo: su código decodificado es el más cercano a su centroide del fichero, el grafo lo devuelve para su centroide, su código vuelve a estar en el bucket, y cada vector se encuentra a sí mismo; los mismos vectores y el mismo recall (a 0.02) que una copia sin cortar; y el índice sigue creciendo y partiendo.
+
+**Lo que corrió el subagente:** los 13 casos pasan con `-race`, y cinco veces seguidas. Con la recuperación desactivada a mano (y repuesta), fallan los diez casos que no rehacen el grafo: el test tiene dientes. Los dos linters, limpios.
+
+**Lo que falta** (cuando acabe lo cronometrado):
+- **Correrlo yo** y correr el paquete entero en esa rama, que el subagente no llegó a correr porque salió `t10-h`.
+- **Llevarlo a la rama candidata.** A las ramas de PR no lo llevo sin que el usuario lo diga: son 29 s más con `-race` en un paquete que ya no cabe en los 10 minutos del CI.
+
+**Para saber, sin ser defecto:**
+- **`Flush` dice que entrega «los registros de sus buckets» y el de los códigos no va.** Añadir su `WriteWAL` haría que el WAL tuviera los códigos y ahorraría la recuperación perezosa; es opcional y no lo he tocado.
+- **Todo esto vale para un proceso que muere.** Ante una caída de la máquina nada de esto se sincroniza a disco, como ya dice el diario; no está probado.
+- **No está comprobado** si el índice de 10M reabierto tras el SIGKILL (`t10-f`) necesitó recuperar algún código: ese camino no deja rastro.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
