@@ -24,13 +24,15 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
 var inf32 = float32(math.Inf(1))
 
 // searchLoadBase and searchLoadPerEF bound the postings a search loads past
-// its entry ones to searchLoadBase + searchLoadPerEF × ef (searchLoadLimit).
+// its entry ones to searchLoadBase + searchLoadPerEF × ef
+// (defaultSearchLoadLimit).
 //
 // A search stops when no unloaded posting holds an endpoint whose estimate
 // beats its ef-th candidate. For a query far from every vector, the estimates
@@ -48,11 +50,30 @@ const (
 	searchLoadPerEF = 7
 )
 
-// searchLoadLimit is how many postings a search of the given ef loads at
-// most past its entry ones, a round over at most. A variable only so that a
-// test can lift the limit to see a search as it was without it.
-var searchLoadLimit = func(ef int) int {
+// defaultSearchLoadLimit is how many postings a search of the given ef
+// loads at most past its entry ones, a round over at most.
+func defaultSearchLoadLimit(ef int) int {
 	return searchLoadBase + searchLoadPerEF*ef
+}
+
+// searchLoadLimit is the limit of loads of the searches of the index: the
+// one set on it (setSearchLoadLimit), or defaultSearchLoadLimit.
+func (ix *Index) searchLoadLimit(ef int) int {
+	if limit := ix.loadLimit.Load(); limit != nil {
+		return (*limit)(ef)
+	}
+	return defaultSearchLoadLimit(ef)
+}
+
+// setSearchLoadLimit sets the limit of loads of the searches of this index
+// alone, nil for defaultSearchLoadLimit. Only tests set it, to see a search
+// as it would be with another limit or with none.
+func (ix *Index) setSearchLoadLimit(limit func(ef int) int) {
+	if limit == nil {
+		ix.loadLimit.Store(nil)
+		return
+	}
+	ix.loadLimit.Store(&limit)
 }
 
 // deletedDist stands in the member estimates of a posting for a member that
@@ -165,6 +186,7 @@ func (sc *searchScratch) markLoaded(p uint32) {
 // SearchByVector returns the k nearest vectors to the query, nearest first.
 func (ix *Index) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return ix.search(ctx, vector, k, allow, nil)
 }
@@ -267,7 +289,7 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 		return nil, nil, err
 	}
 
-	limit, loaded := searchLoadLimit(ef), 0
+	limit, loaded := ix.searchLoadLimit(ef), 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err

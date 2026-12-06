@@ -233,6 +233,51 @@ func TestNamespaces_EndpointsGone(t *testing.T) {
 		assert.NotEmpty(t, gone.Payload.Error[0].Message)
 	})
 
+	vector := "vector"
+	for _, tc := range []struct {
+		name    string
+		include *string
+	}{
+		{name: "GET /v1/objects//{id} returns 410"},
+		{name: "GET /v1/objects//{id}?include=vector returns 410", include: &vector},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := helper.Client(t).Objects.ObjectsClassGet(
+				objects.NewObjectsClassGetParams().WithClassName("").WithID(id).WithInclude(tc.include),
+				helper.CreateAuth(adminKey),
+			)
+			require.Error(t, err)
+			var gone *objects.ObjectsClassGetGone
+			require.True(t, errors.As(err, &gone), "expected ObjectsClassGetGone, got %T: %v", err, err)
+			require.NotNil(t, gone.Payload)
+			require.NotEmpty(t, gone.Payload.Error)
+			assert.NotEmpty(t, gone.Payload.Error[0].Message)
+		})
+	}
+
+	t.Run("HEAD /v1/objects//{id} returns 410", func(t *testing.T) {
+		_, err := helper.Client(t).Objects.ObjectsClassHead(
+			objects.NewObjectsClassHeadParams().WithClassName("").WithID(id),
+			helper.CreateAuth(adminKey),
+		)
+		require.Error(t, err)
+		var gone *objects.ObjectsClassHeadGone
+		require.True(t, errors.As(err, &gone), "expected ObjectsClassHeadGone, got %T: %v", err, err)
+	})
+
+	t.Run("DELETE /v1/objects//{id} returns 410", func(t *testing.T) {
+		_, err := helper.Client(t).Objects.ObjectsClassDelete(
+			objects.NewObjectsClassDeleteParams().WithClassName("").WithID(id),
+			helper.CreateAuth(adminKey),
+		)
+		require.Error(t, err)
+		var gone *objects.ObjectsClassDeleteGone
+		require.True(t, errors.As(err, &gone), "expected ObjectsClassDeleteGone, got %T: %v", err, err)
+		require.NotNil(t, gone.Payload)
+		require.NotEmpty(t, gone.Payload.Error)
+		assert.NotEmpty(t, gone.Payload.Error[0].Message)
+	})
+
 	t.Run("POST /v1/classifications returns 410", func(t *testing.T) {
 		_, err := helper.Client(t).Classifications.ClassificationsPost(
 			classifications.NewClassificationsPostParams().WithParams(&models.Classification{}),

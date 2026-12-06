@@ -39,7 +39,7 @@ func (f *persistentFixture) searched(t *testing.T, k int) [][]uint64 {
 	t.Helper()
 	out := make([][]uint64, len(f.queries))
 	for i, query := range f.queries {
-		ids, _, err := f.index.SearchByVector(context.Background(), query, k, nil)
+		ids, _, err := f.index.SearchByVector(context.Background(), query, k, nil, nil)
 		require.NoError(t, err, "query %d", i)
 		out[i] = ids
 	}

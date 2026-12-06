@@ -459,7 +459,7 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		return nil, fmt.Errorf("collection %q not found", payload.Collection)
 	}
@@ -560,6 +560,19 @@ func (p *ReindexProvider) processOneUnit(
 		p.failUnit(ctx, task, unitID, recorder, err.Error())
 		return
 	}
+	unpin, err := idx.pinForBackgroundScan(ctx, shard)
+	if errors.Is(err, errShutdownInProgress) || errors.Is(err, errDropInProgress) {
+		p.teardownHeldSampler().WithSampling(func(l logrus.FieldLogger) {
+			l.WithField("taskID", task.ID).WithField("unit", unitID).WithField("shard", shardName).
+				Warnf("reindex provider: shard is shutting down, so the unit is not started; the next tick retries it: %v", err)
+		})
+		return
+	}
+	if err != nil {
+		p.failUnit(ctx, task, unitID, recorder, fmt.Sprintf("pin shard: %v", err))
+		return
+	}
+	defer unpin()
 
 	// Load up front, so a shard that cannot load fails the unit before it is claimed.
 	concreteShard, unwrapErr := unwrapShard(ctx, shard)
@@ -1325,6 +1338,17 @@ func (p *ReindexProvider) runPerUnitPhase(
 			}()
 			return
 		}
+		unpin, err := idx.pinForBackgroundScan(ctx, res.Shard)
+		if err != nil {
+			func() {
+				aggMu.Lock()
+				defer aggMu.Unlock()
+				agg.Errs = append(agg.Errs, fmt.Sprintf("unit %s: pin shard %q: %v", unitID, res.Shard.Name(), err))
+				agg.Transient = true
+			}()
+			return
+		}
+		defer unpin()
 
 		if p.unitWaitsOnHold(res.Shard, task.ID, unitID) {
 			func() {
@@ -1465,7 +1489,7 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: group-completion — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1544,7 +1568,7 @@ func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID st
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: swap-requested — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1714,7 +1738,7 @@ func (p *ReindexProvider) autoCleanupAfterTerminal(task *distributedtask.Task, p
 func (p *ReindexProvider) discardTaskRecords(ctx context.Context, task *distributedtask.Task,
 	collection string, shardNames []string,
 ) (CleanupSweepOutcome, error) {
-	idx := p.db.GetIndex(entschema.ClassName(collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return CleanupSweepDropped, nil
 	}
@@ -1889,7 +1913,7 @@ func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, payload *R
 	if p.db == nil || !IsSemanticMigration(payload.MigrationType) {
 		return false
 	}
-	idx := p.db.GetIndex(entschema.ClassName(payload.Collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(payload.Collection))
 	if idx == nil {
 		return false
 	}

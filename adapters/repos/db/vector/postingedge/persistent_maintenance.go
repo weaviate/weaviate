@@ -13,13 +13,16 @@ package postingedge
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	entsentry "github.com/weaviate/weaviate/entities/sentry"
 )
 
 // What the index a shard opens does in the background: one goroutine of its
@@ -73,16 +76,39 @@ func (p *Persistent) startMaintenance() {
 			case <-p.wake:
 			case <-tick.C:
 			}
-			if err := p.maintain(ctx, false); err != nil && ctx.Err() == nil {
-				p.logger.WithFields(logrus.Fields{
-					"action": "postingedge_maintenance",
-					"id":     p.cfg.ID,
-				}).Errorf("the maintenance of the index stopped before it ended: %v", err)
-			}
+			p.maintainInBackground(ctx)
 		}
 	}, p.logger)
 	// Whatever was due when the index was last open.
 	p.wakeMaintenance()
+}
+
+// maintainInBackground does what is due, for the goroutine of the index. A
+// panic of it is logged as the goroutines of a node log theirs, and the
+// goroutine goes on: whatever panicked let go of what it held of the index,
+// and stopped the index if it was a write left part-way. Without it nothing
+// would build the base, take the deleted vectors out or lay the vectors out
+// again, until the node opened the index again.
+func (p *Persistent) maintainInBackground(ctx context.Context) {
+	defer func() {
+		if entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
+			return
+		}
+		if r := recover(); r != nil {
+			p.logger.WithFields(logrus.Fields{
+				"action": "postingedge_maintenance",
+				"id":     p.cfg.ID,
+			}).Errorf("the maintenance of the index panicked: %v", r)
+			entsentry.Recover(r)
+			enterrors.PrintStack(p.logger)
+		}
+	}()
+	if err := p.maintain(ctx, false); err != nil && ctx.Err() == nil {
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_maintenance",
+			"id":     p.cfg.ID,
+		}).Errorf("the maintenance of the index stopped before it ended: %v", err)
+	}
 }
 
 // wakeMaintenance tells the goroutine there may be work. It never waits.
@@ -138,9 +164,7 @@ func (p *Persistent) ingesting() bool {
 // may make more work due.
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
-		p.mu.RLock()
-		due, _ := p.layoutDueLocked(true)
-		p.mu.RUnlock()
+		due, _ := p.layoutDueNow(true)
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.farOn() {
 			return nil
 		}
@@ -192,17 +216,11 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 		due, _ := p.layoutDueLocked(atRest)
 		return due
 	}
-	p.mu.RLock()
-	due, slots := p.layoutDueLocked(atRest)
-	p.mu.RUnlock()
+	due, slots := p.layoutDueNow(atRest)
 	if !due {
 		return nil
 	}
-	if err := p.layOutIf(ctx, stillDue); err != nil {
-		// A pass writes every vector again: one that failed is not tried
-		// again with every insert, but once the index has grown by a tenth
-		// more.
-		p.layoutNotBefore.Store(slots + max(slots/10, layoutStep))
+	if err := p.layOutOrWait(ctx, stillDue, slots); err != nil {
 		if errors.Is(err, errLayoutNoRoom) {
 			// Nothing of the index is wrong: its vectors stay in the order
 			// they are in, and whoever settles it is not told of an error.
@@ -229,6 +247,29 @@ func (p *Persistent) layoutDueLocked(atRest bool) (bool, int64) {
 	return true, int64(p.g.nextSlot)
 }
 
+// layoutDueNow is layoutDueLocked for whoever does not hold mu.
+func (p *Persistent) layoutDueNow(atRest bool) (bool, int64) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.layoutDueLocked(atRest)
+}
+
+// layOutOrWait is layOutIf for whoever found a pass due over the given slots.
+// A pass writes every vector again: one that failed, or panicked, is not
+// tried again with every insert, but once the index has grown by a tenth
+// more.
+func (p *Persistent) layOutOrWait(ctx context.Context, due func() bool, slots int64) (err error) {
+	ended := false
+	defer func() {
+		if !ended || err != nil {
+			p.layoutNotBefore.Store(slots + max(slots/10, layoutStep))
+		}
+	}()
+	err = p.layOutIf(ctx, due)
+	ended = true
+	return err
+}
+
 // layOut writes the exact vectors again in the order of their postings
 // (grow_layout.go), next to the searches and the inserts. Its end waits for
 // the insert that is running and keeps the searches out while it copies what
@@ -246,10 +287,55 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	// One pass at a time: two would write the files of the same generation.
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
+	g, pass, err := p.beginLayoutIf(due)
+	if pass == nil || err != nil {
+		return err
+	}
+	// A pass that panics before its end leaves nothing of it: its files are
+	// not the index's. Its end does not abort it: that is what it ended
+	// with, or the end aborted it itself.
+	ending := false
+	defer func() {
+		if !ending {
+			pass.abort()
+		}
+	}()
+	for step, done := 0, false; !done; step++ {
+		if p.cfg.layoutHook != nil {
+			p.cfg.layoutHook(step)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var on bool
+		var resumed <-chan struct{}
+		if on, done, resumed, err = p.layoutStepRead(pass); !on || err != nil {
+			return err
+		}
+		if resumed != nil {
+			// A backup holds the index: the pass waits for it to let go.
+			select {
+			case <-resumed:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	// The bulk of the new file reaches the disk before anybody waits for it.
+	if err := pass.settle(); err != nil {
+		return err
+	}
+	ending = true
+	return p.endLayout(ctx, g, pass)
+}
+
+// beginLayoutIf starts a pass, if due tells it is still due, and the disk
+// has room for it. It tells the pass, nil for none.
+func (p *Persistent) beginLayoutIf(due func() bool) (*growIndex, *growLayout, error) {
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if p.closed || p.failed != nil || p.g == nil || (due != nil && !due()) {
-		p.mu.RUnlock()
-		return nil
+		return nil, nil, nil
 	}
 	g := p.g
 	// A pass writes every vector again next to the files the index has. One
@@ -257,64 +343,50 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 	// inserts and for everything else that writes to it: it does not start.
 	writes := g.layoutBytes()
 	if free, err := p.cfg.diskFree(g.dir); err == nil && free < layoutRoom(writes) {
-		p.mu.RUnlock()
-		return errors.Wrapf(errLayoutNoRoom, "%d bytes free in %s, and the pass writes %d", free, g.dir, writes)
+		return nil, nil, errors.Wrapf(errLayoutNoRoom, "%d bytes free in %s, and the pass writes %d", free, g.dir, writes)
 	}
 	pass, err := g.beginLayout()
-	p.mu.RUnlock()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	for step, done := 0, false; !done; step++ {
-		if p.cfg.layoutHook != nil {
-			p.cfg.layoutHook(step)
-		}
-		if err := ctx.Err(); err != nil {
-			pass.abort()
-			return err
-		}
-		p.mu.RLock()
-		if p.closed || p.failed != nil {
-			p.mu.RUnlock()
-			pass.abort()
-			return nil
-		}
-		if p.backupHeld {
-			// A backup links the files of the generation the pass would
-			// remove: the pass waits for it to let go.
-			resumed := p.resumed
-			p.mu.RUnlock()
-			select {
-			case <-resumed:
-				continue
-			case <-ctx.Done():
-				pass.abort()
-				return ctx.Err()
-			}
-		}
-		done, err = pass.step(layoutStep)
-		p.mu.RUnlock()
-		if err != nil {
-			pass.abort()
-			return err
-		}
-	}
-	// The bulk of the new file reaches the disk before anybody waits for it.
-	if err := pass.settle(); err != nil {
-		pass.abort()
-		return err
-	}
+	return g, pass, nil
+}
 
+// layoutStepRead copies the next vectors of a pass, next to the searches. It
+// tells whether the index is still open, and whether the pass has copied
+// every vector. While a backup holds the index it copies nothing, and gives
+// back what tells that the backup let go: a backup links the files of the
+// generation the pass would remove, and the pass waits for it.
+func (p *Persistent) layoutStepRead(pass *growLayout) (on, done bool, resumed <-chan struct{}, err error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.failed != nil {
+		return false, false, nil, nil
+	}
+	if p.backupHeld {
+		return true, false, p.resumed, nil
+	}
+	p.at("a step of the layout")
+	done, err = pass.step(layoutStep)
+	return true, done, nil, err
+}
+
+// endLayout ends a pass, with everybody else kept out and no backup holding
+// the index: it copies what came in since it started and swaps the files. It
+// aborts the pass if it does not end it. If it panics part-way the index
+// stops.
+func (p *Persistent) endLayout(ctx context.Context, g *growIndex, pass *growLayout) error {
 	if err := p.lockOutsideBackup(ctx); err != nil {
 		pass.abort()
 		return err
 	}
 	defer p.writeMu.Unlock()
-	defer p.mu.Unlock()
+	defer p.unlockWrite()
 	if p.closed || p.failed != nil || ctx.Err() != nil {
 		pass.abort()
 		return ctx.Err()
 	}
+	p.at("the end of the layout")
 	if err := pass.finish(); err != nil {
 		return err
 	}

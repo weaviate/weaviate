@@ -20,6 +20,8 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
@@ -131,6 +133,14 @@ func TestVectorizer_Object(t *testing.T) {
 				expectedResult: []float32{2, 4, 6},
 			},
 			{
+				name: "missing reference target is skipped",
+				objectSearchResults: []objectSearchResult{
+					{},
+					{res: &search.Result{Vector: []float32{2, 4, 6}}},
+				},
+				expectedResult: []float32{2, 4, 6},
+			},
+			{
 				name: "legacy vector used when default named vector is empty",
 				objectSearchResults: []objectSearchResult{
 					{res: &search.Result{
@@ -187,6 +197,7 @@ func TestVectorizer_Object(t *testing.T) {
 
 				obj := &models.Object{
 					Properties: map[string]interface{}{"toRef": modelRefs},
+					Vector:     []float32{9, 9, 9},
 				}
 				vectorizer, err := New(cfg, repo.Object)
 				assert.Nil(t, err)
@@ -194,8 +205,11 @@ func TestVectorizer_Object(t *testing.T) {
 				if test.expectedCalcError != nil {
 					assert.EqualError(t, err, test.expectedCalcError.Error())
 				} else {
+					assert.NoError(t, err)
 					assert.EqualValues(t, test.expectedResult, vec)
 				}
+				// the object's own vector is left to the caller
+				assert.EqualValues(t, []float32{9, 9, 9}, obj.Vector)
 			})
 		}
 	})
@@ -251,4 +265,27 @@ func TestVectorizer_Tenant(t *testing.T) {
 	_, err = vectorizer.Object(ctx, obj)
 	assert.Nil(t, err)
 	assert.Nil(t, obj.Vector)
+}
+
+func TestVectorizer_PassesReferenceProperty(t *testing.T) {
+	cfg := fakeClassConfig{"method": "mean", "referenceProperties": []interface{}{"toRef"}}
+	beacon := strfmt.URI(crossref.NewLocalhost("", strfmt.UUID(uuid.NewString())).String())
+	obj := &models.Object{Properties: map[string]interface{}{
+		"toRef":   models.MultipleRef{{Beacon: beacon}},
+		"ignored": models.MultipleRef{{Beacon: beacon}},
+	}}
+
+	var properties []string
+	vectorizer, err := New(cfg, func(_ context.Context, class, property string, _ strfmt.UUID,
+		_ search.SelectProperties, _ additional.Properties, _ string,
+	) (*search.Result, error) {
+		assert.Empty(t, class)
+		properties = append(properties, property)
+		return nil, nil
+	})
+	require.NoError(t, err)
+
+	_, err = vectorizer.Object(context.Background(), obj)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"toRef"}, properties)
 }

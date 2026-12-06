@@ -103,7 +103,7 @@ func TestPersistentCleansItsDeletes(t *testing.T) {
 	require.NoError(t, f.index.Delete(other))
 	require.NoError(t, f.index.Add(ctx, again, f.vectors[other]))
 	require.True(t, f.index.ContainsDoc(again))
-	ids, _, err := f.index.SearchByVector(ctx, f.vectors[other], 1, nil)
+	ids, _, err := f.index.SearchByVector(ctx, f.vectors[other], 1, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{again}, ids, "the vector doc %d was given last is found under it", again)
 	f.normalized[again] = distancer.Normalize(f.vectors[other])
@@ -169,7 +169,7 @@ func TestPersistentCleansInLineWithItsWrites(t *testing.T) {
 	held := func(id uint64) bool { return id < uint64(inserted) && !deleted[id] }
 	hits, wanted := 0, 0
 	for i, query := range f.queries {
-		ids, _, err := f.index.SearchByVector(ctx, query, k, nil)
+		ids, _, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 		require.NoError(t, err)
 		for _, id := range ids {
 			require.True(t, held(id), "query %d returned doc %d", i, id)
@@ -252,7 +252,7 @@ func persistentMaintenanceNextToEverything(t *testing.T, cacheMode string) {
 				for id := range gone {
 					gone[id] = deleted[id].Load()
 				}
-				ids, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil)
+				ids, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil, nil)
 				if err != nil {
 					return errors.Wrapf(err, "query %d", q)
 				}

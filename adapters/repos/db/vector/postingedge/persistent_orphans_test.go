@@ -81,7 +81,7 @@ func orphansDropped(t *testing.T, c *persistentFixture, objects *objectsOfAShard
 	}
 	c.covered(t, "after the orphans were dropped")
 	for q, query := range c.queries[:6] {
-		ids, _, err := c.index.SearchByVector(ctx, query, 10, nil)
+		ids, _, err := c.index.SearchByVector(ctx, query, 10, nil, nil)
 		require.NoError(t, err, "query %d", q)
 		for _, id := range ids {
 			require.False(t, slices.Contains(lost, id), "query %d returned doc %d, whose object was lost", q, id)

@@ -355,7 +355,7 @@ func (b *diskBench) search(ctx context.Context, query []float32, k int) ([]uint6
 	b.granted.Add(int64(concurrency.BudgetFromCtx(ctx, 0)))
 	b.admitted.Add(1)
 	ctx = helpers.InitSlowQueryDetails(ctx)
-	ids, _, err := b.index.SearchByVector(ctx, query, k, nil)
+	ids, _, err := b.index.SearchByVector(ctx, query, k, nil, nil)
 	return ids, helpers.ExtractSlowQueryDetails(ctx), err
 }
 

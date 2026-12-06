@@ -218,7 +218,7 @@ func TestHaloState(t *testing.T) {
 				for i, q := range queries {
 					ids, read, err := haloSearch(ctx, index, q, 10, postings)
 					require.NoError(t, err)
-					_, dists, err := index.SearchByVector(ctx, q, 10, nil)
+					_, dists, err := index.SearchByVector(ctx, q, 10, nil, nil)
 					require.NoError(t, err)
 					read.Stats = SearchStats{
 						Rounds: read.Stats.Rounds, PostingsLoaded: read.Stats.PostingsLoaded,
@@ -426,7 +426,7 @@ func TestHaloSearch(t *testing.T) {
 			uc.EF = tt.ef
 			require.NoError(t, index.UpdateUserConfig(uc, func() {}))
 			for _, q := range queries {
-				want, _, err := index.SearchByVector(ctx, q, 10, nil)
+				want, _, err := index.SearchByVector(ctx, q, 10, nil, nil)
 				require.NoError(t, err)
 				ids, read, err := haloSearch(ctx, index, q, 10, postings)
 				require.NoError(t, err)

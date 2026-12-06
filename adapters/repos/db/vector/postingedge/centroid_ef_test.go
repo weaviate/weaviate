@@ -131,7 +131,7 @@ func TestSetCentroidEF(t *testing.T) {
 				entry, err := st.centroids.nearest(ctx, q, 1)
 				require.NoError(t, err)
 				require.Len(t, entry, 1)
-				ids, _, err := index.SearchByVector(ctx, q, 10, nil)
+				ids, _, err := index.SearchByVector(ctx, q, 10, nil, nil)
 				require.NoError(t, err)
 				require.Len(t, ids, 10)
 			}
@@ -175,7 +175,7 @@ func TestSetCentroidEFDuringSearches(t *testing.T) {
 					return
 				default:
 				}
-				ids, _, err := index.SearchByVector(ctx, vectors[(w*997+i)%len(vectors)], 10, nil)
+				ids, _, err := index.SearchByVector(ctx, vectors[(w*997+i)%len(vectors)], 10, nil, nil)
 				if err == nil && len(ids) != 10 {
 					err = errors.Errorf("%d results", len(ids))
 				}

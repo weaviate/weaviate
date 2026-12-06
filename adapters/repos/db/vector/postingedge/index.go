@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/searchparams"
 )
 
 var (
@@ -63,6 +64,9 @@ type Index struct {
 	entryPostings atomic.Int64
 	loadBatch     atomic.Int64
 	sourceMargin  atomic.Uint32 // the bits of a float32
+	// loadLimit is the limit of loads of its searches when one is set
+	// (setSearchLoadLimit), nil for defaultSearchLoadLimit.
+	loadLimit atomic.Pointer[func(ef int) int]
 
 	dims atomic.Int32
 
@@ -400,6 +404,7 @@ func (ix *Index) QueryVectorDistancer(queryVector []float32) common.QueryVectorD
 // SearchByVectorDistance is not supported yet.
 func (ix *Index) SearchByVectorDistance(ctx context.Context, vector []float32, dist float32,
 	maxLimit int64, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
 	return nil, nil, errors.Wrap(ErrNotSupported, "search by distance")
 }

@@ -158,7 +158,14 @@ func TestPersistentAStepWhoseEndPanics(t *testing.T) {
 			require.True(t, fired, "the end of the step reached the point")
 			f.index.g.journal.crash = nil
 
-			require.ErrorContains(t, f.index.Flush(), "panicked", "the flush after the write that panicked")
+			// The delete that panicked stopped the index, as a write that
+			// fails does: the flush writes nothing, which the index opened
+			// from the files it left shows below.
+			f.index.mu.RLock()
+			afterPanic := f.index.usable()
+			f.index.mu.RUnlock()
+			require.ErrorContains(t, afterPanic, "panicked", "the index after the write that panicked")
+			require.NoError(t, f.index.Flush(), "the flush after the write that panicked")
 			ids := sequentialIDs(20, grown)
 			err := f.index.AddBatch(ctx, ids, f.vectors[grown:grown+20])
 			require.ErrorContains(t, err, "panicked", "the write after the one that panicked")

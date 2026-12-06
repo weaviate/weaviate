@@ -59,7 +59,7 @@ func TestPersistentSearchesReadAsTheirCallerAllows(t *testing.T) {
 				}
 			}
 			search := func(ctx context.Context) {
-				ids, _, err := f.index.SearchByVector(ctx, f.queries[0], 10, nil)
+				ids, _, err := f.index.SearchByVector(ctx, f.queries[0], 10, nil, nil)
 				require.NoError(t, err)
 				require.NotEmpty(t, ids)
 			}

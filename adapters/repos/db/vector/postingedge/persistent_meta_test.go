@@ -413,7 +413,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 		assert.Contains(t, lines[0], filepath.Join(b.root, helpers.PostingEdgeDirName(b.cfg.ID), diskMeanFile), "what it removed")
 		assert.Contains(t, lines[0], "the write is made to fail", "and why")
 		for q, query := range b.queries {
-			ids, _, err := b.index.SearchByVector(ctx, query, k, nil)
+			ids, _, err := b.index.SearchByVector(ctx, query, k, nil, nil)
 			require.NoError(t, err, "query %d", q)
 			require.Equal(t, b.truth(t, query, buildLeftBase, k, buildLeftHeld), ids, "query %d, exact while aside", q)
 		}
@@ -642,7 +642,7 @@ func TestPersistentBuildDoesNotStartOverWhatIsThere(t *testing.T) {
 			_, err = os.Stat(filepath.Join(f.root, helpers.PostingEdgeBuildDirName(f.cfg.ID), buildListFile))
 			assert.True(t, os.IsNotExist(err), "no list was written")
 			for q, query := range f.queries {
-				ids, _, err := f.index.SearchByVector(ctx, query, 10, nil)
+				ids, _, err := f.index.SearchByVector(ctx, query, 10, nil, nil)
 				require.NoError(t, err, "query %d", q)
 				require.Equal(t, f.truth(t, query, persistentBase, 10, nil), ids, "query %d", q)
 			}

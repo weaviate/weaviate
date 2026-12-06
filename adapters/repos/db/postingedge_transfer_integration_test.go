@@ -126,7 +126,7 @@ func TestPostingEdge_TransferSnapshotRestoresTheIndex(t *testing.T) {
 			require.True(t, ok)
 			queries := createRandomObjects(r, class, 20, dims)
 			search := func(vi VectorIndex, vector []float32) []uint64 {
-				ids, _, err := vi.SearchByVector(ctx, vector, k, nil)
+				ids, _, err := vi.SearchByVector(ctx, vector, k, nil, nil)
 				require.NoError(t, err)
 				return ids
 			}

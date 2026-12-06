@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/client/batch"
 	"github.com/weaviate/weaviate/client/objects"
 	schemaCli "github.com/weaviate/weaviate/client/schema"
+	"github.com/weaviate/weaviate/client/search"
 	"github.com/weaviate/weaviate/entities/models"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/test/helper"
@@ -1096,6 +1097,97 @@ func TestNamespaces_References(t *testing.T) {
 		_, err := grpcClient.Search(authCtx(user1Key), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is not a valid class name")
+	})
+
+	t.Run("ref selection naming a foreign-namespace target collection", func(t *testing.T) {
+		// Both namespaces hold an Animal with this id, so a selection resolved in
+		// ns2 would return the foreign name.
+		zooID, animalID := newID(), newID()
+		createIn(t, user1Key, "Animal", animalID, map[string]any{"name": "own-animal"})
+		createIn(t, user2Key, "Animal", animalID, map[string]any{"name": "foreign-animal"})
+		createIn(t, user1Key, "Zoo", zooID, map[string]any{"name": "z-foreign-target"})
+		_, err := helper.AddReferenceReturn(t,
+			&models.SingleRef{Beacon: strfmt.URI("weaviate://localhost/Animal/" + string(animalID))},
+			zooID, "Zoo", "hasAnimals", "", helper.CreateAuth(user1Key))
+		require.NoError(t, err)
+
+		// keeps targets two collections, so a selection on it must name one.
+		helper.CreateClassAuth(t, &models.Class{
+			Class: "Keeper",
+			Properties: []*models.Property{
+				{Name: "name", DataType: []string{"text"}},
+				{Name: "keeps", DataType: []string{"Animal", "Zoo"}},
+			},
+		}, user1Key)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns1+":Keeper", adminKey) })
+
+		foreignAnimal := ns2 + ":Animal"
+		grpcClient, conn := newGrpcClient(t)
+		defer conn.Close()
+
+		t.Run("gRPC single-target takes its target from the schema", func(t *testing.T) {
+			req := searchReq("Zoo", 100)
+			req.Properties = &pb.PropertiesRequest{
+				NonRefProperties: []string{"name"},
+				RefProperties: []*pb.RefPropertiesRequest{{
+					ReferenceProperty: "hasAnimals",
+					TargetCollection:  foreignAnimal,
+					Properties:        &pb.PropertiesRequest{NonRefProperties: []string{"name"}},
+				}},
+			}
+			resp, err := grpcClient.Search(authCtx(user1Key), req)
+			require.NoError(t, err)
+
+			var names []string
+			for _, result := range resp.Results {
+				if result.GetProperties().GetNonRefProps().GetFields()["name"].GetTextValue() != "z-foreign-target" {
+					continue
+				}
+				for _, ref := range result.GetProperties().GetRefProps() {
+					for _, target := range ref.GetProperties() {
+						names = append(names, target.GetNonRefProps().GetFields()["name"].GetTextValue())
+					}
+				}
+			}
+			assert.Equal(t, []string{"own-animal"}, names)
+		})
+
+		t.Run("gRPC multi-target refuses it", func(t *testing.T) {
+			req := searchReq("Keeper", 10)
+			req.Properties = &pb.PropertiesRequest{RefProperties: []*pb.RefPropertiesRequest{{
+				ReferenceProperty: "keeps",
+				TargetCollection:  foreignAnimal,
+			}}}
+			_, err := grpcClient.Search(authCtx(user1Key), req)
+			require.ErrorContains(t, err, "is not a valid class name")
+		})
+
+		for _, tc := range []struct{ collection, linkOn string }{
+			{collection: "Zoo", linkOn: "hasAnimals"},
+			{collection: "Keeper", linkOn: "keeps"},
+		} {
+			t.Run("REST returnReferences on "+tc.linkOn+" accepts its own target and refuses a foreign one", func(t *testing.T) {
+				selectRefs := func(target string) error {
+					_, err := helper.Client(t).Search.SearchBm25(
+						search.NewSearchBm25Params().WithCollection(tc.collection).WithBody(&models.SearchBm25Request{
+							SearchCommon: models.SearchCommon{ReturnReferences: []*models.SearchReferenceSelector{{
+								LinkOn:           &tc.linkOn,
+								TargetCollection: target,
+							}}},
+							Query: new("z"),
+						}),
+						helper.CreateAuth(user1Key))
+					return err
+				}
+				require.NoError(t, selectRefs("Animal"))
+
+				err := selectRefs(foreignAnimal)
+				var badReq *search.SearchBm25BadRequest
+				require.True(t, errors.As(err, &badReq), "expected SearchBm25BadRequest, got %T: %v", err, err)
+				require.NotEmpty(t, badReq.Payload.Error)
+				assert.Contains(t, badReq.Payload.Error[0].Message, "is not a valid class name")
+			})
+		}
 	})
 
 	t.Run("gRPC by_ref_count filter on NS cluster", func(t *testing.T) {

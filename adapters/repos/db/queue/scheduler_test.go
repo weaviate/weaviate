@@ -465,10 +465,10 @@ func TestSchedulerSurvivesPanickingQueue(t *testing.T) {
 
 	// register a queue that panics on every dispatch and give the scheduler
 	// time to trip on it
-	s.RegisterQueue(&panickingQueue{
+	require.NoError(t, s.RegisterQueue(&panickingQueue{
 		id:      "panicking_queue",
 		metrics: NewMetrics(newTestLogger(), nil, nil),
-	})
+	}))
 	time.Sleep(200 * time.Millisecond)
 
 	// a healthy queue registered afterwards must still be processed
@@ -482,6 +482,36 @@ func TestSchedulerSurvivesPanickingQueue(t *testing.T) {
 	case <-ch:
 	case <-time.After(10 * time.Second):
 		t.Fatal("scheduler died after a queue panicked during dispatch")
+	}
+}
+
+func TestSchedulerRefusesSecondQueueWithSameID(t *testing.T) {
+	s := makeScheduler(t, 1)
+	s.Start()
+	defer s.Close(t.Context())
+
+	ch, decoder := streamExecutor()
+	first := makeQueueWith(t, s, decoder, 0, t.TempDir())
+	defer first.Close(t.Context())
+
+	second, err := NewDiskQueue(DiskQueueOptions{
+		ID:          first.ID(),
+		Scheduler:   s,
+		Logger:      newTestLogger(),
+		Dir:         t.TempDir(),
+		TaskDecoder: decoder,
+	})
+	require.NoError(t, err)
+	require.NoError(t, second.Init())
+
+	require.Error(t, s.RegisterQueue(second))
+	defer second.Close(t.Context())
+
+	pushMany(t, first, 1, 1)
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first queue is no longer scheduled")
 	}
 }
 
@@ -526,7 +556,7 @@ func makeQueueWith(t *testing.T, s *Scheduler, decoder TaskDecoder, chunkSize ui
 	err = q.Init()
 	require.NoError(t, err)
 
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 
 	return q
 }
@@ -772,7 +802,7 @@ func TestSchedulerFailingFlushWaitsRetryInterval(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, q.Init())
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 	defer q.Close(t.Context())
 
 	pushMany(t, q, 1, 1)
@@ -893,7 +923,7 @@ func TestSchedulerDequeueErrorWaitsRetryInterval(t *testing.T) {
 	defer s.Close(t.Context())
 
 	q := &erroringQueue{id: "erroring_queue", metrics: NewMetrics(newTestLogger(), nil, nil)}
-	s.RegisterQueue(q)
+	require.NoError(t, s.RegisterQueue(q))
 
 	require.Eventually(t, func() bool { return q.calls.Load() > 0 }, 10*time.Second, 10*time.Millisecond)
 	time.Sleep(time.Second)

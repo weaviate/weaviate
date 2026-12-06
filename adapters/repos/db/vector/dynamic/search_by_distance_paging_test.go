@@ -91,7 +91,7 @@ func TestDynamicSearchByVectorDistance(t *testing.T) {
 
 	check := func(t *testing.T) {
 		for _, probe := range probes {
-			want, wantDists, err := index.SearchByVector(ctx, probe, secondPage, nil)
+			want, wantDists, err := index.SearchByVector(ctx, probe, secondPage, nil, nil)
 			require.NoError(t, err)
 			require.Greater(t, len(want), page, "the index has to answer with more than a page")
 
@@ -104,7 +104,7 @@ func TestDynamicSearchByVectorDistance(t *testing.T) {
 				done := make(chan struct{})
 				enterrors.GoWrapper(func() {
 					defer close(done)
-					ids, dists, err = index.SearchByVectorDistance(ctx, probe, anyDistance, maxLimit, nil)
+					ids, dists, err = index.SearchByVectorDistance(ctx, probe, anyDistance, maxLimit, nil, nil)
 				}, logger)
 				select {
 				case <-done:

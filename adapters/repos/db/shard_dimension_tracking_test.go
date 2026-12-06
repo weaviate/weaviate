@@ -124,7 +124,7 @@ func Benchmark_Migration(b *testing.B) {
 			fmt.Printf("Added vectors, now migrating\n")
 
 			repo.config.TrackVectorDimensions = true
-			require.NoError(b, repo.GetIndex("Test").ForEachShard(func(_ string, shard ShardLike) error {
+			require.NoError(b, repo.GetIndex(context.Background(), "Test").ForEachShard(func(_ string, shard ShardLike) error {
 				if lazy, ok := shard.(*LazyLoadShard); ok {
 					loaded, _, err := lazy.loadIfCold(context.TODO())
 					if err != nil {
@@ -346,7 +346,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after initial import", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -373,7 +373,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after delete", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -426,7 +426,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after first set of updates", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -485,7 +485,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after more updates", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -793,7 +793,7 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 			assertTotalMetrics(0, 0)
 			insertData()
 			assertTotalMetrics(tt.expectDimensions, tt.expectSegments)
-			err := db.GetIndex(schema.ClassName(class.Class)).drop()
+			err := db.GetIndex(context.Background(), schema.ClassName(class.Class)).drop()
 			require.NoError(t, err)
 			require.NoError(t, db.DeleteIndex(schema.ClassName(class.Class)))
 			assertTotalMetrics(0, 0)

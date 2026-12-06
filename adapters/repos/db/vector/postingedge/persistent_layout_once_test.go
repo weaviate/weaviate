@@ -37,6 +37,10 @@ import (
 // The test takes the turn of the passes itself, lets the second find the pass
 // due and wait for that turn, and then runs the pass of the first under the
 // locks of the index, as the end of one does, before it lets the turn go.
+//
+// Not parallel: waitForMutex looks for the frame of the second among the
+// goroutines of the whole process, and a maintain or a Settle of another
+// test's index waiting for a mutex would pass for it.
 func TestPersistentLaysOutOnceWhenTwoFindItDue(t *testing.T) {
 	const base = doublingBase
 	const total = 2*base + 10

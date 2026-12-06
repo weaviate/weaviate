@@ -20,7 +20,32 @@ import (
 	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
+
+func TestBasicAuthVerifyEnabled(t *testing.T) {
+	tests := []struct {
+		name      string
+		basicAuth BasicAuth
+		expected  bool
+	}{
+		{name: "no credentials", basicAuth: BasicAuth{}, expected: false},
+		{name: "credentials", basicAuth: BasicAuth{Username: "user", Password: "pass"}, expected: true},
+		{name: "username only", basicAuth: BasicAuth{Username: "user"}, expected: true},
+		{name: "password only", basicAuth: BasicAuth{Password: "pass"}, expected: true},
+		{name: "credentials and send only", basicAuth: BasicAuth{Username: "user", Password: "pass", SendOnly: runtime.NewDynamicValue(true)}, expected: false},
+		{name: "credentials and send only off", basicAuth: BasicAuth{Username: "user", Password: "pass", SendOnly: runtime.NewDynamicValue(false)}, expected: true},
+		{name: "nil SendOnly verifies", basicAuth: BasicAuth{Username: "user", Password: "pass", SendOnly: nil}, expected: true},
+		{name: "send only without credentials", basicAuth: BasicAuth{SendOnly: runtime.NewDynamicValue(true)}, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.basicAuth.VerifyEnabled())
+		})
+	}
+}
 
 func TestValidateClusterConfig(t *testing.T) {
 	tests := []struct {
