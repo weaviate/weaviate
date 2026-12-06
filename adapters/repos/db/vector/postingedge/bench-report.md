@@ -5101,6 +5101,89 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 - **El heap del índice** es asentado menos cerrado, tras dos recolecciones, en todas.
 - **32 o 64 al construir, a 10M:** el 32 carga un 39 % más rápido que el 64 (con a) de su lado), y a ef de 20 a 40 queda de 0.0001 a 0.0027 por debajo de la peor de las cinco tiradas, donde el 64 queda dentro. A ef 80 y 160 los dos quedan dentro. Es una tirada de cada uno.
 
+### Órdenes del usuario (hacia las 17:45 y las 17:50; anotadas a las 17:52)
+
+**Sobre el giro del cambio a filas:** «adelante con borrar los ficheros después de soltar el índice, cuando no corra nada cronometrado. Además:»
+- «Test rojo primero para el corte entre el giro y el borrado: al reabrir, el índice está en filas, no aplica el registro ni el punto de control que quedaron, y los borra.»
+- «Cronometra el giro por pasos (cerrar el registro, escribir el meta, borrar). Si el cierre sincroniza con el índice tomado, haz ese sync antes de tomarlo.»
+- «Objetivo: que el giro vuelva a estar por debajo de 5 ms a 10M. Compruébalo en la próxima corrida de 10M que haya; no lances una solo para esto.»
+
+**Sobre el M y la corrida de referencia:** «M de construir = 64 por la regla; de acuerdo. No pruebes valores intermedios. Cuando esté la tabla única, lanza esta noche una corrida de 10M con la candidata final: opción A + a) + 64 al construir, con consultas sin límite y, al final, los puntos con 64 al consultar, como en t10-h. Es la corrida de referencia.»
+- «Tiene prioridad sobre el punto 6: mientras corra, los subagentes escriben pero no compilan.»
+- «Si el arreglo del giro está verificado antes de lanzarla, que lo lleve, y da el giro por pasos. Si no, va sin él.»
+- «Al acabar, añádela a la tabla única como la fila de la candidata a 10M.»
+
+### El giro del cambio a filas: los tests rojos y el arreglo (rama candidata; escrito a las 17:52, con el paquete entero corriendo)
+
+- **Dos tests rojos, en un commit solos** (`db8f05e6b0`), vistos fallar:
+  - `TestPersistentSwitchCutBeforeItsLogIsRemoved`: un cambio a filas cortado después del giro y antes de borrar. Al reabrir, el índice está en filas con las listas y las respuestas del que cambió, **y no borraba los ficheros** (rojo en sus cinco casos, justo ahí). Los casos: el registro y su punto de control como los dejó el corte; solo el punto de control; solo el registro; ficheros que no son un registro; y el registro y el punto de control de un índice más viejo, que si se aplicaran darían otras listas. Después el índice sigue en filas: otro corte justo tras abrir, inserts, `Flush` y reinicio.
+  - `TestPersistentSwitchRemovesItsLogWithTheIndexReleased`: una búsqueda que empieza mientras el cambio borra los ficheros **esperaba al borrado** (rojo).
+- **El arreglo:**
+  - el giro ya no borra: cierra el registro y escribe el meta con el índice tomado, y los ficheros se borran después de soltarlo, con los cerrojos de las escrituras aún tomados;
+  - un índice en filas que al abrir encuentra ficheros de un registro los borra, sin leerlos (antes no los miraba nunca: un corte ahí los dejaba para siempre, 1.2 GB a 10M);
+  - el cambio da el giro por pasos: cerrar el registro, escribir el meta, y aparte el borrado.
+- **El cierre no sincroniza:** cerrar el registro es cerrar su fichero, y ni el registro ni el meta se sincronizan a disco nunca (lo que vale es lo entregado al sistema, como dice el diario). No hay sync que sacar del giro. El meta se escribe ya una vez antes del giro, sin el índice tomado, así que el de dentro encuentra poco que entregar; lo dirán los pasos a 10M.
+- **Verificado hasta ahora:** los dos tests pasan con el arreglo, cinco veces seguidas con `-race`, y los demás tests del cambio y del registro también. El paquete entero y los linters están corriendo.
+
+### La corrida de referencia de 10M (`t10-i`): pre-registro (escrito a las 17:52, antes de compilar su binario)
+
+**Qué corre:** `run10m.sh t10-i ram <binario de la rama candidata> PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64 PE_ROWS_QUERY_SOURCES=64`: la invocación de `t10-h`, con lo que abre hoy un índice de la rama candidata: opción A, a), **64 fuentes al construir** y consultas sin límite; y el arreglo del giro, si su verificación acaba antes de lanzarla.
+
+**Lo que añado a la invocación de `t10-h`** (*mío*): `PE_ROWS_QUERY_SOURCES=64`, la medida en filas otra vez con 64 fuentes en las consultas, con sus consultas en frío, después de la de siempre y antes de cerrar. Son unos 5 min al final, no tocan nada de lo anterior, y dan a 10M, sobre el mismo índice, lo que a 1M dio el punto 4 y a 10M solo hay entre dos índices distintos.
+
+**Frente a qué:** la carga, frente a `t10-e` (y `t10-g`, que es lo mismo sin a)); la calidad, frente a las cinco tiradas de 10M, ef a ef.
+
+**Lo que espero** (*mío*):
+
+| | `t10-e` | `t10-g`, 64 sin a) | `t10-h`, 32 con a) | espero en `t10-i` |
+|---|---|---|---|---|
+| tiempo de carga | 10 670.4 s | 7 739.3 s | 5 578.1 s | 7 050–7 700 s |
+| inserts por segundo | 936.2 | 1 290.8 | 1 790.9 | 1 300–1 420 |
+| búsqueda del insert, reloj por posting | 80.2 µs | 58.0 µs | 44.2 µs | 54–59 µs |
+| búsqueda del insert, CPU por posting (el perfil) | 80.20 µs | 53.89 µs | 39.63 µs | 50–55 µs |
+| cargas por insert | 66.16 | 63.62 | 59.92 | 63–64.5 |
+| CPU por vector | 6.25 ms | 4.35 ms | 3.34 ms | 4.1–4.4 ms |
+| escrito por el proceso | 100.4 GB | 95.6 GB | 96.7 GB | 94–100 GB |
+| asignado por vector | | 519 KB | 57.6 KB | 55–80 KB |
+| recolecciones en la carga | 1 836 | 1 838 | 232 | 150–450 |
+| heap asentado | 3 808.9 MB | 3 798.0 MB | 3 774.2 MB | 3 760–3 820 MB |
+| huella máxima de la carga | 9.64 GB | 9.17 GB | 8.82 GB | 8.4–9.2 GB |
+| recall de ef 20 a ef 160, sin límite | | dentro de las cinco tiradas | bajo la peor de ef 20 a ef 40 | dentro de las cinco tiradas en todos los ef |
+| cargas a 0.95 y a 0.99 | 19.75 y 69.96 | 20.00 y 70.84 | 21.25 y 75.21 | dentro de las cinco tiradas |
+| consultas por segundo a ef 160 | 1 294 | 1 314 | 1 298 | 1 250–1 350 |
+| con 64 fuentes en las consultas, en memoria | | +9.5 % a 0.95 y +15.9 % a 0.99 | +19.0 % y +36.8 % | de +9 a +20 % y de +15 a +37 % |
+| con 64 fuentes, en filas y en frío: la p50 | | | | de −4 a +4 % a 0.95 y a 0.99 |
+| cerrar, reabrir y el cambio a filas | 0.004, 8.39 y 34.07 s | 0.003, 13.17 y 33.32 s | 0.004, 13.08 y 33.45 s | menos de 1 s, 8–14 s y 25–60 s |
+| el giro, con el arreglo | 28.09 ms | 79.22 ms | 239.21 ms | **menos de 5 ms** (el objetivo del usuario); el borrado, aparte, de 20 a 250 ms |
+
+**Cómo se lee:**
+- **Es la corrida de referencia** (orden del usuario): su fila pasa a ser la de la candidata a 10M en la tabla única.
+- **La calidad:** ef a ef, de 20 a 160, frente a las cinco tiradas. Si algún ef queda por debajo de la peor, lo digo con cuánto.
+- **El giro:** el objetivo es menos de 5 ms. Doy cerrar el registro, escribir el meta y, aparte, el borrado. Si no baja de 5 ms, digo qué paso lo ocupa.
+- **Defecto, y entonces la medida no vale:** una respuesta distinta al reabrir o tras el cambio a filas, un vector reparado o perdido, o una respuesta fantasma.
+
+**Lo que no es comparable:** otro binario que `t10-e`, que llevaba el muestreador de ficheros; frente a `t10-g` cambian a) y el arreglo del giro, y frente a `t10-h`, el límite al construir y el arreglo; es una tirada.
+
+**Mientras corra** (orden del usuario) los dos subagentes del punto 6 escriben y no compilan; están avisados.
+
+**Antes de lanzarla:** el paquete con `-race` y los linters en la rama candidata, su prueba en pequeño con la invocación exacta a 100 000 vectores, y el disco (hacen falta 79 GiB; hay 84).
+
+**Lo que calculo que dura:** de 2.3 a 2.6 h: la carga, de 1.95 a 2.15 h, y después unos 25 min.
+
+### La corrida de referencia de 10M (`t10-i`): el código verificado, la prueba en pequeño y la salida (anotado a las 18:03, antes de lanzarla)
+
+- **La rama candidata** (`feat/posting-edge-edgelog`, local, sin subir) queda en `0d0833f22e`:
+  - `b5722c8cc7`: 64 fuentes por omisión en la búsqueda del insert;
+  - `db8f05e6b0` y `2fbbc4fe62`: los dos tests rojos del giro y su arreglo. **El arreglo va en la corrida:** el paquete pasa con `-race` (269 s) y los dos linters están limpios;
+  - `0d0833f22e`: el test del punto 5 (el WAL de los códigos de los centroides tras el corte), traído de su rama. **Lo he corrido yo:** sus 13 casos pasan con `-race` en su rama (31.9 s) y en la candidata (33.8 s), y el paquete entero pasa en su rama (294 s). La comprobación de que falla con la recuperación desactivada es del subagente; no la he repetido.
+- **El binario:** `postingedge-mem-cand-0d0833f22e.test`, con el arnés del punto 4 más una línea que imprime el giro por pasos.
+- **La prueba en pequeño pasa** (`smoke100k-i`, 100 000 vectores, la invocación exacta, de 18:01:36 a 18:03:11): abre con a), 64 fuentes al construir y ninguna en las consultas; 0 de 1 000 respuestas cambian al reabrir, y 0 ids y 0 distancias tras el cambio a filas; sin respuestas fantasma. Deja las cuentas de 1 000 planes, los puntos con 64 en las consultas, la medida en filas con y sin 64 con sus consultas en frío, y **el giro por pasos: 0.46 ms, de ellos 0.03 de cerrar el registro y 0.43 de escribir el meta; el borrado, después y con el índice suelto, 0.50 ms.** Sus cifras no son medidas.
+- **Ruido en la prueba:** el subagente de los tests corrió unos tests sueltos durante su primer minuto, y avisó. No es una medida.
+- **El disco:** 81 GiB libres, y hacen falta 79. No hay otro índice de 10M. Si al lanzarla faltara, borro la caché de Go (13 GB), con el permiso que hay.
+- **Sale en cuanto suba esta nota y no haya otro test en vuelo:** `bash run10m.sh t10-i ram postingedge-mem-cand-0d0833f22e.test PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64 PE_ROWS_QUERY_SOURCES=64`. La hora exacta la da su `run.log`.
+- **Calculo de 2.3 a 2.6 h:** acabaría entre las 20:25 y las 20:45.
+- **Mientras corre,** ni yo ni los dos subagentes compilamos: escriben sin compilar, como manda la orden.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
