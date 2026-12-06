@@ -605,7 +605,7 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 	if err := search.scoreFar(); err != nil {
 		return nil, nil, err
 	}
-	limit, loaded := searchLoadLimit(ef), 0
+	limit, loaded := ix.searchLoadLimit(ef), 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err

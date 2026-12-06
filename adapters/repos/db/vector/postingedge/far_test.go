@@ -399,9 +399,8 @@ func checkFar(t *testing.T, f *persistentFixture, farIDs []uint64, deleted map[u
 		}
 	}
 
-	limit := searchLoadLimit
-	searchLoadLimit = func(int) int { return 0 }
-	defer func() { searchLoadLimit = limit }()
+	g.ix.setSearchLoadLimit(func(int) int { return 0 })
+	defer g.ix.setSearchLoadLimit(nil)
 	for _, id := range farIDs {
 		own := g.st.side.postingOf[id]
 		if deleted[id] && own == unplaced {

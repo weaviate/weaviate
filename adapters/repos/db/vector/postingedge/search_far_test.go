@@ -183,18 +183,17 @@ func TestSearchFarFromEverything(t *testing.T) {
 
 	t.Run("a vector far from every other finds itself", func(t *testing.T) {
 		withRouting(t, 512)
-		limit := searchLoadLimit
-		t.Cleanup(func() { searchLoadLimit = limit })
+		t.Cleanup(func() { index.setSearchLoadLimit(nil) })
 		tests := []struct {
 			name  string
 			limit func(ef int) int
 		}{
 			{name: "without the limit of loads", limit: func(int) int { return 1 << 30 }},
-			{name: "with the limit of loads", limit: limit},
+			{name: "with the limit of loads", limit: nil}, // the default
 			{name: "with no load past the entry postings", limit: func(int) int { return 0 }},
 		}
 		for _, tt := range tests {
-			searchLoadLimit = tt.limit
+			index.setSearchLoadLimit(tt.limit)
 			var lost []int
 			most := 0
 			for id := n; id < n+far; id++ {
@@ -214,7 +213,7 @@ func TestSearchFarFromEverything(t *testing.T) {
 	t.Run("a query far from every vector loads at most the limit", func(t *testing.T) {
 		ef := max(int(index.ef.Load()), k)
 		entries, batch := int(index.entryPostings.Load()), int(index.loadBatch.Load())
-		limit := searchLoadLimit(ef)
+		limit := index.searchLoadLimit(ef)
 		require.Greater(t, postings, entries+limit+batch, "the index must hold more postings than a search is let load")
 
 		// most is the most postings any of the queries loads.

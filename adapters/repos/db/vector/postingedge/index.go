@@ -63,6 +63,9 @@ type Index struct {
 	entryPostings atomic.Int64
 	loadBatch     atomic.Int64
 	sourceMargin  atomic.Uint32 // the bits of a float32
+	// loadLimit is the limit of loads of its searches when one is set
+	// (setSearchLoadLimit), nil for defaultSearchLoadLimit.
+	loadLimit atomic.Pointer[func(ef int) int]
 
 	dims atomic.Int32
 

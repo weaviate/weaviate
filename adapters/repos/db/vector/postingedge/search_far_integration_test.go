@@ -90,17 +90,16 @@ func TestSearchOfAFarVectorFindsItself(t *testing.T) {
 	require.NoError(t, err)
 	index.state.Store(st)
 
-	limit := searchLoadLimit
-	t.Cleanup(func() { searchLoadLimit = limit })
+	t.Cleanup(func() { index.setSearchLoadLimit(nil) })
 	tests := []struct {
 		name  string
 		limit func(ef int) int
 	}{
 		{name: "without the limit of loads", limit: func(int) int { return 1 << 30 }},
-		{name: "with the limit of loads", limit: limit},
+		{name: "with the limit of loads", limit: nil}, // the default
 	}
 	for _, tt := range tests {
-		searchLoadLimit = tt.limit
+		index.setSearchLoadLimit(tt.limit)
 		var lost []int
 		most := 0
 		for id := n; id < n+far; id++ {
@@ -166,7 +165,7 @@ func TestSearchOfAFarQueryLoadsAtMostTheLimit(t *testing.T) {
 	postings := index.state.Load().postings.postings()
 	ef := max(int(index.ef.Load()), k)
 	entries, batch := int(index.entryPostings.Load()), int(index.loadBatch.Load())
-	limit := searchLoadLimit(ef)
+	limit := index.searchLoadLimit(ef)
 	require.Greater(t, postings, entries+limit+batch, "the index must hold more postings than a search is let load")
 
 	// most is the most postings any of the queries loads.
