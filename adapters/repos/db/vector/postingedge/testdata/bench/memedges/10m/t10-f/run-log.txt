@@ -1,0 +1,17 @@
+built 2026-12-06 01:25:28 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges10m
+4add518085 postingedge: the fixes of what the review of the log of the lists found: a frame takes the checksum of its payload started from the one of the frame before it (the generation of the segment for the first), the meta has that of the last frame, and a frame with no changes is none, so a run of zeros or the frame of a step that never happened is not read as the index's and the lists go to the search of the insert instead; an index that keeps the log and has no dumped distances in its store keeps no list of the doc ids gone; a switch to rows waits for the checkpoint that is being written and lets none start, and a checkpoint the index does not take removes the file it named; a write that panics leaves the index as one that fails does, and no step runs after it: the next write is refused and a sync writes nothing (the journal of every index)
+== 2026-12-06 05:34:41 t10-f: kill, the first process killed at 5000000, n=0, profiles of the second 1, cold 1, expected 1.9-3.3 h
+time 47701, test 47706 (grow-part1)
+05:59:41 sample of 47706 for 20 s
+== 2026-12-06 06:49:09 t10-f grow-part1 exit 1
+    bench_heal1m_test.go:1528: SIGKILL at 5000400 vectors, 4465.3 s after the start
+index after the kill: 17.84 GB
+time 70563, test 70568 (grow)
+07:14:13 sample of 70568 for 20 s
+== 2026-12-06 08:42:02 t10-f grow exit 0
+    bench_heal1m_test.go:1465: resumed at 5000400: opened in 3.83 s, 5000400 lists loaded, 0 dropped, 0 edges dropped, 0 vectors repaired in 0.00 s
+--- PASS: TestHeal1MGrow (6769.11s)
+PASS
+index: 35.81 GB
+disk: the index at most 60.59 GiB (65.06 GB), 10719 s into the run; the least free 27.68 GiB, 10719 s in (88 GiB at the start)
+== 2026-12-06 08:42:17 t10-f done

@@ -4034,6 +4034,99 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-e/`: el informe y `result.json
 
 Lo que dejó, en `testdata/bench/ci-package-time/20261206/`: el resumen de las tres pasadas, el guion y el diff de la copia paralela (que no se debe aplicar tal cual). Los tiempos de cada test, en `pe-work/scratch/citime-out/`, fuera del repositorio.
 
+### La opción A a 10M, matar a los 5 000 000 y seguir: resultado (`t10-f`, de 05:34:41 a 08:42:17; escrito a las 08:47)
+
+**Acabó bien, en 3 h 8 min** (calculé de 3.1 a 3.5 h). **Tras el SIGKILL el índice abre en 3.83 s, sin reparar ningún vector y sin perder ninguno.** Su índice se borró al acabar.
+
+**Ruido:**
+- el teclado y el ratón no se tocaron: el tiempo de inactividad crece sin reiniciarse en las 375 muestras;
+- **mío:** entre las 05:36 y las 05:38, con el primer proceso en su 3 %, hice el commit y el push de la sección del CI y escribí cuatro ficheros fuera del repositorio (la copia del arnés de los experimentos, los dos guiones de sus sesiones y su lector) y dos notas. No compilé ni corrí nada, y después no toqué nada hasta el final.
+
+| | `t10-f`, con el registro | lo esperado (*mío*) | `t10-b`, el volcado de antes |
+|---|---|---|---|
+| el primer proceso | SIGKILL con **5 000 400 vectores,** 4 465.3 s tras el inicio: 1 118 inserts por segundo, 5.54 ms de CPU por vector. Huella máxima 6.81 GB | unos 4 530 s | 4 568.8 s; 1 092 por segundo; 5.81 ms; 8.12 GB |
+| abrir tras el SIGKILL | **3.83 s** hasta poder insertar: 1.50 s de cargar las listas (531.5 MB, entre el último punto de control y el registro posterior) y 2.33 s del resto | 4–12 s: **queda 0.17 s por debajo** | 59.37 s |
+| las listas al abrir | las **5 000 400,** cargadas; ninguna descartada y ninguna arista descartada | — | 4 946 179 cargadas y 2 269 descartadas |
+| reparados | **0** | 0: **se cumple** | 54 221, en 37.40 s |
+| vectores perdidos | **ninguno.** El arnés comprueba uno a uno que los 5 000 400 que el primer proceso había aceptado están en el índice abierto. Al final hay 10 000 000 vivos y ninguna respuesta fantasma | ninguno: **se cumple** | ninguno |
+| el segundo proceso | 4 999 600 vectores en 6 017.0 s: **831 por segundo,** 6.82 ms de CPU por vector con 5.66 núcleos. Huella máxima 9.57 GB | unos 6 150 s | 7 141.6 s; 700 por segundo; 8.11 ms; 14.07 GB |
+| en total | **10 486.1 s** = 4 465.3 + 3.8 de abrir + 6 017.0 | — | 11 769.7 s |
+| heap asentado | 3 794.6 MB | — | 3 936.2 MB |
+| B: cierre ordenado y reabrir | cierra en 0.003 s y abre en **13.28 s. 0 de 1 000 respuestas cambian** | 8–20 s, idénticas: **se cumple** | 46.79 s |
+| disco | el índice llega a 60.59 GiB y acaba en 35.81 GB; el libre baja a 27.68 GiB | pico de 69 GiB | 66.40 GiB y 40.89 GB |
+
+**Contra lo pre-registrado:** ningún vector reparado tras el SIGKILL, ninguno perdido y ninguna respuesta distinta al reabrir. **No hay defecto, y la medida vale.** El brazo de matar no lleva cambio a filas; ese está en `t10-e`.
+
+**Por mitades.** La primera llega hasta el SIGKILL; la segunda es el segundo proceso.
+
+| | primera mitad (10 000 → 5 000 400) | segunda mitad (5 000 400 → 10M) |
+|---|---|---|
+| inserts por segundo | 1 118 | 831 |
+| CPU por vector | 5.54 ms | 6.82 ms |
+| búsqueda del insert | sin contadores (el proceso murió) | 71.90 cargas, 82.9 µs por posting, 5.96 ms por insert, 17.72 rondas |
+| registro de listas | 874.4 MB en 666 078 marcos | 905.9 MB en 667 219 marcos |
+| puntos de control | 15, que suman 1 157.4 MB; 1.25 s, de ellos 0.64 s sujetando el índice | **1,** de 630.8 MB; 0.71 s, de ellos 0.28 s |
+| escrituras del proceso | 51.94 GB, 10 408 B por vector | 47.90 GB, 9 584 B por vector |
+| lecturas del proceso desde disco | 49.4 GB | 294.8 GB |
+
+- **Entre los dos procesos:** 99.84 GB escritos (`t10-e`, 100.37), 1.780 GB de registro (1.779) y 16 puntos de control que suman 1.788 GB (17, con 2.708 GB). 6.18 ms de CPU por vector (6.25).
+- **Frente a `t10-b`, en la segunda mitad:** el proceso escribe 47.9 GB donde con el volcado de antes escribía 915.3, y lee 294.8 GB donde leía 1 235.9. La búsqueda del insert carga lo mismo (71.90 y 71.83 postings) y tarda un 15 % menos por posting (82.9 y 97.2 µs).
+
+**Por qué el segundo proceso escribe un solo punto de control, y por qué aquí reabrir tarda más que en `t10-e`:**
+- **La regla:** el índice escribe un punto de control cuando el registro desde el último es tan largo como él (`elogDue`). Un punto de control ocupa 95.8 B por lista, así que cada uno tarda más en llegar que el anterior: 15 hasta los 5M, y uno solo entre los 5M y los 10M, con 6 587 827 listas.
+- **Al acabar, el registro desde ese punto era de 620.3 MB, a 10.5 MB del siguiente.** El cierre cayó casi en el registro más largo que la regla deja; el de `t10-e` cayó recién escrito su último punto.
+- **Reabrir lee 1 251.1 MB en 6.05 s** (630.8 MB del punto de control y 620.3 MB de registro); `t10-e` leyó 976.9 MB en 1.42 s (954.2 y 22.6). El resto de abrir dura lo mismo: 7.23 s aquí y 6.97 s allí.
+- *Mío,* con dos corridas: leer registro cuesta unas seis veces más por byte que leer un punto de control (unos 120 MB por segundo frente a unos 690). **Reabrir a 10M tarda entre 8.4 y 13.3 s según dónde caiga el cierre en ese ciclo;** las dos quedan en los 8–20 s pre-registrados. No propongo cambiar la regla.
+
+**El tiempo de cada millón de vectores** (el primer proceso, de sus líneas de progreso, una por minuto, con ±1 s; el segundo, de sus muestras):
+
+| tramo | `t10-a4` | `t10-e` | `t10-f` | `t10-f` frente a `t10-e` |
+|---|---|---|---|---|
+| hasta 1M | 655 s | 656 s | 653 s | −0.5 % |
+| 1M–2M | 847 s | 845 s | 838 s | −0.9 % |
+| 2M–3M | 948 s | 952 s | 938 s | −1.4 % |
+| 3M–4M | 1 010 s | 1 008 s | 993 s | −1.5 % |
+| 4M–5M | 1 068 s | 1 067 s | 1 044 s | −2.2 % |
+| 5M–6M | 1 143 s | 1 130 s | 1 090 s, tras abrir | −3.6 % |
+| 6M–7M | 1 168 s | 1 171 s | 1 139 s | −2.7 % |
+| 7M–8M | 1 234 s | 1 189 s | 1 160 s | −2.4 % |
+| 8M–9M | 1 302 s | 1 227 s | 1 231 s | +0.3 % |
+| 9M–10M | 1 421 s | 1 425 s | 1 398 s | −1.9 % |
+| **la carga** | 10 795.6 s | 10 670.4 s | 10 482.3 s | −1.8 % |
+
+- **Nueve de los diez tramos van más rápido que en `t10-e`,** entre un 0.5 y un 3.6 %. *Mío:* no lo cuento como ganancia. `t10-e` llevaba al lado el muestreador de ficheros y el muestreo de memoria, que aquí no corren; y es otra tirada.
+- **Lo que sí dice: matar el proceso a mitad de la carga y seguir no cuesta carga.** Abrir son 3.8 s y el segundo proceso no va más lento que la segunda mitad de una carga entera (6 017 s frente a 6 142 s en `t10-e`).
+
+**La calidad, asentado** (8 hilos, presupuesto 8), a ef fijo y contra las tiradas de 10M que hay:
+
+| | recall a ef 160 | cargas a ef 160 | 0.95 | 0.99 |
+|---|---|---|---|---|
+| `t10-a2`, el volcado de antes | 0.9917 | 87.64 | ef 27, 21.06 cargas | ef 128, 72.72 cargas |
+| `t10-b`, matar y seguir | 0.9913 | 87.07 | ef 26, 20.40 cargas | ef 143, 79.40 cargas |
+| `t10-a4`, sin volcado de fondo | 0.9921 | 87.39 | ef 26, 20.59 cargas | ef 112, 65.39 cargas |
+| `t10-e`, con el registro | 0.9919 | 86.98 | ef 24, 19.75 cargas | ef 123, 69.96 cargas |
+| `t10-f`, con el registro, matar y seguir | 0.9914 | 87.02 | ef 26, 20.56 cargas | ef 132, 74.23 cargas |
+
+- **Cae dentro de las otras cuatro:** 0.9913–0.9921 a ef 160, y de 65.4 a 79.4 cargas a 0.99. **No veo que matar y seguir con el registro cambie la calidad.**
+- **Consultas por segundo:** 3 850 a 0.95, 1 493 a 0.99 y 1 288 a ef 160. En frío, una a una: p50 6.86 ms a 0.95 y 8.73 ms a 0.99.
+
+**Un aviso del almacén al abrir tras el SIGKILL:** lsmkv dice que el WAL del bucket de los códigos de los centroides acaba a medias (`write-ahead-log ended abruptly`) y sigue. `t10-b` dio el mismo aviso. *Mío,* sin mirar qué registro era: es lo que se estaba escribiendo al morir el proceso. El índice abre válido, con todos los vectores aceptados, y la calidad final es la de las otras tiradas.
+
+**Lo que no es comparable:** es otra tirada de crecimiento que `t10-e` y que `t10-b`; el segundo proceso lleva los perfiles de CPU, de bloqueo y de cerrojos, como en `t10-b`, y `t10-e` no llevaba ninguno; `t10-e` llevaba el muestreador de ficheros y el muestreo de memoria.
+
+Resultados en `testdata/bench/memedges/10m/t10-f/`, con `result-part1.json`, `rusage-part1.txt` y el registro del proceso matado; sin perfiles ni las muestras de `sample`.
+
+**Con esto acaban las corridas de 10M de la opción A.** Sigue el punto 4, los dos experimentos a 1M.
+
+### Los dos experimentos a 1M: lo que cambia en el arnés antes de compilar su binario (punto 4; anotado a las 08:47)
+
+- **El binario de la noche no sirve para a)** (`postingedge-mem-exp-da22a6019c.test`, de la 01:12). a) pide lo asignado, las recolecciones y la CPU del recolector, y el muestreo del arnés (`memsplit.tsv`, una línea cada 10 s) no los llevaba.
+- **Lo que añado** (*mío*): cuatro contadores del runtime en esa línea, leídos con los demás: bytes y objetos asignados desde el arranque, CPU del recolector, y de ella la que pagan las goroutines que asignan. El número de recolecciones ya estaba. **No cambia código del índice:** el árbol sigue en `da22a6019c`.
+- **El binario nuevo:** `postingedge-mem-exp-da22a6019c-b.test`, uno para las dos sesiones.
+- **Todos los brazos llevan ese muestreo** (`PE_MEMSPLIT=1`), el control también, para que se comparen entre sí con lo mismo encima.
+- **Los brazos de cada sesión,** en este orden: «todos» (el control, con las cuentas de 1 000 planes); a); b) con 64, 32 y 16 (cada uno con las cuentas de 1 000 planes y los puntos repetidos sin límite en las consultas); en wiki-dpr, «todos» otra vez; y al final «todos» con los relojes de los lotes, aparte de los que se comparan.
+- **El orden de lo que sigue:** compilar; las dos pruebas en pequeño con la invocación exacta (30 000 vectores en dbpedia y 50 000 en wiki-dpr); la sesión de dbpedia; la de wiki-dpr. La salida de cada sesión se anota antes de lanzarla, con lo que calculo que dura.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
