@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-//go:build integrationTest
+//go:build integrationTestSlow
 
 package postingedge
 
@@ -32,9 +32,19 @@ import (
 // one index of 8 000 vectors of 768 dimensions in postings of 4; what only
 // this size shows is that a far query runs away past the limit with the
 // routing code of 512 bits, the width of the index at 1M: at 768 dimensions
-// it does only with 128 bits. They are under the integration tag for their
-// time with the race detector and atomic coverage (404 s and 488 s on a
-// laptop, in a package that must stay under 10 minutes in CI).
+// it does only with 128 bits.
+//
+// They are under the tag of the slow integration tests, which no job of the
+// CI runs with this package, and are run by hand:
+//
+//	go test -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
+//
+// Under the plain integration tag the job of the integration tests of the
+// vector packages would run this whole package, as it runs every package
+// whose test files change with the tag, with the race detector and the
+// coverage of all of adapters/repos: these two take 44 minutes each there
+// on a laptop, where the job has 50 for every package; without the race
+// detector and the coverage they take 9 seconds.
 
 // A vector of the index nearly orthogonal to all the others is far from
 // every centroid, its own posting's included, and no edge leads to it: no
