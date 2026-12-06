@@ -1,0 +1,34 @@
+== t10-i load 7334.7
+   1M    502.2 s  | 55.8 us a posting, 46.09 loads, 2.57 ms an insert  | disk 63.9 MB/s, 2978 tps
+   2M    596.1 s  | 54.3 us a posting, 56.20 loads, 3.05 ms an insert  | disk 30.6 MB/s, 1017 tps
+   3M    657.0 s  | 54.8 us a posting, 60.50 loads, 3.32 ms an insert  | disk 42.6 MB/s, 1098 tps
+   4M    684.0 s  | 54.2 us a posting, 63.28 loads, 3.43 ms an insert  | disk 35.4 MB/s, 1142 tps
+   5M    715.5 s  | 54.5 us a posting, 65.22 loads, 3.56 ms an insert  | disk 36.0 MB/s, 1297 tps
+   6M    765.0 s  | 55.4 us a posting, 66.66 loads, 3.70 ms an insert  | disk 53.0 MB/s, 2183 tps
+   7M    766.5 s  | 54.8 us a posting, 68.04 loads, 3.73 ms an insert  | disk 43.5 MB/s, 1755 tps
+   8M    813.5 s  | 55.2 us a posting, 68.93 loads, 3.80 ms an insert  | disk 53.0 MB/s, 2140 tps
+   9M    860.7 s  | 56.1 us a posting, 69.75 loads, 3.91 ms an insert  | disk 73.5 MB/s, 3322 tps
+  10M    974.2 s  | 60.6 us a posting, 70.51 loads, 4.27 ms an insert  | disk 179.7 MB/s, 10287 tps
+== t10-e load 10670.4
+   1M    663.3 s  | 73.4 us a posting, 47.36 loads, 3.48 ms an insert  | disk 40.6 MB/s, 2615 tps
+   2M    850.3 s  | 76.0 us a posting, 58.26 loads, 4.43 ms an insert  | disk 23.4 MB/s, 758 tps
+   3M    949.0 s  | 77.9 us a posting, 62.79 loads, 4.89 ms an insert  | disk 34.2 MB/s, 975 tps
+   4M   1008.8 s  | 78.3 us a posting, 65.86 loads, 5.16 ms an insert  | disk 24.1 MB/s, 865 tps
+   5M   1067.2 s  | 79.4 us a posting, 67.91 loads, 5.39 ms an insert  | disk 32.3 MB/s, 1091 tps
+   6M   1132.0 s  | 80.5 us a posting, 69.51 loads, 5.60 ms an insert  | disk 36.6 MB/s, 1466 tps
+   7M   1170.0 s  | 81.3 us a posting, 71.09 loads, 5.78 ms an insert  | disk 40.7 MB/s, 1640 tps
+   8M   1192.0 s  | 81.5 us a posting, 71.99 loads, 5.86 ms an insert  | disk 38.5 MB/s, 1507 tps
+   9M   1226.0 s  | 81.9 us a posting, 72.89 loads, 5.97 ms an insert  | disk 40.6 MB/s, 1585 tps
+  10M   1411.9 s  | 87.8 us a posting, 73.79 loads, 6.48 ms an insert  | disk 144.5 MB/s, 8176 tps
+== ratio of the first to the second
+   1M  -24.3 %
+   2M  -29.9 %
+   3M  -30.8 %
+   4M  -32.2 %
+   5M  -33.0 %
+   6M  -32.4 %
+   7M  -34.5 %
+   8M  -31.8 %
+   9M  -29.8 %
+  10M  -31.0 %
+  all  -31.3 %

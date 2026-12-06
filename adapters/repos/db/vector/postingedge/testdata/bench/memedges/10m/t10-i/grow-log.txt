@@ -1,0 +1,187 @@
+=== RUN   TestHeal1MGrow
+    bench_heal1m_test.go:1539: the base: 10000 vectors in 43 postings, built in 1.125s; the timed inserts and the queries start
+    bench_heal1m_test.go:1554: 18:04:59 161200 of 10000000 in (1.6 %): 2507 inserts a second | 0 recent to heal | 86.3 GB free
+    bench_heal1m_test.go:1554: 18:05:59 289200 of 10000000 in (2.9 %): 2125 inserts a second | 0 recent to heal | 86.1 GB free
+    bench_heal1m_test.go:1554: 18:06:59 410000 of 10000000 in (4.1 %): 2002 inserts a second | 0 recent to heal | 85.6 GB free
+    bench_heal1m_test.go:1554: 18:07:59 525200 of 10000000 in (5.3 %): 1917 inserts a second | 0 recent to heal | 85.3 GB free
+    bench_heal1m_test.go:1554: 18:09:00 638000 of 10000000 in (6.4 %): 1872 inserts a second | 0 recent to heal | 84.8 GB free
+    bench_heal1m_test.go:1554: 18:10:00 747600 of 10000000 in (7.5 %): 1820 inserts a second | 0 recent to heal | 84.4 GB free
+    bench_heal1m_test.go:1554: 18:11:00 856400 of 10000000 in (8.6 %): 1808 inserts a second | 0 recent to heal | 84.0 GB free
+    bench_heal1m_test.go:1554: 18:12:00 964400 of 10000000 in (9.6 %): 1791 inserts a second | 0 recent to heal | 83.7 GB free
+    bench_heal1m_test.go:1554: 18:13:01 1071600 of 10000000 in (10.7 %): 1782 inserts a second | 0 recent to heal | 83.3 GB free
+    bench_heal1m_test.go:1554: 18:14:01 1176400 of 10000000 in (11.8 %): 1736 inserts a second | 0 recent to heal | 82.9 GB free
+    bench_heal1m_test.go:1554: 18:15:01 1281200 of 10000000 in (12.8 %): 1736 inserts a second | 0 recent to heal | 82.5 GB free
+    bench_heal1m_test.go:1554: 18:16:02 1384400 of 10000000 in (13.8 %): 1714 inserts a second | 0 recent to heal | 82.1 GB free
+    bench_heal1m_test.go:1554: 18:17:02 1485200 of 10000000 in (14.9 %): 1679 inserts a second | 0 recent to heal | 81.7 GB free
+    bench_heal1m_test.go:1554: 18:18:02 1586000 of 10000000 in (15.9 %): 1671 inserts a second | 0 recent to heal | 81.3 GB free
+    bench_heal1m_test.go:1554: 18:19:02 1685200 of 10000000 in (16.9 %): 1653 inserts a second | 0 recent to heal | 81.0 GB free
+    bench_heal1m_test.go:1554: 18:20:02 1783600 of 10000000 in (17.8 %): 1636 inserts a second | 0 recent to heal | 80.7 GB free
+    bench_heal1m_test.go:1554: 18:21:02 1881200 of 10000000 in (18.8 %): 1616 inserts a second | 0 recent to heal | 80.4 GB free
+    bench_heal1m_test.go:1554: 18:22:03 1978000 of 10000000 in (19.8 %): 1601 inserts a second | 0 recent to heal | 80.0 GB free
+    bench_heal1m_test.go:1554: 18:23:03 2074000 of 10000000 in (20.7 %): 1593 inserts a second | 0 recent to heal | 79.6 GB free
+    bench_heal1m_test.go:1554: 18:24:03 2169200 of 10000000 in (21.7 %): 1584 inserts a second | 0 recent to heal | 79.3 GB free
+    bench_heal1m_test.go:1554: 18:25:03 2264400 of 10000000 in (22.6 %): 1581 inserts a second | 0 recent to heal | 78.9 GB free
+    bench_heal1m_test.go:1554: 18:26:04 2358000 of 10000000 in (23.6 %): 1548 inserts a second | 0 recent to heal | 78.6 GB free
+    bench_heal1m_test.go:1554: 18:27:04 2451600 of 10000000 in (24.5 %): 1560 inserts a second | 0 recent to heal | 78.2 GB free
+    bench_heal1m_test.go:1554: 18:28:04 2542000 of 10000000 in (25.4 %): 1506 inserts a second | 0 recent to heal | 77.9 GB free
+    bench_heal1m_test.go:1554: 18:29:04 2624400 of 10000000 in (26.2 %): 1367 inserts a second | 0 recent to heal | 77.5 GB free
+    bench_heal1m_test.go:1554: 18:30:05 2713200 of 10000000 in (27.1 %): 1472 inserts a second | 0 recent to heal | 77.2 GB free
+    bench_heal1m_test.go:1554: 18:31:05 2805200 of 10000000 in (28.1 %): 1528 inserts a second | 0 recent to heal | 76.8 GB free
+    bench_heal1m_test.go:1554: 18:32:05 2897200 of 10000000 in (29.0 %): 1525 inserts a second | 0 recent to heal | 76.5 GB free
+    bench_heal1m_test.go:1554: 18:33:05 2987600 of 10000000 in (29.9 %): 1502 inserts a second | 0 recent to heal | 76.2 GB free
+    bench_heal1m_test.go:1554: 18:34:05 3078000 of 10000000 in (30.8 %): 1505 inserts a second | 0 recent to heal | 75.8 GB free
+    bench_heal1m_test.go:1554: 18:35:06 3168400 of 10000000 in (31.7 %): 1496 inserts a second | 0 recent to heal | 75.5 GB free
+    bench_heal1m_test.go:1554: 18:36:06 3258000 of 10000000 in (32.6 %): 1485 inserts a second | 0 recent to heal | 75.1 GB free
+    bench_heal1m_test.go:1554: 18:37:07 3346000 of 10000000 in (33.5 %): 1456 inserts a second | 0 recent to heal | 74.9 GB free
+    bench_heal1m_test.go:1554: 18:38:07 3434000 of 10000000 in (34.3 %): 1466 inserts a second | 0 recent to heal | 74.6 GB free
+    bench_heal1m_test.go:1554: 18:39:07 3522000 of 10000000 in (35.2 %): 1455 inserts a second | 0 recent to heal | 74.3 GB free
+    bench_heal1m_test.go:1554: 18:40:07 3610000 of 10000000 in (36.1 %): 1462 inserts a second | 0 recent to heal | 73.9 GB free
+    bench_heal1m_test.go:1554: 18:41:07 3698000 of 10000000 in (37.0 %): 1463 inserts a second | 0 recent to heal | 73.6 GB free
+    bench_heal1m_test.go:1554: 18:42:07 3785200 of 10000000 in (37.9 %): 1451 inserts a second | 0 recent to heal | 73.2 GB free
+    bench_heal1m_test.go:1554: 18:43:08 3872400 of 10000000 in (38.7 %): 1443 inserts a second | 0 recent to heal | 72.9 GB free
+    bench_heal1m_test.go:1554: 18:44:08 3958000 of 10000000 in (39.6 %): 1418 inserts a second | 0 recent to heal | 72.7 GB free
+    bench_heal1m_test.go:1554: 18:45:08 4043600 of 10000000 in (40.4 %): 1424 inserts a second | 0 recent to heal | 72.4 GB free
+    bench_heal1m_test.go:1554: 18:46:09 4130000 of 10000000 in (41.3 %): 1431 inserts a second | 0 recent to heal | 72.0 GB free
+    bench_heal1m_test.go:1554: 18:47:09 4216400 of 10000000 in (42.2 %): 1428 inserts a second | 0 recent to heal | 72.1 GB free
+    bench_heal1m_test.go:1554: 18:48:09 4301200 of 10000000 in (43.0 %): 1411 inserts a second | 0 recent to heal | 71.8 GB free
+    bench_heal1m_test.go:1554: 18:49:10 4386000 of 10000000 in (43.9 %): 1403 inserts a second | 0 recent to heal | 71.5 GB free
+    bench_heal1m_test.go:1554: 18:50:10 4470800 of 10000000 in (44.7 %): 1412 inserts a second | 0 recent to heal | 71.1 GB free
+    bench_heal1m_test.go:1554: 18:51:10 4554000 of 10000000 in (45.5 %): 1385 inserts a second | 0 recent to heal | 70.8 GB free
+    bench_heal1m_test.go:1554: 18:52:10 4637200 of 10000000 in (46.4 %): 1379 inserts a second | 0 recent to heal | 70.4 GB free
+    bench_heal1m_test.go:1554: 18:53:10 4720400 of 10000000 in (47.2 %): 1384 inserts a second | 0 recent to heal | 70.2 GB free
+    bench_heal1m_test.go:1554: 18:54:11 4802800 of 10000000 in (48.0 %): 1371 inserts a second | 0 recent to heal | 69.8 GB free
+    bench_heal1m_test.go:1554: 18:55:11 4886800 of 10000000 in (48.9 %): 1392 inserts a second | 0 recent to heal | 69.5 GB free
+    bench_heal1m_test.go:1554: 18:56:11 4969200 of 10000000 in (49.7 %): 1367 inserts a second | 0 recent to heal | 69.2 GB free
+    bench_heal1m_test.go:1554: 18:57:12 5053200 of 10000000 in (50.5 %): 1388 inserts a second | 0 recent to heal | 68.9 GB free
+    bench_heal1m_test.go:1554: 18:58:12 5136400 of 10000000 in (51.4 %): 1378 inserts a second | 0 recent to heal | 68.5 GB free
+    bench_heal1m_test.go:1554: 18:59:12 5218800 of 10000000 in (52.2 %): 1372 inserts a second | 0 recent to heal | 68.2 GB free
+    bench_heal1m_test.go:1554: 19:00:12 5301200 of 10000000 in (53.0 %): 1364 inserts a second | 0 recent to heal | 67.9 GB free
+    bench_heal1m_test.go:1554: 19:01:13 5382000 of 10000000 in (53.8 %): 1346 inserts a second | 0 recent to heal | 67.6 GB free
+    bench_heal1m_test.go:1554: 19:02:13 5462800 of 10000000 in (54.6 %): 1345 inserts a second | 0 recent to heal | 67.3 GB free
+    bench_heal1m_test.go:1554: 19:03:13 5543600 of 10000000 in (55.4 %): 1341 inserts a second | 0 recent to heal | 67.0 GB free
+    bench_heal1m_test.go:1554: 19:04:13 5623600 of 10000000 in (56.2 %): 1329 inserts a second | 0 recent to heal | 66.6 GB free
+    bench_heal1m_test.go:1554: 19:05:13 5702000 of 10000000 in (57.0 %): 1303 inserts a second | 0 recent to heal | 66.3 GB free
+    bench_heal1m_test.go:1554: 19:06:14 5777200 of 10000000 in (57.8 %): 1242 inserts a second | 0 recent to heal | 66.1 GB free
+    bench_heal1m_test.go:1554: 19:07:14 5850800 of 10000000 in (58.5 %): 1223 inserts a second | 0 recent to heal | 65.8 GB free
+    bench_heal1m_test.go:1554: 19:08:15 5925200 of 10000000 in (59.3 %): 1228 inserts a second | 0 recent to heal | 65.5 GB free
+    bench_heal1m_test.go:1554: 19:09:15 5995600 of 10000000 in (60.0 %): 1170 inserts a second | 0 recent to heal | 65.8 GB free
+    bench_heal1m_test.go:1554: 19:10:15 6072400 of 10000000 in (60.7 %): 1271 inserts a second | 0 recent to heal | 65.4 GB free
+    bench_heal1m_test.go:1554: 19:11:15 6151600 of 10000000 in (61.5 %): 1316 inserts a second | 0 recent to heal | 65.1 GB free
+    bench_heal1m_test.go:1554: 19:12:16 6227600 of 10000000 in (62.3 %): 1260 inserts a second | 0 recent to heal | 64.8 GB free
+    bench_heal1m_test.go:1554: 19:13:16 6307600 of 10000000 in (63.1 %): 1324 inserts a second | 0 recent to heal | 64.5 GB free
+    bench_heal1m_test.go:1554: 19:14:16 6387600 of 10000000 in (63.9 %): 1329 inserts a second | 0 recent to heal | 64.2 GB free
+    bench_heal1m_test.go:1554: 19:15:17 6466800 of 10000000 in (64.7 %): 1310 inserts a second | 0 recent to heal | 63.9 GB free
+    bench_heal1m_test.go:1554: 19:16:17 6546000 of 10000000 in (65.5 %): 1317 inserts a second | 0 recent to heal | 63.7 GB free
+    bench_heal1m_test.go:1554: 19:17:17 6626000 of 10000000 in (66.3 %): 1326 inserts a second | 0 recent to heal | 63.4 GB free
+    bench_heal1m_test.go:1554: 19:18:17 6705200 of 10000000 in (67.1 %): 1316 inserts a second | 0 recent to heal | 63.1 GB free
+    bench_heal1m_test.go:1554: 19:19:18 6783600 of 10000000 in (67.8 %): 1304 inserts a second | 0 recent to heal | 62.8 GB free
+    bench_heal1m_test.go:1554: 19:20:18 6862800 of 10000000 in (68.6 %): 1315 inserts a second | 0 recent to heal | 62.5 GB free
+    bench_heal1m_test.go:1554: 19:21:18 6940400 of 10000000 in (69.4 %): 1289 inserts a second | 0 recent to heal | 62.2 GB free
+    bench_heal1m_test.go:1554: 19:22:19 7018000 of 10000000 in (70.2 %): 1281 inserts a second | 0 recent to heal | 61.9 GB free
+    bench_heal1m_test.go:1554: 19:23:19 7094800 of 10000000 in (70.9 %): 1276 inserts a second | 0 recent to heal | 61.6 GB free
+    bench_heal1m_test.go:1554: 19:24:19 7169200 of 10000000 in (71.7 %): 1229 inserts a second | 0 recent to heal | 61.3 GB free
+    bench_heal1m_test.go:1554: 19:25:19 7240400 of 10000000 in (72.4 %): 1184 inserts a second | 0 recent to heal | 60.6 GB free
+    bench_heal1m_test.go:1554: 19:26:20 7317200 of 10000000 in (73.2 %): 1276 inserts a second | 0 recent to heal | 60.8 GB free
+    bench_heal1m_test.go:1554: 19:27:20 7394000 of 10000000 in (73.9 %): 1280 inserts a second | 0 recent to heal | 60.5 GB free
+    bench_heal1m_test.go:1554: 19:28:20 7470800 of 10000000 in (74.7 %): 1269 inserts a second | 0 recent to heal | 60.3 GB free
+    bench_heal1m_test.go:1554: 19:29:20 7547600 of 10000000 in (75.5 %): 1278 inserts a second | 0 recent to heal | 60.0 GB free
+    bench_heal1m_test.go:1554: 19:30:20 7623600 of 10000000 in (76.2 %): 1264 inserts a second | 0 recent to heal | 59.6 GB free
+    bench_heal1m_test.go:1554: 19:31:21 7699600 of 10000000 in (77.0 %): 1262 inserts a second | 0 recent to heal | 59.4 GB free
+    bench_heal1m_test.go:1554: 19:32:21 7773200 of 10000000 in (77.7 %): 1225 inserts a second | 0 recent to heal | 59.1 GB free
+    bench_heal1m_test.go:1554: 19:33:21 7845200 of 10000000 in (78.5 %): 1194 inserts a second | 0 recent to heal | 58.8 GB free
+    bench_heal1m_test.go:1554: 19:34:21 7914000 of 10000000 in (79.1 %): 1140 inserts a second | 0 recent to heal | 58.5 GB free
+    bench_heal1m_test.go:1554: 19:35:22 7982000 of 10000000 in (79.8 %): 1127 inserts a second | 0 recent to heal | 58.3 GB free
+    bench_heal1m_test.go:1554: 19:36:22 8047600 of 10000000 in (80.5 %): 1090 inserts a second | 0 recent to heal | 58.0 GB free
+    bench_heal1m_test.go:1554: 19:37:23 8118000 of 10000000 in (81.2 %): 1162 inserts a second | 0 recent to heal | 57.9 GB free
+    bench_heal1m_test.go:1554: 19:38:23 8194800 of 10000000 in (81.9 %): 1273 inserts a second | 0 recent to heal | 57.6 GB free
+    bench_heal1m_test.go:1554: 19:39:23 8268400 of 10000000 in (82.7 %): 1217 inserts a second | 0 recent to heal | 57.3 GB free
+    bench_heal1m_test.go:1554: 19:40:24 8345200 of 10000000 in (83.5 %): 1266 inserts a second | 0 recent to heal | 57.0 GB free
+    bench_heal1m_test.go:1554: 19:41:24 8420400 of 10000000 in (84.2 %): 1248 inserts a second | 0 recent to heal | 56.7 GB free
+    bench_heal1m_test.go:1554: 19:42:25 8494000 of 10000000 in (84.9 %): 1213 inserts a second | 0 recent to heal | 56.3 GB free
+    bench_heal1m_test.go:1554: 19:43:25 8566800 of 10000000 in (85.7 %): 1202 inserts a second | 0 recent to heal | 56.2 GB free
+    bench_heal1m_test.go:1554: 19:44:26 8634800 of 10000000 in (86.3 %): 1126 inserts a second | 0 recent to heal | 55.9 GB free
+    bench_heal1m_test.go:1554: 19:45:26 8700400 of 10000000 in (87.0 %): 1088 inserts a second | 0 recent to heal | 55.6 GB free
+    bench_heal1m_test.go:1554: 19:46:27 8766000 of 10000000 in (87.7 %): 1082 inserts a second | 0 recent to heal | 55.4 GB free
+    bench_heal1m_test.go:1554: 19:47:27 8830800 of 10000000 in (88.3 %): 1080 inserts a second | 0 recent to heal | 55.4 GB free
+    bench_heal1m_test.go:1554: 19:48:27 8896400 of 10000000 in (89.0 %): 1081 inserts a second | 0 recent to heal | 55.1 GB free
+    bench_heal1m_test.go:1554: 19:49:28 8964400 of 10000000 in (89.6 %): 1127 inserts a second | 0 recent to heal | 55.0 GB free
+    bench_heal1m_test.go:1554: 19:50:28 9033200 of 10000000 in (90.3 %): 1145 inserts a second | 0 recent to heal | 54.7 GB free
+    bench_heal1m_test.go:1554: 19:51:28 9096400 of 10000000 in (91.0 %): 1047 inserts a second | 0 recent to heal | 54.4 GB free
+    bench_heal1m_test.go:1554: 19:52:29 9157200 of 10000000 in (91.6 %): 1008 inserts a second | 0 recent to heal | 53.5 GB free
+    bench_heal1m_test.go:1554: 19:53:29 9225200 of 10000000 in (92.3 %): 1122 inserts a second | 0 recent to heal | 54.3 GB free
+    bench_heal1m_test.go:1554: 19:54:30 9289200 of 10000000 in (92.9 %): 1057 inserts a second | 0 recent to heal | 54.1 GB free
+    bench_heal1m_test.go:1554: 19:55:30 9350800 of 10000000 in (93.5 %): 1024 inserts a second | 0 recent to heal | 53.9 GB free
+    bench_heal1m_test.go:1554: 19:56:30 9412400 of 10000000 in (94.1 %): 1025 inserts a second | 0 recent to heal | 53.6 GB free
+    bench_heal1m_test.go:1554: 19:57:30 9474800 of 10000000 in (94.7 %): 1038 inserts a second | 0 recent to heal | 53.4 GB free
+    bench_heal1m_test.go:1554: 19:58:30 9537200 of 10000000 in (95.4 %): 1033 inserts a second | 0 recent to heal | 53.1 GB free
+    bench_heal1m_test.go:1554: 19:59:30 9598800 of 10000000 in (96.0 %): 1026 inserts a second | 0 recent to heal | 52.9 GB free
+    bench_heal1m_test.go:1554: 20:00:31 9660400 of 10000000 in (96.6 %): 1022 inserts a second | 0 recent to heal | 52.7 GB free
+    bench_heal1m_test.go:1554: 20:01:31 9721200 of 10000000 in (97.2 %): 1008 inserts a second | 0 recent to heal | 52.4 GB free
+    bench_heal1m_test.go:1554: 20:02:32 9782000 of 10000000 in (97.8 %): 1002 inserts a second | 0 recent to heal | 52.2 GB free
+    bench_heal1m_test.go:1554: 20:03:32 9842000 of 10000000 in (98.4 %): 995 inserts a second | 0 recent to heal | 51.9 GB free
+    bench_heal1m_test.go:1554: 20:04:32 9901200 of 10000000 in (99.0 %): 986 inserts a second | 0 recent to heal | 51.7 GB free
+    bench_heal1m_test.go:1554: 20:05:33 9961200 of 10000000 in (99.6 %): 990 inserts a second | 0 recent to heal | 51.5 GB free
+    bench_heal1m_test.go:1582: last insert: 9990000 vectors after the base in 7334.7 s, 1362 a second
+    bench_heal1m_test.go:1721: settled (the Flush after the last round) 7334.7 s after the start, 0.0 s after the last insert | 4.28 ms of CPU a vector | 9705 B written a vector by the process, 15265 by the system | 366661 queries during, 77 instants skipped
+    bench_heal1m_heal_test.go:137: heal work a recent vector settled (0 settled, 0 arrived): blocks applied 0.000 (seed 0.000, completions 0.000), dropped 0.000 (0 at their apply), seeds picked 0.000, vote waits 0.000 | postings loaded 0.00 (seeds 0.00), members 0 | ranked 0.00 (of the seed 0.00), kept 0.0, estimators made 0.000 and kept 0.000 | code distances 0 (completions 0), vote entries 0 + 0 | exact distances 0.0 (offers 0.0, flush 0.0, completions 0.0)
+    bench_heal1m_heal_test.go:137: heal store a recent vector settled: reads of member rows 0.00 (0 B), edge rows 0.00 (0 B), exact vectors 0.00 (to rank 0.00, offer 0.00, flush 0.00, detect 0.00; by completions 0.00), distance rows 0.00 (0 B; by completions 0.00), vote rows 0.00 (0 B) | writes of lists 0.00 (0 B, 0.0 edges), marks 0.00, pending log 0 B, rows 0 B, journal 0 B
+    bench_heal1m_heal_test.go:137: heal workers: 0 wakes, 0 ticks, 0 of them with nothing to cross | 0 steps, 0 that found nothing | flushes by the workers 0 (0 synced), by the callers 0 (0), others 0 (0) | brake: 0 waits, 0.0 s, 0 blocks crossed by callers
+    bench_heal1m_test.go:1761: settled: the store flushed in 0.04 s; the heap 3795.3 MB allocated before the flush, with 1 write-ahead logs of 0.0 MB, and 3795.2 MB after it (0.0 MB let go)
+    bench_heal1m_test.go:1761: settled heap: 3795.2 MB allocated, 4161.2 MB in use; the index: routing codes 858.2 MB, scan codes 1053.7 MB, lists 1306.9 MB, kept estimators 0.0 MB (at most 0.0 MB), members 86.3 MB
+    bench_memedges_test.go:386: settled ef 27, warm: recall 0.9517, 21.17 loads, 150.0 rescored (0.696 ms), p50 1.80 ms, p99 6.40, 3829 qps
+    bench_memedges_test.go:386: settled ef 113, warm: recall 0.9900, 65.75 loads, 150.0 rescored (0.561 ms), p50 3.46 ms, p99 18.89, 1684 qps
+    bench_memedges_test.go:386: settled ef 160, warm: recall 0.9922, 87.46 loads, 150.0 rescored (0.543 ms), p50 4.43 ms, p99 24.13, 1298 qps
+    bench_heal1m_test.go:1761: settled cold ef 27: 200 queries, recall 0.9525, p50 6.84 ms, p99 11.42, 2030 KB read and 0.0 page-ins a query, 150.0 rescored (4.91 ms); 0 of 1958065 pages resident after the eviction, 0.572 s an eviction
+    bench_heal1m_test.go:1761: settled cold ef 113: 200 queries, recall 0.9890, p50 8.60 ms, p99 19.85, 2232 KB read and 0.0 page-ins a query, 150.0 rescored (4.64 ms); 0 of 1958065 pages resident after the eviction, 0.575 s an eviction
+    bench_heal1m_test.go:1761: the searches of 1000 plans, with at most 64 sources a posting (negative: no limit): 56.0 loads a plan; a loaded posting: 259.3 members, 49.8 sources, 586.6 edges followed, 91.0 to a loaded posting, 158.7 seen before, 336.8 new
+    bench_memedges_test.go:386: with at most 64 sources a posting in the queries ef 27, warm: recall 0.9509, 21.28 loads, 150.0 rescored (0.730 ms), p50 1.59 ms, p99 4.70, 4510 qps
+    bench_memedges_test.go:386: with at most 64 sources a posting in the queries ef 124, warm: recall 0.9900, 68.81 loads, 150.0 rescored (0.583 ms), p50 2.78 ms, p99 12.68, 2247 qps
+    bench_memedges_test.go:386: with at most 64 sources a posting in the queries ef 160, warm: recall 0.9916, 84.69 loads, 150.0 rescored (0.570 ms), p50 3.20 ms, p99 15.40, 1880 qps
+    bench_heal1m_test.go:1761: closed: 108.5 MB allocated, against 3795.2 MB at settled: the index took 3686.8 MB
+    bench_heal1m_test.go:1761: closed in order in 0.00 s: the dump at close wrote 0 postings, 0.0 MB, in 0.00 s
+    bench_heal1m_test.go:1761: opened again from the dump in 9.93 s (the store 0.00 s before): 10000000 lists loaded, 0 dropped, 0 edges dropped, 0 repaired in 0.00 s
+    bench_heal1m_test.go:1761: the 1000 queries at ef 160: 0 give other answers after the open
+    bench_heal1m_test.go:1761: reopened: the store flushed in 0.00 s; the heap 3788.0 MB allocated before the flush, with 0 write-ahead logs of 0.0 MB, and 3788.0 MB after it (-0.0 MB let go)
+    bench_heal1m_test.go:1761: reopened heap: 3788.0 MB allocated, 4003.7 MB in use; the index: routing codes 858.2 MB, scan codes 1053.7 MB, lists 1306.9 MB, kept estimators 0.0 MB (at most 0.0 MB), members 86.3 MB
+    bench_memedges_test.go:386: reopened ef 27, warm: recall 0.9517, 21.17 loads, 150.0 rescored (0.714 ms), p50 1.81 ms, p99 6.29, 3733 qps
+    bench_memedges_test.go:386: reopened ef 113, warm: recall 0.9900, 65.75 loads, 150.0 rescored (0.562 ms), p50 3.42 ms, p99 19.37, 1708 qps
+    bench_memedges_test.go:386: reopened ef 160, warm: recall 0.9922, 87.46 loads, 150.0 rescored (0.543 ms), p50 4.31 ms, p99 23.68, 1325 qps
+    bench_heal1m_test.go:1761: reopened cold ef 27: 200 queries, recall 0.9525, p50 6.38 ms, p99 10.79, 2031 KB read and 0.0 page-ins a query, 150.0 rescored (4.46 ms); 0 of 1958065 pages resident after the eviction, 0.573 s an eviction
+    bench_heal1m_test.go:1761: reopened cold ef 113: 200 queries, recall 0.9890, p50 8.74 ms, p99 21.34, 2231 KB read and 0.0 page-ins a query, 150.0 rescored (4.47 ms); 0 of 1958065 pages resident after the eviction, 0.577 s an eviction
+    bench_heal1m_test.go:1761: right before the switch: the store flushed in 0.00 s; the heap 3788.3 MB allocated before the flush, with 0 write-ahead logs of 0.0 MB, and 3788.3 MB after it (-0.0 MB let go)
+    bench_heal1m_test.go:1761: heap right before the switch: 3788.3 MB allocated, 4004.0 MB in use
+    bench_heal1m_test.go:1761: switched in 33.671 s: final dump 1 rounds, 40311 postings, 1120.0 MB in 33.617 s (16.984 s held for reading); bucket of what waits 0.000 s; meta of memory 0.000 s; the turn 0.89 ms after 3.71 ms waiting for the searches; 2495.0 MB released
+    bench_heal1m_test.go:1761: the turn by step: closing the log of the lists 0.045 ms, writing the meta of the index in rows 0.363 ms, of 0.889 ms with the index held; the files of the log removed after it, with the index released, in 48.59 ms
+    bench_heal1m_test.go:1761: the probe at ef 160: 209 queries before (p50 3.96 ms, max 23.67), 6608 during (p50 3.62, max 161.85), 50 after (p50 10.98, max 76.81)
+    bench_heal1m_test.go:1761: switched: the store flushed in 0.19 s; the heap 1289.2 MB allocated before the flush, with 2 write-ahead logs of 29.1 MB, and 1212.5 MB after it (76.7 MB let go)
+    bench_heal1m_test.go:1761: held after the switch and two collections, of map[blocks:40311 codes:40311 deg:40311 dists:40311 docIDs:40311 edges:40311 memEdges:1 place:1]: map[]
+    bench_heal1m_test.go:1761: heap after the switch: 1212.5 MB allocated, against 3788.3 MB right before it (3795.2 MB at settled); what waits 0 members, 0.0 MB
+    bench_heal1m_test.go:1761: the 1000 queries at ef 160: 0 give other ids after the switch, 0 other distances
+    bench_heal1m_test.go:1761: rows: the store flushed in 0.00 s; the heap 1202.8 MB allocated before the flush, with 0 write-ahead logs of 0.0 MB, and 1202.8 MB after it (-0.0 MB let go)
+    bench_heal1m_test.go:1761: rows heap: 1202.8 MB allocated, 1226.1 MB in use; the index: routing codes 858.2 MB, scan codes 0.0 MB, lists 0.0 MB, kept estimators 0.0 MB (at most 0.0 MB), members 0.0 MB
+    bench_memedges_test.go:386: rows ef 27, warm: recall 0.9517, 21.17 loads, 150.0 rescored (0.544 ms), p50 2.42 ms, p99 9.42, 2748 qps
+    bench_memedges_test.go:386: rows ef 113, warm: recall 0.9900, 65.75 loads, 150.0 rescored (0.451 ms), p50 5.72 ms, p99 29.84, 1018 qps
+    bench_memedges_test.go:386: rows ef 160, warm: recall 0.9922, 87.46 loads, 150.0 rescored (0.438 ms), p50 7.48 ms, p99 39.94, 776 qps
+    bench_heal1m_test.go:1761: rows cold ef 27: 200 queries, recall 0.9525, p50 12.68 ms, p99 27.84, 7122 KB read and 176.6 page-ins a query, 150.0 rescored (3.00 ms); 0 of 1989073 pages resident after the eviction, 0.583 s an eviction
+    bench_heal1m_test.go:1761: rows cold ef 113: 200 queries, recall 0.9890, p50 21.96 ms, p99 62.70, 17270 KB read and 486.6 page-ins a query, 150.0 rescored (2.89 ms); 0 of 1989073 pages resident after the eviction, 0.589 s an eviction
+    bench_heal1m_test.go:1761: rows with at most 64 sources a posting in the queries: the store flushed in 0.00 s; the heap 1202.9 MB allocated before the flush, with 0 write-ahead logs of 0.0 MB, and 1202.9 MB after it (-0.0 MB let go)
+    bench_heal1m_test.go:1761: rows with at most 64 sources a posting in the queries heap: 1202.9 MB allocated, 1226.0 MB in use; the index: routing codes 858.2 MB, scan codes 0.0 MB, lists 0.0 MB, kept estimators 0.0 MB (at most 0.0 MB), members 0.0 MB
+    bench_memedges_test.go:386: rows with at most 64 sources a posting in the queries ef 27, warm: recall 0.9509, 21.28 loads, 150.0 rescored (0.558 ms), p50 2.09 ms, p99 7.74, 3200 qps
+    bench_memedges_test.go:386: rows with at most 64 sources a posting in the queries ef 124, warm: recall 0.9900, 68.81 loads, 150.0 rescored (0.439 ms), p50 4.98 ms, p99 23.69, 1232 qps
+    bench_memedges_test.go:386: rows with at most 64 sources a posting in the queries ef 160, warm: recall 0.9916, 84.69 loads, 150.0 rescored (0.429 ms), p50 5.95 ms, p99 29.41, 1020 qps
+    bench_heal1m_test.go:1761: rows with at most 64 sources a posting in the queries cold ef 27: 200 queries, recall 0.9510, p50 12.09 ms, p99 24.54, 7196 KB read and 178.7 page-ins a query, 150.0 rescored (2.91 ms); 0 of 1989073 pages resident after the eviction, 0.584 s an eviction
+    bench_heal1m_test.go:1761: rows with at most 64 sources a posting in the queries cold ef 124: 200 queries, recall 0.9890, p50 22.10 ms, p99 55.34, 17851 KB read and 504.9 page-ins a query, 150.0 rescored (2.89 ms); 0 of 1989073 pages resident after the eviction, 0.590 s an eviction
+    bench_heal1m_test.go:1761: closed: 108.9 MB allocated; the index took 3679.4 MB in memory right before the switch and 1103.6 MB in rows
+    bench_heal1m_test.go:1797: during 0-10%   :  25076 queries, recall 0.9434 (408 hits on vectors in flight), p50 1.52 ms, p99 6.24, 16.6 loads
+    bench_heal1m_test.go:1797: during 10-20%  :  29817 queries, recall 0.9344 (72 hits on vectors in flight), p50 1.58 ms, p99 6.48, 18.4 loads
+    bench_heal1m_test.go:1797: during 20-30%  :  32811 queries, recall 0.9304 (50 hits on vectors in flight), p50 1.60 ms, p99 6.99, 18.7 loads
+    bench_heal1m_test.go:1797: during 30-40%  :  34215 queries, recall 0.9345 (25 hits on vectors in flight), p50 1.56 ms, p99 7.00, 18.7 loads
+    bench_heal1m_test.go:1797: during 40-50%  :  35777 queries, recall 0.9363 (33 hits on vectors in flight), p50 1.56 ms, p99 6.96, 18.5 loads
+    bench_heal1m_test.go:1797: during 50-60%  :  38236 queries, recall 0.9376 (25 hits on vectors in flight), p50 1.58 ms, p99 7.12, 18.4 loads
+    bench_heal1m_test.go:1797: during 60-70%  :  38309 queries, recall 0.9414 (24 hits on vectors in flight), p50 1.55 ms, p99 7.14, 18.3 loads
+    bench_heal1m_test.go:1797: during 70-80%  :  40692 queries, recall 0.9397 (24 hits on vectors in flight), p50 1.57 ms, p99 7.04, 18.1 loads
+    bench_heal1m_test.go:1797: during 80-90%  :  43026 queries, recall 0.9377 (15 hits on vectors in flight), p50 1.62 ms, p99 7.34, 17.8 loads
+    bench_heal1m_test.go:1797: during 90-100% :  48702 queries, recall 0.9376 (16 hits on vectors in flight), p50 1.92 ms, p99 7.76, 17.7 loads
+    bench_heal1m_test.go:1800: done: 36.5 GB on disk
+--- PASS: TestHeal1MGrow (8638.34s)
+PASS

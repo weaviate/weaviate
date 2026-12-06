@@ -5064,23 +5064,24 @@ Lo que dejó, en `testdata/bench/memedges/10m/t10-h/`: como `t10-g`. En `testdat
 
 Lo que dejaron, en `testdata/bench/memedges/cand/p4/`: por corrida, el informe, `result.json` y las cuentas del proceso; las cimas del perfil de bloqueo de HFresh; la lectura y las salidas de las dos sesiones.
 
-### La tabla única: HFresh, la base en filas y la candidata en RAM, a 1M (dbpedia) y a 10M (wiki-dpr) (punto 3 de las 15:30 y punto 1 de las 16:42; escrita a las 17:42)
+### La tabla única: HFresh, la base en filas y la candidata en RAM, a 1M (dbpedia) y a 10M (wiki-dpr) (punto 3 de las 15:30 y punto 1 de las 16:42; escrita a las 17:42; la candidata de 10M pasa a ser `t10-i` a las 20:30, por la orden de las 17:50)
 
 Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asentado; en HFresh, hasta vaciar sus colas, con el último insert entre paréntesis.
 
-| | HFresh, 1M | base en filas, 1M | candidata en RAM, 1M | HFresh, 10M | base en filas, 10M | candidata en RAM, 10M (`t10-h`: 32 fuentes y a)) | construida con 64, sin a), 10M (`t10-g`) |
-|---|---|---|---|---|---|---|---|
-| corrida | `hfresh1m-heap`, 4 dic | `base1m-efc96`, 4 dic | `c8`, hoy | `t10-c-disk`, 5 dic | `t10-d`, 5 dic | `t10-h`, hoy | `t10-g`, hoy |
-| carga, s | 215.0 (137.9) | 1 160.9 | 328.8 | 1 869.3 (1 274.6) | 22 063.7 | 5 578.1 | 7 739.3 |
-| inserts por segundo | 4 605 (7 182) | 844.2 | 2 980.5 | 5 349 (7 845) | 452.8 | 1 790.9 | 1 290.8 |
-| CPU por vector | 1.64 ms | 7.45 ms | 1.86 ms | 1.43 ms | 12.89 ms | 3.34 ms | 4.35 ms |
-| heap del índice | 146.3 MB | 147.9 MB | 475.6 MB | 609.0 MB | 1 443.3 MB | 3 685.7 MB | 3 688.7 MB |
-| heap del índice tras el cambio a filas | | | 113.5 MB | | | 1 093.0 MB | 1 108.4 MB |
-| huella máxima | 13.65 GB, con 6.08 del arnés | 3.56 GB | 1.58 GB | 4.31 GB | 15.73 GB | 8.82 GB | 9.17 GB |
-| GB escritos | 15.5, y 12.3 antes del reloj | 25.7 | 14.0 | 110.3, y 63.3 antes del reloj | 517.7 | 96.7 | 95.6 |
-| 0.95 | searchProbe 137, 311 QPS | ef 20, 18.43 cargas, 2 800 QPS | ef 20, 18.32 cargas, 6 546 QPS | searchProbe 238, 33 QPS | ef 24, 19.69 cargas, 2 533 QPS | ef 27, 21.25 cargas, 3 796 QPS | ef 25, 20.00 cargas, 4 036 QPS |
-| 0.99 | searchProbe 917, 55 QPS | ef 168, 74.05 cargas, 851 QPS | ef 212, 85.74 cargas, 1 888 QPS | no se alcanza | ef 107, 62.96 cargas, 853 QPS | ef 133, 75.21 cargas, 1 501 QPS | ef 124, 70.84 cargas, 1 572 QPS |
-| 0.95 y 0.99 tras el cambio a filas | | | 3 754 y 911 QPS | | | 2 751 y 897 QPS | |
+| | HFresh, 1M | base en filas, 1M | candidata en RAM, 1M (construida con 32) | HFresh, 10M | base en filas, 10M | **candidata en RAM, 10M (`t10-i`: 64 fuentes y a))** | construida con 32 y a), 10M (`t10-h`) | construida con 64, sin a), 10M (`t10-g`) |
+|---|---|---|---|---|---|---|---|---|
+| corrida | `hfresh1m-heap`, 4 dic | `base1m-efc96`, 4 dic | `c8`, hoy | `t10-c-disk`, 5 dic | `t10-d`, 5 dic | `t10-i`, hoy | `t10-h`, hoy | `t10-g`, hoy |
+| carga, s | 215.0 (137.9) | 1 160.9 | 328.8 | 1 869.3 (1 274.6) | 22 063.7 | **7 334.7** | 5 578.1 | 7 739.3 |
+| inserts por segundo | 4 605 (7 182) | 844.2 | 2 980.5 | 5 349 (7 845) | 452.8 | **1 362.0** | 1 790.9 | 1 290.8 |
+| CPU por vector | 1.64 ms | 7.45 ms | 1.86 ms | 1.43 ms | 12.89 ms | **4.28 ms** | 3.34 ms | 4.35 ms |
+| heap del índice | 146.3 MB | 147.9 MB | 475.6 MB | 609.0 MB | 1 443.3 MB | **3 686.8 MB** | 3 685.7 MB | 3 688.7 MB |
+| heap del índice tras el cambio a filas | | | 113.5 MB | | | **1 103.6 MB** | 1 093.0 MB | 1 108.4 MB |
+| huella máxima | 13.65 GB, con 6.08 del arnés | 3.56 GB | 1.58 GB | 4.31 GB | 15.73 GB | **8.48 GB** | 8.82 GB | 9.17 GB |
+| GB escritos | 15.5, y 12.3 antes del reloj | 25.7 | 14.0 | 110.3, y 63.3 antes del reloj | 517.7 | **96.9** | 96.7 | 95.6 |
+| 0.95 | searchProbe 137, 311 QPS | ef 20, 18.43 cargas, 2 800 QPS | ef 20, 18.32 cargas, 6 546 QPS | searchProbe 238, 33 QPS | ef 24, 19.69 cargas, 2 533 QPS | **ef 27, 21.17 cargas, 3 829 QPS** | ef 27, 21.25 cargas, 3 796 QPS | ef 25, 20.00 cargas, 4 036 QPS |
+| 0.99 | searchProbe 917, 55 QPS | ef 168, 74.05 cargas, 851 QPS | ef 212, 85.74 cargas, 1 888 QPS | no se alcanza | ef 107, 62.96 cargas, 853 QPS | **ef 113, 65.75 cargas, 1 684 QPS** | ef 133, 75.21 cargas, 1 501 QPS | ef 124, 70.84 cargas, 1 572 QPS |
+| 0.95 y 0.99 tras el cambio a filas | | | 3 754 y 911 QPS | | | **2 748 y 1 018 QPS** | 2 751 y 897 QPS | |
+| el giro del cambio a filas | | | | | | **0.89 ms** | 239.21 ms | 79.22 ms |
 
 **El recall por ef a 10M, consultando sin límite, frente a las cinco tiradas del índice de hoy:**
 
@@ -5089,10 +5090,13 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 | el índice de hoy, cinco tiradas | 0.9356–0.9408 | 0.9468–0.9532 | 0.9553–0.9609 | 0.9677–0.9711 | 0.9826–0.9847 | 0.9913–0.9921 |
 | construido con 64 (`t10-g`) | 0.9387 | 0.9516 | 0.9584 | 0.9683 | 0.9846 | 0.9923 |
 | construido con 32 (`t10-h`) | 0.9329 | 0.9464 | 0.9548 | 0.9676 | 0.9840 | 0.9917 |
+| **la candidata, construida con 64 y a) (`t10-i`)** | 0.9385 | 0.9490 | 0.9563 | 0.9680 | 0.9859 | 0.9922 |
 | 32 frente a la peor de las cinco | −0.0027 | −0.0004 | −0.0005 | −0.0001 | dentro | dentro |
-| cargas a ese ef: las cinco, 64 y 32 | 17.02–17.50, 17.03, 17.12 | 19.74–20.34, 20.00, 20.14 | 22.58–22.96, 22.78, 22.97 | 28.28–28.52, 28.45, 28.83 | 49.06–49.44, 49.64, 49.88 | 86.98–87.64, 87.36, 87.69 |
+| cargas a ese ef: las cinco, 64 (`t10-g`), 32 y la candidata | 17.02–17.50, 17.03, 17.12, 17.18 | 19.74–20.34, 20.00, 20.14, 20.12 | 22.58–22.96, 22.78, 22.97, 22.93 | 28.28–28.52, 28.45, 28.83, 28.37 | 49.06–49.44, 49.64, 49.88, 49.47 | 86.98–87.64, 87.36, 87.69, 87.46 |
 
 **Para leerla:**
+- **La candidata de 10M es `t10-i`,** la corrida de referencia: opción A, a), 64 fuentes al construir, consultas sin límite y el arreglo del giro (rama candidata en `0d0833f22e`). Queda dentro de las cinco tiradas de ef 20 a ef 40 y por encima de la mejor a ef 80 y a ef 160; sus cargas a 0.95 pasan de la peor por 0.11.
+- **La candidata de 1M sigue siendo `c8`, construida con 32:** el punto 4 no se repite con 64 (orden de las 19:28). A 1M y a 10M la columna de la candidata no es, pues, el mismo límite al construir.
 - **Las filas de 1M no son del mismo día ni del mismo binario:** HFresh y la base en filas son del 4 de diciembre (la base, la rama congelada `771c5546e0`; HFresh, `20e89f0873`), y la candidata, de hoy. La candidata de 1M es `c8`: construida con 32 y con los relojes de los lotes puestos.
 - **Entre `t10-g` y `t10-h` cambian dos cosas,** el límite al construir (64 y 32) y a) (`t10-h` lo lleva y `t10-g` no). A 1M a) sola dio de +1.8 a +3.4 % de inserts en wiki-dpr. La carga de `t10-g` no es, pues, la de «64 con a)»: esa no está medida a 10M.
 - **El QPS de `t10-g` es consultando sin límite,** como `t10-h`. Tal como corrió, con 64 también en las consultas, dio 4 421 a 0.95 y 1 822 a 0.99.
@@ -5100,6 +5104,7 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 - **El 0.95 de HFresh a 10M** (33 QPS) se midió con la caché de páginas repartida con el conjunto mapeado: no es una medida limpia, como se dijo entonces.
 - **El heap del índice** es asentado menos cerrado, tras dos recolecciones, en todas.
 - **32 o 64 al construir, a 10M:** el 32 carga un 39 % más rápido que el 64 (con a) de su lado), y a ef de 20 a 40 queda de 0.0001 a 0.0027 por debajo de la peor de las cinco tiradas, donde el 64 queda dentro. A ef 80 y 160 los dos quedan dentro. Es una tirada de cada uno.
+- **Con `t10-i` (añadido a las 20:30): a) sola, a 10M, da un 5.5 % más de inserts por segundo** (`t10-i` frente a `t10-g`, las dos con 64 fuentes), con 58 KB asignados por vector en vez de 519. **Y con a) en los dos, el 32 da un 31.5 % más de inserts que el 64** (`t10-h` frente a `t10-i`); el 64 no queda por debajo de la peor de las cinco tiradas en ningún ef, en sus dos corridas.
 
 ### Órdenes del usuario (hacia las 17:45 y las 17:50; anotadas a las 17:52)
 
@@ -5289,6 +5294,127 @@ Todas con 8 llamadores o escritores y efConstruction 96. La carga es hasta asent
 - **Cuando no hay de dónde leer las listas, reparar con aviso y no negarse:** el índice tiene todo lo necesario para reconstruirlas. Si se prefiere que se niegue, es una línea.
 - **El arreglo de fondo, como dice la orden:** sincronizar el meta de filas (el fichero y su directorio) después del giro, con el índice suelto, y sólo entonces borrar el registro.
 - **Lo que estos tests no cubren:** una caída de la máquina en general. El diario, los WAL del almacén y el fichero de vectores tampoco se sincronizan; una caída puede perder inserts recientes en cualquier momento, no sólo en el cambio.
+
+### La corrida de referencia de 10M (`t10-i`, de 18:03:57 a 20:27:56; escrito a las 20:30)
+
+**Acabó bien y la medida vale.** 10 000 000 vectores; **0 de 1 000 respuestas distintas al reabrir,** y **0 ids y 0 distancias distintas tras el cambio a filas;** las 10 000 000 de listas cargadas, ninguna descartada y ningún vector reparado; respuestas fantasma, 0. El índice se borró al acabar. Nadie tocó el teclado ni el ratón (288 muestras; la menor inactividad, 192 903 s).
+
+**Ruido, mío,** sin compilar ni correr tests: de 19:30 a 19:55, con la carga entre el 76 y el 93 %, lecturas de código y de informes, ediciones de texto (el informe, y los tests y el arreglo del meta, escritos sin compilar), `gofmt` varias veces sobre el paquete de la rama candidata, lecturas de los JSON archivados del punto 4, un commit con su push a las 19:54 y la nota de memoria. Los dos subagentes del punto 6 dicen que esperaron sin compilar. El último millón tarda un 13 % más que el anterior, como en `t10-e` (15 %) y en `t10-h` (15 %), que no tuvieron ese ruido.
+
+**Frente a lo pre-registrado** (17:52), hasta el último insert:
+
+| | `t10-e` | esperaba | `t10-i` | |
+|---|---|---|---|---|
+| tiempo de carga | 10 670.4 s | 7 050–7 700 s | **7 334.7 s** | −31.3 %; dentro |
+| inserts por segundo | 936.2 | 1 300–1 420 | **1 362.0** | +45.5 %; dentro |
+| búsqueda del insert, reloj por posting | 80.2 µs | 54–59 µs | 55.6 µs | dentro |
+| búsqueda del insert, CPU por posting (el perfil) | 80.20 µs | 50–55 µs | 53.08 µs | dentro |
+| cargas por insert | 66.16 | 63–64.5 | 63.54 | dentro |
+| CPU por vector | 6.25 ms | 4.1–4.4 ms | 4.28 ms | −31.5 %; dentro |
+| escrito por el proceso | 100.4 GB | 94–100 GB | 96.9 GB | dentro |
+| asignado por vector | 519 KB (`t10-g`) | 55–80 KB | 58.2 KB | dentro |
+| recolecciones en la carga | 1 836 | 150–450 | 237 | dentro |
+| heap asentado | 3 808.9 MB | 3 760–3 820 MB | 3 795.2 MB | dentro |
+| huella máxima de la carga | 9.64 GB | 8.4–9.2 GB | 8.48 GB | dentro |
+| recall de ef 20 a ef 160, sin límite | | dentro de las cinco tiradas en todos los ef | ninguno bajo la peor; a ef 80 y a ef 160, sobre la mejor | dentro o por encima |
+| cargas a 0.95 y a 0.99 | 19.75 y 69.96 | dentro de las cinco tiradas | **21.17** (ef 27) y 65.75 (ef 113) | a 0.99, dentro; **a 0.95, fuera por 0.11** |
+| consultas por segundo a ef 160 | 1 294 | 1 250–1 350 | 1 298 | dentro |
+| con 64 fuentes en las consultas, en memoria | | de +9 a +20 % a 0.95 y de +15 a +37 % a 0.99 | +17.8 % y +33.4 % | dentro |
+| con 64 fuentes, en filas y en frío: la p50 | | de −4 a +4 % a 0.95 y a 0.99 | **−4.6 %** y +0.6 % | a 0.99, dentro; a 0.95, fuera por abajo por 0.6 puntos |
+| cerrar, reabrir y el cambio a filas | 0.004, 8.39 y 34.07 s | menos de 1 s, 8–14 s y 25–60 s | 0.004, 9.93 y 33.67 s | dentro |
+| el giro, con el arreglo | 28.09 ms | **menos de 5 ms;** el borrado, aparte, de 20 a 250 ms | **0.89 ms;** el borrado, 48.59 ms | dentro |
+
+De las dieciocho filas, dos quedan fuera, las dos por poco: las cargas a 0.95 (0.11 por encima de la peor de las cinco tiradas) y la p50 en frío a 0.95 con 64 fuentes, que baja algo más de lo que calculé.
+
+**La carga:** +45.5 % de inserts por segundo frente a `t10-e` y +5.5 % frente a `t10-g` (las mismas 64 fuentes, sin a)). Usa 5.83 núcleos. Frente a `t10-h` (32 fuentes), un 24 % menos de inserts por segundo.
+
+**La calidad, consultando sin límite, ef a ef:**
+
+| | ef 20 | ef 25 | ef 30 | ef 40 | ef 80 | ef 160 |
+|---|---|---|---|---|---|---|
+| el índice de hoy, cinco tiradas | 0.9356–0.9408 | 0.9468–0.9532 | 0.9553–0.9609 | 0.9677–0.9711 | 0.9826–0.9847 | 0.9913–0.9921 |
+| `t10-i` | 0.9385 | 0.9490 | 0.9563 | 0.9680 | **0.9859** | **0.9922** |
+| cargas a ese ef: las cinco, y `t10-i` | 17.02–17.50, 17.18 | 19.74–20.34, 20.12 | 22.58–22.96, 22.93 | 28.28–28.52, 28.37 | 49.06–49.44, 49.47 | 86.98–87.64, 87.46 |
+
+- **De ef 20 a ef 40, dentro de las cinco tiradas. A ef 80 y a ef 160, por encima de la mejor,** por 0.0012 y 0.0001.
+- **Las cargas a 0.95 quedan fuera por 0.11** (21.17; las cinco, de 19.75 a 21.06). El recall a ef 25 es 0.9490, a 0.0010 de 0.95, y el punto se va a ef 27; a ef fijo las cargas están dentro en todos menos ef 80, que pasa por 0.03. A 0.99, 65.75 cargas, dentro (65.39–79.40).
+- **Es una tirada.**
+- **Ningún defecto.**
+
+**El giro del cambio a filas, por pasos** (el objetivo del usuario: menos de 5 ms a 10M):
+
+| | `t10-e` | `t10-g` | `t10-h` | `t10-i`, con el arreglo |
+|---|---|---|---|---|
+| el giro, con el índice tomado para escribir | 28.09 ms | 79.22 ms | 239.21 ms | **0.89 ms** |
+| de él: cerrar el registro | | | | 0.045 ms |
+| escribir el meta de filas | | | | 0.363 ms |
+| lo demás | | | | 0.48 ms |
+| la espera a las búsquedas en curso, antes del giro | | | | 3.71 ms |
+| borrar los ficheros del registro, después y con el índice suelto | dentro del giro | dentro del giro | dentro del giro | 48.59 ms |
+| la búsqueda más larga de la sonda durante el cambio | 47.0 ms | 90.2 ms | 266.8 ms | 161.9 ms |
+
+- **El giro baja a 0.89 ms: el objetivo se cumple.** Una búsqueda que llega durante el giro espera como mucho 4.6 ms.
+- **La búsqueda más larga de la sonda ya no es el giro.** Los 161.9 ms son de la última búsqueda de la sonda: empieza cuando acaba el volcado (a los 33.62 s del cambio), cruza el giro y acaba 110 ms después de volver el cambio (33.67 s). Es la primera que se sirve en filas. Las 50 siguientes tienen p50 de 10.98 ms y máximo de 76.81 ms (3.96 ms de p50 antes del cambio). *Mío, sin separar:* es el arranque en filas (las primeras lecturas de las filas recién escritas), con el borrado del registro corriendo a la vez; no he medido cuánto es de cada cosa.
+- **Este giro no lleva todavía la sincronización del meta** del punto 3 de las 19:28: esa va después del giro y con el índice suelto, así que no lo alarga.
+
+**En filas y en frío, con 64 fuentes en las consultas y sin límite** (sobre el mismo índice, en el mismo proceso, 200 consultas de una en una):
+
+| | sin límite | con 64 fuentes | |
+|---|---|---|---|
+| 0.95 en frío: p50, p99 | 12.68 ms (ef 27), 27.84 | 12.09 ms (ef 27), 24.54 | −4.6 % de p50 |
+| 0.95 en frío: leído por consulta | 7 122 KB | 7 196 KB | +1.0 % |
+| 0.99 en frío: p50, p99 | 21.96 ms (ef 113), 62.70 | 22.10 ms (ef 124), 55.34 | +0.6 % de p50 |
+| 0.99 en frío: leído por consulta | 17 270 KB | 17 851 KB | +3.4 % |
+| en filas, en caliente: consultas por segundo a 0.95, a 0.99 y a ef 160 | 2 748, 1 018 y 776 | 3 200, 1 232 y 1 020 | +16.4 %, +20.9 % y +31.4 % |
+| en memoria: consultas por segundo a 0.95, a 0.99 y a ef 160 | 3 829, 1 684 y 1 298 | 4 510, 2 247 y 1 880 | +17.8 %, +33.4 % y +44.8 % |
+| recall a ef 160 | 0.9922 | 0.9916 | −0.0006 |
+
+- **En frío el límite de 64 casi no mueve la p50:** −4.6 % a 0.95 y +0.6 % a 0.99, con un 1.0 y un 3.4 % más de bytes leídos. Como a 1M en el punto 4.
+- **En caliente da de un 16 a un 45 % más de consultas por segundo,** más en memoria que en filas y más cuanto mayor es el ef.
+- **Lo que quita:** a ef fijo, de 0.0006 a 0.0040 de recall (0.0040 a ef 25); a 0.99 hace falta ef 124 en vez de 113, con un 4.6 % más de cargas.
+
+**El tiempo de cada millón de vectores:**
+
+| tramo | `t10-e` | `t10-i` | | reloj por posting, `t10-e` → `t10-i` |
+|---|---|---|---|---|
+| hasta 1M | 663 s | 502 s | −24.3 % | 73.4 → 55.8 µs |
+| 1M–2M | 850 s | 596 s | −29.9 % | 76.0 → 54.3 |
+| 2M–3M | 949 s | 657 s | −30.8 % | 77.9 → 54.8 |
+| 3M–4M | 1 009 s | 684 s | −32.2 % | 78.3 → 54.2 |
+| 4M–5M | 1 067 s | 716 s | −33.0 % | 79.4 → 54.5 |
+| 5M–6M | 1 132 s | 765 s | −32.4 % | 80.5 → 55.4 |
+| 6M–7M | 1 170 s | 767 s | −34.5 % | 81.3 → 54.8 |
+| 7M–8M | 1 192 s | 814 s | −31.8 % | 81.5 → 55.2 |
+| 8M–9M | 1 226 s | 861 s | −29.8 % | 81.9 → 56.1 |
+| 9M–10M | 1 412 s | 974 s | −31.0 % | 87.8 → 60.6 |
+
+**Dónde se va la búsqueda del insert** (el perfil por cubos, µs de CPU por posting cargado):
+
+| | `t10-e` | `t10-g`, 64 | `t10-h`, 32 y a) | `t10-i`, 64 y a) |
+|---|---|---|---|---|
+| recoger los extremos | 34.16 | 18.31 | 11.14 | 18.24 |
+| de ello, marcar los ya vistos | 20.93 | 10.64 | 6.10 | 10.64 |
+| puntuar con el código de ruta | 28.65 | 18.10 | 11.89 | 17.83 |
+| escanear los miembros | 6.23 | 6.15 | 6.24 | 5.93 |
+| elegir el lote | 3.72 | 2.37 | 1.90 | 2.51 |
+| toda la búsqueda | 80.20 | 53.89 | 39.63 | 53.08 |
+
+- **La búsqueda es el 60.2 % del reloj de los llamadores,** 3.53 ms por insert.
+- **La búsqueda cuesta lo que en `t10-g`,** como corresponde a las mismas 64 fuentes; lo que a) quita está fuera de ella: 237 recolecciones en vez de 1 838, y 58.2 KB asignados por vector en vez de 519.
+- **Las cuentas de 1 000 planes, por posting cargado:** 259.3 miembros, 49.8 de ellos fuentes, 586.6 aristas seguidas, 91.0 extremos en un posting ya cargado, 158.7 ya vistos y 336.8 nuevos; 56.04 cargas por plan.
+
+**Cerrar, reabrir y cambiar a filas:**
+- **Cerrar: 0.004 s. Reabrir: 9.93 s,** con 2.49 s de cargar las listas (1 037.8 MB entre el último punto de control y el registro posterior). En la carga se escribieron 17 puntos de control (2 502.7 MB en total) y 1 778.0 MB de registro.
+- **El cambio a filas: 33.67 s** (40 311 postings, 1 120.0 MB, 16.98 s sujetando el índice para leer). El heap del índice baja de 3 679.4 a 1 103.6 MB.
+- **En filas, sin límite:** 2 748 consultas por segundo a 0.95 y 1 018 a 0.99 (2 937 y 995 en `t10-e`; 2 751 y 897 en `t10-h`).
+
+**El disco:** el índice llegó a 61.26 GiB a los 7 556 s, mientras el asentado ordenaba los vectores, y lo menos que quedó libre fueron 19.87 GiB. Al acabar ocupaba 36.49 GB. **No hay ruido de disco:** la suma del índice y lo libre no se mueve (de 80.8 a 81.3 GiB) y el resto del sistema escribe 55.5 GB en la carga, 7.6 MB/s, como en `t10-h` (7.5) y en `t10-e` (6.2), y no como en `t10-g` (13.4).
+
+**Lo que calculé y lo que duró:** de 2.3 a 2.6 h; fue 2 h 24 min.
+
+**Lo que no es comparable:** lo del pre-registro (otro binario que `t10-e`, que llevaba el muestreador de ficheros; frente a `t10-g` cambian a) y el arreglo del giro, y frente a `t10-h`, el límite al construir y el arreglo; es una tirada).
+
+Lo que dejó, en `testdata/bench/memedges/10m/t10-i/`: como `t10-h`.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 

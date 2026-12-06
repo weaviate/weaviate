@@ -1,0 +1,11 @@
+built 2026-12-06 18:00:23 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+0d0833f22e postingedge: guard the centroid codes against a torn or short log after a kill
+== 2026-12-06 18:03:57 t10-i: ram, n=0, profiles 1, cold 1, extra PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64 PE_ROWS_QUERY_SOURCES=64, expected 2.0-3.5 h
+time 93528, test 93533 (grow)
+18:28:57 sample of 93533 for 20 s
+== 2026-12-06 20:27:56 t10-i grow exit 0
+--- PASS: TestHeal1MGrow (8638.34s)
+PASS
+index: 36.49 GB
+disk: the index at most 61.26 GiB (65.77 GB), 7556 s into the run; the least free 19.87 GiB, 7556 s in (81 GiB at the start)
+== 2026-12-06 20:28:07 t10-i done
