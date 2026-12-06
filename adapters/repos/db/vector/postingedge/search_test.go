@@ -360,7 +360,7 @@ func TestSearchReturnsFewerThanKOnATinyIndex(t *testing.T) {
 	uc.Distance = "l2-squared"
 	index := buildTestIndex(t, vectors, provider, uc)
 
-	ids, dists, err := index.SearchByVector(context.Background(), vectors[1], 10, nil)
+	ids, dists, err := index.SearchByVector(context.Background(), vectors[1], 10, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, ids, 3)
 	require.Len(t, dists, 3)
@@ -384,7 +384,7 @@ func TestSearchIsSafeForConcurrentUse(t *testing.T) {
 	// The reference results, computed alone.
 	want := make([][]uint64, len(queries))
 	for i, query := range queries {
-		ids, _, err := index.SearchByVector(context.Background(), query, k, nil)
+		ids, _, err := index.SearchByVector(context.Background(), query, k, nil, nil)
 		require.NoError(t, err)
 		want[i] = ids
 	}
@@ -398,7 +398,7 @@ func TestSearchIsSafeForConcurrentUse(t *testing.T) {
 			defer wg.Done()
 			for round := 0; round < 1; round++ {
 				for i, query := range queries {
-					ids, _, err := index.SearchByVector(context.Background(), query, k, nil)
+					ids, _, err := index.SearchByVector(context.Background(), query, k, nil, nil)
 					if err != nil {
 						errs <- err
 						return
@@ -432,7 +432,7 @@ func TestSearchRejectsWhatItCannotServe(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("a query of the wrong length", func(t *testing.T) {
-		_, _, err := index.SearchByVector(ctx, make([]float32, 7), 5, nil)
+		_, _, err := index.SearchByVector(ctx, make([]float32, 7), 5, nil, nil)
 		require.Error(t, err)
 	})
 
@@ -442,26 +442,26 @@ func TestSearchRejectsWhatItCannotServe(t *testing.T) {
 		} {
 			query := slices.Clone(vectors[0])
 			query[3], query[4] = value, value
-			ids, _, err := index.SearchByVector(ctx, query, 5, nil)
+			ids, _, err := index.SearchByVector(ctx, query, 5, nil, nil)
 			require.Errorf(t, err, "%s query", name)
 			require.Emptyf(t, ids, "%s query", name)
 		}
 	})
 
 	t.Run("a non-positive k", func(t *testing.T) {
-		_, _, err := index.SearchByVector(ctx, vectors[0], 0, nil)
+		_, _, err := index.SearchByVector(ctx, vectors[0], 0, nil, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("a cancelled context", func(t *testing.T) {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		_, _, err := index.SearchByVector(cancelled, vectors[0], 5, nil)
+		_, _, err := index.SearchByVector(cancelled, vectors[0], 5, nil, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 
 	t.Run("a search by distance", func(t *testing.T) {
-		_, _, err := index.SearchByVectorDistance(ctx, vectors[0], 0.5, 10, nil)
+		_, _, err := index.SearchByVectorDistance(ctx, vectors[0], 0.5, 10, nil, nil)
 		require.ErrorIs(t, err, ErrNotSupported)
 	})
 }
@@ -553,7 +553,7 @@ func TestSearchScratchIsCleanAfterUse(t *testing.T) {
 	st := index.state.Load()
 
 	for _, query := range queries {
-		_, _, err := index.SearchByVector(context.Background(), query, 10, nil)
+		_, _, err := index.SearchByVector(context.Background(), query, 10, nil, nil)
 		require.NoError(t, err)
 
 		sc := st.borrowScratch()

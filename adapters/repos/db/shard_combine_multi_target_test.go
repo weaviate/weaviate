@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -293,4 +294,122 @@ func (f fakeS) VectorDistanceForQuery(ctx context.Context, id uint64, searchVect
 		}
 	}
 	return returns, nil
+}
+
+// TestCombinerTieOrderIsDeterministic pins the order of objects with exactly
+// equal combined distances to (distance, docID) ascending.
+func TestCombinerTieOrderIsDeterministic(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	// 0.25 + quarterPlusTwoULP is the next float32 above 0.5
+	quarterPlusTwoULP := math.Nextafter32(math.Nextafter32(0.25, 1), 1)
+	targets := []string{"target1", "target2"}
+	searchVectors := []models.Vector{[]float32{1, 0, 0}, []float32{0, 1, 0}}
+
+	cases := []struct {
+		name       string
+		joinMethod *dto.TargetCombination
+		in         [][]search.Result
+		limit      int
+		out        []search.Result
+	}{
+		{
+			name:       "sum: three pairs tied, ids inserted out of order",
+			joinMethod: &dto.TargetCombination{Type: dto.Sum, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				{res(30, 0.1), res(10, 0.1), res(40, 0.2), res(20, 0.2), res(60, 0.3), res(50, 0.3)},
+				{res(10, 0.1), res(30, 0.1), res(20, 0.2), res(40, 0.2), res(50, 0.3), res(60, 0.3)},
+			},
+			limit: 6,
+			out:   []search.Result{res(10, 0.2), res(30, 0.2), res(20, 0.4), res(40, 0.4), res(50, 0.6), res(60, 0.6)},
+		},
+		{
+			name:       "manual weights: isolation weights {1, 0} leave every pair tied",
+			joinMethod: &dto.TargetCombination{Type: dto.ManualWeights, Weights: []float32{1, 0}},
+			in: [][]search.Result{
+				{res(30, 0.25), res(10, 0.25), res(40, 0.5), res(20, 0.5)},
+				{res(10, 0.9), res(30, 0.1), res(20, 0.7), res(40, 0.3)},
+			},
+			limit: 4,
+			out:   []search.Result{res(10, 0.25), res(30, 0.25), res(20, 0.5), res(40, 0.5)},
+		},
+		{
+			name:       "sum with limit: the tie straddling the cut keeps the lower id",
+			joinMethod: &dto.TargetCombination{Type: dto.Sum, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				{res(30, 0.1), res(10, 0.1), res(40, 0.2), res(20, 0.2)},
+				{res(10, 0.1), res(30, 0.1), res(20, 0.2), res(40, 0.2)},
+			},
+			limit: 3,
+			out:   []search.Result{res(10, 0.2), res(30, 0.2), res(20, 0.4)},
+		},
+		{
+			name:       "minimum: tied minima",
+			joinMethod: &dto.TargetCombination{Type: dto.Minimum},
+			in: [][]search.Result{
+				{res(30, 0.1), res(10, 0.5), res(40, 0.2), res(20, 0.6)},
+				{res(10, 0.1), res(30, 0.5), res(20, 0.2), res(40, 0.6)},
+			},
+			limit: 4,
+			out:   []search.Result{res(10, 0.1), res(30, 0.1), res(20, 0.2), res(40, 0.2)},
+		},
+		{
+			name:       "relative score: every object fuses to the same score",
+			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				// min 0 and max 1 in both targets, so each pair sums to exactly 1
+				{res(10, 0), res(30, 1), res(20, 0.5), res(40, 0.25), res(50, 0.75)},
+				{res(10, 1), res(30, 0), res(20, 0.5), res(40, 0.75), res(50, 0.25)},
+			},
+			limit: 5,
+			out:   []search.Result{res(10, 1), res(20, 1), res(30, 1), res(40, 1), res(50, 1)},
+		},
+		{
+			name:       "relative score: exact ties separated by a near-equal score",
+			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				// 10 and 30 fuse to 0.5, 20 to the next float32 above it; fusion
+				// treats all three as tied and orders them 30, 20, 10
+				{res(30, 0.5), res(10, 0), res(20, 0.25), res(40, 0), res(50, 1)},
+				{res(30, 0), res(10, 0.5), res(20, quarterPlusTwoULP), res(40, 1), res(50, 0)},
+			},
+			limit: 5,
+			out:   []search.Result{res(10, 0.5), res(30, 0.5), res(20, 0.5), res(40, 1), res(50, 1)},
+		},
+		{
+			name:       "relative score: limit cuts through ties separated by a near-equal score",
+			joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1}},
+			in: [][]search.Result{
+				{res(30, 0.5), res(10, 0), res(20, 0.25), res(40, 0), res(50, 1)},
+				{res(30, 0), res(10, 0.5), res(20, quarterPlusTwoULP), res(40, 1), res(50, 0)},
+			},
+			limit: 2,
+			out:   []search.Result{res(10, 0.5), res(30, 0.5)},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			idsIn := make([][]uint64, len(tt.in))
+			distsIn := make([][]float32, len(tt.in))
+			for i := range tt.in {
+				distsIn[i] = make([]float32, len(tt.in[i]))
+				idsIn[i] = make([]uint64, len(tt.in[i]))
+				for j := range tt.in[i] {
+					distsIn[i][j] = tt.in[i][j].Dist
+					idsIn[i][j] = *tt.in[i][j].DocID
+				}
+			}
+
+			// repeated calls surface any map-iteration-order dependence
+			for run := 0; run < 50; run++ {
+				ids, dists, err := CombineMultiTargetResults(context.Background(), fakeS{}, logger, idsIn, distsIn, targets, searchVectors, tt.joinMethod, tt.limit, 0)
+				require.NoError(t, err)
+				require.Len(t, ids, len(tt.out), "run %d", run)
+				for i := range tt.out {
+					require.Equal(t, *tt.out[i].DocID, ids[i], "run %d, position %d: got ids %v", run, i, ids)
+					require.InDelta(t, tt.out[i].Dist, dists[i], 0.0001, "run %d, position %d", run, i)
+				}
+			}
+		})
+	}
 }

@@ -343,6 +343,11 @@ type Store struct {
 	// count.
 	collectionAddLocks *entsync.KeyLocker
 
+	// homeNodesLocks orders an UPDATE_NAMESPACE on the leader against the class
+	// and tenant commands in its namespace that lockHomeNodes lists, so each
+	// pre-commit check reads the other's applied outcome.
+	homeNodesLocks *evictingKeyRWLocker
+
 	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
@@ -438,7 +443,9 @@ func newStoreMetrics(nodeID string, reg prometheus.Registerer) *storeMetrics {
 func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, cfg.NamespacesController, reg, cfg.Logger)
 	schemaManager.SetMetadataOnly(cfg.MetadataOnlyVoters)
+	schemaManager.SetMinimumFactor(cfg.Replication.MinimumFactor)
 	replicationManager := replication.NewManager(schemaManager.NewSchemaReader(), cfg.NodeSelector, reg)
+	replicationManager.SetNamespaces(cfg.NamespacesController)
 	schemaManager.SetReplicationFSM(replicationManager.GetReplicationFSM())
 	errTemplate := func() string { return "" }
 	if t := cfg.UsageLimitsErrorMessage; t != nil {
@@ -497,6 +504,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		schemaManager:           schemaManager,
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
+		homeNodesLocks:          newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
@@ -907,6 +915,8 @@ const (
 	waitOutcomeCaughtUp  = "caught_up"
 	waitOutcomeDeadline  = "deadline"
 	waitOutcomeCanceled  = "canceled"
+	// waitOutcomeWithinApply counts waits refused because they ran inside the apply loop.
+	waitOutcomeWithinApply = "within_apply"
 )
 
 // WaitForAppliedIndex waits until the update with the given version is propagated to this follower node
@@ -921,6 +931,15 @@ func (st *Store) WaitForAppliedIndex(ctx context.Context, period time.Duration, 
 	if idx >= version {
 		outcome = waitOutcomeImmediate
 		return nil
+	}
+	if types.IsWithinApply(ctx) {
+		outcome = waitOutcomeWithinApply
+		st.log.WithFields(logrus.Fields{
+			"action": "wait_for_applied_index",
+			"got":    idx,
+			"want":   version,
+		}).Errorf("refused a wait for version %d inside the raft apply loop: it would block the loop until the wait times out", version)
+		return fmt.Errorf("%w: version got=%d want=%d", types.ErrWaitWithinApply, idx, version)
 	}
 	ctx, cancel := context.WithTimeout(ctx, st.cfg.ConsistencyWaitTimeout)
 	defer cancel()

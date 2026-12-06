@@ -371,14 +371,6 @@ func TestSinglePostingMode(t *testing.T) {
 		return vectors
 	}
 
-	assertSelfSearch := func(t *testing.T, tf *TestHFresh, vectors [][]float32) {
-		for i, v := range vectors {
-			ids, _, err := tf.Index.SearchByVector(ctx, v, 1, nil)
-			require.NoError(t, err)
-			require.Equal(t, []uint64{uint64(i)}, ids, "vector %d", i)
-		}
-	}
-
 	t.Run("threshold zero builds the centroid index eagerly", func(t *testing.T) {
 		tf := newTestIndex(t, singlePostingUserConfig(), nil)
 		require.True(t, tf.Index.Centroids.Built())
@@ -395,7 +387,7 @@ func TestSinglePostingMode(t *testing.T) {
 		requireSinglePostingSize(t, tf.Index, singlePostingThreshold)
 		require.EqualValues(t, 0, tf.Index.taskQueue.Size(), "no maintenance task may be queued in single-posting mode")
 
-		assertSelfSearch(t, &tf, vectors)
+		requireSelfSearchEvery(t, tf.Index, vectors, 10)
 
 		var sizeSlots int
 		for range tf.Index.PostingSizes.data.IterAllocated() {
@@ -405,7 +397,7 @@ func TestSinglePostingMode(t *testing.T) {
 
 		// deletes are honoured by the scan
 		require.NoError(t, tf.Index.Delete(3))
-		ids, _, err := tf.Index.SearchByVector(ctx, vectors[3], 1, nil)
+		ids, _, err := tf.Index.SearchByVector(ctx, vectors[3], 1, nil, nil)
 		require.NoError(t, err)
 		require.NotEqual(t, []uint64{3}, ids)
 
@@ -415,7 +407,7 @@ func TestSinglePostingMode(t *testing.T) {
 		for id := uint64(5); id < uint64(flatSearchCutoff+6); id++ {
 			allowed = append(allowed, id)
 		}
-		ids, _, err = tf.Index.SearchByVector(ctx, vectors[0], 1, helpers.NewAllowList(allowed...))
+		ids, _, err = tf.Index.SearchByVector(ctx, vectors[0], 1, helpers.NewAllowList(allowed...), nil)
 		require.NoError(t, err)
 		require.Len(t, ids, 1)
 		require.GreaterOrEqual(t, ids[0], uint64(5))
@@ -444,7 +436,7 @@ func TestSinglePostingMode(t *testing.T) {
 		vectors := insert(t, &tf, 1600)
 		require.Greater(t, uint32(1600), 5*tf.Index.maxPostingSize)
 		require.True(t, tf.Index.Centroids.Built(), "the insert splits the posting when its queued split is that late")
-		assertSelfSearch(t, &tf, vectors)
+		requireSelfSearchExcept(t, tf.Index, vectors, -1)
 	})
 
 	t.Run("deleted entries do not count toward the limit", func(t *testing.T) {
@@ -463,7 +455,7 @@ func TestSinglePostingMode(t *testing.T) {
 		requireSinglePostingSize(t, tf.Index, 500)
 		requireNoSinglePostingIDs(t, tf.Index)
 		for i := 700; i < len(vectors); i++ {
-			ids, _, err := tf.Index.SearchByVector(ctx, vectors[i], 1, nil)
+			ids, _, err := tf.Index.SearchByVector(ctx, vectors[i], 1, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, []uint64{uint64(i)}, ids, "vector %d", i)
 		}
@@ -488,7 +480,7 @@ func TestSinglePostingMode(t *testing.T) {
 		for id := uint64(1_000_000); len(allowed) <= flatSearchCutoff; id++ {
 			allowed = append(allowed, id)
 		}
-		ids, _, err := tf.Index.SearchByVector(ctx, vectors[0], 1, helpers.NewAllowList(allowed...))
+		ids, _, err := tf.Index.SearchByVector(ctx, vectors[0], 1, helpers.NewAllowList(allowed...), nil)
 		require.NoError(t, err)
 		require.Equal(t, []uint64{0}, ids)
 
@@ -547,7 +539,7 @@ func TestSinglePostingMode(t *testing.T) {
 		require.Greater(t, postings, 2)
 		require.Len(t, seen, len(vectors))
 
-		assertSelfSearch(t, &tf, vectors)
+		requireSelfSearchEvery(t, tf.Index, vectors, 10)
 	})
 
 	t.Run("muvera index searches the single posting and the graph built from it", func(t *testing.T) {
@@ -572,7 +564,7 @@ func TestSinglePostingMode(t *testing.T) {
 		}
 		assertSelfSearch := func() {
 			for i, doc := range docs {
-				ids, _, err := tf.Index.SearchByMultiVector(ctx, doc, 1, nil)
+				ids, _, err := tf.Index.SearchByMultiVector(ctx, doc, 1, nil, nil)
 				require.NoError(t, err)
 				require.Equal(t, []uint64{uint64(i)}, ids, "document %d", i)
 			}

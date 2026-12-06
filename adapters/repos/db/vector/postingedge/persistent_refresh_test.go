@@ -260,7 +260,7 @@ func TestPersistentRefreshNextToSearchesAndWrites(t *testing.T) {
 	for range 3 {
 		eg.Go(func() error {
 			for q := 0; !stop.Load(); q++ {
-				if _, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil); err != nil {
+				if _, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], k, nil, nil); err != nil {
 					return errors.Wrapf(err, "query %d", q)
 				}
 				time.Sleep(readerPause)

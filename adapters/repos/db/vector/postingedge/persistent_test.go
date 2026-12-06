@@ -334,7 +334,7 @@ func (f *persistentFixture) answers(t *testing.T, k int) [][]uint64 {
 	}
 	out := make([][]uint64, len(f.queries))
 	for i, query := range f.queries {
-		ids, dists, err := f.index.SearchByVector(ctx, query, k, nil)
+		ids, dists, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 		require.NoError(t, err, "query %d", i)
 		require.Len(t, dists, len(ids))
 		require.True(t, slices.IsSorted(dists), "query %d: nearest first, got %v", i, dists)
@@ -448,7 +448,7 @@ func TestPersistentEmpty(t *testing.T) {
 	ctx := context.Background()
 	f := newPersistentFixture(t, 10)
 	check := func(at string) {
-		ids, dists, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil)
+		ids, dists, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil, nil)
 		require.NoError(t, err, at)
 		assert.Empty(t, ids, at)
 		assert.Empty(t, dists, at)
@@ -733,11 +733,11 @@ func TestPersistentUnsupported(t *testing.T) {
 		call func() error
 	}{
 		{"a search by distance", func() error {
-			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, nil)
+			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, nil, nil)
 			return err
 		}},
 		{"a filtered search by distance", func() error {
-			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, allow)
+			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, allow, nil)
 			return err
 		}},
 		{"a backup", func() error { return f.index.PrepareForBackup(ctx) }},
@@ -844,18 +844,18 @@ func TestPersistentRejects(t *testing.T) {
 			return f.index.Add(ctx, 1000, []float32{1, 2, 3})
 		}},
 		{name: "a query of another length", with: 5, want: common.ErrWrongDimensions, call: func(f *persistentFixture) error {
-			_, _, err := f.index.SearchByVector(ctx, []float32{1, 2}, 3, nil)
+			_, _, err := f.index.SearchByVector(ctx, []float32{1, 2}, 3, nil, nil)
 			return err
 		}},
 		{name: "a query of another length, with a base", with: persistentBase, want: common.ErrWrongDimensions, call: func(f *persistentFixture) error {
-			_, _, err := f.index.SearchByVector(ctx, []float32{1, 2}, 3, nil)
+			_, _, err := f.index.SearchByVector(ctx, []float32{1, 2}, 3, nil, nil)
 			return err
 		}},
 		{name: "a vector that is not finite", with: 5, call: func(f *persistentFixture) error {
 			return f.index.Add(ctx, 100, notFinite)
 		}},
 		{name: "a query that is not finite", with: persistentBase, call: func(f *persistentFixture) error {
-			_, _, err := f.index.SearchByVector(ctx, notFinite, 3, nil)
+			_, _, err := f.index.SearchByVector(ctx, notFinite, 3, nil, nil)
 			return err
 		}},
 		{name: "a doc id past what it addresses", with: 5, call: func(f *persistentFixture) error {
@@ -868,7 +868,7 @@ func TestPersistentRejects(t *testing.T) {
 			return f.index.AddBatch(ctx, nil, nil)
 		}},
 		{name: "no results asked for", with: 5, call: func(f *persistentFixture) error {
-			_, _, err := f.index.SearchByVector(ctx, f.vectors[0], 0, nil)
+			_, _, err := f.index.SearchByVector(ctx, f.vectors[0], 0, nil, nil)
 			return err
 		}},
 		{name: "a batch whose last vector is of another length", with: persistentBase, want: common.ErrWrongDimensions, call: func(f *persistentFixture) error {
@@ -927,7 +927,7 @@ func TestPersistentSparseDocIDs(t *testing.T) {
 	check := func(at string) {
 		hits, total := 0, 0
 		for qi, query := range f.queries {
-			ids, _, err := f.index.SearchByVector(ctx, query, k, nil)
+			ids, _, err := f.index.SearchByVector(ctx, query, k, nil, nil)
 			require.NoError(t, err)
 			want := f.truth(t, query, len(f.vectors), k, nil)
 			for _, i := range want {
@@ -976,7 +976,7 @@ func TestPersistentSearchesNextToWrites(t *testing.T) {
 					before[id.(uint64)] = true
 					return true
 				})
-				ids, _, err := f.index.SearchByVector(ctx, f.queries[i%len(f.queries)], 10, nil)
+				ids, _, err := f.index.SearchByVector(ctx, f.queries[i%len(f.queries)], 10, nil, nil)
 				if err != nil {
 					return errors.Wrap(err, "search")
 				}
@@ -1046,7 +1046,7 @@ func TestPersistentSearchWithinBudget(t *testing.T) {
 	for _, budget := range []int{1, 3, 64} {
 		ctx := concurrency.CtxWithBudget(context.Background(), budget)
 		for i, query := range f.queries {
-			ids, _, err := f.index.SearchByVector(ctx, query, 10, nil)
+			ids, _, err := f.index.SearchByVector(ctx, query, 10, nil, nil)
 			require.NoError(t, err, "budget %d, query %d", budget, i)
 			require.Equal(t, want[i], ids, "budget %d, query %d", budget, i)
 		}
@@ -1101,7 +1101,7 @@ func TestPersistentUserConfig(t *testing.T) {
 			}
 			assert.Equal(t, int64(tt.updated.EF), g.ix.ef.Load())
 			assert.Equal(t, int64(wantRescore), g.ix.rescoreLimit.Load())
-			_, _, err = f.index.SearchByVector(context.Background(), f.queries[0], 10, nil)
+			_, _, err = f.index.SearchByVector(context.Background(), f.queries[0], 10, nil, nil)
 			require.NoError(t, err)
 		})
 	}
@@ -1258,7 +1258,7 @@ func TestPersistentBuckets(t *testing.T) {
 		require.NoError(t, err)
 		f.index = index
 		assert.False(t, f.index.ContainsDoc(0))
-		ids, _, err := f.index.SearchByVector(ctx, f.queries[0], 10, nil)
+		ids, _, err := f.index.SearchByVector(ctx, f.queries[0], 10, nil, nil)
 		require.NoError(t, err)
 		assert.Empty(t, ids)
 	})
@@ -1372,7 +1372,7 @@ func TestPersistentStopsAfterAFailedWrite(t *testing.T) {
 	require.NotContains(t, err.Error(), "stopped", "the insert that failed says what failed")
 
 	stopped := "posting-edge index stopped"
-	_, _, err = f.index.SearchByVector(ctx, f.queries[0], 10, nil)
+	_, _, err = f.index.SearchByVector(ctx, f.queries[0], 10, nil, nil)
 	require.ErrorContains(t, err, stopped)
 	require.ErrorContains(t, f.index.Add(ctx, persistentBase+6, f.vectors[persistentBase+6]), stopped)
 	require.ErrorContains(t, f.index.Delete(0), stopped)

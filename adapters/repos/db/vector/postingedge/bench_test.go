@@ -595,7 +595,7 @@ func benchPostingEdge(t *testing.T, ctx context.Context, data *benchData, result
 		result.IndexHeapMB, analytic, result.Components, result.AfterBuild.RSSMB, result.PeakRSSMB)
 
 	search := func(ctx context.Context, query []float32) ([]uint64, error) {
-		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil)
+		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil, nil)
 		return ids, err
 	}
 	plan := benchSweepPlan(t)
@@ -894,7 +894,7 @@ func runPostingEdgePlan(t *testing.T, index *Index, data *benchData, uc UserConf
 	result *benchResult, out string,
 ) {
 	search := func(ctx context.Context, query []float32) ([]uint64, error) {
-		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil)
+		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil, nil)
 		return ids, err
 	}
 
@@ -1284,7 +1284,7 @@ func benchHNSW(t *testing.T, ctx context.Context, data *benchData, result *bench
 		result.IndexHeapMB, result.Components, result.AfterBuild.RSSMB, result.PeakRSSMB)
 
 	search := func(ctx context.Context, query []float32) ([]uint64, error) {
-		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil)
+		ids, _, err := index.SearchByVector(ctx, query, *benchK, nil, nil)
 		return ids, err
 	}
 	settle(t, data, search, result)
@@ -1583,7 +1583,7 @@ func selfRetrieval(t *testing.T, index *Index, data *benchData) (sample int, fou
 	var hits atomic.Int64
 	parallelFor(sample, func(i int) {
 		docID := uint64(i) * uint64(n) / uint64(sample)
-		ids, _, err := index.SearchByVector(context.Background(), data.train[docID], *benchK, nil)
+		ids, _, err := index.SearchByVector(context.Background(), data.train[docID], *benchK, nil, nil)
 		if err != nil {
 			panic(err)
 		}

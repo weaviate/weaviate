@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -79,6 +80,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout: test.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", test.timeout, nullLogger())
@@ -99,11 +101,12 @@ func TestGetAnswer(t *testing.T) {
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Friendli-Baseurl", []string{"https://inference.friendli.ai/dedicated"})
-		buildURL, err := c.getFriendliUrl(ctxWithValue, baseUrl)
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Friendli-Token", []string{"caller-token"})
+		buildURL, err := c.getFriendliUrl(ctxWithValue, baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://inference.friendli.ai/dedicated/v1/chat/completions", buildURL)
 
-		buildURL, err = c.getFriendliUrl(context.Background(), baseUrl)
+		buildURL, err = c.getFriendliUrl(context.Background(), baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://inference.friendli.ai/v1/chat/completions", buildURL)
 	})

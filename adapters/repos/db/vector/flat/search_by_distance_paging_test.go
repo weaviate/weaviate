@@ -83,7 +83,7 @@ func TestFlatSearchByVectorDistance(t *testing.T) {
 			done := make(chan struct{})
 			enterrors.GoWrapper(func() {
 				defer close(done)
-				ids, dists, err = index.SearchByVectorDistance(ctx, query, tt.distance, tt.maxLimit, nil)
+				ids, dists, err = index.SearchByVectorDistance(ctx, query, tt.distance, tt.maxLimit, nil, nil)
 			}, index.logger)
 			select {
 			case <-done:
@@ -174,10 +174,10 @@ func TestFlatSearchByVectorDistanceCompressed(t *testing.T) {
 			for _, probe := range probes {
 				// with a maximum, the answer is that of the search of the
 				// second page
-				want, wantDists, err := index.SearchByVector(ctx, probe, secondPage, nil)
+				want, wantDists, err := index.SearchByVector(ctx, probe, secondPage, nil, nil)
 				require.NoError(t, err)
 				require.Len(t, want, secondPage)
-				ids, dists, err := index.SearchByVectorDistance(ctx, probe, anyDistance, 10_000, nil)
+				ids, dists, err := index.SearchByVectorDistance(ctx, probe, anyDistance, 10_000, nil, nil)
 				require.NoError(t, err)
 				requireNoIDTwice(t, ids)
 				require.Equal(t, want, ids)
@@ -185,10 +185,10 @@ func TestFlatSearchByVectorDistanceCompressed(t *testing.T) {
 
 				// without one, every vector, as a search that asks for all of
 				// them returns them
-				want, wantDists, err = index.SearchByVector(ctx, probe, vectors, nil)
+				want, wantDists, err = index.SearchByVector(ctx, probe, vectors, nil, nil)
 				require.NoError(t, err)
 				require.Len(t, want, vectors)
-				ids, dists, err = index.SearchByVectorDistance(ctx, probe, anyDistance, -1, nil)
+				ids, dists, err = index.SearchByVectorDistance(ctx, probe, anyDistance, -1, nil, nil)
 				require.NoError(t, err)
 				requireNoIDTwice(t, ids)
 				require.Equal(t, want, ids)
@@ -219,7 +219,7 @@ func TestFlatSearchByVectorDistanceOfOnePage(t *testing.T) {
 		done := make(chan struct{})
 		enterrors.GoWrapper(func() {
 			defer close(done)
-			ids, _, err = index.SearchByVectorDistance(ctx, []float32{1, 0}, 2, maxLimit, nil)
+			ids, _, err = index.SearchByVectorDistance(ctx, []float32{1, 0}, 2, maxLimit, nil, nil)
 		}, index.logger)
 		select {
 		case <-done:

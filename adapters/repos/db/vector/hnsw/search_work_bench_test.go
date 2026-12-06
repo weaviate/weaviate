@@ -269,7 +269,7 @@ func TestSearchWork(t *testing.T) {
 			counts.toVectors.Store(0)
 			hits, total := 0, 0
 			for i, query := range raw.Queries {
-				ids, _, err := index.SearchByVector(queryCtx, query, *workK, nil)
+				ids, _, err := index.SearchByVector(queryCtx, query, *workK, nil, nil)
 				require.NoError(t, err)
 				for _, want := range truth[i][:*workK] {
 					if slices.Contains(ids, want) {

@@ -122,13 +122,14 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 // again by a pass over the postings without it; a far vector that came
 // before the index had enough vectors to judge is judged when it has; a
 // deleted far vector is not returned, and leaves the list when the pass over
-// the deleted vectors takes it out of the index.
-//
-// Not parallel: it lifts the limit of loads to have the searches load their
-// entry postings and nothing more.
+// the deleted vectors takes it out of the index. The searches load their
+// entry postings and nothing more: the limit of loads of their index is 0
+// (checkFar).
 func TestPersistentFarVectorsFindThemselves(t *testing.T) {
+	t.Parallel()
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			const (
 				n     = 1300
 				early = 60 // before the histogram tells
@@ -172,11 +173,11 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 // vectors among them, does not trust the file of its list, written at the
 // last flush: it makes the list again with a pass, and every far vector,
 // those of the steps the journal gives back too, finds itself.
-//
-// Not parallel: it lifts the limit of loads (checkFar).
 func TestPersistentFarVectorsAfterACrash(t *testing.T) {
+	t.Parallel()
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			const (
 				n       = 1300
 				flushed = 1250
@@ -207,11 +208,11 @@ func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 // when it ends: far vectors that arrive, postings that split, a far vector
 // taken out. A sync in the middle of the pass writes no file of the list, and
 // a crash in the middle leaves an index that makes the list again.
-//
-// Not parallel: it lifts the limit of loads (checkFar).
 func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
+	t.Parallel()
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			const (
 				n      = 1600
 				opened = 1200
@@ -232,7 +233,7 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 			f.index.mu.RUnlock()
 			require.True(t, rebuilding, "the list is made again")
 			require.Nil(t, list, "and the searches have none meanwhile")
-			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil)
+			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil, nil)
 			require.NoError(t, err)
 			require.NotEmpty(t, found, "a search without the list")
 
@@ -399,9 +400,8 @@ func checkFar(t *testing.T, f *persistentFixture, farIDs []uint64, deleted map[u
 		}
 	}
 
-	limit := searchLoadLimit
-	searchLoadLimit = func(int) int { return 0 }
-	defer func() { searchLoadLimit = limit }()
+	g.ix.setSearchLoadLimit(func(int) int { return 0 })
+	defer g.ix.setSearchLoadLimit(nil)
 	for _, id := range farIDs {
 		own := g.st.side.postingOf[id]
 		if deleted[id] && own == unplaced {
@@ -430,6 +430,11 @@ func TestFarListOfABatch(t *testing.T) {
 	provider := distancer.NewCosineDistanceProvider()
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
+	// The list follows from the posting each vector is assigned to, not
+	// from the probe of the edges. A probe of 32 in place of 256 takes the
+	// test from 30 s to 8 s with the race detector and atomic coverage,
+	// where an index of 300 postings is probed almost whole.
+	uc.BuildProbe = 32
 
 	vectors := manifoldVectors(farMinCount-1, 64, 8, 0.1, 3)
 	index := buildTestIndex(t, normalizedCopy(vectors), provider, uc)

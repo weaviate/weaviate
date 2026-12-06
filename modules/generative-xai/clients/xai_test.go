@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func TestGetAnswer(t *testing.T) {
@@ -69,6 +70,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout:       tt.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", tt.timeout, nullLogger())
@@ -90,11 +92,11 @@ func TestGetAnswer(t *testing.T) {
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Xai-BaseURL", []string{"https://integrate.api.xai.com"})
-		buildURL, err := c.getXaiUrl(ctxWithValue, baseUrl)
+		buildURL, err := c.getXaiUrl(ctxWithValue, baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://integrate.api.xai.com/v1/chat/completions", buildURL)
 
-		buildURL, err = c.getXaiUrl(context.Background(), baseUrl)
+		buildURL, err = c.getXaiUrl(context.Background(), baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://integrate.api.xai.com/v1/chat/completions", buildURL)
 	})

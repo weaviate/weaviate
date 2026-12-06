@@ -44,7 +44,7 @@ func TestFarVectorsOutOfAFilter(t *testing.T) {
 		}
 		require.Subset(t, index.state.Load().far.docIDs, farIDs)
 		checkFarFiltered(t, "built in batch", len(vectors), farIDs, func(id uint64, allow helpers.AllowList) []uint64 {
-			ids, _, err := index.SearchByVector(ctx, vectors[id], k, allow)
+			ids, _, err := index.SearchByVector(ctx, vectors[id], k, allow, nil)
 			require.NoError(t, err)
 			return ids
 		})
@@ -71,7 +71,7 @@ func TestFarVectorsOutOfAFilter(t *testing.T) {
 			} {
 				f.index.cfg.flatCutoff = path.cutoff
 				checkFarFiltered(t, mode+", "+path.name, n, farIDs, func(id uint64, allow helpers.AllowList) []uint64 {
-					ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], k, allow)
+					ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], k, allow, nil)
 					require.NoError(t, err)
 					return ids
 				})

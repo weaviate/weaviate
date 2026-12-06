@@ -384,7 +384,7 @@ func inflateTracker(t *testing.T, trackerPath string) {
 func recountTestTracker(t *testing.T, repo *DB) *inverted.JsonShardMetaData {
 	t.Helper()
 	var tracker *inverted.JsonShardMetaData
-	require.NoError(t, repo.GetIndex(recountTestClass).ForEachShard(func(_ string, shard ShardLike) error {
+	require.NoError(t, repo.GetIndex(context.Background(), recountTestClass).ForEachShard(func(_ string, shard ShardLike) error {
 		tracker = shard.GetPropertyLengthTracker()
 		return nil
 	}))
@@ -408,7 +408,7 @@ func diskTally(t *testing.T, trackerPath string) (sum, count int) {
 func recountTestShard(t *testing.T, repo *DB) *Shard {
 	t.Helper()
 	var shard *Shard
-	require.NoError(t, repo.GetIndex(recountTestClass).ForEachShard(func(_ string, s ShardLike) error {
+	require.NoError(t, repo.GetIndex(context.Background(), recountTestClass).ForEachShard(func(_ string, s ShardLike) error {
 		shard = s.(*Shard)
 		return nil
 	}))

@@ -615,7 +615,7 @@ func TestDB_DropForgetsStartupRebuilds(t *testing.T) {
 			db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
 			db.dimensionsReindex.enabled = true
 			db.propLengthsRecount.enabled = true
-			index := db.GetIndex(schema.ClassName(class.Class))
+			index := db.GetIndex(context.Background(), schema.ClassName(class.Class))
 			require.NoError(t, db.PutObject(testCtx(), &models.Object{Class: class.Class, ID: strfmt.UUID(uuid.NewString())},
 				randVector(3), nil, nil, nil, 0))
 			var shard string
@@ -771,7 +771,7 @@ func TestReportStartupRebuild(t *testing.T) {
 				rebuild.enabled = true
 				logger, hook := test.NewNullLogger()
 				migrator := NewMigrator(db, logger, "node1")
-				index := db.GetIndex(schema.ClassName(class.Class))
+				index := db.GetIndex(context.Background(), schema.ClassName(class.Class))
 				require.NoError(t, db.PutObject(testCtx(), &models.Object{Class: class.Class, ID: strfmt.UUID(uuid.NewString())},
 					randVector(3), nil, nil, nil, 0))
 				rebuilt, _, _ := rebuild.summary()

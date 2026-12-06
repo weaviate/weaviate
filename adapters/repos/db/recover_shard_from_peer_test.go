@@ -475,7 +475,7 @@ func TestPromoteRecoveringLocalShardOnClosedIndex(t *testing.T) {
 }
 
 func TestDBLoadLocalShardUnknownCollection(t *testing.T) {
-	db := &DB{}
+	db := &DB{schemaReader: emptySchemaReader(t)}
 
 	err := db.LoadLocalShard(context.Background(), "NoSuch", "S")
 	require.ErrorIs(t, err, enterrors.ErrIndexNotRegistered,

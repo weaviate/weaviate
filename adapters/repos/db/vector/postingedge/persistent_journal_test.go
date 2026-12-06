@@ -280,7 +280,7 @@ func (f *persistentFixture) openCrash(t *testing.T, root, at string, st crashSta
 	}
 	require.True(t, gone == 0 || gone == len(st.deleting), "%s: %d of the %d marks of a call", at, gone, len(st.deleting))
 	for q, query := range f.queries[:6] {
-		ids, _, err := c.index.SearchByVector(ctx, query, k, nil)
+		ids, _, err := c.index.SearchByVector(ctx, query, k, nil, nil)
 		require.NoError(t, err, "%s: query %d", at, q)
 		require.Len(t, ids, k, "%s: query %d", at, q)
 		for _, id := range ids {

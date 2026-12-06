@@ -209,6 +209,51 @@ func (o *ObjectsClassGetNotFound) WriteResponse(rw http.ResponseWriter, producer
 	rw.WriteHeader(404)
 }
 
+// ObjectsClassGetGoneCode is the HTTP code returned for type ObjectsClassGetGone
+const ObjectsClassGetGoneCode int = 410
+
+/*
+ObjectsClassGetGone Endpoint not available in the current cluster configuration.
+
+swagger:response objectsClassGetGone
+*/
+type ObjectsClassGetGone struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewObjectsClassGetGone creates ObjectsClassGetGone with default headers values
+func NewObjectsClassGetGone() *ObjectsClassGetGone {
+
+	return &ObjectsClassGetGone{}
+}
+
+// WithPayload adds the payload to the objects class get gone response
+func (o *ObjectsClassGetGone) WithPayload(payload *models.ErrorResponse) *ObjectsClassGetGone {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the objects class get gone response
+func (o *ObjectsClassGetGone) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *ObjectsClassGetGone) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(410)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // ObjectsClassGetUnprocessableEntityCode is the HTTP code returned for type ObjectsClassGetUnprocessableEntity
 const ObjectsClassGetUnprocessableEntityCode int = 422
 

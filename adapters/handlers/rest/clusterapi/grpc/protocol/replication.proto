@@ -170,6 +170,7 @@ message FetchObjectRequest {
   string index = 1;
   string shard = 2;
   string uuid = 3;
+  uint64 schema_version = 4;
 }
 
 // FetchObjectResponse carries the replica as opaque binary (Replica.MarshalBinary).
@@ -182,6 +183,7 @@ message FetchObjectsRequest {
   string index = 1;
   string shard = 2;
   repeated string uuids = 3;
+  uint64 schema_version = 4;
 }
 
 // FetchObjectsResponse carries replicas as opaque binary (Replicas.MarshalBinary).
@@ -194,6 +196,7 @@ message DigestObjectsRequest {
   string index = 1;
   string shard = 2;
   repeated string ids = 3;
+  uint64 schema_version = 4;
 }
 
 message DigestObjectsResponse {
@@ -208,6 +211,7 @@ message DigestObjectsInRangeRequest {
   string final_uuid = 4;
   int32 limit = 5;
   uint32 accept_encoding = 6; // response encoding the sender accepts; servers only emit 1 when asked
+  uint64 schema_version = 7;
 }
 
 message DigestObjectsInRangeResponse {
