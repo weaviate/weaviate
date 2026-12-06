@@ -4716,6 +4716,63 @@ Lo que dejó: `testdata/bench/memedges/exp/db2/` (el informe, `result.json`, el 
 
 **Lo que calculo que dura:** de 2.0 a 2.3 h: la carga, de 1.65 a 1.9 h, y después unos 20 min.
 
+### La configuración candidata a 10M (`t10-h`): el código verificado, la prueba en pequeño y la salida (anotado a las 14:39, antes de lanzarla)
+
+- **El código está en la rama candidata** (`feat/posting-edge-edgelog`, `84de289d77`, local, sin subir): a) es lo que hace el índice al abrir, y hay dos ajustes, `insertSources` (32 por omisión) y `querySources` (ninguno por omisión).
+  - **El paquete pasa con `-race`** (231 s) y los dos linters están limpios.
+  - **Test nuevo** (`TestPersistentInsertsAndQueriesHaveTheirOwnLimitOfSources`): sobre copias de una misma base, la búsqueda de un insert sigue las aristas de menos miembros solo donde lo dice su límite, y la de una consulta solo donde lo dice el de las consultas. Comprobado que falla en los dos sentidos si la búsqueda del insert pierde su límite.
+  - **El test que compara los índices lista a lista** (`TestPersistentInsertSearchSwitchesGrowTheSameIndex`) ahora parte del índice de antes (copias y sin límite) y lo compara con a), con un límite que ningún posting alcanza y con los dos.
+- **El binario:** `postingedge-mem-cand-84de289d77.test`, con la copia del arnés de los experimentos puesta al día con los ajustes nuevos (`harness-cand`).
+- **La prueba en pequeño pasa** (`smoke100k-h`, 100 000 vectores, la invocación exacta, de 14:38:05 a 14:39:22): el índice abre con a), 32 fuentes al construir y ninguna en las consultas; 0 de 1 000 respuestas cambian al reabrir, y 0 ids y 0 distancias tras el cambio a filas; sin respuestas fantasma. Deja lo que la lectura necesita: las líneas del muestreo, las cuentas de 1 000 planes (30.0 fuentes por posting cargado) y los puntos repetidos con 64 fuentes en las consultas. Asigna 55 KB por vector. Sus cifras no son medidas.
+- **El disco:** 85 GiB libres, y hacen falta 79. No hay otro índice de 10M, y el de la prueba se borró.
+- **Sale en cuanto suba esta nota y no haya otro test en vuelo** (el subagente del punto 5 está acabando los suyos): `bash run10m.sh t10-h ram postingedge-mem-cand-84de289d77.test PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64`. La hora exacta la da su `run.log`.
+- **Calculo de 2.0 a 2.3 h.**
+- **Mientras corre** no se compila ni se cronometra nada más.
+
+### La configuración candidata a 1M con 8 y con 15 llamadores, y HFresh con 15 (punto 4): pre-registro (escrito a las 14:32, antes de compilar su binario; corre después de `t10-h`)
+
+**Por qué:** el punto 4 de la orden: «a 1M con esa misma configuración: 8 frente a 15 llamadores (lo que usa el servidor en esta Mac, 1,5 × núcleos), y HFresh con 15. Da asentado, núcleos usados, el reparto de las esperas y la calidad».
+
+**Dónde** (*mío*: la orden dice «a 1M» y no el conjunto): en los dos, dbpedia 1M × 1536d, que tiene las bandas, y el primer millón de wiki-dpr × 768d, que es el de la corrida de 10M. Son unos 30 min cada sesión.
+
+**Qué corre,** en cada conjunto, una corrida tras otra:
+- **`c8`:** el binario de `t10-h` sin ninguna variable de los ajustes, con 8 llamadores y los relojes de los lotes.
+- **`c15`:** lo mismo con 15 llamadores.
+- **`hf15`:** HFresh con 15 escritores, con el binario y la configuración de las noches.
+- **`hf15prof`:** `hf15` otra vez con los perfiles de bloqueo y de mutex del binario de test.
+
+**Lo que decido yo** (*mío*):
+- **Los relojes de los lotes van en `c8` y en `c15`:** sin ellos no hay reparto de las esperas. Esta mañana el brazo con relojes cargó como los otros «todos» a 1M.
+- **HFresh no tiene relojes de lotes.** Su reparto de las esperas sale de los perfiles de bloqueo y de mutex, que no son el mismo reparto, y van en una corrida aparte para que no pesen en su velocidad.
+- **Los lanzadores son copias** (`m1m-run-callers.sh` y `run10m-callers.sh`): los de siempre fijan 8 llamadores después de las variables y no dejan pasar 15. Solo cambia de dónde sale ese número.
+
+**Lo que da cada brazo:** el tiempo hasta asentado y los inserts por segundo (en HFresh, también hasta el último insert), los núcleos usados (CPU entre reloj, de la carga), el reparto de las esperas y la calidad: los puntos a 0.95, a 0.99 y a ef 160 en posting-edge, y los de HFresh en sus sondas.
+
+**Lo que espero** (*mío*; de 15 llamadores no hay ninguna medida, así que los rangos son anchos):
+
+| | dbpedia 1M | wiki-dpr 1M |
+|---|---|---|
+| `c8`, inserts por segundo | 2 950–3 200 (esta mañana, con 32 y sin a): 3 016) | 2 450–2 650 (2 485) |
+| `c8`, núcleos | 5.5–6.0 | 6.3–7.0 |
+| `c8`, reloj de los llamadores: buscando, y esperando para empezar una ventana | 45–52 % y 30–36 % | 55–62 % y 24–30 % |
+| `c15`, inserts por segundo | de +5 a +35 % sobre `c8` | de +5 a +30 % |
+| `c15`, núcleos | 7–9 | 7.5–9.3 |
+| `c15`, esperando para empezar una ventana | 35–50 % | 30–45 % |
+| calidad de `c8` y `c15`, sin límite en las consultas | dentro de las tres bandas | dentro del ruido de la sesión de esta mañana |
+| `hf15`, inserts por segundo hasta el último insert | 8 000–12 000 (con 8, 7 289 el 28 de noviembre) | 9 000–14 000 |
+
+**Cómo se lee** (*mío*; la orden pide los datos y no da regla):
+- **15 frente a 8:** la ganancia es la de los inserts por segundo hasta asentado, con los núcleos que cuesta.
+- **La calidad:** en dbpedia, por las tres bandas; en wiki-dpr, frente a las cuatro tiradas del índice de hoy de esta mañana (cargas a 0.95 de 20.92 a 21.94, a 0.99 de 55.82 a 71.34, y recall a ef 30, 40, 80 y 160). Con 15 llamadores hay más planes que no se ven entre sí en cada lote; si la calidad baja, lo digo con cuánto.
+- **Defecto:** una respuesta distinta al reabrir, o una respuesta fantasma.
+
+**Lo que no es comparable:**
+- **HFresh es otro binario, de otro árbol** (`scratch/prop/integ`, compilado el 4 y el 5 de diciembre), con la configuración de las noches.
+- **Su reparto de las esperas** viene de perfiles, y el de posting-edge, de relojes propios.
+- **Es una tirada por brazo.**
+
+**Antes de lanzarlas:** las dos sesiones en pequeño con la invocación exacta. **Lo que calculo que duran:** de 25 a 35 min la de dbpedia y de 30 a 40 min la de wiki-dpr.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
