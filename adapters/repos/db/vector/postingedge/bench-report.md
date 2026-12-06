@@ -5416,7 +5416,7 @@ De las dieciocho filas, dos quedan fuera, las dos por poco: las cargas a 0.95 (0
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-i/`: como `t10-h`.
 
-### La durabilidad del meta alrededor del cambio a filas: los tests corridos y el arreglo (punto 3 de las 19:28; corridos de 20:33 a 20:43, con `t10-i` acabada; escrito a las 20:44)
+### La durabilidad del meta alrededor del cambio a filas: los tests corridos y el arreglo (punto 3 de las 19:28; corridos de 20:33 a 20:43, con `t10-i` acabada; escrito a las 20:43)
 
 **Sin el arreglo y con él** (rama candidata; cada test con `-race`):
 
@@ -5461,6 +5461,28 @@ Lo esperado por la lectura se cumplió en todos los casos.
 - **Cada flush escribe el meta y vacía el diario** sin sincronizar ninguno; una caída puede dejar el meta viejo con el diario ya vacío. Sincronizar en cada flush no es opción: un shard hace flush tras cada petición que escribe.
 
 **Un detalle del almacén que salió al paso:** tras un cambio que se para y otro que acaba, un posting retirado entre los dos puede conservar su fila de aristas en un segmento, porque el almacén deja fuera de un flush lo que se escribe de un posting retirado, la marca de borrado incluida (`skipKey`). Nadie lee esa fila y una compactación la quita. Sólo lo ve la comprobación estricta de los tests.
+
+### El índice tomado tras un pánico (punto 6 de las 14:15): lo que entrega el subagente, lo que he verificado yo y la corrida de 1M de antes y después, pre-registrada (escrito a las 20:45, antes de compilar sus binarios)
+
+**Lo que entrega el subagente** (rama local `local/m2-batch-panic-held`, sobre la punta de `m2`, `e1325fab8f`; nada subido): `308845a54b`, los tests rojos, con un punto de prueba por tramo; `13037d4268`, el arreglo: cada cerrojo del índice se suelta con un `defer`, y una escritura que entra en pánico a medias para el índice, como una que falla; `2f2d69d187`, un test existente cambiado (tras un borrado cuyo paso entra en pánico al final, `Flush` devuelve nil con el índice parado, donde devolvía el error del diario).
+
+**Lo que he verificado yo hasta ahora:**
+- **Los tests fallan sin el arreglo:** en `308845a54b`, con `-race`, fallan los 28 casos de `TestPersistentPanicLetsTheIndexGo` y `TestPersistentPanicInABatchWithOtherCallers` (46.7 s; 18 de ellos, porque una llamada no vuelve nunca).
+- **Con el arreglo:** corriendo ahora sus tests tres veces, el paquete entero con `-race` y los dos linters. Lo anoto al acabar.
+- **Lo que no he hecho todavía:** leer el arreglo entero (1 454 líneas en 11 ficheros; he leído los lotes y los tres ayudantes).
+
+**La corrida de 1M: que la velocidad no cambia** (la orden: «Verifícalo con -race y con una corrida de 1M que confirme que la velocidad no cambia»).
+
+- **Qué corre:** dbpedia 1M en filas, con la invocación de `base1m-efc96` (8 llamadores en tandas de 100, efConstruction 96, las consultas durante la carga), sin las consultas en frío, que no hacen falta para esto. Dos binarios con el mismo arnés (el de la base congelada, puesto encima de cada árbol): **antes,** `m2` en `e1325fab8f`; **después,** `2f2d69d187`. Primero antes y luego después.
+- **Lo que no sé todavía:** si ese arnés compila sobre el árbol de `m2`, que no es el de la base congelada. Si no compila, lo digo y busco otra medida.
+- **Qué comparo:** inserts por segundo hasta asentado y CPU por vector.
+- **La regla** (*mía*): la velocidad no cambia si las dos quedan a menos de un 3 % de las de antes. Si alguna se sale, repito la pareja en el orden contrario y decido con las cuatro: cambia sólo si la diferencia pasa del 3 % en las dos parejas y hacia el mismo lado.
+- **Lo que espero** (*mío*): menos de un 1 % de diferencia. El arreglo añade un par de `defer` por ventana de 4 inserts y por lote, y ninguno por vector en el camino de los lotes.
+- **Además miro** que la calidad no se mueva (cargas a 0.95 y a 0.99, recall a ef 160): no debería, el arreglo no toca la búsqueda.
+- **Lo que no es comparable:** con `base1m-efc96`, que es otro árbol; sólo comparo antes con después.
+- **Antes de lanzarlas:** cada una en pequeño, a 30 000 vectores, con la invocación exacta.
+- **Mientras corran:** el subagente de los tests no compila; se lo digo antes.
+- **Lo que calculo que dura:** unos 25 min cada una.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
