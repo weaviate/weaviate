@@ -261,13 +261,17 @@ const (
 	// DefaultInsertSources is the most members of a loaded posting whose
 	// edges the search of an insert follows: those of the best estimates
 	// within the source margin (postingSearch.sourceLimit). It is the lowest
-	// limit whose index, consulted with no limit, was told apart from one
-	// built with none neither at dbpedia 1M (inside its three bands) nor at
-	// the first million of wiki-dpr (within the draws of its session), with
-	// 45 and 64 % more inserts a second; with 16 the index of dbpedia loads
-	// 3 % more postings at recall 0.95 than the band allows (bench-report.md
-	// of feat/posting-edge-index, "El M de construir y el M de consultar").
-	DefaultInsertSources = 32
+	// limit whose index, consulted with no limit, was not told apart from one
+	// built with none: inside the three bands of dbpedia 1M, within the draws
+	// of its session at the first million of wiki-dpr, and within the five
+	// draws of today's index at 10M at every ef, with 24, 33 and 38 % more
+	// inserts a second. Built with 32 the index loads faster still, and one
+	// of its three draws at dbpedia is out of two bands, and at 10M its
+	// recall from ef 20 to ef 40 is under the worst of the five draws; with
+	// 16 it is out of the bands in two draws of two (bench-report.md of
+	// feat/posting-edge-index, "El M de construir y el M de consultar" and
+	// "El M de construir pasa a 64").
+	DefaultInsertSources = 64
 
 	growBucketPrefix = "postingedge_grow_"
 )

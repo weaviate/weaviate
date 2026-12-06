@@ -726,8 +726,8 @@ type growIndex struct {
 	// an insert for its edges (fetchedSearch.sources): none when negative,
 	// and the one of the queries when zero, as a growIndex nobody set it for
 	// has it. An index consulted with no limit that was built with a limit
-	// of 32 answers as one built with none, and the search of an insert
-	// follows less than a third of the edges (bench-report.md of
+	// of 64 answers as one built with none, and the search of an insert
+	// follows about half the edges (bench-report.md of
 	// feat/posting-edge-index, "El M de construir y el M de consultar").
 	insertSources int
 	// captureChosen has the rescore of the search of an insert keep no copy
