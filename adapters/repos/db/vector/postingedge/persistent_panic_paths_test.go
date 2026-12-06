@@ -23,8 +23,29 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
+
+// recovering runs f in a goroutine that recovers its panics, as the
+// goroutines of a node do (enterrors.GoWrapper). A node can be told to let a
+// panic reach the runtime instead (DISABLE_RECOVERY_ON_PANIC), and the
+// integration tests of the CI run with that set: the goroutines of these
+// tests recover theirs whatever the environment says, since what they check
+// is what the index is like after somebody recovered.
+func recovering(f func()) {
+	enterrors.GoWrapper(func() {
+		defer func() { _ = recover() }()
+		f()
+	}, testLogger())
+}
+
+// panicsReachTheRuntime tells that the goroutines of a node, those of the
+// index among them, do not recover their panics here: one in the goroutine
+// of the maintenance of the index ends the process, as the node asked.
+func panicsReachTheRuntime() bool {
+	return entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC"))
+}
 
 // panicPoint panics at the points it is armed with, as many times as it is
 // told, and tells with fired that it did once.
@@ -83,6 +104,9 @@ type panicSite struct {
 	write func(f *persistentFixture, h *panicPoint)
 	// times is how many times write runs and panics, once if 0.
 	times int
+	// background tells that the panic may be in a goroutine of the index
+	// though write is given, whichever of the two gets there first.
+	background bool
 	// after checks what is particular to the site, before the index is shut
 	// down.
 	after func(t *testing.T, f *persistentFixture)
@@ -436,7 +460,8 @@ func panicSites() []panicSite {
 			name: "a step of the cleanup in the background",
 			// Next to the deletes, which pay their share of it too: it panics
 			// in whichever comes first.
-			stops: true,
+			stops:      true,
+			background: true,
 			config: func(cfg *PersistentConfig, h *panicPoint) {
 				cfg.testPoint = h.hook
 			},
@@ -593,7 +618,7 @@ func farFromScratch(t *testing.T, f *persistentFixture) {
 }
 
 // A panic anywhere the index is held, in a goroutine that recovers its
-// panics as those of a node do (enterrors.GoWrapper), lets go of all it
+// panics as those of a node do (recovering), lets go of all it
 // held: a search, a flush, an insert, a delete and the shutdown after it
 // return. A panic in a write left part-way stops the index, as a write that
 // fails halfway does, and the index refuses every read and write after it;
@@ -603,6 +628,10 @@ func TestPersistentPanicLetsTheIndexGo(t *testing.T) {
 	for _, site := range panicSites() {
 		t.Run(site.name, func(t *testing.T) {
 			t.Parallel()
+			if (site.write == nil || site.background) && panicsReachTheRuntime() {
+				t.Skip("the panic is, or may be, in the goroutine of the maintenance of the index, which lets it " +
+					"reach the runtime where the node is told not to recover (DISABLE_RECOVERY_ON_PANIC)")
+			}
 			h := newPanicPoint()
 			f := newPersistentFixtureWith(t, panicTotal, func(cfg *PersistentConfig) { site.config(cfg, h) })
 			leaveHeldIfFailed(t, f)
@@ -613,10 +642,10 @@ func TestPersistentPanicLetsTheIndexGo(t *testing.T) {
 					break
 				}
 				gone := make(chan struct{})
-				enterrors.GoWrapper(func() {
+				recovering(func() {
 					defer close(gone)
 					site.write(f, h)
-				}, testLogger())
+				})
 				select {
 				case <-gone:
 				case <-time.After(panicWait):
@@ -716,10 +745,10 @@ func TestPersistentPanicInABatchWithOtherCallers(t *testing.T) {
 	var stop atomic.Bool
 	ended := make(chan struct{}, callers+2)
 	for c := range callers {
-		enterrors.GoWrapper(func() {
+		recovering(func() {
 			defer func() { ended <- struct{}{} }()
 			addFrom(f, panicGrown+c*each, each)
-		}, testLogger())
+		})
 	}
 	for range 2 {
 		enterrors.GoWrapper(func() {

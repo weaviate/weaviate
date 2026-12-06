@@ -90,17 +90,17 @@ func panicOnce(f *persistentFixture, at string) (fired chan struct{}) {
 }
 
 // returnsAfterAPanic runs the write that panics in a goroutine that recovers
-// its panics, as those of a node do (enterrors.GoWrapper), and then asks the
+// its panics, as those of a node do (recovering), and then asks the
 // index for what then does, which returns.
 func returnsAfterAPanic(t *testing.T, f *persistentFixture, fired chan struct{}, grown int, write func(),
 	what string, then func(f *persistentFixture, grown int) error,
 ) {
 	t.Helper()
 	gone := make(chan struct{})
-	enterrors.GoWrapper(func() {
+	recovering(func() {
 		defer close(gone)
 		write()
-	}, testLogger())
+	})
 	select {
 	case <-gone:
 	case <-time.After(panicWait):
