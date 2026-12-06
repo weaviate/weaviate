@@ -4557,6 +4557,27 @@ De las dieciséis filas, nueve quedan fuera de lo que calculé: siete porque la 
 
 Lo que dejó, en `testdata/bench/memedges/10m/t10-g/`: el informe, `result.json`, el muestreo, el registro del crecimiento, las cuentas del proceso, el disco y `iostat`, la lectura (`read.txt`) y el cálculo de los tramos (`millions.py`, `millions.txt`; el `iostat.txt` de `t10-e` va a su carpeta). Sin perfiles.
 
+### Resumen del fin de semana (escrito a las 14:01 del domingo, con todas las corridas acabadas)
+
+Todo a 10M × 768d con 8 llamadores y efConstruction 96, salvo las dos últimas filas. La carga es hasta el último insert.
+
+| corrida | qué es | carga | inserts por segundo | escrito por el proceso | recall a ef 160 | lo que deja |
+|---|---|---|---|---|---|---|
+| `t10-a2` | en RAM, con el volcado de antes | 12 049.5 s | 829 | 1 183.2 GB | 0.9917 | acaba bien; el volcado sujeta el índice el 20.8 % de la carga |
+| `t10-b` | lo mismo, matar a los 5M y seguir | 11 769.7 s, con la reapertura | 1 092 y 700 | | 0.9913 | ningún vector perdido; abre en 59.37 s y repara 54 221 |
+| `t10-a3` | sin volcado de fondo | falla a los 4.18M | | | | un posting retirado que devuelve el grafo de centroides: test rojo y arreglo |
+| `t10-a4` | sin volcado de fondo, con el arreglo | 10 795.6 s | 925 | 95.2 GB | 0.9921 | −10.4 % de carga y 12.4 veces menos escrito; cerrar cuesta 30.93 s |
+| `t10-d` | la base en filas | 22 063.7 s | 453 | 517.7 GB | 0.9932 | 2.04 veces el tiempo de la RAM, con 1 735 MB de heap frente a 3 808 |
+| `t10-e` | opción A: el registro de listas | 10 670.4 s | 936 | 100.4 GB | 0.9919 | el registro no cuesta carga; cierra en 0.004 s y reabre en 8.39 s |
+| `t10-f` | opción A, matar a los 5M y seguir | 10 486.1 s, con la reapertura | 1 118 y 831 | 99.8 GB | 0.9914 | abre en 3.83 s tras el SIGKILL, sin reparar ni perder ningún vector |
+| `t10-g` | opción A con 64 fuentes por posting cargado | 7 739.3 s | 1 291 | 95.6 GB | 0.9897; sin límite en las consultas, 0.9923 | +37.9 % de inserts; el índice que construye es el de hoy; el límite en las consultas baja el recall |
+| dbpedia 1M | los dos experimentos | | a) como «todos»; b) con 64, +24 % | | b) con 64, 0.9885, dentro de las bandas | a) quita el 82 % de lo asignado y el 17 % de la huella; b) vale con M = 64 |
+| wiki-dpr 1M | los dos experimentos | | a) +1.8 a +3.4 %; b) con 64, +31 a +33 % | | b) con 64, 0.9896; el de hoy, 0.9903–0.9925 | a) quita el 89 % de lo asignado y el 19 % de la huella |
+
+- **En ninguna corrida que acabó cambia una respuesta al reabrir ni tras el cambio a filas,** y no hay respuestas fantasma.
+- **Queda a decisión del usuario:** si se adopta el límite de 64 fuentes y dónde (en la búsqueda del insert y en las consultas, como se midió, o solo en la del insert); y si a) va a una corrida de 10M.
+- **Sin explicar:** el disco de `t10-g` y de `t10-d` (de 6 a 7 GiB de espacio libre que faltan fuera del índice durante 47 y 27 minutos).
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
