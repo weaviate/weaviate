@@ -231,7 +231,7 @@ func TestNoneDirectRead(t *testing.T) {
 			ix.p.mu.RLock()
 			defer ix.p.mu.RUnlock()
 			var s diskSearchStats
-			ids, _, err := ix.p.searchIndex(ctx, queries[q], k, f.of(q), &s)
+			ids, _, err := ix.p.searchIndex(ctx, queries[q], k, f.of(q), 0, &s)
 			return ids, s, err
 		})
 		direct := noneDirectWay{Recall: recallOf(f, answers), ReadsMin: math.MaxInt, Seconds: time.Since(begin).Seconds()}
