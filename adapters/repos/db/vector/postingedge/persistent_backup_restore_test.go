@@ -30,8 +30,12 @@ import (
 // are in a bucket of the store and nowhere else: of them the backup holds
 // what the flush wrote, as of every bucket of the shard.
 func TestPersistentBackupRestoresTheIndexItTook(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) { persistentBackupRestoresTheIndexItTook(t, cacheMode) })
+		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
+			persistentBackupRestoresTheIndexItTook(t, cacheMode)
+		})
 	}
 }
 
@@ -63,6 +67,7 @@ func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.noBackground = true })
 			f.add(t, 0, tt.added)
 			if tt.laidOut {

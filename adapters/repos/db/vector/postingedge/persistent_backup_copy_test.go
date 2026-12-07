@@ -31,6 +31,7 @@ import (
 // files were then, whatever is written after it. It is of a backup, and only
 // while one holds the index.
 func TestPersistentBackupCopiesWhatChangesInPlace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const total = persistentBase + 600
 	tests := []struct {
@@ -45,6 +46,7 @@ func TestPersistentBackupCopiesWhatChangesInPlace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })
 			f.add(t, 0, tt.added)
 			_, err := f.index.SnapshotMutableFiles(ctx, f.root, stagedUnder(t.TempDir()))

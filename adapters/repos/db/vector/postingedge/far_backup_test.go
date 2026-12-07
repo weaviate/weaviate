@@ -22,18 +22,20 @@ import (
 // its postings in the background (persistent_far.go), the far vectors that
 // came while the backup held the index among them, and every far vector
 // finds itself; opened again, its list is that of its file.
-//
-// Not parallel: it lifts the limit of loads (checkFar).
 func TestPersistentFarVectorsOfABackup(t *testing.T) {
+	t.Parallel()
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			// Just past the 1 000 vectors a list needs (farMinCount), with far
+			// vectors before the backup and while it holds the index.
 			const (
-				n      = 1300
-				before = 1250
+				n      = 1100
+				before = 1060
 				count  = 4
 			)
 			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 53, count, 1200, 1270)
+			farIDs := plantFar(f, persistentDims, 53, count, 1030, 1070)
 			f.add(t, 0, before)
 			cut := f.backup(t, 10, func() { f.add(t, before, n) }, nil)
 

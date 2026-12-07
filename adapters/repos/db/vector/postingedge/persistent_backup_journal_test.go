@@ -27,6 +27,7 @@ import (
 // the last: the index is held from the first PrepareForBackup to the
 // ResumeAfterBackup, and the next flush after that empties the journal.
 func TestPersistentBackupHoldsTheJournal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const total = persistentBase + 500
 	f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })

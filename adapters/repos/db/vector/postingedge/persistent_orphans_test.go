@@ -102,8 +102,10 @@ func orphansDropped(t *testing.T, c *persistentFixture, objects *objectsOfAShard
 // the store. Those whose objects are there stay. Then its doc id is free: a
 // transfer can leave the shard a counter behind the index.
 func TestPersistentDropsTheVectorsOfLostObjects(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
 		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			const added = persistentBase + 100
 			objects := newObjectsOfAShard()
@@ -129,6 +131,7 @@ func TestPersistentDropsTheVectorsOfLostObjects(t *testing.T) {
 // that dies before the answers are on disk leaves the doc ids in a file of
 // their own, and the next open asks about them.
 func TestPersistentAsksAgainAfterAnOpenThatFailed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const added = persistentBase + 100
 	objects := newObjectsOfAShard()
@@ -170,6 +173,7 @@ func TestPersistentAsksAgainAfterAnOpenThatFailed(t *testing.T) {
 // index asks about every one of them, and drops those whose objects are not
 // in the store.
 func TestPersistentDropsTheVectorsKeptAsideOfLostObjects(t *testing.T) {
+	t.Parallel()
 	objects := newObjectsOfAShard()
 	const added = persistentBase / 2
 	f := newPersistentFixtureWith(t, added, func(cfg *PersistentConfig) {
@@ -202,6 +206,7 @@ func TestPersistentDropsTheVectorsKeptAsideOfLostObjects(t *testing.T) {
 // And before it writes the log of the vectors kept aside, which no journal
 // tells.
 func TestPersistentWritesTheLogOfTheObjectsFirst(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var (
 		mu      sync.Mutex

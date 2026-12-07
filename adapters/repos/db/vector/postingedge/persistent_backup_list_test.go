@@ -33,6 +33,7 @@ import (
 // the build wrote: without it the index that is restored does not open
 // (integration-plan.md, section 9).
 func TestPersistentBackupListsItsFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const total = 2*persistentBase + 300
 	tests := []struct {
@@ -51,6 +52,7 @@ func TestPersistentBackupListsItsFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })
 			f.add(t, 0, tt.added)
 			if tt.laidOut {

@@ -145,6 +145,7 @@ func fileThere(t *testing.T, path string) bool {
 // the vectors stay aside, are searched as they are, and the base is built
 // once the backup lets go of the index.
 func TestPersistentBackupWhileItsBaseIsBuilt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("refused while the base is built", func(t *testing.T) {

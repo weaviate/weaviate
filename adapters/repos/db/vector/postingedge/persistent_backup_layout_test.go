@@ -30,6 +30,7 @@ import (
 // pass ends by naming another generation of the files in the meta and
 // removing those of the one before, which the backup links.
 func TestPersistentBackupHoldsTheLayout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const total = 2*persistentBase + 300
 	var hook atomic.Pointer[func(step int)]
