@@ -401,24 +401,30 @@ type PersistentConfig struct {
 	noSplitPrefetch bool
 	// The two parts of the step 2 of the windows (bench-report.md of
 	// feat/posting-edge-index, "El paso 2 de las ventanas: pre-registro"),
-	// on by default where they apply: in an index in memory laid out by
-	// posting, with its routing codes in memory and no healing
-	// (growIndex.late). Only the tests and the experiments turn one off.
+	// which apply where the index is in memory laid out by posting, with its
+	// routing codes in memory and no healing (growIndex.late). The late
+	// delivery is on by default and the late split off, by the user's rule
+	// evaluated on 2026-12-07 ("El split tardío: la regla"): on wiki-dpr 1M
+	// the loads at recall 0.99 without the late split (66.93, three draws)
+	// were nearer to those of the index with the step off (66.87, six draws)
+	// than to those of the whole step 2 (68.87, three draws), and the late
+	// delivery alone kept +11.9 % of the +12.8 % inserts a second of the
+	// whole step on dbpedia, and +5.4 % of the +6.4 % on wiki-dpr. Only the
+	// tests and the experiments set either.
 	//
 	// A batch of inserts writes its record to the journal, the log of its
 	// lists and its writes to the buckets after it lets the index go, and
 	// before its callers return (Persistent.applyLate): with the index held
 	// it changes what is in memory and stages the rest, in one hold. With
 	// noLateDelivery it writes them with the index held, in holds of
-	// applyChunk inserts, as before; noLateSplit is then on too.
+	// applyChunk inserts, as before, and lateSplit does nothing.
 	//
-	// A posting that passes its threshold in such a batch stays whole and is
-	// split by whoever applied the batch once it is delivered: the 2-means
-	// computed with no lock held, and published in a hold of its own with a
-	// record of its own (Persistent.splitLate). With noLateSplit it splits in
-	// the hold of its batch, as before.
+	// With lateSplit, a posting that passes its threshold in such a batch
+	// stays whole and is split by whoever applied the batch once it is
+	// delivered: the 2-means computed with no lock held, and published in a
+	// hold of its own with a record of its own (Persistent.splitLate).
+	// Without it, the posting splits in the hold of its batch, as before.
 	noLateDelivery bool
-	noLateSplit    bool
 	lateSplit      bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
@@ -891,7 +897,7 @@ func (p *Persistent) growOpen() growOpen {
 		postingMarks:  !p.cfg.noPostingMarks,
 		splitPrefetch: !p.cfg.noSplitPrefetch,
 		lateDelivery:  !p.cfg.noLateDelivery,
-		lateSplits:    !p.cfg.noLateDelivery && !p.cfg.noLateSplit,
+		lateSplits:    !p.cfg.noLateDelivery && p.cfg.lateSplit,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,

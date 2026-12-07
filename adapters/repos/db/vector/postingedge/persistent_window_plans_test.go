@@ -92,7 +92,11 @@ func TestPersistentWindowOfACallerAloneBuildsTheSameIndex(t *testing.T) {
 		// The step 2 of the windows off, both of its parts: the batches write
 		// with the index held and split in their holds, as before it.
 		{name: "in memory, with the log of its lists, with both parts of the step 2 off", fixture: func(t *testing.T) *persistentFixture {
-			return edgeLogFixture(t, total, func(cfg *PersistentConfig) { cfg.noLateDelivery, cfg.noLateSplit = true, true })
+			return edgeLogFixture(t, total, func(cfg *PersistentConfig) { cfg.noLateDelivery = true })
+		}},
+		// And with the late split, off by default, turned on.
+		{name: "in memory, with the log of its lists, with the late split", fixture: func(t *testing.T) *persistentFixture {
+			return edgeLogFixture(t, total, func(cfg *PersistentConfig) { cfg.lateSplit = true })
 		}},
 	}
 	for _, tt := range tests {

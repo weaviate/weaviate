@@ -65,13 +65,11 @@ func TestPersistentMemBlocksEqualPages(t *testing.T) {
 		fixtures[i] = memFixture(t, total, func(cfg *PersistentConfig) {
 			cfg.noBackground = true
 			cfg.memPages = layout.pages
-			// The split of a posting published after its batch, which only
-			// the layout by posting has (grow_late.go), splits at another
-			// point of the growth than the control: the two compared are the
-			// layouts, with the splits where they ever were. The batches of
-			// the blocks still deliver after they let the index go, which
-			// writes the same.
-			cfg.noLateSplit = true
+			// The batches of the blocks deliver after they let the index go,
+			// which writes the same. The split of a posting published after
+			// its batch (grow_late.go, off by default), which only the layout
+			// by posting has, would split at another point of the growth than
+			// the control: where it is turned on, the two layouts differ.
 		})
 	}
 	same := func(at string) {

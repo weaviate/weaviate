@@ -18,14 +18,16 @@ import "os"
 // The two parts of the step 2 of the windows (persistent_late.go) for the
 // harness of the measures (TestHeal1MGrow): its expConfigure calls
 // lateConfigure with the config of the index, and its expRecord lateRecord.
-// Without either variable both parts are on, as a Persistent opens.
+// Without either variable the late delivery is on and the late split off, as
+// a Persistent opens.
 //
 //	PE_NO_LATE_DELIVERY=1  a batch writes its record with the index held, in
 //	                       holds of applyChunk inserts, and its postings
 //	                       split in its holds, as before the step 2
 //	                       (noLateDelivery; the late split goes with it)
-//	PE_NO_LATE_SPLIT=1     a batch delivers after it lets the index go, and
-//	                       its postings split in its hold (noLateSplit)
+//	PE_LATE_SPLIT=1        a posting a batch that delivers late takes past
+//	                       its threshold is split after the batch, and
+//	                       published a batch later (lateSplit)
 //
 // The clocks of the batches (PE_BATCH_CLOCKS) tell, besides the phases, the
 // time the batches held the index for writing (heldNs) over the plans they
@@ -35,12 +37,12 @@ import "os"
 // lateConfigure reads the two variables into the config of the index.
 func lateConfigure(cfg *PersistentConfig) {
 	cfg.noLateDelivery = os.Getenv("PE_NO_LATE_DELIVERY") != ""
-	cfg.noLateSplit = os.Getenv("PE_NO_LATE_SPLIT") != ""
+	cfg.lateSplit = os.Getenv("PE_LATE_SPLIT") != ""
 }
 
 // lateRecord leaves the parts the index was opened with in the extra of the
 // result.
 func lateRecord(extra map[string]any, cfg *PersistentConfig) {
 	extra["lateDelivery"] = !cfg.noLateDelivery
-	extra["lateSplit"] = !cfg.noLateDelivery && !cfg.noLateSplit
+	extra["lateSplit"] = !cfg.noLateDelivery && cfg.lateSplit
 }

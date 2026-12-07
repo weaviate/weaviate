@@ -48,7 +48,9 @@ const (
 
 // lateFixture is the index the step applies to: in memory laid out by
 // posting, with the log of its lists and its codes in memory, and nothing
-// owed in line, so that every batch is one hold.
+// owed in line, so that every batch is one hold. It has the defaults of the
+// step: the late delivery on, the late split off; the tests of the late split
+// (2b) open lateSplitFixture.
 func lateFixture(t *testing.T, n int, change func(cfg *PersistentConfig)) *persistentFixture {
 	t.Helper()
 	return edgeLogFixture(t, n, func(cfg *PersistentConfig) {
@@ -57,6 +59,12 @@ func lateFixture(t *testing.T, n int, change func(cfg *PersistentConfig)) *persi
 			change(cfg)
 		}
 	})
+}
+
+// lateSplitFixture is lateFixture with the late split turned on.
+func lateSplitFixture(t *testing.T, n int) *persistentFixture {
+	t.Helper()
+	return lateFixture(t, n, func(cfg *PersistentConfig) { cfg.lateSplit = true })
 }
 
 // onCrash sets the points a process can die at of the fixture's index: called
@@ -426,7 +434,7 @@ func TestPersistentLateSplitIsPublishedABatchLater(t *testing.T) {
 	t.Parallel()
 	const newcomers = 6
 	const total = persistentBase + 400
-	f := lateFixture(t, total, nil)
+	f := lateSplitFixture(t, total)
 	f.add(t, 0, persistentBase)
 
 	var whole postingState
@@ -795,7 +803,7 @@ func TestPersistentLateDiesBetweenTheBatchAndItsSplit(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = persistentBase + 400
-	f := lateFixture(t, total, nil)
+	f := lateSplitFixture(t, total)
 	f.add(t, 0, persistentBase)
 
 	var root string
@@ -830,7 +838,7 @@ func TestPersistentLateSplitOfARetiredPostingIsAbandoned(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = persistentBase + 400
-	f := lateFixture(t, total, nil)
+	f := lateSplitFixture(t, total)
 	f.add(t, 0, persistentBase)
 
 	type counts struct {
@@ -931,11 +939,11 @@ func TestPersistentLateOnlyWhereItApplies(t *testing.T) {
 		{name: "in memory by posting, by default", letGo: 1, fixture: func(t *testing.T, n int) *persistentFixture {
 			return lateFixture(t, n, nil)
 		}},
-		{name: "in memory by posting, with the late split off", letGo: 1, fixture: func(t *testing.T, n int) *persistentFixture {
-			return lateFixture(t, n, func(cfg *PersistentConfig) { cfg.noLateSplit = true })
+		{name: "in memory by posting, with the late split", letGo: 1, fixture: func(t *testing.T, n int) *persistentFixture {
+			return lateSplitFixture(t, n)
 		}},
-		{name: "in memory by posting, with both parts off", fixture: func(t *testing.T, n int) *persistentFixture {
-			return lateFixture(t, n, func(cfg *PersistentConfig) { cfg.noLateDelivery, cfg.noLateSplit = true, true })
+		{name: "in memory by posting, with the late delivery off and the late split asked for", fixture: func(t *testing.T, n int) *persistentFixture {
+			return lateFixture(t, n, func(cfg *PersistentConfig) { cfg.noLateDelivery, cfg.lateSplit = true, true })
 		}},
 		{name: "in memory by posting, with the late delivery off", fixture: func(t *testing.T, n int) *persistentFixture {
 			return lateFixture(t, n, func(cfg *PersistentConfig) { cfg.noLateDelivery = true })
@@ -984,13 +992,29 @@ func TestPersistentLateOnlyWhereItApplies(t *testing.T) {
 // 9: inserts of several callers, queries, deletes, checkpoints and syncs, all
 // at once: under -race, nothing of the window is read or written next to
 // whoever writes it, and the index is whole after, and as whole opened from a
-// copy of its files.
+// copy of its files. With the defaults, and with the late split.
 func TestPersistentLateNextToEverything(t *testing.T) {
 	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(cfg *PersistentConfig)
+	}{
+		{name: "by default"},
+		{name: "with the late split", change: func(cfg *PersistentConfig) { cfg.lateSplit = true }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			lateNextToEverything(t, tt.change)
+		})
+	}
+}
+
+func lateNextToEverything(t *testing.T, change func(cfg *PersistentConfig)) {
 	ctx := concurrentCtx()
 	const callers, each = 4, 60
 	const total = persistentBase + 40 + callers*each
-	f := edgeLogFixture(t, total, nil)
+	f := edgeLogFixture(t, total, change)
 	f.add(t, 0, persistentBase+40)
 
 	stop := make(chan struct{})
