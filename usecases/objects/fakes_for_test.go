@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -251,6 +252,15 @@ type fakeObjectFinder struct {
 	mock.Mock
 	CapturedSchemaVersion uint64
 	CapturedPuts          []capturedPut
+
+	mergesMu       sync.Mutex
+	CapturedMerges []capturedMerge
+}
+
+type capturedMerge struct {
+	doc    MergeDocument
+	repl   *additional.ReplicationProperties
+	tenant string
 }
 
 type capturedPut struct {
@@ -365,6 +375,9 @@ func (f *fakeObjectFinder) BatchDeleteObjects(ctx context.Context, params BatchD
 }
 
 func (f *fakeObjectFinder) Merge(ctx context.Context, merge MergeDocument, repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error {
+	f.mergesMu.Lock()
+	f.CapturedMerges = append(f.CapturedMerges, capturedMerge{doc: merge, repl: repl, tenant: tenant})
+	f.mergesMu.Unlock()
 	args := f.Called(merge)
 	return args.Error(0)
 }
@@ -471,7 +484,18 @@ func (p *fakeModulesProvider) ListObjectsAdditionalExtend(ctx context.Context,
 	return p.additionalExtend(ctx, in, moduleParams, "ObjectList")
 }
 
+// UsingRef2Vec reports false unless a test registered an expectation.
 func (p *fakeModulesProvider) UsingRef2Vec(moduleName string) bool {
+	registered := false
+	for _, call := range p.ExpectedCalls {
+		if call.Method == "UsingRef2Vec" {
+			registered = true
+			break
+		}
+	}
+	if !registered {
+		return false
+	}
 	args := p.Called(moduleName)
 	return args.Bool(0)
 }

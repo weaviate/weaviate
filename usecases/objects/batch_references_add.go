@@ -217,11 +217,12 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		schemaVersion = max(schemaVersion, classVersion)
 	}
 
-	if res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion); err != nil {
+	res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion)
+	if err != nil {
 		return nil, NewErrInternal("could not add batch request to connector: %w", err)
-	} else {
-		return res, nil
 	}
+	b.updateRefVectors(ctx, res, repl, fetchedClasses, schemaVersion)
+	return res, nil
 }
 
 func validateReferenceForm(refs []*models.BatchReference) error {
