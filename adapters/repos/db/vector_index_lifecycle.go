@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 )
 
@@ -56,6 +57,20 @@ func (l *vectorIndexLifecycle) Rebuild(ctx context.Context, name string, r vecto
 		l.mu.Unlock()
 	}()
 	return newVectorIndexRebuilder(l, name, r).Run(ctx)
+}
+
+// Snapshot runs fn with the shard's vector indexes held still: no rebuild
+// begins, switches or finishes meanwhile. fn gets the files of the indexes no
+// record names, which a copy of the shard leaves out.
+func (l *vectorIndexLifecycle) Snapshot(fn func(unused helpers.VectorIndexArtifacts) error) error {
+	l.guard.RLock()
+	defer l.guard.RUnlock()
+
+	unused, err := l.shard.manifest.UnrecordedIndexFiles()
+	if err != nil {
+		return fmt.Errorf("list the files of unused vector indexes: %w", err)
+	}
+	return fn(unused)
 }
 
 // change runs fn once no snapshot holds the shard, and holds new ones back
