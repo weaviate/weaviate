@@ -36,6 +36,8 @@ func TestReplicaCandidates(t *testing.T) {
 		cmd.Namespace{Name: "pair", HomeNodes: []string{"node-3", "node-1"}}, 2))
 	require.NoError(t, m.cfg.NamespacesController.Create(
 		cmd.Namespace{Name: "half-gone", HomeNodes: []string{"node-1", "node-9"}}, 3))
+	require.NoError(t, m.cfg.NamespacesController.Create(
+		cmd.Namespace{Name: "all-gone", HomeNodes: []string{"node-9"}}, 4))
 
 	r := NewRaft(mocks.NewMockNodeSelector("node-1", "node-2", "node-3"), m.store, nil)
 
@@ -69,6 +71,11 @@ func TestReplicaCandidates(t *testing.T) {
 			name:      "a home node outside the cluster is skipped",
 			className: "half-gone:Foo",
 			want:      []string{"node-1"},
+		},
+		{
+			name:      "a namespace with no home node in the cluster names the missing ones",
+			className: "all-gone:Foo",
+			wantErr:   `home node(s) node-9 of namespace "all-gone" are not storage candidates`,
 		},
 	}
 
