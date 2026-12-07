@@ -6589,7 +6589,7 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 
 **Para leerlo:**
 
-- **Las medias casi coinciden:** las cargas del paso 1 quedan un 0.3 % y un 0.5 % por encima de las del brazo de 64, y el recall a ef 160 es el mismo.
+- **Las medias casi coinciden:** las cargas del paso 1 quedan un 0.2 % y un 0.5 % por encima de las del brazo de 64, y el recall a ef 160 es el mismo.
 - **La corrida del paso 1 de esta mañana** (`step1-db-step1`, fuera de la sesión y sin contar): 83.58 cargas a 0.99. Con las tres de ahora delante es una tirada alta de un brazo que da de 77.9 a 82.9, no una pérdida del paso 1.
 - **Lo que no es igual que en la sesión de calidad,** como se pre-registró: el brazo de referencia no se repitió ni se intercaló; es el de las 14:41 a 15:48.
 - **Los tiempos de estas corridas no valen.** Mientras corrieron no se compiló nada: el subagente del paso 2 sólo leyó hasta las 16:52.
@@ -6597,6 +6597,54 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 **Lo que hago:** nada en el código. El paso 1 ya está en la candidata (`d9428c0114`), y el paso 2 se escribe encima.
 
 **Datos:** `testdata/bench/memedges/quality-1m/step1-1` a `step1-3`, con `run-arm.sh` y `compare.py`.
+
+### El límite al construir como variable de entorno en la rama de Rodrigo (punto 2; escrito a las 17:11)
+
+**Subida:** `feat/posting-edge-edgelog-node` en `270e1315f790a24853f6f388c6e810790952421d`. Sus otras dos ramas no se tocan (`3446c2e9ad` y `6904ba7c75`, comprobado tras subir). La candidata la tendrá por merge cuando acabe el subagente del paso 2, que trabaja en su árbol.
+
+**`POSTINGEDGE_INSERT_SOURCES`,** calcada de `POSTINGEDGE_QUERY_SOURCES`:
+
+| valor | qué hace |
+|---|---|
+| sin definir, o vacía | 64, el valor por defecto del índice |
+| un entero positivo | el límite: como mucho tantos miembros de un posting cargado tienen sus aristas seguidas por la búsqueda de un insert |
+| `0` | sin límite, como en la de consultar |
+| negativo, o no entero | el servidor no arranca |
+
+- **Es un ajuste del nodo, no del índice** (*mío*, y dicho en el documento de entrega): nada en disco lo guarda. Las listas ya construidas se quedan como están, y un índice abierto con otro valor construye las siguientes con ése.
+- **Una decisión mía que hay que saber:** dentro del nodo «sin límite» se guarda como −1, porque el cero de la configuración es «el valor por defecto del índice» para quien la construye sin pasar por el entorno (los tests del shard). Sólo la variable escribe «sin límite» como 0.
+- **El índice dice su límite** en la línea que escribe al abrir (`insert_sources`, 0 si no hay) y por `InsertSources()`.
+
+**Los tests,** con una mutación que pone en rojo cada uno:
+
+| test | qué fija | mutación que lo pone en rojo |
+|---|---|---|
+| `TestEnvironmentPostingEdgeInsertSources` | nueve filas de la variable | guardar el 0 como 0: falla «zero, no limit» |
+| `TestPersistentInsertSourcesFromTheNode` | sin definir, un límite, uno que ningún posting alcanza, sin límite, y que lo que fija un test se queda; al abrir y al reabrir; con un límite pequeño las búsquedas siguen menos miembros | el ajuste no llega al límite: fallan tres filas. El índice dice −1 por «sin límite», en `InsertSources()` o en su línea: falla «no limit» las dos veces |
+| `TestPostingEdge_InsertSourcesOfTheNode` (shard) | el ajuste del nodo llega al índice del shard: 0 → 64, 7 → 7, −1 → sin límite | el shard no lo pasa: fallan las filas 7 y −1 |
+
+**Verificado en la rama** (con `-trimpath` el build):
+
+- `go build ./...`; `go vet` de los paquetes tocados, sin nada en un fichero tocado (las 13 líneas del paquete del shard con el tag de integración son de `main`).
+- El paquete de posting-edge con `-race`: pasa, 320.5 s. Los tests de posting-edge del shard con `-race` y el tag de integración: pasan, 306.1 s. `usecases/config`: pasa.
+- `golangci-lint`, 0 hallazgos, y el linter de goroutines.
+
+### Las listas fuera del orden de cercanía: el defecto está en las ramas de PR (*mío*; encontrado al hacer el plan de la pila; escrito a las 17:11)
+
+**Qué es.** La candidata arregló el 2 de diciembre dos sitios que dejaban listas de aristas fuera del orden de cercanía (`9dbd198db1` y `18b8f0d99c`). Quien ofrece una arista inversa a una lista toma su última entrada por la peor (`enterNeighbors`): una lista desordenada pierde en la siguiente oferta la arista que no era. Es un defecto de calidad, no de datos.
+
+**Las ramas de PR no tienen esos arreglos.** Lo he comprobado corriendo los dos tests rojos de entonces sobre `m2` (`b7a2c5c311`):
+
+| test | en `m2` |
+|---|---|
+| `TestPersistentCleanupKeepsListsNearestFirst` | falla: tras el primer pase de la limpieza de borrados, 50 de las 502 listas que cambió no están en orden; tras el segundo, 99 de 472 |
+| `TestPersistentInsertsKeepListsNearestFirst` | falla con `rq.rescoreLimit` 0: 409 listas de 1 050 no están en orden. Con rescore pasa |
+
+- **A quién afecta:** a un índice con borrados (la limpieza corre sola) y a una clase configurada sin rescore. `m2`, integración, backup y `none-direct` comparten el código.
+- **El arreglo está portado y sin subir:** rama local `local/m2-nearest-first` (`eb9aa1646b`, árbol `nfcheck`), cuatro commits sobre `m2`: cada test rojo y su arreglo. Tres entran limpios; el cuarto tenía un conflicto en `grow.go` con código de las palancas del insert, que no es suyo y dejé fuera (el diff de `grow.go` es el del commit original, +112).
+- **Verificado en esa rama:** los dos tests y `TestGrowInsertsDecideInverseEdgesByExactDistances` y `TestGrowCleanMerges` pasan; el paquete entero con `-race` pasa (76.2 s); `golangci-lint` con 0 hallazgos y el linter de goroutines.
+- **Por qué no lo he subido:** cambia lo que deja la limpieza de borrados, y las rondas de borrados (v6.x) se midieron con el orden de antes; el 3 de diciembre quedó pendiente repetirlas con y sin el arreglo. Y es un cambio en las cuatro ramas de PR que nadie ha pedido. **Queda escalado: decide el usuario** si entra ya en `m2` y se propaga, o espera a esa medida.
+- **En el plan de la pila** es el PR 1. Si entra ahora en `m2`, el PR 1 se queda en el arreglo de la serie de métricas y el test rojo de la consulta lejana.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
