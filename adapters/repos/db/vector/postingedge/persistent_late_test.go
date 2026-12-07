@@ -878,11 +878,16 @@ func TestPersistentLateSplitIsOffByDefault(t *testing.T) {
 		lateDelivery, lateSplit bool
 	}{
 		{name: "as a node opens it", lateDelivery: true},
-		{name: "with the late split asked for", change: func(cfg *PersistentConfig) { cfg.lateSplit = true },
-			lateDelivery: true, lateSplit: true},
-		{name: "with the late split asked for and the late delivery off", change: func(cfg *PersistentConfig) {
-			cfg.lateSplit, cfg.noLateDelivery = true, true
-		}},
+		{
+			name: "with the late split asked for", change: func(cfg *PersistentConfig) { cfg.lateSplit = true },
+			lateDelivery: true, lateSplit: true,
+		},
+		{
+			name: "with the late split asked for and the late delivery off",
+			change: func(cfg *PersistentConfig) {
+				cfg.lateSplit, cfg.noLateDelivery = true, true
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
