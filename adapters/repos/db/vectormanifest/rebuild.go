@@ -271,6 +271,11 @@ func (m *Manifest) UnrecordedIndexFiles() (helpers.VectorIndexArtifacts, error) 
 }
 
 func (c contents) unrecordedArtifacts() (helpers.VectorIndexArtifacts, error) {
+	// a task naming another vector's index would leave that vector's files out
+	err := c.refuseSharedFiles()
+	if err != nil {
+		return helpers.VectorIndexArtifacts{}, err
+	}
 	var all helpers.VectorIndexArtifacts
 	for _, name := range slices.Sorted(maps.Keys(c.tasks)) {
 		task := c.tasks[name]
