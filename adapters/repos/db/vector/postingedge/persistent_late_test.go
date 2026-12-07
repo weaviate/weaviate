@@ -253,7 +253,7 @@ func TestPersistentLateDiesBetweenTheBatchAndItsRecord(t *testing.T) {
 		require.NoError(t, err, "caller %d", c)
 	}
 	f.onCrash(nil)
-	require.True(t, fired, "the batch never reached the point where the index is let go before its record")
+	require.True(t, fired, "the batch never reached the point where the index is released before its record")
 	require.NoError(t, copyErr)
 	require.NoError(t, searchErr, "the query in the window")
 	require.True(t, found, "a query in the window finds a vector of the batch")
@@ -495,7 +495,7 @@ func TestPersistentLateCallerThatReturnedHasItsRecord(t *testing.T) {
 	for c, err := range errs {
 		require.NoError(t, err, "caller %d", c)
 	}
-	require.True(t, fired.Load(), "the batch never reached the point where the index is let go before its record")
+	require.True(t, fired.Load(), "the batch never reached the point where the index is released before its record")
 
 	// Which caller returned first is not known: the copy holds the batch of
 	// both, which is one.
@@ -534,7 +534,7 @@ func TestPersistentLateDeliveryThatFailsStopsTheIndex(t *testing.T) {
 	})
 	wait, _ := f.lateCallers(t, first, callers, each)
 	errs := wait()
-	require.NotNil(t, writable, "the batch never reached the point where the index is let go before its record")
+	require.NotNil(t, writable, "the batch never reached the point where the index is released before its record")
 	defer writable.Close()
 	for c, err := range errs {
 		require.Error(t, err, "caller %d, of the batch whose delivery failed", c)
@@ -617,7 +617,7 @@ func TestPersistentLateWindowKeepsOutCheckpointsDumpsAndSyncs(t *testing.T) {
 			for c, err := range wait() {
 				require.NoError(t, err, "caller %d", c)
 			}
-			require.True(t, asked, "the batch never reached the point where the index is let go before its record")
+			require.True(t, asked, "the batch never reached the point where the index is released before its record")
 			select {
 			case err := <-ran:
 				require.NoError(t, err)
