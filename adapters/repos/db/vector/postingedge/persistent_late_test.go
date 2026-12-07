@@ -77,8 +77,8 @@ func copyFiles(t *testing.T, from string) (string, error) {
 // lateCallers starts callers that add, each, the next each doc ids from
 // from, into one batch: the batch is due once all of them are in. wait
 // returns their errors once all returned, and returned counts those that
-// have.
-func (f *persistentFixture) lateCallers(t *testing.T, from, callers, each int) (wait func() []error, returned *atomic.Int32) {
+// have: made before the callers start, for the hooks they run to read.
+func (f *persistentFixture) lateCallers(t *testing.T, from, callers, each int, returned *atomic.Int32) (wait func() []error) {
 	t.Helper()
 	var joined sync.WaitGroup
 	joined.Add(callers)
@@ -90,7 +90,6 @@ func (f *persistentFixture) lateCallers(t *testing.T, from, callers, each int) (
 		joined.Wait()
 	}
 	b.mu.Unlock()
-	returned = &atomic.Int32{}
 	errs := make([]error, callers)
 	var done sync.WaitGroup
 	done.Add(callers)
@@ -118,7 +117,7 @@ func (f *persistentFixture) lateCallers(t *testing.T, from, callers, each int) (
 		b.mu.Unlock()
 		return errs
 	}
-	return wait, returned
+	return wait
 }
 
 // postingsOver returns the live postings past their threshold, with their
@@ -235,8 +234,7 @@ func TestPersistentLateDiesBetweenTheBatchAndItsRecord(t *testing.T) {
 	var root string
 	var copyErr, searchErr error
 	fired, found, returnedThen := false, false, int32(-1)
-	var returned *atomic.Int32
-	var wait func() []error
+	var returned atomic.Int32
 	f.onCrash(func(point string, _ int) {
 		if fired || point != lateLetGo {
 			return
@@ -248,7 +246,7 @@ func TestPersistentLateDiesBetweenTheBatchAndItsRecord(t *testing.T) {
 		returnedThen = returned.Load()
 		root, copyErr = copyFiles(t, f.root)
 	})
-	wait, returned = f.lateCallers(t, first, callers, each)
+	wait := f.lateCallers(t, first, callers, each, &returned)
 	for c, err := range wait() {
 		require.NoError(t, err, "caller %d", c)
 	}
@@ -482,7 +480,8 @@ func TestPersistentLateCallerThatReturnedHasItsRecord(t *testing.T) {
 		case <-time.After(300 * time.Millisecond):
 		}
 	})
-	wait, returned := f.lateCallers(t, first, callers, each)
+	var returned atomic.Int32
+	wait := f.lateCallers(t, first, callers, each, &returned)
 	deadline := time.Now().Add(batchTestPatience)
 	for returned.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -532,7 +531,7 @@ func TestPersistentLateDeliveryThatFailsStopsTheIndex(t *testing.T) {
 		writable = g.journal.file
 		g.journal.file = readOnly
 	})
-	wait, _ := f.lateCallers(t, first, callers, each)
+	wait := f.lateCallers(t, first, callers, each, &atomic.Int32{})
 	errs := wait()
 	require.NotNil(t, writable, "the batch never reached the point where the index is released before its record")
 	defer writable.Close()
@@ -613,7 +612,7 @@ func TestPersistentLateWindowKeepsOutCheckpointsDumpsAndSyncs(t *testing.T) {
 					}
 				}
 			})
-			wait, _ := f.lateCallers(t, first, callers, each)
+			wait := f.lateCallers(t, first, callers, each, &atomic.Int32{})
 			for c, err := range wait() {
 				require.NoError(t, err, "caller %d", c)
 			}
