@@ -55,7 +55,6 @@ func Test_ReferencesAddDeprecated(t *testing.T) {
 		source := crossref.NewSource(schema.ClassName(cls), schema.PropertyName(expectedRefProperty), id)
 		target := crossref.New("localhost", "Animal", "d18c8e5e-a339-4c15-8af6-56b0cfe33ce7")
 		m.repo.On("AddReference", source, target).Return(nil)
-		m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(false)
 
 		err := m.AddObjectReference(context.Background(), nil, &req, nil, "")
 		require.Nil(t, err)
@@ -255,7 +254,6 @@ func Test_ReferenceAdd(t *testing.T) {
 			m := newFakeGetManager(zooAnimalSchemaForTest())
 			m.authorizer.SetErr(tc.ErrAuth)
 			m.schemaManager.(*fakeSchemaManager).GetschemaErr = tc.ErrSchema
-			m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(false)
 			if tc.Stage >= 2 {
 				m.repo.On("Exists", "Animal", refID).Return(true, tc.ErrTargetExists).Once()
 			}
@@ -590,7 +588,6 @@ func Test_ReferenceDelete(t *testing.T) {
 			}
 			if tc.Stage >= 2 {
 				m.repo.On("Object", cls, id, mock.Anything, mock.Anything, "").Return(srcObj, tc.ErrSrcExists)
-				m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(false)
 			}
 
 			if tc.Stage >= 3 {
@@ -624,113 +621,6 @@ func Test_ReferenceDelete(t *testing.T) {
 	}
 }
 
-func Test_ReferenceAdd_Ref2Vec(t *testing.T) {
-	t.Parallel()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	m := newFakeGetManager(articleSchemaForTest())
-
-	req := AddReferenceInput{
-		Class:    "Article",
-		ID:       strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4"),
-		Property: "hasParagraphs",
-		Ref: models.SingleRef{
-			Beacon: strfmt.URI("weaviate://localhost/Paragraph/494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea"),
-		},
-	}
-
-	source := crossref.NewSource(schema.ClassName(req.Class), schema.PropertyName(req.Property), req.ID)
-	target := crossref.New("localhost", "Paragraph", "494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea")
-	tenant := "randomTenant"
-
-	parent := &search.Result{
-		ID:        strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4"),
-		ClassName: "Article",
-		Schema:    map[string]interface{}{},
-	}
-
-	ref1 := &search.Result{
-		ID:        strfmt.UUID("494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea"),
-		ClassName: "Paragraph",
-		Vector:    []float32{2, 4, 6},
-	}
-
-	m.repo.On("Exists", "Article", parent.ID).Return(true, nil)
-	m.repo.On("Exists", "Paragraph", ref1.ID).Return(true, nil)
-	m.repo.On("Object", "Article", parent.ID, search.SelectProperties{}, additional.Properties{}, tenant).Return(parent, nil)
-	m.repo.On("Object", "Paragraph", ref1.ID, search.SelectProperties{}, additional.Properties{}, tenant).Return(ref1, nil)
-	m.repo.On("AddReference", source, target).Return(nil)
-	m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(true)
-	m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).
-		Return(ref1.Vector, nil)
-	m.repo.On("PutObject", mock.Anything, ref1.Vector).Return(nil)
-	err := m.Manager.AddObjectReference(ctx, nil, &req, nil, tenant)
-	assert.Nil(t, err)
-}
-
-func Test_ReferenceAdd_Ref2Vec_DroppedNamedVector(t *testing.T) {
-	t.Parallel()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	sch := articleSchemaForTest()
-	article := sch.Objects.Classes[1]
-	article.Vectorizer = ""
-	article.ModuleConfig = nil
-	article.VectorIndexConfig = nil
-	article.VectorConfig = map[string]models.VectorConfig{
-		"centroid": {
-			Vectorizer: map[string]interface{}{"ref2vec-centroid": map[string]interface{}{
-				"referenceProperties": []string{"hasParagraphs"},
-			}},
-			VectorIndexType:   "hnsw",
-			VectorIndexConfig: hnsw.UserConfig{},
-		},
-		"dropped": {
-			Vectorizer:      map[string]interface{}{"none": map[string]interface{}{}},
-			VectorIndexType: "none",
-		},
-	}
-	m := newFakeGetManager(sch)
-
-	parentID := strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4")
-	refID := strfmt.UUID("494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea")
-	req := AddReferenceInput{
-		Class:    "Article",
-		ID:       parentID,
-		Property: "hasParagraphs",
-		Ref:      models.SingleRef{Beacon: strfmt.URI("weaviate://localhost/Paragraph/" + refID)},
-	}
-	parent := &search.Result{
-		ID:        parentID,
-		ClassName: "Article",
-		Schema:    map[string]interface{}{},
-		Vectors: models.Vectors{
-			"centroid": []float32{1, 2, 3},
-			"dropped":  []float32{4, 5, 6},
-		},
-	}
-
-	var stored *models.Object
-	m.repo.On("Exists", "Article", parentID).Return(true, nil)
-	m.repo.On("Exists", "Paragraph", refID).Return(true, nil)
-	m.repo.On("Object", "Article", parentID, search.SelectProperties{}, additional.Properties{}, "").Return(parent, nil)
-	m.repo.On("AddReference", mock.Anything, mock.Anything).Return(nil)
-	m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(true)
-	m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(nil, nil)
-	m.repo.On("PutObject", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		stored = args.Get(0).(*models.Object)
-	}).Return(nil)
-
-	require.Nil(t, m.Manager.AddObjectReference(ctx, nil, &req, nil, ""))
-	require.NotNil(t, stored)
-	assert.Contains(t, stored.Vectors, "centroid")
-	assert.NotContains(t, stored.Vectors, "dropped")
-}
-
 // A mid-drop named vector is still returned by the read, but the shard rejects
 // any write carrying it, so the read-modify-write paths must leave it out.
 func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
@@ -743,14 +633,11 @@ func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
 	tests := []struct {
 		name          string
 		replace       bool
-		ref2vec       bool
 		droppedVector models.Vector
 		wantPuts      int
 	}{
 		{name: "delete, dropped vector", droppedVector: []float32{4, 5, 6}, wantPuts: 1},
 		{name: "delete, dropped multi-vector", droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 1},
-		{name: "delete with ref2vec, dropped vector", ref2vec: true, droppedVector: []float32{4, 5, 6}, wantPuts: 2},
-		{name: "delete with ref2vec, dropped multi-vector", ref2vec: true, droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 2},
 		{name: "replace, dropped vector", replace: true, droppedVector: []float32{4, 5, 6}, wantPuts: 1},
 		{name: "replace, dropped multi-vector", replace: true, droppedVector: [][]float32{{4, 5}, {6, 7}}, wantPuts: 1},
 	}
@@ -760,19 +647,13 @@ func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 
-			keptVectorizer := map[string]interface{}{"none": map[string]interface{}{}}
-			if tc.ref2vec {
-				keptVectorizer = map[string]interface{}{"ref2vec-centroid": map[string]interface{}{
-					"referenceProperties": []string{"hasParagraphs"},
-				}}
-			}
 			sch := articleSchemaForTest()
 			article := sch.Objects.Classes[1]
 			article.Vectorizer = ""
 			article.ModuleConfig = nil
 			article.VectorIndexConfig = nil
 			article.VectorConfig = map[string]models.VectorConfig{
-				"kept":      {Vectorizer: keptVectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+				"kept":      {Vectorizer: map[string]interface{}{"none": map[string]interface{}{}}, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
 				"keptMulti": {Vectorizer: map[string]interface{}{"none": map[string]interface{}{}}, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
 				"dropped":   {Vectorizer: map[string]interface{}{"none": map[string]interface{}{}}, VectorIndexType: "none"},
 			}
@@ -795,7 +676,6 @@ func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
 			m.repo.On("Exists", "Paragraph", refID).Return(true, nil)
 			m.repo.On("Object", "Article", parentID, mock.Anything, mock.Anything, "").Return(parent, nil)
 			m.repo.On("PutObject", mock.Anything, mock.Anything).Return(nil)
-			m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(tc.ref2vec)
 			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(nil, nil)
 
 			var err *Error
@@ -827,47 +707,6 @@ func Test_ReferenceWriteBack_DroppedNamedVector(t *testing.T) {
 			assert.Equal(t, tc.droppedVector, storedVectors["dropped"], "the read result must not be mutated")
 		})
 	}
-}
-
-func Test_ReferenceDelete_Ref2Vec(t *testing.T) {
-	t.Parallel()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	m := newFakeGetManager(articleSchemaForTest())
-
-	req := DeleteReferenceInput{
-		Class:    "Article",
-		ID:       strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4"),
-		Property: "hasParagraphs",
-		Reference: models.SingleRef{
-			Beacon: strfmt.URI("weaviate://localhost/Paragraph/494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea"),
-		},
-	}
-
-	tenant := "randomTenant"
-
-	parent := &search.Result{
-		ID:        strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4"),
-		ClassName: "Article",
-		Schema:    map[string]interface{}{},
-	}
-
-	ref1 := &search.Result{
-		ID:        strfmt.UUID("494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea"),
-		ClassName: "Paragraph",
-		Vector:    []float32{2, 4, 6},
-	}
-
-	m.repo.On("Exists", "Article", parent.ID).Return(true, nil)
-	m.repo.On("Exists", "Paragraph", ref1.ID).Return(true, nil)
-	m.repo.On("Object", req.Class, req.ID, search.SelectProperties{}, additional.Properties{}, tenant).Return(parent, nil)
-	m.repo.On("PutObject", parent.Object(), []float32(nil)).Return(nil)
-	m.modulesProvider.On("UsingRef2Vec", mock.Anything).Return(true)
-
-	err := m.Manager.DeleteObjectReference(ctx, nil, &req, nil, tenant)
-	assert.Nil(t, err)
 }
 
 func articleSchemaForTest() schema.Schema {

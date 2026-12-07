@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -126,6 +127,12 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		}
 		if err = s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
+		}
+	}
+
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(obj, status.oldDocID); err != nil {
+			return err
 		}
 	}
 
@@ -395,10 +402,13 @@ func mergeProps(previous *storobj.Object,
 		next.Vector = merge.Vector
 	}
 
-	if len(merge.Vectors) == 0 {
+	switch {
+	case len(merge.VectorsToUpdate) > 0:
+		next.Vectors, next.MultiVectors = updateNamedVectors(previous, merge)
+	case len(merge.Vectors) == 0:
 		next.Vectors = previous.Vectors
 		next.MultiVectors = previous.MultiVectors
-	} else {
+	default:
 		next.Vectors = vectorsAsMap(merge.Vectors)
 		next.MultiVectors = multiVectorsAsMap(merge.Vectors)
 	}
@@ -407,6 +417,31 @@ func mergeProps(previous *storobj.Object,
 	next.SetProperties(properties)
 
 	return next
+}
+
+// updateNamedVectors returns previous's named vectors with those listed in
+// merge.VectorsToUpdate replaced by their value in merge.Vectors, or removed
+// when merge.Vectors lacks them.
+func updateNamedVectors(previous *storobj.Object, merge objects.MergeDocument) (map[string][]float32, map[string][][]float32) {
+	vectors := maps.Clone(previous.Vectors)
+	multiVectors := maps.Clone(previous.MultiVectors)
+	for _, targetVector := range merge.VectorsToUpdate {
+		delete(vectors, targetVector)
+		delete(multiVectors, targetVector)
+		switch v := merge.Vectors[targetVector].(type) {
+		case []float32:
+			if vectors == nil {
+				vectors = map[string][]float32{}
+			}
+			vectors[targetVector] = v
+		case [][]float32:
+			if multiVectors == nil {
+				multiVectors = map[string][][]float32{}
+			}
+			multiVectors[targetVector] = v
+		}
+	}
+	return vectors, multiVectors
 }
 
 func dedupRefs(refs models.MultipleRef) models.MultipleRef {

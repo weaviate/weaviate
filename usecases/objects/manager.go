@@ -156,7 +156,7 @@ type ModulesProvider interface {
 		moduleParams map[string]interface{}) (*search.Result, error)
 	ListObjectsAdditionalExtend(ctx context.Context, in search.Results,
 		moduleParams map[string]interface{}) (search.Results, error)
-	UsingRef2Vec(className string) bool
+	RefVectorTargets(class *models.Class) []string
 	UpdateVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,
 		logger logrus.FieldLogger) error
 	UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,

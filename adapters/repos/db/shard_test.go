@@ -725,6 +725,158 @@ func TestShard_PutObject_RemovesOldDocIDFromMissingNamedVector(t *testing.T) {
 	}
 }
 
+// A merge keeps the legacy vector when it sends none, and clears it when it
+// sends an empty one.
+func TestShard_MergeObject_LegacyVector(t *testing.T) {
+	tests := []struct {
+		name       string
+		vector     []float32
+		wantVector []float32
+	}{
+		{name: "nil keeps the stored vector", vector: nil, wantVector: []float32{1, 2, 3}},
+		{name: "empty clears it", vector: []float32{}, wantVector: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			className := "TestClass"
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: className},
+				hnsw.UserConfig{}, false, false, false)
+			defer func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			}()
+
+			obj := testObject(className)
+			obj.Vector = []float32{1, 2, 3}
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			require.NoError(t, shd.MergeObject(ctx, objects.MergeDocument{
+				Class:           className,
+				ID:              obj.ID(),
+				PrimitiveSchema: map[string]interface{}{"changed": "yes"},
+				Vector:          tt.vector,
+				UpdateTime:      time.Now().UnixMilli(),
+			}))
+			cur, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			if len(tt.wantVector) == 0 {
+				assert.Empty(t, cur.Vector)
+			} else {
+				assert.Equal(t, tt.wantVector, cur.Vector)
+			}
+
+			index, _ := getVectorIndexAndQueue(t, shd, "")
+			assert.Equal(t, tt.wantVector != nil, index.ContainsDoc(cur.DocID), "index holds the current doc id")
+			if prev.DocID != cur.DocID {
+				assert.False(t, index.ContainsDoc(prev.DocID), "index holds the previous doc id")
+			}
+		})
+	}
+}
+
+func TestShard_MergeObject_NamedVectors(t *testing.T) {
+	stored := map[string][]float32{"kept": {1, 2, 3}, "centroid": {4, 5, 6}}
+	storedMulti := map[string][][]float32{"multi": {{1, 2}, {3, 4}}}
+	tests := []struct {
+		name             string
+		vectors          models.Vectors
+		vectorsToUpdate  []string
+		wantVectors      map[string][]float32
+		wantMultiVectors map[string][][]float32
+	}{
+		{
+			name:             "update one vector, keep the stored others",
+			vectors:          models.Vectors{"kept": []float32{9, 9, 9}, "centroid": []float32{7, 7, 7}},
+			vectorsToUpdate:  []string{"centroid"},
+			wantVectors:      map[string][]float32{"kept": {1, 2, 3}, "centroid": {7, 7, 7}},
+			wantMultiVectors: storedMulti,
+		},
+		{
+			name:             "remove one vector, keep the stored others",
+			vectors:          models.Vectors{"kept": []float32{9, 9, 9}},
+			vectorsToUpdate:  []string{"centroid"},
+			wantVectors:      map[string][]float32{"kept": {1, 2, 3}},
+			wantMultiVectors: storedMulti,
+		},
+		{
+			name:             "remove one vector without any vectors sent",
+			vectorsToUpdate:  []string{"centroid"},
+			wantVectors:      map[string][]float32{"kept": {1, 2, 3}},
+			wantMultiVectors: storedMulti,
+		},
+		{
+			name:             "update a multi-vector",
+			vectors:          models.Vectors{"multi": [][]float32{{5, 6}}},
+			vectorsToUpdate:  []string{"multi"},
+			wantVectors:      stored,
+			wantMultiVectors: map[string][][]float32{"multi": {{5, 6}}},
+		},
+		{
+			name:            "remove a multi-vector",
+			vectorsToUpdate: []string{"multi"},
+			wantVectors:     stored,
+		},
+		{
+			name:        "replace all vectors",
+			vectors:     models.Vectors{"kept": []float32{9, 9, 9}},
+			wantVectors: map[string][]float32{"kept": {9, 9, 9}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			className := "TestClass"
+			multiCfg := hnsw.NewDefaultUserConfig()
+			multiCfg.Multivector = hnsw.MultivectorConfig{Enabled: true}
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: className},
+				hnsw.UserConfig{}, false, false, false,
+				func(i *Index) {
+					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
+						"kept":     hnsw.UserConfig{},
+						"centroid": hnsw.UserConfig{},
+						"multi":    multiCfg,
+					}
+				},
+			)
+			defer func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			}()
+
+			obj := testObject(className)
+			obj.Vectors = stored
+			obj.MultiVectors = storedMulti
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			require.NoError(t, shd.MergeObject(ctx, objects.MergeDocument{
+				Class:           className,
+				ID:              obj.ID(),
+				Vectors:         tt.vectors,
+				VectorsToUpdate: tt.vectorsToUpdate,
+				UpdateTime:      time.Now().UnixMilli(),
+			}))
+			cur, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			require.NotEqual(t, prev.DocID, cur.DocID)
+			assert.Equal(t, tt.wantVectors, cur.Vectors)
+			assert.Equal(t, tt.wantMultiVectors, cur.MultiVectors)
+
+			for _, targetVector := range []string{"kept", "centroid", "multi"} {
+				index, _ := getVectorIndexAndQueue(t, shd, targetVector)
+				_, single := tt.wantVectors[targetVector]
+				_, multi := tt.wantMultiVectors[targetVector]
+				assert.Equal(t, single || multi, index.ContainsDoc(cur.DocID), "%s holds the current doc id", targetVector)
+				assert.False(t, index.ContainsDoc(prev.DocID), "%s holds the previous doc id", targetVector)
+			}
+		})
+	}
+}
+
 // A vector payload whose shape does not match the target's index must be
 // refused before anything is written, never panic or fail later in indexing.
 // Flat, dynamic and hfresh never take multi-vectors; hnsw only takes the kind
