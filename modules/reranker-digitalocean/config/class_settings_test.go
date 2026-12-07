@@ -14,9 +14,11 @@ package config
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -294,4 +296,47 @@ func (f *fakeModelLister) ListModels(_ context.Context, baseURL, apiKey, weaviat
 		return nil, f.err
 	}
 	return f.models, nil
+}
+
+func Test_classSettings_ModelFromEnv(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfg        map[string]any
+		envModel   *string
+		wantModel  string
+		wantErrMsg string
+	}{
+		{name: "env unset", cfg: map[string]any{}, wantModel: DefaultModel},
+		{name: "env empty", cfg: map[string]any{}, envModel: ptr(""), wantModel: DefaultModel},
+		{name: "env set", cfg: map[string]any{}, envModel: ptr("other-reranker"), wantModel: "other-reranker"},
+		{name: "env model not available", cfg: map[string]any{}, envModel: ptr("made-up-model"), wantModel: "made-up-model", wantErrMsg: `model "made-up-model" is not available`},
+		{name: "collection model wins over env", cfg: map[string]any{"model": "custom-reranker"}, envModel: ptr("other-reranker"), wantModel: "custom-reranker"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DIGITALOCEAN_APIKEY", "dop_v1_test")
+			if tt.envModel != nil {
+				t.Setenv("DIGITALOCEAN_RERANKER_DEFAULT_MODEL", *tt.envModel)
+			} else {
+				t.Setenv("DIGITALOCEAN_RERANKER_DEFAULT_MODEL", "")
+				require.NoError(t, os.Unsetenv("DIGITALOCEAN_RERANKER_DEFAULT_MODEL"))
+			}
+			prev := DefaultModelLister
+			DefaultModelLister = &fakeModelLister{models: []string{DefaultModel, "other-reranker", "custom-reranker"}}
+			t.Cleanup(func() { DefaultModelLister = prev })
+
+			cs := NewClassSettings(fakeClassConfig{classConfig: tt.cfg})
+			assert.Equal(t, tt.wantModel, cs.Model())
+			err := cs.Validate(context.Background(), nil)
+			if tt.wantErrMsg == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.wantErrMsg)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T {
+	return &v
 }

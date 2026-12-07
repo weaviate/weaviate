@@ -55,8 +55,9 @@ func NewClassSettings(cfg moduletools.ClassConfig) *classSettings {
 	return &classSettings{cfg: cfg, BaseClassSettings: basesettings.NewBaseClassSettings(cfg, LowerCaseInput)}
 }
 
+// Model returns the collection's model, else DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL.
 func (cs *classSettings) Model() string {
-	return cs.GetPropertyAsString("model", "")
+	return cs.GetPropertyAsString("model", os.Getenv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL"))
 }
 
 func (cs *classSettings) BaseURL() string {
