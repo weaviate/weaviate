@@ -6793,6 +6793,19 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 
 **Datos:** `testdata/bench/memedges/quality-1m/`: `step2-1` a `-3`, `wd-base-1` a `-3` y `wd-step2-1` a `-3`.
 
+### La candidata al cierre del día 7 (escrito a las 19:44)
+
+- **La candidata está en `7c7f70d173`,** local y sin subir: el paso 2 (`2e06ef6c2c`) más el merge de la rama de Rodrigo, que le trae `POSTINGEDGE_INSERT_SOURCES` (`270e1315f7`). El merge entró limpio.
+- **Verificada después del merge:** `go build ./...`; el paquete con `-race`, pasa, 255.1 s; el test del shard de los dos ajustes de fuentes, pasa; `golangci-lint` con 0 hallazgos y el linter de goroutines.
+- **El binario de las medidas del paso 2 es de `2e06ef6c2c`,** de antes del merge: la variable no toca el camino del insert con su valor por defecto.
+- **La rama de Rodrigo no lleva el paso 2.** Sigue en `270e1315f7`; sus otras dos, sin tocar.
+
+**Lo que queda en manos del usuario:**
+
+1. **El paso 2:** vale por su regla y cuadra con el cálculo. Sigue sólo en la candidata. Si interesa separar el aviso de las cargas a 0.99 de wiki-dpr, el mismo binario con `PE_NO_LATE_SPLIT=1` da 2a sin 2b.
+2. **El arreglo de las listas fuera del orden de cercanía** para las ramas de PR: portado y verificado en `local/m2-nearest-first` (`eb9aa1646b`), sin subir.
+3. **Las tres decisiones del plan de la pila:** el volcado en segundo plano fuera, los relojes y el límite en las consultas dentro o fuera, y los PR 4 y 5 juntos o separados.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
