@@ -5946,6 +5946,34 @@ Corrida hoy con esa orden: pasan las dos, 12.4 s en total, con otros tests corri
 
 **Lo que no es comparable:** estas corridas con las del día 6 (`cand-db-c8`, `cand-wd-c8`): aquellas construían con 32 fuentes y medían además en filas y en frío. Y el usuario usa hoy la Mac: el tiempo de inactividad del teclado va anotado en cada corrida, como ruido.
 
+### El paso 1 de las ventanas, commiteado en la candidata (escrito a las 07:30)
+
+`d9428c0114`, sobre `00534c77e5`. El paquete entero con `-race` pasa dos veces (304.4 s, y 339.5 s con la recuperación de pánicos desactivada), ninguna carrera, los dos linters limpios. La medida a 1M sigue pendiente: sus binarios se compilan cuando la máquina esté libre de otros compiladores.
+
+### Las marcas y el `ef` al llegar a la rama de integración: lo que ya tenía, y dos correcciones a lo escrito arriba (escrito a las 07:30; fusión local `5b20cad7bd`, sin subir)
+
+**Corrección 1: la rama de integración ya se negaba a abrir un índice sin meta.** Desde `43a26135e1` (sección 9 de `integration-plan.md`), la construcción de la base deja una lista de lo que va a crear antes de crear nada, y la apertura sin meta borra sólo lo que esa lista nombra; con ficheros que ninguna lista nombra, se niega y no borra nada. No lo recordé al diseñar las marcas. Lo que he hecho al fusionar (*mío, a revisar*):
+
+- **La lista de integración se queda** y hace de marca de construcción. La marca `base.building` de `m2` no entra en integración.
+- **Entra lo que le faltaba:**
+  - **la marca de borrado.** Sin ella, un `Drop` cortado a medias dejaba un índice sin meta y sin lista, que se negaba a abrir en vez de abrir como nuevo;
+  - **la sincronización del primer meta,** antes de quitar la lista y de soltar los vectores apartados. Si no se puede sincronizar, la base se deshace por su lista;
+  - **una apertura que se niega ya no crea nada:** antes creaba el directorio del índice si faltaba.
+- **Queda así en la pila:** `m2` con sus dos marcas; integración, backup y none-direct con la lista y la marca de borrado.
+
+**Corrección 2: en integración el `ef` sí entra en un rescore.** La búsqueda plana de un filtro por debajo del corte rescora el mayor del límite, k y `ef`. En `m2` esa búsqueda no existe, y de ahí lo que escribí arriba. Hecho al fusionar: la búsqueda con filtro toma el `ef` de la petición como la búsqueda sin filtro, y la plana rescora con él.
+
+**Tests nuevos en integración** y siete mutaciones mías, las siete en rojo:
+
+| test | qué fija |
+|---|---|
+| `TestPersistentFilteredSearchRequestEF` | con un filtro por encima del corte, las respuestas y el trabajo son los de un índice configurado con ese `ef` |
+| `TestPersistentFlatSearchRescoresByRequestEF` | la búsqueda plana rescora tantos como el `ef` pedido; sin `ef`, los del índice |
+| `TestPersistentBaseSyncsItsFirstMetaBeforeItLetsGoOfItsVectors` | el meta y su directorio se sincronizan con la lista aún en disco y los vectores aún apartados; si falla cualquiera de las dos, no queda nada de la base y la construcción siguiente la escribe |
+| los de `m2` del borrado y de las negativas, adaptados | lo mismo que en `m2`, con los mensajes de esta rama |
+
+**Sigue abierta la pregunta del rescore automático de la búsqueda sin filtro:** su límite no lee `ef` en ninguna rama.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
