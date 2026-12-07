@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	usecasesconfig "github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modules"
 )
 
@@ -58,6 +59,7 @@ func TestInitPassesTheEnvAPIKey(t *testing.T) {
 		})
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	m := initModule(t, time.Second)
 
 	res, err := m.reranker.Rank(context.Background(), "q", []string{"doc"}, classConfig(server.URL))
@@ -78,6 +80,7 @@ func TestInitPassesTheClientTimeout(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	t.Cleanup(func() { close(release) })
 	m := initModule(t, 50*time.Millisecond)
 

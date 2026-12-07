@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	modgenerativedigitalocean "github.com/weaviate/weaviate/modules/generative-digitalocean"
+	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	text2vecdigitalocean "github.com/weaviate/weaviate/modules/text2vec-digitalocean"
 	text2vecopenai "github.com/weaviate/weaviate/modules/text2vec-openai"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -76,13 +77,18 @@ func TestDigitalOceanModelsAreListedOnlyWhereTheServerKeyMayGo(t *testing.T) {
 			class.ModuleConfig = map[string]any{"generative-digitalocean": map[string]any{"baseURL": server.URL, "model": "m"}}
 			return class
 		}()},
+		{"reranker module next to a named vector", func() *models.Class {
+			class := openaiVectors(map[string]map[string]any{"body": {}})
+			class.ModuleConfig = map[string]any{"reranker-digitalocean": map[string]any{"baseURL": server.URL, "model": "m"}}
+			return class
+		}()},
 		{"named vector", namedVectorsClass(map[string]map[string]any{"body": {"text2vec-digitalocean": map[string]any{"baseURL": server.URL, "model": "m"}}})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name+", host not listed", func(t *testing.T) {
 			requests.Store(0)
 			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
-			s := newSchemaWithBaseURLModules(t, modgenerativedigitalocean.New(), text2vecdigitalocean.New())
+			s := newSchemaWithBaseURLModules(t, modgenerativedigitalocean.New(), modrerankerdigitalocean.New(), text2vecdigitalocean.New())
 			_, _, err := s.handler.AddClass(context.Background(), nil, tt.class)
 			require.NoError(t, err)
 			require.Zero(t, requests.Load())
@@ -90,7 +96,7 @@ func TestDigitalOceanModelsAreListedOnlyWhereTheServerKeyMayGo(t *testing.T) {
 		t.Run(tt.name+", host listed", func(t *testing.T) {
 			requests.Store(0)
 			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
-			s := newSchemaWithBaseURLModules(t, modgenerativedigitalocean.New(), text2vecdigitalocean.New())
+			s := newSchemaWithBaseURLModules(t, modgenerativedigitalocean.New(), modrerankerdigitalocean.New(), text2vecdigitalocean.New())
 			_, _, err := s.handler.AddClass(context.Background(), nil, tt.class)
 			require.ErrorContains(t, err, "list DigitalOcean models")
 			require.NotZero(t, requests.Load())
