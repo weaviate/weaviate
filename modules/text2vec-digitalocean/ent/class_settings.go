@@ -30,6 +30,7 @@ const (
 	DefaultPropertyIndexed       = true
 	DefaultVectorizePropertyName = false
 	LowerCaseInput               = false
+	DefaultModelEnv              = "DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL"
 )
 
 // ModelLister returns the set of available model ids from a DigitalOcean
@@ -57,7 +58,7 @@ func NewClassSettings(cfg moduletools.ClassConfig) *classSettings {
 
 // Model returns the collection's model, else DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL.
 func (cs *classSettings) Model() string {
-	return cs.GetPropertyAsString("model", os.Getenv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL"))
+	return cs.GetPropertyAsString("model", os.Getenv(DefaultModelEnv))
 }
 
 func (cs *classSettings) BaseURL() string {
