@@ -34,17 +34,25 @@ import (
 // routing code of 512 bits, the width of the index at 1M: at 768 dimensions
 // it does only with 128 bits.
 //
-// They are under the tag of the slow integration tests, which no job of the
-// CI runs with this package, and are run by hand:
+// # How to run them
 //
-//	go test -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
+// They are under the tag of the slow integration tests, integrationTestSlow,
+// which no job of the CI runs with this package: they run by hand, from the
+// root of the repository, and whoever changes the far list, the limit of
+// loads of a search or the routing code runs them before the change goes in:
 //
-// Under the plain integration tag the job of the integration tests of the
-// vector packages would run this whole package, as it runs every package
-// whose test files change with the tag, with the race detector and the
-// coverage of all of adapters/repos: these two take 44 minutes each there
-// on a laptop, where the job has 50 for every package; without the race
-// detector and the coverage they take 9 seconds.
+//	go test -count 1 -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
+//
+// The tag adds these two tests to those of the package and takes none away,
+// so -run is what keeps the rest from running. The two take 12 seconds
+// together on a laptop of 10 cores, and need no race detector: what they pin
+// is how many postings a search loads and what it returns, with one caller.
+//
+// Why not the plain integration tag: under integrationTest the job of the
+// integration tests of the vector packages would run this whole package, as
+// it runs every package whose test files change with the tag, with the race
+// detector and the coverage of all of adapters/repos. These two take 44
+// minutes each there on a laptop, where the job has 50 for every package.
 
 // A vector of the index nearly orthogonal to all the others is far from
 // every centroid, its own posting's included, and no edge leads to it: no

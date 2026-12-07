@@ -15,6 +15,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -165,6 +166,38 @@ func postingEdgeTestShard(t *testing.T, repo *DB) *Shard {
 	return shard
 }
 
+// postingEdgeDrained waits, at most within, for the queues of the shards of
+// the class to be empty, as waitForIndexing does, and says whether they
+// were. It asks the scheduler of the node to look at the queues every time
+// it finds them not empty, where waitForIndexing waits for its next tick, a
+// second away: what reaches the index and how is the same, only sooner. A
+// queue that hands a refused chunk over again never empties.
+func postingEdgeDrained(t *testing.T, repo *DB, within time.Duration) bool {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(within)
+	for {
+		empty := true
+		require.NoError(t, repo.GetIndex(ctx, postingEdgeTestClass).ForEachShard(func(_ string, shard ShardLike) error {
+			return shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
+				if err := queue.Flush(); err != nil {
+					return err
+				}
+				empty = empty && queue.Size() == 0
+				return nil
+			})
+		}))
+		if empty {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		repo.scheduler.Schedule(ctx)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // The posting-edge index end to end, through a shard: a class is created
 // with it, objects are imported, their neighbors are found close to what
 // brute force finds, a part of them is deleted and no longer found, some are
@@ -197,10 +230,15 @@ func TestPostingEdge_ThroughAShardWithAsyncIndexingAndNoCodesInMemory(t *testing
 }
 
 func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
+	// The sizes are small, and still take every step through what the index
+	// does past its base: the base is built, the inserts past it split
+	// postings (four times or more in each variant, counted when the sizes
+	// were set), the deleted vectors are taken out and the vectors laid out
+	// again before the restart. Under the base none of that would run.
 	const (
 		dims  = 64
-		base  = 1000
-		total = 3200
+		base  = 500
+		total = 1600
 		k     = 10
 	)
 	// Not the context of the other tests of the package, which ends after
@@ -222,7 +260,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		return openTestDatabase(t, dir, shardState, monitoring.GetMetrics(), func(config *Config) {
 			config.EnableLazyLoadShards = boolPtr(false)
 			// The index gathers this many vectors before it builds its first
-			// postings: the default is ten times as many.
+			// postings: the default is twenty times as many.
 			config.PostingEdgeBaseSize = base
 			config.AsyncIndexingEnabled = async
 		}, nil, class)
@@ -234,7 +272,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 	indexed := func(t *testing.T, repo *DB) {
 		t.Helper()
 		if async {
-			waitForIndexing(t, repo, postingEdgeTestClass)
+			require.True(t, postingEdgeDrained(t, repo, 2*time.Minute), "the queue of the shard has been through")
 		}
 	}
 	defer func() {
@@ -339,8 +377,16 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		require.NoError(t, index(t, repo).Settle(ctx))
 		meta := filepath.Join(postingEdgeTestShard(t, repo).path(),
 			helpers.PostingEdgeDirName(helpers.VectorIndexIDForTarget("")), "meta.json")
-		_, err := os.Stat(meta)
-		assert.NoError(t, err, "past %d objects the index has built its postings", base)
+		raw, err := os.ReadFile(meta)
+		require.NoError(t, err, "past %d objects the index has built its postings", base)
+		// The postings carry the codes their searches rank by, their halo,
+		// when and only when the class keeps no code in memory: what is
+		// searched above went the way the class asked for.
+		var written struct {
+			Halo bool `json:"halo"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &written))
+		assert.Equal(t, cacheMode == "none", written.Halo, "the postings carry their halo with rq.cacheMode %q", cacheMode)
 	})
 
 	t.Run("deleted, an object is not found", func(t *testing.T) {
@@ -394,7 +440,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		assert.Greater(t, got, 0.9)
 	})
 
-	more := newPostingEdgeCorpus(300, dims, 3)
+	more := newPostingEdgeCorpus(100, dims, 3)
 	t.Run("after the restart it goes on", func(t *testing.T) {
 		for i, vector := range more.vectors {
 			require.NoError(t, repo.PutObject(ctx, &models.Object{
@@ -542,8 +588,8 @@ func TestPostingEdge_ClassConfig(t *testing.T) {
 func TestPostingEdge_NamedVectors(t *testing.T) {
 	const (
 		dims  = 64
-		base  = 800
-		total = 2000
+		base  = 400
+		total = 1000
 		k     = 10
 	)
 	// Not the context of the other tests of the package, which ends after

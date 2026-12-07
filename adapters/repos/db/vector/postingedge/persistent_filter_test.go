@@ -96,7 +96,7 @@ func (f *persistentFixture) directRead(t *testing.T, allow helpers.AllowList, at
 	it.Stop()
 	for i, query := range f.queries[:5] {
 		stats := &diskSearchStats{}
-		_, _, err := f.index.searchIndex(context.Background(), query, 10, allow, stats)
+		_, _, err := f.index.searchIndex(context.Background(), query, 10, allow, 0, stats)
 		require.NoError(t, err, "%s, query %d", at, i)
 		require.True(t, stats.Flat, "%s, query %d", at, i)
 		require.Zero(t, stats.Postings, "%s, query %d: no posting is loaded", at, i)
@@ -111,7 +111,7 @@ func (f *persistentFixture) pathOf(t *testing.T, allow helpers.AllowList) bool {
 	f.index.mu.RLock()
 	defer f.index.mu.RUnlock()
 	stats := &diskSearchStats{}
-	_, _, err := f.index.searchIndex(persistentCtx(), f.queries[0], 10, allow, stats)
+	_, _, err := f.index.searchIndex(persistentCtx(), f.queries[0], 10, allow, 0, stats)
 	require.NoError(t, err)
 	return stats.Flat
 }
@@ -391,7 +391,7 @@ func TestPersistentFlatSearchTwins(t *testing.T) {
 			f := twins[cacheMode]
 			at := cacheMode + ", " + filter.name
 			f.index.mu.RLock()
-			rescored := f.index.flatRescore(k, f.index.g.flatBits())
+			rescored := f.index.flatRescore(k, f.index.g.flatBits(), 0)
 			f.index.mu.RUnlock()
 			require.Greater(t, filter.allow.Len(), rescored, "%s: more allowed than rescored", at)
 			require.True(t, f.pathOf(t, filter.allow), at)
@@ -536,7 +536,7 @@ func TestFlatRescore(t *testing.T) {
 			uc.RQ.RescoreLimit = tt.rescoreLimit
 			p := &Persistent{uc: uc, g: &growIndex{ix: &Index{}}}
 			p.g.ix.ef.Store(int64(tt.ef))
-			require.Equal(t, tt.wantRescored, p.flatRescore(tt.k, tt.bits))
+			require.Equal(t, tt.wantRescored, p.flatRescore(tt.k, tt.bits, 0))
 		})
 	}
 }
