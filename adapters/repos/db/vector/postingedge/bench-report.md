@@ -6273,6 +6273,45 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 - **protolint** sigue fallando por el límite de 20 000 líneas de diff, como antes.
 - **Los tests de aceptación** pasan todos en los tres PR esta vez.
 
+### Órdenes del usuario (hacia las 14:25 del 7; anotadas a las 14:28)
+
+> 1. Cuando acabe la última corrida, dame el cuadro entero del paso 1 y tu propuesta para la calidad. El paso 2 sigue esperando mi visto bueno.
+>
+> 2. Las bandas de dbpedia no sirven para tiradas sueltas: la referencia de hoy (64) queda fuera de dos, igual que la segunda tirada de 32 que nos hizo cambiar a 64. Pre-registra una sesión solo de calidad en dbpedia 1M, con la candidata de hoy, sin el paso 1:
+>    - tres brazos: sin límite al construir, 64 y 32;
+>    - tres tiradas de cada uno, intercaladas, con consultas sin límite;
+>    - para cada brazo, la media y el recorrido del recall a ef 20, 40 y 160 y de las cargas a 0,95 y a 0,99.
+>    No hace falta la Mac quieta, porque solo cuentan recall y cargas. No compiles nada a la vez, y anota que los tiempos de esas corridas no valen.
+>    Regla: un límite vale si su media queda dentro del recorrido del brazo sin límite en las cinco cifras. Si 32 vale, vuelve a ser el M de construir, en la candidata y en la rama de Rodrigo. Si solo vale 64, se queda. Si no vale ninguno, dímelo antes de tocar nada.
+>
+> 3. Después, mira el CI de las cuatro ramas de PR.
+
+### La sesión sólo de calidad en dbpedia 1M: pre-registro (punto 2; escrito a las 14:28, antes de lanzar nada)
+
+**Qué corre:** nueve corridas de dbpedia 1M × 1536d con la candidata de hoy sin el paso 1 (`postingedge-mem-step1base.test`, de `00534c77e5`), 8 llamadores, efConstruction 96 y consultas sin límite de fuentes. La invocación es la del brazo de referencia de la medida del paso 1, con el límite de cada brazo:
+
+| brazo | límite de fuentes al construir | variable |
+|---|---|---|
+| sin límite | ninguno | `PE_INSERT_SOURCES=-1` |
+| 64 | 64, el valor por defecto de hoy | ninguna |
+| 32 | 32 | `PE_INSERT_SOURCES=32` |
+
+- **Orden, intercalado:** sin límite, 64, 32; y así tres veces. Etiquetas `q-db-<brazo>-<tirada>`.
+- **Antes,** una prueba en pequeño de cada brazo con la invocación exacta.
+
+**Lo que leo de cada corrida:** el recall a ef 20, 40 y 160, y las cargas al llegar a recall 0.95 y a 0.99. Por brazo, la media y el recorrido de cada cifra (`quality/read.py`).
+
+**La regla, del usuario:** un límite vale si su media queda dentro del recorrido del brazo sin límite en las cinco cifras.
+- **Si 32 vale,** vuelve a ser el M de construir, en la candidata y en la rama de Rodrigo.
+- **Si sólo vale 64,** se queda.
+- **Si no vale ninguno,** lo digo antes de tocar nada.
+
+**Lo que no vale de estas corridas: sus tiempos.** No se pide la Mac quieta y no los doy. Mientras corren no se compila nada.
+
+**Lo que no entra en la regla** (*mío*): la corrida de referencia de esta mañana (`step1-db-base`, 64 fuentes) es una tirada más del brazo de 64, hecha fuera de la sesión. La doy al lado, sin contarla en su media.
+
+**Calculo unos 7 minutos por corrida, unos 65 en total.** Salen cuando acabe de subir el recorte de los tests del `ef`, que compila. Las horas las da el `run.log` de cada una.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
