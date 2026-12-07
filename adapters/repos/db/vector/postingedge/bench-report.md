@@ -6058,7 +6058,7 @@ La montó un subagente; lo que sigue lo he verificado yo salvo donde lo digo.
 - **Una que el subagente dio por hueco no lo es:** quita un atajo (el halo que el plan guarda de su búsqueda) y el insert lo lee al escribir. El comportamiento es el mismo.
 - **Un hueco que sigue, de los tests originales:** con los borrados sin marcar en el índice, lo único que lo caza es el recall (0.75 frente a 0.9), porque el shard descarta los resultados cuyo objeto ya no está.
 
-### Órdenes del usuario (hacia las 11:40 del 7; anotadas a las 12:04)
+### Órdenes del usuario (hacia las 11:40 del 7; anotadas a las 12:02)
 
 > 1. Rescore de la búsqueda sin filtro: déjalo como está. El ef de la petición decide qué candidatos llegan; el límite del rescore sigue saliendo del ancho del código y de k. Anótalo en el informe.
 >
@@ -6076,13 +6076,13 @@ La montó un subagente; lo que sigue lo he verificado yo salvo donde lo digo.
 
 **De las 08:20 a las 11:40 no se hizo nada:** el servicio que valida los comandos de esta sesión dejó de responder, el turno se cortó tras diez intentos y `m2`, ya verificada, se quedó sin subir.
 
-### El rescore de la búsqueda sin filtro no sigue al `ef` (punto 1; decisión del usuario; escrito a las 12:04)
+### El rescore de la búsqueda sin filtro no sigue al `ef` (punto 1; decisión del usuario; escrito a las 12:02)
 
 **Se queda como está.** El `ef` de la petición decide qué candidatos llegan al rescore. El límite del rescore sigue saliendo del ancho del código y de k: el mayor de 64 y 150 × (768 / bits)³, con tope 1 200, y al menos 4 × k.
 
 Lo que sí sigue al `ef` de la petición, en las cuatro ramas: el umbral de parada de la búsqueda, el tope de cargas (600 + 7 × ef) y la elección del pozo del rescore como montón de parada. En integración, backup y none-direct, además, la búsqueda con filtro y el rescore de la búsqueda plana, que es el mayor del límite, k y `ef`.
 
-### El sanado encendido ya no tira las listas (punto 2; rama de Rodrigo; escrito a las 12:04, con su verificación en marcha)
+### El sanado encendido ya no tira las listas (punto 2; rama de Rodrigo; escrito a las 12:02, con su verificación en marcha)
 
 **La regla, del usuario:** un índice que ya tiene sus listas en disco abre como se creó y avisa de que ignora `POSTINGEDGE_BLOCK_HEAL`.
 
@@ -6105,12 +6105,12 @@ Lo que sí sigue al `ef` de la petición, en las cuatro ramas: el umbral de para
 
 **No tocado:** `feat/posting-edge-ram-switch` sigue tirando las listas en silencio con el sanado encendido.
 
-### `edgelog-handoff.md`: el endpoint sí estaba, el parche del benchmarker no (punto 7; escrito a las 12:04)
+### `edgelog-handoff.md`: el endpoint sí estaba, el parche del benchmarker no (punto 7; escrito a las 12:02)
 
 - **El endpoint del cambio a filas:** está, con su `curl`, sus códigos de respuesta y lo que hace paso a paso.
 - **El parche del benchmarker que espera a `queue_size`:** **no estaba.** Lo he añadido, entero, con cuándo se da por acabada una importación y con las opciones del benchmarker. Sigue aplicando a `feat/postingedge-index-type` de weaviate-benchmarking en `b5c6518`: sus líneas de contexto están y nada de él está aplicado (leído, sin tocar ese repositorio).
 
-### Un solo mecanismo para el índice sin meta en las cuatro ramas (punto 3; escrito a las 12:04, con las verificaciones en marcha)
+### Un solo mecanismo para el índice sin meta en las cuatro ramas (punto 3; escrito a las 12:02, con las verificaciones en marcha)
 
 **Queda el de integración: la lista que deja la construcción, más la marca de borrado.** Las mismas tres piezas (`persistent_build.go`, `persistent_marks.go` y sus tests) son idénticas en `m2` y en integración; backup y none-direct las heredan.
 
