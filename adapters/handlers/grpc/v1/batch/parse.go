@@ -47,8 +47,8 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 
 		collection := schema.UppercaseClassName(obj.Collection)
 		// An empty collection fails this object alone, before anything is parsed.
-		// Resolving it would qualify it to "<namespace>:" for a namespaced caller,
-		// and authorizing it would check every collection for anyone else.
+		// Resolving passes "" through for an unconfined caller under Prefixing and for
+		// every caller under namespacing.Disabled. Authorizing "" checks every collection.
 		if collection == "" {
 			objectErrors[i] = objects.ErrEmptyClass
 			continue

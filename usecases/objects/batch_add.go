@@ -44,9 +44,9 @@ func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Princip
 
 	classesShards := make(map[string][]string)
 	for _, obj := range objects {
-		// validateAndGetVector rejects an empty class for this object alone.
-		// Resolving it would qualify it to "<namespace>:" for a namespaced caller,
-		// and authorizing it would check every collection and fail the batch.
+		// validateAndGetVector rejects an empty class for this object alone. resolveNS
+		// refuses a confined caller's "" under Prefixing, and authorizing a "" it
+		// passes through checks every collection. Either fails the whole batch.
 		if obj.Class == "" {
 			continue
 		}

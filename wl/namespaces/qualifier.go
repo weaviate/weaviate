@@ -12,6 +12,7 @@
 package namespaces
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/weaviate/weaviate/entities/models"
@@ -27,9 +28,15 @@ func NewPrefixing() *Prefixing { return &Prefixing{} }
 
 func (*Prefixing) NamespacesEnabled() bool { return true }
 
-// Qualify returns name unchanged for an unconfined caller.
+// Qualify refuses a name that qualifies to a namespace prefix with no class
+// after it, such as a confined caller's "" or an unconfined caller's
+// "customer1:". It returns every other name unchanged for an unconfined caller.
 func (*Prefixing) Qualify(principal *models.Principal, name string) (string, error) {
-	return namespacing.QualifiedName(namespacing.ConfinedNamespace(principal), name), nil
+	qualified := namespacing.QualifiedName(namespacing.ConfinedNamespace(principal), name)
+	if namespacing.NamespaceFromQualified(qualified) != "" && namespacing.StripQualification(qualified) == "" {
+		return "", errors.New("empty class name")
+	}
+	return qualified, nil
 }
 
 // QualifyForCreate rejects an unconfined caller with namespacing.ErrCreateRequiresNamespace,

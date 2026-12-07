@@ -12,6 +12,7 @@
 package namespaces
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -35,19 +37,28 @@ func TestPrefixing(t *testing.T) {
 			principal *models.Principal
 			input     string
 			want      string
+			wantErr   bool
 		}{
 			{name: "namespaced principal qualifies", principal: namespaced, input: "Movies", want: "customer1:Movies"},
 			{name: "global principal short input passthrough", principal: operator, input: "Movies", want: "Movies"},
 			{name: "global principal qualified input passthrough", principal: operator, input: "customer1:Movies", want: "customer1:Movies"},
 			{name: "nil principal passthrough", principal: nil, input: "Movies", want: "Movies"},
 			{name: "empty namespace passthrough", principal: &models.Principal{Username: "u"}, input: "Movies", want: "Movies"},
-			{name: "namespaced principal with empty name", principal: namespaced, input: "", want: "customer1:"},
+			{name: "namespaced principal with empty name", principal: namespaced, input: "", wantErr: true},
+			{name: "global principal with empty name", principal: operator, input: "", want: ""},
+			{name: "global principal with bare prefix", principal: operator, input: "customer1:", wantErr: true},
 			{name: "namespaced principal with qualified name gets double prefixed", principal: namespaced, input: "customer2:Movies", want: "customer1:customer2:Movies"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				got, err := p.Qualify(tc.principal, tc.input)
-				require.NoError(t, err)
+				if tc.wantErr {
+					require.Error(t, err)
+					var forbidden authzerrors.Forbidden
+					assert.False(t, errors.As(err, &forbidden), "a Forbidden reads as 403: %v", err)
+				} else {
+					require.NoError(t, err)
+				}
 				assert.Equal(t, tc.want, got)
 			})
 		}
