@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,6 +228,12 @@ func openCentroidGraphWith(ctx context.Context, logger logrus.FieldLogger, dir s
 				}
 			}
 		}
+		// A log under another id is of a graph the index wrote when it named
+		// it otherwise: this one would open next to it with no centroid, and
+		// every search would come back empty.
+		if err := noOtherCommitLog(dir, filepath.Base(now)); err != nil {
+			return nil, err
+		}
 	}
 	graph, err := hnsw.New(hnsw.Config{
 		RootPath:            dir,
@@ -271,6 +278,26 @@ func openCentroidGraphWith(ctx context.Context, logger logrus.FieldLogger, dir s
 		}
 	}
 	return index, nil
+}
+
+// noOtherCommitLog is an error when dir, the directory of a centroid graph,
+// holds a commit log that is not the one named own.
+func noOtherCommitLog(dir, own string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return errors.Wrap(err, "list the directory of the centroid graph")
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasSuffix(name, ".hnsw.commitlog.d") && name != own {
+			return errors.Errorf("the directory of the centroid graph holds the commit log of a graph of another id, "+
+				"%q, and its own is %q: the index was written with another name for its graph and has to be built again",
+				name, own)
+		}
+	}
+	return nil
 }
 
 // centroidCodes, when store is set, has the graph over the centroids of an

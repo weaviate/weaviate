@@ -28,8 +28,12 @@ func TestSearchLoadLimitIsOfItsIndex(t *testing.T) {
 	t.Parallel()
 	const k = 10
 	provider := distancer.NewCosineDistanceProvider()
-	all := normalizedCopy(manifoldVectors(2020, 64, 8, 0.1, 5))
-	vectors, queries := all[:2000], all[2000:]
+	// 1 000 vectors in postings of 10: some 100 postings, past what a query
+	// loads from its entry postings. The two builds are the whole cost of the
+	// test (2 000 took 74 s of CPU with the race detector and atomic
+	// coverage).
+	all := normalizedCopy(manifoldVectors(1020, 64, 8, 0.1, 5))
+	vectors, queries := all[:1000], all[1000:]
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
 	uc.BuildProbe = 32
