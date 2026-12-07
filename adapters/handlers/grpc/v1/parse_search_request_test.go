@@ -91,7 +91,7 @@ var (
 						{Name: "number", DataType: schema.DataTypeNumber.PropString()},
 						{Name: "floats", DataType: schema.DataTypeNumberArray.PropString()},
 						{Name: "date", DataType: schema.DataTypeDate.PropString()},
-						{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString()},
+						{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString(), GeoIndexType: models.PropertyGeoIndexTypeBkd},
 					},
 					VectorIndexConfig: hnsw.UserConfig{Distance: vectorIndex.DefaultDistanceMetric},
 				},

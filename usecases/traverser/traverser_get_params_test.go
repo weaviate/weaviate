@@ -685,6 +685,8 @@ func schemaForFiltersValidation() schema.Schema {
 						{
 							Name:     "geo_prop",
 							DataType: []string{string(schema.DataTypeGeoCoordinates)},
+							// a box filter needs the bkd index
+							GeoIndexType: models.PropertyGeoIndexTypeBkd,
 						},
 						{
 							Name:     "phone_prop",

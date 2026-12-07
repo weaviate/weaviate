@@ -58,7 +58,7 @@ func Test_MultiShard_GeoOperators(t *testing.T) {
 		Properties: []*models.Property{
 			{Name: "name", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace},
 			{Name: "rank", DataType: schema.DataTypeInt.PropString()},
-			{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString()},
+			{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString(), GeoIndexType: models.PropertyGeoIndexTypeBkd},
 		},
 	}
 	t.Run("prepare", makeTestMultiShardSchema(repo, logger, mockSchemaReader, false, class))

@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
+	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
 func geoBoxFilter(propName string, south, north, west, east float32) *filters.LocalFilter {
@@ -72,7 +73,7 @@ func namesOf(objs []*storobj.Object) []string {
 func TestGeoBoxFilter(t *testing.T) {
 	ctx := context.Background()
 	s, idx := testGeoBucketShard(t, ctx)
-	defer removeRootPath(t, idx)
+	defer removeGeoTestRoot(t, idx)
 
 	places := map[string]*models.GeoCoordinates{
 		"berlin":  berlinCoords,
@@ -159,7 +160,7 @@ func TestGeoBoxFilter(t *testing.T) {
 func TestGeoFilterValueMismatch(t *testing.T) {
 	ctx := context.Background()
 	s, idx := testGeoBucketShard(t, ctx)
-	defer removeRootPath(t, idx)
+	defer removeGeoTestRoot(t, idx)
 	require.NoError(t, s.PutObject(ctx, geoTestObject(map[string]interface{}{"name": "berlin", "location": berlinCoords})))
 
 	tests := []struct {
@@ -204,7 +205,7 @@ func TestGeoFilterValueMismatch(t *testing.T) {
 func TestGeoSortByDistanceOutOfRangeCoordinates(t *testing.T) {
 	ctx := context.Background()
 	s, idx := testGeoBucketShard(t, ctx)
-	defer removeRootPath(t, idx)
+	defer removeGeoTestRoot(t, idx)
 
 	places := []struct {
 		name     string
@@ -337,7 +338,7 @@ func assertSameDistances(t *testing.T, want, got []float64, msgAndArgs ...interf
 func TestGeoSortByDistance(t *testing.T) {
 	ctx := context.Background()
 	s, idx := testGeoBucketShard(t, ctx)
-	defer removeRootPath(t, idx)
+	defer removeGeoTestRoot(t, idx)
 
 	const n = 700
 	f := newGeoSortFixture(t, ctx, s, n, 42)
@@ -520,4 +521,67 @@ func (f *geoSortFixture) coordsOrHome(name string) *models.GeoCoordinates {
 		return geoAt(48.2, 11.6)
 	}
 	return f.coords[name]
+}
+
+// A geo property keeps the HNSW geo index unless it is created with
+// geoIndexType bkd. Such a property has no bucket to answer a box or a nearest
+// search from: a sort by distance reads the objects instead, and a box filter
+// is refused rather than answered with nothing.
+func TestGeoOperatorsOnHNSWGeoIndex(t *testing.T) {
+	for _, geoIndexType := range []string{"", models.PropertyGeoIndexTypeHnsw} {
+		t.Run(fmt.Sprintf("geoIndexType=%q", geoIndexType), func(t *testing.T) {
+			ctx := context.Background()
+			class := geoBucketTestClass()
+			for _, prop := range class.Properties {
+				if prop.Name == "location" {
+					prop.GeoIndexType = geoIndexType
+				}
+			}
+			shard, idx := testShardWithSettings(t, ctx, class, enthnsw.UserConfig{Skip: true}, false, false)
+			defer removeGeoTestRoot(t, idx)
+			s := shard.(*Shard)
+			require.Nil(t, s.store.Bucket(helpers.BucketGeoFromPropNameLSM("location")),
+				"precondition: no geo bucket for an hnsw property")
+
+			for name, coords := range map[string]*models.GeoCoordinates{
+				"berlin": berlinCoords, "munich": munichCoords, "hamburg": hamburgCoords,
+			} {
+				require.NoError(t, s.PutObject(ctx, geoTestObject(map[string]interface{}{"name": name, "location": coords})))
+			}
+			require.NoError(t, s.PutObject(ctx, geoTestObject(map[string]interface{}{"name": "nowhere"})))
+
+			tests := []struct {
+				name  string
+				limit int
+				order string
+				want  []string
+			}{
+				{name: "nearest first", limit: 100, order: "asc", want: []string{"berlin", "hamburg", "munich", "nowhere"}},
+				{name: "nearest first, limited", limit: 2, order: "asc", want: []string{"berlin", "hamburg"}},
+				{name: "farthest first", limit: 100, order: "desc", want: []string{"munich", "hamburg", "berlin", "nowhere"}},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					objs, err := s.ObjectList(ctx, tt.limit, distanceSort("location", berlinCoords, tt.order), nil,
+						additional.Properties{}, schema.ClassName(geoBucketClass))
+					require.NoError(t, err)
+					assert.Equal(t, tt.want, namesOf(objs))
+				})
+			}
+
+			t.Run("nearest first under a range filter", func(t *testing.T) {
+				objs, _, err := s.ObjectSearch(ctx, 1, geoRangeFilter("location", berlinCoords, 300_000), nil,
+					distanceSort("location", hamburgCoords, "asc"), nil, additional.Properties{}, []string{"name"})
+				require.NoError(t, err)
+				assert.Equal(t, []string{"hamburg"}, namesOf(objs))
+			})
+
+			t.Run("a box filter is refused", func(t *testing.T) {
+				_, _, err := s.ObjectSearch(ctx, 100, geoBoxFilter("location", 47, 55, 5, 15), nil, nil, nil,
+					additional.Properties{}, []string{"name"})
+				require.ErrorContains(t, err, "geoIndexType")
+				require.ErrorContains(t, err, filters.OperatorWithinGeoBox.Name())
+			})
+		})
+	}
 }

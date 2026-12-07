@@ -102,7 +102,9 @@ func geoTestClass(string) (*models.Class, error) {
 		Properties: []*models.Property{
 			{Name: "modelName", DataType: schema.DataTypeText.PropString()},
 			{Name: "horsepower", DataType: schema.DataTypeInt.PropString()},
-			{Name: "parkedAt", DataType: schema.DataTypeGeoCoordinates.PropString()},
+			{Name: "parkedAt", DataType: schema.DataTypeGeoCoordinates.PropString(), GeoIndexType: models.PropertyGeoIndexTypeBkd},
+			{Name: "builtAt", DataType: schema.DataTypeGeoCoordinates.PropString()},
+			{Name: "soldAt", DataType: schema.DataTypeGeoCoordinates.PropString(), GeoIndexType: models.PropertyGeoIndexTypeHnsw},
 		},
 	}, nil
 }
@@ -126,6 +128,16 @@ func TestValidateGeoFilters(t *testing.T) {
 	}{
 		{name: "range", prop: "parkedAt", propType: schema.DataTypeGeoCoordinates, operator: OperatorWithinGeoRange, value: geoRange},
 		{name: "box", prop: "parkedAt", propType: schema.DataTypeGeoCoordinates, operator: OperatorWithinGeoBox, value: geoBox},
+		{name: "range on the default geo index", prop: "builtAt", propType: schema.DataTypeGeoCoordinates, operator: OperatorWithinGeoRange, value: geoRange},
+		{name: "range on an hnsw geo index", prop: "soldAt", propType: schema.DataTypeGeoCoordinates, operator: OperatorWithinGeoRange, value: geoRange},
+		{
+			name: "box on the default geo index", prop: "builtAt", propType: schema.DataTypeGeoCoordinates,
+			operator: OperatorWithinGeoBox, value: geoBox, wantErr: `needs geoIndexType "bkd"`,
+		},
+		{
+			name: "box on an hnsw geo index", prop: "soldAt", propType: schema.DataTypeGeoCoordinates,
+			operator: OperatorWithinGeoBox, value: geoBox, wantErr: `needs geoIndexType "bkd"`,
+		},
 		{
 			name: "range value with the box operator", prop: "parkedAt", propType: schema.DataTypeGeoCoordinates,
 			operator: OperatorWithinGeoBox, value: geoRange, wantErr: "needs operator WithinGeoRange",

@@ -201,6 +201,11 @@ func validateGeoClause(prop *models.Property, cw *clauseWrapper) error {
 			return errors.Errorf("property %q: a geo box value needs operator %s, got %s",
 				prop.Name, OperatorWithinGeoBox.Name(), op.Name())
 		}
+		// the HNSW geo index answers a range only
+		if prop.GeoIndexType != models.PropertyGeoIndexTypeBkd {
+			return errors.Errorf("property %q: operator %s needs geoIndexType %q",
+				prop.Name, op.Name(), models.PropertyGeoIndexTypeBkd)
+		}
 	default:
 		return errors.Errorf("property %q is of type geoCoordinates, it can only be filtered "+
 			"with a geo range or a geo box", prop.Name)
