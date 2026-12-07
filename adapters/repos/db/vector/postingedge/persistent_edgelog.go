@@ -82,6 +82,19 @@ func (p *Persistent) checkpointOf(ctx context.Context, g *growIndex) error {
 		}
 		return err
 	}
+	// quiet keeps out whoever writes to the index, a flush included, and does
+	// not hold the index: the searches go on while what it runs syncs.
+	quiet := func(fn func() error) error {
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		p.mu.RLock()
+		err := logged()
+		p.mu.RUnlock()
+		if err != nil {
+			return err
+		}
+		return fn()
+	}
 	var l *edgeLog
 	if err := shared(func() error {
 		l = g.elog
@@ -89,7 +102,7 @@ func (p *Persistent) checkpointOf(ctx context.Context, g *growIndex) error {
 	}); err != nil {
 		return err
 	}
-	return g.checkpoint(ctx, l, shared, exclusive, g.elogHold)
+	return g.checkpoint(ctx, l, shared, exclusive, quiet, g.elogHold)
 }
 
 // checkpointNow writes a checkpoint of the lists of the index now. An index

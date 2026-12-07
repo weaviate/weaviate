@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -153,9 +155,23 @@ func TestPersistentEdgeLogMachineDownAfterACheckpointSweeps(t *testing.T) {
 		// during is how many vectors go in while the checkpoint is written,
 		// after its first posting.
 		during int
+		// flushAt, if set, is the point of the checkpoint at which the index
+		// is flushed: its meta is written again and its journal emptied.
+		flushAt string
 	}{
 		{name: "nothing changes while the checkpoint is written"},
 		{name: "vectors go in while the checkpoint is written", during: 40},
+		{
+			// The journal is empty by the time anything is synced: what names
+			// the checkpoint is the meta alone.
+			name:    "a flush once the checkpoint is the one of the index",
+			flushAt: "checkpoint published",
+		},
+		{
+			name:    "vectors go in while the checkpoint is written, and a flush after them",
+			during:  40,
+			flushAt: "checkpoint written",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -179,6 +195,8 @@ func TestPersistentEdgeLogMachineDownAfterACheckpointSweeps(t *testing.T) {
 					case point == "checkpoint block" && n == 1 && tt.during > 0 && !added:
 						added = true
 						f.add(t, grown, grown+tt.during)
+					case point == tt.flushAt:
+						require.NoError(t, f.index.Flush())
 					case point == "checkpoint swept" && down == "":
 						_, state, _ := f.index.edgeLogCounts()
 						down = disk.image(t, f.root, state.Checkpoint)
@@ -284,4 +302,109 @@ func TestPersistentEdgeLogMachineDownAfterAnOpenSweeps(t *testing.T) {
 	m.edgeLogSame(t, "after the machine went down", view, ids, dists)
 	_, state, _ = m.index.edgeLogCounts()
 	require.Equal(t, before.Checkpoint+1, state.Checkpoint, "the index opens from the checkpoint that was written")
+}
+
+// A checkpoint hands to the disk what names it, and what the index is read
+// with from it, before it removes the checkpoint and the segment before it:
+// the journal, the meta, the segment of the log, and their directory, in that
+// order, with the files of both generations there all the while and the index
+// not held, so that the searches go on. If any of it cannot be synced the old
+// files stay, the index says so and goes on, and the next checkpoint removes
+// them.
+func TestPersistentEdgeLogCheckpointSyncsBeforeItSweeps(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// fails is the sync that fails, from 1, and 0 for none.
+		fails int
+	}{
+		{name: "everything is synced"},
+		{name: "the sync of the journal fails", fails: 1},
+		{name: "the sync of the meta fails", fails: 2},
+		{name: "the sync of the segment of the log fails", fails: 3},
+		{name: "the sync of the directory fails", fails: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := persistentCtx()
+			const grown = persistentBase + 400
+			const total = grown + 60
+			var f *persistentFixture
+			disk := &machineDisk{fails: tt.fails}
+			logger, logged := logrustest.NewNullLogger()
+			armed := false
+			// With every sync: whether the index could be taken, and how many
+			// files of the log and of its checkpoints there were.
+			var free []bool
+			var files []int
+			disk.during = func(string) {
+				taken := f.index.mu.TryLock()
+				if taken {
+					f.index.mu.Unlock()
+				}
+				free = append(free, taken)
+				files = append(files, len(edgeLogPaths(t, f.root)))
+			}
+			f = edgeLogFixture(t, total, func(cfg *PersistentConfig) {
+				cfg.Logger = logger
+				cfg.fsync = disk.fsync
+				cfg.edgeLogCrash = func(point string, _ int) {
+					if armed && point == "checkpoint published" {
+						disk.watch(t, f.index.g.dir)
+					}
+				}
+			})
+			f.add(t, 0, persistentBase+160)
+			require.NoError(t, f.index.checkpointNow(ctx))
+			edgeLogChurn(t, f, persistentBase+160, grown, 5)
+			_, before, _ := f.index.edgeLogCounts()
+			view := f.healView(t)
+			ids, dists := f.answersWithDists(t, 10)
+
+			armed = true
+			require.NoError(t, f.index.checkpointNow(ctx), "the checkpoint is the one of the index whatever its sweep does")
+			armed = false
+			disk.mu.Lock()
+			synced := disk.synced
+			disk.watching = false
+			disk.mu.Unlock()
+			_, after, _ := f.index.edgeLogCounts()
+			require.Equal(t, before.Checkpoint+1, after.Checkpoint)
+			want := []string{
+				growJournalFile, diskMetaFile, edgeLogName(after.Segment), filepath.Base(f.index.g.dir),
+			}
+			if tt.fails > 0 {
+				want = want[:tt.fails]
+			}
+			require.Equal(t, want, synced, "the journal, the meta, the segment of the log and their directory")
+			for i, name := range synced {
+				require.True(t, free[i], "the index is not held while %s is synced", name)
+				require.Equal(t, 4, files[i], "the files of both generations are there while %s is synced", name)
+			}
+			warned := 0
+			for _, entry := range logged.AllEntries() {
+				if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, "are not removed") {
+					warned++
+				}
+			}
+			if tt.fails == 0 {
+				require.Len(t, f.edgeLogFiles(t), 2, "the checkpoint and the segment before these are removed")
+				require.Zero(t, warned)
+			} else {
+				require.Len(t, f.edgeLogFiles(t), 4, "nothing is removed with what names the checkpoint not synced")
+				require.Equal(t, 1, warned, "the index says that the files stay")
+			}
+			f.edgeLogUnchanged(t, "after the checkpoint", view, ids, dists)
+
+			// The next checkpoint removes everything before it.
+			edgeLogChurn(t, f, grown, total, 9)
+			require.NoError(t, f.index.checkpointNow(ctx))
+			require.Len(t, f.edgeLogFiles(t), 2, "the next checkpoint removes what was left")
+			view = f.healView(t)
+			ids, dists = f.answersWithDists(t, 10)
+			f.restart(t)
+			f.edgeLogSame(t, "opened again", view, ids, dists)
+		})
+	}
 }

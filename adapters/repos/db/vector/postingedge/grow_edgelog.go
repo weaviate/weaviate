@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+
+	"github.com/weaviate/weaviate/entities/diskio"
 )
 
 // The log of the changes to the lists of an index in memory laid out by
@@ -470,7 +472,7 @@ func (g *growIndex) elogAttach() error {
 	g.mem.noGone = key == nil
 	if state.Checkpoint > 0 {
 		g.elogRowsStale()
-		g.elogSweep()
+		g.elogSweepDurably()
 	}
 	return nil
 }
@@ -505,7 +507,7 @@ func (g *growIndex) elogStart(ctx context.Context) error {
 		return err
 	}
 	direct := func(fn func() error) error { return fn() }
-	return g.checkpoint(ctx, g.elog, direct, direct, 0)
+	return g.checkpoint(ctx, g.elog, direct, direct, direct, 0)
 }
 
 // elogForget removes every file of the log and of its checkpoints.
@@ -536,16 +538,17 @@ func (g *growIndex) elogLeftover() {
 	g.elogForget()
 }
 
-// elogSweep removes the files of the log and of its checkpoints that the meta
+// elogStale lists the files of the log and of its checkpoints that the meta
 // has no use for: the checkpoints of other generations than its own, the
 // segments before it, and whatever a checkpoint that did not end left. No
 // checkpoint is being written.
-func (g *growIndex) elogSweep() {
+func (g *growIndex) elogStale() []string {
 	state := g.meta.EdgeLog
 	entries, err := os.ReadDir(g.dir)
 	if err != nil {
-		return
+		return nil
 	}
+	var stale []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, "edges-") {
@@ -558,9 +561,83 @@ func (g *growIndex) elogSweep() {
 			keep = gen == state.Checkpoint
 		}
 		if !keep {
-			_ = os.Remove(filepath.Join(g.dir, name))
+			stale = append(stale, name)
 		}
 	}
+	return stale
+}
+
+// elogSweep removes the files of the log and of its checkpoints that the meta
+// has no use for (elogStale). A removal is not taken back: whoever calls has
+// handed to the disk, first, what tells that the meta has no use for them
+// (elogDurable).
+func (g *growIndex) elogSweep() {
+	for _, name := range g.elogStale() {
+		_ = os.Remove(filepath.Join(g.dir, name))
+	}
+}
+
+// elogDurable hands to the disk what names the checkpoint of the index and
+// what the index is read with from it: the journal, whose records since it
+// was last emptied tell that the checkpoint is the one of the index; the meta
+// those records are applied to; the segment of the log the index appends to,
+// of the given generation, which holds every change to the lists since the
+// checkpoint started; and the directory, which gives the checkpoint, the
+// segment and the meta their names. The checkpoint itself was synced before
+// it had its name (checkpoint).
+//
+// Nothing of the index is synced with every write, and a machine that goes
+// down keeps of it what the system had written by then; what it must never
+// keep is a meta and a journal that tell of a checkpoint and a segment that
+// were removed, which is what removing them before this would leave: an index
+// that builds every list again when it opens. It protects the files of the
+// log of the lists and nothing else: what the logs of the store had not
+// written is lost as before.
+//
+// Nobody else writes to the index or empties its journal meanwhile, and the
+// index is not held: the searches go on.
+func (g *growIndex) elogDurable(segment int) error {
+	sync := g.fsync
+	if sync == nil {
+		sync = diskio.Fsync
+	}
+	names := make([]string, 0, 3)
+	if g.journal != nil {
+		// The journal before the segment, as a record tells of bytes of the
+		// segment that were written before it; with nobody else writing,
+		// neither grows between the two.
+		names = append(names, growJournalFile)
+	}
+	names = append(names, diskMetaFile, edgeLogName(segment))
+	for _, name := range names {
+		if err := sync(filepath.Join(g.dir, name)); err != nil {
+			return errors.Wrapf(err, "sync %s", name)
+		}
+	}
+	return errors.Wrap(sync(g.dir), "sync the directory of the index")
+}
+
+// elogSweepDurably is elogSweep for whoever has the index to itself, an open:
+// if there is anything to remove, what tells so reaches the disk first, and
+// if it cannot, nothing is removed.
+func (g *growIndex) elogSweepDurably() {
+	if len(g.elogStale()) == 0 {
+		return
+	}
+	if err := g.elogDurable(g.meta.EdgeLog.Segment); err != nil {
+		g.elogKeptStale(err)
+		return
+	}
+	g.elogSweep()
+}
+
+// elogKeptStale says that the files of the log of the lists the index has no
+// use for stay, because what tells so could not be handed to the disk. The
+// next checkpoint, or the next open, removes them.
+func (g *growIndex) elogKeptStale(err error) {
+	g.logger.WithField("action", "postingedge_edge_log").Warnf("the files of the log of the lists of the "+
+		"posting-edge index that it has no use for are not removed: what names its last checkpoint could not be "+
+		"synced, and a machine that went down would be left with a meta that tells of files that are gone: %v", err)
 }
 
 // edgeFileGen reads the generation of a file of the log or of a checkpoint
@@ -694,14 +771,17 @@ func (b *memBlock) checkpoint(buf []byte, p uint32, lsn int64) []byte {
 // nobody else writing; both fail if the index is no longer this one, or
 // keeps no log. l is the log of the index, which the caller read with the
 // index held, and hold how many postings are read with the index held once,
-// edgeLogHold if 0. The caller holds ckptMu: a checkpoint at a time.
+// edgeLogHold if 0. quiet runs what hands the index to the disk with nobody
+// else writing to it and the index not held. The caller holds ckptMu: a
+// checkpoint at a time.
 //
 // The postings are read in the order of their ids, as many as there are when
 // each is reached: one made by a split while the checkpoint runs is after
 // every one there was. A checkpoint that fails leaves its segment started and
 // the file it was writing removed; the next one writes it again from the
 // start.
-func (g *growIndex) checkpoint(ctx context.Context, l *edgeLog, shared, exclusive func(func() error) error, hold int,
+func (g *growIndex) checkpoint(ctx context.Context, l *edgeLog, shared, exclusive, quiet func(func() error) error,
+	hold int,
 ) (err error) {
 	if l == nil {
 		return errors.New("the index keeps no log of its lists")
@@ -836,9 +916,25 @@ func (g *growIndex) checkpoint(ctx context.Context, l *edgeLog, shared, exclusiv
 		return err
 	}
 	l.died("checkpoint published", int(blocks))
-	// The checkpoint and the segment before these, if the index is still
-	// this one: nothing writes a checkpoint next to this, and the meta is the
-	// one that was just written.
+	// The checkpoint and the segment before these go, if the index is still
+	// this one: nothing writes a checkpoint next to this. What names the new
+	// ones reaches the disk first, with the index not held (elogDurable); if
+	// it cannot, the old ones stay for the next checkpoint to remove.
+	stale := 0
+	_ = shared(func() error {
+		stale = len(g.elogStale())
+		return nil
+	})
+	if stale == 0 {
+		l.died("checkpoint swept", int(blocks))
+		return nil
+	}
+	if err := quiet(func() error { return g.elogDurable(gen) }); err != nil {
+		if !errors.Is(err, errDumpStopped) {
+			g.elogKeptStale(err)
+		}
+		return nil
+	}
 	_ = shared(func() error {
 		g.elogSweep()
 		return nil
