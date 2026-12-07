@@ -5897,6 +5897,55 @@ Corrida hoy con esa orden: pasan las dos, 12.4 s en total, con otros tests corri
 
 **Dos correcciones que trae a lo escrito aquí antes:** la rama de HNSW tiene cinco commits y no cuatro, y la de las métricas sale del `main` del 3 de diciembre (`392a835566`), no del de hoy.
 
+### El paso 1 de las ventanas: el código, el test de identidad y la medida a 1M, pre-registrada (punto 4; candidata; escrito a las 07:16, antes de compilar los binarios de la medida)
+
+**El cambio** (un fichero, `persistent_batches.go`; aún sin su commit definitivo: el paquete entero corre ahora con `-race`):
+
+- **Cada llamador busca los vectores de su ventana de uno en uno:** toma el índice para leer, hace un plan, suelta el índice y deja el plan en el lote.
+- **Quien aplica espera a los planes que se están buscando,** uno por llamador como mucho, y no al resto de sus ventanas.
+- **Un llamador a media ventana espera al lote** y busca el resto de su ventana sobre el índice que el lote deja.
+- **La ventana sigue contando como «hay un llamador»:** un llamador solo deja los cuatro planes de su ventana, buscados sobre el mismo índice, y se aplican juntos al acabar la ventana, como antes.
+
+**Los tests:**
+
+| test | qué fija |
+|---|---|
+| `TestPersistentWindowOfACallerAloneBuildsTheSameIndex` | **la identidad:** con un llamador y el mismo orden de llegada, el índice es el de antes posting a posting, lista a lista, distancia a distancia y respuesta a respuesta. El control aplica las ventanas como se hacía, sin pasar por los lotes. En filas, en filas sin códigos en memoria y en RAM con el registro; con splits y con ventanas que no son enteras |
+| `TestPersistentBatchWaitsForThePlansBeingSearchedAndNotTheirWindows` | con un lote de 2 planes y tres llamadores de una ventana cada uno, ningún lote pasa de 4 planes (antes, uno de 12); cada plan de un lote buscó el índice que dejó el lote anterior; no se busca ningún plan mientras se aplica un lote; cada vector entra una vez |
+
+**Un test de antes fijaba el comportamiento viejo** (un lote de 4 con cuatro llamadores esperaba a las cuatro ventanas y salía de 16). Con el cambio los lotes salen de 7, 7 y 2. Lo he quitado; lo sustituye el segundo de arriba.
+
+**Cuatro mutaciones mías, las cuatro en rojo:** quien aplica espera a las ventanas; un llamador a media ventana no espera al lote; el lote se aplica cuando nadie está buscando en ese instante (un llamador solo aplicaría de uno en uno: rompe la identidad); y el índice tomado toda la ventana, que no es una mutación limpia: cuelga los tests.
+
+**Con varios llamadores no hay identidad:** el orden entre llamadores no está fijado ni antes ni ahora. Lo que cambia es qué planes caen en cada lote, y la calidad se mide abajo.
+
+**La medida, pre-registrada:**
+
+- **Binarios:** el arnés de la candidata (`buildmem-cand.sh`) sobre dos árboles: la candidata de hoy sin el paso 1 (`00534c77e5`: con las marcas y el arreglo de los puntos de control) y la misma con el paso 1.
+- **Corridas,** con 8 llamadores y los relojes de los lotes, sin las consultas en frío:
+  - dbpedia 1M × 1536d: `m1m-run-callers.sh <etiqueta> control <binario> <árbol> PE_EFC=96 PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1`;
+  - el primer millón de wiki-dpr × 768d: `run10m-callers.sh <etiqueta> ram <binario> PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1`, con `DIAG_N=1000000`.
+- **Orden:** en cada conjunto, primero la candidata de hoy y después el paso 1. Cuatro corridas. Una prueba en pequeño de cada invocación antes.
+- **Aviso al usuario antes de cada corrida,** por su orden de hoy.
+
+**Lo que espero** (mi cálculo del día 6, con 32 fuentes al construir; hoy son 64 y la búsqueda es más larga, así que los inserts por segundo de partida serán menores):
+
+| | dbpedia | wiki-dpr |
+|---|---|---|
+| planes por lote | de unos 55 a 36–40 | de unos 55 a 36–40 |
+| un lote esperando a los planes en curso | de 4.8 ms a 1.2–2 ms | de 6.5 ms a 1.2–2 ms |
+| inserts por segundo | +5 % | +6 % |
+
+**La regla** (*mía*; la orden dice «si la ganancia cuadra con tu cálculo»):
+
+- **Cuadra** si en los dos conjuntos los planes por lote y la espera caen en esos rangos o por debajo, y los inserts por segundo suben entre un 2 y un 10 %.
+- **Si en un conjunto la diferencia de inserts por segundo es menor del 3 %,** repito su par en el orden inverso y doy las dos tiradas. Es una tirada por brazo y el ruido entre tiradas del mismo código es de ese orden.
+- **Calidad:** en dbpedia, las tres bandas del modo RAM (cargas a 0.95 de 17.44 a 19.70, a 0.99 de 73.13 a 84.73, recall a ef 160 de 0.98787 a 0.99067). En wiki-dpr, frente a la candidata de hoy de la misma sesión: si las cargas a 0.95 o a 0.99 difieren más de un 5 %, lo digo con cuánto. Si la calidad cae fuera, la ganancia no cuenta.
+- **Defecto:** una respuesta distinta al reabrir, o una respuesta fantasma.
+- **Si cuadra,** pre-registro el paso 2 y espero el visto bueno antes de escribirlo, como dice la orden.
+
+**Lo que no es comparable:** estas corridas con las del día 6 (`cand-db-c8`, `cand-wd-c8`): aquellas construían con 32 fuentes y medían además en filas y en frío. Y el usuario usa hoy la Mac: el tiempo de inactividad del teclado va anotado en cada corrida, como ruido.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
