@@ -106,9 +106,11 @@ func (f *persistentFixture) answersWithDists(t *testing.T, k int) ([][]uint64, [
 // given it by a rename; but someone or something may remove the file, and a
 // machine that goes down may keep less than was written.
 //
-// RED: without a meta the index takes what there is for a base whose build
-// did not end, and removes it (discardBase): it opens empty, its directory
-// and its buckets gone, and says nothing.
+// Without a meta the index took what there was for a base whose build did not
+// end, and removed it: it opened empty, its directory and its buckets gone,
+// and said nothing. What tells the two apart now is the list a build of the
+// base leaves of what it creates, before it creates any of it
+// (persistent_build.go): what no list names is not touched.
 func TestPersistentOpenWithItsMetaGoneRemovesNothing(t *testing.T) {
 	t.Parallel()
 	const k = 10
