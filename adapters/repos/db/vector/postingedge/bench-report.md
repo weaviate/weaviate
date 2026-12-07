@@ -6384,6 +6384,56 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 - **protolint** falla en `m2` y en integración por el límite de 20 000 líneas de diff, como antes.
 - **Lo nuevo: `modules (export-s3)` en backup.** `TestExport_EmptyCollection` falla en los dos intentos del job: exportar una clase recién creada, en un clúster de 3 nodos, da 422 a los 0.01 s de crearla. Por lectura es una carrera de `main` entre el alta de la clase y la exportación, que se valida con el esquema local del nodo; nuestras ramas no tocan ese código, y el mismo job pasa en `m2` y en integración. **No lo he reproducido:** hace falta Docker, que no está arrancado. Está escrito como sospecha, con lo verificado y lo que no, en `main-defects.md` (punto 6). Queda escalado al usuario.
 
+### Órdenes del usuario (hacia las 16:25 del 7; anotadas a las 16:28)
+
+> 1. Límite al construir: se queda en 64. No corras más tiradas para esto. Anota en el informe que mi regla era demasiado estricta (el recorrido del brazo sin límite a ef 160 mide 0,0002) y la lectura que queda: cualquier límite cuesta menos de 0,001 de recall a ef 160 y nada medible en cargas, y 32 y 64 no se distinguen a 1M.
+>
+> 2. Expón el límite al construir como variable de entorno en la rama de Rodrigo, con 64 por omisión, igual que el de consultar y con su test. Sin prisa: es para su segunda pasada.
+>
+> 3. Calidad del paso 1: corre las tres tiradas con 64. Vale si sus cinco medias quedan dentro del recorrido del brazo de 64 de hoy. Si vale, el paso 1 se queda en la candidata.
+>
+> 4. Paso 2 de las ventanas: adelante, solo en la candidata. Pre-regístralo. Tests rojos primero:
+>    - el proceso muere entre aplicar un lote en memoria y escribir su registro en el diario: al reabrir no queda ningún vector de ese lote ni ninguna arista hacia ellos;
+>    - el split que se publica un lote después.
+>    Mide a 1M en los dos conjuntos: la velocidad con la Mac quieta (avísame antes) y la calidad con tres tiradas frente al brazo de 64.
+>
+> 5. TestExport_EmptyCollection: no arranques Docker. Se queda como sospecha en la lista de defectos.
+>
+> 6. Sin código, mientras corren las medidas: un plan para llevar la candidata a la pila de PR. Qué PR nuevos harían falta encima de none-direct, en qué orden y con cuántas líneas cada uno, y qué partes de la candidata no entrarían (el sanado, por ejemplo).
+
+### El límite al construir se queda en 64 (punto 1; decisión del usuario; escrito a las 16:28)
+
+- **Se queda en 64,** en la candidata y en la rama de Rodrigo. No se corren más tiradas para esto.
+- **La regla de la sesión de calidad era demasiado estricta,** dice el usuario: pedía la media de cada límite dentro del recorrido del brazo sin límite, y a ef 160 ese recorrido mide 0.0002, dos respuestas de 10 000. El veredicto escrito arriba («no vale ninguno») es el de la regla como estaba; no se usa para decidir.
+- **La lectura que queda,** del usuario:
+  - cualquier límite cuesta menos de 0.001 de recall a ef 160 (−0.0004 con 32 y −0.0007 con 64, en las medias de tres tiradas);
+  - nada medible en las cargas a 0.95 ni a 0.99;
+  - 32 y 64 no se distinguen a 1M.
+- **El punto 5:** `TestExport_EmptyCollection` se queda como sospecha en `main-defects.md` (punto 6). No se arranca Docker.
+
+### La calidad del paso 1 de las ventanas: tres tiradas con 64, pre-registro (punto 3; escrito a las 16:28, antes de lanzar nada)
+
+**Qué corre:** tres corridas de dbpedia 1M × 1536d con la candidata con el paso 1 (`postingedge-mem-step1.test`, de `d9428c0114`, el binario de la medida de esta mañana), 8 llamadores, efConstruction 96, 64 fuentes al construir (su valor por defecto) y consultas sin límite. Es la invocación del brazo de 64 de la sesión de calidad, con el binario del paso 1 (`quality/run-arm.sh`). Etiquetas `q-db-step1-<tirada>`. Antes, una prueba en pequeño con la invocación exacta.
+
+**La regla, del usuario:** el paso 1 vale si sus cinco medias quedan dentro del recorrido del brazo de 64 de hoy:
+
+| | recorrido del brazo de 64 (`q-db-64-1` a `-3`) |
+|---|---|
+| recall a ef 20 | 0.9459 a 0.9506 |
+| recall a ef 40 | 0.9669 a 0.9701 |
+| recall a ef 160 | 0.9879 a 0.9893 |
+| cargas a 0.95 | 18.27 a 20.19 |
+| cargas a 0.99 | 76.49 a 81.33 |
+
+- **Si vale,** el paso 1 se queda en la candidata.
+- **Si no vale** (*mío*: la orden no lo dice), lo digo antes de tocar nada.
+
+**Lo que no es igual que en la sesión de calidad:** el brazo de referencia no se repite ni se intercala; es el de las 14:41 a 15:48, con la misma máquina y el binario sin el paso 1 (`00534c77e5`).
+
+**Lo que no entra en la regla** (*mío*): la corrida del paso 1 de esta mañana (`step1-db-step1`: 0.9473, 0.9693 y 0.9887 de recall, 19.98 cargas a 0.95 y 83.58 a 0.99) es una tirada más, hecha fuera de la sesión. La doy al lado, sin contarla en la media.
+
+**Lo que no vale de estas corridas: sus tiempos.** Mientras corren no se compila nada. Unos 7 minutos cada una; las horas las da el `run.log` de cada una.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
