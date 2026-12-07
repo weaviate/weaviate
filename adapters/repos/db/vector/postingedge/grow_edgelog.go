@@ -168,14 +168,19 @@ func (e edgeLogStepError) Error() string { return e.err.Error() }
 func (e edgeLogStepError) Unwrap() error { return e.err }
 
 // edgeLog is the log of the lists of an index that keeps one. Everything of
-// it changes with the lock of the index held for writing.
+// it changes with the lock of the index held for writing, but for the write
+// of a frame of a step whose record is written after the index is let go
+// (growIndex.deliver), which the writer makes with writeMu alone: file,
+// spare and failed, which nobody reads next to it but the writer.
 type edgeLog struct {
 	g *growIndex
 	// file is the segment the index appends to (growEdgeLogMeta.Segment).
 	file *os.File
 	// pending is the frame of the step that runs: room for its length and its
-	// checksum, and the changes so far. Empty between two steps.
+	// checksum, and the changes so far. Empty between two steps. spare is the
+	// buffer of the last frame written, for the next step to log into.
 	pending []byte
+	spare   []byte
 	// moving tells that a checkpoint is being written, or was and did not
 	// end: the list of a vector that changes posting is logged again.
 	moving bool
@@ -378,6 +383,19 @@ func edgeFrameSum(gen int, first bool, tail uint32, payload []byte) uint32 {
 // frame, and counts them in the meta: before the record of the step, which
 // carries that meta, is written. The caller holds the index for writing.
 func (g *growIndex) elogFlush() error {
+	var sealed growSealed
+	if err := g.elogSeal(&sealed); err != nil {
+		return err
+	}
+	return g.elogWrite(&sealed)
+}
+
+// elogSeal ends the frame of the changes of the step that ends and counts it
+// in the meta, where the record of the step says how long the log is: the
+// frame is handed to sealed, to be written at its place (elogWrite), nil for
+// none. The caller holds the index for writing.
+func (g *growIndex) elogSeal(sealed *growSealed) error {
+	sealed.frame, sealed.frameAt = nil, 0
 	l := g.elog
 	if l == nil {
 		return nil
@@ -394,15 +412,32 @@ func (g *growIndex) elogFlush() error {
 	sum := edgeFrameSum(state.Segment, state.Bytes == 0, state.Tail, payload)
 	binary.LittleEndian.PutUint32(l.pending, uint32(len(payload)))
 	binary.LittleEndian.PutUint32(l.pending[4:], sum)
-	if _, err := l.file.WriteAt(l.pending, state.Bytes); err != nil {
+	sealed.frame, sealed.frameAt = l.pending, state.Bytes
+	// The next step logs into the buffer of the frame before, which its
+	// write gave back.
+	l.pending, l.spare = l.spare[:0], nil
+	state.Bytes += int64(len(sealed.frame))
+	state.Tail = sum
+	l.stats.Frames++
+	l.stats.Bytes += int64(len(sealed.frame))
+	return nil
+}
+
+// elogWrite writes the frame elogSeal ended, if there is one, at its place in
+// the segment the index appends to. It runs before the record of its step is
+// written, with the index held or let go: the caller is the writer, and the
+// log does not change hands until it returns. A write that fails stops every
+// step after it (edgeLog.failed).
+func (g *growIndex) elogWrite(sealed *growSealed) error {
+	if sealed.frame == nil {
+		return nil
+	}
+	l := g.elog
+	if _, err := l.file.WriteAt(sealed.frame, sealed.frameAt); err != nil {
 		l.failed = errors.Wrap(err, "append to the log of the lists")
 		return l.failed
 	}
-	state.Bytes += int64(len(l.pending))
-	state.Tail = sum
-	l.stats.Frames++
-	l.stats.Bytes += int64(len(l.pending))
-	l.pending = l.pending[:0]
+	l.spare, sealed.frame = sealed.frame[:0], nil
 	l.died("after the log", 0)
 	return nil
 }

@@ -670,6 +670,18 @@ type growIndex struct {
 	// leaves it: what is there is always the vector the file holds.
 	splitPrefetch bool
 	prefetched    map[uint64][]float32
+	// lateDelivery and lateSplits are the two parts of the step 2 of the
+	// windows the index was opened with (growOpen), which apply where late
+	// says. lateHold tells that the write that runs is of the hold of a batch
+	// whose record is written after the index is let go: a posting that
+	// passes its threshold there is noted in splitNoted, for whoever applies
+	// the batch to split once it is delivered, and splitPending has every
+	// posting whose split is noted and not published yet, one at most a
+	// posting (grow_late.go). Only the writer reads and writes them.
+	lateDelivery, lateSplits bool
+	lateHold                 bool
+	splitNoted               []uint32
+	splitPending             map[uint32]struct{}
 	// vectorReads counts the exact vectors read from the file, and storeReadN
 	// and storeReadBytes the reads of the store of the index and their bytes,
 	// those of a step that it reads back from its journal aside, and those
@@ -1018,6 +1030,10 @@ type growOpen struct {
 	// read. Without it a split reads the vectors of its posting one after
 	// another with the index taken, as ever.
 	splitPrefetch bool
+	// lateDelivery has a batch of inserts of an index in memory laid out by
+	// posting deliver its writes after it lets the index go, and lateSplits
+	// split its postings after that (growIndex.late, Persistent.applyLate).
+	lateDelivery, lateSplits bool
 	// dropBuilt has the index keep no table in memory of when the edges of
 	// its vectors were built: only a refresh of the edges reads it. The file
 	// is written as ever, so that an index opened to refresh reads it whole.
@@ -1582,6 +1598,7 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	g := &growIndex{
 		dir: dir, logger: logger, provider: provider, l2: distancer.NewL2SquaredProvider(),
 		pendingBudget: opts.pendingBudget, budgetRows: opts.budgetRows, splitPrefetch: opts.splitPrefetch,
+		lateDelivery: opts.lateDelivery, lateSplits: opts.lateSplits,
 		elogWanted: opts.edgeLog, elogHold: opts.edgeLogHold, elogFloor: opts.edgeLogFloor, elogCrash: opts.edgeLogCrash,
 		fsync: opts.fsync,
 	}

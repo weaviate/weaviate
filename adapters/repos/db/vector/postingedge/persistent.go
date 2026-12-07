@@ -383,6 +383,26 @@ type PersistentConfig struct {
 	// read. With noSplitPrefetch a split reads them one after another with
 	// the index taken.
 	noSplitPrefetch bool
+	// The two parts of the step 2 of the windows (bench-report.md of
+	// feat/posting-edge-index, "El paso 2 de las ventanas: pre-registro"),
+	// on by default where they apply: in an index in memory laid out by
+	// posting, with its routing codes in memory and no healing
+	// (growIndex.late). Only the tests and the experiments turn one off.
+	//
+	// A batch of inserts writes its record to the journal, the log of its
+	// lists and its writes to the buckets after it lets the index go, and
+	// before its callers return (Persistent.applyLate): with the index held
+	// it changes what is in memory and stages the rest, in one hold. With
+	// noLateDelivery it writes them with the index held, in holds of
+	// applyChunk inserts, as before; noLateSplit is then on too.
+	//
+	// A posting that passes its threshold in such a batch stays whole and is
+	// split by whoever applied the batch once it is delivered: the 2-means
+	// computed with no lock held, and published in a hold of its own with a
+	// record of its own (Persistent.splitLate). With noLateSplit it splits in
+	// the hold of its batch, as before.
+	noLateDelivery bool
+	noLateSplit    bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what
@@ -849,6 +869,8 @@ func (p *Persistent) growOpen() growOpen {
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,
 		splitPrefetch: !p.cfg.noSplitPrefetch,
+		lateDelivery:  !p.cfg.noLateDelivery,
+		lateSplits:    !p.cfg.noLateDelivery && !p.cfg.noLateSplit,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,

@@ -289,6 +289,12 @@ type growJournal struct {
 	buf  []byte
 	// broken is set once a step panicked: no step runs after it (step).
 	broken error
+	// sealed tells that a step ended with the index held and its record is
+	// still to be written (stepSealed): it is written once the index is let
+	// go (deliver), and until then no other step runs and the journal is not
+	// emptied. sealedStep is that step's, used again by every one of them.
+	sealed     bool
+	sealedStep growSealed
 
 	// records and bytes count what was appended since the index was opened.
 	records, bytes int64
@@ -646,13 +652,34 @@ func (g *growIndex) hand(entry *growEntry) error {
 // told by its next write. Left counting itself open, the step would have
 // every later one run inside it, with nothing written to the journal or
 // handed to a bucket ever again, and nobody told.
-func (g *growIndex) step(write func() error) (err error) {
+func (g *growIndex) step(write func() error) error {
+	_, err := g.stepWith(write, false)
+	return err
+}
+
+// stepSealed is step for a write whose record is written after the index is
+// let go: it ends with the index still held as step does, but for the writes
+// to the journal, to the log of the lists and to the buckets, which wait in
+// what it returns (sealStep) for whoever let the index go to deliver them
+// (deliver). Everything the record says, its meta and how long the log of
+// the lists is with it, is fixed here. Inside another step it is part of it,
+// and returns nothing to deliver. The caller holds writeMu, and delivers
+// before any other step runs (growJournal.sealed). The index has a journal.
+func (g *growIndex) stepSealed(write func() error) (*growSealed, error) {
+	return g.stepWith(write, true)
+}
+
+// stepWith is step, and with sealed stepSealed.
+func (g *growIndex) stepWith(write func() error, sealed bool) (_ *growSealed, err error) {
 	j := g.journal
 	if j == nil {
-		return write()
+		return nil, write()
 	}
 	if j.broken != nil {
-		return j.broken
+		return nil, j.broken
+	}
+	if j.sealed {
+		return nil, errors.New("a write of the index started before the one before it was delivered to the journal")
 	}
 	if j.depth == 0 && !g.sharedWrite {
 		j.readBack = true
@@ -674,7 +701,7 @@ func (g *growIndex) step(write func() error) (err error) {
 	returned = true
 	j.depth--
 	if j.depth > 0 {
-		return err
+		return nil, err
 	}
 	if j.readBack {
 		j.readBack = false
@@ -682,31 +709,83 @@ func (g *growIndex) step(write func() error) (err error) {
 	if err != nil {
 		j.reset()
 		g.elogDiscard()
-		return err
+		return nil, err
 	}
-	return g.endStep()
+	if sealed {
+		return g.sealStep()
+	}
+	return nil, g.endStep()
+}
+
+// growSealed is a step that ended with the index held whose writes wait to be
+// delivered (stepSealed): the frame of the log of the lists, and where it
+// goes, nil for none; the meta of its record, and whether it has a record at
+// all. Its writes wait in the journal (growJournal.entries).
+type growSealed struct {
+	frame   []byte
+	frameAt int64
+	meta    []byte
+	record  bool
 }
 
 // endStep appends the writes of the step that ran to the journal and hands
 // them to their buckets and files.
 func (g *growIndex) endStep() error {
+	sealed, err := g.sealStep()
+	if err != nil {
+		return err
+	}
+	return g.deliver(sealed)
+}
+
+// sealStep ends the step that ran with the index held: what it changed of the
+// lists is a frame of their log, counted in the meta, and the meta of its
+// record is taken, the length of the log with it. Nothing is written: that is
+// deliver. The journal is sealed until it is.
+func (g *growIndex) sealStep() (*growSealed, error) {
 	j := g.journal
-	defer j.reset()
+	sealed := &j.sealedStep
+	sealed.meta, sealed.record = nil, false
 	// What the step changed of the lists in memory reaches their log first,
 	// and the meta of the record says how long the log is with it
 	// (grow_edgelog.go): a process that dies between the two leaves bytes the
 	// meta does not count.
-	if err := g.elogFlush(); err != nil {
-		return err
+	if err := g.elogSeal(sealed); err != nil {
+		j.reset()
+		return nil, err
 	}
 	meta, err := json.Marshal(g.meta)
 	if err != nil {
+		j.reset()
+		return nil, err
+	}
+	sealed.meta = meta
+	sealed.record = len(j.entries) > 0 || !bytes.Equal(meta, j.meta)
+	j.sealed = true
+	return sealed, nil
+}
+
+// deliver writes a step that sealStep ended: the frame of the log of the
+// lists, then the record, in one write, then every write of the step to its
+// bucket or its file, in that order, and empties the journal if it is past
+// its limit. It reads nothing the searches read and writes nothing they
+// read, so it runs with the index let go; the caller is the writer
+// (writeMu), and nothing else writes until it returns.
+func (g *growIndex) deliver(sealed *growSealed) error {
+	j := g.journal
+	defer func() {
+		if j.sealed {
+			j.sealed = false
+			j.reset()
+		}
+	}()
+	if err := g.elogWrite(sealed); err != nil {
 		return err
 	}
-	if len(j.entries) == 0 && bytes.Equal(meta, j.meta) {
+	if !sealed.record {
 		return nil
 	}
-	record := growRecord{meta: meta, entries: j.entries}
+	record := growRecord{meta: sealed.meta, entries: j.entries}
 	j.buf = record.encode(j.buf[:0])
 	if j.crash != nil {
 		j.crash("before its record", 0)
@@ -719,7 +798,7 @@ func (g *growIndex) endStep() error {
 	j.size += int64(len(j.buf))
 	j.records++
 	j.bytes += int64(len(j.buf))
-	j.meta = append(j.meta[:0], meta...)
+	j.meta = append(j.meta[:0], sealed.meta...)
 	if j.crash != nil {
 		j.crash("after its record", 0)
 	}
@@ -731,6 +810,8 @@ func (g *growIndex) endStep() error {
 			j.crash("after a write", i+1)
 		}
 	}
+	j.sealed = false
+	j.reset()
 	if j.size > growJournalLimit {
 		return g.sync()
 	}
@@ -745,8 +826,8 @@ func (g *growIndex) emptyJournal() error {
 	if j == nil || j.size == 0 {
 		return nil
 	}
-	if j.active() {
-		return errors.New("the journal cannot be emptied while a step runs")
+	if j.active() || j.sealed {
+		return errors.New("the journal cannot be emptied while a step runs or waits to be delivered")
 	}
 	if err := j.file.Truncate(0); err != nil {
 		return errors.Wrap(err, "empty the journal")
