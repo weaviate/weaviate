@@ -232,6 +232,17 @@ type growStats struct {
 	// InverseListReads counts the lists of neighbors the search of the
 	// insert had not left behind, read again from the store.
 	InverseListReads int `json:"inverseListReads"`
+	// Of the inserts whose search did not rescore (rescoreLimit 0):
+	// OwnSorted counts the own lists the exact distances put in another
+	// order than the estimates of the search, InverseExact the offers of
+	// inverse edges decided by the exact distance in place of the estimate,
+	// and InverseExactReads the vectors of neighbors read for those, where
+	// the own list had no edge to the neighbor and the insert had not read
+	// its vector. The refreshes of the edges count in them too, unlike in
+	// InverseChecks. All three stay 0 when the searches rescore.
+	OwnSorted         int    `json:"ownListsSorted"`
+	InverseExact      int    `json:"inverseExact"`
+	InverseExactReads growIO `json:"inverseExactReads"`
 
 	// The search of every insert for its edges.
 	SearchLoads    int    `json:"searchLoads"`
@@ -572,9 +583,12 @@ type growPlan struct {
 	// entry are the postings the centroid graph gave the vector, the first
 	// of them its posting.
 	entry []uint64
-	// neighbors and dists are what the search returned.
+	// neighbors and dists are what the search returned. estimated tells that
+	// the search did not rescore (rescoreLimit 0): dists are then the
+	// estimates of the codes, not the exact distances the lists keep.
 	neighbors []uint64
 	dists     []float32
+	estimated bool
 	// kept has the edges of the postings the search loaded, and keptAt
 	// where those of each posting are.
 	kept   []growKept
@@ -2415,6 +2429,7 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	if err != nil {
 		return errors.Wrapf(err, "search the neighbors of doc %d", docID)
 	}
+	plan.estimated = plan.searched.Rescored == 0
 	if err := g.planCodes(plan); err != nil {
 		return err
 	}
@@ -2481,6 +2496,14 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		}
 		edges, edgeDists = append(edges, uint32(u)), append(edgeDists, dist)
 	}
+	if plan.estimated {
+		// The search ranked the neighbors by the estimates of their codes:
+		// the list is laid nearest first by the exact distances it keeps, as
+		// every list of the index is, which whoever offers it an edge counts
+		// on (enterNeighbors). The list of a search that rescored comes in the
+		// order of those distances, and is left as it came.
+		g.sortOwn(edges, edgeDists)
+	}
 	member := growMemberValue(docID, scanCode)
 	if err := g.postings.SetAdd(diskKey(p, diskBlockMembers), [][]byte{member}); err != nil {
 		return errors.Wrapf(err, "write doc %d to posting %d", docID, p)
@@ -2546,7 +2569,8 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.stats.WriteTime += time.Since(clock)
 
 	clock = time.Now()
-	if err := g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists); err != nil {
+	err = g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists, plan.estimated, edges, edgeDists)
+	if err != nil {
 		return err
 	}
 	readsAfter, bytesAfter, err = g.counted()
@@ -2769,8 +2793,17 @@ func (g *growIndex) refresh(ctx context.Context, plan *growPlan) error {
 // that were stored with them. dists are the distances of the search from
 // the vector to its neighbors, and code the routing code of the vector, which
 // goes into the halo of every posting where it enters a list.
+//
+// A list is nearest first by the exact distances it keeps: its worst edge is
+// its last. When the search did not rescore (estimated), dists are the
+// estimates of the codes, and an offer is decided and placed by the exact
+// distance instead: the one the own list of the vector keeps for its edge to
+// the neighbor (ownEdges, ownDists; distances are symmetric), or, where it
+// has none, the one computed from the vector of the neighbor (exactTo). A
+// search that rescored returned the exact distances, and its offers are
+// decided by them as they always were.
 func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64, p uint32, neighbors []uint64,
-	dists []float32,
+	dists []float32, estimated bool, ownEdges []uint32, ownDists []float32,
 ) error {
 	var written []uint32
 	for i, u := range neighbors {
@@ -2800,23 +2833,31 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 		if len(edgeDists) != len(edges) {
 			return errors.Errorf("doc %d has %d edges and %d distances", u, len(edges), len(edgeDists))
 		}
-		if dists[i] >= edgeDists[len(edges)-1] {
+		dist := dists[i]
+		if estimated {
+			if dist, err = g.exactTo(u, vector, ownEdges, ownDists); err != nil {
+				return err
+			}
+		}
+		if dist >= edgeDists[len(edges)-1] {
 			continue
 		}
 		at := len(edges) - 1
-		for at > 0 && edgeDists[at-1] > dists[i] {
+		for at > 0 && edgeDists[at-1] > dist {
 			at--
 		}
-		// The distance that is stored for the new edge is the one the
-		// streaming index would compute for it later: from the neighbor to
-		// the vector.
-		from, err := g.vectorOfNeighbor(u)
-		if err != nil {
-			return err
-		}
-		exact, err := g.provider.SingleDist(from, vector)
-		if err != nil {
-			return err
+		exact := dist
+		if !estimated {
+			// The distance that is stored for the new edge is the one the
+			// streaming index would compute for it later: from the neighbor
+			// to the vector.
+			from, err := g.vectorOfNeighbor(u)
+			if err != nil {
+				return err
+			}
+			if exact, err = g.provider.SingleDist(from, vector); err != nil {
+				return err
+			}
 		}
 		updated := make([]uint32, 0, len(edges))
 		updated = append(append(append(updated, edges[:at]...), uint32(docID)), edges[at:len(edges)-1]...)
@@ -2852,6 +2893,47 @@ func (g *growIndex) enterNeighbors(docID uint64, vector []float32, code []uint64
 	}
 	g.stats.InversePostings += len(written)
 	return nil
+}
+
+// exactTo returns the exact distance between the vector of an insert and its
+// neighbor u, for an offer of an inverse edge whose search did not rescore:
+// the one the own list of the vector keeps for its edge to u, distances being
+// symmetric, or, where the list has no edge to u, the one computed from the
+// vector of u, which is read for it unless the insert read it already
+// (InverseExactReads). Every neighbor outside the posting of the vector is an
+// edge of its own list, and only those are offered an edge, so the vector is
+// read only if that ever stops being so.
+func (g *growIndex) exactTo(u uint64, vector []float32, ownEdges []uint32, ownDists []float32) (float32, error) {
+	g.stats.InverseExact++
+	if at := slices.Index(ownEdges, uint32(u)); at >= 0 {
+		return ownDists[at], nil
+	}
+	if _, read := g.captured[u]; !read {
+		g.stats.InverseExactReads.add(1, 4*g.meta.Dims)
+	}
+	from, err := g.vectorOfNeighbor(u)
+	if err != nil {
+		return 0, err
+	}
+	return g.provider.SingleDist(from, vector)
+}
+
+// sortOwn lays the own list of an insert whose search did not rescore nearest
+// first by its exact distances, in place, edges at the same distance in the
+// order the search gave them, and counts it in OwnSorted if that moved an
+// edge.
+func (g *growIndex) sortOwn(edges []uint32, dists []float32) {
+	moved := false
+	for i := 1; i < len(edges); i++ {
+		for j := i; j > 0 && dists[j-1] > dists[j]; j-- {
+			edges[j-1], edges[j] = edges[j], edges[j-1]
+			dists[j-1], dists[j] = dists[j], dists[j-1]
+			moved = true
+		}
+	}
+	if moved {
+		g.stats.OwnSorted++
+	}
 }
 
 // split parts posting p in two, as the streaming index does
