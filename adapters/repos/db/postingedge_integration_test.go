@@ -165,6 +165,38 @@ func postingEdgeTestShard(t *testing.T, repo *DB) *Shard {
 	return shard
 }
 
+// postingEdgeDrained waits, at most within, for the queues of the shards of
+// the class to be empty, as waitForIndexing does, and says whether they
+// were. It asks the scheduler of the node to look at the queues every time
+// it finds them not empty, where waitForIndexing waits for its next tick, a
+// second away: what reaches the index and how is the same, only sooner. A
+// queue that hands a refused chunk over again never empties.
+func postingEdgeDrained(t *testing.T, repo *DB, within time.Duration) bool {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(within)
+	for {
+		empty := true
+		require.NoError(t, repo.GetIndex(ctx, postingEdgeTestClass).ForEachShard(func(_ string, shard ShardLike) error {
+			return shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
+				if err := queue.Flush(); err != nil {
+					return err
+				}
+				empty = empty && queue.Size() == 0
+				return nil
+			})
+		}))
+		if empty {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		repo.scheduler.Schedule(ctx)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // The posting-edge index end to end, through a shard: a class is created
 // with it, objects are imported, their neighbors are found close to what
 // brute force finds, a part of them is deleted and no longer found, some are
@@ -239,7 +271,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 	indexed := func(t *testing.T, repo *DB) {
 		t.Helper()
 		if async {
-			waitForIndexing(t, repo, postingEdgeTestClass)
+			require.True(t, postingEdgeDrained(t, repo, 2*time.Minute), "the queue of the shard has been through")
 		}
 	}
 	defer func() {

@@ -93,24 +93,7 @@ func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
 	shard := postingEdgeTestShard(t, repo)
 	// drained waits, at most a while, for the queue of the shard to be empty:
 	// a queue that hands a refused chunk over again never is.
-	drained := func(within time.Duration) bool {
-		deadline := time.Now().Add(within)
-		for time.Now().Before(deadline) {
-			empty := true
-			require.NoError(t, shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
-				if err := queue.Flush(); err != nil {
-					return err
-				}
-				empty = empty && queue.Size() == 0
-				return nil
-			}))
-			if empty {
-				return true
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		return false
-	}
+	drained := func(within time.Duration) bool { return postingEdgeDrained(t, repo, within) }
 	search := func(query []float32) []strfmt.UUID {
 		res, err := repo.VectorSearch(ctx, dto.GetParams{
 			ClassName:  postingEdgeTestClass,
