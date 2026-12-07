@@ -13,6 +13,7 @@ package postingedge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,6 +171,64 @@ func (f *persistentFixture) giveVectors(from int, vectors [][]float32) {
 		f.vectors[from+i] = v
 		f.normalized[from+i] = distancer.Normalize(slices.Clone(v))
 	}
+}
+
+// farApart returns two of the given docs far from each other: the first, and
+// the one farthest from it.
+func (f *persistentFixture) farApart(docs []uint64) (a, b uint64) {
+	l2 := distancer.NewL2SquaredProvider()
+	a, b = docs[0], docs[0]
+	most := float32(-1)
+	for _, d := range docs[1:] {
+		if dist, err := l2.SingleDist(f.normalized[a], f.normalized[d]); err == nil && dist > most {
+			b, most = d, dist
+		}
+	}
+	return a, b
+}
+
+// nearerHalf reads, with the index held for reading, whether every doc of
+// the given ones that has a vector is in the nearer of the two halves, by
+// the distance a split places a member with (nearerMean) to the centroids as
+// the index holds them, the half of the lower id where both are as near. It
+// returns what it found wrong, empty for nothing.
+func (f *persistentFixture) nearerHalf(docs []uint64, halves map[uint32]int) string {
+	f.index.mu.RLock()
+	defer f.index.mu.RUnlock()
+	g := f.index.g
+	var ids []uint32
+	for q := range halves {
+		ids = append(ids, q)
+	}
+	slices.Sort(ids)
+	if len(ids) != 2 {
+		return fmt.Sprintf("%d halves", len(ids))
+	}
+	var means [2][]float32
+	for c, q := range ids {
+		mean, err := g.st.centroids.publishedVector(context.Background(), uint64(q))
+		if err != nil {
+			return fmt.Sprintf("the centroid of half %d: %v", q, err)
+		}
+		means[c] = mean
+	}
+	for _, d := range docs {
+		if !g.live[d] {
+			continue
+		}
+		_, vector, err := g.exact(d, nil, nil)
+		if err != nil {
+			return fmt.Sprintf("the vector of doc %d: %v", d, err)
+		}
+		side, err := nearerMean(g.l2, vector, means)
+		if err != nil {
+			return err.Error()
+		}
+		if q := g.st.side.postingOf[d]; q != ids[side] {
+			return fmt.Sprintf("doc %d is in half %d, and the centroid of half %d is the nearer", d, q, ids[side])
+		}
+	}
+	return ""
 }
 
 // splitCheck reads, with the index held for reading, whether every doc of
@@ -386,10 +445,12 @@ func TestPersistentLateSplitIsPublishedABatchLater(t *testing.T) {
 		// A member deleted in between.
 		deleted = whole.members[len(whole.members)/2]
 		require.NoError(t, f.index.Delete(deleted))
-		// And a batch in between, of vectors next to the mean of the posting,
-		// which come into it.
+		// And a batch in between, of vectors next to two members of the
+		// posting far from each other, half next to each, which come into it
+		// and do not fall on one side of its split by construction.
 		from := total - newcomers
-		f.giveVectors(from, near(f.meanOf(whole.members), newcomers, 31))
+		a, b := f.farApart(whole.members)
+		f.giveVectors(from, append(near(f.normalized[a], newcomers/2, 31), near(f.normalized[b], newcomers/2, 37)...))
 		require.NoError(t, f.index.AddBatch(persistentCtx(), sequentialIDs(newcomers, uint64(from)),
 			f.vectors[from:total]))
 		f.index.mu.RLock()
@@ -450,6 +511,19 @@ func TestPersistentLateSplitIsPublishedABatchLater(t *testing.T) {
 		require.False(t, f.postingState(q).retired, "half %d", q)
 		require.Equal(t, halves[q], len(f.postingState(q).members), "half %d holds the members of posting %d alone", q, p)
 	}
+	// Every member with a vector is in the half whose centroid, as the index
+	// holds it, is the nearer by the distance of the split (L2 squared; the
+	// first half where both are as near): the members the 2-means placed,
+	// and those that came since, which the publication placed. The members
+	// that came since are in both halves.
+	cameIn := map[uint32]int{}
+	for _, d := range came {
+		cameIn[viewAfter.posting[d]]++
+	}
+	require.Len(t, cameIn, 2, "the members that came since are in both halves: %v", cameIn)
+	if wrong := f.nearerHalf(members, halves); wrong != "" {
+		require.FailNow(t, "a member is not in the half of the nearer centroid", wrong)
+	}
 	require.False(t, f.index.ContainsDoc(deleted), "doc %d, deleted in between, does not come back", deleted)
 	require.Equal(t, viewBefore.edges, viewAfter.edges, "the lists do not change with the split")
 	require.Equal(t, viewBefore.dists, viewAfter.dists, "the distances do not change with the split")
@@ -506,51 +580,132 @@ func TestPersistentLateCallerThatReturnedHasItsRecord(t *testing.T) {
 	c.vectorsIntact(t, "opened from the copy taken when a caller returned")
 }
 
-// 4: a delivery that fails stops the index and fails the inserts of its
-// batch, those of every caller of it; opened again, nothing of them is there.
+// 4: a write of a batch that fails stops the index and fails the inserts of
+// the batch, those of every caller of it, in the late path and with the
+// index held (noLateDelivery): the record of the journal that cannot be
+// written, the frame of the log of the lists that cannot be written, and a
+// write to a file handed over after the record that fails. No later flush, nor
+// the shutdown, writes a meta or a record that counts what was not written:
+// the meta and the journal on disk count the log as it was before the batch.
+// Opened again, of the first two nothing of the batch is there, the lists and
+// the answers are those of before it, and its doc ids are given again; of the
+// third the record is in the journal, and the batch is there, whole.
 func TestPersistentLateDeliveryThatFailsStopsTheIndex(t *testing.T) {
 	t.Parallel()
-	ctx := persistentCtx()
-	const callers, each = 2, insertWindow
-	const first = persistentBase + 60
-	const total = first + callers*each
-	f := lateFixture(t, total, nil)
-	f.add(t, 0, first)
-	require.NoError(t, f.index.Flush())
+	type fault struct {
+		name string
+		// point is where the file is made read-only (growJournal.crash), and
+		// file which one; happened tells whether the batch is in the index
+		// that opens again.
+		point    string
+		file     func(g *growIndex) **os.File
+		happened bool
+	}
+	faults := []fault{
+		{
+			name: "the record of the journal", point: "before its record",
+			file: func(g *growIndex) **os.File { return &g.journal.file },
+		},
+		{
+			name: "the frame of the log of the lists", point: "after a vector",
+			file: func(g *growIndex) **os.File { return &g.elog.file },
+		},
+		{
+			name: "a write to a file after the record", point: "after its record", happened: true,
+			file: func(g *growIndex) **os.File { return &g.slots },
+		},
+	}
+	paths := []struct {
+		name   string
+		change func(cfg *PersistentConfig)
+	}{
+		{name: "late", change: nil},
+		{name: "held", change: func(cfg *PersistentConfig) { cfg.noLateDelivery = true }},
+	}
+	for _, path := range paths {
+		for _, tt := range faults {
+			t.Run(path.name+", "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := persistentCtx()
+				const callers, each = 2, insertWindow
+				const first = persistentBase + 60
+				const total = first + callers*each
+				f := lateFixture(t, total, path.change)
+				f.add(t, 0, first)
+				require.NoError(t, f.index.Flush())
+				before := f.healView(t)
+				beforeIDs, beforeDists := f.answersWithDists(t, 10)
+				g := f.index.g
+				f.index.mu.RLock()
+				logged := g.meta.EdgeLog.Bytes
+				target := tt.file(g)
+				require.NotNil(t, *target, "the file %s writes to", tt.name)
+				name := (*target).Name()
+				f.index.mu.RUnlock()
+				readOnly, err := os.Open(name)
+				require.NoError(t, err)
 
-	// In the window the journal can no longer be written to.
-	g := f.index.g
-	path := filepath.Join(g.dir, growJournalFile)
-	readOnly, err := os.Open(path)
-	require.NoError(t, err)
-	var writable *os.File
-	f.onCrash(func(point string, _ int) {
-		if point != lateLetGo || writable != nil {
-			return
+				var writable *os.File
+				f.onCrash(func(point string, _ int) {
+					if point != tt.point || writable != nil {
+						return
+					}
+					writable = *target
+					*target = readOnly
+				})
+				wait := f.lateCallers(t, first, callers, each, &atomic.Int32{})
+				errs := wait()
+				require.NotNil(t, writable, "the batch never reached %q", tt.point)
+				defer writable.Close()
+				for c, err := range errs {
+					require.Error(t, err, "caller %d, of the batch whose write failed", c)
+				}
+				require.ErrorContains(t, f.index.Add(ctx, uint64(total-1), f.vectors[0]), "posting-edge index stopped")
+				_, _, err = f.index.SearchByVector(ctx, f.queries[0], 10, nil)
+				require.ErrorContains(t, err, "posting-edge index stopped")
+
+				// A flush and the shutdown write nothing down of what failed.
+				require.NoError(t, f.index.Flush())
+				require.NoError(t, f.index.Shutdown(ctx))
+				require.NoError(t, f.store.Shutdown(ctx))
+				f.index, f.store = nil, nil
+				raw, err := os.ReadFile(filepath.Join(g.dir, diskMetaFile))
+				require.NoError(t, err)
+				var meta growMeta
+				require.NoError(t, json.Unmarshal(raw, &meta))
+				require.Equal(t, logged, meta.EdgeLog.Bytes, "the meta on disk counts the log as before the batch")
+				records, err := readGrowJournal(filepath.Join(g.dir, growJournalFile))
+				require.NoError(t, err)
+				counted := logged
+				for _, record := range records {
+					require.NoError(t, json.Unmarshal(record.meta, &meta))
+					counted = max(counted, meta.EdgeLog.Bytes)
+				}
+				if tt.happened {
+					require.Greater(t, counted, logged, "the record of the batch, with its frame, is in the journal")
+				} else {
+					require.Equal(t, logged, counted, "no record in the journal counts the frame of the batch")
+				}
+
+				f.open(t)
+				for id := range uint64(total) {
+					require.Equal(t, id < first || tt.happened, f.index.ContainsDoc(id), "doc %d", id)
+				}
+				f.covered(t, "opened after a write that failed")
+				f.vectorsIntact(t, "opened after a write that failed")
+				if tt.happened {
+					return
+				}
+				f.edgeLogSame(t, "opened after a write that failed", before, beforeIDs, beforeDists)
+				batch := sequentialIDs(callers*each, first)
+				require.NoError(t, f.index.AddBatch(ctx, batch, f.vectors[first:total]))
+				for _, id := range batch {
+					require.True(t, f.index.ContainsDoc(id), "doc %d, given again", id)
+				}
+				f.covered(t, "with the doc ids given again")
+			})
 		}
-		writable = g.journal.file
-		g.journal.file = readOnly
-	})
-	wait := f.lateCallers(t, first, callers, each, &atomic.Int32{})
-	errs := wait()
-	require.NotNil(t, writable, "the batch never reached the point where the index is released before its record")
-	defer writable.Close()
-	for c, err := range errs {
-		require.Error(t, err, "caller %d, of the batch whose delivery failed", c)
 	}
-	require.ErrorContains(t, f.index.Add(ctx, uint64(total-1), f.vectors[0]), "posting-edge index stopped")
-	_, _, err = f.index.SearchByVector(ctx, f.queries[0], 10, nil)
-	require.ErrorContains(t, err, "posting-edge index stopped")
-
-	require.NoError(t, f.index.Shutdown(ctx))
-	require.NoError(t, f.store.Shutdown(ctx))
-	f.index, f.store = nil, nil
-	f.open(t)
-	for id := range uint64(total) {
-		require.Equal(t, id < first, f.index.ContainsDoc(id), "doc %d", id)
-	}
-	f.covered(t, "opened after a delivery that failed")
-	f.vectorsIntact(t, "opened after a delivery that failed")
 }
 
 // 5: a checkpoint of the lists, a dump of them or a sync asked for in the
