@@ -5634,6 +5634,99 @@ Las tres cuelgan de `m2`: integración, y de ella backup y none-direct. En cada 
 - **Lo que falta en las tres:** reducir sus tests propios. Integración tarda 710.9 s con las opciones del CI (medidos con otras cosas corriendo); un subagente está reduciendo sus tests de filtros y de búsqueda plana, y lo que entregue irá como commits aparte, verificados, a integración y de ahí a las otras dos.
 - **No he mirado el CI de ninguna de las cuatro ramas tras estas subidas,** salvo la primera pasada de `m2`.
 
+### El CI tras las subidas: un fallo mío, los tests reducidos y las cuatro ramas otra vez (escrito a las 02:55 del 7)
+
+**Una mirada al CI de los tres PR** (none-direct no tiene), hacia las 01:55, sobre lo subido a las 23:50:
+
+| job que falla | `m2` (#14041) | integración (#14023) | backup (#14013) |
+|---|---|---|---|
+| tests unitarios de `adapters` | `TestGeneratedIDsFitInAFileName` | el mismo | el mismo, y el paquete de posting-edge cortado a los 10 minutos del job |
+| integración sin los paquetes vectoriales | `TestVectorIndexRebuilder_WritesDuringTheBuild` | el mismo | el mismo |
+| aceptación con licencia | `TestNamespaces_UpdateShardStatus` | pasa | pasa |
+| protolint | el límite de 20 000 líneas, ya sabido | igual | pasa |
+
+- **El paquete en el job unitario:** 499.0 s en `m2` y 547.7 s en integración, de 600 que da el job; en backup lo cortó.
+- **El paquete del shard en el job de integración:** 1 707 s en `m2`, 2 824 s en integración y 1 762 s en backup, de 3 000 que tiene; en `main`, 839 y 1 162 s.
+
+**1. `TestGeneratedIDsFitInAFileName` falla por un fallo de producto mío, que la fusión de `main` destapó y mi verificación no cubría.**
+- **Qué:** el grafo de los centroides tomaba por id `vectors_postingedge_centroids_` más el id del índice, y con él nombra el bucket de sus códigos (41 caracteres más el id) y, dentro del directorio del índice, su registro de commits (47 más el id). Un sistema de ficheros admite 255.
+- **A quién le pasaba,** por la cuenta de los nombres: a todo vector con nombre de más de 200 caracteres (el esquema admite 230). De 201 a 206 cabe el bucket y no el registro, que se crea al construir la base; desde 207 no cabe ninguno. Comprobado sólo con 220: el índice no se abre.
+- **Por qué salta ahora:** `main` trae un manifiesto de los vectores del shard que limita los ids que genera a lo que cabe con el nombre más largo de los otros índices (el de HFresh, 27 más el id), y un test de que todo nombre de todo índice cabe con ese id. El nuestro medía 269.
+- **Reproducido** antes de arreglarlo, con un test del paquete: un índice con ese id no se abre («file name too long» al quitar el bucket).
+- **Arreglo, subido** (`8e67bf56da` el test rojo, `239cae2d0d` el arreglo). El id del grafo de un vector con nombre pasa a ser el id del índice más `_pe_graph`, un carácter menos que el sufijo de HFresh. El del vector sin nombre, que es corto, se queda como estaba. La decisión del nombre es *mía*.
+- **Dos negativas nuevas al abrir**, cada una con su test, que falla sin ella:
+  - con un id demasiado largo el índice no se abre, dice qué nombre no cabe y no crea nada. Sin ella, con un id un carácter más largo de lo que cabe se abría sin error, porque el registro del grafo no se crea hasta construir la base; y con el nombre más largo del esquema fallaba a medias, con su directorio ya creado;
+  - si el directorio del grafo tiene el registro de un grafo con otro id, no se abre. Sin ella, un índice escrito con el nombre viejo se abría con el grafo vacío y todas las búsquedas vacías, sin error.
+- **No migro el nombre viejo** (*mío*): nada publicado lo tiene. Un índice escrito por las ramas de PR antes de este commit no se abre con ellas después, y lo dice. La rama de experimentos y la candidata siguen con el nombre viejo: no tienen `main` fusionado.
+- **Lo que el arreglo no da:** los nombres de 222 a 230 caracteres, que HNSW y flat sí admiten. Haría falta que el registro del grafo no llevara el id en su nombre.
+- **Mi hueco de verificación:** tras fusionar `main` corrí el paquete, los tests del shard con posting-edge y la compilación de todo, y no los tests unitarios de los paquetes nuevos de `main` que usan los nombres. El guion de verificación corre ahora también los del manifiesto, los de los nombres y los de la configuración.
+
+**2. El mismo fallo existe en `main` con HFresh, reproducido y sin arreglar** (escalado).
+- **Qué:** un shard con HFresh y un vector con nombre de 221 a 230 caracteres no arranca: «file name too long» al crear el registro de commits del grafo de sus centroides (265 caracteres con 230). Con 220 arranca; HNSW y flat arrancan con 230.
+- **Test rojo,** en una rama local sobre `main` sin subir: `local/hfresh-long-vector-name-red` (`0a36036b66`), en `pe-work/scratch/mainchk`.
+- **Para el usuario:** abrir o no un PR en borrador a `main` con él.
+
+**3. `TestVectorIndexRebuilder_WritesDuringTheBuild` es un test de `main` que también falla en `main`:** en 2 de las 5 últimas corridas de sus tests (4 de diciembre), con el mismo mensaje: la cola no se vacía en 30 s. En nuestras ramas ha fallado las 4 veces que ha corrido. Miro si nuestros tests del shard, que corren antes en el mismo paquete, lo empeoran; el resultado va en la nota siguiente.
+
+**4. `TestNamespaces_UpdateShardStatus`,** de aceptación en tres nodos: sólo falló en `m2`; integración y backup, con el mismo código de esa zona, pasan. No lo he investigado.
+
+#### Los tests reducidos de integración (punto 6)
+
+El subagente entregó 7 commits sólo de tests (`357b9dcadf` … `3f7ba9a137`): los de filtros y de búsqueda plana, más pequeños y en paralelo; los de vectores lejanos, justo por encima de los 1 000 vectores que necesita una lista; y en paralelo todos los que eran secuenciales sin motivo. Quedan secuenciales tres, cada uno con su razón escrita.
+
+| test | antes | ahora |
+|---|---|---|
+| `TestPersistentFilteredSearch` | 3 000 vectores, 206 s | 900, 22 s |
+| `TestPersistentFlatSearchTwins` | 3 000, 75 s | 700, 8.6 s |
+| `TestGrowFilteredSearchEqualsMemory` | 1 200 sobre 1 000, 58 s | 500 sobre 500, 7 s |
+| `TestGrowFlatSearch` | 1 200 sobre 1 000, 39 s | 400 sobre 400, 9 s |
+| `TestFarVectorsOutOfAFilter` | 265 s de CPU | 48 s de CPU |
+| `TestSearchLoadLimitIsOfItsIndex` | 74 s de CPU | 27 s de CPU |
+| `TestFarListOfABatch` | 64 s de CPU | 31 s de CPU |
+
+Los tiempos son del subagente, cada test solo con las opciones del CI; algunos «antes» son de una corrida que no estaba sola, y no dice cuáles.
+
+**Lo que comprobé yo antes de llevarlos:**
+- **El diff:** sólo toca tests.
+- **Nueve mutaciones,** corridas por mí en el árbol de integración, 3 veces cada una con `-race`: las nueve salen rojas las 3 veces. Son: el filtro fuera de la búsqueda del índice, el corte de la búsqueda plana ignorado, el filtro fuera de la búsqueda en disco, la marca de borrado ignorada en la plana, un posting cargado por cada vector permitido, el filtro fuera de la lista de lejanos, el umbral de lejano a la mitad, el límite de cargas del índice ignorado, y la lista de lejanos sin puntuar.
+- **No repetí** seis de las quince del subagente: las suyas propias de los tests de la lista tras una caída, junto a los volcados y rehecha en segundo plano, la del mínimo de vectores, la de la base del fixture y la del código único sin códigos en memoria.
+- **Las búsquedas con un solo trabajador,** que el subagente puso en estos tests: no pierden camino de código. La función que puntúa de nuevo es una para todas las búsquedas y no sabe de filtros; con varios trabajadores la siguen ejerciendo otros tests.
+- **El paquete solo con las opciones del CI:** **255.5 s** (de 02:13:28 a 02:17:54), cobertura 87.2 %. El subagente dio 273 ± 10. No hay cifra anterior sola: 710.9 s con otras cosas corriendo.
+- **El objetivo de 230 s no se cumple.** El paquete está limitado por CPU; `TestSearchFarFromEverything`, que viene de `m2`, es el 18 % de toda la CPU.
+
+**Una afirmación sin fijar, que el subagente encontró, y su test nuevo** (`e6789992e3`). El test de los lejanos decía que un vector lejano llegado antes de que el índice tenga 1 000 vectores se juzga cuando los tiene, y seguía verde sin la pasada que lo hace: todos sus postings se dividen antes, y una división juzga a sus miembros. El test nuevo mira el insert con el que el histograma empieza a decir, que no divide nada: rojo 3 de 3 sin la pasada, verde con ella. No es un fallo de producto.
+
+#### Backup y none-direct
+
+- **Backup:** sus 11 tests propios eran secuenciales sin motivo, unos 180 s en fila con `-race`. Ahora van en paralelo, y su test de lejanos crece hasta 1 100 vectores en vez de 1 300; sigue fallando sin la lista (2 de 2). Tres rondas de los 11 en paralelo con `-race`: pasan, en 36 s. El paquete solo con las opciones del CI: **328.8 s** (de 02:39:36 a 02:45:15), cobertura 87.0 %.
+- **None-direct:** un conflicto, en el fixture del test de filtros, que se queda con sus dos cortes y los tamaños nuevos; y un import que su parte del test necesita. Sin la lectura directa sus tests reducidos fallan. Sus dos tests propios de 3 000 vectores van ahora en paralelo, sin reducir.
+
+#### Las cuatro ramas, subidas
+
+| | `m2` (#14041) | integración (#14023) | backup (#14013) | none-direct |
+|---|---|---|---|---|
+| de dónde a dónde | `1e4048d7a9` → `239cae2d0d` | `60769bebe7` → `e6789992e3` | `e5ca18741e` → `664d663377` | `7cff2c8503` → `e6200922c1` |
+| los tests de todo el repositorio compilan, con cada etiqueta | sí | sí | sí | sí |
+| manifiesto, nombres y configuración | pasan | pasan | pasan | pasan |
+| el paquete con `-race`, con el interruptor del CI y sin él | 62.7 y 70.0 s | 126.4 y 126.7 s | 78.6 y 77.7 s | 135.8 y 154.0 s |
+| carreras | 0 | 0 | 0 | 0 |
+| los tests de integración del shard, con el interruptor | 172.3 s | 236.0 s | 182.6 s | 290.2 s |
+| los dos linters | limpios | limpios | limpios | limpios |
+| el job de integración del CI recoge posting-edge | no | no | no | no |
+
+Los tiempos de integración y none-direct son con tres verificaciones a la vez; los de `m2` y backup, con una. Valen como «pasa», no como medida.
+
+**El CI de `m2` tras esta subida** (una mirada, a las 02:52): los tests unitarios pasan, el paquete en **327.4 s**. Con casi los mismos tests había tardado 499.0 s en la corrida anterior: entre dos corridas el tiempo del CI ha variado un 50 %, así que de mis 255.5 y 328.8 s no sale cuánto tardarán integración y backup. Fallan tres jobs:
+- integración sin los paquetes vectoriales, por el test de `main` del punto 3;
+- aceptación del cliente de Go, grupo 2: `TestUsageWithDynamicIndex`, el tamaño en disco de un índice dinámico fuera de su margen. No falló en la corrida anterior de la misma rama ni en las otras dos. No lo he investigado;
+- protolint.
+
+Integración y backup estaban corriendo; no las he vuelto a mirar.
+
+**Riesgos que quedan en el CI:**
+- **El job unitario, 10 minutos por paquete.** Backup tarda en local 1.29 veces lo que integración, que en el CI tardó 547.7 s antes de reducir. Si backup vuelve a cortarse, lo siguiente es `TestSearchFarFromEverything`.
+- **El job de integración, 3 000 s por paquete.** Integración llegó a 2 824 s. Nuestros tests del shard con posting-edge suman 177 s en local con `-race` (52, 43, 36, 26, 13 y 7 s los seis), que con la cobertura de ese job son entre 900 y 1 250 s. No los he reducido.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
