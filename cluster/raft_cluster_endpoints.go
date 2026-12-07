@@ -15,7 +15,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sirupsen/logrus"
 
@@ -268,9 +267,9 @@ func (s *Raft) addReplacementReplicas(ctx context.Context, className, shardName 
 	return nil
 }
 
-// replicaCandidates returns the nodes eligible to hold a replica of className.
-// For a namespace-qualified class those are its namespace's home nodes, and it
-// returns an error while any of them is not a storage candidate.
+// replicaCandidates returns the storage candidates that may hold a replica of
+// className, most free disk first. For a namespace-qualified class those are
+// its namespace's home nodes, and an unknown namespace is an error.
 func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	storageCandidates := s.StorageCandidates()
 
@@ -283,12 +282,7 @@ func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("namespace %q not found", namespace)
 	}
-	if missing := ns.MissingHomeNodes(storageCandidates); len(missing) > 0 {
-		return nil, fmt.Errorf("home node(s) %s of namespace %q are not storage candidates; "+
-			"an administrator must replace them in the namespace's home_nodes",
-			strings.Join(missing, ", "), namespace)
-	}
-	return ns.HomeNodes, nil
+	return ns.PlacementNodes(storageCandidates, len(ns.HomeNodes)), nil
 }
 
 func (s *Raft) Stats() map[string]any {

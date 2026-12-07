@@ -33,11 +33,9 @@ func TestReplicaCandidates(t *testing.T) {
 	require.NoError(t, m.cfg.NamespacesController.Create(
 		cmd.Namespace{Name: "tenant-a", HomeNodes: []string{"node-3"}}, 1))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "home-gone", HomeNodes: []string{"node-9"}}, 2))
+		cmd.Namespace{Name: "pair", HomeNodes: []string{"node-3", "node-1"}}, 2))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "pair", HomeNodes: []string{"node-1", "node-3"}}, 3))
-	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "half-gone", HomeNodes: []string{"node-1", "node-9"}}, 4))
+		cmd.Namespace{Name: "half-gone", HomeNodes: []string{"node-1", "node-9"}}, 3))
 
 	r := NewRaft(mocks.NewMockNodeSelector("node-1", "node-2", "node-3"), m.store, nil)
 
@@ -63,21 +61,14 @@ func TestReplicaCandidates(t *testing.T) {
 			wantErr:   `namespace "ghost" not found`,
 		},
 		{
-			name:      "home node outside the cluster leaves no candidate",
-			className: "home-gone:Foo",
-			wantErr: `home node(s) node-9 of namespace "home-gone" are not storage candidates; ` +
-				`an administrator must replace them in the namespace's home_nodes`,
-		},
-		{
-			name:      "namespaced class may use every home node",
+			name:      "namespaced class may use every home node in storage-candidate order",
 			className: "pair:Foo",
 			want:      []string{"node-1", "node-3"},
 		},
 		{
-			name:      "one home node outside the cluster leaves no candidate",
+			name:      "a home node outside the cluster is skipped",
 			className: "half-gone:Foo",
-			wantErr: `home node(s) node-9 of namespace "half-gone" are not storage candidates; ` +
-				`an administrator must replace them in the namespace's home_nodes`,
+			want:      []string{"node-1"},
 		},
 	}
 
