@@ -81,7 +81,8 @@ func NewWithMaxLayer(maxLayer uint8) (*Connections, error) {
 
 // ValidateData returns an error when data has a layer that NewWithData drops
 // or misreads (a header or byte span past the end of the data, an unknown
-// scheme) or that panics when read (a count needing more bytes than are stored).
+// scheme), that panics when read (a count needing more bytes than are stored),
+// or whose bytes past its count would be read back after an insert.
 func ValidateData(data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -103,9 +104,10 @@ func ValidateData(data []byte) error {
 }
 
 // RepairData returns data whose layers can all be read, and an error naming
-// each layer it changed, or nil when data needed no change. A count past the
-// stored links keeps the stored links; an unknown scheme empties its layer; a
-// header or byte span past the end empties its layer and the ones after it.
+// each layer it changed, or nil when data needed no change. A count that does
+// not match the stored bytes keeps the whole links both cover; an unknown scheme
+// empties its layer; a header or byte span past the end empties its layer and
+// the ones after it.
 func RepairData(data []byte) ([]byte, error) {
 	if ValidateData(data) == nil {
 		return data, nil
@@ -136,9 +138,9 @@ func RepairData(data []byte) ([]byte, error) {
 			errs = append(errs, fmt.Errorf("layer %d of %d: %w: emptied it", i, layerCount, err))
 			out = appendLayer(out, 0, nil)
 		default:
-			stored := uint32(h.dataLen / h.width)
-			errs = append(errs, fmt.Errorf("layer %d of %d: %w: kept the %d stored", i, layerCount, err, stored))
-			out = appendLayer(out, packSchemeAndCount(unpackScheme(h.packed), stored), layerBytes)
+			kept := min(int(unpackCount(h.packed)), h.dataLen/h.width)
+			errs = append(errs, fmt.Errorf("layer %d of %d: %w: kept %d links", i, layerCount, err, kept))
+			out = appendLayer(out, packSchemeAndCount(unpackScheme(h.packed), uint32(kept)), layerBytes[:kept*h.width])
 		}
 	}
 	return out, errors.Join(errs...)
@@ -179,14 +181,15 @@ func readLayerHeader(data []byte, offset int) (layerHeader, error) {
 	return h, nil
 }
 
-// check reports a scheme or count the stored bytes cannot back. A count below
-// the stored links is valid: the count stops at 4095.
+// check reports a scheme or count that does not match the stored bytes. An
+// insert appends after all of them, so bytes past the count would be read back
+// as links; only a count stopped at 4095 may have more.
 func (h layerHeader) check() error {
 	if h.width == 0 {
 		return fmt.Errorf("unknown scheme %d", unpackScheme(h.packed))
 	}
 	count := int(unpackCount(h.packed))
-	if count*h.width > h.dataLen {
+	if count*h.width > h.dataLen || (count*h.width < h.dataLen && count < 4095) {
 		return fmt.Errorf("%d links need %d bytes, %d stored", count, count*h.width, h.dataLen)
 	}
 	return nil
