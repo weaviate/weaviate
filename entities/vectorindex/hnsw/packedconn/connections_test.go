@@ -1453,7 +1453,9 @@ func TestValidateData(t *testing.T) {
 		{name: "no data", data: nil},
 		{name: "no layers", data: []byte{0}},
 		{name: "written by Data", data: written.Data()},
-		{name: "count below the stored links", data: blob(layer{SCHEME_2BYTE, 2, 3})},
+		{name: "count below the stored links", data: blob(layer{SCHEME_2BYTE, 2, 3}), wantErr: "layer 0 of 1: 2 links need 4 bytes, 6 stored"},
+		{name: "count at the 4095 cap with more stored", data: blob(layer{SCHEME_2BYTE, 4095, 4100})},
+		{name: "partial link after the counted ones", data: append([]byte{1}, appendLayer(nil, uint16(SCHEME_2BYTE)|2<<4, make([]byte, 5))...), wantErr: "layer 0 of 1: 2 links need 4 bytes, 5 stored"},
 		{name: "count past layer 0's bytes", data: blob(layer{SCHEME_2BYTE, 3, 2}), wantErr: "layer 0 of 1: 3 links need 6 bytes, 4 stored"},
 		{name: "count past an upper layer's bytes", data: blob(layer{SCHEME_3BYTE, 2, 2}, layer{SCHEME_5BYTE, 4095, 1}), wantErr: "layer 1 of 2: 4095 links need 20475 bytes, 5 stored"},
 		{name: "3-byte layer", data: blob(layer{SCHEME_3BYTE, 2, 2})},
@@ -1573,6 +1575,10 @@ func TestRepairData(t *testing.T) {
 	}
 	written, err := NewWithElements([][]uint64{{1, 2, 3}, {}, {1 << 40}})
 	require.NoError(t, err)
+	capped := make([]uint64, 4100)
+	for i := range capped {
+		capped[i] = uint64(i + 10)
+	}
 
 	tests := []struct {
 		name     string
@@ -1585,13 +1591,13 @@ func TestRepairData(t *testing.T) {
 			name:     "count past layer 0's bytes",
 			data:     join(1, layer(SCHEME_2BYTE, 3, 1, 2)),
 			want:     [][]uint64{{1, 2}},
-			wantErrs: []string{"layer 0 of 1: 3 links need 6 bytes, 4 stored: kept the 2 stored"},
+			wantErrs: []string{"layer 0 of 1: 3 links need 6 bytes, 4 stored: kept 2 links"},
 		},
 		{
 			name:     "count past an upper layer's bytes",
 			data:     join(2, layer(SCHEME_2BYTE, 2, 5, 6), layer(SCHEME_5BYTE, 4095, 1<<33)),
 			want:     [][]uint64{{5, 6}, {1 << 33}},
-			wantErrs: []string{"layer 1 of 2: 4095 links need 20475 bytes, 5 stored: kept the 1 stored"},
+			wantErrs: []string{"layer 1 of 2: 4095 links need 20475 bytes, 5 stored: kept 1 links"},
 		},
 		{
 			name:     "unknown scheme",
@@ -1612,11 +1618,28 @@ func TestRepairData(t *testing.T) {
 			wantErrs: []string{"layer 0 of 2: 4 bytes stored, only 2 left in the data: emptied it and the layers after it"},
 		},
 		{
+			name:     "count past the bytes, with a partial link",
+			data:     join(1, appendLayer(nil, uint16(SCHEME_2BYTE)|3<<4, []byte{1, 0, 2, 0, 0xff})),
+			want:     [][]uint64{{1, 2}},
+			wantErrs: []string{"layer 0 of 1: 3 links need 6 bytes, 5 stored: kept 2 links"},
+		},
+		{
+			name:     "count below the stored links",
+			data:     join(1, layer(SCHEME_2BYTE, 1, 1, 2)),
+			want:     [][]uint64{{1}},
+			wantErrs: []string{"layer 0 of 1: 1 links need 2 bytes, 4 stored: kept 1 links"},
+		},
+		{
+			name: "count at the 4095 cap with more stored",
+			data: join(1, layer(SCHEME_2BYTE, 4095, capped...)),
+			want: [][]uint64{capped[:4095]},
+		},
+		{
 			name: "several layers",
 			data: join(3, layer(SCHEME_2BYTE, 4, 1), layer(SCHEME_2BYTE, 1, 2), appendLayer(nil, 9, nil)),
 			want: [][]uint64{{1}, {2}, nil},
 			wantErrs: []string{
-				"layer 0 of 3: 4 links need 8 bytes, 2 stored: kept the 1 stored",
+				"layer 0 of 3: 4 links need 8 bytes, 2 stored: kept 1 links",
 				"layer 2 of 3: unknown scheme 9: emptied it",
 			},
 		},
@@ -1650,6 +1673,16 @@ func TestRepairData(t *testing.T) {
 					c.InsertAtLayer(1<<45, layer)
 				}
 			})
+
+			// a link at the layer's own width is appended after the stored bytes
+			c = NewWithData(repaired)
+			for i, want := range tt.want {
+				if len(want) == 0 || len(want) >= 4095 {
+					continue
+				}
+				c.InsertAtLayer(3, uint8(i))
+				assert.Equal(t, append(append([]uint64{}, want...), 3), c.GetLayer(uint8(i)), "layer %d after an insert", i)
+			}
 		})
 	}
 }
