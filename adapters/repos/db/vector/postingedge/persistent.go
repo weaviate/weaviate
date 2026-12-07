@@ -95,7 +95,14 @@ type Persistent struct {
 	// it for writing: the writes of an insert, a delete, the build of the
 	// base, the teardown.
 	mu sync.RWMutex
-	uc ent.UserConfig
+	// deliverMu is held for writing by a batch that delivers after it lets
+	// the index go (persistent_late.go), from before it takes mu until its
+	// writes are delivered: for that while what is in memory is ahead of the
+	// journal. Whoever reads the index to write what it reads to the disk
+	// without writeMu, the dump of the lists to the rows (dumpRoundOf), holds
+	// it for reading, before mu. It is taken after writeMu.
+	deliverMu sync.RWMutex
+	uc        ent.UserConfig
 	// noCodes tells that the index keeps no code in memory (rq.cacheMode
 	// "none"): its postings carry their halo, which its searches read. It is
 	// what the index was opened with, and does not change.

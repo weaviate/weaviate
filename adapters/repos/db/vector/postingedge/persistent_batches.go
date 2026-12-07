@@ -64,8 +64,11 @@ type insertBatches struct {
 	// most.
 	planning, searching int
 	// applying tells that a batch is being applied, or waits for the plans
-	// that are being searched before it is.
-	applying bool
+	// that are being searched before it is. delivering tells that a batch
+	// that let the index go is being delivered (Persistent.applyLate): the
+	// entry is open, and the next batch gathers and is not applied until it
+	// is delivered.
+	applying, delivering bool
 	// ready has the plans searched and not applied yet, in the order they
 	// came.
 	ready []*batchEntry
@@ -127,6 +130,14 @@ type batchClocks struct {
 	plans atomic.Int64
 	// windows counts the windows searched, and batches the batches applied.
 	windows, batches int64
+	// applied counts the plans of the batches applied. held is how long they
+	// held the index for writing, in nanoseconds, and delivered how long the
+	// batches that delivered after letting it go took for that, in
+	// deliveries (persistent_late.go): the phase of applying has both, or the
+	// hold alone where the batches deliver late.
+	applied         int64
+	held, delivered atomic.Int64
+	deliveries      atomic.Int64
 }
 
 // tick adds what the callers that wait have waited since the last time to
@@ -186,6 +197,13 @@ type batchClockTotals struct {
 	PhaseNs [batchPhases]int64 `json:"phaseNs"`
 	Windows int64              `json:"windows"`
 	Batches int64              `json:"batches"`
+	// Plans is the plans applied, HeldNs how long their batches held the
+	// index for writing, and DeliverNs how long the batches that deliver
+	// after letting the index go took to deliver, Deliveries of them.
+	Plans      int64 `json:"plans"`
+	HeldNs     int64 `json:"heldNs"`
+	DeliverNs  int64 `json:"deliverNs"`
+	Deliveries int64 `json:"deliveries"`
 }
 
 // batchClockTotals returns what the clocks of the batches add up to so far,
@@ -203,6 +221,7 @@ func (p *Persistent) batchClockTotals() (batchClockTotals, bool) {
 	totals := batchClockTotals{
 		PlansNs: c.plans.Load(), EnterWaitNs: c.enterWait, AppliedWaitNs: c.appliedWait, PhaseNs: c.phaseTime,
 		Windows: c.windows, Batches: c.batches,
+		Plans: c.applied, HeldNs: c.held.Load(), DeliverNs: c.delivered.Load(), Deliveries: c.deliveries.Load(),
 	}
 	// The phase the batches are in, up to now.
 	totals.PhaseNs[c.phase] += int64(now.Sub(c.since))
@@ -384,10 +403,10 @@ func (b *insertBatches) waitApplied() {
 }
 
 // due tells whether the batch that gathers is applied now: it has its plans,
-// or no caller is left in a window, and no other batch is being applied. The
-// caller holds mu.
+// or no caller is left in a window, and no other batch is being applied or
+// delivered. The caller holds mu.
 func (b *insertBatches) due() bool {
-	return !b.applying && len(b.ready) > 0 && (len(b.ready) >= b.size || b.planning == 0)
+	return !b.applying && !b.delivering && len(b.ready) > 0 && (len(b.ready) >= b.size || b.planning == 0)
 }
 
 // applyIfDue applies the batch that gathers if it has its plans, or if no
@@ -413,16 +432,31 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 			b.onApply(batch)
 		}
 		b.mu.Unlock()
-		p.applyBatch(ctx, batch)
+		splits := p.applyBatchLetGo(ctx, batch, b.letGo)
 		b.mu.Lock()
 		for _, e := range batch {
 			e.done = true
 		}
 		b.applied++
 		b.largest = max(b.largest, len(batch))
-		b.applying = false
-		b.clocks.turn(batchGathers)
+		if c := b.clocks; c != nil {
+			c.applied += int64(len(batch))
+		}
+		if b.delivering {
+			// Delivered: the entry was opened when the index was let go.
+			b.delivering = false
+		} else {
+			b.applying = false
+			b.clocks.turn(batchGathers)
+		}
 		b.cond.Broadcast()
+		if len(splits) > 0 {
+			// Its inserts are told: the splits they noted are this caller's
+			// alone, with no lock held (persistent_late.go).
+			b.mu.Unlock()
+			p.splitLate(ctx, splits)
+			b.mu.Lock()
+		}
 	}
 }
 
@@ -460,15 +494,35 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 // before the index is taken, once for the whole batch, however many holds it
 // is applied in (prefetchSplits): a split, with the index taken, takes those
 // that are there and reads the others. What the batch writes is the same.
+//
+// In an index in memory laid out by posting the batch is applied in one hold
+// and delivered after it lets the index go, and the postings it takes past
+// their threshold are split after that (persistent_late.go).
 func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
+	p.splitLate(ctx, p.applyBatchLetGo(ctx, batch, nil))
+}
+
+// applyBatchLetGo is applyBatch, but for the splits it leaves to its caller
+// (splitLate): it returns the postings to split, none unless the batch
+// delivered late. letGo, if set, is called once the index is let go before a
+// batch that delivers late is delivered, and not otherwise.
+func (p *Persistent) applyBatchLetGo(ctx context.Context, batch []*batchEntry, letGo func()) []uint32 {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	if g := p.g; g != nil && g.late() {
+		return p.applyLate(applyCtx, g, batch, letGo)
+	}
 	ahead := p.prefetchSplits(batch)
 	if hook := p.batches.onPrefetch; hook != nil {
 		hook(ahead)
 	}
 	p.mu.Lock()
+	clocks := p.batches.clocks
+	var held time.Time
+	if clocks != nil {
+		held = time.Now()
+	}
 	g := p.g
 	g.takePrefetched(ahead)
 	chunk := p.cfg.applyChunk
@@ -502,8 +556,12 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 		case owes:
 			e := batch[at-1]
 			p.mu.Unlock()
+			clocks.addHeld(time.Since(held))
 			e.err = p.payInLine(applyCtx, e.id)
 			p.mu.Lock()
+			if clocks != nil {
+				held = time.Now()
+			}
 		case at < len(batch):
 			// The hold had its inserts (applyChunk). Letting the index go
 			// wakes every search that was waiting for it, and taking it again
@@ -514,7 +572,11 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	}
 	g.dropPrefetched()
 	p.mu.Unlock()
+	if clocks != nil {
+		clocks.addHeld(time.Since(held))
+	}
 	p.wakeIfDue()
+	return nil
 }
 
 // prefetchSplits reads, for a batch that is about to be applied, the exact

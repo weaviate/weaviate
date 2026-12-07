@@ -831,6 +831,11 @@ type growPlan struct {
 	// clears it, or until whoever let it in gives it back. growIndex.plan
 	// leaves it as it is.
 	admitted bool
+	// coded tells that the plan computed the routing and the scan code of its
+	// vector, routingCode and scanCode, as a plan of an index whose batches
+	// deliver late does (planCodesLate): its writes take them from here.
+	coded                 bool
+	routingCode, scanCode []uint64
 }
 
 func newGrowPlan() *growPlan {
@@ -2813,6 +2818,7 @@ func (g *growIndex) insert(ctx context.Context, docID uint64, vector []float32) 
 // at once as long as no insert is being applied.
 func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vector []float32) error {
 	plan.docID, plan.vector, plan.seq = docID, vector, g.seqNow()
+	plan.coded = false
 	plan.kept = plan.kept[:0]
 	clear(plan.keptAt)
 	clear(plan.captured)
@@ -2864,6 +2870,7 @@ func (g *growIndex) plan(ctx context.Context, plan *growPlan, docID uint64, vect
 	if err := g.planCodes(plan); err != nil {
 		return err
 	}
+	g.planCodesLate(plan)
 	plan.searchTime = time.Since(clock)
 	return nil
 }
@@ -2910,11 +2917,7 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	// the vector to its endpoint, which is what a later inverse edge
 	// compares against.
 	clock := time.Now()
-	routingCode := st.quantizer.Encode(vector)
-	scanCode := routingCode
-	if st.scanQuantizer != nil {
-		scanCode = st.scanQuantizer.Encode(vector)
-	}
+	routingCode, scanCode := g.codesOf(plan)
 	edges := make([]uint32, 0, len(neighbors))
 	edgeDists := make([]float32, 0, len(neighbors))
 	for _, u := range neighbors {

@@ -132,7 +132,7 @@ func (p *Persistent) SwitchToRows(ctx context.Context) (stats SwitchStats, err e
 
 	b := &p.batches
 	b.mu.Lock()
-	for b.applying || b.planning > 0 || len(b.ready) > 0 {
+	for b.applying || b.delivering || b.planning > 0 || len(b.ready) > 0 {
 		b.cond.Wait()
 	}
 	b.applying = true
@@ -317,6 +317,10 @@ func (p *Persistent) switchable() (*growIndex, error) {
 // is the index. The caller holds dumpMu.
 func (p *Persistent) dumpRoundOf(ctx context.Context, g *growIndex) (int64, int64, error) {
 	return g.dumpRound(ctx, func(fn func() error) error {
+		// Not while a batch that let the index go is being delivered: what it
+		// has in memory is not in the journal yet (persistent_late.go).
+		p.deliverMu.RLock()
+		defer p.deliverMu.RUnlock()
 		p.mu.RLock()
 		defer p.mu.RUnlock()
 		if p.dumpable() != g {
