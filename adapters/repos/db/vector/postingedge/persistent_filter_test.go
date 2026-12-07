@@ -263,6 +263,7 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 // the index; negative, never flat. Its default is 2 400; both filters here
 // allow fewer. An index with its codes in memory does not look at it.
 func TestPersistentNoneFlatCutoff(t *testing.T) {
+	t.Parallel()
 	const total = 3000
 	fixtures := map[string]*persistentFixture{}
 	for _, cacheMode := range cacheModes {
@@ -324,6 +325,7 @@ func TestPersistentNoneFlatCutoff(t *testing.T) {
 // direct read, and one of 2 400 by the index. With its codes in memory both
 // are flat, under the cutoff of 40 000.
 func TestPersistentNoneFlatCutoffDefault(t *testing.T) {
+	t.Parallel()
 	const total = 3000
 	first := func(n int) helpers.AllowList {
 		ids := make([]uint64, n)
@@ -342,6 +344,7 @@ func TestPersistentNoneFlatCutoffDefault(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.cacheMode, func(t *testing.T) {
+			t.Parallel()
 			f := newPersistentFixtureMode(t, total, tt.cacheMode, nil)
 			f.add(t, 0, total)
 			assert.Equal(t, tt.wantUnder, f.pathOf(t, under), "2 399 allowed")
