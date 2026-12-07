@@ -1254,9 +1254,9 @@ func TestPersistentBuckets(t *testing.T) {
 }
 
 // A base is the index only once its meta is written. Whatever a build left
-// before that is removed when the index opens, with the vectors it was
-// built from still kept aside; and what is still kept aside of a base that
-// was written whole is let go.
+// before that, under its mark (persistent_marks.go), is removed when the
+// index opens, with the vectors it was built from still kept aside; and what
+// is still kept aside of a base that was written whole is let go.
 func TestPersistentInterruptedBase(t *testing.T) {
 	t.Parallel()
 	const k = 10
@@ -1268,10 +1268,11 @@ func TestPersistentInterruptedBase(t *testing.T) {
 		before := f.answers(t, k)
 		f.close(t)
 
-		// What a build leaves when it stops before the meta: files of the
-		// index, a bucket of it with something in it, and its build
+		// What a build leaves when it stops before the meta: its mark, files
+		// of the index, a bucket of it with something in it, and its build
 		// directory.
 		dir := filepath.Join(f.root, helpers.PostingEdgeDirName(f.cfg.ID))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, buildMarkFile), nil, 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, diskMeanFile), []byte("half a mean"), 0o644))
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, diskGraphDir), 0o755))
 		require.NoError(t, os.MkdirAll(filepath.Join(f.root, helpers.PostingEdgeBuildDirName(f.cfg.ID), "x"), 0o755))

@@ -1084,6 +1084,10 @@ type growBlock struct {
 
 // growConfig is what an index that grows is written with.
 type growConfig struct {
+	// mark is the name of the one file the directory of an index that is
+	// written may hold already: the mark of whoever writes it, which tells
+	// that it is being written (persistent_marks.go). None if empty.
+	mark string
 	// keys is the doc ids the index has room for.
 	keys int
 	// neighbors is how many neighbors the search of an insert keeps, the
@@ -1156,7 +1160,7 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	if entries, err := os.ReadDir(dir); err != nil {
 		return err
-	} else if len(entries) > 0 {
+	} else if slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return entry.Name() != cfg.mark }) {
 		return errors.Errorf("%s is not empty", dir)
 	}
 	n, postings := store.vectors(), store.postings()

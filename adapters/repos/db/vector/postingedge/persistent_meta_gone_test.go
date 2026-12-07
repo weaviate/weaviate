@@ -22,19 +22,15 @@ import (
 
 // An index whose meta is gone, with everything else of it there and nothing
 // kept aside to build it from: it does not open, and nothing of it is
-// removed. Without a meta the index takes what there is for a base whose build
-// did not end, and removes it (discardBase): the build keeps its vectors aside
-// until the base is the index, so a base with no meta and nothing aside is not
-// one of those. The meta is never without its name once it had it, since it
-// is given it by a rename; the first one of an index is not synced before
-// what was kept aside is dropped, and a machine that goes down then may keep
-// neither.
+// removed. The meta is never without its name once it had it, since it is
+// given it by a rename; but someone or something may remove the file, and a
+// machine that goes down may keep less than was written.
 //
-// RED, pinned (6 December): the index opens empty, its directory and its
-// buckets removed, and says nothing. Not fixed: telling this from an index
-// whose drop did not end, which leaves the same on disk and must open as a new
-// one, needs a mark the drop does not leave yet. Escalated to the user in
-// bench-report.md of feat/posting-edge-index, «La durabilidad del meta».
+// Without a meta the index took what there was for a base whose build did not
+// end, and removed it: it opened empty, its directory and its buckets gone,
+// and said nothing. What tells the two apart now is the mark the build of a
+// base leaves until its first meta is on disk (persistent_marks.go): with no
+// mark, what is left of an index with no meta is not touched.
 func TestPersistentOpenWithItsMetaGoneRemovesNothing(t *testing.T) {
 	t.Parallel()
 	const k = 10

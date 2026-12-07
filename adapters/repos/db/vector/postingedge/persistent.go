@@ -665,6 +665,35 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		}
 	}
 	ctx := context.Background()
+	// An index whose drop did not end is dropped: what opens is a new one.
+	if dropping, err := p.hasMark(dropMarkFile); err != nil {
+		return nil, err
+	} else if dropping {
+		if err := p.removeAll(ctx); err != nil {
+			return nil, errors.Wrap(err, "end the drop of the index that did not end")
+		}
+	}
+	_, statErr := os.Stat(filepath.Join(p.dir, diskMetaFile))
+	building := false
+	if os.IsNotExist(statErr) {
+		// Without a meta, what there is of a base is of a build that did not
+		// end, which left its mark. With no mark it is an index that lost its
+		// meta: it is refused before anything of it is touched, the directory
+		// of the index and what a build left included.
+		var err error
+		if building, err = p.hasMark(buildMarkFile); err != nil {
+			return nil, err
+		}
+		if !building {
+			left, err := p.leftOfABase()
+			if err != nil {
+				return nil, err
+			}
+			if len(left) > 0 {
+				return nil, p.refuseWithoutMeta(left)
+			}
+		}
+	}
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return nil, errors.Wrap(err, "create the directory of the index")
 	}
@@ -673,9 +702,18 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.Wrap(err, "remove what a build left")
 	}
 
-	_, statErr := os.Stat(filepath.Join(p.dir, diskMetaFile))
 	switch {
 	case statErr == nil:
+		// The mark of a build that wrote its meta and died before it took
+		// the mark away: the meta reaches the disk before the vectors the
+		// base was built from are let go of (openLeftovers).
+		if marked, err := p.hasMark(buildMarkFile); err != nil {
+			return nil, err
+		} else if marked {
+			if err := p.baseBuilt(); err != nil {
+				return nil, err
+			}
+		}
 		if err := p.openGrown(ctx, nil); err != nil {
 			return nil, errors.Wrap(err, "open the index")
 		}
@@ -689,8 +727,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		// Without a meta there is no base: what there is of one is of a
 		// build that did not end, and the vectors it was built from are
 		// still kept aside.
-		if err := p.discardBase(ctx); err != nil {
-			return nil, err
+		if building {
+			if err := p.discardBase(ctx); err != nil {
+				return nil, err
+			}
 		}
 		if err := p.openStaging(ctx); err != nil {
 			return nil, err
@@ -823,33 +863,6 @@ func (p *Persistent) dropStaging(ctx context.Context) error {
 		return errors.Wrapf(err, "remove the bucket %s", name)
 	}
 	clear(p.staged)
-	return nil
-}
-
-// discardBase removes what there is of a base without a meta, in the
-// directory of the index and in the store: the buckets of the index, which
-// must not be open, with everything in them.
-func (p *Persistent) discardBase(ctx context.Context) error {
-	entries, err := os.ReadDir(p.dir)
-	if err != nil {
-		return errors.Wrap(err, "read the directory of the index")
-	}
-	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(p.dir, entry.Name())); err != nil {
-			return errors.Wrap(err, "remove what a build left")
-		}
-	}
-	for _, name := range helpers.PostingEdgeBucketNames(p.cfg.ID) {
-		if name == p.stagingName() {
-			continue
-		}
-		if err := shutdownBucket(ctx, p.store, name); err != nil {
-			return errors.Wrapf(err, "close the bucket %s", name)
-		}
-		if err := os.RemoveAll(filepath.Join(p.store.GetDir(), name)); err != nil {
-			return errors.Wrapf(err, "remove the bucket %s", name)
-		}
-	}
 	return nil
 }
 
@@ -1475,7 +1488,7 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 
 	cfg := growConfig{
 		keys: keysFor(slices.Max(ids)), neighbors: buildConfig.Edges, threshold: threshold, seed: p.cfg.Seed,
-		open: p.growOpen(),
+		open: p.growOpen(), mark: buildMarkFile,
 	}
 	var base *growBaseEdges
 	switch {
@@ -1496,11 +1509,24 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		// write keeps them up.
 		cfg.halo = p.noCodes
 	}
+	// From the mark to the first meta on disk, what there is of the base is
+	// of a build that did not end, for whoever opens the index.
+	if err := p.markBuild(); err != nil {
+		return err
+	}
 	if err := writeGrowIndex(ctx, p.logger, p.dir, st, cfg, p.provider, vectorOf); err != nil {
 		if discarded := p.discardBase(ctx); discarded != nil {
 			p.logger.Errorf("remove a base that was not written whole: %v", discarded)
 		}
 		return errors.Wrap(err, "write the base")
+	}
+	// The meta reaches the disk before the vectors the base was built from
+	// are let go of (reconcileStaged), with none of the locks of the index.
+	if err := p.baseBuilt(); err != nil {
+		if discarded := p.discardBase(ctx); discarded != nil {
+			p.logger.Errorf("remove a base whose meta did not reach the disk: %v", discarded)
+		}
+		return err
 	}
 	_ = p.baseHook("the base is written")
 
@@ -1940,7 +1966,9 @@ func (p *Persistent) Shutdown(ctx context.Context) error {
 	return p.teardown(ctx)
 }
 
-// Drop releases the index and removes its directory and its buckets.
+// Drop releases the index and removes its directory and its buckets, under
+// a mark that whoever opens the index after a drop that did not end goes on
+// from (persistent_marks.go).
 func (p *Persistent) Drop(ctx context.Context) error {
 	p.mu.RLock()
 	p.stopBrake()
@@ -1953,15 +1981,16 @@ func (p *Persistent) Drop(ctx context.Context) error {
 	if err := p.teardown(ctx); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(p.dir); err != nil {
-		return errors.Wrap(err, "remove the directory of the index")
+	// The mark first: a drop that does not end is ended by whoever opens the
+	// index, which without it would find an index with no meta, or one whose
+	// meta tells of buckets that are gone.
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return errors.Wrap(err, "mark the drop of the index")
 	}
-	for _, name := range helpers.PostingEdgeBucketNames(p.cfg.ID) {
-		if err := os.RemoveAll(filepath.Join(p.store.GetDir(), name)); err != nil {
-			return errors.Wrapf(err, "remove the bucket %s", name)
-		}
+	if err := p.putMark(dropMarkFile); err != nil {
+		return errors.Wrap(err, "mark the drop of the index")
 	}
-	return nil
+	return p.removeAll(ctx)
 }
 
 // teardown closes the index. The caller holds writeMu and mu.
