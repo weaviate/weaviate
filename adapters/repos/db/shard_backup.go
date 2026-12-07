@@ -198,7 +198,8 @@ func (s *Shard) structuralVectorOpInFlight() (busy bool, reason string) {
 // a staging directory, then immediately resumes compaction. This minimizes the
 // compaction pause to just the time needed for enumeration and hardlink creation
 // (typically 2-5s), rather than blocking for the entire upload duration.
-// shardStaging.Dir must not exist, and its parent must.
+// shardStaging.Dir must not exist, and its parent must. No vector index changes
+// meanwhile, and the indexes no record names are left out.
 func (s *Shard) CreateBackupSnapshot(ctx context.Context, sd *backup.ShardDescriptor, shardStaging backup.ShardStaging, gate reindexGate) (files []string, err error) {
 	err = s.vectorLifecycle.Snapshot(func(unused helpers.VectorIndexArtifacts) (err error) {
 		if err := s.haltForTransfer(ctx, false, gate); err != nil {

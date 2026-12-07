@@ -280,8 +280,8 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 			if u, ok := current.(upgradableIndexer); ok && u.UpgradeInProgress() {
 				return nil, errors.New("the source is being compressed")
 			}
-			// a snapshot copying the shard would see the source's files and
-			// a record naming the candidate; it ends sooner than the wait
+			// a snapshot copying the shard would pair the source's files with
+			// a record naming the candidate; waiting would hold searches back
 			err := r.lifecycle.tryChange(func() error {
 				return s.manifest.SwitchRebuild(r.name, r.rebuild)
 			})
