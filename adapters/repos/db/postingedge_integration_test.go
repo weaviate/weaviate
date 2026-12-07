@@ -15,6 +15,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -376,8 +377,16 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		require.NoError(t, index(t, repo).Settle(ctx))
 		meta := filepath.Join(postingEdgeTestShard(t, repo).path(),
 			helpers.PostingEdgeDirName(helpers.VectorIndexIDForTarget("")), "meta.json")
-		_, err := os.Stat(meta)
-		assert.NoError(t, err, "past %d objects the index has built its postings", base)
+		raw, err := os.ReadFile(meta)
+		require.NoError(t, err, "past %d objects the index has built its postings", base)
+		// The postings carry the codes their searches rank by, their halo,
+		// when and only when the class keeps no code in memory: what is
+		// searched above went the way the class asked for.
+		var written struct {
+			Halo bool `json:"halo"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &written))
+		assert.Equal(t, cacheMode == "none", written.Halo, "the postings carry their halo with rq.cacheMode %q", cacheMode)
 	})
 
 	t.Run("deleted, an object is not found", func(t *testing.T) {
