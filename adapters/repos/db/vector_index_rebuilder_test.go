@@ -217,7 +217,9 @@ func TestVectorIndexRebuilder_SameTypeSurvivesARestart(t *testing.T) {
 // Writes made while the rebuild runs, over a fill of several batches, all
 // reach the candidate: the scan or the replay carries each one.
 func TestVectorIndexRebuilder_WritesDuringTheBuild(t *testing.T) {
-	ctx := testCtx()
+	// the fill alone can take most of testCtx's 30s under the race detector
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
 	shard, _, _ := rebuildTestShard(t, ctx)
 	const stored = 2*vectorRebuildBatchSize + 100
 	for i := queuedObjectCount; i < stored; i++ {
