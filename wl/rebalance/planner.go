@@ -781,7 +781,7 @@ func (rp *RebalancePlanner) searchInput(plan replication.Plan, rows []types.Reba
 			continue
 		}
 		busy[shardKey{op.SourceShard.CollectionId, op.SourceShard.ShardId}] = struct{}{}
-		if op.TransferType == api.MOVE || op.TransferType == api.COPY {
+		if !status.ShouldCancel && (op.TransferType == api.MOVE || op.TransferType == api.COPY) {
 			transfers = append(transfers, op)
 		}
 	}
