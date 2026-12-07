@@ -196,9 +196,10 @@ func (d *deleteIndex) checkEdgeLists() error {
 }
 
 // substitute gives every edge of a live vector that leads to a deleted one
-// its substitute, at the end of the list, or takes it out and counts it among
-// those the vector has lost. The lists of the deleted vectors are left as
-// they are: they are where the substitutes come from.
+// its substitute, at the end of the list, or, with placed, at the place its
+// exact distance gives it, or takes it out and counts it among those the
+// vector has lost. The lists of the deleted vectors are left as they are:
+// they are where the substitutes come from.
 func (d *deleteIndex) substitute() error {
 	s, st := d.s, d.s.st
 	if d.lost == nil {
@@ -235,8 +236,16 @@ func (d *deleteIndex) substitute() error {
 					d.substitutes[docID] = append(d.substitutes[docID], subs...)
 				}
 			}
-			edges = append(edges, kept...)
-			edges = append(edges, subs...)
+			if d.placed && len(subs) > 0 {
+				placed, err := d.placeSubstitutes(docID, kept, subs)
+				if err != nil {
+					return err
+				}
+				edges = append(edges, placed...)
+			} else {
+				edges = append(edges, kept...)
+				edges = append(edges, subs...)
+			}
 			starts = append(starts, uint32(len(edges)))
 		}
 		l.edges, l.edgeStart = edges, starts
@@ -245,6 +254,34 @@ func (d *deleteIndex) substitute() error {
 		}
 	}
 	return nil
+}
+
+// placeSubstitutes returns the edges a live vector keeps with its substitutes
+// among them, each at the place its exact distance gives it, by the rule of
+// the cleanup of the index on disk (growClean.substitute, placeEdge). The
+// distances of the edges it keeps are computed again from the vectors, as
+// streamIndex.enterNeighbors computes them: they are the ones the index on
+// disk keeps for them.
+func (d *deleteIndex) placeSubstitutes(docID uint64, kept, subs []uint32) ([]uint32, error) {
+	s := d.s
+	from := s.vectorOf(docID)
+	list := slices.Clone(kept)
+	dists := make([]float32, len(kept))
+	for e, endpoint := range kept {
+		dist, err := s.ix.provider.SingleDist(from, s.vectorOf(uint64(endpoint)))
+		if err != nil {
+			return nil, err
+		}
+		dists[e] = dist
+	}
+	for _, sub := range subs {
+		dist, err := s.ix.provider.SingleDist(from, s.vectorOf(uint64(sub)))
+		if err != nil {
+			return nil, err
+		}
+		list, dists = placeEdge(list, dists, sub, dist)
+	}
+	return list, nil
 }
 
 // eliminateSubstituting is the second phase of the pass with the local
