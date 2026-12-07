@@ -6205,6 +6205,52 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 - **Salen en cuanto suba esta nota.** La hora exacta la da el `run.log` de cada una. Calculo de 7 a 10 minutos por corrida: unos 40 en total.
 - **Mientras corren** no se compila ni se cronometra nada más.
 
+### La medida del paso 1 a 1M: gana un 5.5 % y un 3.4 %, y por la regla escrita no cuadra (punto 5; de 12:55:35 a 13:29:38; escrito a las 13:31)
+
+**El mecanismo hace lo que debía y la velocidad sube lo calculado en dbpedia y menos en wiki-dpr. Por la regla tal como la pre-registré no cuadra, por dos cosas: la espera por lote queda por encima de mi rango en los dos conjuntos, y en dbpedia la calidad queda fuera de una banda.** No pre-registro el paso 2: queda a decisión del usuario.
+
+| 1M, 8 llamadores | dbpedia, candidata de hoy | dbpedia, paso 1 | wiki-dpr, candidata de hoy | wiki-dpr, paso 1 | lo calculado |
+|---|---|---|---|---|---|
+| corrida | `step1-db-base` | `step1-db-step1` | `step1-wd-base` | `step1-wd-step1` | |
+| inserts por segundo | 2 561.3 | 2 702.8 (**+5.5 %**) | 1 973.5 | 2 040.8 (**+3.4 %**) | +5 % y +6 % |
+| núcleos | 5.52 | 5.86 | 6.53 | 6.75 | 5.8 y 7.1 |
+| CPU por vector | 2.154 ms | 2.168 ms | 3.308 ms | 3.308 ms | igual |
+| planes por lote | 54.8 | 37.5 | 54.9 | 37.6 | 36–40 |
+| un lote: reuniendo | 10.48 ms | 8.19 ms | 15.73 ms | 13.10 ms | |
+| esperando a los planes en curso | 5.99 ms | **2.25 ms** | 8.38 ms | **2.75 ms** | 1.2–2 ms |
+| aplicando | 5.01 ms | 3.46 ms | 3.78 ms | 2.68 ms | |
+| reloj de un plan | 1.73 ms | 1.76 ms | 2.62 ms | 2.71 ms | |
+| llamador parado a la entrada, por plan | 935 µs | 869 µs | 837 µs | 757 µs | de 937 a unos 800 µs |
+| cargas a 0.95 (ef) | 18.84 (21) | 19.98 (23) | 21.54 (28) | 22.06 (29) | |
+| cargas a 0.99 (ef) | 85.05 (209) | 83.58 (202) | 67.07 (142) | 68.17 (144) | |
+| recall a ef 160 | 0.9876 | 0.9887 | 0.9906 | 0.9919 | |
+| respuestas fantasma, y distintas al reabrir | 0 y 0 | 0 y 0 | 0 y 0 | 0 y 0 | |
+
+**La regla, punto por punto:**
+
+| lo que pedía | dbpedia | wiki-dpr |
+|---|---|---|
+| planes por lote en 36–40 o menos | sí, 37.5 | sí, 37.6 |
+| espera por lote en 1.2–2 ms o menos | **no:** 2.25 ms | **no:** 2.75 ms |
+| inserts por segundo entre +2 y +10 % | sí, +5.5 % | sí, +3.4 % |
+| calidad | **no:** las cargas a 0.95, 19.98, pasan del tope de la banda, 19.70 | sí: cargas a 0.95 un 2.4 % más y a 0.99 un 1.6 % más, bajo el 5 % |
+| ningún defecto | sí | sí |
+| repetir el par si la diferencia es menor del 3 % | no toca | no toca: 3.4 % |
+
+**Lo que hay que saber para leerla:**
+
+- **La espera baja un 62 % y un 67 %,** pero no hasta donde calculé. Quien aplica espera al plan más largo de hasta siete en curso, y un plan dura hoy 1.8 ms en dbpedia y 2.7 ms en wiki-dpr: mi cálculo era con los planes de 32 fuentes, más cortos.
+- **En dbpedia las bandas no separan los brazos.** La referencia de la misma sesión queda fuera de dos de las tres (cargas a 0.99 de 85.05 con tope 84.73, recall a ef 160 de 0.9876 con mínimo 0.98787) y el paso 1 fuera de una. Es una tirada por brazo.
+- **Al mismo ef, el paso 1 pierde algo de recall con ef bajo en los dos conjuntos:** en dbpedia −0.0070 a ef 10, −0.0020 a ef 20, −0.0031 a ef 22, e igual desde ef 25 (±0.001); en wiki-dpr de −0.0008 a −0.0029 hasta ef 40, igual de ef 80 a ef 145, y +0.0013 a ef 160. Las cargas al mismo ef suben de un 0.1 a un 2.4 %. Con una tirada por brazo no sé si es del cambio o del sorteo: el signo coincide en los dos conjuntos, y el tamaño es el que separa dos tiradas del mismo código.
+- **Lo que queda de espera está en aplicar el lote.** Con el paso 1 los llamadores siguen parados a la entrada 599 s de llamador en dbpedia mientras se aplica, igual que antes (581 s); lo que bajó es lo parado mientras se espera a los planes (de 326 a 236 s). Eso es lo que atacaría el paso 2.
+- **La búsqueda se alarga un poco** al correr más a la vez: el reloj de un plan sube un 1.7 % en dbpedia y un 3.4 % en wiki-dpr, sin subir la CPU por vector.
+
+**Ruido:** el teclado no se tocó en las tres primeras corridas (inactividad mínima de 1 702 s). En la cuarta se tocó a las 13:29:06 y a las 13:29:36, con la carga ya asentada desde las 13:28:39: cae en las consultas del final, no en los inserts.
+
+**Lo que no es comparable:** estas cifras con las del día 6 (`cand-db-c8`: 2 980 inserts por segundo), que construía con 32 fuentes.
+
+**Datos:** `testdata/bench/memedges/step1-1m/`, con los guiones. Los de la importación por el servidor, en `testdata/bench/memedges/servercmp/`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

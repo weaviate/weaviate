@@ -1,0 +1,12 @@
+2026-12-07 12:44:55 cmp-node2: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/servercmp/weaviate-edgelog-node
+12:44  up 47 days,  1:59, 3 users, load averages: 3.01 6.35 10.81
+12:44:56.315 ready
+12:47:15.733 PE100k: 100000 in, 719 a second
+12:47:15.733 PE100k: rows [0, 100000) imported in 139.1 s
+server CPU (ps time, user+system) and RSS KB at the end of the import:   3:19.68 604928
+12:47:15.828 PE100k: 100000 objects
+12:47:16.434 PE100k: 100 queries, 1000 answers -> /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/servercmp/cmp-node2/answers.json
+{"action":"postingedge_mode","block_heal":false,"build_git_commit":"","build_go_version":"go1.27.0","build_image_tag":"","build_wv_version":"1.42.0-dev","class":"PE100k","dumps":false,"edge_log":true,"ef_construction":96,"id":"main","index_id":"main","insert_sources":64,"inserts_percent":5,"level":"info","mode":"ram_blocks","msg":"the posting-edge index opened in mode ram_blocks (log of its lists with checkpoints: true, dumps its lists to its rows: false), efConstruction 96, insert sources 64, query sources 0 (0: no limit)","query_sources":0,"seconds":60,"shard":"qAVonSUtblb4","target_vector":
+12:47  up 47 days,  2:01, 3 users, load averages: 3.08 5.27 9.70
+HID idle seconds, least and most: 1063 1198 
+2026-12-07 12:47:16 cmp-node2 done

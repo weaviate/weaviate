@@ -1,0 +1,12 @@
+2026-12-07 12:40:03 cmp-rs1: /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/rodrigo2/weaviate-ramswitch
+12:40  up 47 days,  1:54, 3 users, load averages: 9.42 10.69 13.62
+12:40:04.445 ready
+12:42:32.104 PE100k: 100000 in, 679 a second
+12:42:32.104 PE100k: rows [0, 100000) imported in 147.4 s
+server CPU (ps time, user+system) and RSS KB at the end of the import:   4:02.05 762768
+12:42:32.202 PE100k: 100000 objects
+12:42:32.824 PE100k: 100 queries, 1000 answers -> /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/servercmp/cmp-rs1/answers.json
+{"action":"postingedge_mode","block_heal":false,"build_git_commit":"","build_go_version":"go1.27.0","build_image_tag":"","build_wv_version":"1.42.0-dev","class":"PE100k","dumps":true,"ef_construction":96,"id":"main","index_id":"main","inserts_percent":5,"level":"info","mode":"ram_blocks","msg":"the posting-edge index opened in mode ram_blocks (dumps its lists: true), efConstruction 96","seconds":60,"shard":"V6hSr6KS65n1","target_vector":"","time":"2026-12-07T12:40:04+01:00"}
+12:42  up 47 days,  1:56, 3 users, load averages: 5.79 8.72 12.35
+HID idle seconds, least and most: 771 906 
+2026-12-07 12:42:32 cmp-rs1 done

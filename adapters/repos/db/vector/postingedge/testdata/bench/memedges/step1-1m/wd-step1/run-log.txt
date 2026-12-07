@@ -1,0 +1,10 @@
+built 2026-12-07 08:13:58 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+d9428c0114 postingedge: the window of an insert lets the index go plan by plan, and a batch waits for the plans being searched and not for their windows
+== 2026-12-07 13:20:34 step1-wd-step1: ram, n=1000000, profiles 1, cold 0, extra PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1, expected 2.0-3.5 h
+time 33955, test 33960 (grow)
+== 2026-12-07 13:29:34 step1-wd-step1 grow exit 0
+--- PASS: TestHeal1MGrow (538.84s)
+PASS
+index: 3.71 GB
+disk: the index at most 3.49 GiB (3.75 GB), 522 s into the run; the least free 84.78 GiB, 522 s in (88 GiB at the start)
+== 2026-12-07 13:29:38 step1-wd-step1 done

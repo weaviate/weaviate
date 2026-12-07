@@ -1,0 +1,10 @@
+built 2026-12-07 08:10:13 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step1base
+00534c77e5 postingedge: what names a checkpoint of the lists is on disk before the one before it is removed
+== 2026-12-07 13:10:39 step1-wd-base: ram, n=1000000, profiles 1, cold 0, extra PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1, expected 2.0-3.5 h
+time 29743, test 29748 (grow)
+== 2026-12-07 13:19:45 step1-wd-base grow exit 0
+--- PASS: TestHeal1MGrow (545.33s)
+PASS
+index: 3.71 GB
+disk: the index at most 3.46 GiB (3.71 GB), 541 s into the run; the least free 84.86 GiB, 541 s in (88 GiB at the start)
+== 2026-12-07 13:19:53 step1-wd-base done
