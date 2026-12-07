@@ -212,6 +212,7 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, errBoom)
 			case parentMissing:
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, nil)
+			case none, vectorCompute, mergeWrite:
 			}
 			for _, src := range []strfmt.UUID{r2vSrcA, r2vSrcB} {
 				repo.On("Object", readArgs(src)...).Return(
