@@ -1817,6 +1817,11 @@ type IndexConfig struct {
 	// (postingedge.PersistentConfig.QuerySources). The server sets it from
 	// POSTINGEDGE_QUERY_SOURCES; 0, the default, is no limit.
 	PostingEdgeQuerySources int
+	// PostingEdgeInsertSources is that limit in the search of an insert
+	// (postingedge.PersistentConfig.InsertSources): 0 is the default of the
+	// index, 64, and a negative number is no limit. The server sets it from
+	// POSTINGEDGE_INSERT_SOURCES, where no limit is written 0.
+	PostingEdgeInsertSources int
 
 	HNSWGeoIndexEF               int
 	VisitedListPoolMaxSize       int

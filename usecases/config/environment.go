@@ -71,6 +71,13 @@ const (
 	// is refused, and the server does not start.
 	DefaultPostingEdgeQuerySources = 0
 
+	// POSTINGEDGE_INSERT_SOURCES: the most members of a loaded posting whose
+	// edges the search of an insert of a posting-edge index follows. 64 by
+	// default; 0 is no limit, as in POSTINGEDGE_QUERY_SOURCES; a negative
+	// number or one that is not an integer is refused, and the server does
+	// not start.
+	DefaultPostingEdgeInsertSources = 64
+
 	DefaultRuntimeOverridesLoadInterval = 2 * time.Minute
 
 	DefaultDistributedTasksSchedulerTickInterval = time.Minute
@@ -753,6 +760,22 @@ func FromEnv(config *Config) error {
 		"POSTINGEDGE_QUERY_SOURCES",
 		func(val int) { config.PostingEdgeQuerySources = val },
 		DefaultPostingEdgeQuerySources,
+	); err != nil {
+		return err
+	}
+
+	if err := parseNonNegativeInt(
+		"POSTINGEDGE_INSERT_SOURCES",
+		func(val int) {
+			if val == 0 {
+				// No limit. The setting keeps it as a negative number: its
+				// zero is the default of the index, for whoever builds a
+				// config without the environment.
+				val = -1
+			}
+			config.PostingEdgeInsertSources = val
+		},
+		DefaultPostingEdgeInsertSources,
 	); err != nil {
 		return err
 	}

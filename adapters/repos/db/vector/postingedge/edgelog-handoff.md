@@ -19,7 +19,7 @@ here, and so is the block healing, off.
 | how the lists reach the disk | they are the rows | a dump of the changed postings to the store, every 5 % of inserts or 60 s | a log of every change, plus checkpoints |
 | after a SIGKILL | the rows index's own recovery (not run here) | vectors whose list changed since the last dump repaired with a search | lists read from the checkpoint and the log, nothing repaired |
 | efConstruction | 160 | 96 | 96 |
-| sources of the insert's search | all | all | at most 64 a posting |
+| sources of the insert's search | all | all | at most 64 a posting (`POSTINGEDGE_INSERT_SOURCES`) |
 | what the insert's plan reads | copies of every vector its rescore read | the same | only the exact vectors of the neighbors it chose |
 | switch to rows | no | debug endpoint | debug endpoint |
 | query sources setting | no | no | `POSTINGEDGE_QUERY_SOURCES`, off |
@@ -36,6 +36,7 @@ Each one fails startup when its value is invalid.
 | `POSTINGEDGE_BLOCK_HEAL` | `false` | `true` keeps the lists by doc id and heals them by blocks: no log, no dump, no switch. Not what this branch is for. It applies to indexes created with it on. An index that already has its lists on disk ignores it, with a warning, and opens as it was created (Known limits). |
 | `POSTINGEDGE_HEAL_WORKERS` | `8` | workers of the healing; unused while it is off |
 | `POSTINGEDGE_QUERY_SOURCES` | `0` (no limit) | at most this many members of a loaded posting have their edges followed by a query. A positive integer; negative or not an integer fails startup. |
+| `POSTINGEDGE_INSERT_SOURCES` | `64` | at most this many members of a loaded posting have their edges followed by the search of an insert: the M the index is built with. A positive integer; `0` is no limit; negative or not an integer fails startup. A setting of the node, not of the index: lists already built stay as they are, and an index opened with another value builds its next lists with that one. |
 | `POSTINGEDGE_DUMP_INSERTS_PERCENT`, `POSTINGEDGE_DUMP_SECONDS` | `5`, `60` | still parsed and checked; they change nothing here, since the index keeps the log instead of dumping |
 | `DEBUG_ENDPOINTS_ENABLED` | `false` | needed for the switch endpoint |
 
@@ -58,7 +59,7 @@ Each posting-edge index (each shard, each named vector) logs one Info line
 with `action=postingedge_mode` when it opens:
 
 ```
-the posting-edge index opened in mode ram_blocks (log of its lists with checkpoints: true, dumps its lists to its rows: false), efConstruction 96, insert sources 64, query sources 0 (0: no limit)
+the posting-edge index opened in mode ram_blocks (log of its lists with checkpoints: true, dumps its lists to its rows: false), efConstruction 96, insert sources 64, query sources 0 (0: no limit, in either)
 ```
 
 - **Fields:** `mode`, `edge_log`, `dumps`, `inserts_percent`, `seconds`,
@@ -391,8 +392,9 @@ With `-trimpath`, on 7 December 2026:
   and without: 0 races, every test passes.
 - `DISABLE_RECOVERY_ON_PANIC=true go test -tags integrationTest -race -run
   'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (311 s). Among them,
-  `TestPostingEdge_QuerySourcesOfTheNode`: the setting of the node reaches
-  the index of the shard.
+  `TestPostingEdge_QuerySourcesOfTheNode` and
+  `TestPostingEdge_InsertSourcesOfTheNode`: the two settings of the node
+  reach the index of the shard.
 - `usecases/config`, `entities/vectorindex/...`, `adapters/repos/db/helpers`
   and the debug handler tests, with `-race`: ok.
 - golangci-lint over the touched packages, with and without the integration

@@ -216,6 +216,37 @@ func TestPostingEdge_QuerySourcesOfTheNode(t *testing.T) {
 	}
 }
 
+// The limit of sources of the search of an insert a node sets
+// (POSTINGEDGE_INSERT_SOURCES, Config.PostingEdgeInsertSources) reaches the
+// index of every shard of a posting-edge class: the default of the index
+// where the node sets nothing, the one of the node otherwise, and none where
+// the node asks for none, which the index tells as 0.
+func TestPostingEdge_InsertSourcesOfTheNode(t *testing.T) {
+	for _, tt := range []struct{ node, index int }{
+		{node: 0, index: postingedge.DefaultInsertSources},
+		{node: 7, index: 7},
+		{node: -1, index: 0},
+	} {
+		t.Run(fmt.Sprintf("%d", tt.node), func(t *testing.T) {
+			class := postingEdgeTestClassOf(t, map[string]interface{}{"distance": "cosine"})
+			repo := openTestDatabase(t, t.TempDir(), singleShardState(), monitoring.GetMetrics(), func(config *Config) {
+				config.EnableLazyLoadShards = boolPtr(false)
+				config.PostingEdgeInsertSources = tt.node
+			}, nil, class)
+			defer func() { require.NoError(t, repo.Shutdown(context.Background())) }()
+			indexes := 0
+			require.NoError(t, postingEdgeTestShard(t, repo).ForEachVectorIndex(func(_ string, vectorIndex VectorIndex) error {
+				index, isPostingEdge := vectorIndex.(*postingedge.Persistent)
+				require.True(t, isPostingEdge, "the vector index of the class is a %T", vectorIndex)
+				require.Equal(t, tt.index, index.InsertSources())
+				indexes++
+				return nil
+			}))
+			require.Equal(t, 1, indexes)
+		})
+	}
+}
+
 // A class with no codes in memory cannot heal by blocks: its index opens
 // without the healing on a node that has it on, publishes no gauge of it, and
 // behaves as it does on a node that has it off.
