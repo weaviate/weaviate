@@ -49,16 +49,18 @@ func (p *Persistent) flatCutoff() int {
 
 // searchIndex is the search of an index with a base: the flat search of a
 // filter that allows fewer vectors than the cutoff, and otherwise the search
-// of the index, with the filter if there is one. The caller holds mu for
-// reading.
+// of the index, with the filter if there is one. askedEF is the ef the
+// request asks for, 0 for the one of the index (Index.searchEF): both
+// searches take it. The caller holds mu for reading.
 func (p *Persistent) searchIndex(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
-	stats *diskSearchStats,
+	askedEF int, stats *diskSearchStats,
 ) ([]uint64, []float32, error) {
 	if allow != nil && allow.Len() < p.flatCutoff() {
-		return p.g.flatSearch(ctx, vector, k, p.flatRescore(k, p.g.flatBits()), allow, stats)
+		return p.g.flatSearch(ctx, vector, k, p.flatRescore(k, p.g.flatBits(), askedEF), allow, stats)
 	}
 	search := p.g.searcher()
 	search.allow = allow
+	search.ef = askedEF
 	return search.run(ctx, vector, k, nil, stats)
 }
 
@@ -66,17 +68,18 @@ func (p *Persistent) searchIndex(ctx context.Context, vector []float32, k int, a
 // the width in bits of the code that ranks them there: with the automatic
 // limit, the rule of the rescore applied to that width, and at least four
 // times k; with a limit of its own, that limit and at least k. ef raises it,
-// so that the flat search too finds more as ef grows (integration-plan.md,
+// the one the request asks for or the one of the index (Index.searchEF), so
+// that the flat search too finds more as ef grows (integration-plan.md,
 // section 8, amendment 3). The code that ranks is the routing code, 512 bits
 // at 1 536 dimensions, where the rule gives 507: with the 64 it gives for the
 // full code, the routing code has a ceiling of recall of 0.9255 on dbpedia
 // (integration-plan.md, section 4).
-func (p *Persistent) flatRescore(k, bits int) int {
+func (p *Persistent) flatRescore(k, bits, askedEF int) int {
 	limit, perK := p.uc.RQ.RescoreLimit, 0
 	if limit == ent.RescoreLimitAuto {
 		limit, perK = autoRescoreLimit(bits), autoRescorePerK
 	}
-	return max(limit, k, perK*k, int(p.g.ix.ef.Load()))
+	return max(limit, k, perK*k, p.g.ix.searchEF(k, askedEF))
 }
 
 // routingBitsOf is the width of the code the postings are ranked by: the

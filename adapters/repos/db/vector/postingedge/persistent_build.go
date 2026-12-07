@@ -85,8 +85,10 @@ func (p *Persistent) bucketThere(name string) (bool, error) {
 // its directory, by name, and its buckets in the store but for the one of the
 // vectors kept aside, by name.
 func (p *Persistent) baseLeft() (files, buckets []string, err error) {
+	// A directory that is not there holds nothing: an index that is refused
+	// is not given one.
 	entries, err := os.ReadDir(p.dir)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, errors.Wrap(err, "read the directory of the index")
 	}
 	for _, entry := range entries {
@@ -349,6 +351,11 @@ func (p *Persistent) openWithoutMeta(ctx context.Context) error {
 			return errors.Errorf("a build of the base did not end, and the %d vectors it was built from are not "+
 				"kept aside: there is no bucket %s; nothing is removed", list.Sources, p.stagingName())
 		}
+	}
+	// Nothing is created before this: an index that is refused is left as it
+	// was found, its directory included.
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return errors.Wrap(err, "create the directory of the index")
 	}
 	if err := p.openStaging(ctx); err != nil {
 		return err

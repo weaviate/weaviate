@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -43,11 +44,13 @@ import (
 // vectors that came in the same parts of the chunk as the ones given again
 // were never indexed, and nothing said so but a log line.
 func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
+	// The objects given again, base to base+replayed, are past the base and
+	// among the first ones: the index holds them in its postings.
 	const (
 		dims     = 64
-		base     = 1000
-		first    = 1200
-		total    = 1600
+		base     = 400
+		first    = 520
+		total    = 700
 		replayed = 100
 		k        = 10
 	)
@@ -91,24 +94,7 @@ func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
 	shard := postingEdgeTestShard(t, repo)
 	// drained waits, at most a while, for the queue of the shard to be empty:
 	// a queue that hands a refused chunk over again never is.
-	drained := func(within time.Duration) bool {
-		deadline := time.Now().Add(within)
-		for time.Now().Before(deadline) {
-			empty := true
-			require.NoError(t, shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
-				if err := queue.Flush(); err != nil {
-					return err
-				}
-				empty = empty && queue.Size() == 0
-				return nil
-			}))
-			if empty {
-				return true
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		return false
-	}
+	drained := func(within time.Duration) bool { return postingEdgeDrained(t, repo, within) }
 	search := func(query []float32) []strfmt.UUID {
 		res, err := repo.VectorSearch(ctx, dto.GetParams{
 			ClassName:  postingEdgeTestClass,
@@ -124,6 +110,16 @@ func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
 
 	importRange(0, first)
 	require.True(t, drained(2*time.Minute), "the first objects are indexed")
+	// The base is built in the background, and the vectors that came
+	// meanwhile wait for the index to take them: the replay below is of
+	// vectors the index holds in its postings, not of vectors it still keeps
+	// aside, whenever the build ends. Without this the replay met one or the
+	// other by the luck of the machine.
+	require.NoError(t, shard.ForEachVectorIndex(func(_ string, vectorIndex VectorIndex) error {
+		index, isPostingEdge := vectorIndex.(*postingedge.Persistent)
+		require.True(t, isPostingEdge, "the vector index of the class is a %T", vectorIndex)
+		return index.Settle(ctx)
+	}))
 
 	// What the queue had of objects the index holds, handed over again, with
 	// the first of them under another vector: that of an object that comes
