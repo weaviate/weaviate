@@ -5752,6 +5752,151 @@ Integración y backup estaban corriendo; no las he vuelto a mirar.
 - **No depende de nuestros tests:** falla solo, sin que corra ninguno antes.
 - **Es de `main` y queda sin arreglar,** escalado: en el CI de `main` falla 2 de 5 veces y en nuestras ramas las 4 que ha corrido.
 
+### Órdenes del usuario (hacia las 06:10 del 7; anotadas a las 06:19, antes de compilar nada)
+
+> 1. Test rojo de HFresh: sin PR por ahora. Prepara una lista única de los defectos encontrados en main: HNSW (lápidas y punto de entrada), unión a RAFT, serie de métricas al borrar un shard, HFresh con nombres de vector largos y TestVectorIndexRebuilder_WritesDuringTheBuild. Para cada uno: qué falla, desde cuándo, impacto, rama con el test rojo y si hay arreglo. Yo decido a quién va cada uno.
+> 2. `_pe_graph`: vale.
+> 3. Índice sin meta: arréglalo. Una marca al empezar a construir y otra al empezar a borrar; si falta el meta y no hay marca, se niega a abrir con un error claro y no toca los ficheros. Commit propio sobre el test rojo, primero en la candidata y después en m2 y propagado.
+> 4. Ventanas: implementa solo el paso 1 en la candidata, con test de identidad. Mídelo a 1M en dbpedia y en wiki-dpr frente a la candidata de hoy. Si la ganancia cuadra con tu cálculo, pre-registra el paso 2 y espera mi visto bueno antes de escribirlo.
+> 5. `ef` por petición: respétalo, con su test. El tope de cargas de la búsqueda y el rescore automático tienen que usar ese ef. En m2 y propagado.
+> 6. Variantes grandes: se quedan con la etiqueta de lentos. Añade en el fichero cómo se lanzan.
+> 7. Puntos de control: la generación anterior se borra antes de que el diario que nombra la nueva esté en disco. Test rojo que simule la caída en ese punto, y arreglo. Tras la caída, el índice tiene que abrir sin reconstruir todas las listas.
+> 8. CI: reduce nuestros seis tests de posting-edge del shard, comprobando por mutación que siguen fallando sin su código.
+> 9. Rama nueva para Rodrigo desde la candidata: opción A, a), 64 al construir, efConstruction 96, los arreglos del giro y del meta y el nombre corto del grafo. El límite al consultar, como variable de entorno y apagado por omisión. Con su documento de entrega y la prueba por el servidor (importar 100 000, cambio a filas, reinicio y SIGKILL). Súbela sin PR y dime el commit. Sus dos ramas actuales no se tocan.
+>
+> Hoy uso la Mac: avísame antes de cada corrida cronometrada.
+
+**Cómo lo reparto** (*mío*):
+
+- **Tres subagentes, lanzados antes de las 06:19,** cada uno en su copia: los tests del shard (punto 8, sobre `m2`), el `ef` por petición (punto 5, sobre `m2`) y la lista de defectos de `main` (punto 1, sólo lectura). Lo que entreguen lo verifico yo antes de llevarlo a ninguna rama.
+- **Yo:** las marcas (punto 3), los puntos de control (punto 7), el paso 1 de las ventanas (punto 4) y la rama de Rodrigo (punto 9).
+- **Lo cronometrado va al final,** con todo lo demás compilado y parado, y con aviso antes de cada corrida: las cuatro de 1M del punto 4.
+
+### El índice sin meta: las marcas (punto 3; diseño escrito a las 06:19, antes de compilar)
+
+**Dos ficheros vacíos en el directorio del índice,** cada uno sincronizado con su directorio al crearlo:
+
+- **`base.building`:** se crea antes de que la construcción de la base escriba nada. Se quita cuando el primer meta está sincronizado, su fichero y su directorio. Los vectores apartados se sueltan después de eso, como hoy.
+- **`index.dropping`:** `Drop` la crea después de cerrar el índice y antes de borrar nada. Borra los buckets, luego lo que hay en el directorio y la marca lo último.
+
+**La apertura:**
+
+| lo que encuentra | lo que hace |
+|---|---|
+| la marca de borrado, con meta o sin él | acaba el borrado y abre como índice nuevo |
+| meta | abre el índice; una marca de construcción que quedara, la quita |
+| sin meta, con la marca de construcción | descarta la base a medias, la marca lo último, y sigue con los vectores apartados, como hoy |
+| sin meta, sin marcas, sin ficheros en su directorio ni buckets de base | índice nuevo, o uno que aún no ha construido su base |
+| sin meta, sin marcas, con ficheros o buckets de base | **se niega:** el error nombra el meta y lo que queda; no borra ni crea nada |
+
+**Decisiones mías, a revisar:**
+
+- **La comprobación va antes de tocar nada:** hoy la apertura crea el directorio y borra el de una construcción a medias antes de mirar el meta. Con la negativa, ni eso.
+- **El primer meta se sincroniza** con el índice suelto, antes de quitar la marca. Sin esa sincronización la marca no serviría: una caída podría dejar el índice sin meta y sin marca.
+- **Un índice a medio construir escrito por el código de antes no tiene marca** y se negará a abrir. Nada publicado lo tiene.
+- **El borrado sólo de ficheros que hace el shard** (shard frío, tenant inactivo) no pasa por `Drop` y no deja marca. Si se corta a medias y después se crea un vector con el mismo nombre, hoy el índice descarta los restos en silencio y con esto se niega. Lo miro al llevarlo a `m2`, donde los vectores con nombre tienen ya un id generado y no reutilizan nombres.
+
+### El índice sin meta: las marcas, hechas en la candidata y en `m2` (punto 3; escrito a las 07:02, con el paquete de la candidata aún corriendo por segunda vez)
+
+**Hecho como estaba diseñado arriba,** con dos cambios que salieron al escribirlo:
+
+- **Quien escribe la base acepta la marca en su directorio.** Exigía un directorio vacío y la marca tiene que estar antes.
+- **Al descartar una base se quita primero el meta, si lo hay,** y la marca lo último. Una base entera cuyo meta no llega a sincronizarse se descarta; si el proceso muriera a medias con el meta aún ahí, la apertura lo tomaría por el índice.
+
+**Dónde:**
+
+| rama | test rojo | arreglo | subida |
+|---|---|---|---|
+| candidata (`feat/posting-edge-edgelog`, local) | `43276f4a4f`, de ayer | `835894bc07` | no: la candidata no se sube |
+| `m2` (copia local `local/m2-assembled`) | `e3d9a1bad4` | `ef1964fdb0` | todavía no: va con el resto de `m2` |
+
+**El rojo de `m2`, corrido por primera vez** (ayer sólo estaba leído): con el meta borrado el índice abre con 0 de sus 460 vectores y de sus 23 ficheros no queda ninguno.
+
+**Los tests** (los mismos en las dos ramas):
+
+| test | qué fija |
+|---|---|
+| `TestPersistentOpenWithItsMetaGoneRemovesNothing` | el rojo de ayer: sin meta se niega, nombra el meta, no borra nada, y con su meta devuelto es el índice que era |
+| `TestPersistentBuildOfTheBaseUnderItsMark` | la marca está en disco antes de escribir nada de la base y sigue ahí hasta que el meta está sincronizado, con los vectores aún apartados; y lo que deja morir entre las dos: con meta y marca abre el índice, con marca y sin meta reconstruye la base, sin ninguna de las dos se niega; un descarte que falla a medias conserva la marca |
+| `TestPersistentRefusesWhatIsLeftOfAnIndexWithoutItsMeta` | cuatro clases de restos (los buckets sin el directorio, el directorio sin los buckets, un fichero, un bucket): se niega y no borra, cambia ni crea nada; sin restos, es un índice nuevo |
+| `TestPersistentDropThatDidNotEnd` | `Drop` deja la marca en disco antes de borrar nada; un borrado cortado en cinco puntos abre como índice nuevo, sin restos, y se llena y reabre como cualquiera |
+| `TestPersistentDropThatFailsLeavesItsMark` | un borrado que falla a medias conserva la marca, y la apertura siguiente lo acaba |
+
+**Nueve mutaciones mías,** en cada rama: ocho ponen en rojo algún test. La novena es equivalente (descartar sin marca ya no se alcanza: la negativa va antes). Una de las ocho pasaba en verde la primera vez: nada fijaba que la marca fuera lo último al descartar una base; añadí ese caso y ya falla.
+
+**Visto de paso, y está bien:** un índice con meta y sin sus buckets no abre: «the map holds 0 docs, the meta says 350 are live».
+
+**Lo que no cubre:**
+- **Una caída de la máquina en general.** La marca y el primer meta se sincronizan; el resto de la base no: los vectores, los buckets y el diario siguen como estaban.
+- **El borrado sólo de ficheros del shard.** En `m2` lo lleva el manifiesto de `main`: un vector con nombre tiene un id generado que no se reutiliza, y un candidato con restos en disco se rechaza. En la candidata, que no tiene el manifiesto, un borrado de ficheros cortado a medias seguido de un vector nuevo con el mismo nombre se negará a abrir.
+
+### Los puntos de control: el test rojo y el arreglo (punto 7; candidata; escrito a las 07:02)
+
+**El defecto, confirmado corriendo.** Tres tests, rojos los tres sin el arreglo (`fef6ea8e54`): tras la caída, los 600 vectores del índice se reparan con la búsqueda del insert.
+
+**Cómo simulan la caída.** Guardan lo que el disco tendría de cada fichero: su contenido cuando se sincronizó por última vez, o el de cuando empezó el punto de control si no se sincronizó. Del nombre del punto de control nuevo, si su directorio se sincronizó después de dárselo. Con eso montan el índice justo después del barrido y lo abren.
+
+| caso | sin el arreglo | con el arreglo |
+|---|---|---|
+| caída tras el barrido de un punto de control | rojo: 600 de 600 reparados | verde: abre del punto de control nuevo, ninguno reparado |
+| lo mismo, con 40 vectores entrando mientras se escribe | rojo | verde |
+| lo mismo, con un flush entre el punto de control y su barrido (dos variantes) | rojo (con el arreglo desactivado) | verde |
+| el proceso muere con las dos generaciones en disco, el índice reabre y barre, y la máquina cae | rojo | verde |
+
+**El arreglo** (`00534c77e5`). Antes de borrar nada, y sólo si hay algo que borrar, se sincronizan, en este orden: el diario, el meta, el tramo de registro al que escribe el índice y el directorio.
+
+- **En el punto de control:** sin escritores (ni flush) y **con el índice suelto:** las búsquedas siguen. Los inserts esperan cuatro sincronizaciones, una vez por punto de control.
+- **En la apertura:** lo mismo antes de su barrido, sólo si encuentra ficheros que borrar.
+- **Si algo no se puede sincronizar:** no se borra nada, el índice lo avisa y sigue, y el punto de control siguiente borra lo que quedó.
+
+**Decisión mía, a revisar:** de las dos salidas de ayer elegí sincronizar antes de barrer, y no conservar una generación más. No cuesta disco, y conservar una generación no arreglaba el caso del flush.
+
+**Diez mutaciones mías, las diez en rojo:** sin cada una de las cuatro sincronizaciones, sin ninguna, el barrido de la apertura sin sincronizar, barrer antes de sincronizar, sincronizar con el índice tomado, borrar aunque falle una sincronización, y el orden cambiado.
+
+**Lo que no arregla, y hay que tenerlo presente:** sólo protege los ficheros del registro de las listas. Nada del índice se sincroniza en cada escritura. Si la máquina cae en cualquier otro momento, el diario puede quedar por delante del registro de las listas o de los WAL del almacén, y el índice puede reconstruir listas o perder inserts recientes, como antes. No está medido cuánto tardan las cuatro sincronizaciones a 10M.
+
+### El `ef` por petición (punto 5; `m2`; escrito a las 07:02)
+
+**Hecho por un subagente y verificado por mí:** test rojo `4a6a391377`, cambio `0f5a3b7676`, en la copia local de `m2`.
+
+- **Qué es «pedido»:** como en HNSW de este árbol. Un `ef` mayor que 0 es el de la búsqueda, nunca por debajo de k; 0, negativo o sin parámetros dejan el del índice. La cota la pone la API antes de llegar a ningún índice (`HNSW_MAX_SEARCH_EF`, 10 000).
+- **Qué sigue ahora al `ef` de la petición:** el umbral de parada de la búsqueda, el tope de cargas (600 + 7 × ef) y la elección entre usar el pozo del rescore como montón de parada o no.
+- **Sin `ef` en la petición,** el código que corre es el de antes.
+
+**Lo que he comprobado yo:** el diff del producto, leído (39 líneas); los seis tests rojos en el commit de los tests y verdes en el del cambio (90 subtests); y una mutación mía en el único punto por el que pasa todo (`searchEF` ignora lo pedido): los seis en rojo. Las mutaciones del subagente (búsqueda, tope de cargas y pozo del rescore, en memoria y en disco, 3 de 3 cada una) no las he repetido.
+
+**Pendiente de tu decisión: el rescore automático no depende de `ef`.** Su límite es el mayor de 64 y 150 × (768 / bits)³, con tope 1 200, y al menos 4 × k: sólo lee el ancho del código y k. Lo que el `ef` de la petición cambia del rescore es qué candidatos reúne la búsqueda para él. HNSW sí tiene una regla con `ef`: rescora el menor de `ef` y lo que da su política. No he inventado una para posting-edge.
+
+**Sin tocar:** la descripción del parámetro en la API sigue diciendo «Ignored by other index types»; sale de los specs de OpenAPI.
+
+**No verificado:** de extremo a extremo por REST o gRPC contra un nodo. El shard pasa los parámetros al índice tal cual, y eso lo fijan dos tests de `main` para cualquier tipo de índice.
+
+### Las variantes grandes de los tests de lejanos (punto 6; `m2`; escrito a las 07:02)
+
+Se quedan con la etiqueta `integrationTestSlow`. El fichero ya decía cómo se lanzan; lo he puesto arriba, bajo un título propio, con la orden exacta y lo que tardan (`b42cfb1310`):
+
+```
+go test -count 1 -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
+```
+
+Corrida hoy con esa orden: pasan las dos, 12.4 s en total, con otros tests corriendo a la vez.
+
+### Los cinco defectos de `main`: la lista única (punto 1; escrito a las 07:02)
+
+**La lista entera está en `main-defects.md`,** al lado de este informe: para cada uno, qué falla, desde cuándo, impacto, rama con el test rojo y arreglo. La escribió un subagente sólo leyendo. Yo he comprobado contra git las etiquetas, las fechas y los commits de esta tabla, y he corrido otra vez los tests de los defectos 3 y 4.
+
+| defecto | desde | impacto | rama con el test rojo | arreglo |
+|---|---|---|---|---|
+| 1. HNSW: la limpieza de lápidas deja al antiguo punto de entrada con enlaces a nodos quitados, y una búsqueda puede devolver un id borrado | v1.24.2 (`53390dae33`) | en un shard normal, pasajero y sin efecto visible; si el vector se sigue sirviendo, resultados de menos o un id borrado | `fix/hnsw-cleanup-returns-removed-node`, local: 2 commits rojos y 3 de arreglo | sí, sin subir; el coste del segundo, en el camino caliente, sin medir |
+| 2. RAFT: la respuesta de un seguidor a un alta nunca lleva la dirección del líder por la red | v1.25.0 (`844fdfb37a`) | un nodo con estado que rearranca sin conocer a nadie por gossip no pasa a listo: disponibilidad | `local/cluster-join-leader`, local | sí, `dc1afa09a8`, sin subir |
+| 3. Métricas: `DeleteShard` deja la serie `vector_index_background_operations_count` | v1.35.0 (`026f818005`) | con HFresh, hasta cuatro series por shard borrado hasta reiniciar: sólo observabilidad | `fix/monitoring-delete-shard-background-ops-count`, subida, sin PR | sí, `a43365c671`, una línea; hoy rojo 3 de 3 y verde 3 de 3 |
+| 4. HFresh: un shard no arranca con un nombre de vector de 221 a 230 caracteres | v1.34.0 (`ed7e8da8d0`), por lectura | la colección se crea y su shard no carga | `local/hfresh-long-vector-name-red`, local; hoy rojo 2 de 2 | no |
+| 5. `TestVectorIndexRebuilder_WritesDuringTheBuild` falla con las opciones de su propio job | `0a85a4c721`, del 1 de diciembre; sólo `main` | sólo CI | ninguna: el test ya está en `main` | no |
+
+**Lo que el subagente no pudo verificar leyendo,** y sale sólo de este informe: los resultados de los tests de HNSW y de RAFT, los datos del log del CI de RAFT, y las corridas del defecto 5. En el fichero cada dato dice de dónde sale.
+
+**Dos correcciones que trae a lo escrito aquí antes:** la rama de HNSW tiene cinco commits y no cuatro, y la de las métricas sale del `main` del 3 de diciembre (`392a835566`), no del de hoy.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
