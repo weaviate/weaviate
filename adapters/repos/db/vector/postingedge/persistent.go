@@ -312,6 +312,9 @@ type PersistentConfig struct {
 	// with a base and vectors still aside. baseHook is called with the lock
 	// of the index held, and a search would wait for it.
 	drainHook func()
+	// fsync, in the tests, syncs a file or a directory in the place of
+	// diskio.Fsync, and tells which it was asked to (persistent_marks.go).
+	fsync func(path string) error
 	// testPoint, in the tests, is called inside the stretches that hold a
 	// lock of the index, with where it is (Persistent.at): a test panics
 	// there. Nil but in the tests.
@@ -405,14 +408,29 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	p.plans.New = func() any { return newGrowPlan() }
 	p.batches.init()
 	ctx := context.Background()
-	if err := os.MkdirAll(p.dir, 0o755); err != nil {
-		return nil, errors.Wrap(err, "create the directory of the index")
+	// An index whose drop did not end is dropped: what opens is a new one.
+	if dropping, err := p.hasMark(dropMarkFile); err != nil {
+		return nil, err
+	} else if dropping {
+		if err := p.removeAll(ctx); err != nil {
+			return nil, errors.Wrap(err, "end the drop of the index that did not end")
+		}
 	}
 	_, statErr := os.Stat(filepath.Join(p.dir, diskMetaFile))
 	switch {
 	case statErr == nil:
 		// The meta is written last: the base is whole, and what a build of it
-		// left is its scratch.
+		// left is its scratch. If its list is still there the build died
+		// after it wrote the meta, and may not have handed it to the disk:
+		// it is synced before the list goes and before the vectors the base
+		// was built from are let go of (openLeftovers).
+		if listed, err := p.buildListThere(); err != nil {
+			return nil, err
+		} else if listed {
+			if err := p.syncFirstMeta(); err != nil {
+				return nil, err
+			}
+		}
 		if err := p.removeBuildDir("the base it wrote is whole: the index has its meta"); err != nil {
 			return nil, err
 		}
@@ -1123,9 +1141,10 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 	if err != nil {
 		return err
 	}
-	if err := writeGrowIndex(ctx, p.logger, p.dir, st, cfg, p.provider, vectorOf); err != nil {
-		// While a base is built, a vector of it that is deleted leaves a
-		// mark in its place: every one of them is kept aside, or marked.
+	// unwrite removes what the build wrote, by its list. While a base is
+	// built, a vector of it that is deleted leaves a mark in its place: every
+	// one of them is kept aside, or marked.
+	unwrite := func(why string) {
 		kept := func(id uint64) bool {
 			p.mu.RLock()
 			defer p.mu.RUnlock()
@@ -1133,12 +1152,24 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 			_, gone := p.gone[id]
 			return staged || gone
 		}
-		why := "the build failed: " + err.Error()
 		if cleaned := p.cleanBuild(context.WithoutCancel(ctx), list, kept, why); cleaned != nil {
 			keepMark = true
 			p.logger.Errorf("a build of the base failed, and what it wrote is still on disk: %v", cleaned)
 		}
+	}
+	if err := writeGrowIndex(ctx, p.logger, p.dir, st, cfg, p.provider, vectorOf); err != nil {
+		unwrite("the build failed: " + err.Error())
 		return errors.Wrap(err, "write the base")
+	}
+	// The meta reaches the disk, its file and the directory that names it,
+	// before the list of the build goes and before the vectors the base was
+	// built from are let go of (reconcileStaged), with none of the locks of
+	// the index: a machine that went down after either would be left with a
+	// base and no meta, which does not open. A base whose meta cannot be
+	// synced was not written.
+	if err := p.syncFirstMeta(); err != nil {
+		unwrite("the meta of the base could not be synced: " + err.Error())
+		return err
 	}
 	_ = p.baseHook("the base is written")
 
@@ -1293,7 +1324,18 @@ func (p *Persistent) mark(ids []uint64) (int, error) {
 // An index without vectors returns none.
 func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
-	_ *searchparams.VectorIndexParams,
+	params *searchparams.VectorIndexParams,
+) ([]uint64, []float32, error) {
+	return p.search(ctx, vector, k, allow, params, nil)
+}
+
+// search is SearchByVector, with the stats of the search of the index when
+// they are asked for: a search of the vectors kept aside leaves them as they
+// are. Of the parameters of the request the index reads the ef alone
+// (Index.searchEF); the search of the vectors kept aside is exact and has
+// none.
+func (p *Persistent) search(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
+	params *searchparams.VectorIndexParams, stats *diskSearchStats,
 ) ([]uint64, []float32, error) {
 	if k < 1 {
 		return nil, nil, errors.Errorf("k must be positive, got %d", k)
@@ -1313,7 +1355,7 @@ func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int
 		return nil, nil, nil
 	}
 	if p.g != nil {
-		ids, dists, err := p.searchIndex(ctx, vector, k, allow, nil)
+		ids, dists, err := p.searchIndex(ctx, vector, k, allow, params.EFOrZero(), stats)
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}
@@ -1590,7 +1632,9 @@ func (p *Persistent) Shutdown(ctx context.Context) error {
 	return p.teardown(ctx)
 }
 
-// Drop releases the index and removes its directory and its buckets.
+// Drop releases the index and removes its directory and its buckets, under
+// a mark that whoever opens the index after a drop that did not end goes on
+// from (persistent_marks.go).
 func (p *Persistent) Drop(ctx context.Context) error {
 	p.stopMaintenance()
 	p.writeMu.Lock()
@@ -1600,21 +1644,16 @@ func (p *Persistent) Drop(ctx context.Context) error {
 	if err := p.teardown(ctx); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(p.dir); err != nil {
-		return errors.Wrap(err, "remove the directory of the index")
+	// The mark first: a drop that does not end is ended by whoever opens the
+	// index, which without it would find an index with no meta, or one whose
+	// meta tells of buckets that are gone.
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		return errors.Wrap(err, "mark the drop of the index")
 	}
-	// The directory of a build of the base is of the index too: a build that
-	// failed and could not remove what it wrote leaves it with its list.
-	if err := os.RemoveAll(p.buildDir); err != nil {
-		return errors.Wrap(err, "remove the directory of a build of the base")
+	if err := p.putMark(dropMarkFile); err != nil {
+		return errors.Wrap(err, "mark the drop of the index")
 	}
-	// The bucket of the codes of the centroid graph is of the index too.
-	for _, name := range append(p.baseBucketNames(), p.stagingName(), helpers.PostingEdgeCentroidCodesBucketName(p.cfg.ID)) {
-		if err := os.RemoveAll(filepath.Join(p.store.GetDir(), name)); err != nil {
-			return errors.Wrapf(err, "remove the bucket %s", name)
-		}
-	}
-	return nil
+	return p.removeAll(ctx)
 }
 
 // teardown closes the index. The caller holds writeMu and mu.
