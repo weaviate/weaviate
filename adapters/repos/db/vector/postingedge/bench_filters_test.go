@@ -1296,7 +1296,7 @@ func (ix *filteredIndex) searcher(path string, cutoff int, queries [][]float32, 
 			ix.p.mu.RLock()
 			defer ix.p.mu.RUnlock()
 			var stats diskSearchStats
-			ids, _, err := ix.p.searchIndex(ctx, queries[q], k, allow, &stats)
+			ids, _, err := ix.p.searchIndex(ctx, queries[q], k, allow, 0, &stats)
 			return ids, stats, err
 		},
 		close: ix.shut,
