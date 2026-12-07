@@ -14,6 +14,7 @@ package objects
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -71,6 +72,9 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 	stored := []float32{1, 2, 3}
 	computed := []float32{3, 5, 7}
 	errBoom := errors.New("boom")
+	clearVector := func(o *models.Object) { o.Vector = nil }
+	removeCentroid := func(o *models.Object) { delete(o.Vectors, "centroid") }
+	changeCentroid := func(o *models.Object) { o.Vectors["centroid"] = []float32{9, 9, 9} }
 
 	type failure int
 	const (
@@ -79,6 +83,7 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 		parentMissing
 		vectorCompute
 		mergeWrite
+		putWrite
 	)
 
 	tests := []struct {
@@ -86,13 +91,21 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 		multiTenant bool
 		refs        []*models.BatchReference
 		storedVec   []float32
+		storedVecs  models.Vectors
+		// recompute replaces the default computation, which sets the legacy vector to computed.
+		recompute func(*models.Object)
 		// fail is injected for source A only; source B always succeeds.
 		fail failure
 		repl *additional.ReplicationProperties
 
 		wantReads  map[strfmt.UUID]int
 		wantMerges map[strfmt.UUID]int
+		wantPuts   map[strfmt.UUID]int
 		wantTenant string
+		// wantPutVectors is the named vectors every put must carry.
+		wantPutVectors models.Vectors
+		// wantMergeVectors is the named vectors every merge must carry.
+		wantMergeVectors models.Vectors
 		// wantErrIdx refs must carry an "update ref vector" error,
 		// wantInvalidIdx refs keep a validation error, all others are error free.
 		wantErrIdx     []int
@@ -193,6 +206,53 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 			storedVec: stored, wantTenant: "t1",
 			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantMerges: map[strfmt.UUID]int{r2vSrcA: 1},
 		},
+		{
+			name: "legacy vector cleared",
+			refs: []*models.BatchReference{
+				r2vRef("Article", r2vSrcA, r2vTgt1, ""), r2vRef("Article", r2vSrcA, r2vTgt2, ""),
+			},
+			storedVec: stored, recompute: clearVector,
+			repl:      &additional.ReplicationProperties{ConsistencyLevel: "ALL"},
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantPuts: map[strfmt.UUID]int{r2vSrcA: 1},
+		},
+		{
+			name:       "sole named centroid removed",
+			refs:       []*models.BatchReference{r2vRef("Article", r2vSrcA, r2vTgt1, "")},
+			storedVecs: models.Vectors{"centroid": stored}, recompute: removeCentroid,
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantPuts: map[strfmt.UUID]int{r2vSrcA: 1},
+		},
+		{
+			name:       "named centroid removed while another stays",
+			refs:       []*models.BatchReference{r2vRef("Article", r2vSrcA, r2vTgt1, "")},
+			storedVecs: models.Vectors{"centroid": stored, "own": []float32{7, 8, 9}}, recompute: removeCentroid,
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantPuts: map[strfmt.UUID]int{r2vSrcA: 1},
+			wantPutVectors: models.Vectors{"own": []float32{7, 8, 9}},
+		},
+		{
+			name:       "named centroid changed with another named vector",
+			refs:       []*models.BatchReference{r2vRef("Article", r2vSrcA, r2vTgt1, "")},
+			storedVecs: models.Vectors{"centroid": stored, "own": []float32{7, 8, 9}}, recompute: changeCentroid,
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantMerges: map[strfmt.UUID]int{r2vSrcA: 1},
+			wantMergeVectors: models.Vectors{"centroid": []float32{9, 9, 9}, "own": []float32{7, 8, 9}},
+		},
+		{
+			name: "put fails",
+			refs: []*models.BatchReference{
+				r2vRef("Article", r2vSrcA, r2vTgt1, ""), r2vRef("Article", r2vSrcA, r2vTgt2, ""),
+				r2vRef("Article", r2vSrcB, r2vTgt1, ""),
+			},
+			storedVec: stored, recompute: clearVector, fail: putWrite,
+			wantReads:  map[strfmt.UUID]int{r2vSrcA: 1, r2vSrcB: 1},
+			wantPuts:   map[strfmt.UUID]int{r2vSrcA: 1, r2vSrcB: 1},
+			wantErrIdx: []int{0, 1},
+		},
+		{
+			name:        "multi-tenant source with cleared vector",
+			multiTenant: true,
+			refs:        []*models.BatchReference{r2vRef("Article", r2vSrcA, r2vTgt1, "t1")},
+			storedVec:   stored, recompute: clearVector, wantTenant: "t1",
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantPuts: map[strfmt.UUID]int{r2vSrcA: 1},
+		},
 	}
 
 	for _, tc := range tests {
@@ -212,18 +272,29 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, errBoom)
 			case parentMissing:
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, nil)
-			case none, vectorCompute, mergeWrite:
+			case none, vectorCompute, mergeWrite, putWrite:
 			}
 			for _, src := range []strfmt.UUID{r2vSrcA, r2vSrcB} {
 				repo.On("Object", readArgs(src)...).Return(
-					&search.Result{ID: src, ClassName: "Article", Vector: slices.Clone(tc.storedVec)}, nil)
+					&search.Result{
+						ID: src, ClassName: "Article", Vector: slices.Clone(tc.storedVec),
+						Vectors: maps.Clone(tc.storedVecs),
+					}, nil)
 			}
 
 			isA := mock.MatchedBy(func(o *models.Object) bool { return o.ID == r2vSrcA })
 			if tc.fail == vectorCompute {
 				mp.On("UpdateVector", isA, mock.AnythingOfType(FindObjectFn)).Return(nil, errBoom)
 			}
+			if tc.recompute != nil {
+				mp.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(tc.recompute, nil)
+			}
 			mp.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(computed, nil)
+
+			if tc.fail == putWrite {
+				repo.On("PutObject", isA, mock.Anything).Return(errBoom)
+			}
+			repo.On("PutObject", mock.Anything, mock.Anything).Return(nil)
 
 			if tc.fail == mergeWrite {
 				repo.On("Merge", mock.MatchedBy(func(m MergeDocument) bool { return m.ID == r2vSrcA })).Return(errBoom)
@@ -258,11 +329,30 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				merges[m.doc.ID]++
 				assert.Equal(t, "Article", m.doc.Class)
 				assert.NotZero(t, m.doc.UpdateTime)
-				assert.Equal(t, computed, m.doc.Vector)
+				if tc.recompute == nil {
+					assert.Equal(t, computed, m.doc.Vector)
+				} else {
+					assert.Nil(t, m.doc.Vector)
+				}
+				assert.Equal(t, tc.wantMergeVectors, m.doc.Vectors)
 				assert.Nil(t, m.doc.References)
 				assert.Nil(t, m.doc.PrimitiveSchema)
 				assert.Equal(t, tc.wantTenant, m.tenant)
 				assert.Equal(t, tc.repl, m.repl)
+			}
+			puts := map[strfmt.UUID]int{}
+			for _, p := range repo.CapturedPuts {
+				puts[p.object.ID]++
+				assert.Equal(t, "Article", p.object.Class)
+				assert.Equal(t, tc.wantTenant, p.object.Tenant)
+				assert.Empty(t, p.vector)
+				assert.Empty(t, p.object.Vector)
+				assert.Equal(t, tc.repl, p.repl)
+				assert.Len(t, p.vectors, len(tc.wantPutVectors))
+				for name, vec := range tc.wantPutVectors {
+					assert.Equal(t, vec, models.Vector(p.vectors[name]), name)
+				}
+				assert.NotContains(t, p.vectors, "centroid")
 			}
 			computations := 0
 			for _, c := range mp.Calls {
@@ -279,8 +369,41 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 			for _, src := range []strfmt.UUID{r2vSrcA, r2vSrcB} {
 				assert.Equal(t, tc.wantReads[src], reads[src], "reads of %s", src)
 				assert.Equal(t, tc.wantMerges[src], merges[src], "merges of %s", src)
+				assert.Equal(t, tc.wantPuts[src], puts[src], "puts of %s", src)
 			}
 			assert.Equal(t, wantComputations, computations)
+		})
+	}
+}
+
+func TestRefVectorRemoved(t *testing.T) {
+	tests := []struct {
+		name        string
+		prevVector  []float32
+		prevVectors models.Vectors
+		vector      []float32
+		vectors     models.Vectors
+		want        bool
+	}{
+		{name: "nil to nil"},
+		{name: "vector to nil", prevVector: []float32{1}, want: true},
+		{name: "vector to empty", prevVector: []float32{1}, vector: []float32{}, want: true},
+		{name: "vector to other vector", prevVector: []float32{1}, vector: []float32{2}},
+		{name: "nil to vector", vector: []float32{2}},
+		{
+			name:        "named key removed",
+			prevVectors: models.Vectors{"a": []float32{1}, "b": []float32{2}}, vectors: models.Vectors{"a": []float32{1}}, want: true,
+		},
+		{name: "sole named key removed", prevVectors: models.Vectors{"a": []float32{1}}, want: true},
+		{name: "named key added", prevVectors: models.Vectors{"a": []float32{1}}, vectors: models.Vectors{"a": []float32{1}, "b": []float32{2}}},
+		{name: "named value changed", prevVectors: models.Vectors{"a": []float32{1}}, vectors: models.Vectors{"a": []float32{2}}},
+		{name: "both empty", prevVectors: models.Vectors{}, vectors: models.Vectors{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &models.Object{Vector: tc.vector, Vectors: tc.vectors}
+			assert.Equal(t, tc.want, refVectorRemoved(tc.prevVector, tc.prevVectors, obj))
 		})
 	}
 }

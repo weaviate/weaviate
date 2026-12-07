@@ -21,6 +21,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
@@ -98,8 +99,12 @@ func (b *BatchManager) updateRefVector(ctx context.Context, src refVectorSource,
 		return fmt.Errorf("calculate ref vector for '%s/%s': %w", src.class, src.id, err)
 	}
 
-	// Merge writes only the vectors, so a concurrent write to the object
-	// between the read above and this write keeps its properties and references.
+	// A merge cannot remove a vector, so an object that lost one is written
+	// whole. Otherwise only the vectors are merged, so a concurrent write
+	// between the read and this write keeps its properties and references.
+	if refVectorRemoved(prevVector, prevVectors, obj) {
+		return b.putRefVector(ctx, src, obj, class, repl, schemaVersion)
+	}
 	merge := MergeDocument{Class: src.class, ID: src.id, UpdateTime: b.timeSource.Now()}
 	vectorChanged := !common.VectorsEqual(prevVector, obj.Vector)
 	vectorsChanged := !namedVectorsEqual(prevVectors, obj.Vectors)
@@ -117,4 +122,37 @@ func (b *BatchManager) updateRefVector(ctx context.Context, src refVectorSource,
 		return fmt.Errorf("merge ref vector for '%s/%s': %w", src.class, src.id, err)
 	}
 	return nil
+}
+
+func (b *BatchManager) putRefVector(ctx context.Context, src refVectorSource, obj *models.Object,
+	class *models.Class, repl *additional.ReplicationProperties, schemaVersion uint64,
+) error {
+	if err := b.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
+	}
+
+	obj.Tenant = src.tenant
+	obj.Vectors = withoutDroppedVectors(class, obj.Vectors)
+	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
+	if err != nil {
+		return fmt.Errorf("put ref vector for '%s/%s': cannot get vectors: %w", src.class, src.id, err)
+	}
+	if err := b.vectorRepo.PutObject(ctx, obj, obj.Vector, vectors, multiVectors, repl, schemaVersion); err != nil {
+		return fmt.Errorf("put ref vector for '%s/%s': %w", src.class, src.id, err)
+	}
+	return nil
+}
+
+// refVectorRemoved reports whether the recompute dropped the legacy vector or
+// a named vector that the object had before.
+func refVectorRemoved(prevVector []float32, prevVectors models.Vectors, obj *models.Object) bool {
+	if len(prevVector) > 0 && len(obj.Vector) == 0 {
+		return true
+	}
+	for name := range prevVectors {
+		if _, ok := obj.Vectors[name]; !ok {
+			return true
+		}
+	}
+	return false
 }
