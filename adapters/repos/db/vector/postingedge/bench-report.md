@@ -6251,6 +6251,28 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 
 **Datos:** `testdata/bench/memedges/step1-1m/`, con los guiones. Los de la importación por el servidor, en `testdata/bench/memedges/servercmp/`.
 
+### El CI tras las subidas de la mañana: una mirada, a las 13:31 (escrito a las 13:33)
+
+| PR | pasan | fallan |
+|---|---|---|
+| #14041 (`m2`, `5cf0a3c78f`) | 84 | integration tests (without vector); protolint |
+| #14023 (integración, `da74421cfe`) | 82 | integration tests (without vector); protolint |
+| #14013 (backup, `ad8e5c2454`) | 83 | integration tests (without vector); **unit tests (adapters)** |
+
+**Lo nuevo y mío: en backup el paquete de posting-edge se cortó a los 600 s del job unitario.** No es un cuelgue: al cortarse corrían cuatro subtests del backup que llevaban de 4 a 14 s. El paquete tardó 409.9 s en `m2` (327.4 s ayer) y 365.5 s en integración (376.7 s ayer); en backup, que tenía 339.6 s ayer, no cabe. Los tests que he añadido hoy (marcas, `ef` por petición, lista de la construcción en `m2`) alargan el paquete, y el CI varía un 50 % de una corrida a otra. Lo cronometro en local con las opciones del CI para reducir los que más pesan.
+
+**El job de integración (without vector):**
+
+| PR | qué falló | el paquete del shard |
+|---|---|---|
+| #14041 | `Test_Classifier_KNN_SaveConsistency` (0.53 s), que no es nuestro y no he investigado | pasa, 1 362.8 s (ayer 1 707 s) |
+| #14023 | `TestVectorIndexRebuilder_WritesDuringTheBuild`, el test de `main` de la lista de defectos | 1 419.9 s (ayer 2 824 s de los 3 000) |
+| #14013 | el mismo test de `main` | 999.5 s (ayer 1 762 s) |
+
+- **La reducción de los tests del shard se nota:** el paquete del shard deja de estar al borde de los 3 000 s en integración.
+- **protolint** sigue fallando por el límite de 20 000 líneas de diff, como antes.
+- **Los tests de aceptación** pasan todos en los tres PR esta vez.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
