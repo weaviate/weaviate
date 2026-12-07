@@ -6806,6 +6806,101 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 2. **El arreglo de las listas fuera del orden de cercanía** para las ramas de PR: portado y verificado en `local/m2-nearest-first` (`eb9aa1646b`), sin subir.
 3. **Las tres decisiones del plan de la pila:** el volcado en segundo plano fuera, los relojes y el límite en las consultas dentro o fuera, y los PR 4 y 5 juntos o separados.
 
+### Órdenes del usuario (hacia las 22:00 del 7; anotadas a las 22:06)
+
+> 1. Listas fuera del orden de cercanía: súbelo a m2 y propaga, cada arreglo en su commit con su test rojo. Ya está medido: el churn del índice integrado del 3 de diciembre corrió con este arreglo y dio el mismo −0,0011, con las cargas algo mejor. Cítalo en el informe y en el PR. Las rondas del gemelo no hacen falta.
+>
+> 2. Split tardío, esta noche, en wiki-dpr 1M y con el mismo binario:
+>    - calidad: tres tiradas más con el paso 2 apagado y tres con PE_NO_LATE_SPLIT=1, intercaladas; súmalas a las de hoy;
+>    - velocidad: una pareja apagado / sin split tardío en cada conjunto.
+>    Regla, pre-registrada: el split tardío queda apagado por omisión si las cargas a 0,99 sin él quedan más cerca del brazo apagado que del paso 2 completo, y sin él se conserva al menos la mitad de la ganancia de inserts en los dos conjuntos. Si no, se queda el paso 2 completo.
+>
+> 3. Después, con la configuración que salga de la regla, la corrida de 10M de la candidata final como «matar a los 5 000 000 y seguir». Al final, lo mismo que en t10-f y t10-i: reabrir, cambio a filas y los puntos de calidad.
+>
+> 4. La rama de Rodrigo no recibe los pasos 1 y 2: se queda en 270e1315f7 mientras mide.
+>
+> 5. En el resumen de mañana: la fila de la candidata final en la tabla única, a 1M y a 10M, y las tres decisiones mías que anotaste en el plan de la pila de PR.
+
+### El split tardío y la candidata final: pre-registro de la noche del 7 al 8 (puntos 2, 3 y 5; escrito a las 22:06, antes de lanzar nada)
+
+**El orden de la noche:** primero el punto 1 (subir el arreglo de las listas a `m2` y propagarlo), que compila; después las medidas, sin compilar a la vez.
+
+**1. La calidad del split tardío, en wiki-dpr 1M** (sin la Mac quieta; sus tiempos no valen):
+
+- **Seis corridas con el binario del paso 2** (`postingedge-mem-step2.test`, de `2e06ef6c2c`), intercaladas: apagado (`PE_NO_LATE_DELIVERY=1`) y sin split tardío (`PE_NO_LATE_SPLIT=1`), tres veces. Etiquetas `q-wd-off-<tirada>` y `q-wd-nosplit-<tirada>`.
+- **Se suman a las de hoy,** como dice la orden. Los brazos quedan así:
+
+| brazo | tiradas |
+|---|---|
+| apagado | seis: las tres de la referencia de hoy (`q-wd-base`) y las tres de esta noche (`q-wd-off`) |
+| sin split tardío (2a sola) | las tres de esta noche |
+| el paso 2 completo | las tres de hoy (`q-wd-step2`) |
+
+- **Lo que no es igual dentro del brazo apagado** (*mío*): las tres de hoy son el binario sin pasos (`00534c77e5`) y las de esta noche el del paso 2 con las dos partes apagadas, que lleva el paso 1. El paso 1 valió por su calidad, y por eso se suman. Doy la media de las seis y la de las tres de esta noche solas; **decide la de las seis,** y si las dos lecturas no coinciden lo digo.
+
+**2. La velocidad:** una pareja apagado / sin split tardío en cada conjunto, con la Mac quieta y aviso antes: dbpedia apagado, dbpedia sin split tardío, wiki-dpr apagado y wiki-dpr sin split tardío. Etiquetas `ls-<db|wd>-<off|nosplit>`.
+
+**La regla, del usuario.** El split tardío queda apagado por omisión si se cumplen las dos:
+
+1. **Las cargas a 0.99 en wiki-dpr sin él quedan más cerca del brazo apagado que del paso 2 completo:** con las tres medias, |sin split − apagado| < |sin split − completo|. La del completo es 68.87; la de las tres de la referencia de hoy, 66.19.
+2. **Sin él se conserva al menos la mitad de la ganancia de inserts en los dos conjuntos:** la pareja de esta noche da al menos +6.4 % en dbpedia y +3.2 % en wiki-dpr, que son la mitad del +12.8 % y del +6.4 % de hoy.
+
+Si no se cumplen las dos, se queda el paso 2 completo. La cuenta la hace `latesplit/rule.py`.
+
+- **Lo que no es comparable y se dice** (*mío*): la ganancia del paso 2 completo es de la sesión de las 17:44, y la de 2a sola será de la de esta noche. Cada una es contra su propio brazo apagado; no comparo inserts por segundo de una sesión con los de la otra.
+- **Lo que espero** (*mío*, sin medir): el split son unos 21 µs por plan de los 62 que el paso 2 quita al tramo con el índice tomado en dbpedia, y unos 12 de los 45 en wiki-dpr (los relojes del día 6 y los de hoy), así que 2a sola debería conservar de dos tercios a tres cuartos de la ganancia. No sé si las cargas a 0.99 de wiki-dpr vienen del split tardío: si 2a sola deja el mismo índice que apagado, como dice el test de identidad, sus cargas serán otra tirada del brazo apagado.
+
+**3. Si la regla apaga el split tardío,** se cambia el valor por omisión en la candidata (el interruptor pasa a encenderlo), con sus tests, antes de construir el binario final. Si no, la candidata se queda como está (`7c7f70d173`).
+
+**4. La fila de 1M de la candidata final** (*mío*: la pide el punto 5 y no hay corrida de la candidata de hoy con esa invocación): dbpedia 1M con la invocación de `c8`, que es la de la tabla única: 8 llamadores, relojes de los lotes, consultas en frío, reabrir, cambio a filas y la medida en filas con 64 fuentes en las consultas. Etiqueta `final-db-c8`. Con la Mac quieta.
+
+**5. La corrida de 10M** (punto 3): `run10m.sh t10-j kill <binario de la candidata final> PE_REOPEN_SWITCH=1 PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64 PE_ROWS_QUERY_SOURCES=64`.
+
+- **Es la invocación de `t10-f`** (el primer proceso se mata con SIGKILL a los 5 000 000 y el segundo abre el mismo índice y sigue hasta 10M) **con el final de `t10-i`:** asentado, los puntos, cerrar y reabrir (B), el cambio a filas y la medida en filas.
+- **Lo que espero** (*mío*): la carga de `t10-i` fue de 7 334.7 s (1 362.0 inserts por segundo). Con el paso 2 espero de un 3 a un 9 % más de inserts, como en wiki-dpr 1M, sin contar lo que cueste reabrir tras la muerte. Tras la muerte, el índice abre desde su último punto de control y el log, sin reconstruir las listas, como en `t10-f`; ningún vector de un lote sin registro.
+- **El disco:** la corrida pide 79 GiB libres y hay 64. Antes de lanzarla borro la caché de compilación de Go (25 GB), con el permiso que hay para hacerlo entre corridas.
+- **Antes,** la prueba en pequeño con la invocación exacta.
+
+**Lo que no se toca:** la rama de Rodrigo se queda en `270e1315f7` (punto 4).
+
+### Las listas en orden de cercanía, en las ramas de PR (punto 1 de las 22:00; escrito a las 22:10; la propagación se anota abajo según sube)
+
+**En `m2`, subido:** `feat/posting-edge-integration-m2` en `eb9aa1646b`. Cuatro commits sobre `b7a2c5c311`, cada arreglo en el suyo con su test rojo en el anterior:
+
+| commit | qué |
+|---|---|
+| `b5d3ec7560` | test rojo: `TestPersistentCleanupKeepsListsNearestFirst` |
+| `dbc617c037` | la limpieza de borrados pone cada sustituto en el sitio que le da su distancia exacta (`placeEdge`) |
+| `99cc1e88de` | test rojo: `TestPersistentInsertsKeepListsNearestFirst` |
+| `eb9aa1646b` | un insert cuya búsqueda no hizo rescore ordena su lista por las distancias exactas y decide por ellas sus ofertas inversas |
+
+**Ya estaba medido** (del usuario, y es así): el churn del índice integrado del 3 de diciembre corrió con el arreglo de la limpieza («El churn del índice integrado con el arreglo de la limpieza», arriba; archivo en `testdata/bench/integration-m2/piece2-churn-cleanupfix/`):
+
+| churn de 10 rondas del 3 %, 1M, frente a un lote de los vivos | sin el arreglo, 21 de noviembre | con el arreglo, 3 de diciembre |
+|---|---:|---:|
+| peor diferencia de recall | −0.0011 (ef 10) | −0.0011 (ef 10) |
+| cargas a 0.95 | +3.1 % | +2.4 % |
+| cargas a 0.99 | −3.2 % | −3.8 % |
+
+- **Lo que se dijo entonces sigue valiendo:** es una tirada, y la mejora de las cargas no se atribuye al arreglo. El segundo arreglo no actuó en esa corrida: sus inserts hacen rescore.
+- **Las rondas del gemelo no se corren,** por la orden.
+
+**Verificado en `m2` antes de subir** (`verify-tree.sh`): `go vet` con sus cuatro etiquetas, con las líneas de `main` y ninguna más (5, 17, 5 y 5); el paquete con `-race`, con el interruptor del nodo y sin él: pasa, 69.2 y 70.8 s, 0 carreras; los tests de posting-edge del shard: pasan, 63.4 s; `golangci-lint` con 0 hallazgos y el linter de goroutines.
+
+**En el PR:** la descripción de #14041 lleva una sección nueva, «Lists kept nearest first», con el defecto, los cuatro commits y la medida del churn.
+
+**Propagado y subido** (anotado a las 22:28), cada rama verificada antes con `verify-tree.sh`, como `m2`:
+
+| rama | commit | el paquete con `-race`, con el interruptor y sin él | los tests del shard |
+|---|---|---|---|
+| `feat/posting-edge-integration` (#14023) | `4c41bc18c4` | 77.8 y 74.1 s | 63.7 s |
+| `feat/posting-edge-backup` (#14013) | `8294e92726` | 90.3 y 88.8 s | 67.9 s |
+| `feat/posting-edge-none-direct` | `4232f96077` | 84.4 y 80.4 s | 62.3 s |
+
+- En las tres: `go vet` con las líneas de `main` y ninguna más, 0 carreras, `golangci-lint` con 0 hallazgos y el linter de goroutines. Los merges entraron sin conflictos.
+- Las ramas de Rodrigo no se tocan: `270e1315f7`, `3446c2e9ad` y `6904ba7c75`, comprobado tras subir.
+- El CI de los tres PR lo miro una vez mañana, con el resumen.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
