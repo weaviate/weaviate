@@ -109,7 +109,7 @@ func TestPersistentSwitchSyncsItsMetaBeforeItsLogGoes(t *testing.T) {
 			ids, dists := f.answersWithDists(t, k)
 
 			armed.Store(true)
-			stats, err := f.index.switchToRows(ctx)
+			stats, err := f.index.SwitchToRows(ctx)
 			require.NoError(t, err, "the switch")
 			armed.Store(false)
 			require.NoError(t, hookErr, "the meta on disk while it was synced")

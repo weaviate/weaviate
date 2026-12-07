@@ -169,7 +169,7 @@ func TestPersistentMetaAfterTheMachineWentDownAtTheSwitch(t *testing.T) {
 	require.NoError(t, err)
 
 	armed.Store(true)
-	_, err = f.index.switchToRows(ctx)
+	_, err = f.index.SwitchToRows(ctx)
 	require.NoError(t, err, "the switch")
 	armed.Store(false)
 	require.NoError(t, imageErr, "the copy of the index after the turn")
@@ -426,7 +426,7 @@ func TestPersistentSwitchThatStopsTakesBackWhatItsMetaSaid(t *testing.T) {
 	metaPath = filepath.Join(filepath.Dir(logs[0]), diskMetaFile)
 
 	armed.Store(true)
-	_, err := f.index.switchToRows(ctx)
+	_, err := f.index.SwitchToRows(ctx)
 	require.ErrorIs(t, err, stop, "the switch stops")
 	armed.Store(false)
 	require.True(t, saidAtSync, "the meta written before the turn says the rows hold the lists, and names the log")
@@ -495,7 +495,7 @@ func TestPersistentSwitchThatStopsTakesBackWhatItsMetaSaid(t *testing.T) {
 	// a segment, and the store leaves out of a flush what is written of a
 	// retired posting, the row taken out with it (skipKey). Nothing reads it,
 	// and a compaction drops it.
-	_, err = f.index.switchToRows(ctx)
+	_, err = f.index.SwitchToRows(ctx)
 	require.NoError(t, err, "the switch, after all")
 	f.isRows(t, "switched", false)
 	f.covered(t, "switched")

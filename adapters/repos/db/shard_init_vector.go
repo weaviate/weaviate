@@ -409,14 +409,21 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			CommitLogCallbacks: s.cycleCallbacks.vectorCommitLoggerCallbacks,
 			CommitLogThreshold: s.index.Config.HNSWMaxLogSize / 5,
 			PrometheusMetrics:  s.promMetrics,
-			// The healing by blocks, on unless the node turns it off; the
-			// index says in the log that it heals, and how.
+			// The healing by blocks, off unless the node turns it on: the
+			// index is then in memory laid out by posting, and keeps the log
+			// of the changes to its lists with checkpoints of them. The
+			// index says its mode in the log (postingedge_mode).
 			BlockHeal:   s.index.Config.PostingEdgeBlockHeal,
 			HealWorkers: s.index.Config.PostingEdgeHealWorkers,
-			// When an index in memory dumps its lists in the background; the
-			// index says in the log what it uses.
+			// When an index in memory that dumps its lists to its rows dumps
+			// them in the background. One of a node keeps the log of its
+			// lists instead, and these change nothing; the index says in the
+			// log what it does.
 			DumpInsertsPercent: s.index.Config.PostingEdgeDumpInsertsPercent,
 			DumpSeconds:        s.index.Config.PostingEdgeDumpSeconds,
+			// The limit of sources of the queries, none unless the node sets
+			// one (POSTINGEDGE_QUERY_SOURCES).
+			QuerySources: s.index.Config.PostingEdgeQuerySources,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

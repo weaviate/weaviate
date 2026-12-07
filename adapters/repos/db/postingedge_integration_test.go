@@ -176,8 +176,8 @@ func TestPostingEdge_ThroughAShard(t *testing.T) {
 	postingEdgeThroughAShard(t, false, "routing", false)
 }
 
-// With the healing by blocks a node turns on (POSTINGEDGE_BLOCK_HEAL, on by
-// default), a vector comes in with a provisional list and workers of the
+// With the healing by blocks a node turns on (POSTINGEDGE_BLOCK_HEAL, off by
+// default on this branch), a vector comes in with a provisional list and workers of the
 // index build its edges in the background: the class behaves as it does
 // without it once the pending gauge of the healing the shard publishes has
 // fallen to 0, and the gauge stays there at rest.
@@ -189,6 +189,31 @@ func TestPostingEdge_ThroughAShardWithBlockHealing(t *testing.T) {
 // vectors, several at once, and wait for the brake of the healing.
 func TestPostingEdge_ThroughAShardWithBlockHealingAndAsyncIndexing(t *testing.T) {
 	postingEdgeThroughAShard(t, true, "routing", true)
+}
+
+// The limit of sources of the queries a node sets (POSTINGEDGE_QUERY_SOURCES,
+// Config.PostingEdgeQuerySources) reaches the index of every shard of a
+// posting-edge class: none by default, and the one of the node otherwise.
+func TestPostingEdge_QuerySourcesOfTheNode(t *testing.T) {
+	for _, sources := range []int{0, 7} {
+		t.Run(fmt.Sprintf("%d", sources), func(t *testing.T) {
+			class := postingEdgeTestClassOf(t, map[string]interface{}{"distance": "cosine"})
+			repo := openTestDatabase(t, t.TempDir(), singleShardState(), monitoring.GetMetrics(), func(config *Config) {
+				config.EnableLazyLoadShards = boolPtr(false)
+				config.PostingEdgeQuerySources = sources
+			}, nil, class)
+			defer func() { require.NoError(t, repo.Shutdown(context.Background())) }()
+			indexes := 0
+			require.NoError(t, postingEdgeTestShard(t, repo).ForEachVectorIndex(func(_ string, vectorIndex VectorIndex) error {
+				index, isPostingEdge := vectorIndex.(*postingedge.Persistent)
+				require.True(t, isPostingEdge, "the vector index of the class is a %T", vectorIndex)
+				require.Equal(t, sources, index.QuerySources())
+				indexes++
+				return nil
+			}))
+			require.Equal(t, 1, indexes)
+		})
+	}
 }
 
 // A class with no codes in memory cannot heal by blocks: its index opens
@@ -506,6 +531,54 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string, blockH
 		require.NotContains(t, search(t, repo, more.vectors[0], k), more.ids[0])
 	})
 
+	// The switch of the index from its edges in memory to rows (what the
+	// debug endpoint /debug/index/switch-to-rows/vector calls): the class
+	// answers as it did, a second switch is refused, and after a restart the
+	// index opens in rows, answers the same again and goes on. Only an index
+	// in memory laid out by posting switches: not one that heals by blocks,
+	// nor one with no codes in memory, which keeps its edges in rows.
+	if !blockHeal && cacheMode != "none" {
+		t.Run("switched to rows, the class answers as it did", func(t *testing.T) {
+			require.NoError(t, index(t, repo).Settle(ctx))
+			answers := make([][]strfmt.UUID, len(corpus.queries))
+			for i, query := range corpus.queries {
+				answers[i] = search(t, repo, query, k)
+			}
+			stats, err := index(t, repo).SwitchToRows(ctx)
+			require.NoError(t, err)
+			t.Logf("switched in %s: the final dump wrote %d postings, the turn took %s, %d bytes released", stats.Total,
+				stats.DumpPostings, stats.Turn, stats.Released)
+			for i, query := range corpus.queries {
+				require.Equal(t, answers[i], search(t, repo, query, k), "query %d", i)
+			}
+			_, err = index(t, repo).SwitchToRows(ctx)
+			require.ErrorIs(t, err, postingedge.ErrSwitchRefused, "a second switch")
+
+			require.NoError(t, repo.Shutdown(context.Background()))
+			closed = true
+			repo = open()
+			closed = false
+			indexed(t, repo)
+			for i, query := range corpus.queries {
+				require.Equal(t, answers[i], search(t, repo, query, k), "query %d, after the restart", i)
+			}
+			_, err = index(t, repo).SwitchToRows(ctx)
+			require.ErrorIs(t, err, postingedge.ErrSwitchRefused, "opened again in rows")
+
+			more := newPostingEdgeCorpus(200, dims, 4)
+			for i, vector := range more.vectors {
+				require.NoError(t, repo.PutObject(ctx, &models.Object{
+					Class: postingEdgeTestClass, ID: more.ids[i],
+					Properties: map[string]interface{}{"name": "in rows"},
+				}, vector, nil, nil, nil, 0))
+			}
+			indexed(t, repo)
+			for i, vector := range more.vectors[:20] {
+				require.Equal(t, []strfmt.UUID{more.ids[i]}, search(t, repo, vector, 1), "an object added in rows is its own nearest")
+			}
+		})
+	}
+
 	t.Run("what the index does not do fails the query", func(t *testing.T) {
 		shard := postingEdgeTestShard(t, repo)
 		filter := &filters.LocalFilter{Root: &filters.Clause{
@@ -723,15 +796,22 @@ func TestPostingEdge_NamedVectors(t *testing.T) {
 		_, err := os.Stat(filepath.Join(shardPath, helpers.PostingEdgeDirName(id), "meta.json"))
 		require.NoError(t, err, "the index of %q has built its postings", name)
 		staging := helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketStaging, id)
+		pending := helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketPending, id)
 		for _, bucket := range helpers.PostingEdgeBucketNames(id) {
 			_, err := os.Stat(filepath.Join(shardPath, "lsm", bucket))
-			if bucket == staging {
+			switch bucket {
+			case staging:
 				// The vectors it kept aside went with their bucket once the
 				// postings were built.
 				require.True(t, os.IsNotExist(err), "bucket %s", bucket)
-				continue
+			case pending:
+				// An index in memory, the default, has nothing waiting for a
+				// row of edges: the bucket of what waits comes with a
+				// switch to rows (below).
+				require.True(t, os.IsNotExist(err), "bucket %s", bucket)
+			default:
+				require.NoError(t, err, "bucket %s", bucket)
 			}
-			require.NoError(t, err, "bucket %s", bucket)
 		}
 	}
 
@@ -751,5 +831,19 @@ func TestPostingEdge_NamedVectors(t *testing.T) {
 		got, recall := answers(t, repo, name)
 		require.Equal(t, before[name], got, "%s: the same answers after a restart", name)
 		assert.Greater(t, recall, 0.9, name)
+	}
+
+	// Each index switches to rows on its own, with its own bucket of what
+	// waits, and answers as it did.
+	require.NoError(t, postingEdgeTestShard(t, repo).ForEachVectorIndex(func(name string, vectorIndex VectorIndex) error {
+		_, err := vectorIndex.(*postingedge.Persistent).SwitchToRows(ctx)
+		return err
+	}))
+	for _, name := range names {
+		id := helpers.VectorIndexIDForTarget(name)
+		_, err := os.Stat(filepath.Join(shardPath, "lsm", helpers.PostingEdgeBucketName(helpers.PostingEdgeBucketPending, id)))
+		require.NoError(t, err, "%s: the bucket of what waits once in rows", name)
+		got, _ := answers(t, repo, name)
+		require.Equal(t, before[name], got, "%s: the same answers in rows", name)
 	}
 }

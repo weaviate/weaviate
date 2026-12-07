@@ -90,7 +90,7 @@ func TestPersistentSwitchCutBeforeItsLogIsRemoved(t *testing.T) {
 	ids, dists := f.answersWithDists(t, k)
 
 	armed.Store(true)
-	_, err := f.index.switchToRows(ctx)
+	_, err := f.index.SwitchToRows(ctx)
 	require.NoError(t, err, "the switch")
 	armed.Store(false)
 	require.NoError(t, imageErr, "the copy of the index at the cut")
@@ -251,7 +251,7 @@ func TestPersistentSwitchRemovesItsLogWithTheIndexReleased(t *testing.T) {
 	require.NotEmpty(t, f.edgeLogFiles(t), "the index has a log and a checkpoint")
 
 	armed.Store(true)
-	stats, err := f.index.switchToRows(ctx)
+	stats, err := f.index.SwitchToRows(ctx)
 	require.NoError(t, err, "the switch")
 	armed.Store(false)
 	require.NoError(t, <-searched, "the search next to the removal")

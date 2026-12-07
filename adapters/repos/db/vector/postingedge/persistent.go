@@ -327,6 +327,14 @@ type PersistentConfig struct {
 	// them from POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS.
 	DumpInsertsPercent float64
 	DumpSeconds        int
+	// QuerySources, when positive, is the most members of a loaded posting
+	// whose edges the search of a query follows: those of the best estimates
+	// within the source margin (querySources, postingSearch.sourceLimit).
+	// 0, the default, is no limit, as before it was a setting; a negative
+	// number is refused. The server sets it from POSTINGEDGE_QUERY_SOURCES.
+	// It changes no list and nothing on disk: an index opened again without
+	// it searches as it did before it was set.
+	QuerySources int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -515,6 +523,8 @@ func (c *PersistentConfig) validate() error {
 	case c.DumpSeconds < 0:
 		return errors.Errorf("dumpSeconds must not be negative (0 is the default, %d), got %d", DefaultDumpSeconds,
 			c.DumpSeconds)
+	case c.QuerySources < 0:
+		return errors.Errorf("querySources must not be negative (0 is no limit, the default), got %d", c.QuerySources)
 	}
 	// The public config refuses every other distance where a class is
 	// parsed. This is for whoever gets here another way.
@@ -546,6 +556,10 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.insertSources == 0 {
 		c.insertSources = DefaultInsertSources
+	}
+	if c.querySources == 0 {
+		// The node's setting, unless a test set its own.
+		c.querySources = c.QuerySources
 	}
 	if c.dumpShare == 0 {
 		c.dumpShare = DefaultDumpShare
@@ -582,6 +596,9 @@ func (c *PersistentConfig) validate() error {
 	return nil
 }
 
+// maxFileName is how long a file system lets a name be.
+const maxFileName = 255
+
 // Open opens the index of the given id under the root path, with its buckets
 // in the given store: the one that was there, or an empty one.
 func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persistent, err error) {
@@ -602,6 +619,15 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	}
 	if store == nil {
 		return nil, errors.New("invalid config: store cannot be nil")
+	}
+	// Before anything is created: with an id too long the index would make
+	// some of its directories and buckets and not others.
+	for _, name := range helpers.PostingEdgeNames(cfg.ID) {
+		if len(name) > maxFileName {
+			return nil, errors.Errorf("invalid config: the id of the index, of %d characters, is too long: "+
+				"%q, which the index names by it, would have %d, and a file system takes %d",
+				len(cfg.ID), name, len(name), maxFileName)
+		}
 	}
 	noCodes := uc.RQ.CacheMode == ent.CacheModeNone
 	if noCodes && !cfg.rowEdges && !cfg.listEdges {
@@ -634,6 +660,29 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 			"id":     cfg.ID,
 		}).Info("the posting-edge index does not heal by blocks: with rq.cacheMode none it keeps no codes in " +
 			"memory, which a vector that arrives is ranked by; every insert builds its edges in line")
+	}
+	if healByDefault && cfg.blockHeal != nil {
+		// An index in memory laid out by posting that has its lists on disk
+		// stays as it was created, whatever its node asks for: healing by
+		// blocks keeps the lists in pages by doc id, with no log and no dump,
+		// and would drop every one of them to heal them all again. The
+		// setting of the node is ignored for it. A config the tests set
+		// themselves stays theirs.
+		dir := filepath.Join(cfg.RootPath, helpers.PostingEdgeDirName(cfg.ID))
+		if had, vectors := listsOnDisk(dir); had != "" {
+			cfg.blockHeal = nil
+			cfg.Logger.WithFields(logrus.Fields{
+				"action":  "postingedge_block_heal_ignored",
+				"class":   cfg.ClassName,
+				"shard":   cfg.ShardName,
+				"id":      cfg.ID,
+				"vectors": vectors,
+				"had":     had,
+			}).Warnf("the posting-edge index does not heal by blocks, whatever POSTINGEDGE_BLOCK_HEAL says: it is in "+
+				"memory laid out by posting and has the lists of its %d vectors on disk, in %s, which an index that "+
+				"heals by blocks does not keep and would drop to build them all again. It opens as it was created, "+
+				"and the setting is ignored for this index", vectors, had)
+		}
 	}
 	p := &Persistent{
 		cfg: cfg,
@@ -749,7 +798,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		return nil, errors.Wrap(statErr, "look for the meta of the index")
 	}
 	p.logHealOn()
-	p.logDumpOn()
+	p.logModeOn()
 	p.startMaintenance()
 	return p, nil
 }
@@ -972,7 +1021,12 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 		load := g.dumpLoad
 		p.logger.WithFields(logrus.Fields{
 			"action":           "postingedge_dump_load",
+			"class":            p.cfg.ClassName,
+			"shard":            p.cfg.ShardName,
 			"id":               p.cfg.ID,
+			"from":             load.From,
+			"postings_read":    load.Rows,
+			"bytes_read":       load.ReadBytes,
 			"dump_valid":       load.Valid,
 			"lists_loaded":     load.ListsLoaded,
 			"lists_dropped":    load.ListsDropped(),
@@ -983,9 +1037,9 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 			"rows_invalid":     load.RowsInvalid,
 			"edges_stale":      load.EdgesStale,
 			"edges_not_live":   load.EdgesNotLive,
-		}).Infof("the index in memory opened from the dump of its lists: %d lists loaded, %d dropped, %d edges dropped, "+
-			"%d vectors repaired with the search of the insert", load.ListsLoaded, load.ListsDropped(),
-			load.EdgesNotLive+load.EdgesStale, load.Repaired)
+		}).Infof("the index in memory opened with its lists read from %s (whole: %t): %d lists loaded, %d dropped, "+
+			"%d edges dropped, %d vectors repaired with the search of the insert", fromOrNone(load.From), load.Valid,
+			load.ListsLoaded, load.ListsDropped(), load.EdgesNotLive+load.EdgesStale, load.Repaired)
 	}
 	// An index that keeps the log of its lists and has none yet, just built
 	// or opened from what it had before, starts it with its first checkpoint,
@@ -2020,4 +2074,13 @@ func (p *Persistent) teardown(ctx context.Context) error {
 	}
 	keep(p.closeStaging(ctx))
 	return first
+}
+
+// fromOrNone is where the lists of an index were read from, as its line at
+// the open says it.
+func fromOrNone(from string) string {
+	if from == "" {
+		return "nowhere"
+	}
+	return from
 }

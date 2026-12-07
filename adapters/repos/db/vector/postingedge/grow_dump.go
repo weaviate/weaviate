@@ -197,9 +197,22 @@ type growDumpLoad struct {
 	// Why says why the index had no log or dump it could read, where it had
 	// none (Valid): what whoever opens it is told before every list is built
 	// again.
-	Why    string `json:"why,omitempty"`
+	Why string `json:"why,omitempty"`
+	// From is where the lists were read from: loadedFromEdgeLog,
+	// loadedFromDump or loadedFromRows; empty where none was read.
+	From   string `json:"from,omitempty"`
 	repair []uint32
 }
+
+// Where an index in memory laid out by posting read its lists from when it
+// opened (growDumpLoad.From): its last checkpoint and the log since it; the
+// dump to its rows; or its rows, which a switch to rows that did not end
+// said held every list.
+const (
+	loadedFromEdgeLog = "checkpoint_and_log"
+	loadedFromDump    = "dump"
+	loadedFromRows    = "rows_of_a_switch"
+)
 
 // ListsDropped is the lists the open did not take from the dump.
 func (l growDumpLoad) ListsDropped() int64 { return l.NoDists + l.BadLength + l.BadOwner + l.NotMember }

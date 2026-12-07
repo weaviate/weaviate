@@ -230,6 +230,7 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			PostingEdgeHealWorkers:        m.db.config.PostingEdgeHealWorkers,
 			PostingEdgeDumpInsertsPercent: m.db.config.PostingEdgeDumpInsertsPercent,
 			PostingEdgeDumpSeconds:        m.db.config.PostingEdgeDumpSeconds,
+			PostingEdgeQuerySources:       m.db.config.PostingEdgeQuerySources,
 			HNSWAcornFilterRatio:          m.db.config.HNSWAcornFilterRatio,
 			BM25FilterTombMergeGateRatio:  m.db.config.BM25FilterTombMergeGateRatio,
 			VisitedListPoolMaxSize:        m.db.config.VisitedListPoolMaxSize,

@@ -549,7 +549,7 @@ func TestPersistentEdgeLogSwitchToRows(t *testing.T) {
 	}
 	f.index.mu.RUnlock()
 
-	stats, err := f.index.switchToRows(ctx)
+	stats, err := f.index.SwitchToRows(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, postings, stats.DumpPostings, "the dump of the switch writes every posting")
 	same := func(t *testing.T, f *persistentFixture, at string) {
@@ -837,7 +837,7 @@ func TestPersistentEdgeLogDocIDsGone(t *testing.T) {
 				require.Zero(t, kept, "doc ids gone kept for a dump that has nothing of theirs to take out")
 			}
 
-			_, err := f.index.switchToRows(ctx)
+			_, err := f.index.SwitchToRows(ctx)
 			require.NoError(t, err)
 			f.covered(t, "switched")
 			f.index.mu.RLock()
@@ -881,7 +881,7 @@ func TestPersistentEdgeLogSwitchNextToACheckpoint(t *testing.T) {
 				// listed the files it will remove, or cannot get that far.
 				start.Do(func() {
 					enterrors.GoWrapper(func() {
-						_, err := f.index.switchToRows(ctx)
+						_, err := f.index.SwitchToRows(ctx)
 						switched <- err
 					}, f.index.logger)
 					select {

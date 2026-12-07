@@ -241,6 +241,7 @@ type Config struct {
 	PostingEdgeHealWorkers              int                            `json:"postingedge_heal_workers" yaml:"postingedge_heal_workers"`
 	PostingEdgeDumpInsertsPercent       float64                        `json:"postingedge_dump_inserts_percent" yaml:"postingedge_dump_inserts_percent"`
 	PostingEdgeDumpSeconds              int                            `json:"postingedge_dump_seconds" yaml:"postingedge_dump_seconds"`
+	PostingEdgeQuerySources             int                            `json:"postingedge_query_sources" yaml:"postingedge_query_sources"`
 	BM25FilterTombMergeGateRatio        *runtime.DynamicValue[float64] `json:"bm25_filter_tombstone_merge_gate_ratio" yaml:"bm25_filter_tombstone_merge_gate_ratio"`
 	HNSWGeoIndexEF                      int                            `json:"hnsw_geo_index_ef" yaml:"hnsw_geo_index_ef"`
 	AsyncIndexingEnabled                bool                           `json:"async_indexing_enabled" yaml:"async_indexing_enabled"`
