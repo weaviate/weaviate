@@ -33,7 +33,7 @@ Each one fails startup when its value is invalid.
 | variable | default | what it does |
 |---|---|---|
 | `efConstruction` (class config) | `96` | ef of the insert's search. Posting-edge only; other index types keep theirs. Fixed per class: a class created with 160 keeps 160. |
-| `POSTINGEDGE_BLOCK_HEAL` | `false` | `true` keeps the lists by doc id and heals them by blocks: no log, no dump, no switch. Not what this branch is for; never turn it on for an existing index in memory (Known limits). |
+| `POSTINGEDGE_BLOCK_HEAL` | `false` | `true` keeps the lists by doc id and heals them by blocks: no log, no dump, no switch. Not what this branch is for. It applies to indexes created with it on. An index that already has its lists on disk ignores it, with a warning, and opens as it was created (Known limits). |
 | `POSTINGEDGE_HEAL_WORKERS` | `8` | workers of the healing; unused while it is off |
 | `POSTINGEDGE_QUERY_SOURCES` | `0` (no limit) | at most this many members of a loaded posting have their edges followed by a query. A positive integer; negative or not an integer fails startup. |
 | `POSTINGEDGE_DUMP_INSERTS_PERCENT`, `POSTINGEDGE_DUMP_SECONDS` | `5`, `60` | still parsed and checked; they change nothing here, since the index keeps the log instead of dumping |
@@ -97,6 +97,85 @@ curl -X POST "localhost:6060/debug/index/switch-to-rows/vector?collection=Foo&sh
   index reopens in rows (format version 3, which binaries older than `feat/posting-edge-ram-switch` refuse).
 - **`POSTINGEDGE_QUERY_SOURCES` applies after the switch too,** and after a
   restart in rows (`TestPersistentQuerySourcesFromTheNode`).
+
+## Importing, and when it is done
+
+- **There is no background healing by default.** Every insert builds its own
+  edges, in line. An import is done when the inserts return and, with
+  `ASYNC_INDEXING=true`, the class's async queue is empty.
+- **The checkpoints run in the background.** They change no edge and no
+  answer, and are not counted as pending work.
+- **The `heal` gauge** (`vector_index_pending_background_operations` with
+  `operation="heal"`) is not published while the healing is off.
+- **Import with `ASYNC_INDEXING` off** (the default): each object of a batch
+  is a job on the node's queue, and `MAX_IMPORT_GOROUTINES_FACTOR × GOMAXPROCS`
+  goroutines (1.5 × cores by default) each add one vector at a time; the index
+  groups their writes.
+- **Import with `ASYNC_INDEXING=true`:** the shard's disk queue is drained by
+  `max(1, GOMAXPROCS−1)` scheduler workers, each adding its share as a batch.
+  Vectors still in the queue are in no index yet: wait for the queue to empty.
+- **The benchmarker** imports with 8 goroutines (hard-coded); `--parallel`
+  only sets the query threads. To match our 8 callers in batches of 100:
+  `--batchSize 100 --shards 1`, with `--indexType postingedge --cacheMode
+  routing --rescoreLimit -1`, leaving `--efConstruction` and
+  `--maxPostingSizeKB` unset.
+
+### The benchmarker patch that waits for `queue_size`
+
+Without it the queries may start with vectors still queued.
+`shouldStopRunQueries` waits for background work only with `--indexType
+hfresh`, and with `ASYNC_INDEXING=true` `waitReady` returns once the class's
+`vectorQueueLength` is under 1 000, not at 0. It is the patch of
+`heal-sweep-handoff.md`, unchanged: on this branch the part that matters is
+the queue (`queue_size`); the `heal` part is harmless, since that gauge is not
+published. It still applies to `feat/postingedge-index-type` of
+weaviate-benchmarking at `b5c6518`, the branch tip on 7 December: every
+context line of its hunks is there, and none of it is applied yet.
+
+```diff
+--- a/benchmarker/cmd/metrics.go
++++ b/benchmarker/cmd/metrics.go
+@@ type HFreshPendingMetrics struct {
+ 	PendingReassignOperations int `json:"pending_reassign_operations"`
++	PendingHealOperations     int `json:"pending_heal_operations"`
++	PendingQueuedVectors      int `json:"pending_queued_vectors"`
+ }
+@@ func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
+ 			case "reassign":
+ 				hfreshMetrics.PendingReassignOperations = value
++			case "heal":
++				hfreshMetrics.PendingHealOperations += value
+ 			}
+@@ after that loop, before the return:
++	// The vectors still in the async indexing queues of the class (0 or
++	// absent with ASYNC_INDEXING off).
++	if metric, ok := metrics["queue_size"]; ok {
++		for _, m := range metric.Metric {
++			for _, lbl := range m.GetLabel() {
++				if lbl.GetName() == "class_name" && lbl.GetValue() == cfg.ClassName {
++					hfreshMetrics.PendingQueuedVectors += int(m.GetGauge().GetValue())
++				}
++			}
++		}
++	}
+--- a/benchmarker/cmd/ann_benchmark.go
++++ b/benchmarker/cmd/ann_benchmark.go
+@@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
+-	if cfg.IndexType != "hfresh" {
++	if cfg.IndexType != "hfresh" && cfg.IndexType != "postingedge" {
+ 		return true
+ 	}
+@@ (both places in shouldStopRunQueries)
+ 	noPendingOps := metrics.PendingSplitOperations == 0 &&
+ 		metrics.PendingMergeOperations == 0 &&
+-		metrics.PendingReassignOperations == 0
++		metrics.PendingReassignOperations == 0 &&
++		metrics.PendingHealOperations == 0 &&
++		metrics.PendingQueuedVectors == 0
+```
+
+`+=` sums the shards of a class; the existing cases keep only the last shard
+read. The queue part applies to HFresh too.
 
 ## On disk, and what does not open
 
@@ -194,31 +273,32 @@ Each one with what a user would have seen without it.
   can have a few more sources than the limit (`limitSources`). The run
   through the server below did not see it.
 - **Upgrading from your branches** needs a rebuild in the cases above.
-- **Do not turn `POSTINGEDGE_BLOCK_HEAL` on for an existing index.** Found
-  by the server test. An index in memory with its log (or with the dump of
-  `feat/posting-edge-ram-switch`), opened once with the healing on, drops
-  every list it had on disk: the log, the checkpoint, and what its meta said
-  of them. It heals every vector again in the background, and its answers
-  differ meanwhile (15 of 20 right after the start). Started again with the
-  default, it rebuilds every list with a search (started by hand after the
-  compatibility run, 11 of 20 answers then differed from the original ones).
-  - **What is fixed here:** it no longer does so without a word. Before it
-    drops anything it logs a warning, `action=postingedge_lists_dropped`,
-    with how many vectors lose their list and why
-    (`TestPersistentHealingTurnedOnDoesNotDropTheListsSilently`, which was red
-    and passes). The binary of the server test was built before this line.
-  - **What is not decided:** whether the mode should be refused for an index
-    that has lists on disk, or the lists kept. Today they are dropped.
-  - `feat/posting-edge-ram-switch` has the same behaviour with its dump, and
-    says nothing.
+- **`POSTINGEDGE_BLOCK_HEAL` is ignored for an index that has its lists on
+  disk.** Found by the server test: such an index, opened once with the
+  healing on, dropped every list it had (the log, the checkpoint, what its
+  meta said of them), healed every vector again in the background with other
+  answers meanwhile (15 of 20 right after the start), and opened again with
+  the default it rebuilt every list with a search.
+  - **Now:** an index in memory laid out by posting that has its lists on
+    disk, in its log or in the dump of `feat/posting-edge-ram-switch`, opens
+    as it was created, with every list and nothing healed or repaired. It
+    logs a warning, `action=postingedge_block_heal_ignored`, with how many
+    vectors it holds. The setting still applies to an index created with it
+    on, and to one that has no base yet
+    (`TestPersistentHealingTurnedOnLeavesAnIndexWithItsListsAsItWas` and the
+    tests next to it).
+  - **The binary of the server test was built before this:** the
+    compatibility run below still shows the old behaviour.
+  - **`feat/posting-edge-ram-switch` still drops the lists, silently,** with
+    the healing on. Do not turn it on there for an existing index.
 
 ## The test through a server
 
 Run on 7 December 2026 on our Mac, single node, with a binary built from
-`283289aeeb` of this branch. The commits after it are the red test of the
-healing turned on, the warning that makes it pass (one line in the log, in a
-mode the run does not use but in the compatibility run), the scripts and this
-document. The scripts are in
+`283289aeeb` of this branch. The commits after it are what the healing
+turned on does to an index that has its lists (Known limits), which the run
+does not exercise but in the compatibility run, a shard test of the query
+sources setting, the scripts and this document. The scripts are in
 `edgelog-servertest/` next to this document. The dataset is dbpedia-openai 1M
 (1 536 d, cosine); the scripts read `train.f32` and `test.f32` from
 `$PE_DATASET`.
@@ -300,7 +380,7 @@ code as `6904ba7c75`).
 - **ram-switch:** PEUnnamed opened in `ram_blocks` from its dump, 12 000 lists,
   0 repaired, 0 of 20 answers differ. PENamed was refused, as above. With the
   healing on, PEUnnamed opened in `ram_pages` and 15 of 20 answers differed:
-  the finding in Known limits.
+  the finding in Known limits, with the binary of before its fix.
 
 ## Verified on this branch
 

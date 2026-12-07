@@ -12,6 +12,8 @@
 package postingedge
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -75,7 +77,7 @@ func TestPersistentHealingTurnedOnLeavesAnIndexWithItsListsAsItWas(t *testing.T)
 				require.True(t, load.Valid, "%s: its lists are read whole from where they were", at)
 				require.Zero(t, load.Repaired, "%s: vectors repaired with the search of the insert", at)
 				require.Zero(t, load.ListsDropped(), "%s: lists dropped", at)
-				require.Equal(t, grown, load.ListsLoaded, "%s: lists read", at)
+				require.EqualValues(t, grown, load.ListsLoaded, "%s: lists read", at)
 				again := f.healView(t)
 				require.Equal(t, view.posting, again.posting, "%s: the postings", at)
 				require.Equal(t, view.edges, again.edges, "%s: the lists", at)
@@ -135,4 +137,92 @@ func TestPersistentHealingOfAnIndexCreatedWithItIsNotIgnored(t *testing.T) {
 	for _, entry := range hook.AllEntries() {
 		require.NotEqual(t, "postingedge_block_heal_ignored", entry.Data["action"], entry.Message)
 	}
+}
+
+// What a process that died left, opened with the healing on: the meta file is
+// the one of its last flush, which may be from before the index had a
+// checkpoint, and what says that it has its lists on disk is the journal. The
+// index reads the meta as it opens with it, the journal applied, and stays as
+// it was created all the same.
+func TestPersistentHealingTurnedOnAfterAKillLeavesTheListsToo(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total, k = persistentBase + 60, 10
+	watched, hook := watchedBy(t, "HealToggleKilled")
+	f := memFixture(t, total, watched)
+	f.add(t, 0, total)
+	require.NoError(t, f.index.checkpointNow(ctx))
+	view := f.healView(t)
+	ids, dists := f.answersWithDists(t, k)
+	// The files as they are, with nothing flushed: what a kill leaves.
+	killed := rootCopy(t, f.root)
+
+	before := len(hook.AllEntries())
+	f.cfg.BlockHeal = true
+	c := f.openedFrom(t, killed)
+	f.cfg.BlockHeal = false
+	require.Equal(t, modeRAMBlocks, c.index.mode(), "it opens as it was created")
+	c.edgeLogSame(t, "killed, and opened with the healing on", view, ids, dists)
+	said := 0
+	for _, entry := range hook.AllEntries()[before:] {
+		if entry.Data["action"] == "postingedge_block_heal_ignored" {
+			said++
+		}
+	}
+	require.Equal(t, 1, said, "the index says that the setting is ignored for it, once")
+}
+
+// An index opened to dump its lists to its rows (rowDump, which no node sets)
+// does not go on with a log it had: it drops it, and says so before it does,
+// as an index never loses its lists or sets out to build them all again
+// without a word (growIndex.listsDropped).
+func TestPersistentOpenedToDumpSaysItDropsTheLogItHad(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 60
+	watched, hook := watchedBy(t, "HealToggleDumpOverLog")
+	f := memFixture(t, total, watched)
+	f.add(t, 0, total)
+	require.NoError(t, f.index.checkpointNow(persistentCtx()))
+	f.close(t)
+	require.NotEmpty(t, edgeLogPaths(t, f.root))
+
+	before := len(hook.AllEntries())
+	f.cfg.rowDump = true
+	f.open(t)
+	require.Empty(t, edgeLogPaths(t, f.root), "the log is dropped")
+	said := 0
+	for _, entry := range hook.AllEntries()[before:] {
+		if entry.Data["action"] == "postingedge_lists_dropped" {
+			said++
+			require.Equal(t, logrus.WarnLevel, entry.Level)
+			require.Equal(t, total, entry.Data["vectors"])
+		}
+	}
+	require.Equal(t, 1, said, "the index says that it drops the lists it had on disk, once")
+	f.covered(t, "opened to dump")
+}
+
+// An index whose drop did not end is not one that has its lists on disk: it
+// is dropped, and the new index that opens heals by blocks as its node asks,
+// with no line that says the setting is ignored.
+func TestPersistentHealingIsNotIgnoredForAnIndexThatIsBeingDropped(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 60
+	watched, hook := watchedBy(t, "HealToggleDropped")
+	f := memFixture(t, total, watched)
+	f.add(t, 0, total)
+	require.NoError(t, f.index.checkpointNow(persistentCtx()))
+	f.close(t)
+	// The mark of a drop that got no further.
+	require.NoError(t, os.WriteFile(filepath.Join(f.indexDir(f.root), dropMarkFile), nil, 0o644))
+
+	before := len(hook.AllEntries())
+	f.cfg.BlockHeal = true
+	f.open(t)
+	f.isNew(t, "opened after a drop that did not end")
+	for _, entry := range hook.AllEntries()[before:] {
+		require.NotEqual(t, "postingedge_block_heal_ignored", entry.Data["action"], entry.Message)
+	}
+	f.add(t, 0, total)
+	require.Equal(t, modeRAMPages, f.index.mode(), "the new index heals by blocks")
 }

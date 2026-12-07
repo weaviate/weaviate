@@ -13,6 +13,7 @@ package postingedge
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,4 +230,47 @@ func (p *Persistent) baseBuilt() error {
 		return errors.Wrap(err, "sync the directory of the first meta of the index")
 	}
 	return errors.Wrap(p.takeMark(buildMarkFile), "take away the mark of the build of the base")
+}
+
+// listsOnDisk tells whether the index under dir is one in memory laid out by
+// posting that has its lists on disk, and where: in the log of its lists,
+// from its last checkpoint, or dumped to its rows; and how many vectors it
+// holds. It reads the meta as an index that opens has it: the one of the last
+// record of the journal, if the journal holds one, and the file otherwise.
+//
+// It answers no for whatever is not such an index: one with no meta, one that
+// is being dropped, one whose meta or journal cannot be read, which whoever
+// opens it refuses with its own error, one in rows, and one in memory whose
+// lists are in pages by doc id, which has none on disk.
+func listsOnDisk(dir string) (had string, vectors int) {
+	if _, err := os.Stat(filepath.Join(dir, dropMarkFile)); err == nil {
+		return "", 0
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, diskMetaFile))
+	if err != nil {
+		return "", 0
+	}
+	var meta growMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return "", 0
+	}
+	journaled, err := readGrowJournal(filepath.Join(dir, growJournalFile))
+	if err != nil {
+		return "", 0
+	}
+	if len(journaled) > 0 {
+		meta = growMeta{}
+		if err := json.Unmarshal(journaled[len(journaled)-1].meta, &meta); err != nil {
+			return "", 0
+		}
+	}
+	switch {
+	case !meta.MemEdges:
+		return "", 0
+	case meta.EdgeLog.Checkpoint > 0:
+		return "the log of its lists and its last checkpoint", meta.Live
+	case meta.EdgesDumped:
+		return "the dump of its lists in its rows", meta.Live
+	}
+	return "", 0
 }

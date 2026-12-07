@@ -661,6 +661,29 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		}).Info("the posting-edge index does not heal by blocks: with rq.cacheMode none it keeps no codes in " +
 			"memory, which a vector that arrives is ranked by; every insert builds its edges in line")
 	}
+	if healByDefault && cfg.blockHeal != nil {
+		// An index in memory laid out by posting that has its lists on disk
+		// stays as it was created, whatever its node asks for: healing by
+		// blocks keeps the lists in pages by doc id, with no log and no dump,
+		// and would drop every one of them to heal them all again. The
+		// setting of the node is ignored for it. A config the tests set
+		// themselves stays theirs.
+		dir := filepath.Join(cfg.RootPath, helpers.PostingEdgeDirName(cfg.ID))
+		if had, vectors := listsOnDisk(dir); had != "" {
+			cfg.blockHeal = nil
+			cfg.Logger.WithFields(logrus.Fields{
+				"action":  "postingedge_block_heal_ignored",
+				"class":   cfg.ClassName,
+				"shard":   cfg.ShardName,
+				"id":      cfg.ID,
+				"vectors": vectors,
+				"had":     had,
+			}).Warnf("the posting-edge index does not heal by blocks, whatever POSTINGEDGE_BLOCK_HEAL says: it is in "+
+				"memory laid out by posting and has the lists of its %d vectors on disk, in %s, which an index that "+
+				"heals by blocks does not keep and would drop to build them all again. It opens as it was created, "+
+				"and the setting is ignored for this index", vectors, had)
+		}
+	}
 	p := &Persistent{
 		cfg: cfg,
 		// Whoever opens the index gives it a logger that says which index it
