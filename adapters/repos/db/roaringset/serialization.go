@@ -120,6 +120,9 @@ func (sn *SegmentNode) AdditionsOwningBuf(pool BitmapBufPool, release func()) (*
 	if len(buf) == 0 {
 		return nil, release
 	}
+	if len(buf)%2 != 0 {
+		release()
+	}
 	requireEvenLength(buf)
 	return fromBufferToBuf(pool, buf, release)
 }

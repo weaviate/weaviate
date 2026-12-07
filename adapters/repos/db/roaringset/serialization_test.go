@@ -13,6 +13,7 @@ package roaringset
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"testing"
@@ -225,6 +226,19 @@ func TestSerialization_AdditionsOwningBuf(t *testing.T) {
 		assert.Nil(t, bm)
 		assert.Zero(t, *released)
 		returned()
+		assert.Equal(t, 1, *released)
+		assert.Equal(t, int64(0), pool.Outstanding())
+	})
+
+	t.Run("odd-length additions release the node buffer before panicking", func(t *testing.T) {
+		pool := NewBitmapBufPoolTrackingForTests()
+		sn, release, released := nodeInPoolBuf(t, pool, NewBitmap(1, 2, 3), NewBitmap(4, 5))
+		addLen := binary.LittleEndian.Uint64(sn.ToBuffer()[8:16])
+		binary.LittleEndian.PutUint64(sn.ToBuffer()[8:16], addLen-1)
+
+		require.PanicsWithValue(t,
+			fmt.Sprintf("roaringset: corrupt serialized bitmap: odd length %d", addLen-1),
+			func() { sn.AdditionsOwningBuf(pool, release) })
 		assert.Equal(t, 1, *released)
 		assert.Equal(t, int64(0), pool.Outstanding())
 	})
