@@ -1834,19 +1834,19 @@ func parseRAFTConfig(hostname string) (Raft, error) {
 
 func (c *Config) parseCORSConfig() error {
 	if v := os.Getenv("CORS_ALLOW_ORIGIN"); v != "" {
-		c.CORS.AllowOrigin = v
+		c.CORS.setAllowOrigins(v)
 	} else if !c.Authentication.AnonymousAccess.Enabled {
-		c.CORS.AllowOrigin = DefaultCORSAllowOrigin
+		c.CORS.AllowOrigins = DefaultCORSAllowOrigin
 	}
 
 	if v := os.Getenv("CORS_ALLOW_METHODS"); v != "" {
-		c.CORS.AllowMethods = v
+		c.CORS.setAllowMethods(v)
 	} else {
 		c.CORS.AllowMethods = DefaultCORSAllowMethods
 	}
 
 	if v := os.Getenv("CORS_ALLOW_HEADERS"); v != "" {
-		c.CORS.AllowHeaders = v
+		c.CORS.setAllowHeaders(v)
 	} else {
 		c.CORS.AllowHeaders = DefaultCORSAllowHeaders
 	}

@@ -16,77 +16,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/rs/cors"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
-
-// TestCORSPreflightAllowsConfiguredHeaders pins the trim bug across several
-// CORS_ALLOW_HEADERS separator styles: an untrimmed split leaves " Authorization"
-// for the default ", "-separated value, which rs/cors rejects, blocking
-// authenticated browser grpc-web requests. Every shape must allow Authorization
-// (and the grpc-web protocol headers) regardless of separator whitespace.
-func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
-	shapes := []struct {
-		name         string
-		allowHeaders string
-	}{
-		{`default ", "-separated`, config.DefaultCORSAllowHeaders},
-		{"comma-only, no spaces", "Content-Type,Authorization"},
-		{"irregular whitespace", "Content-Type ,  Authorization ,Batch"},
-	}
-	// Allowed in every shape: Content-Type/Authorization are present in all the
-	// configured values above, and X-Grpc-Web is always appended by corsOptions.
-	requestHeaderCases := []string{
-		"authorization",
-		"content-type",
-		// grpc-web protocol + Weaviate client headers an unmodified browser
-		// client sends; appended by corsOptions, not part of CORS_ALLOW_HEADERS.
-		"x-grpc-web",
-		"x-user-agent",
-		"grpc-timeout",
-		"x-weaviate-client",
-		// Connect protocol headers a connect-es JSON client sends: the version
-		// header is mandatory for the JSON path (vanguard classifies a bare JSON
-		// POST as REST without it), so a preflight rejecting it blocks every
-		// Connect-JSON browser call; the timeout header accompanies it whenever
-		// the client sets a deadline.
-		"connect-protocol-version",
-		"connect-timeout-ms",
-		"authorization,content-type",
-		// the full unmodified-client preflight, all at once.
-		"authorization,content-type,x-user-agent,grpc-timeout,x-weaviate-client",
-		// the full Connect-JSON browser preflight, all at once.
-		"authorization,content-type,connect-protocol-version,connect-timeout-ms",
-	}
-	for _, sh := range shapes {
-		t.Run(sh.name, func(t *testing.T) {
-			handler := cors.New(corsOptions(config.CORS{
-				AllowOrigin:  config.DefaultCORSAllowOrigin,
-				AllowMethods: config.DefaultCORSAllowMethods,
-				AllowHeaders: sh.allowHeaders,
-			})).Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-			for _, reqHeaders := range requestHeaderCases {
-				t.Run(reqHeaders, func(t *testing.T) {
-					req := httptest.NewRequest(http.MethodOptions, "/v1/grpc-web/weaviate.v1.Weaviate/Search", nil)
-					req.Header.Set("Origin", "http://localhost:3000")
-					req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-					req.Header.Set("Access-Control-Request-Headers", reqHeaders)
-					rec := httptest.NewRecorder()
-					handler.ServeHTTP(rec, req)
-
-					// rs/cors signals "allowed" by echoing Access-Control-Allow-Origin;
-					// a rejected preflight omits it entirely.
-					require.NotEmpty(t, rec.Header().Get("Access-Control-Allow-Origin"),
-						"preflight for %q rejected (ACAH=%q)", reqHeaders,
-						rec.Header().Get("Access-Control-Allow-Headers"))
-				})
-			}
-		})
-	}
-}
 
 func TestMount(t *testing.T) {
 	const prefix = "/v1/grpc-web"

@@ -111,13 +111,10 @@ func addHandleRoot(next http.Handler) http.Handler {
 // Contains "x-api-key", "x-api-token" for legacy reasons, older interfaces might need these headers.
 func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Context, telemeter *telemetry.Telemeter) func(http.Handler) http.Handler {
 	return func(handler http.Handler) http.Handler {
-		handleCORS := cors.New(cors.Options{
-			OptionsPassthrough: true,
-			AllowedMethods:     strings.Split(appState.ServerConfig.Config.CORS.AllowMethods, ","),
-			AllowedHeaders:     strings.Split(appState.ServerConfig.Config.CORS.AllowHeaders, ","),
-			AllowedOrigins:     strings.Split(appState.ServerConfig.Config.CORS.AllowOrigin, ","),
-		}).Handler
-		handler = handleCORS(handler)
+		corsOptions := appState.ServerConfig.Config.CORS.Options()
+		corsOptions.OptionsPassthrough = true
+		handler = cors.New(corsOptions).Handler(handler)
+
 		handler = internal.VerifyHost(handler, appState)
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = makeAddLogging(appState.Logger)(handler)
@@ -242,9 +239,9 @@ func batchRequestSize(r *http.Request) (int64, bool) {
 
 func addPreflight(next http.Handler, cfg config.CORS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", cfg.AllowOrigin)
-		w.Header().Set("Access-Control-Allow-Methods", cfg.AllowMethods)
-		w.Header().Set("Access-Control-Allow-Headers", cfg.AllowHeaders)
+		w.Header().Set("Access-Control-Allow-Origin", strings.Join(cfg.AllowOrigins, ","))
+		w.Header().Set("Access-Control-Allow-Methods", strings.Join(cfg.AllowMethods, ","))
+		w.Header().Set("Access-Control-Allow-Headers", strings.Join(cfg.AllowHeaders, ","))
 
 		if r.Method == "OPTIONS" {
 			return

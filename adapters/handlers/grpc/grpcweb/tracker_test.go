@@ -122,7 +122,7 @@ func TestTracker(t *testing.T) {
 			Logger: logger,
 			ServerConfig: &config.WeaviateConfig{Config: config.Config{
 				CORS: config.CORS{
-					AllowOrigin:  config.DefaultCORSAllowOrigin,
+					AllowOrigins: config.DefaultCORSAllowOrigin,
 					AllowMethods: config.DefaultCORSAllowMethods,
 					AllowHeaders: config.DefaultCORSAllowHeaders,
 				},

@@ -1215,13 +1215,13 @@ func TestEnvironmentCORS_Origin(t *testing.T) {
 		name           string
 		authentication Authentication
 		allowOrigin    []string
-		expected       string
+		expected       []string
 		expectedErr    bool
 	}{
 		{
 			name:        "provided in env",
 			allowOrigin: []string{"http://foo.com"},
-			expected:    "http://foo.com",
+			expected:    []string{"http://foo.com"},
 			expectedErr: false,
 		},
 		{
@@ -1232,7 +1232,7 @@ func TestEnvironmentCORS_Origin(t *testing.T) {
 				},
 			},
 			allowOrigin: []string{"http://foo.com"},
-			expected:    "http://foo.com",
+			expected:    []string{"http://foo.com"},
 			expectedErr: false,
 		},
 		{
@@ -1255,7 +1255,7 @@ func TestEnvironmentCORS_Origin(t *testing.T) {
 				},
 			},
 			allowOrigin: []string{},
-			expected:    "",
+			expected:    []string{""},
 			expectedErr: false,
 		},
 	}
@@ -1271,7 +1271,7 @@ func TestEnvironmentCORS_Origin(t *testing.T) {
 			if tt.expectedErr {
 				require.NotNil(t, err)
 			} else {
-				require.Equal(t, tt.expected, conf.CORS.AllowOrigin)
+				require.Equal(t, tt.expected, conf.CORS.AllowOrigins)
 			}
 		})
 	}
@@ -1345,10 +1345,10 @@ func TestEnvironmentCORS_Methods(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"POST"}, "POST", false},
+		{"Valid", []string{"POST"}, []string{"POST"}, false},
 		{"not given", []string{}, DefaultCORSAllowMethods, false},
 	}
 	for _, tt := range factors {
@@ -1609,10 +1609,10 @@ func TestEnvironmentCORS_Headers(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"Authorization"}, "Authorization", false},
+		{"Valid", []string{"Authorization"}, []string{"Authorization"}, false},
 		{"not given", []string{}, DefaultCORSAllowHeaders, false},
 	}
 	for _, tt := range factors {
