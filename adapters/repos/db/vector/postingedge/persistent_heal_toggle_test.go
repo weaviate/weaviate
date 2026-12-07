@@ -33,8 +33,9 @@ import (
 //
 // What it must do is the user's call (refuse the mode, or keep the lists);
 // what this pins is that it is not silent: before it drops the lists it says
-// so, at warning level at least, as an index that is about to build every
-// list again does (postingedge_lists_rebuild).
+// so, at warning level, with how many vectors lose their list and why
+// (growIndex.listsDropped), as an index that is about to build every list
+// again does (postingedge_lists_rebuild).
 func TestPersistentHealingTurnedOnDoesNotDropTheListsSilently(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -71,14 +72,16 @@ func TestPersistentHealingTurnedOnDoesNotDropTheListsSilently(t *testing.T) {
 			require.Equal(t, modeRAMPages, f.index.mode(), "it opens healing by blocks")
 			t.Logf("the files of the log and the checkpoint left after the open: %v", edgeLogPaths(t, f.root))
 
-			said := false
+			said := 0
 			for _, entry := range hook.AllEntries()[before:] {
-				if entry.Level <= logrus.WarnLevel && entry.Data["action"] != nil {
-					said = true
-					t.Logf("said: %s: %s", entry.Data["action"], entry.Message)
+				if entry.Level <= logrus.WarnLevel && entry.Data["action"] == "postingedge_lists_dropped" {
+					said++
+					require.Equal(t, total, entry.Data["vectors"], "how many vectors lose their list")
+					require.Contains(t, entry.Message, "heal by blocks", "why")
+					t.Logf("said: %s", entry.Message)
 				}
 			}
-			require.True(t, said, "the index dropped every list it had on disk, and said nothing above info")
+			require.Equal(t, 1, said, "the index dropped every list it had on disk, and said so once, before it did")
 		})
 	}
 }

@@ -195,22 +195,30 @@ Each one with what a user would have seen without it.
   through the server below did not see it.
 - **Upgrading from your branches** needs a rebuild in the cases above.
 - **Do not turn `POSTINGEDGE_BLOCK_HEAL` on for an existing index.** Found
-  by the server test, pinned by a red test and not fixed
-  (`TestPersistentHealingTurnedOnDoesNotDropTheListsSilently`). An index in
-  memory with its log (or with the dump of `feat/posting-edge-ram-switch`),
-  opened once with the healing on, drops every list it had on disk: the log,
-  the checkpoint, and what its meta said of them. It heals every vector again
-  in the background, and its answers differ meanwhile (15 of 20 right after
-  the start). It says nothing above info. Started again with the default,
-  it rebuilds every list with a search (it warns; started by hand after the
-  compatibility run, 11 of 20 answers then differed from the original ones). What it should do, refuse the mode or keep
-  the lists, is not decided.
+  by the server test. An index in memory with its log (or with the dump of
+  `feat/posting-edge-ram-switch`), opened once with the healing on, drops
+  every list it had on disk: the log, the checkpoint, and what its meta said
+  of them. It heals every vector again in the background, and its answers
+  differ meanwhile (15 of 20 right after the start). Started again with the
+  default, it rebuilds every list with a search (started by hand after the
+  compatibility run, 11 of 20 answers then differed from the original ones).
+  - **What is fixed here:** it no longer does so without a word. Before it
+    drops anything it logs a warning, `action=postingedge_lists_dropped`,
+    with how many vectors lose their list and why
+    (`TestPersistentHealingTurnedOnDoesNotDropTheListsSilently`, which was red
+    and passes). The binary of the server test was built before this line.
+  - **What is not decided:** whether the mode should be refused for an index
+    that has lists on disk, or the lists kept. Today they are dropped.
+  - `feat/posting-edge-ram-switch` has the same behaviour with its dump, and
+    says nothing.
 
 ## The test through a server
 
 Run on 7 December 2026 on our Mac, single node, with a binary built from
-`283289aeeb` of this branch (the code of the tip; the commits after it are a
-red test, the scripts and this document). The scripts are in
+`283289aeeb` of this branch. The commits after it are the red test of the
+healing turned on, the warning that makes it pass (one line in the log, in a
+mode the run does not use but in the compatibility run), the scripts and this
+document. The scripts are in
 `edgelog-servertest/` next to this document. The dataset is dbpedia-openai 1M
 (1 536 d, cosine); the scripts read `train.f32` and `test.f32` from
 `$PE_DATASET`.
@@ -300,9 +308,7 @@ With `-trimpath`, on 7 December 2026:
 - `go build ./...`; `go vet` of the touched packages, plain and with
   `-tags integrationTest`: no finding in a touched file.
 - The posting-edge package with `-race`, with `DISABLE_RECOVERY_ON_PANIC=true`
-  and without (283 s and 291 s): 0 races, every test passes but the red one
-  above, `TestPersistentHealingTurnedOnDoesNotDropTheListsSilently`, which
-  fails on purpose.
+  and without: 0 races, every test passes.
 - `DISABLE_RECOVERY_ON_PANIC=true go test -tags integrationTest -race -run
   'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (342 s).
 - `usecases/config`, `entities/vectorindex/...`, `adapters/repos/db/helpers`

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 )
@@ -1050,6 +1051,10 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	// checkpoint, is no log: nothing would keep it up.
 	logged := byPosting && base == nil && g.elogWanted && g.meta.EdgeLog.Checkpoint > 0
 	if !logged && g.meta.EdgeLog != (growEdgeLogMeta{}) {
+		if g.meta.EdgeLog.Checkpoint > 0 {
+			// The log held every list, and is dropped: said before it is.
+			g.listsDropped("the log of its lists and its last checkpoint", byPosting)
+		}
 		g.meta.EdgeLog = growEdgeLogMeta{}
 		if err := g.writeMeta(); err != nil {
 			return err
@@ -1089,7 +1094,9 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	case !byPosting:
 		if g.meta.EdgesDumped {
 			// The lists the pages hold are not dumped: what was dumped before
-			// is not the index any more once it changes.
+			// is not the index any more once it changes. Said before the meta
+			// stops telling of it.
+			g.listsDropped("the dump of its lists in its rows", byPosting)
 			g.meta.EdgesDumped = false
 			if err := g.writeMeta(); err != nil {
 				return err
@@ -1208,4 +1215,31 @@ func (g *growIndex) storeBucket(b healBucket) healBucket {
 		return healComputeHeld
 	}
 	return b
+}
+
+// listsDropped says that an index in memory opens in a mode that does not go
+// on with the lists it had on disk, and so drops them: the log of its lists
+// with its checkpoint, or the dump of them in its rows. It is said before
+// anything is dropped, at warning level, as an index that is about to build
+// every list again says so (postingedge_lists_rebuild): the index never
+// loses its lists, or sets out to make them all again, without a word.
+//
+// With its lists in pages by doc id, which is how it opens to heal by blocks
+// (POSTINGEDGE_BLOCK_HEAL), it keeps no log and no dump: every vector is
+// healed again in the background, the answers are other until it is, and
+// opened again without the healing it has no list on disk and builds every
+// one again with a search before it opens.
+func (g *growIndex) listsDropped(had string, byPosting bool) {
+	why := "it opens to heal by blocks, with its lists in pages by doc id, which keep no log and no dump of them: " +
+		"every vector is healed again in the background, and its answers are other until it is"
+	if byPosting {
+		why = "it opens to dump its lists to its rows, and keeps no log of them"
+	}
+	g.logger.WithFields(logrus.Fields{
+		"action":  "postingedge_lists_dropped",
+		"vectors": g.meta.Live,
+		"had":     had,
+	}).Warnf("the posting-edge index in memory drops the lists it had on disk, %s, of %d vectors: %s. Opened again "+
+		"as it was before, it has no list on disk and builds every one again with a search before it opens",
+		had, g.meta.Live, why)
 }
