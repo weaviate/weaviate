@@ -142,14 +142,14 @@ func TestFlatNoneCost(t *testing.T) {
 			g.noCodes = cacheMode == ent.CacheModeNone
 			ix.p.mu.Unlock()
 			way := flatNoneWay{CacheMode: cacheMode, Bits: g.flatBits(), LoadsMin: math.MaxInt}
-			way.Rescore = ix.p.flatRescore(k, way.Bits)
+			way.Rescore = ix.p.flatRescore(k, way.Bits, 0)
 			begin := time.Now()
 			hits, want := 0, 0
 			for q := range queries {
 				allow := f.of(q)
 				var stats diskSearchStats
 				ix.p.mu.RLock()
-				ids, _, err := ix.p.searchIndex(ctx, queries[q], k, allow, &stats)
+				ids, _, err := ix.p.searchIndex(ctx, queries[q], k, allow, 0, &stats)
 				ix.p.mu.RUnlock()
 				require.NoError(t, err, "%s, %s, query %d", f.Name, cacheMode, q)
 				require.True(t, stats.Flat, "%s, %s, query %d", f.Name, cacheMode, q)
