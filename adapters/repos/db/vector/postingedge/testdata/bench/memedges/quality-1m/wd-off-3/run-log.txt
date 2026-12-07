@@ -1,0 +1,10 @@
+built 2026-12-07 17:38:36 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step2tree
+2e06ef6c2c postingedge: the late tests pin what a write of a batch that fails leaves, in the late path and with the index held: the record of the journal, the frame of the log of the lists and a write to a file after the record, each failing; the callers get an error, the index stops, no flush nor shutdown writes a meta or a record that counts the frame that was not written (read from the meta and the journal on disk), and opened again the batch is not there and its doc ids are given again, or, failing after its record, it is there whole; and the split published a batch later places every member with a vector, those that came since included, in the half of the nearer centroid, with members that came since next to two members far apart so that they fall in both halves
+== 2026-12-07 23:10:31 q-wd-off-3: ram, n=1000000, profiles 1, cold 0, extra PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1 PE_NO_LATE_DELIVERY=1, expected 2.0-3.5 h
+time 3291, test 3296 (grow)
+== 2026-12-07 23:19:23 q-wd-off-3 grow exit 0
+--- PASS: TestHeal1MGrow (532.09s)
+PASS
+index: 3.71 GB
+disk: the index at most 3.46 GiB (3.71 GB), 521 s into the run; the least free 56.95 GiB, 541 s in (60 GiB at the start)
+== 2026-12-07 23:19:35 q-wd-off-3 done

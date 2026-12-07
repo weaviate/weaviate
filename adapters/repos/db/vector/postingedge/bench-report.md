@@ -6901,6 +6901,58 @@ Si no se cumplen las dos, se queda el paso 2 completo. La cuenta la hace `latesp
 - Las ramas de Rodrigo no se tocan: `270e1315f7`, `3446c2e9ad` y `6904ba7c75`, comprobado tras subir.
 - El CI de los tres PR lo miro una vez mañana, con el resumen.
 
+### El split tardío: la regla (punto 2 de las 22:00; escrito a las 00:02 del 8)
+
+**Por la regla como está pre-registrada, el split tardío queda apagado por omisión.** Se cumplen las dos condiciones. La entrega tardía (2a) sigue encendida.
+
+**La calidad en wiki-dpr 1M** (las seis tiradas de la noche, de 22:32:42 a 23:28:39, intercaladas; pasan, sin respuestas fantasma; nada compiló a la vez), con las de ayer:
+
+| brazo | tirada | recall a ef 20 | a ef 40 | a ef 160 | cargas a 0.95 | cargas a 0.99 |
+|---|---|---|---|---|---|---|
+| apagado, ayer (`q-wd-base`) | 1, 2, 3 | 0.9355, 0.9326, 0.9329 | 0.9672, 0.9669, 0.9647 | 0.9907, 0.9918, 0.9905 | 20.78, 20.86, 21.48 | 68.22, 61.18, 69.18 |
+| apagado, esta noche (`q-wd-off`) | 1, 2, 3 | 0.9348, 0.9357, 0.9339 | 0.9656, 0.9681, 0.9673 | 0.9901, 0.9915, 0.9912 | 21.31, 21.02, 21.05 | 71.38, 64.18, 67.06 |
+| sin split tardío (`q-wd-nosplit`) | 1, 2, 3 | 0.9331, 0.9334, 0.9324 | 0.9674, 0.9683, 0.9647 | 0.9907, 0.9915, 0.9911 | 21.00, 21.40, 21.77 | 68.64, 64.94, 67.21 |
+| el paso 2 completo, ayer (`q-wd-step2`) | 1, 2, 3 | 0.9349, 0.9324, 0.9337 | 0.9666, 0.9650, 0.9675 | 0.9920, 0.9900, 0.9901 | 20.90, 21.46, 21.49 | 61.63, 73.14, 71.83 |
+
+| media (recorrido) | recall a ef 20 | a ef 40 | a ef 160 | cargas a 0.95 | cargas a 0.99 |
+|---|---|---|---|---|---|
+| apagado, las seis | 0.9342 | 0.9666 | 0.9910 | 21.08 | **66.87** (61.18 a 71.38) |
+| apagado, las tres de esta noche | 0.9348 | 0.9670 | 0.9909 | 21.12 | 67.54 (64.18 a 71.38) |
+| sin split tardío | 0.9330 | 0.9668 | 0.9911 | 21.39 | **66.93** (64.94 a 68.64) |
+| el paso 2 completo | 0.9337 | 0.9664 | 0.9907 | 21.28 | **68.87** (61.63 a 73.14) |
+
+**La velocidad** (las dos parejas, de 23:29:29 a 00:01:35, con la Mac quieta: inactividad mínima de 3 441 s, creciendo hasta 5 355 s; las cuatro pasan):
+
+| | dbpedia, apagado | dbpedia, sin split tardío | | wiki-dpr, apagado | wiki-dpr, sin split tardío | |
+|---|---|---|---|---|---|---|
+| inserts por segundo | 2 610.8 | 2 921.1 | **+11.9 %** | 2 020.8 | 2 129.8 | **+5.4 %** |
+| con el índice tomado, por plan | 90.4 µs | 46.6 µs | | 67.9 µs | 34.8 µs | |
+| la entrega, por plan | | 17.5 µs | | | 19.5 µs | |
+| llamadores parados mientras se aplica | 615 s de llamador | 329 s | | 474 s | 257 s | |
+| reloj de un plan | 1 757 µs | 1 794 µs | +2.1 % | 2 728 µs | 2 756 µs | +1.0 % |
+| CPU por vector | 2.165 ms | 2.154 ms | | 3.282 ms | 3.284 ms | |
+
+**La regla:**
+
+| condición | la cuenta | |
+|---|---|---|
+| 1. las cargas a 0.99 sin el split tardío, más cerca del brazo apagado que del paso 2 completo | sin split 66.93; apagado 66.87, a 0.06; completo 68.87, a 1.94 | se cumple |
+| | con las tres de esta noche solas: apagado 67.54, a 0.61 | se cumple también |
+| 2. sin él se conserva al menos la mitad de la ganancia, en dbpedia | +11.9 %, y la mitad del +12.8 % de ayer es +6.4 % | se cumple |
+| en wiki-dpr | +5.4 %, y la mitad del +6.4 % de ayer es +3.2 % | se cumple |
+
+**Lo que hay que saber para leerla:**
+
+- **2a sola conserva casi toda la ganancia,** más de lo que esperaba (de dos tercios a tres cuartos): +11.9 % de +12.8 % y +5.4 % de +6.4 %. El tramo con el índice tomado se queda en 46.6 y 34.8 µs por plan, el doble que con el split tardío, pero la búsqueda se alarga menos (+2.1 % y +1.0 %, donde con el paso 2 completo fue +5.0 % y +2.0 %). Son sesiones distintas: cada ganancia es contra su propio brazo apagado.
+- **Los brazos no se separan en las cargas a 0.99:** dentro del brazo apagado las tiradas van de 61.18 a 71.38, y las tres medias caben en dos cargas. La regla decide con las medias, y decide apagado; no demuestra que el split tardío cueste cargas.
+- **Con las tiradas de las corridas cronometradas dentro, la primera condición se leería al revés.** No cuentan para la regla, como se pre-registró, y lo digo: en la pareja de esta noche, sin split tardío dio 70.47 cargas a 0.99 y apagado 67.04; ayer, apagado 64.99 y el paso 2 completo 67.82. Con ellas las medias serían 67.82 sin split tardío (cuatro tiradas), 66.65 apagado (ocho) y 68.61 completo (cuatro): sin split quedaría a 1.17 del apagado y a 0.79 del completo.
+- **El recall a ef fijo no distingue ningún brazo:** las cuatro medias quedan a 0.0018 a ef 20 y a 0.0006 o menos a ef 40 y a ef 160.
+- **Lo que cuesta apagarlo:** 0.9 puntos de la ganancia de inserts en dbpedia y 1.0 en wiki-dpr.
+
+**Lo que hago, por la regla:** el split tardío pasa a estar apagado por omisión en la candidata, con un interruptor que lo enciende y sus tests; el código de 2b se queda. Con eso se construye el binario final para la corrida de 1M de la tabla y la de 10M.
+
+**Datos:** `testdata/bench/memedges/quality-1m/` (`wd-off-*`, `wd-nosplit-*`, y los guiones en `latesplit/`) y `testdata/bench/memedges/step2-1m/` (`ls-*`).
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

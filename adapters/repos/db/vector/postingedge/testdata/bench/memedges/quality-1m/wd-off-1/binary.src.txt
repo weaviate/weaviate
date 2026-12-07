@@ -1,0 +1,16 @@
+built 2026-12-07 17:38:36 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step2tree
+2e06ef6c2c postingedge: the late tests pin what a write of a batch that fails leaves, in the late path and with the index held: the record of the journal, the frame of the log of the lists and a write to a file after the record, each failing; the callers get an error, the index stops, no flush nor shutdown writes a meta or a record that counts the frame that was not written (read from the meta and the journal on disk), and opened again the batch is not there and its doc ids are given again, or, failing after its record, it is there whole; and the split published a batch later places every member with a vector, those that came since included, in the half of the nearer centroid, with members that came since next to two members far apart so that they fall in both halves
+harness laid over it (md5):
+  92a7ecbb713c157be5ee0fc2506522cd bench_exp_test.go
+  cfd364e5daa5a39851e2d410f0c0130b bench_heal1m_coverage_test.go
+  838916cbe005876cc9e3bf2272497326 bench_heal1m_covscore_test.go
+  6a47814b76faa273674220184263a5fd bench_heal1m_heal_test.go
+  a977a9aaed910213e72137e70ab1cd9c bench_heal1m_test.go
+  7d4b79ebb42633da4246f824ddc91bb4 bench_memedges_cold_test.go
+  86ec2fd2cdb2767c2caa4719a0fd71e6 bench_memedges_memsplit_test.go
+  8245409c5fdbd1a4354d8f3247524d04 bench_memedges_phases_test.go
+  c0ab5b5056569424f2f396280ad75b8c bench_memedges_switch_test.go
+  4678c8c0c226eb9d6d5fd8ff9c94fead bench_memedges_test.go
+  1c6652dca69433be82eb9081c2494a33 bench_night_grow_test.go
+  0f02c87364211e22d85f815ead678da3 bench_night_points_test.go
+  22301cf2badd604a91957204415143d5 bench_night_tables_test.go
