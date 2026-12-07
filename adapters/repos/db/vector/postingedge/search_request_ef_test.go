@@ -105,10 +105,13 @@ func requireWorkFollows(t *testing.T, got, base searchWork, configuredEF, baseEF
 }
 
 // requestEFIndex is the in-memory index of the tests of the request's ef:
-// postings of ten vectors, so that the ef decides how many a search loads.
+// postings of ten vectors, so that the ef decides how many a search loads,
+// and eight queries: every case searches them several times, with the stats
+// of every search, and with the race detector and the coverage of the CI
+// twenty of them took the tests a minute each.
 func requestEFIndex(t *testing.T, ef int) (*Index, UserConfig, [][]float32) {
 	t.Helper()
-	all := normalizedCopy(manifoldVectors(2020, 64, 8, 0.1, 5))
+	all := normalizedCopy(manifoldVectors(2008, 64, 8, 0.1, 5))
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
 	uc.BuildProbe = 32
@@ -296,6 +299,20 @@ func TestSearchRescoreFollowsRequestEF(t *testing.T) {
 	}
 }
 
+// requestEFQueries is how many of the queries of the fixture the tests of the
+// request's ef on the index a shard runs search. Every case searches them
+// several times, with the stats of every search, and the automatic rescore
+// reads up to 1 200 exact vectors for each: with the twenty of the fixture
+// and an index of 3 000 vectors, three of these tests took five to seven
+// minutes each with the race detector and the coverage of the CI, and the
+// package did not fit in the ten minutes of its job.
+const requestEFQueries = 6
+
+// requestEFVectors is the size of that index: past the 1 200 of the automatic
+// rescore limit at these dimensions and 100 more, which the last case of
+// TestPersistentAutoRescoreFollowsRequestEF asks for as its ef.
+const requestEFVectors = 1500
+
 // requestEFPersistent is the index a shard runs, built in one base of n
 // vectors with the automatic rescore limit, the default of a class.
 func requestEFPersistent(t *testing.T, n int) *persistentFixture {
@@ -306,6 +323,7 @@ func requestEFPersistent(t *testing.T, n int) *persistentFixture {
 	auto.RQ.RescoreLimit = ent.RescoreLimitAuto
 	require.NoError(t, f.index.UpdateUserConfig(auto, func() {}))
 	f.uc = auto
+	f.queries = f.queries[:requestEFQueries]
 	return f
 }
 
@@ -345,7 +363,7 @@ func persistentRun(t *testing.T, f *persistentFixture, k int, params *searchpara
 // The index a shard runs: what TestSearchRequestEF asks of the in-memory one.
 func TestPersistentSearchRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n = 10, 3000
+	const k, n = 10, requestEFVectors
 	f := requestEFPersistent(t, n)
 	baseEF := f.uc.EF
 	ctx := persistentCtx()
@@ -361,7 +379,7 @@ func TestPersistentSearchRequestEF(t *testing.T) {
 	}
 	base := configured(t, baseEF)
 
-	for _, tt := range requestEFCases(baseEF, k, 200, 12, 5000) {
+	for _, tt := range requestEFCases(baseEF, k, 200, 12, requestEFVectors+500) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := persistentRun(t, f, k, tt.params)
 			want := configured(t, tt.configuredEF)
@@ -384,13 +402,13 @@ func TestPersistentSearchRequestEF(t *testing.T) {
 // the in-memory one's does (TestSearchLoadLimitFollowsRequestEF).
 func TestPersistentSearchLoadLimitFollowsRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n = 10, 3000
+	const k, n = 10, requestEFVectors
 	f := requestEFPersistent(t, n)
 	baseEF := f.uc.EF
 	probe := &loadLimitProbe{}
 	f.index.g.ix.setSearchLoadLimit(probe.limit)
 
-	for _, tt := range requestEFCases(baseEF, k, 200, 12, 5000) {
+	for _, tt := range requestEFCases(baseEF, k, 200, 12, requestEFVectors+500) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := persistentRun(t, f, k, tt.params)
 			for _, ef := range probe.take() {
@@ -418,7 +436,7 @@ func TestPersistentSearchLoadLimitFollowsRequestEF(t *testing.T) {
 // configured with an ef as large as the pool, which a request leaves.
 func TestPersistentAutoRescoreFollowsRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n = 10, 3000
+	const k, n = 10, requestEFVectors
 	f := requestEFPersistent(t, n)
 	ix := f.index.g.ix
 	pool := max(ix.rescoreLimitFor(k), k)
