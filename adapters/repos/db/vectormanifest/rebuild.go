@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
@@ -251,4 +253,38 @@ func (m *Manifest) finishRebuild(ctx context.Context, name string, r Rebuild) er
 		return err
 	}
 	return m.resolveRebuild(ctx, name, retired, c)
+}
+
+// UnrecordedIndexFiles lists the files of the indexes a rebuild task names and
+// no record names: the candidate before its switch, the retired source after
+// it. They are what the end of the rebuild deletes, so a copy of the shard
+// leaves them out.
+func (m *Manifest) UnrecordedIndexFiles() (helpers.VectorIndexArtifacts, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	c, err := m.load()
+	if err != nil {
+		return helpers.VectorIndexArtifacts{}, err
+	}
+	return c.unrecordedArtifacts()
+}
+
+func (c contents) unrecordedArtifacts() (helpers.VectorIndexArtifacts, error) {
+	var all helpers.VectorIndexArtifacts
+	for _, name := range slices.Sorted(maps.Keys(c.tasks)) {
+		task := c.tasks[name]
+		rec, recorded := c.records[name]
+		retired, err := task.retired(rec, recorded)
+		if err != nil {
+			return helpers.VectorIndexArtifacts{}, refuseTask(name, task, err)
+		}
+		kept := c.keptStorageIDs(name)
+		for _, index := range retired {
+			a := helpers.VectorIndexArtifactsForID(index.storageID(), kept)
+			all.LSMBuckets = append(all.LSMBuckets, a.LSMBuckets...)
+			all.ShardDirs = append(all.ShardDirs, a.ShardDirs...)
+		}
+	}
+	return all, nil
 }
