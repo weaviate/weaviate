@@ -1,0 +1,20 @@
+diff -r /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/harness-cand/postingedge/bench_exp_test.go /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/harness-step2/postingedge/bench_exp_test.go
+67a68,70
+> 	// The two parts of the step 2 of the windows (bench_late_test.go of the
+> 	// tree): on unless PE_NO_LATE_DELIVERY or PE_NO_LATE_SPLIT says otherwise.
+> 	lateConfigure(cfg)
+80a84
+> 	lateRecord(extra, cfg)
+diff -r /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/harness-cand/postingedge/bench_memedges_switch_test.go /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/harness-step2/postingedge/bench_memedges_switch_test.go
+37c37
+< // (growSwitchStats), with a probe of one caller searching at ef 160 back to
+---
+> // (SwitchStats), with a probe of one caller searching at ef 160 back to
+76c76
+< 	Stats   growSwitchStats `json:"stats"`
+---
+> 	Stats   SwitchStats `json:"stats"`
+282c282
+< 	stats, err := p.switchToRows(env.ctx)
+---
+> 	stats, err := p.SwitchToRows(env.ctx)

@@ -1,0 +1,8 @@
+built 2026-12-07 17:38:36 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step2tree
+2e06ef6c2c postingedge: the late tests pin what a write of a batch that fails leaves, in the late path and with the index held: the record of the journal, the frame of the log of the lists and a write to a file after the record, each failing; the callers get an error, the index stops, no flush nor shutdown writes a meta or a record that counts the frame that was not written (read from the meta and the journal on disk), and opened again the batch is not there and its doc ids are given again, or, failing after its record, it is there whole; and the split published a batch later places every member with a vector, those that came since included, in the half of the nearer centroid, with members that came since next to two members far apart so that they fall in both halves
+== 2026-12-07 18:20:48 q-db-step2-1: arm control, grow and measure in one process, n=0, profiles 1, cold 0
+time 97958, test 97963 (grow)
+== 2026-12-07 18:26:41 q-db-step2-1 grow exit 0
+--- PASS: TestHeal1MGrow (352.08s)
+PASS
+index: 6.72 GB

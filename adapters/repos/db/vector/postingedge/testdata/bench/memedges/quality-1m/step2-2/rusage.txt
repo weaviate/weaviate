@@ -1,0 +1,18 @@
+      353.11 real      1867.08 user       402.14 sys
+          2056732672  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              333768  page reclaims
+               28063  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+              215247  signals received
+              417909  voluntary context switches
+             4050251  involuntary context switches
+      21139795972667  instructions retired
+       6647606977264  cycles elapsed
+          1671730560  peak memory footprint

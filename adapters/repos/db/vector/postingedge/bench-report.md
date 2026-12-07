@@ -6702,6 +6702,97 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 
 **Salen en cuanto suba esta nota y avise al usuario.** La hora exacta la da el `run.log` de cada una. Después, la calidad, como está pre-registrada.
 
+### El paso 2 de las ventanas: la velocidad a 1M (punto 4; escrito a las 18:21, con las corridas de calidad en marcha)
+
+**Cuadra con lo que esperaba en los dos conjuntos: +12.8 % de inserts por segundo en dbpedia y +6.4 % en wiki-dpr,** frente al mismo binario con las dos partes apagadas, en la misma sesión. La orden no pone regla a la velocidad: no doy veredicto. La calidad se juzga aparte, con sus tres tiradas, que están corriendo.
+
+**Las cuatro corridas** (de 17:44:25 a 18:16:15, por `run.log`; 8 llamadores; las cuatro pasan, sin respuestas fantasma):
+
+| | dbpedia, apagado | dbpedia, paso 2 | | wiki-dpr, apagado | wiki-dpr, paso 2 | |
+|---|---|---|---|---|---|---|
+| inserts por segundo | 2 602.9 | **2 936.3** | **+12.8 %** | 2 023.4 | **2 153.9** | **+6.4 %** |
+| con el índice tomado, por plan | 88.7 µs | 26.2 µs | −70 % | 67.6 µs | 22.5 µs | −67 % |
+| la entrega, por plan, sin el índice | | 14.1 µs | | | 17.6 µs | |
+| un lote: reuniendo, esperando a los planes, aplicando | 8.70, 2.26 y 3.49 ms | 9.31, 2.32 y 1.09 ms | | 13.26, 2.70 y 2.70 ms | 13.85, 2.72 y 0.94 ms | |
+| planes por lote | 37.5 | 37.0 | | 37.6 | 37.5 | |
+| llamadores parados a la entrada mientras se aplica | 606 s de llamador | 187 s | −69 % | 472 s | 164 s | −65 % |
+| mientras se espera a los planes en curso | 236 s | 238 s | | 259 s | 261 s | |
+| reloj de un plan | 1 772 µs | 1 861 µs | +5.0 % | 2 726 µs | 2 780 µs | +2.0 % |
+| CPU por vector | 2.164 ms | 2.155 ms | | 3.270 ms | 3.267 ms | |
+| splits; de ellos, publicados después de su lote | 4 082; 0 | 4 066; 4 066 | | 3 986; 0 | 3 947; 3 947 | |
+| vectores releídos al publicar un split | | 33 | | | 1 | |
+
+**Frente a lo pre-registrado:**
+
+| | esperaba | dbpedia | wiki-dpr |
+|---|---|---|---|
+| inserts por segundo | de +8 a +19 % y de +3 a +9 % | +12.8 %, dentro | +6.4 %, dentro |
+| con el índice tomado, por plan | de 20 a 35 µs | 26.2 µs, dentro | 22.5 µs, dentro |
+| parados a la entrada mientras se aplica | de 130 a 230 s | 187 s, dentro | 164 s, dentro |
+
+**Lo que hay que saber para leerla:**
+
+- **La referencia es el mismo binario con `PE_NO_LATE_DELIVERY=1`,** como dice la nota de salida. Sus 2 602.9 y 2 023.4 no son los 2 702.8 y 2 040.8 del paso 1 de esta mañana: otra sesión, y otro árbol (lleva el merge de la rama del nodo). No son comparables entre sí; dentro de la sesión, sí.
+- **La búsqueda se alarga al correr más a la vez,** como con el paso 1: el reloj de un plan sube un 5.0 % en dbpedia y un 2.0 % en wiki-dpr, sin subir la CPU por vector. Es lo que separa el +12.8 % del +16 % que darían los 419 s de llamador recuperados si nada más cambiara.
+- **Lo que queda parado a la entrada** es sobre todo la espera a los planes en curso antes de aplicar (236 a 261 s de llamador), que el paso 2 no toca, y el tramo que queda (164 a 187 s).
+- **La entrega no para a nadie,** pero la hace un solo hilo: 14.1 y 17.6 µs por plan, 13.8 y 17.5 s en toda la corrida.
+- **Todos los splits se publicaron después de su lote,** ninguno se abandonó ni falló. Los miembros llegados entre el cálculo y la publicación fueron 33 y 1 en un millón de inserts.
+- **La calidad de estas cuatro corridas** es una tirada por brazo y no cuenta para la regla. Para que conste: en dbpedia, 18.74 y 77.93 cargas a 0.95 y a 0.99 apagado, y 19.49 y 79.51 con el paso 2; en wiki-dpr, 20.91 y 64.99, y 21.75 y 67.82.
+
+**Ruido:** el teclado y el trackpad no se tocaron en ninguna de las cuatro (inactividad mínima de 3 300 s al empezar la primera, creciendo hasta 5 214 s al acabar la última). Ningún compilado ni test corrió a la vez.
+
+**Datos:** `testdata/bench/memedges/step2-1m/`, con `run-one.sh`, `read.py`, el guion del binario y la diferencia de la copia del arnés.
+
+### El paso 2 de las ventanas: la calidad a 1M, en los dos conjuntos (punto 4; escrito a las 19:37)
+
+**Vale en los dos conjuntos por la regla del punto 3:** las cinco medias del paso 2 quedan dentro del recorrido del brazo de 64 de su conjunto. En wiki-dpr vale con un aviso sobre las cargas a 0.99, abajo.
+
+**Las nueve corridas** (de 18:20:18 a 19:36:35, en el orden pre-registrado; las nueve pasan, sin respuestas fantasma; nada compiló a la vez; sus tiempos no valen):
+
+| corrida | recall a ef 20 | a ef 40 | a ef 160 | cargas a 0.95 (ef) | cargas a 0.99 (ef) |
+|---|---|---|---|---|---|
+| `q-db-step2-1` | 0.9479 | 0.9693 | 0.9887 | 18.86 (21) | 79.51 (189) |
+| `q-db-step2-2` | 0.9488 | 0.9696 | 0.9878 | 18.84 (21) | 81.68 (197) |
+| `q-db-step2-3` | 0.9491 | 0.9696 | 0.9887 | 18.80 (21) | 77.92 (184) |
+| `q-wd-base-1`, la referencia | 0.9355 | 0.9672 | 0.9907 | 20.78 (27) | 68.22 (145) |
+| `q-wd-step2-1` | 0.9349 | 0.9666 | 0.9920 | 20.90 (27) | 61.63 (127) |
+| `q-wd-base-2` | 0.9326 | 0.9669 | 0.9918 | 20.86 (27) | 61.18 (125) |
+| `q-wd-step2-2` | 0.9324 | 0.9650 | 0.9900 | 21.46 (28) | 73.14 (159) |
+| `q-wd-base-3` | 0.9329 | 0.9647 | 0.9905 | 21.48 (28) | 69.18 (149) |
+| `q-wd-step2-3` | 0.9337 | 0.9675 | 0.9901 | 21.49 (28) | 71.83 (156) |
+
+**La regla, en dbpedia** (frente al brazo de 64 de las 14:41, `q-db-64-1` a `-3`):
+
+| | el paso 2: media (recorrido) | el brazo de 64: media (recorrido) | |
+|---|---|---|---|
+| recall a ef 20 | 0.9486 (0.9479 a 0.9491) | 0.9476 (0.9459 a 0.9506) | dentro |
+| recall a ef 40 | 0.9695 (0.9693 a 0.9696) | 0.9682 (0.9669 a 0.9701) | dentro |
+| recall a ef 160 | 0.9884 (0.9878 a 0.9887) | 0.9885 (0.9879 a 0.9893) | dentro |
+| cargas a 0.95 | 18.83 (18.80 a 18.86) | 19.32 (18.27 a 20.19) | dentro |
+| cargas a 0.99 | 79.70 (77.92 a 81.68) | 79.17 (76.49 a 81.33) | dentro |
+
+**La regla, en wiki-dpr** (frente a tres tiradas de la candidata sin pasos, el binario del brazo de 64 de dbpedia, intercaladas):
+
+| | el paso 2: media (recorrido) | la referencia: media (recorrido) | |
+|---|---|---|---|
+| recall a ef 20 | 0.9337 (0.9324 a 0.9349) | 0.9337 (0.9326 a 0.9355) | dentro |
+| recall a ef 40 | 0.9664 (0.9650 a 0.9675) | 0.9663 (0.9647 a 0.9672) | dentro |
+| recall a ef 160 | 0.9907 (0.9900 a 0.9920) | 0.9910 (0.9905 a 0.9918) | dentro |
+| cargas a 0.95 | 21.28 (20.90 a 21.49) | 21.04 (20.78 a 21.48) | dentro |
+| cargas a 0.99 | 68.87 (61.63 a 73.14) | 66.19 (61.18 a 69.18) | dentro |
+
+**Lo que hay que saber para leerlo:**
+
+- **En dbpedia no se ve nada:** las medias del paso 2 quedan a 0.001 de recall de las del brazo de 64, las cargas a 0.95 un 2.5 % por debajo y las de 0.99 un 0.7 % por encima.
+- **En wiki-dpr las cargas a 0.99 salen un 4.0 % por encima en la media,** y dos de las tres tiradas del paso 2 (73.14 y 71.83) quedan por encima de la más alta de la referencia (69.18). La media entra en el recorrido porque la referencia va de 61.18 a 69.18: dos tiradas del mismo código se separan un 13 %. La pareja de la medida de velocidad dio lo mismo, una tirada cada una: 64.99 apagado y 67.82 con el paso 2, un 4.4 % más. **Por la regla vale. Puede que el paso 2 cueste unas cargas a 0.99 en wiki-dpr, del orden de un 4 %; tres tiradas no lo separan del sorteo, y no lo descarto.**
+- **El recall a ef fijo no se mueve en wiki-dpr:** 0.9337, 0.9664 y 0.9907 frente a 0.9337, 0.9663 y 0.9910. Las cargas a 0.95, un 1.1 % más.
+- **Qué podría costarlo, si es real** (*mío*, sin medir): con 2b un posting recibe todos los planes de su lote, y de alguno más, antes de partirse, y el split reparte por la media a los que llegaron después. 2a sola deja el mismo índice que antes, byte a byte. Se separa con el binario que hay: `PE_NO_LATE_SPLIT=1` deja 2a sin 2b.
+- **Lo que no es igual entre los dos conjuntos:** en dbpedia la referencia es el brazo de 64 de la sesión de las 14:41, sin repetir; en wiki-dpr se corrió intercalada. La referencia es en los dos el binario sin pasos (`00534c77e5`), no el del paso 2 apagado.
+
+**Dónde queda el paso 2:** en la candidata, local, sin subir (`2e06ef6c2c`). La orden no dice qué pasa si vale: no lo llevo a ninguna otra rama ni cambio nada más sin la palabra del usuario.
+
+**Datos:** `testdata/bench/memedges/quality-1m/`: `step2-1` a `-3`, `wd-base-1` a `-3` y `wd-step2-1` a `-3`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
