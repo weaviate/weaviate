@@ -66,12 +66,12 @@ func TestInsertBatchIsDue(t *testing.T) {
 // so their sixteen plans are one batch, every one of them searched over the
 // index as it was before the batch, applied by one of them. A caller returns
 // once its vectors are in the index. Two callers that give the same doc id in
-// a batch both succeed, and the index holds it once. A batch that has its
-// plans while other callers still search is not applied under them: it waits
-// for their searches, and takes their plans. The batch is applied in holds of
-// DefaultApplyChunk inserts, each a record of the journal, as the index a
-// shard opens applies it, and in one hold and one record by an index opened
-// to (a negative applyChunk).
+// a batch both succeed, and the index holds it once. The batch is applied in
+// holds of DefaultApplyChunk inserts, each a record of the journal, as the
+// index a shard opens applies it, and in one hold and one record by an index
+// opened to (a negative applyChunk). What a batch that has its plans while
+// other callers still search waits for is in
+// TestPersistentBatchWaitsForThePlansBeingSearchedAndNotTheirWindows.
 func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -88,9 +88,6 @@ func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 		{name: "four callers, sixteen doc ids, applied in one hold", size: 1000, chunk: -1},
 		{name: "two callers give the same doc id", same: true, size: 1000},
 		{name: "two callers give the same doc id, applied in one hold", same: true, size: 1000, chunk: -1},
-		// The first caller to end its search finds the batch with its plans:
-		// it waits for the searches that run, whose plans join its batch.
-		{name: "a batch that has its plans while callers search waits for them", size: insertWindow},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

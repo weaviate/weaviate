@@ -27,15 +27,24 @@ import (
 // paralelo"): the callers are the searchers of a batch, and one of them its
 // applier.
 //
-// Every caller searches for a window of its vectors and leaves the plans in
-// the batch that is gathering. A batch is applied only when nobody is
-// searching, and nobody starts a search while one is applied: every plan of a
-// batch searched the index as the batch before it left it. Once the batch has
-// insertBatchSize plans, or nobody is left searching, whoever left the last
-// plan waits for the searches that are running, takes the plans of all of
-// them, and applies them in the order they came, with the index held for
-// writing once for the whole batch. A caller returns once its vectors are
+// Every caller searches for its vectors a window at a time, one vector after
+// another, and leaves each plan in the batch that is gathering as soon as it
+// is searched, with the index held for reading for that plan alone. A batch
+// is applied only when no plan is being searched, and nobody starts the
+// search of one while a batch is applied: every plan of a batch searched the
+// index as the batch before it left it. Once the batch has insertBatchSize
+// plans, or no caller is left in a window, whoever left the last plan waits
+// for the plans that are being searched, one a caller at most, takes them
+// with the rest, and applies them all in the order they came, with the index
+// held for writing once for the whole batch. A caller that is in the middle
+// of its window meanwhile waits for the batch, and searches the rest of the
+// window over the index the batch left. A caller returns once its vectors are
 // applied: a queue counts what AddBatch returned from as indexed.
+//
+// The window is what tells that a caller is there: a caller alone leaves the
+// plans of its window, which it searched one after another over the same
+// index, and they are applied together when the window ends, as they were
+// when it held the index for the whole window.
 //
 // The callers of a shard are the shared workers of its node, which bring the
 // parts of a chunk of its queue at once, and the goroutines of an import.
@@ -49,10 +58,13 @@ const insertBatchSize = 32
 type insertBatches struct {
 	mu   sync.Mutex
 	cond *sync.Cond
-	// planning counts the callers searching now.
-	planning int
-	// applying tells that a batch is being applied, or waits for the
-	// searches that run to end before it is.
+	// planning counts the callers in a window now: those that will leave
+	// more plans in the batch that gathers. searching counts the plans being
+	// searched now, each with the index held for reading: one a caller at
+	// most.
+	planning, searching int
+	// applying tells that a batch is being applied, or waits for the plans
+	// that are being searched before it is.
 	applying bool
 	// ready has the plans searched and not applied yet, in the order they
 	// came.
@@ -279,29 +291,22 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 	return err
 }
 
-// searchWindow searches for a window of a caller's vectors over the index as
-// the last batch applied left it, leaves their plans in the batch that
-// gathers, and applies the batch if it is due. admitted tells that the brake
-// of the healing let the vectors in, which their plans carry.
+// searchWindow searches for a window of a caller's vectors, one after another,
+// each over the index as the last batch applied left it, and leaves every
+// plan in the batch that gathers as soon as it is searched; it applies the
+// batch when it is due. The index is held for reading for a plan and let go
+// between two, so that whoever applies a batch waits for the plan that is
+// being searched and not for the rest of the window. admitted tells that the
+// brake of the healing let the vectors in, which their plans carry.
 func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][]float32, admitted bool,
 ) ([]*batchEntry, error) {
 	b := &p.batches
 	b.mu.Lock()
-	if b.applying {
-		b.clocks.enter(1)
-		for b.applying {
-			b.cond.Wait()
-		}
-		b.clocks.enter(-1)
-	}
+	b.waitApplied()
 	b.planning++
 	b.mu.Unlock()
 	if b.joined != nil {
 		b.joined()
-	}
-	var searching time.Time
-	if b.clocks != nil {
-		searching = time.Now()
 	}
 
 	// The search of an insert reads as the budget of its caller allows, as
@@ -311,44 +316,82 @@ func (p *Persistent) searchWindow(ctx context.Context, ids []uint64, vectors [][
 	// feat/posting-edge-index, "El paso 1, con todo").
 	entries := make([]*batchEntry, 0, len(ids))
 	var err error
-	p.mu.RLock()
-	if err = p.usable(); err == nil {
-		g := p.g
-		for i, id := range ids {
+	for i, id := range ids {
+		b.mu.Lock()
+		if i > 0 {
+			// A batch that is applied meanwhile has the plans this window left
+			// so far: the rest of it searches the index that batch leaves.
+			b.waitApplied()
+		}
+		b.searching++
+		b.mu.Unlock()
+		var searching time.Time
+		if b.clocks != nil {
+			searching = time.Now()
+		}
+
+		var entry *batchEntry
+		p.mu.RLock()
+		if err = p.usable(); err == nil {
 			plan := p.plans.Get().(*growPlan)
 			plan.work = nil
-			if err = g.plan(ctx, plan, id, distancer.Normalize(vectors[i])); err != nil {
+			if err = p.g.plan(ctx, plan, id, distancer.Normalize(vectors[i])); err != nil {
 				p.plans.Put(plan)
 				err = errors.Wrapf(err, "add vector of id %d", id)
-				break
+			} else {
+				plan.admitted = admitted
+				entry = &batchEntry{id: id, plan: plan}
 			}
-			plan.admitted = admitted
-			entries = append(entries, &batchEntry{id: id, plan: plan})
+		}
+		p.mu.RUnlock()
+
+		last := err != nil || i == len(ids)-1
+		b.mu.Lock()
+		b.searching--
+		if c := b.clocks; c != nil {
+			c.plans.Add(int64(time.Since(searching)))
+		}
+		if entry != nil {
+			entries = append(entries, entry)
+			b.ready = append(b.ready, entry)
+		}
+		if last {
+			b.planning--
+			if c := b.clocks; c != nil {
+				c.windows++
+			}
+		}
+		p.applyIfDue(ctx)
+		b.mu.Unlock()
+		if last {
+			break
 		}
 	}
-	p.mu.RUnlock()
-
-	b.mu.Lock()
-	b.planning--
-	if c := b.clocks; c != nil {
-		c.plans.Add(int64(time.Since(searching)))
-		c.windows++
-	}
-	b.ready = append(b.ready, entries...)
-	p.applyIfDue(ctx)
-	b.mu.Unlock()
 	return entries, err
 }
 
+// waitApplied waits while a batch is applied, or waits to be: nobody starts
+// the search of a plan meanwhile. The caller holds mu.
+func (b *insertBatches) waitApplied() {
+	if !b.applying {
+		return
+	}
+	b.clocks.enter(1)
+	for b.applying {
+		b.cond.Wait()
+	}
+	b.clocks.enter(-1)
+}
+
 // due tells whether the batch that gathers is applied now: it has its plans,
-// or nobody is left searching, and no other batch is being applied. The
+// or no caller is left in a window, and no other batch is being applied. The
 // caller holds mu.
 func (b *insertBatches) due() bool {
 	return !b.applying && len(b.ready) > 0 && (len(b.ready) >= b.size || b.planning == 0)
 }
 
-// applyIfDue applies the batch that gathers if it has its plans, or if
-// nobody is left searching, and wakes whoever waits on the batches. Plans
+// applyIfDue applies the batch that gathers if it has its plans, or if no
+// caller is left in a window, and wakes whoever waits on the batches. Plans
 // left once a batch is applied, which nobody searching could apply, are
 // applied too. The caller holds batches.mu, which it is given back held.
 func (p *Persistent) applyIfDue(ctx context.Context) {
@@ -357,9 +400,10 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 	for b.due() {
 		b.applying = true
 		b.clocks.turn(batchDrains)
-		// The searches that run end on the index as it is, and their plans
-		// join this batch: nobody starts one until it is applied.
-		for b.planning > 0 {
+		// The plans that are being searched end on the index as it is, and
+		// join this batch: nobody starts the search of one until it is
+		// applied, and a caller in the middle of its window waits for it.
+		for b.searching > 0 {
 			b.cond.Wait()
 		}
 		b.clocks.turn(batchApplies)
