@@ -6058,6 +6058,80 @@ La montó un subagente; lo que sigue lo he verificado yo salvo donde lo digo.
 - **Una que el subagente dio por hueco no lo es:** quita un atajo (el halo que el plan guarda de su búsqueda) y el insert lo lee al escribir. El comportamiento es el mismo.
 - **Un hueco que sigue, de los tests originales:** con los borrados sin marcar en el índice, lo único que lo caza es el recall (0.75 frente a 0.9), porque el shard descarta los resultados cuyo objeto ya no está.
 
+### Órdenes del usuario (hacia las 11:40 del 7; anotadas a las 12:04)
+
+> 1. Rescore de la búsqueda sin filtro: déjalo como está. El ef de la petición decide qué candidatos llegan; el límite del rescore sigue saliendo del ancho del código y de k. Anótalo en el informe.
+>
+> 2. POSTINGEDGE_BLOCK_HEAL sobre un índice que ya tiene listas: no debe tirarlas. Que abra normal, en el modo en que se creó, y avise de que ignora la variable para ese índice. Test rojo delante. En la candidata y en la rama de Rodrigo; súbela y dime el commit nuevo.
+>
+> 3. Índice sin meta: antes de subir m2, deja un solo mecanismo en las cuatro ramas. Por defecto, el de integración (la lista que deja la construcción) más la marca de borrado. Si las dos marcas cubren un caso que la lista no cubre, dime cuál antes de elegir.
+>
+> 4. Importación por el servidor: la rama de Rodrigo tardó 203,9 s para 100 000 y ram-switch tardó 145 s. Repite las dos con la Mac quieta (avísame antes) y dime si hay una regresión por el camino del servidor.
+>
+> 5. Después, la medida a 1M del paso 1 de las ventanas. Borra antes la caché de Go.
+>
+> 6. Cuando vuelva el validador de comandos, sube m2 y propaga. No lo rodees.
+>
+> 7. Confirma que edgelog-handoff.md trae el endpoint del cambio a filas y el parche del benchmarker que espera a queue_size.
+
+**De las 08:20 a las 11:40 no se hizo nada:** el servicio que valida los comandos de esta sesión dejó de responder, el turno se cortó tras diez intentos y `m2`, ya verificada, se quedó sin subir.
+
+### El rescore de la búsqueda sin filtro no sigue al `ef` (punto 1; decisión del usuario; escrito a las 12:04)
+
+**Se queda como está.** El `ef` de la petición decide qué candidatos llegan al rescore. El límite del rescore sigue saliendo del ancho del código y de k: el mayor de 64 y 150 × (768 / bits)³, con tope 1 200, y al menos 4 × k.
+
+Lo que sí sigue al `ef` de la petición, en las cuatro ramas: el umbral de parada de la búsqueda, el tope de cargas (600 + 7 × ef) y la elección del pozo del rescore como montón de parada. En integración, backup y none-direct, además, la búsqueda con filtro y el rescore de la búsqueda plana, que es el mayor del límite, k y `ef`.
+
+### El sanado encendido ya no tira las listas (punto 2; rama de Rodrigo; escrito a las 12:04, con su verificación en marcha)
+
+**La regla, del usuario:** un índice que ya tiene sus listas en disco abre como se creó y avisa de que ignora `POSTINGEDGE_BLOCK_HEAL`.
+
+- **Test rojo delante** (`75783164d5`): con el sanado encendido el índice abría en páginas y tiraba las listas, con registro y con volcado. Sustituye al test de ayer, que sólo pedía que no fuera en silencio.
+- **El arreglo:** al abrir con el sanado pedido por el nodo, el índice lee su meta como lo va a tener (el del último registro del diario, si el diario tiene alguno). Si es un índice en RAM por postings con listas en disco, en el registro o volcadas, ignora la variable: abre por postings, con todas sus listas, sin sanar ni reparar nada, y lo dice con un warning (`postingedge_block_heal_ignored`) que da cuántos vectores tiene y dónde están sus listas.
+- **Sigue valiendo** para un índice creado con el sanado, para uno que aún no tiene base y para uno cuyo borrado se cortó, que abre como nuevo.
+- **Una configuración que un test pone a mano no se ignora.** Dos tests de antes abren a propósito con el sanado un índice que tiene listas, y siguen pasando.
+
+| test | qué fija |
+|---|---|
+| `TestPersistentHealingTurnedOnLeavesAnIndexWithItsListsAsItWas` | con registro y con volcado: mismo modo, mismas listas, distancias y respuestas, ninguna reparada, los ficheros del registro intactos, el aviso una vez; y reabierto sin el sanado sigue igual y crece |
+| `TestPersistentHealingTurnedOnAfterAKillLeavesTheListsToo` | lo que deja un proceso muerto: el fichero del meta es de antes del primer punto de control y lo que dice que hay listas es el diario |
+| `TestPersistentHealingOfAnIndexCreatedWithItIsNotIgnored` | un índice creado con el sanado abre con el sanado, sin aviso |
+| `TestPersistentHealingIsNotIgnoredForAnIndexThatIsBeingDropped` | un índice con la marca de borrado se borra, y el nuevo sana como pide el nodo |
+| `TestPersistentOpenedToDumpSaysItDropsTheLogItHad` | el único camino que aún tira listas (abrir para volcar a filas sobre un registro, que ningún nodo hace) lo dice antes |
+
+**Cinco mutaciones mías, las cinco en rojo:** no ignorar la variable, no leer el diario, no contar el volcado como listas, no avisar, y leer también un índice que se está borrando. Esta última pasaba en verde la primera vez; añadí su test.
+
+**Un test de antes se colgó con la primera versión del arreglo:** afirmaba con el índice tomado para leer, falló, y el cierre del test esperó a ese mismo cerrojo. La verificación entera se rehace con la versión final.
+
+**No tocado:** `feat/posting-edge-ram-switch` sigue tirando las listas en silencio con el sanado encendido.
+
+### `edgelog-handoff.md`: el endpoint sí estaba, el parche del benchmarker no (punto 7; escrito a las 12:04)
+
+- **El endpoint del cambio a filas:** está, con su `curl`, sus códigos de respuesta y lo que hace paso a paso.
+- **El parche del benchmarker que espera a `queue_size`:** **no estaba.** Lo he añadido, entero, con cuándo se da por acabada una importación y con las opciones del benchmarker. Sigue aplicando a `feat/postingedge-index-type` de weaviate-benchmarking en `b5c6518`: sus líneas de contexto están y nada de él está aplicado (leído, sin tocar ese repositorio).
+
+### Un solo mecanismo para el índice sin meta en las cuatro ramas (punto 3; escrito a las 12:04, con las verificaciones en marcha)
+
+**Queda el de integración: la lista que deja la construcción, más la marca de borrado.** Las mismas tres piezas (`persistent_build.go`, `persistent_marks.go` y sus tests) son idénticas en `m2` y en integración; backup y none-direct las heredan.
+
+**Lo que las dos marcas cubrían y la lista no, antes de elegir.** Un caso, que no depende del mecanismo y he añadido a la lista:
+
+- **El proceso muere después de escribir el primer meta y antes de sincronizarlo,** con la lista de la construcción aún en disco. Al reabrir hay meta: la lista se borraba y los vectores apartados se soltaban sin sincronizar ese meta. Si la máquina cae después, queda una base sin meta y sin lista, que se niega a abrir. Las marcas sincronizaban el meta en esa apertura. Ahora la lista también: si al abrir hay meta y lista, sincroniza el meta antes de borrar la lista.
+
+**Lo que la lista cubre y las marcas no:** borra sólo lo que nombró, y sólo si nada fuera de la lista está ahí y todos los vectores de los que se construyó la base siguen apartados; si no, se niega.
+
+**Cómo ha quedado `m2`** (copia local nueva, `local/m2-assembled-b`; la de esta mañana, con la marca `base.building`, no se sube):
+
+| commit | qué |
+|---|---|
+| `e3d9a1bad4` | el test rojo del índice sin meta |
+| `c808cde451` | la lista de la construcción, traída de integración (`43a26135e1` y `ae2c51d600`), con sus tests: el rojo pasa |
+| `5cf0a3c78f` | la marca de borrado, el primer meta sincronizado (al construir y al abrir con la lista aún en disco) y la negativa que no crea nada |
+
+**Ocho mutaciones mías sobre la `m2` nueva:** siete en rojo; la octava no compila y no cuenta.
+
+**La marca `base.building` se queda sólo en la candidata y en la rama de Rodrigo,** que no tienen la lista. No está pedido unificarlas.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
