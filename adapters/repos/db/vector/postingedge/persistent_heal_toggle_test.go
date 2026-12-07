@@ -27,7 +27,9 @@ import (
 // answers other meanwhile (15 of 20 through the server). It says nothing of
 // it: its only line is that it heals by blocks. Opened again with the
 // default, it has no list on disk and builds every one again with a search,
-// which it does say.
+// which it does say. An index that dumped its lists to its rows (as one of
+// feat/posting-edge-ram-switch did) loses them the same way: the meta stops
+// saying the rows hold them.
 //
 // What it must do is the user's call (refuse the mode, or keep the lists);
 // what this pins is that it is not silent: before it drops the lists it says
@@ -35,26 +37,48 @@ import (
 // list again does (postingedge_lists_rebuild).
 func TestPersistentHealingTurnedOnDoesNotDropTheListsSilently(t *testing.T) {
 	t.Parallel()
-	const total = persistentBase + 60
-	watched, hook := watchedBy(t, "HealToggleSilent")
-	f := memFixture(t, total, watched)
-	f.add(t, 0, total)
-	require.NoError(t, f.index.checkpointNow(persistentCtx()))
-	f.close(t)
-	require.NotEmpty(t, edgeLogPaths(t, f.root), "the log and the checkpoint of the lists are on disk")
-	before := len(hook.AllEntries())
+	for _, tt := range []struct {
+		name    string
+		rowDump bool
+	}{
+		// The default of a node: the log of the lists and its checkpoints.
+		{name: "the log"},
+		// An index that dumped its lists to its rows, as one of
+		// feat/posting-edge-ram-switch did: the meta forgets that its rows
+		// hold them.
+		{name: "the dump", rowDump: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const total = persistentBase + 60
+			watched, hook := watchedBy(t, "HealToggleSilent"+map[bool]string{false: "Log", true: "Dump"}[tt.rowDump])
+			f := memFixture(t, total, func(cfg *PersistentConfig) {
+				watched(cfg)
+				cfg.rowDump = tt.rowDump
+			})
+			f.add(t, 0, total)
+			if !tt.rowDump {
+				require.NoError(t, f.index.checkpointNow(persistentCtx()))
+			}
+			f.close(t)
+			if !tt.rowDump {
+				require.NotEmpty(t, edgeLogPaths(t, f.root), "the log and the checkpoint of the lists are on disk")
+			}
+			before := len(hook.AllEntries())
 
-	f.cfg.BlockHeal = true
-	f.open(t)
-	require.Equal(t, modeRAMPages, f.index.mode(), "it opens healing by blocks")
-	t.Logf("the files of the log and the checkpoint left after the open: %v", edgeLogPaths(t, f.root))
+			f.cfg.BlockHeal = true
+			f.open(t)
+			require.Equal(t, modeRAMPages, f.index.mode(), "it opens healing by blocks")
+			t.Logf("the files of the log and the checkpoint left after the open: %v", edgeLogPaths(t, f.root))
 
-	said := false
-	for _, entry := range hook.AllEntries()[before:] {
-		if entry.Level <= logrus.WarnLevel && entry.Data["action"] != nil {
-			said = true
-			t.Logf("said: %s: %s", entry.Data["action"], entry.Message)
-		}
+			said := false
+			for _, entry := range hook.AllEntries()[before:] {
+				if entry.Level <= logrus.WarnLevel && entry.Data["action"] != nil {
+					said = true
+					t.Logf("said: %s: %s", entry.Data["action"], entry.Message)
+				}
+			}
+			require.True(t, said, "the index dropped every list it had on disk, and said nothing above info")
+		})
 	}
-	require.True(t, said, "the index dropped every list of its log and its checkpoint, and said nothing above info")
 }
