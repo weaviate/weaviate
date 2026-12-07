@@ -843,6 +843,7 @@ func (g *growIndex) checkpoint(ctx context.Context, l *edgeLog, shared, exclusiv
 		g.elogSweep()
 		return nil
 	})
+	l.died("checkpoint swept", int(blocks))
 	return nil
 }
 
