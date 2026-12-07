@@ -708,7 +708,7 @@ func TestBatchObjectsFromProtoMalformedInput(t *testing.T) {
 			require.NotPanics(t, func() {
 				out, _, errs = batch.BatchObjectsFromProto(&pb.BatchObjectsRequest{Objects: []*pb.BatchObject{tt.obj}}, getClass, nil, false)
 			})
-			require.Contains(t, errs, 0)
+			require.Len(t, errs, 1, "number of errors")
 			require.Empty(t, out, "an object reported as failed must not be written")
 		})
 	}
