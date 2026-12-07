@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,26 +287,28 @@ func TestSnapshotReader_RepairsLayerCountPastStoredBytes(t *testing.T) {
 	require.Len(t, goodConns, len(badConns)) // so blocks hold the same nodes either way
 
 	tests := []struct {
-		name  string
-		badID uint64 // every other node is valid
+		name   string
+		badIDs []uint64 // every other node is valid
 	}{
-		{name: "first node of the first block", badID: 0},
-		{name: "after valid nodes", badID: 1},
-		{name: "in a later block", badID: 3},
+		{name: "first node of the first block", badIDs: []uint64{0}},
+		{name: "after valid nodes", badIDs: []uint64{1}},
+		{name: "in a later block", badIDs: []uint64{3}},
+		{name: "in two blocks", badIDs: []uint64{1, 3}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// two nodes per block, written through the body streamer so each
 			// block checksum matches
-			lastID := tt.badID + 1
+			isBad := func(id uint64) bool { return slices.Contains(tt.badIDs, id) }
+			lastID := tt.badIDs[len(tt.badIDs)-1] + 1
 			var buf bytes.Buffer
 			sw := NewSnapshotWriterWithBlockSize(&buf, 64).WithScratchDir(t.TempDir())
 			sw.SetEntrypoint(0, 0)
 			require.NoError(t, sw.ensureBody())
 			for id := uint64(0); id <= lastID; id++ {
 				connData := goodConns
-				if id == tt.badID {
+				if isBad(id) {
 					connData = badConns
 				}
 				var entry bytes.Buffer
@@ -324,7 +327,7 @@ func TestSnapshotReader_RepairsLayerCountPastStoredBytes(t *testing.T) {
 			require.NoError(t, err)
 			for id := uint64(0); id <= lastID; id++ {
 				want := []uint64{7, 8}
-				if id == tt.badID {
+				if isBad(id) {
 					want = []uint64{1, 2}
 				}
 				require.Equal(t, [][]uint64{want}, res.Graph.Nodes[id].Connections.GetAllLayers(), "node %d", id)
@@ -336,9 +339,10 @@ func TestSnapshotReader_RepairsLayerCountPastStoredBytes(t *testing.T) {
 					errs = append(errs, e.Message)
 				}
 			}
+			// one line per load, however many nodes were repaired
 			require.Len(t, errs, 1)
-			assert.Contains(t, errs[0], fmt.Sprintf("node %d", tt.badID))
-			assert.Contains(t, errs[0], "layer 0 of 1: 3 links need 6 bytes, 4 stored")
+			assert.Contains(t, errs[0], fmt.Sprintf("repaired the connections of %d node(s)", len(tt.badIDs)))
+			assert.Contains(t, errs[0], fmt.Sprintf("first, node %d: layer 0 of 1: 3 links need 6 bytes, 4 stored", tt.badIDs[0]))
 		})
 	}
 }
