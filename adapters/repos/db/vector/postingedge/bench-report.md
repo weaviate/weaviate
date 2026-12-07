@@ -6646,6 +6646,62 @@ En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 
 - **Por qué no lo he subido:** cambia lo que deja la limpieza de borrados, y las rondas de borrados (v6.x) se midieron con el orden de antes; el 3 de diciembre quedó pendiente repetirlas con y sin el arreglo. Y es un cambio en las cuatro ramas de PR que nadie ha pedido. **Queda escalado: decide el usuario** si entra ya en `m2` y se propaga, o espera a esa medida.
 - **En el plan de la pila** es el PR 1. Si entra ahora en `m2`, el PR 1 se queda en el arreglo de la serie de métricas y el test rojo de la consulta lejana.
 
+### El paso 2 de las ventanas: el código, sus tests y la salida de la medida de velocidad (punto 4; candidata; escrito a las 17:43)
+
+**Está escrito en la candidata,** local y sin subir: seis commits sobre `e3245a4c72`, hasta `2e06ef6c2c`. Lo escribió un subagente con el pre-registro de arriba como especificación; yo leí el diff entero, repetí mutaciones y corrí el paquete y los linters. Lo que sigue dice de quién es cada comprobación.
+
+| commit | qué |
+|---|---|
+| `17be5b515b` | los tests rojos, con lo mínimo para compilar: los dos interruptores (`noLateDelivery`, `noLateSplit`), y el paso del diario partido en sellar y entregar (`sealStep`, `deliver`), sin que nadie lo use todavía |
+| `fdc784f399` | 2a: el lote se entrega después de soltar el índice (`applyLate`) |
+| `35e3e12f8e` | 2b: el split calculado fuera y publicado un lote después (`splitLate`, `publishLateSplit`) |
+| `6b2b7a675d` | los interruptores para el arnés de las medidas (`PE_NO_LATE_DELIVERY`, `PE_NO_LATE_SPLIT`) |
+| `c2f88d64b4` | una carrera en su propio test 1, que encontró su primera corrida del paquete |
+| `2e06ef6c2c` | dos tests que le pedí al revisar (abajo) |
+
+**Cómo quedó, frente al pre-registro:**
+
+- **2a como estaba escrito.** Un tramo y un registro por lote; al soltar el índice se abre la entrada; después, con `writeMu` cogido, el log de las listas, el registro y los buckets; el llamador vuelve con el registro escrito; el lote siguiente reúne planes mientras tanto y no cierra la entrada.
+- **2b como estaba escrito.** El posting que pasa del umbral queda entero y anotado, uno pendiente por posting. Quien aplicó el lote lee los vectores en tramos de 16 con el índice tomado sólo para leer, calcula sin cerrojo, y publica en un tramo propio con su registro. Al publicar concilia: el que entró después, a la media más cercana; si algún vector salió del índice entre medias, se releen todos (un doc id pudo darse a otro vector).
+- **Una decisión que el pre-registro no traía** (del subagente; la mantengo): un posting que al publicar ha vuelto bajo su umbral se deja como está, y el split se abandona.
+- **Lo que hubo que cambiar fuera del camino del insert:** el volcado de las listas a las filas leía la memoria y escribía sin `writeMu`, y habría escrito listas de un lote por delante del diario. Ahora espera a la entrega (`deliverMu`). Sólo pasa con 2a; no es un defecto del código de antes.
+- **El `sync` del diario cuando pasa de su límite** corre ahora sin el índice tomado, con `writeMu`. `Flush` ya lo hacía así.
+- **Un test de antes cambió:** `TestPersistentMemBlocksEqualPages` compara las dos disposiciones en memoria con 2b apagado. Las páginas parten dentro del tramo y los bloques un lote después: con 2b dejan de ser el mismo índice, que es lo esperado.
+
+**Los tests** (`persistent_late_test.go`), con la mutación que pone en rojo cada uno. Los nueve del pre-registro; los rojos lo estaban en `17be5b515b` porque el punto no existía:
+
+| | test | mutación que lo pone en rojo | quién la corrió |
+|---|---|---|---|
+| 1, de la orden | el proceso muere entre aplicar el lote y su registro: una consulta ve el lote, nadie ha vuelto; al reabrir no queda ningún vector suyo ni arista hacia ellos, y sus doc ids se vuelven a dar | escribir el registro antes de soltar el índice | el subagente y yo |
+| 2, de la orden | el split publicado un lote después, con miembros que entran y uno borrado entre medias: cada miembro en una mitad y sólo una, **en la de la media más cercana**; las listas no cambian; ninguna búsqueda ve medio split | no colocar a los que entraron después; mandarlos siempre a la primera mitad | el subagente; la segunda, yo |
+| 3 | quien volvió tiene su registro | dar el insert por hecho al soltar el índice | el subagente |
+| 4 | una escritura que falla para el índice y falla los inserts: el registro, el log de las listas o un fichero tras el registro, por el camino nuevo y por el de antes; en disco ningún meta cuenta lo que no se escribió | no parar el índice; tragarse el error del log; tragarse el de la entrega | el subagente |
+| 5 | un punto de control, un volcado o un `sync` pedidos en la ventana esperan al registro | quitar `deliverMu` del volcado; quitar `writeMu` del `Flush` o del punto de control | el subagente |
+| 6 | muere entre el registro del lote y el de su split: el posting está entero y se parte con un insert posterior | anotar el posting sólo cuando cruza justo el umbral | el subagente |
+| 7 | el split de un posting retirado entre medias se abandona | publicarlo | el subagente |
+| 8 | sólo donde se aplica; con las dos partes apagadas, el índice de antes | que `late()` ignore el interruptor | el subagente |
+| 9 | inserts, consultas, borrados, puntos de control y `sync` a la vez, con `-race` | dejar la relectura del diario encendida en la ventana: carrera | el subagente |
+
+- **Lo que encontré al revisar:** mi mutación del test 2 (los recién llegados, siempre a la primera mitad) pasaba en verde. El test fijaba «en una mitad y sólo una», no «en la de la media más cercana». Está corregido en `2e06ef6c2c`: ahora falla con «the members that came since are in both halves». Otra mía, que el meta no cuente la trama del log que se escribe, pone en rojo ocho tests.
+- **Lo que no tiene mutación propia:** «ninguna búsqueda ve medio split» lo comprueba un lector en segundo plano del test 2, que es el que cazó la mutación de los recién llegados.
+- **Identidad con lo de antes:** con las dos partes apagadas el índice es el mismo byte a byte que en `e3245a4c72` (un digest del subagente fuera de la suite, sin commitear, y el test de identidad del paso 1, que sigue pasando). Con 2a sola también. Con 2b cambia, como se esperaba.
+
+**Verificado por mí** en un árbol aparte (`step2tree`):
+
+- El paquete entero con `-race` en `c2f88d64b4`: pasa, 267.9 s; los tests del paso 2 tres veces seguidas, pasan. El subagente lo corrió en `2e06ef6c2c`, que sólo añade tests: pasa, 309.5 s.
+- `golangci-lint` con 0 hallazgos y el linter de goroutines, en `2e06ef6c2c`. `go vet` con el tag de los benchmarks, limpio.
+
+**Lo que no está hecho:** la candidata aún no tiene la variable `POSTINGEDGE_INSERT_SOURCES`; el merge de la rama de Rodrigo va después de las medidas.
+
+**La medida de velocidad: un cambio sobre lo pre-registrado** (*mío*, antes de correr nada):
+
+- **La referencia es el mismo binario con las dos partes apagadas** (`PE_NO_LATE_DELIVERY=1`), no el binario del paso 1 de esta mañana. Motivo: el árbol de la candidata lleva desde entonces el merge de la rama del nodo, y el arnés cambia dos nombres (`SwitchToRows`, `SwitchStats`). Con el mismo binario lo único que separa los dos brazos es el interruptor, y apagado el índice es el de la candidata con el paso 1, byte a byte.
+- **Las cuatro corridas,** en este orden: dbpedia apagado, dbpedia con el paso 2, wiki-dpr apagado y wiki-dpr con el paso 2. Etiquetas `step2-<db|wd>-<off|step2>`. 8 llamadores, relojes de los lotes, la Mac quieta.
+- **El binario:** `postingedge-mem-step2.test`, de `2e06ef6c2c`, con la copia del arnés `harness-step2` (la de `harness-cand` más las dos llamadas de los interruptores y los dos nombres).
+- **Las pruebas en pequeño pasan** (de 17:38 a 17:43, las cuatro invocaciones exactas; sin respuestas fantasma). No son medidas, pero dicen que los relojes nuevos funcionan: con el índice tomado, por plan, 77.6 µs apagado y 23.8 con el paso 2 en dbpedia (30 000 vectores), y 60.9 y 21.7 en wiki-dpr (50 000); la entrega, 9.4 y 11.3 µs por plan.
+
+**Salen en cuanto suba esta nota y avise al usuario.** La hora exacta la da el `run.log` de cada una. Después, la calidad, como está pre-registrada.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
