@@ -94,14 +94,14 @@ func TestPersistentFilteredSearch(t *testing.T) {
 
 func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	ctx := persistentCtx()
-	// 1 200 vectors, some ten postings: every insert past the base searches
-	// the index, and with the race detector and atomic coverage the inserts
-	// are most of what the test costs (3 000 took 206 s, both ways of keeping
-	// the codes).
-	const total, k = 1200, 10
+	// 900 vectors, some ten postings: every insert past the base searches the
+	// index, and with the race detector and atomic coverage the inserts and
+	// the searches are what the test costs (3 000 took 206 s, both ways of
+	// keeping the codes).
+	const total, k = 900, 10
 	// Under the cutoff of the test, a tenth of the vectors is searched flat
 	// and half of them through the index.
-	const cutoff = 200
+	const cutoff = 150
 	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = cutoff })
 	near, far := f.normalized[0], f.normalized[0]
 	worst := float32(0)
