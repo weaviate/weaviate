@@ -441,3 +441,15 @@ func TestUnloadedUnrecordedIndexFiles_RefusesTasksWithoutAMapping(t *testing.T) 
 	_, err = UnloadedUnrecordedIndexFiles(dir)
 	require.ErrorIs(t, err, errTasksWithoutMapping)
 }
+
+// A task naming another vector's index is refused, not read as unused: the
+// copy would otherwise leave out files that vector uses.
+func TestUnloadedUnrecordedIndexFiles_RefusesATaskNamingAnotherVector(t *testing.T) {
+	dir := t.TempDir()
+	_, db := openUnloaded(t, dir, "title", "body")
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "vectors_body"))
+	require.NoError(t, db.Close())
+
+	_, err := UnloadedUnrecordedIndexFiles(dir)
+	require.ErrorContains(t, err, `an index of vector "body"`)
+}
