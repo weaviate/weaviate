@@ -6953,6 +6953,33 @@ Si no se cumplen las dos, se queda el paso 2 completo. La cuenta la hace `latesp
 
 **Datos:** `testdata/bench/memedges/quality-1m/` (`wd-off-*`, `wd-nosplit-*`, y los guiones en `latesplit/`) y `testdata/bench/memedges/step2-1m/` (`ls-*`).
 
+### La candidata final, y la salida de sus corridas de 1M y de 10M (puntos 3 y 5 de las 22:00; escrito a las 00:19 del 8)
+
+**La candidata final es `d328b3dccf`,** local y sin subir: la de ayer (`7c7f70d173`) más tres commits con el valor por omisión que dio la regla.
+
+| commit | qué |
+|---|---|
+| `6f5549066e` | test rojo: `TestPersistentLateSplitIsOffByDefault` (un índice como lo abre un nodo tiene la entrega tardía encendida y el split tardío apagado) |
+| `01702d8be3` | el split tardío pasa a encenderse con un interruptor (`lateSplit`), apagado por omisión; la entrega tardía sigue encendida. Los tests de 2b lo encienden ellos |
+| `d328b3dccf` | formato de dos filas del test nuevo, que encontró el lint |
+
+- **Lo escribió el subagente;** yo leí el diff, pasé los linters (0 hallazgos en `d328b3dccf`), repetí la mutación (el split tardío siempre encendido: fallan `TestPersistentLateSplitIsOffByDefault` y `TestPersistentMemBlocksEqualPages`) y corrí el paquete entero con `-race` en `d328b3dccf`: pasa, 255.3 s.
+- **El arnés:** `PE_LATE_SPLIT=1` lo enciende; `PE_NO_LATE_SPLIT` ya no existe.
+- **La rama de Rodrigo no recibe nada de esto:** sigue en `270e1315f7`.
+
+**El binario:** `postingedge-mem-final.test`, de `d328b3dccf`, con la copia del arnés `harness-step2`.
+
+**Las dos corridas,** una tras otra, con la Mac quieta y aviso antes:
+
+1. **`final-db-c8`,** dbpedia 1M, la invocación de `c8`: `RUN_CALLERS=8 m1m-run-callers.sh final-db-c8 control <binario> <árbol> PE_EFC=96 PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1 PE_REOPEN_SWITCH=1 PE_ROWS_QUERY_SOURCES=64`.
+2. **`t10-j`,** wiki-dpr 10M, matar a los 5 000 000 y seguir: `run10m.sh t10-j kill <binario> PE_REOPEN_SWITCH=1 PE_MEMSPLIT=1 PE_PLAN_COUNTS=1000 PE_POINTS_QUERY_SOURCES=64 PE_ROWS_QUERY_SOURCES=64`.
+
+- **Las pruebas en pequeño pasan** (de 00:16 a 00:19, las dos invocaciones exactas): 30 000 vectores de dbpedia, y 100 000 de wiki-dpr con la muerte a los 50 000 y la reanudación. En las dos el índice abre con la entrega tardía encendida y el split tardío apagado, reabre y cambia a filas; sin respuestas fantasma.
+- **El disco:** borrada la caché de compilación de Go (de 58 a 87 GiB libres); la de 10M pide 79.
+- **Lo que no es comparable y se dirá en la tabla:** `t10-j` muere a los 5 000 000 y sigue; `t10-i`, la fila de 10M de la candidata de antes, creció de una vez. Su carga se da por tramos, como la de `t10-f`.
+
+**Salen en cuanto suba esta nota y avise al usuario.** Las horas las da el `run.log` de cada una. Calculo unos 12 minutos la de 1M y de 2 a 3.5 horas la de 10M.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
