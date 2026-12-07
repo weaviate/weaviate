@@ -1882,6 +1882,47 @@ func TestEnvironmentPostingEdgeQuerySources(t *testing.T) {
 	}
 }
 
+// The search of an insert of a posting-edge index follows the edges of at
+// most 64 members of a loaded posting unless POSTINGEDGE_INSERT_SOURCES says
+// otherwise: nothing is the default, a positive integer is the limit, and 0
+// is no limit, which the setting keeps as -1 (its zero is the default of the
+// index); a negative number or anything that is not an integer is refused,
+// and the server does not start.
+func TestEnvironmentPostingEdgeInsertSources(t *testing.T) {
+	factors := []struct {
+		name        string
+		value       []string
+		expected    int
+		expectedErr bool
+	}{
+		{"not given", []string{}, 64, false},
+		{"empty", []string{""}, 64, false},
+		{"zero, no limit", []string{"0"}, -1, false},
+		{"one", []string{"1"}, 1, false},
+		{"thirty-two", []string{"32"}, 32, false},
+		{"sixty-four", []string{"64"}, 64, false},
+		{"negative", []string{"-1"}, 0, true},
+		{"not a number", []string{"sixty-four"}, 0, true},
+		{"not an integer", []string{"6.4"}, 0, true},
+	}
+	for _, tt := range factors {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("POSTINGEDGE_INSERT_SOURCES", tt.value[0])
+			}
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.ErrorContains(t, err, "POSTINGEDGE_INSERT_SOURCES")
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expected, conf.PostingEdgeInsertSources)
+			}
+		})
+	}
+}
+
 // A posting-edge index in memory dumps its lists once 5 % of its vectors were
 // inserted since its last dump, or 60 s passed, unless
 // POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS say otherwise.

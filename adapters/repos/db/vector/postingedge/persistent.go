@@ -335,6 +335,15 @@ type PersistentConfig struct {
 	// It changes no list and nothing on disk: an index opened again without
 	// it searches as it did before it was set.
 	QuerySources int
+	// InsertSources is that limit in the search of an insert: the most
+	// members of a loaded posting whose edges it follows (insertSources).
+	// 0, the default, is DefaultInsertSources; a negative number is no limit.
+	// The server sets it from POSTINGEDGE_INSERT_SOURCES, where no limit is
+	// written 0. It is a setting of the node and not of the index: nothing
+	// on disk tells it, the lists built with one limit stay as they are, and
+	// an index opened again with another builds its next lists with that
+	// one.
+	InsertSources int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -553,6 +562,10 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.layoutQuiet == 0 {
 		c.layoutQuiet = DefaultLayoutQuiet
+	}
+	if c.insertSources == 0 {
+		// The node's setting, unless a test set its own.
+		c.insertSources = c.InsertSources
 	}
 	if c.insertSources == 0 {
 		c.insertSources = DefaultInsertSources

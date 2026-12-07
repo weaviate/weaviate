@@ -192,6 +192,14 @@ func (p *Persistent) QuerySources() int {
 	return max(p.cfg.querySources, 0)
 }
 
+// InsertSources is the limit of sources of the search of an insert of the
+// index: the most members of a loaded posting whose edges it follows, 0 for
+// no limit. It is what the node set (POSTINGEDGE_INSERT_SOURCES), or the
+// default of the index, as the index took it.
+func (p *Persistent) InsertSources() int {
+	return max(p.cfg.insertSources, 0)
+}
+
 // mode is the mode of the index: the one it is, or, with no base yet, the one
 // its config builds (buildBase).
 func (p *Persistent) mode() string {
@@ -225,7 +233,7 @@ func (p *Persistent) mode() string {
 // comes first: PersistentConfig.DumpInsertsPercent and DumpSeconds; seconds
 // -1 for a rule that dumps only at close); its efConstruction; and the most
 // members of a loaded posting whose edges the search of an insert and that of
-// a query follow (query sources 0: no limit).
+// a query follow (0: no limit, in either).
 func (p *Persistent) logModeOn() {
 	seconds := -1.0
 	if p.cfg.dumpEvery > 0 {
@@ -245,10 +253,10 @@ func (p *Persistent) logModeOn() {
 		"inserts_percent": 100 * p.cfg.dumpShare,
 		"seconds":         seconds,
 		"ef_construction": p.uc.EFConstruction,
-		"insert_sources":  p.cfg.insertSources,
+		"insert_sources":  max(p.cfg.insertSources, 0),
 		"query_sources":   max(p.cfg.querySources, 0),
 		"block_heal":      p.cfg.blockHeal != nil,
 	}).Infof("the posting-edge index opened in mode %s (log of its lists with checkpoints: %t, dumps its lists "+
-		"to its rows: %t), efConstruction %d, insert sources %d, query sources %d (0: no limit)", mode, logs, dumps,
-		p.uc.EFConstruction, p.cfg.insertSources, max(p.cfg.querySources, 0))
+		"to its rows: %t), efConstruction %d, insert sources %d, query sources %d (0: no limit, in either)", mode, logs,
+		dumps, p.uc.EFConstruction, max(p.cfg.insertSources, 0), max(p.cfg.querySources, 0))
 }
