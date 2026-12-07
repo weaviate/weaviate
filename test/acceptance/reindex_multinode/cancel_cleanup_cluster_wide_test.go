@@ -256,10 +256,8 @@ func awaitTaskMidFlight(t *testing.T, restURI, taskID string, timeout time.Durat
 					continue
 				}
 				if task.Status == "STARTED" {
-					for _, unit := range task.Units {
-						if unit.Status == "IN_PROGRESS" {
-							return true, task.Status
-						}
+					if task.UnitSummary != nil && task.UnitSummary.Counts["IN_PROGRESS"] > 0 {
+						return true, task.Status
 					}
 					break
 				}
