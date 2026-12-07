@@ -6178,6 +6178,33 @@ Los tiempos no son medidas: había varias verificaciones a la vez.
 
 **Salen en cuanto suba esta nota y acabe la verificación de la candidata,** una tras otra, con aviso al usuario antes. La hora exacta la da `steps.log` de cada una. Calculo unos 4 minutos por importación, 16 en total. Mientras corren no se compila nada.
 
+### La importación por el servidor: no hay regresión (punto 4; de 12:40:03 a 12:49:44; escrito a las 12:50)
+
+**La rama nueva importa un 4.7 % más rápido que `ram-switch` y gasta un 17 % menos de CPU.** Los 203.9 s de la prueba de esta mañana eran la máquina cargada.
+
+| corrida | binario | 100 000 vectores | CPU del servidor |
+|---|---|---|---|
+| `cmp-rs1` | `ram-switch` | 147.4 s | 242.1 s |
+| `cmp-node1` | rama nueva (`19bf0dfcb8`) | 139.6 s | 201.4 s |
+| `cmp-node2` | rama nueva | 139.1 s | 199.7 s |
+| `cmp-rs2` | `ram-switch` | 145.0 s | 242.4 s |
+| **media** | `ram-switch` / rama nueva | **146.2 s / 139.4 s** | **242.2 s / 200.5 s** |
+
+- **Por la regla:** la media de la rama nueva no supera a la de `ram-switch`; queda un 4.7 % por debajo. Las dos tiradas de cada binario difieren un 1.7 % y un 0.4 %: no hace falta repetir.
+- **La máquina estaba quieta:** el teclado llevaba de 771 a 1 340 s sin tocarse durante las cuatro. La carga media bajaba de 9.4 a 3.3 por las compilaciones de antes; nada compilaba ya.
+- **Por el servidor entran unos 700 vectores por segundo** con un cliente y lotes de 500, lejos de los del arnés: aquí manda el camino del objeto (REST, almacén, un solo cliente), no el índice. Por eso la ganancia de la rama nueva es pequeña en reloj y mayor en CPU.
+- **El disco:** antes de lanzarlas quedaban 6 GiB libres; borré la caché de Go (82 GB) a las 12:37, sin nada compilando. Quedaron 88 GiB.
+
+Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
+
+### La medida del paso 1 a 1M: salida (punto 5; anotado a las 12:50, antes de las pruebas en pequeño)
+
+- **Binarios:** `postingedge-mem-step1base.test` (de `00534c77e5`, compilado a las 08:10) y `postingedge-mem-step1.test` (de `d9428c0114`, a las 08:13). Los árboles desde los que corren están fijos en esos commits (`step1base` y `step1tree`): la candidata ha seguido moviéndose.
+- **La caché de Go** está borrada desde las 12:37, como pide la orden.
+- **Primero las cuatro pruebas en pequeño,** con la invocación exacta. Después, una tras otra y con aviso antes de cada una: dbpedia con la candidata de hoy, dbpedia con el paso 1, wiki-dpr con la candidata de hoy, wiki-dpr con el paso 1.
+- **Salen en cuanto suba esta nota.** La hora exacta la da el `run.log` de cada una. Calculo de 7 a 10 minutos por corrida: unos 40 en total.
+- **Mientras corren** no se compila ni se cronometra nada más.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
