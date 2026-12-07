@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/postingedge"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -109,6 +110,16 @@ func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
 
 	importRange(0, first)
 	require.True(t, drained(2*time.Minute), "the first objects are indexed")
+	// The base is built in the background, and the vectors that came
+	// meanwhile wait for the index to take them: the replay below is of
+	// vectors the index holds in its postings, not of vectors it still keeps
+	// aside, whenever the build ends. Without this the replay met one or the
+	// other by the luck of the machine.
+	require.NoError(t, shard.ForEachVectorIndex(func(_ string, vectorIndex VectorIndex) error {
+		index, isPostingEdge := vectorIndex.(*postingedge.Persistent)
+		require.True(t, isPostingEdge, "the vector index of the class is a %T", vectorIndex)
+		return index.Settle(ctx)
+	}))
 
 	// What the queue had of objects the index holds, handed over again, with
 	// the first of them under another vector: that of an object that comes
