@@ -524,15 +524,21 @@ func Test_AddClassWithLimits(t *testing.T) {
 	t.Run("with max collections limit", func(t *testing.T) {
 		// Asserts the typed *usagelimits.LimitExceededError on miss; the
 		// REST/gRPC layer maps it to HTTP 429 / RESOURCE_EXHAUSTED.
+		// A full local count is confirmed with the leader: this node's schema
+		// can lag it, e.g. right after a delete through it.
 		tests := []struct {
 			name          string
 			existingCount int
+			leaderCount   int
+			leaderErr     error
 			maxAllowed    int
 			expectExceed  bool
 		}{
 			{name: "under the limit", existingCount: 5, maxAllowed: 10, expectExceed: false},
-			{name: "at the limit", existingCount: 10, maxAllowed: 10, expectExceed: true},
-			{name: "over the limit", existingCount: 11, maxAllowed: 10, expectExceed: true},
+			{name: "at the limit", existingCount: 10, leaderCount: 10, maxAllowed: 10, expectExceed: true},
+			{name: "over the limit", existingCount: 11, leaderCount: 11, maxAllowed: 10, expectExceed: true},
+			{name: "at the limit locally, the leader has room after a delete", existingCount: 10, leaderCount: 9, maxAllowed: 10, expectExceed: false},
+			{name: "at the limit, the leader can't be asked", existingCount: 10, leaderErr: errors.New("no leader"), maxAllowed: 10, expectExceed: true},
 			{name: "no limit set", existingCount: 100, maxAllowed: -1, expectExceed: false},
 		}
 
@@ -544,6 +550,13 @@ func Test_AddClassWithLimits(t *testing.T) {
 				// set where the cap is on.
 				if tt.maxAllowed != config.DefaultMaximumAllowedCollectionsCount {
 					fakeSchemaManager.On("CollectionsCount", "").Return(tt.existingCount)
+				}
+				if tt.maxAllowed != config.DefaultMaximumAllowedCollectionsCount && tt.existingCount >= tt.maxAllowed {
+					leader := models.Schema{}
+					for i := 0; i < tt.leaderCount; i++ {
+						leader.Classes = append(leader.Classes, &models.Class{Class: fmt.Sprintf("Class%d", i)})
+					}
+					fakeSchemaManager.On("QuerySchema").Return(leader, tt.leaderErr)
 				}
 
 				// Set the max collections limit in config
