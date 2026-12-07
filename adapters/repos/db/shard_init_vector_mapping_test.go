@@ -885,7 +885,7 @@ func queuedVectorIndexCases() []queuedVectorIndexCase {
 	flatCfg.SetDefaults()
 	legacyObject := func(i int) *storobj.Object {
 		obj := queuedObject()
-		obj.Vector = []float32{float32(i), 1, 2}
+		obj.Vector = spreadVector(i)
 		return obj
 	}
 
@@ -898,11 +898,17 @@ func queuedVectorIndexCases() []queuedVectorIndexCase {
 			targetVector: "foo",
 			object: func(i int) *storobj.Object {
 				obj := queuedObject()
-				obj.Vectors = map[string][]float32{"foo": {float32(i), 1, 2}}
+				obj.Vectors = map[string][]float32{"foo": spreadVector(i)}
 				return obj
 			},
 		},
 	}
+}
+
+// spreadVector is a distinct direction per i: vectors like {i, 1, 2} all point
+// the same way under cosine once i is large, which makes hnsw inserts slow.
+func spreadVector(i int) []float32 {
+	return []float32{float32(i%37) + 1, float32(i % 41), float32(i % 43)}
 }
 
 // newQueuedVectorShard builds an async-indexing shard for tt. With stall, its

@@ -37,16 +37,17 @@ const vectorRebuildBatchSize = 1000
 // candidate replays them after it. The manifest records each step, so the
 // shard's next load resolves a crash at any point.
 type vectorIndexRebuilder struct {
-	shard   *Shard
-	name    string
-	rebuild vectormanifest.Rebuild
+	shard     *Shard
+	name      string
+	rebuild   vectormanifest.Rebuild
+	batchSize int // vectorRebuildBatchSize, smaller in tests
 
 	// afterFill runs once the candidate holds every scanned vector, in tests only
 	afterFill func()
 }
 
 func newVectorIndexRebuilder(s *Shard, name string, r vectormanifest.Rebuild) *vectorIndexRebuilder {
-	return &vectorIndexRebuilder{shard: s, name: name, rebuild: r}
+	return &vectorIndexRebuilder{shard: s, name: name, rebuild: r, batchSize: vectorRebuildBatchSize}
 }
 
 // Run builds the candidate, switches the vector to it and deletes the source.
@@ -209,7 +210,7 @@ func syncIndexFiles(shardDir, lsmDir, storageID string) error {
 // fill adds every vector the object store holds for the named vector to the
 // candidate, in batches.
 func (r *vectorIndexRebuilder) fill(ctx context.Context, candidate VectorIndex) error {
-	batch := make([]common.VectorRecord, 0, vectorRebuildBatchSize)
+	batch := make([]common.VectorRecord, 0, r.batchSize)
 	add := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -223,7 +224,7 @@ func (r *vectorIndexRebuilder) fill(ctx context.Context, candidate VectorIndex) 
 	}
 	err := r.shard.scanVectors(ctx, r.name, candidate.Multivector(), func(rec common.VectorRecord) error {
 		batch = append(batch, rec)
-		if len(batch) < vectorRebuildBatchSize {
+		if len(batch) < r.batchSize {
 			return nil
 		}
 		return add()
