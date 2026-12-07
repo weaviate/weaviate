@@ -25,7 +25,11 @@ type AddClassRequest struct {
 type UpdateClassRequest struct {
 	Class *models.Class
 	State *sharding.State
+	// FieldsToUpdate names the ClassField* paths the apply takes from Class. Without any, the apply replaces the whole class.
+	FieldsToUpdate []string `json:",omitempty"`
 }
+
+const ClassFieldUsingBlockMaxWAND = "invertedIndexConfig.usingBlockMaxWAND"
 
 type AddPropertyRequest struct {
 	Properties []*models.Property

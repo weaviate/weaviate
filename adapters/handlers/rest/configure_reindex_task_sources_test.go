@@ -14,14 +14,47 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
+	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/distributed_tasks"
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/cluster/types"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
+
+// A quiet new leader refuses task lists until a query starts its catch-up, so GET /v1/tasks retries.
+func TestTaskListRetriesANewLeadersRefusal(t *testing.T) {
+	notCaughtUp := fmt.Errorf("%w: catching up", types.ErrFSMNotCaughtUp)
+	tasks := map[string][]*distributedtask.Task{db.DropVectorIndexNamespace: {{
+		Namespace:      db.DropVectorIndexNamespace,
+		TaskDescriptor: distributedtask.TaskDescriptor{ID: "d", Version: 1},
+		Payload:        mustDropPayload(t, "C", "v1"),
+		Status:         distributedtask.TaskStatusStarted,
+	}}}
+	refusals := &atomic.Int32{}
+	refusals.Store(1)
+	authorizer := authorization.NewMockAuthorizer(t)
+	authorizer.EXPECT().Authorize(mock.Anything, mock.Anything, authorization.READ, authorization.Cluster()).Return(nil)
+	api := &operations.WeaviateAPI{}
+	setupDistributedTasksHandlers(api, authorizer, fakeTaskLister{tasks: tasks, err: notCaughtUp, refusals: refusals})
+	resp := api.DistributedTasksDistributedTasksGetHandler.Handle(
+		distributed_tasks.DistributedTasksGetParams{HTTPRequest: httptest.NewRequest("GET", "/v1/tasks", nil)},
+		&models.Principal{Username: "cluster-reader"})
+	ok, isOK := resp.(*distributed_tasks.DistributedTasksGetOK)
+	require.True(t, isOK, "got %T", resp)
+	require.Len(t, ok.Payload[db.DropVectorIndexNamespace], 1)
+	require.Equal(t, int32(-1), refusals.Load(), "refused once, then answered")
+}
 
 // stubMigrationTaskRaft records whether the task list was reached at all.
 type stubMigrationTaskRaft struct {
@@ -41,7 +74,7 @@ func (s *stubMigrationTaskRaft) LocalTaskStatuses(namespace, _ string) []distrib
 	return s.local[namespace]
 }
 
-func (s *stubMigrationTaskRaft) ListDistributedTasks(context.Context) (map[string][]*distributedtask.Task, error) {
+func (s *stubMigrationTaskRaft) ListDistributedTaskHeaders(context.Context) (map[string][]*distributedtask.Task, error) {
 	s.clusterReads++
 	if s.clusterErr != nil {
 		return nil, s.clusterErr
