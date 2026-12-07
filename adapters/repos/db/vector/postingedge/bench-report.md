@@ -6369,6 +6369,21 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 
 **Datos:** `testdata/bench/memedges/quality-1m/`, con `run-one.sh` y `read.py`.
 
+### El CI de las ramas de PR tras la sesión de calidad: una mirada, a las 15:52 (punto 3; escrito a las 15:59)
+
+| PR | pasan | fallan |
+|---|---|---|
+| #14041 (`m2`, `b7a2c5c311`) | 86 | protolint |
+| #14023 (integración, `8e299d0d93`) | 82 | integration tests (without vector); protolint |
+| #14013 (backup, `0a82f6cafe`) | 83 | integration tests (without vector); **modules (export-s3)** |
+
+`none-direct` (`cccf325fe9`) no tiene PR y no corre CI.
+
+- **El job unitario pasa en los tres.** En backup, donde se cortó esta mañana a los 600 s, el paquete de posting-edge tarda ahora **503.6 s**; en `m2`, 362.0 s, y en integración, 383.3 s. En backup quedan 96 s de margen, y el CI varía de una corrida a otra: no lo doy por resuelto. En local, con las opciones del CI, el mismo paquete tardó 364.8 s.
+- **El job de integración (without vector)** falla en integración y en backup por `TestVectorIndexRebuilder_WritesDuringTheBuild`, el test de `main` de la lista de defectos (31.6 y 31.7 s). El paquete del shard: 1 061.4 s y 1 050.8 s. En `m2` el job pasa (el paquete, 1 034.8 s): `Test_Classifier_KNN_SaveConsistency`, que falló allí a las 13:31, pasa esta vez. No lo he investigado.
+- **protolint** falla en `m2` y en integración por el límite de 20 000 líneas de diff, como antes.
+- **Lo nuevo: `modules (export-s3)` en backup.** `TestExport_EmptyCollection` falla en los dos intentos del job: exportar una clase recién creada, en un clúster de 3 nodos, da 422 a los 0.01 s de crearla. Por lectura es una carrera de `main` entre el alta de la clase y la exportación, que se valida con el esquema local del nodo; nuestras ramas no tocan ese código, y el mismo job pasa en `m2` y en integración. **No lo he reproducido:** hace falta Docker, que no está arrancado. Está escrito como sospecha, con lo verificado y lo que no, en `main-defects.md` (punto 6). Queda escalado al usuario.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

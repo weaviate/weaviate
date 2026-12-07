@@ -1,4 +1,4 @@
-# Cinco defectos de `main` encontrados durante posting-edge (7 de diciembre de 2026)
+# Cinco defectos de `main` encontrados durante posting-edge, y una sospecha (7 de diciembre de 2026)
 
 Base de lectura: `origin/main` en `9878f9ba44`. La lista la escribió un subagente sólo leyendo; después se comprobaron contra git las etiquetas, las fechas y los commits de la tabla, y se corrieron otra vez los tests de los defectos 3 y 4 (dicho en cada uno). Los números de línea del informe son los de `bench-report.md` en `f1d23c6b6f`. Convención de cada dato:
 - **verificado (test):** un test corrido lo muestra, según el informe (`bench-report.md`, líneas citadas) o, donde se dice, corrido el 7 de diciembre.
@@ -13,6 +13,7 @@ Base de lectura: `origin/main` en `9878f9ba44`. La lista la escribió un subagen
 | 3. Métricas: `DeleteShard` deja la serie `vector_index_background_operations_count` | v1.35.0 (`026f818005`) | series de shards borrados de HFresh hasta reiniciar el proceso; solo observabilidad | `fix/monitoring-delete-shard-background-ops-count`, subida, sin PR | sí, `a43365c671`, una línea |
 | 4. HFresh: un shard no arranca con un nombre de vector de 221 a 230 caracteres | v1.34.0 por lectura (`ed7e8da8d0`, SPFresh), HFresh desde v1.35.0 | el shard no carga: el vector no se puede usar | `local/hfresh-long-vector-name-red`, local, sin subir | no |
 | 5. `TestVectorIndexRebuilder_WritesDuringTheBuild` falla en su propio job de CI | `0a85a4c721` (1 de diciembre de 2026), solo `main` | solo CI: el job de integración sin paquetes vectoriales falla | ninguna | no |
+| 6. **Sospecha, sin reproducir** (añadida a las 15:59): exportar una clase recién creada da 422 en un clúster de 3 nodos (`TestExport_EmptyCollection`) | el test, `3e6c2a919a` (16 de marzo de 2026); la validación, `f27f9c9c09` (misma fecha) | un 422 pasajero a quien crea una colección y la exporta enseguida; en el CI, el job `modules (export-s3)` falla | ninguna: el test que falla es el de `main`, y no siempre | no |
 
 ## 1. HNSW: tombstones y el punto de entrada
 
@@ -77,3 +78,20 @@ Base de lectura: `origin/main` en `9878f9ba44`. La lista la escribió un subagen
 - **Rama con el test rojo.** Ninguna: el test ya está en `main`. Corrido según el informe (5744-5748): en `9878f9ba44` pasa 3 de 3 con solo `-race` (8.3 s) y falla 2 de 2 con `-race` y la cobertura del job (31 s); en `m2` (`239cae2d0d`), 3 de 3 y 3 de 3.
 - **Arreglo.** No hay. El informe no propone uno; queda escalado.
 - **En `origin/main` `9878f9ba44`:** presente (verificado (lectura): el test y el contexto de 30 s).
+
+## 6. Sospecha, sin reproducir: exportar una clase recién creada (`TestExport_EmptyCollection`)
+
+Añadida a las 15:59 del 7 de diciembre, al mirar el CI de las ramas de PR. No es de la lista que pidió el usuario: la pongo aquí para que esté con las demás.
+
+- **Qué falla.** En el CI de #14013 (`0a82f6cafe`, job `modules (export-s3)`), `TestExport_EmptyCollection` (`test/modules/export-s3/export_test.go:426`) falló en los dos intentos del job: `POST /export/s3` devuelve 422 a los 0.01 s de crear la clase (factor de replicación 3, un shard, sin objetos). Los demás tests del paquete pasan en los dos intentos; todos insertan objetos entre crear la clase y exportarla. El registro no trae el cuerpo del 422: qué mensaje es, **desconocido**.
+- **Mecanismo.** Deducido, por lectura; **no reproducido**. La exportación se valida con lo que tiene en local el nodo que la recibe:
+  - `resolveClasses` lee `selector.ListClasses` (`usecases/export/scheduler.go:959`), y sin clases da «no exportable classes» (`:170`);
+  - `IsAsyncReplicationEnabled` (`adapters/repos/db/export.go:124`) usa `db.GetIndex`, que devuelve nil sin esperar si el esquema local no tiene aún versión de la clase (`repo.go:580-583`), y la exportación se niega como error de validación. El propio mensaje nombra el caso: «it can also mean the collection is not yet known to this node» (`scheduler.go:183-188`);
+  - `Handler.AddClass` devuelve la versión sin esperar a que el nodo la aplique (`usecases/schema/class.go:258`; la única espera del fichero, en la línea 801, es de otra función).
+  - Si quien recibe el alta es un seguidor, la clase puede no estar aún en su esquema local cuando llega la exportación. Qué nodo era el líder en ese job, desconocido.
+- **Desde cuándo.** El test es de `3e6c2a919a` y la validación de la replicación asíncrona de `f27f9c9c09`, los dos del 16 de marzo de 2026 (verificado (lectura)); la exportación con varios nodos, de `85604c3e15` (18 de febrero de 2026), primera etiqueta `v1.37.0` (verificado (lectura), del fichero del test). En qué versiones falla, desconocido.
+- **Impacto.** Deducido: quien crea una colección y la exporta enseguida por un seguidor recibe un 422, y al repetir pasa. Sin pérdida de datos. En el CI, el job falla. Frecuencia: desconocida. Visto una vez, 2 de 2 intentos de ese job; en la misma tanda de subidas pasó en #14041 y en #14023, y en #14013 había pasado a las 13:31.
+- **No es de nuestras ramas** (verificado (lectura)): la rama de backup no cambia `usecases/export`, `handlers_export.go`, `adapters/repos/db/export.go` ni el test frente a `main`. Lo que cambia en `repo.go` (un campo de configuración), en `usecases/schema/class.go` (el tipo de índice en tres validaciones) y en `cluster/schema/movement_guard.go` no toca el alta ni la búsqueda del índice.
+- **Rama con el test rojo.** Ninguna. El test rojo es el de `main`, y es intermitente. Para reproducirlo hace falta un clúster de 3 nodos con Docker, que no está arrancado en esta Mac: no lo arranco sin la palabra del usuario.
+- **Arreglo.** No hay. Hay dos sitios posibles, y no he probado ninguno: que la exportación espere a la clase como ya espera `indexForRead`, o que el test espere antes de exportar.
+- **En `origin/main` `9878f9ba44`:** el código leído es el de esa base (verificado (lectura)). Los tres commits que `main` lleva de más (`069ae781a3`) no tocan la exportación.
