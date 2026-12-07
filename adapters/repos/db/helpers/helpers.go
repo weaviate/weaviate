@@ -180,11 +180,28 @@ func PostingEdgeBucketNames(indexID string) []string {
 	return append(names, PostingEdgeCentroidCodesBucketName(indexID))
 }
 
+// postingEdgeCentroidsSuffix is what the id of the graph over the centroids
+// of a posting-edge index adds to the id of the index of a named vector. It
+// is no longer than what the centroids of HFresh add to theirs (CentroidsID).
+const postingEdgeCentroidsSuffix = "_pe_graph"
+
 // PostingEdgeCentroidsID is the id of the graph over the centroids of a
 // posting-edge index, which keeps them as 8-bit RQ codes in a bucket of the
-// store of the shard. It names that bucket, and is one of its own for every
-// index of the shard.
+// store of the shard. It names that bucket and, in the directory of the
+// index, the commit log of the graph, and is one of its own for every index
+// of the shard.
+//
+// The id of the index of a named vector takes a suffix no longer than that of
+// the centroids of HFresh, so that no name of a posting-edge index is longer
+// than the longest another index type has: that one is what limits how long
+// an id can be (vectormanifest.validateID), and a longer name of this index
+// would not fit in a file name with an id that limit accepts. The id of the
+// legacy vector is short and has no prefix to name a bucket of codes by
+// (PhysicalIDSuffix): it goes after one.
 func PostingEdgeCentroidsID(indexID string) string {
+	if PhysicalIDSuffix(indexID) != "" {
+		return indexID + postingEdgeCentroidsSuffix
+	}
 	return fmt.Sprintf("%s_postingedge_centroids_%s", VectorsBucketLSM, indexID)
 }
 
@@ -192,6 +209,16 @@ func PostingEdgeCentroidsID(indexID string) string {
 // centroids of a posting-edge index keeps their codes in.
 func PostingEdgeCentroidCodesBucketName(indexID string) string {
 	return CompressedBucketNameForID(PostingEdgeCentroidsID(indexID))
+}
+
+// PostingEdgeNames lists every name a posting-edge index gives a directory, a
+// bucket or a file that carries its id: its two directories under the shard,
+// its buckets in the store of the shard and, in its own directory, the commit
+// log of the graph over its centroids.
+func PostingEdgeNames(indexID string) []string {
+	return append(PostingEdgeBucketNames(indexID),
+		PostingEdgeDirName(indexID), PostingEdgeBuildDirName(indexID),
+		HNSWCommitLogDirNameForID(PostingEdgeCentroidsID(indexID)))
 }
 
 // HFreshPostingsBucketName is the LSM bucket holding hfresh's posting lists.
