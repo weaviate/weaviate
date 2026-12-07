@@ -419,6 +419,7 @@ type PersistentConfig struct {
 	// the hold of its batch, as before.
 	noLateDelivery bool
 	noLateSplit    bool
+	lateSplit      bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what

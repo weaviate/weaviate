@@ -855,6 +855,61 @@ func TestPersistentLateSplitOfARetiredPostingIsAbandoned(t *testing.T) {
 	f.covered(t, "after the split abandoned")
 }
 
+// The defaults, by the user's rule evaluated on 2026-12-07 (bench-report.md
+// of feat/posting-edge-index, "El split tardío: la regla"): an index opened
+// as a node opens it delivers its batches late and splits its postings in the
+// holds of their batches; the late split is on only where it is asked for
+// (lateSplit), and never without the late delivery. Through a growth that
+// splits postings, a split is computed after its batch only where it is on.
+func TestPersistentLateSplitIsOffByDefault(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 300
+	tests := []struct {
+		name                    string
+		change                  func(cfg *PersistentConfig)
+		lateDelivery, lateSplit bool
+	}{
+		{name: "as a node opens it", lateDelivery: true},
+		{name: "with the late split asked for", change: func(cfg *PersistentConfig) { cfg.lateSplit = true },
+			lateDelivery: true, lateSplit: true},
+		{name: "with the late split asked for and the late delivery off", change: func(cfg *PersistentConfig) {
+			cfg.lateSplit, cfg.noLateDelivery = true, true
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := memFixture(t, total, tt.change)
+			f.add(t, 0, persistentBase)
+			f.index.mu.RLock()
+			g := f.index.g
+			late, lateSplits, splits := g.late(), g.lateSplits, g.meta.Splits
+			f.index.mu.RUnlock()
+			require.Equal(t, tt.lateDelivery, late, "the late delivery")
+			require.Equal(t, tt.lateSplit, late && lateSplits, "the late split")
+
+			var computed atomic.Int64
+			f.onCrash(func(point string, _ int) {
+				if point == lateSplitComputed {
+					computed.Add(1)
+				}
+			})
+			f.add(t, persistentBase, total)
+			f.onCrash(nil)
+			f.index.mu.RLock()
+			grown := f.index.g.meta.Splits - splits
+			f.index.mu.RUnlock()
+			require.Positive(t, grown, "postings split in the growth")
+			if tt.lateSplit {
+				require.Positive(t, computed.Load(), "splits computed after their batches")
+			} else {
+				require.Zero(t, computed.Load(), "no split computed after its batch")
+			}
+			f.covered(t, tt.name)
+		})
+	}
+}
+
 // 8: with both parts off, the index is the one of before: a batch holds the
 // index in holds of applyChunk inserts and writes its records with it held,
 // and a posting splits in the hold of the insert that takes it past its
