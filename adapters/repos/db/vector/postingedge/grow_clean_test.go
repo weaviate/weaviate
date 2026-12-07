@@ -52,6 +52,9 @@ func newCleanFixtureFormat(t *testing.T, total, base, dims int, cosine bool, thr
 	// A marked vector goes on routing, in the twin as on disk (cell 1b).
 	f.d.deletedAreSources(true)
 	f.d.remember()
+	// A substitute takes the place its exact distance gives it, in the twin
+	// as on disk.
+	f.d.placed = true
 	return f
 }
 
@@ -141,8 +144,9 @@ func (f *cleanFixture) insertSome(t *testing.T, n int) {
 
 // The cleanup of the deleted vectors on disk is the pass the experiments
 // measured in memory (cell B of v6.2), without its merges: the same vectors
-// leave, every edge that led to one of them gets the same substitute or is
-// taken out, and the two indexes are the same index after it, as they were
+// leave, every edge that led to one of them gets the same substitute, at the
+// place its exact distance gives it in both (deleteIndex.placed), or is taken
+// out, and the two indexes are the same index after it, as they were
 // before, with the vectors only marked. They go on being the same through the
 // inserts that follow, which read the distances the pass stored for the
 // substitutes, and through more rounds of deletes, inserts and passes, with
@@ -287,12 +291,13 @@ func TestGrowCleanMerges(t *testing.T) {
 				}
 				emptied++
 			}
-			// What every vector that stays has before the pass: its code, and
-			// the edges it will keep.
+			// What every vector that stays has before the pass: its code, the
+			// edges it will keep, and whether its list is nearest first.
 			var dp diskPosting
 			words := g.meta.ScanCodeWords
 			codes := map[uint64][]uint64{}
 			kept := map[uint64][]uint32{}
+			nearestFirst := map[uint64]bool{}
 			sizes := map[uint32]int{}
 			for p := range uint32(g.meta.Postings) {
 				if g.retired[p] {
@@ -307,6 +312,10 @@ func TestGrowCleanMerges(t *testing.T) {
 					}
 					sizes[p]++
 					codes[docID] = slices.Clone(dp.codes[i*words : (i+1)*words])
+					dists, _, err := g.distsOf(p, docID)
+					require.NoError(t, err)
+					require.Len(t, dists, len(dp.edgesOfMember(i)), "doc %d", docID)
+					nearestFirst[docID] = slices.IsSorted(dists)
 					for _, endpoint := range dp.edgesOfMember(i) {
 						if g.holds(uint64(endpoint)) {
 							kept[docID] = append(kept[docID], endpoint)
@@ -339,8 +348,10 @@ func TestGrowCleanMerges(t *testing.T) {
 			require.NoError(t, g.checkCoverage())
 
 			// Every vector that stayed is in one posting, with its code and
-			// the edges it kept in their order, and then its substitutes.
-			moved, seen := 0, 0
+			// the edges it kept in their order, its substitutes among them, each
+			// at the place its distance gives it: a list that was nearest first
+			// is nearest first still, through the merges too.
+			moved, seen, ordered := 0, 0, 0
 			for p := range uint32(g.meta.Postings) {
 				if g.retired[p] {
 					continue
@@ -353,8 +364,19 @@ func TestGrowCleanMerges(t *testing.T) {
 					require.Equal(t, codes[docID], dp.codes[i*words:(i+1)*words], "the code of doc %d", docID)
 					edges := dp.edgesOfMember(i)
 					require.GreaterOrEqual(t, len(edges), len(kept[docID]), "doc %d", docID)
-					require.True(t, slices.Equal(kept[docID], edges[:len(kept[docID])]),
-						"doc %d kept the edges %v, and has %v", docID, kept[docID], edges)
+					at := 0
+					for _, endpoint := range edges {
+						if at < len(kept[docID]) && endpoint == kept[docID][at] {
+							at++
+						}
+					}
+					require.Equal(t, len(kept[docID]), at, "doc %d kept the edges %v, and has %v", docID, kept[docID], edges)
+					if nearestFirst[docID] {
+						ordered++
+						dists, _, err := g.distsOf(p, docID)
+						require.NoError(t, err)
+						require.True(t, slices.IsSorted(dists), "doc %d has the edges %v at %v", docID, edges, dists)
+					}
 				}
 				// The members a merge brought are after those it had, and no
 				// posting is left past what two that merge may add up to.
@@ -365,6 +387,7 @@ func TestGrowCleanMerges(t *testing.T) {
 			}
 			require.Equal(t, live, seen)
 			require.Equal(t, did.Moved, moved, "the members the merges moved")
+			require.Positive(t, ordered, "lists were nearest first before the pass")
 
 			f.vectorsIntact(t, "merged")
 			answers := make([][]uint64, len(f.queries))

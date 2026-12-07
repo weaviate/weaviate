@@ -144,6 +144,9 @@ func newSmallCleanFixture(t *testing.T, total, base, dims, threshold int, format
 	// A marked vector goes on routing, in the twin as on disk (cell 1b).
 	f.d.deletedAreSources(true)
 	f.d.remember()
+	// A substitute takes the place its exact distance gives it, in the twin
+	// as on disk.
+	f.d.placed = true
 	return f
 }
 
