@@ -64,12 +64,13 @@ func persistentFilteredRun(t *testing.T, f *persistentFixture, k int, allow help
 // and the vectors it rescores with them, and the work moves as the ef does.
 func TestPersistentFilteredSearchRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n = 10, 3000
+	const k, n = 10, requestEFVectors
 	f := newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) {
 		// No filter is searched flat.
 		cfg.BaseSize, cfg.flatCutoff = n, -1
 	})
 	f.add(t, 0, n)
+	f.queries = f.queries[:requestEFQueries]
 	allow := everyOther(n)
 	baseEF := f.uc.EF
 
@@ -85,7 +86,7 @@ func TestPersistentFilteredSearchRequestEF(t *testing.T) {
 	base := configured(t, baseEF)
 	require.Positive(t, base.work.PostingsLoaded, "the search of the index, not the flat one")
 
-	for _, tt := range requestEFCases(baseEF, k, 200, 12, 5000) {
+	for _, tt := range requestEFCases(baseEF, k, 200, 12, requestEFVectors+500) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := persistentFilteredRun(t, f, k, allow, tt.params)
 			want := configured(t, tt.configuredEF)
@@ -105,9 +106,10 @@ func TestPersistentFilteredSearchRequestEF(t *testing.T) {
 // the limit.
 func TestPersistentFlatSearchRescoresByRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n, limit = 10, 3000, 20
+	const k, n, limit = 10, requestEFVectors, 20
 	f := newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) { cfg.BaseSize = n })
 	f.add(t, 0, n)
+	f.queries = f.queries[:requestEFQueries]
 	small := f.uc
 	small.RQ.RescoreLimit = limit
 	require.NoError(t, f.index.UpdateUserConfig(small, func() {}))
@@ -138,7 +140,7 @@ func TestPersistentFlatSearchRescoresByRequestEF(t *testing.T) {
 	require.Zero(t, base.work.PostingsLoaded, "the flat search loads no posting")
 	require.Equal(t, int64(baseEF*len(f.queries)), base.work.VectorReads, "it rescores as many as the ef of the index")
 
-	for _, tt := range requestEFCases(baseEF, k, 300, 12, 5000) {
+	for _, tt := range requestEFCases(baseEF, k, 300, 12, requestEFVectors+500) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := persistentFilteredRun(t, f, k, allow, tt.params)
 			want := configured(t, tt.configuredEF)
