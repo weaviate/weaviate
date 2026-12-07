@@ -6434,6 +6434,170 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 
 **Lo que no vale de estas corridas: sus tiempos.** Mientras corren no se compila nada. Unos 7 minutos cada una; las horas las da el `run.log` de cada una.
 
+### Plan para llevar la candidata a la pila de PR (punto 6; sin código; escrito a las 16:34, con las tiradas del paso 1 corriendo)
+
+**De dónde salen las cifras** (todo leído de git, nada compilado):
+
+- **La candidata** (`e3245a4c72`, local) **y la pila** (`none-direct`, `cccf325fe9`) **salen las dos de `771c5546e0`,** del 1 de diciembre.
+- **La candidata lleva desde ahí 142 commits** sin contar merges: +17 486 líneas de código en 57 ficheros y +19 651 de test en 82, sin `testdata` ni los `.md`.
+- **La pila cambió el paquete +1 982 −439 líneas de código** en 18 ficheros desde la misma base.
+- **Ningún commit de la candidata está en la pila con el mismo parche** (`git cherry`: 0 de 142), y las dos tocan 13 ficheros de código del paquete. Los tres que más: `persistent.go` (pila +354 −155, candidata +657 −63), `grow.go` (+138 −17 y +898 −82) y `persistent_batches.go` (+123 −54 y +336 −44).
+- **No es un rebase.** Cada PR se porta a mano sobre `none-direct` y se comprueba con los tests de la candidata.
+- **Las líneas de cada PR son la suma de los commits de la candidata de esa parte.** Son un techo: parte de lo que suman son ganchos del sanado, que no entra.
+
+**Los PR nuevos, en orden** (el primero sobre `none-direct`, cada uno sobre el anterior):
+
+| # | PR | qué trae | código | test | necesita |
+|---|---|---|---|---|---|
+| 1 | arreglos que la pila no tiene | las listas en orden de cercanía tras la limpieza de borrados (`9dbd198db1`) y tras un insert sin rescore (`18b8f0d99c`), con sus tests rojos; el arreglo de la serie de métricas de `DeleteShard`; y el test rojo de la consulta lejana (`248f9b6721`), escalado y sin arreglo | 130 | 679 | nada |
+| 2 | las cuatro palancas del insert | el lote aplicado en tramos de ocho, la cuota de filas escritas por tramo, las marcas de borrado por posting y la lectura adelantada de los vectores del split | 481 | 1 114 | nada |
+| 3 | la búsqueda del insert | su límite de fuentes (64), a) (el plan lee los vectores de los vecinos que elige), los relojes de los lotes y `POSTINGEDGE_QUERY_SOURCES`, apagada | 428 | 900 | nada; toca los ficheros del 2 |
+| 4 | el índice en memoria, por posting (formato 2) | las listas en RAM, leídas en su sitio por la búsqueda; apagado por omisión: sin el PR 5 un índice así rehace sus listas al abrir. Con la reparación tras una caída que planea un lote (`6fff1f1d55`) | 1 884 | 1 146 | 2 y 3 |
+| 5 | el log de las listas con puntos de control | el índice en memoria abre desde su último punto de control; con el arreglo de hoy del barrido y los tests de la máquina que se cae | 1 688 | 2 327 | 4 |
+| 6 | el volcado de las listas a las filas | las listas de un índice en memoria escritas en el formato de las filas, y abiertas de nuevo desde ahí | 1 143 | 858 | 4 |
+| 7 | el cambio a filas | el giro en el proceso, el borrado de los ficheros del log, el meta alrededor del giro y el endpoint de depuración | 790 | 1 604 | 5 y 6 |
+| 8 | las ventanas | el paso 1, y el paso 2 si su medida y su calidad valen | 95, más el paso 2 | 233, más el paso 2 | 3; el paso 2, el 5 |
+| 9 | los valores por defecto del nodo | en memoria con el log, efConstruction 96 (`a668b638cf`, contado en el 4) | unas 120 | unas 80 | todos |
+
+En total, unas 6 600 líneas de código y 8 900 de test, de las 17 486 y 19 651 de la candidata.
+
+**Lo que no entraría:**
+
+| parte | líneas | por qué |
+|---|---|---|
+| el sanado por bloques: la llegada sin búsqueda, los bloques, los votos, la compleción, el freno, la vigilancia y sus cerrojos | 9 413 de código en 15 ficheros (`grow_heal*.go`, `persistent_heal*.go`) y 9 790 de test en 34 | no es el índice que se midió: la candidata corre sin sanar. Con él se van `POSTINGEDGE_BLOCK_HEAL`, `POSTINGEDGE_HEAL_WORKERS` y el arreglo de hoy que ignora la variable sobre un índice con listas |
+| los ganchos del sanado en el resto | 288 líneas que lo nombran en otros 14 ficheros: 102 en `persistent.go`, 51 en `grow.go`, 29 en `grow_mem.go` | hay que quitarlos al portar: es el trabajo que no hace un cherry-pick |
+| las páginas por doc id del índice en memoria | dentro de `grow_mem.go`; sin contar por separado | sólo las usa un índice que sana |
+| las dos marcas del índice sin meta | 305 de código y 663 de test | la pila ya tiene un solo mecanismo: la lista de la construcción y la marca de borrado |
+| `edgelog-handoff.md`, `edgelog-servertest/` (572 líneas), los archivos de `testdata/bench` y este informe | | son de la entrega a Rodrigo y de las medidas |
+
+**Ya están en la pila** y no se cuentan: el nombre corto del grafo (`_pe_graph`), el posting retirado que devuelve el grafo de centroides y el pase sobre los vectores en reposo que se pide dos veces.
+
+**Decisiones que harían falta antes de empezar** (*mío*):
+
+- **El volcado en segundo plano con su regla** (el 5 % de los inserts o 60 s; 185 líneas de código y 217 de test dentro del PR 6): con el log de las listas ya no hace falta para sobrevivir a un reinicio. Propongo que no entre, y que el volcado quede sólo como el final del cambio a filas.
+- **Los relojes de los lotes y el límite en las consultas** (dentro del PR 3) son de diagnóstico y de un experimento. Pueden entrar apagados, como están, o quedarse fuera.
+- **El PR 5 puede ir dentro del 4.** Separados se revisan mejor (1 884 y 1 688 líneas); juntos, ningún PR deja un índice que rehace sus listas al abrir.
+
+**Lo que la candidata no tiene y la pila sí, y habría que escribir** (sin cifra: no está escrito):
+
+- **Los filtros sobre el índice en memoria.** La búsqueda con filtro de integración (`persistent_filter.go`, 208 líneas) lee las filas; la candidata sale de antes y no la tiene. Hay que hacerla leer las listas en RAM, con sus tests.
+- **El backup de un índice en memoria.** #14013 conoce los ficheros de un índice en filas. Un índice en memoria añade los ficheros del log de las listas y sus puntos de control, y un corte tiene que caer entre dos registros del log.
+- **La búsqueda plana de `none-direct`** no depende de las listas; espero que no cambie, y no lo he comprobado.
+
+**Los riesgos:**
+
+- **La candidata se midió entera,** con el código del sanado dentro y apagado. Sin él el índice tiene que ser el mismo: lo comprobaría con un test de identidad (los mismos inserts con un llamador dan el mismo índice que la candidata con el sanado apagado) y una corrida de 1M al final de la pila.
+- **El tiempo del CI.** El paquete tarda hoy de 362 a 504 s de los 600 del job unitario. Con 8 900 líneas de test más no cabe: la decisión de las etiquetas de tests lentos, que está pendiente, pasa a ser condición.
+- **El PR 1 toca un defecto, no una mejora.** Dos arreglos del 2 de diciembre (las listas fuera del orden de cercanía) no están en la pila. Si el defecto está en las ramas de PR lo sabré al correr sus tests rojos sobre `none-direct`, cuando acabe la medida en curso.
+
+### El paso 2 de las ventanas: pre-registro (punto 4; sólo en la candidata; escrito a las 16:39, leyendo el código, sin compilar nada: corren las tiradas del paso 1)
+
+**Qué es,** de la propuesta del día 6 («Las ventanas y los lotes del insert»): sacar del tramo con el índice tomado lo que no toca la memoria que leen las búsquedas, y abrir la entrada al acabar ese tramo y no al acabar el lote.
+
+**Dónde está hoy el tiempo** (las corridas del paso 1 de esta mañana, 8 llamadores):
+
+| | dbpedia, con el paso 1 | wiki-dpr, con el paso 1 |
+|---|---|---|
+| inserts por segundo | 2 702.8 | 2 040.8 |
+| planes por lote | 37.5 | 37.6 |
+| un lote: reuniendo, esperando a los planes en curso, aplicando | 8.19, 2.25 y 3.46 ms | 13.10, 2.75 y 2.68 ms |
+| aplicar un plan, con el índice tomado | 92.4 µs | 71.2 µs |
+| llamadores parados a la entrada mientras se aplica | 599 s de llamador | 469 s |
+| mientras se espera a los planes en curso | 236 s | 265 s |
+| reloj de un plan | 1 761 µs | 2 713 µs |
+
+**Lo que cambia, en dos partes** (*mío*: la orden pide el paso 2; lo parto para poder apagar cada mitad en los tests y, si la calidad no vale, saber cuál es):
+
+- **2a. El lote se entrega después de soltar el índice.**
+  - Los dos códigos del vector se calculan en el plan, que corre en paralelo, y no al aplicar.
+  - Con el índice tomado quedan los cambios en memoria (el miembro nuevo, las aristas inversas, los mapas) y dejar las escrituras preparadas. Es un solo tramo por lote, con un solo registro del diario: el lote entero o nada, como antes de las palancas. El troceo en tramos de ocho no se usa aquí.
+  - Al soltar el índice se abre la entrada: las búsquedas de los inserts y las consultas ven ya el lote.
+  - Después, sin el índice tomado y con el cerrojo de quien escribe (`writeMu`) todavía cogido: el log de las listas, el registro del diario y la entrega a los buckets, en ese orden, que es el de hoy.
+  - **El llamador vuelve cuando el registro está en el diario,** como hoy.
+  - El vector exacto se sigue escribiendo en su fichero dentro del tramo, antes de soltar: las búsquedas leen los vectores de los vecinos que eligen.
+  - El lote siguiente no se aplica hasta que el anterior está entregado (`writeMu`); mientras, sigue reuniendo planes.
+  - Un insert que debe su parte de un pase en línea (borrados, vectores apartados) corta el tramo, como hoy, y ese tramo se entrega antes de pagar.
+- **2b. El split se calcula fuera y se publica un lote después.**
+  - Al acabar el tramo de un lote, un posting que pasó de su umbral queda entero y anotado. No se parte dentro del tramo: todos los planes del lote que lo eligieron entran en él.
+  - Quien aplicó el lote, ya entregado y sin ningún cerrojo de escritura, lee los vectores de sus miembros (como una búsqueda, en lecturas cortas) y calcula el 2-means sobre copias suyas.
+  - Lo publica en un tramo propio, con su registro: las filas de las dos mitades, el mapa, los centroides y el grafo. Entre el cálculo y la publicación pueden haberse aplicado lotes.
+  - **Al publicar se concilia:** un miembro que entró después va a la mitad de la media más cercana; uno que salió no se reparte; si el posting se retiró entre medias (una fusión de la limpieza), el split se abandona; si una mitad queda vacía, cuenta como fallido y se vuelve a intentar, como hoy.
+  - Un posting sólo tiene un split pendiente a la vez.
+  - Con esto la lectura adelantada de los vectores del split no hace falta, y no corre.
+
+**A qué índices se aplica** (*mío*): al índice en memoria por posting con los códigos de ruta en RAM, que es el de la candidata. En filas, o con el sanado, una búsqueda lee de los buckets lo que el lote aún no habría entregado: esos índices siguen por el camino de hoy, y un índice que cambia a filas vuelve a él.
+
+**Qué garantías cambian,** como se dijo el día 6:
+
+- **Las búsquedas ven en memoria un lote cuyo registro del diario aún no está escrito.** Si el proceso muere ahí, una consulta pudo devolver un vector cuyo insert no se confirmó y que al reabrir no está. El llamador sigue volviendo sólo con el registro escrito.
+- **Un posting pasa de su umbral** en lo que entre de un lote o dos antes de partirse. El índice deja de ser idéntico al de hoy.
+- **No cambia:** cada plan ve el índice como lo dejó un lote entero, nunca medio; un lote es todo o nada tras una caída; nadie más escribe, vuelca ni hace un punto de control entre aplicar un lote y su registro (todos toman `writeMu`).
+
+**Los tests rojos, antes del código** (los dos de la orden, y los que añado, *míos*):
+
+1. **De la orden: el proceso muere entre aplicar un lote en memoria y escribir su registro.** En ese punto el índice está suelto: una consulta devuelve un vector del lote y sus llamadores no han vuelto (esto es lo que lo hace rojo hoy: el punto no existe). Al reabrir no queda ningún vector de ese lote, ni en el mapa ni en ningún posting, ni ninguna arista hacia ellos en ninguna lista, y los lotes anteriores están enteros. Sus doc ids se pueden volver a dar.
+2. **De la orden: el split que se publica un lote después.** Un posting que pasa de su umbral en un lote está entero al acabar su tramo. Con un lote aplicado entre el cálculo y la publicación: cada miembro, los que entraron después incluidos, está en una mitad y sólo en una; ningún miembro borrado entre medias vuelve; las listas no cambian; ninguna búsqueda ve medio split.
+3. *Mío:* un llamador que ha vuelto tiene su registro: el proceso muere justo después y sus vectores están al reabrir.
+4. *Mío:* una entrega que falla para el índice y falla los inserts del lote; al reabrir no hay nada de ellos.
+5. *Mío:* un punto de control de las listas, un volcado o un `sync` pedidos en la ventana no corren hasta que el registro está escrito.
+6. *Mío:* el proceso muere entre el registro de un lote y el de su split: al reabrir el posting está entero y por encima del umbral, y se parte con un insert posterior.
+7. *Mío:* un posting retirado entre el cálculo y la publicación: el split se abandona y no queda nada suyo.
+8. *Mío:* con las dos partes apagadas, el índice es idéntico byte a byte al de hoy (el test de identidad del paso 1 se queda).
+9. *Mío:* inserts, consultas, borrados y puntos de control a la vez, con `-race`.
+
+**Lo que espero** (*mío*; cálculo con los relojes de arriba, nada medido). Supongo que con el índice tomado quedan de 20 a 35 µs por plan, y que lo parado a la entrada mientras se aplica baja en esa proporción:
+
+| frente a la candidata con el paso 1 | dbpedia | wiki-dpr |
+|---|---|---|
+| con el índice tomado, por plan | de 92 a 20–35 µs | de 71 a 20–35 µs |
+| llamadores parados mientras se aplica | de 599 a 130–230 s | de 469 a 130–230 s |
+| inserts por segundo | de +8 a +19 % (2 920 a 3 220) | de +3 a +9 % (2 100 a 2 225) |
+
+- **El extremo bajo** supone que cada búsqueda se alarga al correr más a la vez, como pasó con el paso 1 (+1.7 % y +3.4 %).
+- **Es menos que lo que escribí el día 6** (de +18 a +31 % y de +5 a +17 % con los pasos 1 y 2 juntos): aquel cálculo era con 32 fuentes y planes más cortos, y el paso 1 dio +5.5 % y +3.4 %.
+- **No sé cuánto cuesta lo que se queda dentro:** preparar las escrituras copia claves y valores. Si el tramo no baja de 50 µs por plan, la ganancia queda por debajo del rango.
+
+**La medida** (cuando los tests pasen; aviso antes de la cronometrada):
+
+- **Velocidad, con la Mac quieta:** cuatro corridas de 1M en una sesión, con 8 llamadores y los relojes de los lotes: dbpedia con el paso 1 y con los pasos 1 y 2, y wiki-dpr lo mismo, en ese orden. La referencia es la candidata con el paso 1 medida en la misma sesión, no la de esta mañana. Si el paso 1 no vale por su calidad (punto 3), lo digo antes y la referencia es la candidata sin él.
+- **Calidad, sin la Mac quieta y sin compilar a la vez:** tres tiradas en dbpedia frente al brazo de 64 de hoy. En wiki-dpr no hay brazo de 64: corro tres tiradas de la candidata sin pasos (el binario del brazo de 64 de dbpedia) y tres con el paso 2, intercaladas (*mío*).
+- **La regla de la calidad,** la del punto 3: vale si sus cinco medias quedan dentro del recorrido del brazo de 64 de su conjunto.
+- **Lo que doy de la velocidad:** inserts por segundo, el tramo con el índice tomado por plan, lo parado a la entrada, la CPU por vector y el reloj de un plan, frente a lo esperado de arriba. La orden no pone regla a la velocidad: no doy veredicto, doy si cuadra con mi cálculo.
+
+### La calidad del paso 1 de las ventanas: vale, y el paso 1 se queda en la candidata (punto 3; escrito a las 16:52)
+
+**Sus cinco medias quedan dentro del recorrido del brazo de 64 de hoy.** Por la regla del usuario el paso 1 vale, y se queda en la candidata.
+
+**Las tres corridas** (de 16:29:54 a 16:51:49; las tres pasan, sin respuestas fantasma):
+
+| corrida | recall a ef 20 | a ef 40 | a ef 160 | cargas a 0.95 (ef) | cargas a 0.99 (ef) |
+|---|---|---|---|---|---|
+| `q-db-step1-1` | 0.9486 | 0.9691 | 0.9887 | 18.79 (21) | 77.86 (184) |
+| `q-db-step1-2` | 0.9458 | 0.9692 | 0.9878 | 19.46 (22) | 82.88 (199) |
+| `q-db-step1-3` | 0.9453 | 0.9678 | 0.9891 | 19.86 (23) | 77.93 (183) |
+
+**La regla:**
+
+| | el paso 1: media (recorrido) | el brazo de 64: media (recorrido) | |
+|---|---|---|---|
+| recall a ef 20 | 0.9466 (0.9453 a 0.9486) | 0.9476 (0.9459 a 0.9506) | dentro |
+| recall a ef 40 | 0.9687 (0.9678 a 0.9692) | 0.9682 (0.9669 a 0.9701) | dentro |
+| recall a ef 160 | 0.9885 (0.9878 a 0.9891) | 0.9885 (0.9879 a 0.9893) | dentro |
+| cargas a 0.95 | 19.37 (18.79 a 19.86) | 19.32 (18.27 a 20.19) | dentro |
+| cargas a 0.99 | 79.56 (77.86 a 82.88) | 79.17 (76.49 a 81.33) | dentro |
+
+**Para leerlo:**
+
+- **Las medias casi coinciden:** las cargas del paso 1 quedan un 0.3 % y un 0.5 % por encima de las del brazo de 64, y el recall a ef 160 es el mismo.
+- **La corrida del paso 1 de esta mañana** (`step1-db-step1`, fuera de la sesión y sin contar): 83.58 cargas a 0.99. Con las tres de ahora delante es una tirada alta de un brazo que da de 77.9 a 82.9, no una pérdida del paso 1.
+- **Lo que no es igual que en la sesión de calidad,** como se pre-registró: el brazo de referencia no se repitió ni se intercaló; es el de las 14:41 a 15:48.
+- **Los tiempos de estas corridas no valen.** Mientras corrieron no se compiló nada: el subagente del paso 2 sólo leyó hasta las 16:52.
+
+**Lo que hago:** nada en el código. El paso 1 ya está en la candidata (`d9428c0114`), y el paso 2 se escribe encima.
+
+**Datos:** `testdata/bench/memedges/quality-1m/step1-1` a `step1-3`, con `run-arm.sh` y `compare.py`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

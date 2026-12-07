@@ -1,0 +1,8 @@
+built 2026-12-07 08:13:58 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/edgelog
+d9428c0114 postingedge: the window of an insert lets the index go plan by plan, and a batch waits for the plans being searched and not for their windows
+== 2026-12-07 16:37:42 q-db-step1-2: arm control, grow and measure in one process, n=0, profiles 1, cold 0
+time 45290, test 45295 (grow)
+== 2026-12-07 16:44:31 q-db-step1-2 grow exit 0
+--- PASS: TestHeal1MGrow (409.07s)
+PASS
+index: 6.74 GB
