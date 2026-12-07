@@ -5727,6 +5727,31 @@ Integración y backup estaban corriendo; no las he vuelto a mirar.
 - **El job unitario, 10 minutos por paquete.** Backup tarda en local 1.29 veces lo que integración, que en el CI tardó 547.7 s antes de reducir. Si backup vuelve a cortarse, lo siguiente es `TestSearchFarFromEverything`.
 - **El job de integración, 3 000 s por paquete.** Integración llegó a 2 824 s. Nuestros tests del shard con posting-edge suman 177 s en local con `-race` (52, 43, 36, 26, 13 y 7 s los seis), que con la cobertura de ese job son entre 900 y 1 250 s. No los he reducido.
 
+#### El CI de integración y backup, y el test de `main` que falla (escrito a las 03:12)
+
+**Una mirada más, a las 03:11.** Los tests unitarios pasan en los tres PR, con margen sobre los 600 s del job:
+
+| el paquete en el job unitario | antes de estas subidas | ahora |
+|---|---|---|
+| `m2` (#14041) | 499.0 s | 327.4 s |
+| integración (#14023) | 547.7 s | 376.7 s |
+| backup (#14013) | cortado a los 600 s | 339.6 s |
+
+- **La bajada de `m2` no es mía:** sus tests son casi los mismos. Es la variación del CI, y no sé cuánto de las otras dos lo es también.
+- **En integración falla** la aceptación con licencia, por `TestNamespaces_SuspendKeepsCopyInFlight`: el mismo paquete de aceptación que falló en `m2`, con otro test. Dos tests distintos de ese paquete en dos corridas, en ramas que no tocan esa zona. No lo he investigado.
+- **Sin acabar** cuando miré: la integración sin paquetes vectoriales de los dos, y la de paquetes vectoriales de backup.
+
+**`TestVectorIndexRebuilder_WritesDuringTheBuild` no lo rompen nuestras ramas: no cabe en sus 30 s con las opciones de su propio job.** Corrido solo, en local:
+
+| | sólo `-race` | `-race` y la cobertura del job de integración |
+|---|---|---|
+| `main` (`9878f9ba44`) | pasa 3 de 3, en 8.3 s | falla 2 de 2, a los 31 s |
+| `m2` (`239cae2d0d`) | pasa 3 de 3, en 8.3 s | falla 3 de 3, a los 31 s |
+
+- **Cómo falla en local:** el contexto del test, de 30 s, se agota mientras la reconstrucción recorre los vectores. En el CI se agota antes, esperando a que se vacíe la cola.
+- **No depende de nuestros tests:** falla solo, sin que corra ninguno antes.
+- **Es de `main` y queda sin arreglar,** escalado: en el CI de `main` falla 2 de 5 veces y en nuestras ramas las 4 que ha corrido.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
