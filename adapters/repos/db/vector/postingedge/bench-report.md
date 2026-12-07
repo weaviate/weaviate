@@ -5974,7 +5974,7 @@ Corrida hoy con esa orden: pasan las dos, 12.4 s en total, con otros tests corri
 
 **Sigue abierta la pregunta del rescore automático de la búsqueda sin filtro:** su límite no lee `ef` en ninguna rama.
 
-### La rama nueva para Rodrigo, subida (punto 9; escrito a las 08:26)
+### La rama nueva para Rodrigo, subida (punto 9; escrito a las 08:16)
 
 **`feat/posting-edge-edgelog-node`, subida sin PR, en `aca6f57e9a8887d558611c4db21611cecbf0be78`.** Sale de la candidata en `00534c77e5`: lleva la opción A, a), 64 fuentes al construir, los arreglos del giro y del meta y el de los puntos de control. **No lleva el paso 1 de las ventanas,** que aún no está medido. Sus dos ramas siguen en `3446c2e9ad` y `6904ba7c75`.
 
@@ -6035,7 +6035,7 @@ La montó un subagente; lo que sigue lo he verificado yo salvo donde lo digo.
 
 **No verificado:** el paquete entero después de mis dos últimos commits (sólo sus tests afectados); una caída de la máquina; la compatibilidad con sus ramas, que no he repetido.
 
-### Los tests del shard, reducidos (punto 8; `m2`; escrito a las 08:26)
+### Los tests del shard, reducidos (punto 8; `m2`; escrito a las 08:16)
 
 **De 177.9 s a 70.4 s** en local con `-race`, los siete tests, con la máquina cargada en las dos medidas. Lo hizo un subagente; sólo cambian ficheros de test (`cbd5e38dab`, `e26c8c3b55`, `be43a50fb2` en la copia local de `m2`).
 
