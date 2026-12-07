@@ -34,7 +34,7 @@ func (f *persistentFixture) filteredAnswers(t *testing.T, n, k int, allow helper
 	at string,
 ) ([][]uint64, float64) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := persistentCtx()
 	answers := make([][]uint64, len(f.queries))
 	hits, want := 0, 0
 	for i, query := range f.queries {
@@ -111,7 +111,7 @@ func (f *persistentFixture) pathOf(t *testing.T, allow helpers.AllowList) bool {
 	f.index.mu.RLock()
 	defer f.index.mu.RUnlock()
 	stats := &diskSearchStats{}
-	_, _, err := f.index.searchIndex(context.Background(), f.queries[0], 10, allow, stats)
+	_, _, err := f.index.searchIndex(persistentCtx(), f.queries[0], 10, allow, stats)
 	require.NoError(t, err)
 	return stats.Flat
 }
@@ -128,17 +128,25 @@ func (f *persistentFixture) pathOf(t *testing.T, allow helpers.AllowList) bool {
 // with no posting loaded (the user's order of 2026-11-24), also with vectors
 // deleted and after the restart.
 func TestPersistentFilteredSearch(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) { persistentFilteredSearch(t, cacheMode) })
+		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
+			persistentFilteredSearch(t, cacheMode)
+		})
 	}
 }
 
 func persistentFilteredSearch(t *testing.T, cacheMode string) {
-	ctx := context.Background()
-	const total, k = 3000, 10
+	ctx := persistentCtx()
+	// 900 vectors, some ten postings: every insert past the base searches the
+	// index, and with the race detector and atomic coverage the inserts and
+	// the searches are what the test costs (3 000 took 206 s, both ways of
+	// keeping the codes).
+	const total, k = 900, 10
 	// Under the cutoff of the test, a tenth of the vectors is searched flat
 	// and half of them through the index.
-	const cutoff = 500
+	const cutoff = 150
 	f := newPersistentFixtureMode(t, total, cacheMode, withCutoff(cutoff))
 	direct := cacheMode == ent.CacheModeNone
 	near, far := f.normalized[0], f.normalized[0]
@@ -353,7 +361,10 @@ func TestPersistentNoneFlatCutoffDefault(t *testing.T) {
 // reads the exact vector of every allowed vector (the user's order of
 // 2026-11-24) and is the exact answer, with no posting loaded.
 func TestPersistentFlatSearchTwins(t *testing.T) {
-	const total, k = 3000, 10
+	t.Parallel()
+	// 700 vectors each: the inserts past the base are most of what the test
+	// costs with the race detector and atomic coverage (3 000 took 75 s).
+	const total, k = 700, 10
 	twins := map[string]*persistentFixture{}
 	for _, cacheMode := range cacheModes {
 		f := newPersistentFixtureMode(t, total, cacheMode, withCutoff(math.MaxInt))
@@ -369,13 +380,17 @@ func TestPersistentFlatSearchTwins(t *testing.T) {
 			far, worst = vector, dist
 		}
 	}
-	// The fixture rescores 100: both shares allow more.
+	// Both shares allow more than the flat search rescores.
 	filters := testFilters(t, routing.provider, routing.normalized, near, far, 0.1, 0.05)
 	for _, filter := range filters {
 		recall := map[string]float64{}
 		for _, cacheMode := range cacheModes {
 			f := twins[cacheMode]
 			at := cacheMode + ", " + filter.name
+			f.index.mu.RLock()
+			rescored := f.index.flatRescore(k, f.index.g.flatBits())
+			f.index.mu.RUnlock()
+			require.Greater(t, filter.allow.Len(), rescored, "%s: more allowed than rescored", at)
 			require.True(t, f.pathOf(t, filter.allow), at)
 			_, recall[cacheMode] = f.filteredAnswers(t, total, k, filter.allow, nil, at)
 			if cacheMode == ent.CacheModeNone {
@@ -398,8 +413,10 @@ func TestPersistentFlatSearchTwins(t *testing.T) {
 // taken them all. With no codes in memory that is the exact answer, the
 // direct read of the base merged with the exact search of the vectors aside.
 func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
 		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			const base, total, k = persistentBase, persistentBase + 250, 10
 			steps := newBaseSteps()
@@ -489,6 +506,7 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 // and ef, as the user decided on 2026-11-23: it grows with ef past 507, and a
 // limit set by hand is kept.
 func TestFlatRescore(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		rescoreLimit int

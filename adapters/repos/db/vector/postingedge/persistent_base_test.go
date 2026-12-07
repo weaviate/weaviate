@@ -413,7 +413,11 @@ func TestMergeNearest(t *testing.T) {
 // every vector the test added, and an index of 2 100 vectors built from all of
 // them never split.
 func TestPersistentFixtureBuildsItsBaseFromItsBaseSize(t *testing.T) {
-	const total = persistentBase + 1500
+	t.Parallel()
+	// The base splits once the index holds 150 vectors more or so: 400 more
+	// split it, as the 1 500 more the test grew before did (10 s with the
+	// race detector and atomic coverage).
+	const total = persistentBase + 400
 	logger, logs := logtest.NewNullLogger()
 	f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) { cfg.Logger = logger })
 	f.index.baseMu.Lock()

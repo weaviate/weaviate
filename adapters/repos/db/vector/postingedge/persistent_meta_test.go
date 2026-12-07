@@ -72,6 +72,7 @@ func (f *persistentFixture) indexFiles(t *testing.T) map[string]int64 {
 // the index as it was. An index that never had a base has no meta and no
 // files of one, and opens as it always did.
 func TestPersistentOpensWithoutItsMeta(t *testing.T) {
+	t.Parallel()
 	const k = 10
 	ctx := context.Background()
 
@@ -315,8 +316,12 @@ func leftOfABase(t *testing.T, root, id string) {
 // index does not open and nothing is removed (integration-plan.md, section
 // 9, the decision of the user of 2026-11-23).
 func TestPersistentCleansWhatABuildLeft(t *testing.T) {
+	t.Parallel()
 	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) { persistentCleansWhatABuildLeft(t, cacheMode) })
+		t.Run(cacheMode, func(t *testing.T) {
+			t.Parallel()
+			persistentCleansWhatABuildLeft(t, cacheMode)
+		})
 	}
 }
 
@@ -549,6 +554,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 // else is but the meta written next to its place, which has its name by then.
 // So in every format the index writes its base in.
 func TestBuildListIsWhatTheBuildWrites(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		cacheMode string
@@ -600,6 +606,7 @@ func TestBuildListIsWhatTheBuildWrites(t *testing.T) {
 // older than the build that listed it. The vectors stay aside, searched as
 // before, and what was there is left as it was.
 func TestPersistentBuildDoesNotStartOverWhatIsThere(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tests := []struct {
 		name  string
