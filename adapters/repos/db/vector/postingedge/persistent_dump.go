@@ -185,6 +185,13 @@ const (
 	modeRowsSwitched = "rows_switched"
 )
 
+// QuerySources is the limit of sources of the queries of the index: the most
+// members of a loaded posting whose edges a query follows, 0 for no limit.
+// It is what the node set (POSTINGEDGE_QUERY_SOURCES), as the index took it.
+func (p *Persistent) QuerySources() int {
+	return max(p.cfg.querySources, 0)
+}
+
 // mode is the mode of the index: the one it is, or, with no base yet, the one
 // its config builds (buildBase).
 func (p *Persistent) mode() string {

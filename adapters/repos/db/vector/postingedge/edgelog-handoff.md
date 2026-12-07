@@ -310,7 +310,9 @@ With `-trimpath`, on 7 December 2026:
 - The posting-edge package with `-race`, with `DISABLE_RECOVERY_ON_PANIC=true`
   and without: 0 races, every test passes.
 - `DISABLE_RECOVERY_ON_PANIC=true go test -tags integrationTest -race -run
-  'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (342 s).
+  'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (311 s). Among them,
+  `TestPostingEdge_QuerySourcesOfTheNode`: the setting of the node reaches
+  the index of the shard.
 - `usecases/config`, `entities/vectorindex/...`, `adapters/repos/db/helpers`
   and the debug handler tests, with `-race`: ok.
 - golangci-lint over the touched packages, with and without the integration
