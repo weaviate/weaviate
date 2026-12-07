@@ -563,8 +563,8 @@ func TestAddClass_ShardCapAppliesAfterOverride(t *testing.T) {
 }
 
 // TestAddTenants_PinsShardsToNamespaceHomeNode checks that a tenant create
-// sends the first RF home nodes that are storage candidates on NS-enabled
-// clusters, and every storage candidate on NS-disabled clusters.
+// sends every home node that is a storage candidate on NS-enabled clusters,
+// and every storage candidate on NS-disabled clusters.
 func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -580,10 +580,9 @@ func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	}{
 		{name: "NS enabled: ClusterNodes is the home node", exister: homeNodes("node-2"), factor: 1, wantNodes: []string{"node-2"}},
 		{
-			name:    "NS enabled: RF=2 sends the first two home nodes in storage-candidate order",
-			exister: homeNodes("node-3", "node-1", "node-2"), factor: 2, wantNodes: []string{"node-1", "node-2"},
+			name:    "NS enabled: a factor of 0 with no home node a storage candidate is refused",
+			exister: homeNodes("node-9"), wantErr: "only 0 of the namespace's 1 home node(s)",
 		},
-		{name: "NS enabled: a factor of 0 sends one home node", exister: homeNodes("node-2", "node-1"), wantNodes: []string{"node-1"}},
 		{
 			name:    "NS enabled: fewer home nodes among the storage candidates than RF is refused",
 			exister: homeNodes("node-1", "node-9"), factor: 2, wantErr: "only 1 of the namespace's 2 home node(s) are storage candidates",
@@ -638,8 +637,8 @@ func (*offloadModuleConfig) GetByName(name string) modulecapabilities.Module {
 }
 
 // TestUpdateTenants_PinsShardsToNamespaceHomeNode checks that a namespaced
-// unfreeze runs the home-node check and sends the first RF home nodes that are
-// storage candidates, and any other namespaced update sends nil ClusterNodes.
+// unfreeze runs the home-node check and sends every home node that is a storage
+// candidate, and any other namespaced update sends nil ClusterNodes.
 func TestUpdateTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 

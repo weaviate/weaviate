@@ -486,11 +486,12 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 }
 
 // WriteTenantNodes runs on the leader before a namespaced tenant add or update
-// is encoded, and replaces its ClusterNodes with the first factor home nodes in
-// storage-candidate order. It refuses an add or unfreeze that finds none, and
-// gives any other update that finds none HomeNodes[:factor]. An add or unfreeze
-// whose pick is shorter than factor is appended, and GetPartitions refuses it at
-// apply.
+// is encoded, and replaces its ClusterNodes with every home node that is a
+// storage candidate, in storage-candidate order. Writing every home node lets
+// GetPartitions spread one add's tenants over all of them. It refuses an add or
+// unfreeze that finds none, and gives any other update that finds none
+// HomeNodes[:factor]. An add or unfreeze whose pick is shorter than factor is
+// appended, and GetPartitions refuses it at apply.
 func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandidates func() []string) error {
 	if req.Type != command.ApplyRequest_TYPE_ADD_TENANT && req.Type != command.ApplyRequest_TYPE_UPDATE_TENANT {
 		return nil
@@ -504,7 +505,7 @@ func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandi
 		return fmt.Errorf("%w: %s: %w", ErrSchema, req.Type, ErrClassNotFound)
 	}
 	candidates := storageCandidates()
-	nodes := ns.PlacementNodes(candidates, info.ReplicationFactor)
+	nodes := ns.PlacementNodes(candidates, len(ns.HomeNodes))
 
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT {
 		atr := &command.AddTenantsRequest{}
@@ -1233,20 +1234,10 @@ func (s *SchemaManager) AddTenants(cmd *command.ApplyRequest, schemaOnly bool) e
 	if err := gproto.Unmarshal(cmd.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	if ns, ok := s.classNamespace(cmd.Class); ok {
-		// With more than factor entries, GetPartitions would spread one request's
-		// tenants over every entry. Factor 0 marks a class the schema does not hold.
-		factor := s.schema.ClassInfo(cmd.Class).ReplicationFactor
-		if len(req.ClusterNodes) == 0 {
+	if len(req.ClusterNodes) == 0 {
+		if ns, ok := s.classNamespace(cmd.Class); ok {
+			factor := s.schema.ClassInfo(cmd.Class).ReplicationFactor
 			req.ClusterNodes = ns.HomeNodes[:min(factor, len(ns.HomeNodes))]
-		} else if factor > 0 && len(req.ClusterNodes) > factor {
-			s.log.WithFields(logrus.Fields{
-				"class":        cmd.Class,
-				"tenants":      tenantNames(req.Tenants),
-				"sent_nodes":   req.ClusterNodes,
-				"placed_nodes": req.ClusterNodes[:factor],
-			}).Debug("cut a tenant add's node list to the class's replication factor")
-			req.ClusterNodes = req.ClusterNodes[:factor]
 		}
 	}
 

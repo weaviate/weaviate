@@ -13,6 +13,7 @@ package namespace
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,6 +139,12 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 				assert.Len(c, owners[tenant.Name], 1, tenant.Name)
 			}
 		}, 30*time.Second, 500*time.Millisecond, "the tenants never had one owner each")
+		var placed []string
+		for _, nodes := range owners {
+			placed = append(placed, nodes...)
+		}
+		slices.Sort(placed)
+		assert.ElementsMatch(t, scaleHomeNodes, slices.Compact(placed), "one tenant add spreads its tenants over every home node")
 
 		resp, err := helper.Client(t).Replication.GetReplicationScalePlan(
 			replication.NewGetReplicationScalePlanParams().WithCollection(scaleNS+":Shelves").WithReplicationFactor(2),

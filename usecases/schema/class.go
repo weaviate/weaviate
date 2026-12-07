@@ -220,7 +220,7 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
 		// A namespaced class has one shard, and InitState puts its replicas on
-		// the nodes namespaceCandidates returned.
+		// the first factor nodes namespaceCandidates returned.
 		shardingCfg.DesiredCount = 1
 		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
 		shardingCfg.ActualCount = shardingCfg.DesiredCount
@@ -280,9 +280,9 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the first factor home nodes in storage-candidate
-// order, or every storage candidate on clusters with namespaces disabled. It
-// refuses when fewer than factor home nodes are storage candidates.
+// namespaceCandidates returns every home node that is a storage candidate, in
+// storage-candidate order, or every storage candidate with namespaces disabled.
+// It refuses when fewer than factor home nodes are storage candidates.
 func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
@@ -305,7 +305,7 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 		return nil, err
 	}
 	candidates := h.membership.StorageCandidates()
-	placed := got.PlacementNodes(candidates, int(factor))
+	placed := got.PlacementNodes(candidates, len(got.HomeNodes))
 	if int64(len(placed)) < factor {
 		missing := got.MissingHomeNodes(candidates)
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
