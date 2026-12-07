@@ -50,8 +50,14 @@ func (cs *classSettings) BaseURL() string {
 	return cs.propertyValuesHelper.GetPropertyAsString(cs.cfg, "baseURL", DefaultBaseURL)
 }
 
+// Model returns the collection's model, else DIGITALOCEAN_RERANKER_DEFAULT_MODEL
+// when set, else DefaultModel.
 func (cs *classSettings) Model() string {
-	return cs.propertyValuesHelper.GetPropertyAsString(cs.cfg, "model", DefaultModel)
+	defaultModel := DefaultModel
+	if model := os.Getenv("DIGITALOCEAN_RERANKER_DEFAULT_MODEL"); model != "" {
+		defaultModel = model
+	}
+	return cs.propertyValuesHelper.GetPropertyAsString(cs.cfg, "model", defaultModel)
 }
 
 func (cs *classSettings) apiKey() string {

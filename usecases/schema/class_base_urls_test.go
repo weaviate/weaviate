@@ -28,6 +28,7 @@ import (
 	modgenerativedigitalocean "github.com/weaviate/weaviate/modules/generative-digitalocean"
 	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	text2vecdigitalocean "github.com/weaviate/weaviate/modules/text2vec-digitalocean"
+	text2vecdigitaloceanent "github.com/weaviate/weaviate/modules/text2vec-digitalocean/ent"
 	text2vecopenai "github.com/weaviate/weaviate/modules/text2vec-openai"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -100,6 +101,40 @@ func TestDigitalOceanModelsAreListedOnlyWhereTheServerKeyMayGo(t *testing.T) {
 			_, _, err := s.handler.AddClass(context.Background(), nil, tt.class)
 			require.ErrorContains(t, err, "list DigitalOcean models")
 			require.NotZero(t, requests.Load())
+		})
+	}
+}
+
+// The env default model is stored in the collection when it is created, so a
+// later change of the env var does not change the model of its vectors.
+func TestDigitalOceanText2VecStoresTheEnvDefaultModel(t *testing.T) {
+	tests := []struct {
+		name      string
+		settings  map[string]any
+		envModel  string
+		wantModel any
+		wantErr   string
+	}{
+		{name: "env model is stored", settings: map[string]any{}, envModel: "bge-m3", wantModel: "bge-m3"},
+		{name: "collection model wins", settings: map[string]any{"model": "qwen3-embedding-0.6b"}, envModel: "bge-m3", wantModel: "qwen3-embedding-0.6b"},
+		{name: "no model and no env var is refused", settings: map[string]any{}, wantErr: "model"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DIGITALOCEAN_APIKEY", "")
+			t.Setenv(text2vecdigitaloceanent.DefaultModelEnv, tt.envModel)
+			s := newSchemaWithBaseURLModules(t, text2vecdigitalocean.New())
+			class := namedVectorsClass(map[string]map[string]any{"body": {"text2vec-digitalocean": tt.settings}})
+			_, _, err := s.handler.AddClass(context.Background(), nil, class)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			t.Setenv(text2vecdigitaloceanent.DefaultModelEnv, "other-model")
+			stored := class.VectorConfig["body"].Vectorizer.(map[string]any)["text2vec-digitalocean"].(map[string]any)
+			require.Equal(t, tt.wantModel, stored["model"])
 		})
 	}
 }
