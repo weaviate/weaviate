@@ -609,3 +609,191 @@ func TestBatchObjectsFromProtoDoesNotMutateRequest(t *testing.T) {
 	require.Equal(t, rawTarget, req.Objects[0].Properties.MultiTargetRefProps[0].TargetCollection,
 		"the request reference target must be untouched")
 }
+
+func TestBatchObjectsFromProtoMalformedInput(t *testing.T) {
+	const collection = "Doc"
+	classes := map[string]*models.Class{
+		collection: {
+			Class: collection,
+			Properties: []*models.Property{
+				{Name: "multiRef", DataType: []string{"Doc", "Other"}},
+			},
+		},
+	}
+	getClass := func(class, shard string) (string, *models.Class, error) {
+		return class, classes[class], nil
+	}
+	badNumbers := &pb.NumberArrayProperties{PropName: "nums", ValuesBytes: make([]byte, 9)}
+
+	tests := []struct {
+		name string
+		obj  *pb.BatchObject
+	}{
+		{
+			name: "multi vector of 1 byte",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: []byte{0x01}},
+			}},
+		},
+		{
+			name: "multi vector with trailing partial bytes",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: append(byteVectorMulti([][]float32{{1, 2}}), 0x01)},
+			}},
+		},
+		{
+			name: "multi vector with zero dimension",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: []byte{0x00, 0x00}},
+			}},
+		},
+		{
+			name: "valid vector before an invalid multi vector",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "ok", VectorBytes: byteVector([]float32{1})},
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: []byte{0x01}},
+				{Name: "ok2", VectorBytes: byteVector([]float32{1})},
+			}},
+		},
+		{
+			name: "vector_bytes of 5 bytes",
+			obj:  &pb.BatchObject{VectorBytes: make([]byte, 5)},
+		},
+		{
+			name: "single named vector of 5 bytes",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", Type: pb.Vectors_VECTOR_TYPE_SINGLE_FP32, VectorBytes: make([]byte, 5)},
+			}},
+		},
+		{
+			name: "unspecified named vector of 5 bytes",
+			obj: &pb.BatchObject{Vectors: []*pb.Vectors{
+				{Name: "v", VectorBytes: make([]byte, 5)},
+			}},
+		},
+		{
+			name: "number array values_bytes of 9 bytes",
+			obj: &pb.BatchObject{Properties: &pb.BatchObject_Properties{
+				NumberArrayProperties: []*pb.NumberArrayProperties{badNumbers},
+			}},
+		},
+		{
+			name: "number array values_bytes of 9 bytes nested in an object",
+			obj: &pb.BatchObject{Properties: &pb.BatchObject_Properties{
+				ObjectProperties: []*pb.ObjectProperties{{
+					PropName: "obj",
+					Value:    &pb.ObjectPropertiesValue{NumberArrayProperties: []*pb.NumberArrayProperties{badNumbers}},
+				}},
+			}},
+		},
+		{
+			name: "number array values_bytes of 9 bytes nested in an object array",
+			obj: &pb.BatchObject{Properties: &pb.BatchObject_Properties{
+				ObjectArrayProperties: []*pb.ObjectArrayProperties{{
+					PropName: "objs",
+					Values:   []*pb.ObjectPropertiesValue{{NumberArrayProperties: []*pb.NumberArrayProperties{badNumbers}}},
+				}},
+			}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.obj.Collection = collection
+			tt.obj.Uuid = UUID4
+			var (
+				out  []*models.Object
+				errs map[int]error
+			)
+			require.NotPanics(t, func() {
+				out, _, errs = batch.BatchObjectsFromProto(&pb.BatchObjectsRequest{Objects: []*pb.BatchObject{tt.obj}}, getClass, nil, false)
+			})
+			require.Len(t, errs, 1, "number of errors")
+			require.Empty(t, out, "an object reported as failed must not be written")
+		})
+	}
+
+	t.Run("failing object does not drop its neighbours", func(t *testing.T) {
+		bad := &pb.BatchObject{Collection: collection, Uuid: UUID3, Vectors: []*pb.Vectors{
+			{Name: "v", Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, VectorBytes: []byte{0x00, 0x00}},
+		}}
+		good := &pb.BatchObject{Collection: collection, Uuid: UUID4}
+		out, origIndex, errs := batch.BatchObjectsFromProto(&pb.BatchObjectsRequest{Objects: []*pb.BatchObject{bad, good}}, getClass, nil, false)
+		require.Len(t, errs, 1)
+		require.Contains(t, errs, 0)
+		require.Len(t, out, 1)
+		require.EqualValues(t, UUID4, out[0].ID)
+		require.Equal(t, map[int]int{0: 1}, origIndex)
+	})
+
+	t.Run("nil nested object value", func(t *testing.T) {
+		obj := &pb.BatchObject{Collection: collection, Uuid: UUID4, Properties: &pb.BatchObject_Properties{
+			ObjectProperties: []*pb.ObjectProperties{{PropName: "obj"}},
+		}}
+		require.NotPanics(t, func() {
+			out, _, errs := batch.BatchObjectsFromProto(&pb.BatchObjectsRequest{Objects: []*pb.BatchObject{obj}}, getClass, nil, false)
+			require.Empty(t, errs)
+			require.Len(t, out, 1)
+		})
+	})
+
+	beacon := func(target, uuid string) interface{} {
+		return map[string]interface{}{"beacon": batch.BEACON_START + target + "/" + uuid}
+	}
+	multiRef := func(target string, uuids ...string) *pb.BatchObject_MultiTargetRefProps {
+		return &pb.BatchObject_MultiTargetRefProps{PropName: "multiRef", Uuids: uuids, TargetCollection: target}
+	}
+
+	refTests := []struct {
+		name  string
+		props map[string]interface{}
+		refs  []*pb.BatchObject_MultiTargetRefProps
+		want  []interface{}
+	}{
+		{
+			name:  "string value is replaced by the reference",
+			props: map[string]interface{}{"multiRef": "text"},
+			refs:  []*pb.BatchObject_MultiTargetRefProps{multiRef("Doc", UUID3)},
+			want:  []interface{}{beacon("Doc", UUID3)},
+		},
+		{
+			name:  "object value is replaced by the reference",
+			props: map[string]interface{}{"multiRef": map[string]interface{}{"a": "b"}},
+			refs:  []*pb.BatchObject_MultiTargetRefProps{multiRef("Doc", UUID3)},
+			want:  []interface{}{beacon("Doc", UUID3)},
+		},
+		{
+			name:  "list value is replaced by the reference",
+			props: map[string]interface{}{"multiRef": []interface{}{"a", "b"}},
+			refs:  []*pb.BatchObject_MultiTargetRefProps{multiRef("Doc", UUID3)},
+			want:  []interface{}{beacon("Doc", UUID3)},
+		},
+		{
+			name:  "non-reference value is replaced once, then entries accumulate",
+			props: map[string]interface{}{"multiRef": "text"},
+			refs:  []*pb.BatchObject_MultiTargetRefProps{multiRef("Doc", UUID3), multiRef("Other", UUID4)},
+			want:  []interface{}{beacon("Doc", UUID3), beacon("Other", UUID4)},
+		},
+		{
+			name: "entries for different targets accumulate",
+			refs: []*pb.BatchObject_MultiTargetRefProps{multiRef("Doc", UUID3), multiRef("Other", UUID4, UUID3)},
+			want: []interface{}{beacon("Doc", UUID3), beacon("Other", UUID4), beacon("Other", UUID3)},
+		},
+	}
+	for _, tt := range refTests {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := &pb.BatchObject{Collection: collection, Uuid: UUID4, Properties: &pb.BatchObject_Properties{
+				MultiTargetRefProps: tt.refs,
+			}}
+			if tt.props != nil {
+				obj.Properties.NonRefProperties = newStruct(t, tt.props)
+			}
+			require.NotPanics(t, func() {
+				out, _, errs := batch.BatchObjectsFromProto(&pb.BatchObjectsRequest{Objects: []*pb.BatchObject{obj}}, getClass, nil, false)
+				require.Empty(t, errs)
+				require.Len(t, out, 1)
+				require.Equal(t, tt.want, out[0].Properties.(map[string]interface{})["multiRef"])
+			})
+		})
+	}
+}
