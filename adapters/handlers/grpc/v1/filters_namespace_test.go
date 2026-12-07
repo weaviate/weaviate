@@ -250,4 +250,52 @@ func TestExtractFilters_NamespaceStitching(t *testing.T) {
 			&models.Principal{Username: "u", Namespace: "customer1"})
 		require.Error(t, err)
 	})
+
+	t.Run("MultiTarget empty TargetCollection is refused before the target is looked up", func(t *testing.T) {
+		filter := &pb.Filters{
+			Operator: pb.Filters_OPERATOR_EQUAL,
+			Target: &pb.FilterTarget{
+				Target: &pb.FilterTarget_MultiTarget{
+					MultiTarget: &pb.FilterReferenceMultiTarget{
+						On: "hasAnimals",
+						Target: &pb.FilterTarget{
+							Target: &pb.FilterTarget_Property{Property: "name"},
+						},
+					},
+				},
+			},
+			TestValue: &pb.Filters_ValueText{ValueText: "lion"},
+		}
+		cases := []struct {
+			name      string
+			qualifier namespacing.Qualifier
+			principal *models.Principal
+			source    string
+		}{
+			{
+				name:      "namespaced caller",
+				qualifier: wlnamespaces.NewPrefixing(),
+				principal: &models.Principal{Username: "u", Namespace: "customer1"},
+				source:    "customer1:Zoo",
+			},
+			{
+				name:      "namespaces off",
+				qualifier: namespacing.Disabled,
+				principal: &models.Principal{Username: "admin"},
+				source:    "Zoo",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var looked []string
+				recordingGetter := func(name string) (*models.Class, error) {
+					looked = append(looked, name)
+					return classGetter(name)
+				}
+				_, err := ExtractFilters(filter, recordingGetter, tc.source, "", tc.qualifier, tc.principal)
+				require.Error(t, err)
+				assert.Equal(t, []string{tc.source}, looked)
+			})
+		}
+	})
 }

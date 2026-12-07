@@ -54,8 +54,7 @@ func TestPrefixing(t *testing.T) {
 				got, err := p.Qualify(tc.principal, tc.input)
 				if tc.wantErr {
 					require.Error(t, err)
-					var forbidden authzerrors.Forbidden
-					assert.False(t, errors.As(err, &forbidden), "a Forbidden reads as 403: %v", err)
+					assertNotForbidden(t, err)
 				} else {
 					require.NoError(t, err)
 				}
@@ -76,6 +75,8 @@ func TestPrefixing(t *testing.T) {
 			{name: "namespaced principal qualifies", principal: namespaced, raw: "Movies", want: "customer1:Movies"},
 			{name: "global principal rejected with sentinel", principal: operator, raw: "Movies", wantSentinel: true},
 			{name: "nil principal rejected with sentinel", principal: nil, raw: "Movies", wantSentinel: true},
+			{name: "global principal with empty name rejected with sentinel", principal: operator, raw: "", wantSentinel: true},
+			{name: "namespaced principal with empty name rejected with non-sentinel error", principal: namespaced, raw: "", wantOtherErr: true},
 			{
 				name:      "namespaced principal at the cap accepted",
 				principal: namespaced,
@@ -104,6 +105,7 @@ func TestPrefixing(t *testing.T) {
 				case tc.wantOtherErr:
 					require.Error(t, err)
 					require.NotErrorIs(t, err, namespacing.ErrCreateRequiresNamespace)
+					assertNotForbidden(t, err)
 				default:
 					require.NoError(t, err)
 					assert.Equal(t, tc.want, got)
@@ -140,4 +142,10 @@ func TestPrefixing(t *testing.T) {
 			})
 		}
 	})
+}
+
+func assertNotForbidden(t *testing.T, err error) {
+	t.Helper()
+	var forbidden authzerrors.Forbidden
+	assert.False(t, errors.As(err, &forbidden), "a Forbidden reads as 403: %v", err)
 }

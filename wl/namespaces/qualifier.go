@@ -40,11 +40,14 @@ func (*Prefixing) Qualify(principal *models.Principal, name string) (string, err
 }
 
 // QualifyForCreate rejects an unconfined caller with namespacing.ErrCreateRequiresNamespace,
-// and a raw name longer than namespacing.ShortNameMaxLength.
+// an empty raw name, and a raw name longer than namespacing.ShortNameMaxLength.
 func (*Prefixing) QualifyForCreate(principal *models.Principal, raw string) (string, error) {
 	ns := namespacing.ConfinedNamespace(principal)
 	if ns == "" {
 		return "", namespacing.ErrCreateRequiresNamespace
+	}
+	if raw == "" {
+		return "", errors.New("name must not be empty")
 	}
 	if len(raw) > namespacing.ShortNameMaxLength {
 		return "", fmt.Errorf("'%s' is too long: namespaced names must be at most %d characters before qualification", raw, namespacing.ShortNameMaxLength)
