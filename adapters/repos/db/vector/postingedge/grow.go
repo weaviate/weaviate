@@ -259,6 +259,15 @@ type growStats struct {
 	Inserted     int `json:"inserted"`
 	Splits       int `json:"splits"`
 	SplitsFailed int `json:"splitsFailed"`
+	// Of the splits published after their batch (grow_late.go): SplitsLate
+	// those published, SplitsLateAbandoned those left because the posting was
+	// retired or back under its threshold meanwhile, and SplitLateReread the
+	// vectors read with the index held at their publication, of the members
+	// that came since their 2-means was computed or whose doc id may have
+	// been given again.
+	SplitsLate          int `json:"splitsLate,omitempty"`
+	SplitsLateAbandoned int `json:"splitsLateAbandoned,omitempty"`
+	SplitLateReread     int `json:"splitLateReread,omitempty"`
 	// InverseChecks counts the neighbors whose list an insert looked at,
 	// InverseEdges those it entered, and InversePostings the distinct
 	// postings those lists live in, added up over the inserts.
@@ -3026,7 +3035,13 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	reads, bytes = readsAfter, bytesAfter
 	g.stats.InverseTime += time.Since(clock)
 
-	if int(g.size[p]) > g.meta.Threshold {
+	switch {
+	case int(g.size[p]) <= g.meta.Threshold:
+	case g.lateHold && g.lateSplits:
+		// Whole for the rest of the hold, and split by whoever applied its
+		// batch once it is delivered (grow_late.go).
+		g.noteSplit(p)
+	default:
 		clock = time.Now()
 		if err := g.split(ctx, p); err != nil {
 			return errors.Wrapf(err, "split posting %d", p)
@@ -3584,6 +3599,21 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 		return failed()
 	}
 
+	return g.splitInto(ctx, p, &dp, vectors, means, sideOf, sizes)
+}
+
+// splitInto writes the split of posting p into two halves: the members of
+// dp, side by side as sideOf says, each with its exact vector, nil for one the
+// index does not hold as it was written, around the given means, with sizes
+// of them each. The rows of the halves, the posting map, the centroids on disk
+// and in the graph, and p retired. No edge changes. It is how a split ends,
+// whether its 2-means was computed with the index held (split) or before
+// (growIndex.publishLateSplit).
+func (g *growIndex) splitInto(ctx context.Context, p uint32, dp *diskPosting, vectors [][]float32, means [2][]float32,
+	sideOf []int, sizes [2]int,
+) error {
+	st := g.st
+	n := len(dp.docIDs)
 	first := uint32(len(g.retired))
 	words := g.meta.ScanCodeWords
 	var rows [2][][]byte
@@ -3649,7 +3679,7 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 		st.side.postingOf[docID] = child
 	}
 	g.stats.SplitMap.add(n, 4*n)
-	if err := g.farSplit(&dp, sideOf, first, vectors, means); err != nil {
+	if err := g.farSplit(dp, sideOf, first, vectors, means); err != nil {
 		return err
 	}
 

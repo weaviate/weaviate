@@ -14,6 +14,8 @@ package postingedge
 import (
 	"context"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
 
 // The step 2 of the windows (bench-report.md of feat/posting-edge-index, "El
@@ -187,6 +189,126 @@ func (c *batchClocks) addDelivered(d time.Duration) {
 	}
 }
 
-// splitLate splits the postings a batch noted (2b), once the batch is
-// delivered: nothing yet.
-func (p *Persistent) splitLate(ctx context.Context, postings []uint32) {}
+// splitLate splits the postings a batch that delivered late noted (2b), one
+// after another: whoever applied the batch, once it is delivered and its
+// inserts are told, holding no lock of the index (splitLateOne). A split
+// that fails to be written stops the index, as one with the index held does;
+// the inserts of the batch went in all the same.
+func (p *Persistent) splitLate(ctx context.Context, postings []uint32) {
+	for _, q := range postings {
+		if err := p.splitLateOne(ctx, q); err != nil {
+			p.logger.WithFields(logrus.Fields{
+				"action":  "postingedge_late_split",
+				"id":      p.cfg.ID,
+				"posting": q,
+			}).Errorf("the split of a posting after its batch failed, and the index stopped: %v", err)
+			return
+		}
+	}
+}
+
+// splitLateOne splits a posting a batch noted, if it is still to be split:
+//
+//   - its members, and then their exact vectors, are read as a search reads
+//     them, with the index held for reading for lateSplitReads of them at a
+//     time and let go between two, and the 2-means is computed on copies,
+//     with no lock held (lateSplit.compute). Batches are applied meanwhile;
+//   - then, as the one writer, it is published in a hold of its own with a
+//     record of its own, delivered once the index is let go, as a batch that
+//     delivers late is (publishLateSplit, applyLate).
+//
+// A process that dies before its record leaves the posting whole and past
+// its threshold, and it splits with an insert that comes into it.
+func (p *Persistent) splitLateOne(ctx context.Context, q uint32) error {
+	ctx = context.WithoutCancel(ctx)
+	s := &lateSplit{p: q}
+	p.mu.RLock()
+	g := p.g
+	if p.usable() != nil || g == nil {
+		p.mu.RUnlock()
+		return nil
+	}
+	read := g.late() && g.lateSplits && int(q) < len(g.retired) && !g.retired[q]
+	dims := g.st.dims
+	var crash func(string, int)
+	if read {
+		var dp diskPosting
+		if err := g.fetchMembers(q, &dp); err != nil {
+			// Left to the publication, which reads them again and says what
+			// failed.
+			read = false
+		}
+		s.docIDs = dp.docIDs
+		s.removedSeq = g.removedSeq
+		s.seed = g.meta.Seed ^ uint64(g.meta.Splits+g.meta.SplitsFailed)
+		crash = g.journal.crash
+	}
+	p.mu.RUnlock()
+	if read {
+		s.vectors = make([][]float32, len(s.docIDs))
+		var raw []byte
+		for from := 0; read && from < len(s.docIDs); from += lateSplitReads {
+			p.mu.RLock()
+			if p.g != g || p.usable() != nil {
+				read = false
+			}
+			for i := from; read && i < min(from+lateSplitReads, len(s.docIDs)); i++ {
+				docID := s.docIDs[i]
+				if _, lost := g.lost[docID]; lost || !g.live[docID] {
+					continue
+				}
+				var vector []float32
+				var err error
+				if raw, vector, err = g.exact(docID, raw, nil); err == nil {
+					// One that could not be read is read again when the split
+					// is published, and fails it there.
+					s.vectors[i] = vector
+					s.reads++
+				}
+			}
+			p.mu.RUnlock()
+		}
+	}
+	if read {
+		s.compute(dims, g.l2)
+		if crash != nil {
+			crash(crashSplitComputed, int(q))
+		}
+	}
+
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	p.deliverMu.Lock()
+	defer p.deliverMu.Unlock()
+	p.mu.Lock()
+	if p.g != g || p.usable() != nil {
+		p.mu.Unlock()
+		return nil
+	}
+	if !read || !g.late() || !g.lateSplits {
+		// Retired, or the index left the mode meanwhile (a switch to rows):
+		// an index in rows splits it with its next insert.
+		delete(g.splitPending, q)
+		p.mu.Unlock()
+		return nil
+	}
+	sealed, err := g.stepSealed(func() error { return g.publishLateSplit(ctx, s) })
+	if err != nil {
+		if p.failed == nil {
+			p.failed = err
+		}
+		p.mu.Unlock()
+		return err
+	}
+	p.dirty = true
+	p.mu.Unlock()
+	if err := g.deliver(sealed); err != nil {
+		p.mu.Lock()
+		if p.failed == nil {
+			p.failed = err
+		}
+		p.mu.Unlock()
+		return err
+	}
+	return nil
+}
