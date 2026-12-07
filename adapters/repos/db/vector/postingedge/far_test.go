@@ -171,6 +171,62 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	}
 }
 
+// A far vector that came before the index had enough vectors to judge it
+// (farMinCount) is judged when it has, by a pass over every posting, and not
+// only when its posting splits: the insert with which the histogram first
+// tells splits no posting here, and after it the far vectors of before, those
+// of the base and those inserted since, are all in the list, of which there
+// was none. So in both ways of keeping the codes.
+func TestPersistentFarVectorsOfBeforeTheHistogramTells(t *testing.T) {
+	t.Parallel()
+	for _, mode := range cacheModes {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const (
+				n       = farMinCount + 100
+				inBase  = 60
+				arrived = 500
+				count   = 4
+			)
+			f := newPersistentFixtureMode(t, n, mode, nil)
+			farIDs := plantFar(f, persistentDims, 67, count, inBase, arrived)
+			look := func() (known bool, postings, listed int) {
+				f.index.mu.RLock()
+				defer f.index.mu.RUnlock()
+				g := f.index.g
+				_, known = g.far.hist.threshold()
+				for _, id := range farIDs {
+					if g.st.far != nil && g.st.far.holds(uint32(id)) {
+						listed++
+					}
+				}
+				return known, g.meta.Postings, listed
+			}
+
+			at := farMinCount - 100
+			f.add(t, 0, at)
+			known, postings, listed := look()
+			require.False(t, known, "the histogram tells with %d vectors", at)
+			require.Zero(t, listed, "far vectors listed before the histogram tells")
+			for !known {
+				require.Less(t, at, n, "the histogram never told")
+				before := postings
+				f.add(t, at, at+1)
+				at++
+				known, postings, listed = look()
+				if !known {
+					require.Zero(t, listed, "far vectors listed before the histogram tells, at %d", at)
+					continue
+				}
+				require.Equal(t, before, postings, "the insert with which the histogram tells split a posting: "+
+					"the test needs one that does not, to tell the pass from the split")
+			}
+			require.Equal(t, len(farIDs), listed, "the far vectors of before, listed when the histogram tells, at %d", at)
+			checkFar(t, f, farIDs, map[uint64]bool{}, "when the histogram tells", farFromFile)
+		})
+	}
+}
+
 // An index that a crash leaves with steps in its journal, those of far
 // vectors among them, does not trust the file of its list, written at the
 // last flush: it makes the list again with a pass, and every far vector,
