@@ -265,6 +265,10 @@ func TestFp32SliceFromBytes(t *testing.T) {
 		assert.Equal(t, []float32{}, slice)
 	})
 
+	t.Run("length not a whole number of values", func(t *testing.T) {
+		assert.Nil(t, Fp32SliceFromBytes(make([]byte, 5)))
+	})
+
 	t.Run("non-empty array", func(t *testing.T) {
 		slice := Fp32SliceFromBytes([]byte{
 			0xcd, 0xcc, 0x8c, 0x3f,
@@ -351,6 +355,10 @@ func TestFp64SliceFromBytes(t *testing.T) {
 	t.Run("empty array", func(t *testing.T) {
 		slice := Fp64SliceFromBytes([]byte{})
 		assert.Equal(t, []float64{}, slice)
+	})
+
+	t.Run("length not a whole number of values", func(t *testing.T) {
+		assert.Nil(t, Fp64SliceFromBytes(make([]byte, 9)))
 	})
 
 	t.Run("non-empty array", func(t *testing.T) {

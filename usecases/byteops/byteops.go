@@ -312,27 +312,32 @@ func Fp64SliceToBytes(floats []float64) []byte {
 	return vector
 }
 
-// Fp32SliceFromBytesChecked is Fp32SliceFromBytes for untrusted input: it rejects
-// a length that is not a whole number of float32 values instead of dropping the tail.
+// Fp32SliceFromBytesChecked decodes little-endian float32 values. It rejects a
+// length that is not a whole number of values.
 func Fp32SliceFromBytesChecked(vector []byte) ([]float32, error) {
 	if len(vector)%Uint32Len != 0 {
 		return nil, fmt.Errorf("float32 vector of %d bytes is not a multiple of %d", len(vector), Uint32Len)
 	}
-	return Fp32SliceFromBytes(vector), nil
+	floats := make([]float32, len(vector)/Uint32Len)
+	CopyBytesToSlice(floats, vector)
+	return floats, nil
 }
 
-// Fp64SliceFromBytesChecked is Fp64SliceFromBytes for untrusted input: it rejects
-// a length that is not a whole number of float64 values instead of dropping the tail.
+// Fp64SliceFromBytesChecked decodes little-endian float64 values. It rejects a
+// length that is not a whole number of values.
 func Fp64SliceFromBytesChecked(vector []byte) ([]float64, error) {
 	if len(vector)%Uint64Len != 0 {
 		return nil, fmt.Errorf("float64 array of %d bytes is not a multiple of %d", len(vector), Uint64Len)
 	}
-	return Fp64SliceFromBytes(vector), nil
+	floats := make([]float64, len(vector)/Uint64Len)
+	CopyBytesToSlice(floats, vector)
+	return floats, nil
 }
 
+// Fp32SliceFromBytes is Fp32SliceFromBytesChecked for input known to be
+// well formed; it returns nil if it is not.
 func Fp32SliceFromBytes(vector []byte) []float32 {
-	floats := make([]float32, len(vector)/Uint32Len)
-	CopyBytesToSlice(floats, vector)
+	floats, _ := Fp32SliceFromBytesChecked(vector)
 	return floats
 }
 
@@ -371,9 +376,10 @@ func Fp32SliceOfSlicesFromBytes(bytes []byte) ([][]float32, error) {
 	return vectors, nil
 }
 
+// Fp64SliceFromBytes is Fp64SliceFromBytesChecked for input known to be
+// well formed; it returns nil if it is not.
 func Fp64SliceFromBytes(vector []byte) []float64 {
-	floats := make([]float64, len(vector)/Uint64Len)
-	CopyBytesToSlice(floats, vector)
+	floats, _ := Fp64SliceFromBytesChecked(vector)
 	return floats
 }
 

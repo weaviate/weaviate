@@ -288,7 +288,7 @@ func (w *worker) fanInReplies(
 }
 
 func toBeacon(ref *pb.BatchReference) string {
-	return fmt.Sprintf("%s%s/%s/%s", BEACON_START, ref.GetFromCollection(), ref.GetFromUuid(), ref.GetName())
+	return fmt.Sprintf("%s%s/%s/%s", BEACON_START, ref.FromCollection, ref.FromUuid, ref.Name)
 }
 
 func (w *worker) sendReferences(ctx context.Context, streamId string, refs []*pb.BatchReference, cl *pb.ConsistencyLevel, retries int) ([]*pb.BatchStreamReply_Results_Success, []*pb.BatchStreamReply_Results_Error) {
@@ -303,13 +303,9 @@ func (w *worker) sendReferences(ctx context.Context, streamId string, refs []*pb
 		}
 		return nil, errors
 	}
-	var reply *pb.BatchReferencesReply
-	err := enterrors.RunRecovered(w.logger, func() (err error) {
-		reply, err = w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
-			References:       refs,
-			ConsistencyLevel: cl,
-		})
-		return err
+	reply, err := w.batcher.BatchReferences(ctx, &pb.BatchReferencesRequest{
+		References:       refs,
+		ConsistencyLevel: cl,
 	})
 	if err != nil {
 		w.logger.WithField("streamId", streamId).Errorf("failed to batch references: %s", err)
