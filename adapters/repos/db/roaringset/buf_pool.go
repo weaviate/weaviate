@@ -353,6 +353,9 @@ func (p *inMemoBufPool) get(i int) (buf []byte, put func()) {
 		if lender.size > 2*s.size {
 			break
 		}
+		if lender.empty() {
+			continue
+		}
 		if pb := lender.popNewest(); pb != nil {
 			s.metrics.bufGot()
 			return pb.buf, pb.put
@@ -378,7 +381,7 @@ func (p *inMemoBufPool) put(pb *pooledBuf, i int) {
 			}
 			continue
 		}
-		if s.oldest.Load() != math.MaxInt64 || !p.evictOldest() {
+		if !s.empty() || !p.evictOldest() {
 			s.metrics.bufDiscarded()
 			return
 		}
@@ -387,8 +390,8 @@ func (p *inMemoBufPool) put(pb *pooledBuf, i int) {
 	s.metrics.bufPut()
 }
 
-// evictOldest drops the oldest idle buffer across all sizes. It returns false
-// only when every stack is empty.
+// evictOldest drops the oldest idle buffer across all sizes, the larger size on a
+// tie, so one eviction usually makes room. It returns false only when every stack is empty.
 func (p *inMemoBufPool) evictOldest() bool {
 	for {
 		var victim *idleStack
@@ -432,8 +435,8 @@ type idleStack struct {
 	// head indexes the oldest buffer. Taking from the front advances it instead of
 	// shifting bufs, and push reuses the freed front before growing bufs.
 	head int
-	// oldest mirrors bufs[head].since, or math.MaxInt64 when empty, so put and
-	// evictOldest can read it without locking the stack.
+	// oldest mirrors bufs[head].since, or math.MaxInt64 when empty, so it can be
+	// read without locking the stack.
 	oldest    atomic.Int64
 	nextDecay int64
 	poolIdle  *atomic.Int64
@@ -525,6 +528,11 @@ func (s *idleStack) removed(n int) {
 		s.head = 0
 	}
 	s.updateOldest()
+}
+
+// empty reads no lock, so its answer may already be stale.
+func (s *idleStack) empty() bool {
+	return s.oldest.Load() == math.MaxInt64
 }
 
 func (s *idleStack) updateOldest() {
