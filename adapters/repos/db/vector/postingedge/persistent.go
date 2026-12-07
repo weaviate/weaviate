@@ -1278,7 +1278,16 @@ func (p *Persistent) mark(ids []uint64) (int, error) {
 // An index without vectors returns none.
 func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
-	_ *searchparams.VectorIndexParams,
+	params *searchparams.VectorIndexParams,
+) ([]uint64, []float32, error) {
+	return p.search(ctx, vector, k, allow, params, nil)
+}
+
+// search is SearchByVector, with the stats of the search of the index when
+// they are asked for: a search of the vectors kept aside leaves them as they
+// are.
+func (p *Persistent) search(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams, stats *diskSearchStats,
 ) ([]uint64, []float32, error) {
 	// A filter that is dropped would return what the filter leaves out, and
 	// nothing above the index checks.
@@ -1299,7 +1308,7 @@ func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int
 		return nil, nil, nil
 	}
 	if p.g != nil {
-		ids, dists, err := p.g.searcher().run(ctx, vector, k, nil, nil)
+		ids, dists, err := p.g.searcher().run(ctx, vector, k, nil, stats)
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}

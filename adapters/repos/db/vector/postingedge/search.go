@@ -186,9 +186,16 @@ func (sc *searchScratch) markLoaded(p uint32) {
 // SearchByVector returns the k nearest vectors to the query, nearest first.
 func (ix *Index) SearchByVector(ctx context.Context, vector []float32, k int,
 	allow helpers.AllowList,
-	_ *searchparams.VectorIndexParams,
+	params *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
-	return ix.search(ctx, vector, k, allow, nil)
+	return ix.searchParams(ctx, vector, k, allow, params, nil)
+}
+
+// searchParams is the search of a request, with the parameters it gives.
+func (ix *Index) searchParams(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
+	_ *searchparams.VectorIndexParams, stats *SearchStats,
+) ([]uint64, []float32, error) {
+	return ix.searchFrom(ctx, vector, k, allow, nil, stats)
 }
 
 // SearchByVectorWithStats is SearchByVector that also reports the work the
