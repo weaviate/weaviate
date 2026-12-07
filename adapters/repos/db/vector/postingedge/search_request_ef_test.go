@@ -131,13 +131,34 @@ func configureEF(t *testing.T, index *Index, uc UserConfig, ef int) {
 	})
 }
 
+// requestEFBase is the ef the index of the tests of the request's ef is
+// configured with, unless a case configures another.
+const requestEFBase = 20
+
+// The ef of a request in the in-memory index: its search, the limit of its
+// loads and its rescore, each in what follows. The three search one index,
+// built once: with the race detector and the coverage of the CI the build was
+// most of what each took when each built its own.
+func TestSearchRequestEF(t *testing.T) {
+	t.Parallel()
+	index, uc, queries := requestEFIndex(t, requestEFBase)
+	t.Run("the search", func(t *testing.T) { searchRequestEF(t, index, uc, queries) })
+	t.Run("the limit of loads", func(t *testing.T) { searchLoadLimitFollowsRequestEF(t, index, uc, queries) })
+	t.Run("the rescore", func(t *testing.T) {
+		// An index of the default ef, as the one this was written for.
+		own := uc
+		own.EF = DefaultEF
+		require.NoError(t, index.UpdateUserConfig(own, func() {}))
+		t.Cleanup(func() { require.NoError(t, index.UpdateUserConfig(uc, func() {})) })
+		searchRescoreFollowsRequestEF(t, index, own, queries)
+	})
+}
+
 // A request's ef is the ef of its search: a request without one searches as
 // the index is configured, bit for bit and with the same work, and one with
 // an ef searches, and works, exactly as the index would configured with it.
-func TestSearchRequestEF(t *testing.T) {
-	t.Parallel()
-	const k, baseEF = 10, 20
-	index, uc, queries := requestEFIndex(t, baseEF)
+func searchRequestEF(t *testing.T, index *Index, uc UserConfig, queries [][]float32) {
+	const k, baseEF = 10, requestEFBase
 	ctx := context.Background()
 
 	run := func(t *testing.T, params *searchparams.VectorIndexParams) requestAnswers {
@@ -208,13 +229,12 @@ func (p *loadLimitProbe) take() []int {
 // The limit of loads of a search is the one of the request's ef: it is asked
 // for that ef, and a search under a limit that binds loads what one of an
 // index configured with the ef loads.
-func TestSearchLoadLimitFollowsRequestEF(t *testing.T) {
-	t.Parallel()
-	const k, baseEF = 10, 20
-	index, uc, queries := requestEFIndex(t, baseEF)
+func searchLoadLimitFollowsRequestEF(t *testing.T, index *Index, uc UserConfig, queries [][]float32) {
+	const k, baseEF = 10, requestEFBase
 	ctx := context.Background()
 	probe := &loadLimitProbe{}
 	index.setSearchLoadLimit(probe.limit)
+	t.Cleanup(func() { index.setSearchLoadLimit(nil) })
 	batch := int(index.loadBatch.Load())
 	entries := int(index.entryPostings.Load())
 
@@ -255,10 +275,8 @@ func TestSearchLoadLimitFollowsRequestEF(t *testing.T) {
 // configured with that ef draws from, gathered by the same search, also in
 // an index whose own ef is as large as the pool, where the pool doubles as the
 // stop heap of its searches and must not for a request with another ef.
-func TestSearchRescoreFollowsRequestEF(t *testing.T) {
-	t.Parallel()
+func searchRescoreFollowsRequestEF(t *testing.T, index *Index, uc UserConfig, queries [][]float32) {
 	const k = 10
-	index, uc, queries := requestEFIndex(t, DefaultEF)
 	pool := max(index.rescoreLimitFor(k), k)
 	ctx := context.Background()
 
@@ -360,11 +378,20 @@ func persistentRun(t *testing.T, f *persistentFixture, k int, params *searchpara
 	return out
 }
 
-// The index a shard runs: what TestSearchRequestEF asks of the in-memory one.
+// The ef of a request in the index a shard runs: its search, the limit of its
+// loads and its automatic rescore, over one index built once, as the tests
+// of the in-memory one.
 func TestPersistentSearchRequestEF(t *testing.T) {
 	t.Parallel()
-	const k, n = 10, requestEFVectors
-	f := requestEFPersistent(t, n)
+	f := requestEFPersistent(t, requestEFVectors)
+	t.Run("the search", func(t *testing.T) { persistentSearchRequestEF(t, f) })
+	t.Run("the limit of loads", func(t *testing.T) { persistentSearchLoadLimitFollowsRequestEF(t, f) })
+	t.Run("the automatic rescore", func(t *testing.T) { persistentAutoRescoreFollowsRequestEF(t, f) })
+}
+
+// The index a shard runs: what TestSearchRequestEF asks of the in-memory one.
+func persistentSearchRequestEF(t *testing.T, f *persistentFixture) {
+	const k = 10
 	baseEF := f.uc.EF
 	ctx := persistentCtx()
 
@@ -400,13 +427,12 @@ func TestPersistentSearchRequestEF(t *testing.T) {
 
 // The limit of loads of the index a shard runs follows the request's ef as
 // the in-memory one's does (TestSearchLoadLimitFollowsRequestEF).
-func TestPersistentSearchLoadLimitFollowsRequestEF(t *testing.T) {
-	t.Parallel()
-	const k, n = 10, requestEFVectors
-	f := requestEFPersistent(t, n)
+func persistentSearchLoadLimitFollowsRequestEF(t *testing.T, f *persistentFixture) {
+	const k = 10
 	baseEF := f.uc.EF
 	probe := &loadLimitProbe{}
 	f.index.g.ix.setSearchLoadLimit(probe.limit)
+	t.Cleanup(func() { f.index.g.ix.setSearchLoadLimit(nil) })
 
 	for _, tt := range requestEFCases(baseEF, k, 200, 12, requestEFVectors+500) {
 		t.Run(tt.name, func(t *testing.T) {
@@ -434,10 +460,8 @@ func TestPersistentSearchLoadLimitFollowsRequestEF(t *testing.T) {
 // the last of the pool the rescore draws from, which is one and the same
 // heap when the ef is as large as the pool. The last two rows have the index
 // configured with an ef as large as the pool, which a request leaves.
-func TestPersistentAutoRescoreFollowsRequestEF(t *testing.T) {
-	t.Parallel()
-	const k, n = 10, requestEFVectors
-	f := requestEFPersistent(t, n)
+func persistentAutoRescoreFollowsRequestEF(t *testing.T, f *persistentFixture) {
+	const k = 10
 	ix := f.index.g.ix
 	pool := max(ix.rescoreLimitFor(k), k)
 	require.Equal(t, autoRescoreLimit(scanBitsOf(&f.index.g.meta)), int(ix.rescoreLimit.Load()))
