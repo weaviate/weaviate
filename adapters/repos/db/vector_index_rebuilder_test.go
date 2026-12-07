@@ -219,7 +219,8 @@ func TestVectorIndexRebuilder_SameTypeSurvivesARestart(t *testing.T) {
 func TestVectorIndexRebuilder_WritesDuringTheBuild(t *testing.T) {
 	ctx := testCtx()
 	shard, _, _ := rebuildTestShard(t, ctx)
-	const stored = 2*vectorRebuildBatchSize + 100
+	const batchSize = 100
+	const stored = 2*batchSize + 100
 	for i := queuedObjectCount; i < stored; i++ {
 		require.NoError(t, shard.PutObject(ctx, fooObject(i)))
 	}
@@ -237,7 +238,9 @@ func TestVectorIndexRebuilder_WritesDuringTheBuild(t *testing.T) {
 		}
 		writes <- nil
 	}()
-	require.NoError(t, fooRebuild(shard, flatRebuildConfig()).Run(ctx))
+	rebuild := fooRebuild(shard, flatRebuildConfig())
+	rebuild.batchSize = batchSize
+	require.NoError(t, rebuild.Run(ctx))
 	require.NoError(t, <-writes)
 	waitForQueueToDrain(t, shard, "foo")
 
