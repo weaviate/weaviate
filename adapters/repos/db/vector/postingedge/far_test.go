@@ -130,10 +130,12 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Just past the 1 000 vectors a list needs (farMinCount): the
+			// inserts are what the test costs.
 			const (
-				n     = 1300
+				n     = 1100
 				early = 60 // before the histogram tells
-				late  = 1200
+				late  = 1050
 				count = 4
 			)
 			f := newPersistentFixtureMode(t, n, mode, nil)
@@ -178,13 +180,15 @@ func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Just past the 1 000 vectors a list needs (farMinCount), with
+			// far vectors before the flush and after it.
 			const (
-				n       = 1300
-				flushed = 1250
+				n       = 1100
+				flushed = 1060
 				count   = 4
 			)
 			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 43, count, 1200, 1270)
+			farIDs := plantFar(f, persistentDims, 43, count, 1030, 1070)
 			f.add(t, 0, flushed)
 			require.NoError(t, f.index.Flush())
 			f.add(t, flushed, n)
@@ -213,14 +217,17 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Opened just past the 1 000 vectors a list needs (farMinCount),
+			// and grown by enough for postings to split while the list is
+			// made again.
 			const (
-				n      = 1600
-				opened = 1200
+				n      = 1400
+				opened = 1050
 				count  = 4
 			)
 			ctx := persistentCtx()
 			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			farIDs := plantFar(f, persistentDims, 59, count, 1100, 1300, 1500)
+			farIDs := plantFar(f, persistentDims, 59, count, 1020, 1150, 1300)
 			f.add(t, 0, opened)
 			// Flushed first, the index that closes writes no list again.
 			require.NoError(t, f.index.Flush())
@@ -310,10 +317,11 @@ func TestPersistentFarListMadeAgainNextToFlushes(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			const n = 1300
+			// Just past the 1 000 vectors a list needs (farMinCount).
+			const n = 1100
 			ctx := persistentCtx()
 			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			plantFar(f, persistentDims, 61, 4, 1200)
+			plantFar(f, persistentDims, 61, 4, 1050)
 			f.add(t, 0, n)
 			require.NoError(t, f.index.Flush())
 			file := filepath.Join(f.index.dir, farFileName)

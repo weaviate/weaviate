@@ -64,9 +64,10 @@ func TestFarVectorsOutOfAFilter(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			const n = 1300
+			// Just past the 1 000 vectors a list needs (farMinCount).
+			const n = 1100
 			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 47, 4, 1200)
+			farIDs := plantFar(f, persistentDims, 47, 4, 1050)
 			f.add(t, 0, n)
 			f.index.mu.RLock()
 			for _, id := range farIDs {
