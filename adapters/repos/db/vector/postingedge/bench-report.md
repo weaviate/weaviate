@@ -6132,6 +6132,52 @@ Lo que sí sigue al `ef` de la petición, en las cuatro ramas: el umbral de para
 
 **La marca `base.building` se queda sólo en la candidata y en la rama de Rodrigo,** que no tienen la lista. No está pedido unificarlas.
 
+### Las subidas de la mañana del 7 (puntos 2, 3 y 6; escrito a las 12:28, con none-direct aún verificándose)
+
+| rama | subida en | qué lleva de nuevo |
+|---|---|---|
+| `feat/posting-edge-integration-m2` (#14041) | `5cf0a3c78f` | el `ef` por petición, cómo se lanzan los tests lentos, los tests del shard reducidos, y el índice sin meta con la lista de la construcción y la marca de borrado |
+| `feat/posting-edge-integration` (#14023) | `da74421cfe` | lo de `m2`, el `ef` en la búsqueda con filtro y en la plana, y los benchmarks arreglados |
+| `feat/posting-edge-backup` (#14013) | `ad8e5c2454` | lo de integración; fusión sin conflictos |
+| `feat/posting-edge-none-direct` | `c8561ce80c` | lo de integración; un conflicto, en la búsqueda con filtro, y su propio benchmark arreglado |
+| `feat/posting-edge-edgelog-node` (Rodrigo) | `19bf0dfcb888bacacd9726a491c469a1f85efa19` | el sanado ignorado para un índice con listas, y el parche del benchmarker en su documento |
+
+**Verificación de cada árbol antes de subir** (el guion de siempre: compilan todos los tests con las cuatro etiquetas, el paquete con `-race` con la recuperación de pánicos desactivada y activada, los tests de posting-edge del shard, los dos linters, y qué paquetes escoge el job de integración):
+
+| árbol | paquete con `-race` | tests del shard | carreras |
+|---|---|---|---|
+| `m2` | 71.7 s y 72.8 s | 69.1 s (antes 172.3 s) | 0 |
+| integración | 131.5 s y 109.1 s | 114.5 s (antes 236.0 s) | 0 |
+| backup | 117.7 s y 108.6 s | 93.6 s (antes 182.6 s) | 0 |
+| none-direct | 93.9 s y 97.8 s | 73.4 s (antes 290.2 s) | 0 |
+| rama de Rodrigo | 376.4 s y 349.2 s | 467.8 s | 0 |
+
+Los tiempos no son medidas: había varias verificaciones a la vez.
+
+**Lo que la verificación encontró y yo casi paso por alto:** con la etiqueta de los benchmarks (`postingedgebench`) el paquete no compilaba en integración ni en backup desde la fusión. Tres llamadas de los benchmarks de filtros llaman a la búsqueda con filtro y al rescore de la plana, que ahora llevan el `ef` pedido. El guion sólo decía «15 líneas» donde antes había 5. Arreglado (`da74421cfe`) antes de subir integración. Ningún job del CI compila con esa etiqueta.
+
+**La candidata** (`feat/posting-edge-edgelog`, local) ha recibido la rama de Rodrigo por fusión (`e3245a4c72`): tiene ya el arreglo del sanado, los valores del nodo y el nombre corto del grafo, además del paso 1 de las ventanas. Los tests del arreglo y los del paso 1 pasan allí; el paquete entero corre ahora.
+
+### La importación por el servidor, las dos ramas: pre-registro y salida (punto 4; anotado a las 12:30, antes de lanzarla)
+
+**Por qué:** la prueba por el servidor de la rama de Rodrigo importó 100 000 vectores en 203.9 s, y la de `ram-switch` del día 4, en 144.6 s. No son comparables: la de hoy corrió con la máquina cargada por mis compilaciones (carga de 8 a 16).
+
+**Qué corre:** la misma importación con los dos binarios, cada vez sobre un directorio de datos vacío: 100 000 vectores de dbpedia 1M × 1536d por REST, en lotes de 500, un cliente, indexación síncrona. El mismo guion para los dos (`edgelog-servertest/pe.py`), lanzado por `servercmp/import-once.sh`.
+
+- **Binarios:** `ram-switch`, el del día 4 (`rodrigo2/weaviate-ramswitch`, de `5d85eba853`, el mismo código que `6904ba7c75`); y la rama de Rodrigo de hoy (`servercmp/weaviate-edgelog-node`, de `19bf0dfcb8`).
+- **Orden:** `ram-switch`, rama nueva, rama nueva, `ram-switch`. Cuatro importaciones.
+- **Lo que leo:** los segundos de la importación, la CPU del servidor y el tiempo de inactividad del teclado.
+
+**La regla** (*mía*; la orden pide decir si hay regresión):
+- **Hay regresión** si la media de la rama nueva supera a la de `ram-switch` en más de un 5 %.
+- **Si las dos tiradas de un mismo binario difieren más de un 5 %,** repito el par y doy las tres.
+
+**Lo que espero** (*mío*): que no la haya. La rama nueva busca menos por insert (64 fuentes) y copia menos; espero las dos entre 120 y 160 s, y la nueva no más lenta.
+
+**Lo que no es comparable:** estas cifras con las medidas del arnés, que mete los vectores con 8 llamadores en lotes de 100 y sin pasar por REST ni por el almacén de objetos.
+
+**Salen en cuanto suba esta nota y acabe la verificación de la candidata,** una tras otra, con aviso al usuario antes. La hora exacta la da `steps.log` de cada una. Calculo unos 4 minutos por importación, 16 en total. Mientras corren no se compila nada.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
