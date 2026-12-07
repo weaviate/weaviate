@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -55,6 +56,7 @@ func TestRank(t *testing.T) {
 			}})
 		}))
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("key", 0, nullLogger())
 
 		cfg := fakeClassConfig{classConfig: map[string]interface{}{"baseURL": server.URL}}
@@ -78,6 +80,7 @@ func TestRank(t *testing.T) {
 			json.NewEncoder(w).Encode(rankResponse{Results: []rankResult{{Index: 0, RelevanceScore: 1}}})
 		}))
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := New("key", 0, nullLogger())
 
 		cfg := fakeClassConfig{classConfig: map[string]interface{}{"model": "custom-model", "baseURL": server.URL}}
@@ -141,6 +144,7 @@ func TestRank(t *testing.T) {
 				w.Write([]byte(tt.body))
 			}))
 			defer server.Close()
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			c := New("key", 0, nullLogger())
 
 			cfg := fakeClassConfig{classConfig: map[string]interface{}{"baseURL": server.URL}}
@@ -165,6 +169,7 @@ func TestRank(t *testing.T) {
 				json.NewEncoder(w).Encode(rankResponse{Results: tt.results})
 			}))
 			defer server.Close()
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			c := New("key", 0, nullLogger())
 
 			cfg := fakeClassConfig{classConfig: map[string]interface{}{"baseURL": server.URL}}
@@ -188,6 +193,7 @@ func TestRank(t *testing.T) {
 			json.NewEncoder(w).Encode(rankResponse{Results: results})
 		}))
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("key", 0, nullLogger())
 		c.maxDocuments = 2
@@ -231,6 +237,7 @@ func TestRankUserAgent(t *testing.T) {
 				json.NewEncoder(w).Encode(rankResponse{Results: []rankResult{{Index: 0, RelevanceScore: 1}}})
 			}))
 			defer server.Close()
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 			c := New("key", 0, nullLogger())
 			cfg := fakeClassConfig{classConfig: map[string]interface{}{"baseURL": server.URL}}
@@ -543,7 +550,8 @@ func TestRankValidatesTheBaseURLItUses(t *testing.T) {
 	}
 }
 
-// countingServer starts a fake API and counts the requests it receives.
+// countingServer starts a fake API, counts the requests it receives and lists
+// it in MODULES_ALLOWED_BASE_URLS so the server key may go to it.
 func countingServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	requests := &atomic.Int64{}
@@ -552,5 +560,6 @@ func countingServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	return server, requests
 }

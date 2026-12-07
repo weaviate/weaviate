@@ -20,6 +20,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func Test_classSettings_Validate(t *testing.T) {
@@ -163,6 +164,7 @@ func Test_classSettings_ValidateModel(t *testing.T) {
 		lister        *fakeModelLister
 		apiKeyEnv     string
 		uuidEnv       string
+		allowedURLs   string
 		wantErrMsg    string
 		wantNoListing bool
 	}{
@@ -207,6 +209,29 @@ func Test_classSettings_ValidateModel(t *testing.T) {
 			wantNoListing: true,
 		},
 		{
+			name:          "server key may not go to a foreign baseURL - validation skipped",
+			cfg:           map[string]any{"baseURL": "https://8.8.8.8", "model": "any-model-we-cannot-verify"},
+			lister:        &fakeModelLister{models: []string{"bge-reranker-v2-m3"}},
+			apiKeyEnv:     "dop_v1_test",
+			wantNoListing: true,
+		},
+		{
+			name:          "server key may not go to a foreign baseURL while another host is listed - validation skipped",
+			cfg:           map[string]any{"baseURL": "https://8.8.8.8", "model": "any-model-we-cannot-verify"},
+			lister:        &fakeModelLister{models: []string{"bge-reranker-v2-m3"}},
+			apiKeyEnv:     "dop_v1_test",
+			allowedURLs:   "https://8.8.4.4",
+			wantNoListing: true,
+		},
+		{
+			name:        "foreign baseURL listed in MODULES_ALLOWED_BASE_URLS is checked",
+			cfg:         map[string]any{"baseURL": "https://8.8.8.8", "model": "made-up-model"},
+			lister:      &fakeModelLister{models: []string{"bge-reranker-v2-m3"}},
+			apiKeyEnv:   "dop_v1_test",
+			allowedURLs: "https://8.8.8.8",
+			wantErrMsg:  `model "made-up-model" is not available`,
+		},
+		{
 			name:          "invalid baseURL fails before listing",
 			cfg:           map[string]any{"baseURL": "http://127.0.0.1"},
 			lister:        &fakeModelLister{models: []string{"bge-reranker-v2-m3"}},
@@ -220,6 +245,7 @@ func Test_classSettings_ValidateModel(t *testing.T) {
 			t.Setenv("MODULES_VALIDATE_BASE_URL", "true")
 			t.Setenv("DIGITALOCEAN_APIKEY", tt.apiKeyEnv)
 			t.Setenv("VECTOR_DB_UUID", tt.uuidEnv)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, tt.allowedURLs)
 
 			prev := DefaultModelLister
 			DefaultModelLister = tt.lister

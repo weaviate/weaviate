@@ -107,14 +107,18 @@ func (c *client) performRank(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	apiKey, err := c.getApiKey(ctx)
+	if err != nil {
+		return nil, errors.Wrapf(err, "DigitalOcean API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Digitalocean-Api-Key", endpoint,
+		[]string{c.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint,
 		bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.Wrap(err, "create POST request")
-	}
-	apiKey, err := c.getApiKey(ctx)
-	if err != nil {
-		return nil, errors.Wrapf(err, "DigitalOcean API Key")
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Set("Accept", "application/json")

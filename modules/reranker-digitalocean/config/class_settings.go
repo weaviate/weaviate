@@ -20,6 +20,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -61,7 +62,8 @@ func (cs *classSettings) WeaviateUUID() string {
 	return os.Getenv("VECTOR_DB_UUID")
 }
 
-// Validate checks the model against /v1/models only when DIGITALOCEAN_APIKEY is set.
+// Validate checks the model against /v1/models only when DIGITALOCEAN_APIKEY is
+// set and the server key may go to the baseURL host.
 func (cs *classSettings) Validate(ctx context.Context, class *models.Class) error {
 	if err := cs.propertyValuesHelper.ValidateBaseURL(cs.BaseURL()); err != nil {
 		return err
@@ -70,6 +72,11 @@ func (cs *classSettings) Validate(ctx context.Context, class *models.Class) erro
 	lister := DefaultModelLister
 	apiKey := cs.apiKey()
 	if lister == nil || apiKey == "" {
+		return nil
+	}
+	if !modulecomponents.ServerKeyMayReach(cs.BaseURL(), DefaultBaseURL) {
+		// The server key may not go to this host, so the model is checked
+		// when a request with the caller's own key reaches it.
 		return nil
 	}
 
