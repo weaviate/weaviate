@@ -5974,6 +5974,90 @@ Corrida hoy con esa orden: pasan las dos, 12.4 s en total, con otros tests corri
 
 **Sigue abierta la pregunta del rescore automático de la búsqueda sin filtro:** su límite no lee `ef` en ninguna rama.
 
+### La rama nueva para Rodrigo, subida (punto 9; escrito a las 08:26)
+
+**`feat/posting-edge-edgelog-node`, subida sin PR, en `aca6f57e9a8887d558611c4db21611cecbf0be78`.** Sale de la candidata en `00534c77e5`: lleva la opción A, a), 64 fuentes al construir, los arreglos del giro y del meta y el de los puntos de control. **No lleva el paso 1 de las ventanas,** que aún no está medido. Sus dos ramas siguen en `3446c2e9ad` y `6904ba7c75`.
+
+La montó un subagente; lo que sigue lo he verificado yo salvo donde lo digo.
+
+| commit | qué |
+|---|---|
+| `a668b638cf` | los valores por defecto del nodo: efConstruction 96 sólo para posting-edge, `POSTINGEDGE_BLOCK_HEAL` apagado, y la línea de arranque `postingedge_mode` con lo que el índice hace de verdad (registro con puntos de control, fuentes al insertar y al consultar) |
+| `7fa0a2ac0e` | el cambio a filas por el endpoint de depuración |
+| `906933d587` | el test de vectores con nombre, ajustado al modo por defecto |
+| `538be6cac3` | el nombre corto del grafo, `<id>_pe_graph`, y la negativa a un id demasiado largo |
+| `47e9c68bca` | **el límite al consultar:** `POSTINGEDGE_QUERY_SOURCES`, 0 por omisión (sin límite); negativo o no entero, el servidor no arranca |
+| `283289aeeb` | la línea de apertura dice de dónde leyó las listas (antes decía «del volcado» aunque leyera el registro) |
+| `fcee29fae3`, `a2059fcd59` | test rojo de un defecto que destapó la prueba por el servidor (abajo) |
+| `44e2a403db` | `edgelog-handoff.md` y los guiones de la prueba por el servidor, en `edgelog-servertest/` |
+| `2d4ea9f88d` | *mío:* el aviso que pone en verde ese test |
+| `aca6f57e9a` | *mío:* un test del shard de que el límite al consultar llega al índice |
+
+**Las variables `POSTINGEDGE_DUMP_*` ya no cambian nada** en esta rama: el índice de un nodo lleva el registro y no vuelca. Se siguen leyendo y validando.
+
+**El defecto que destapó la prueba: encender el sanado tira las listas sin decir nada.**
+
+- **Qué pasa:** un índice en RAM con su registro, arrancado una vez con `POSTINGEDGE_BLOCK_HEAL=true`, borra el registro, el punto de control y lo que el meta decía de ellos. Vuelve a sanar cada vector en segundo plano, y mientras tanto 15 de 20 respuestas cambian. No decía nada por encima de info. Arrancado otra vez sin el sanado, reconstruye todas las listas con una búsqueda por vector.
+- **Confirmado por mí:** el test rojo falla en sus dos casos (con registro y con volcado).
+- **Lo que he arreglado:** avisa antes de tirar nada, con nivel warning (`postingedge_lists_dropped`), cuántos vectores pierden su lista y por qué. El test pasa y pide esa línea una vez, con la cuenta.
+- **Lo que no he decidido, y es del usuario:** las listas se siguen tirando. Las dos salidas son negar ese modo a un índice que tiene listas en disco, o conservarlas.
+- **`feat/posting-edge-ram-switch` hace lo mismo** con su volcado y no avisa. No la he tocado.
+- **La candidata lo tiene también** hasta que reciba esta rama.
+
+**Lo que abre y lo que no,** medido por el subagente con un binario de cada una de sus ramas (12 000 vectores por caso; yo no lo he repetido):
+
+| escrito por | vector sin nombre | vector con nombre |
+|---|---|---|
+| `heal-consolidated` | abre, en filas, con su efConstruction 160; 0 de 20 respuestas distintas | se niega: el grafo tiene otro nombre y hay que reconstruir |
+| `ram-switch` | abre de su volcado, 12 000 listas, 0 reparadas, 0 de 20 distintas; desde ahí lleva el registro | se niega, igual |
+
+**La prueba por el servidor** (binario de `283289aeeb`; corrida por el subagente; yo he contrastado cada cifra con `steps.log` y los logs del servidor):
+
+| paso | resultado |
+|---|---|
+| importar 100 000 por REST | 203.9 s; modo `ram_blocks`, registro sí, efConstruction 96, 64 fuentes al insertar, sin límite al consultar |
+| cambio a filas por el endpoint | 2.74 s (volcado final de 414 postings 2.07 s, flush 0.64 s, sincronización del meta 21 ms, giro 0.53 ms); **0 de 100 respuestas cambian** |
+| reinicio | abre en filas, 0 de 100 cambian, un segundo cambio se rechaza |
+| SIGKILL a los 60 000, en otra clase | están los 60 000, 0 faltan por id; **60 000 listas leídas del punto de control y el registro, 0 reparadas;** cuatro WAL de lsmkv cortados, sin que falte nada; la importación sigue hasta 100 000 |
+| con `POSTINGEDGE_QUERY_SOURCES=64` | la línea de arranque dice 64; 3 de 100 respuestas distintas en filas y 5 de 100 en RAM |
+| sin `meta.json` | el shard se niega nombrando el meta; 0 de 33 ficheros borrados; con el meta devuelto, 0 de 100 respuestas cambian |
+
+- **El cambio a filas tarda 2.74 s y no los 0.195 s de `ram-switch`:** aquí nada se ha volcado antes y el volcado final escribe todos los postings.
+- **Las velocidades de importación no son medidas:** la máquina estaba compartida.
+
+**Mi verificación,** en `aca6f57e9a` salvo donde digo otra cosa:
+
+- el paquete con `-race` dos veces (296.7 s, y 288.1 s con la recuperación de pánicos desactivada), ninguna carrera; corrido en `212276894c`, antes de cambiar una frase del aviso y de añadir el test del shard;
+- los tests de posting-edge del shard con `-race`: pasan (310.7 s), el del cambio a filas entre ellos;
+- `usecases/config`, `entities/vectorindex/...`, `helpers` y los tests del endpoint: pasan;
+- golangci, 0 avisos; el linter de goroutines, limpio. La primera vez falló por una frase mía del aviso («does not go on with»), que el linter lee como una goroutine; reescrita;
+- una mutación mía: sin la línea del shard que entrega el límite al consultar, todos los tests pasaban; el test nuevo falla.
+
+**No verificado:** el paquete entero después de mis dos últimos commits (sólo sus tests afectados); una caída de la máquina; la compatibilidad con sus ramas, que no he repetido.
+
+### Los tests del shard, reducidos (punto 8; `m2`; escrito a las 08:26)
+
+**De 177.9 s a 70.4 s** en local con `-race`, los siete tests, con la máquina cargada en las dos medidas. Lo hizo un subagente; sólo cambian ficheros de test (`cbd5e38dab`, `e26c8c3b55`, `be43a50fb2` en la copia local de `m2`).
+
+| test | antes | después |
+|---|---|---|
+| `ThroughAShard` | 25.8 s | 11.6 s |
+| `ThroughAShardWithNoCodesInMemory` | 41.4 s | 17.0 s |
+| `ThroughAShardWithAsyncIndexing` | 36.1 s | 12.3 s |
+| `ThroughAShardWithAsyncIndexingAndNoCodesInMemory` | 52.7 s | 18.0 s |
+| `NamedVectors` | 13.2 s | 7.3 s |
+| `QueueGoesOnAfterAReplay` | 6.4 s | 2.0 s |
+
+- **Qué cambió:** la mitad de objetos en cada test (la base se sigue construyendo y los inserts de después siguen partiendo postings, 4 o 5 veces por variante), y las esperas de la indexación asíncrona piden al planificador que mire la cola en vez de esperar a su tic de un segundo.
+- **No paralelizó nada:** ahorraba poco y el corredor del CI tiene 4 núcleos.
+- **Un hueco que cerró:** las variantes sin códigos en memoria pasaban aunque `rq.cacheMode: none` no llegara al índice. Ahora miran en el meta que el índice se abrió así.
+
+**Mutaciones:** 27 del subagente, 3 de 3 cada una. He repetido yo ocho, una vez cada una: siete en rojo.
+
+- **La octava pasó en mi primera corrida** y falló en las cinco siguientes: el test del reenvío de la cola dependía de si la base estaba ya construida cuando llegaba el reenvío. Ahora espera a que el índice asiente antes de reenviar (`035814f28f`): la mutación cae en rojo 8 de 8.
+- **Una que el subagente dio por hueco no lo es:** quita un atajo (el halo que el plan guarda de su búsqueda) y el insert lo lee al escribir. El comportamiento es el mismo.
+- **Un hueco que sigue, de los tests originales:** con los borrados sin marcar en el índice, lo único que lo caza es el recall (0.75 frente a 0.9), porque el shard descarta los resultados cuyo objeto ya no está.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
