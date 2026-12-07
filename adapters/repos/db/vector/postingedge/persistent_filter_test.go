@@ -209,9 +209,9 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 // full code, so they differ only in how ties of the code fall.
 func TestPersistentFlatSearchTwins(t *testing.T) {
 	t.Parallel()
-	// 1 000 vectors each: the inserts past the base are most of what the
-	// test costs with the race detector and atomic coverage (3 000 took 75 s).
-	const total, k = 1000, 10
+	// 700 vectors each: the inserts past the base are most of what the test
+	// costs with the race detector and atomic coverage (3 000 took 75 s).
+	const total, k = 700, 10
 	twins := map[string]*persistentFixture{}
 	for _, cacheMode := range cacheModes {
 		f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = math.MaxInt })
