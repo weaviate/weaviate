@@ -24,6 +24,15 @@ func MultiTenancyEnabled(class *models.Class) bool {
 	return false
 }
 
+// EffectiveTenant is the tenant to read class with: none for a known
+// single-tenant class, else tenant. A nil (unknown) class keeps tenant.
+func EffectiveTenant(class *models.Class, tenant string) string {
+	if class != nil && !MultiTenancyEnabled(class) {
+		return ""
+	}
+	return tenant
+}
+
 func AutoTenantCreationEnabled(class *models.Class) bool {
 	if class == nil {
 		return false

@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
@@ -1113,5 +1114,126 @@ func TestFindObjectForLooksUpClasslessBeaconsInPropertyTargets(t *testing.T) {
 			}
 			repo.AssertExpectations(t)
 		})
+	}
+}
+
+func TestRefTargetScope(t *testing.T) {
+	source := &models.Class{Class: "Source", Properties: []*models.Property{
+		{Name: "hasTarget", DataType: []string{"Plain", "Tenanted"}},
+	}}
+	classes := map[string]*models.Class{
+		"Plain":    {Class: "Plain", MultiTenancyConfig: &models.MultiTenancyConfig{}},
+		"Tenanted": {Class: "Tenanted", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
+	}
+	readClass := func(name string) *models.Class { return classes[name] }
+
+	tests := []struct {
+		name        string
+		targetClass string
+		tenant      string
+		wantClasses []string
+		wantTenant  string
+	}{
+		{name: "single-tenant target drops the tenant", targetClass: "Plain", tenant: "t1", wantClasses: []string{"Plain"}, wantTenant: ""},
+		{name: "multi-tenant target keeps the tenant", targetClass: "Tenanted", tenant: "t1", wantClasses: []string{"Tenanted"}, wantTenant: "t1"},
+		{name: "unknown target keeps the tenant", targetClass: "Missing", tenant: "t1", wantClasses: []string{"Missing"}, wantTenant: "t1"},
+		{name: "no tenant", targetClass: "Tenanted", wantClasses: []string{"Tenanted"}, wantTenant: ""},
+		{name: "classless beacon covers every property target across tenants", tenant: "t1", wantClasses: []string{"Plain", "Tenanted"}, wantTenant: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			classes, tenant, err := refTargetScope(source, "hasTarget", tt.targetClass, tt.tenant, readClass)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantClasses, classes)
+			assert.Equal(t, tt.wantTenant, tenant)
+		})
+	}
+}
+
+// A multi-tenant object may reference an object in a single-tenant collection,
+// which is read, and so authorized, without the tenant.
+func TestReferenceTargetAuthorizationTenantScope(t *testing.T) {
+	const tenant = "t1"
+	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	refID := strfmt.UUID("a0b1c2d3-1e0d-42ae-bd52-ee09cb5f31cc")
+	principal := &models.Principal{Username: "writer"}
+	denied := errors.New("denied")
+	classes := []*models.Class{
+		{
+			Class: "Source", VectorIndexConfig: hnsw.UserConfig{}, Vectorizer: config.VectorizerModuleNone,
+			MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+			Properties:         []*models.Property{{Name: "hasTarget", DataType: []string{"Plain", "Tenanted", "Missing"}}},
+		},
+		{
+			Class: "Plain", VectorIndexConfig: hnsw.UserConfig{}, Vectorizer: config.VectorizerModuleNone,
+			MultiTenancyConfig: &models.MultiTenancyConfig{},
+		},
+		{
+			Class: "Tenanted", VectorIndexConfig: hnsw.UserConfig{}, Vectorizer: config.VectorizerModuleNone,
+			MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+		},
+	}
+	beacon := func(class string) strfmt.URI {
+		return strfmt.URI("weaviate://localhost/" + class + "/" + string(refID))
+	}
+
+	ops := []struct {
+		name    string
+		arrange func(*fakeObjectFinder)
+		call    func(m *Manager, target string) *Error
+	}{
+		{
+			name: "add reference",
+			call: func(m *Manager, target string) *Error {
+				return m.AddObjectReference(context.Background(), principal, &AddReferenceInput{
+					Class: "Source", ID: id, Property: "hasTarget", Ref: models.SingleRef{Beacon: beacon(target)},
+				}, nil, tenant)
+			},
+		},
+		{
+			name: "replace references",
+			arrange: func(repo *fakeObjectFinder) {
+				repo.On("Object", "Source", id, mock.Anything, mock.Anything, tenant).
+					Return(&search.Result{ID: id, ClassName: "Source", Tenant: tenant}, nil).Once()
+			},
+			call: func(m *Manager, target string) *Error {
+				return m.UpdateObjectReferences(context.Background(), principal, &PutReferenceInput{
+					Class: "Source", ID: id, Property: "hasTarget", Refs: models.MultipleRef{{Beacon: beacon(target)}},
+				}, nil, tenant)
+			},
+		},
+	}
+	targets := []struct {
+		name          string
+		class         string
+		wantResources []string
+	}{
+		{name: "single-tenant target", class: "Plain", wantResources: authorization.ShardsData("Plain", "")},
+		{name: "multi-tenant target", class: "Tenanted", wantResources: authorization.ShardsData("Tenanted", tenant)},
+		{name: "unknown target", class: "Missing", wantResources: authorization.ShardsData("Missing", tenant)},
+	}
+	for _, op := range ops {
+		for _, target := range targets {
+			t.Run(op.name+"/"+target.name, func(t *testing.T) {
+				m, _, repo, _, authz := newNSManagers(t, classes, false)
+				if op.arrange != nil {
+					op.arrange(repo)
+				}
+				// the source UPDATE passes; the target READ is the check under test
+				authz.SetErrAfter(1, denied)
+
+				err := op.call(m, target.class)
+				require.NotNil(t, err)
+				require.ErrorIs(t, err, denied)
+
+				calls := authz.Calls()
+				require.Len(t, calls, 2)
+				assert.Equal(t, authorization.UPDATE, calls[0].Verb)
+				assert.Equal(t, authorization.ShardsData("Source", tenant), calls[0].Resources)
+				assert.Equal(t, authorization.READ, calls[1].Verb)
+				assert.Equal(t, target.wantResources, calls[1].Resources)
+				repo.AssertExpectations(t)
+			})
+		}
 	}
 }
