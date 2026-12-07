@@ -327,6 +327,14 @@ type PersistentConfig struct {
 	// them from POSTINGEDGE_DUMP_INSERTS_PERCENT and POSTINGEDGE_DUMP_SECONDS.
 	DumpInsertsPercent float64
 	DumpSeconds        int
+	// QuerySources, when positive, is the most members of a loaded posting
+	// whose edges the search of a query follows: those of the best estimates
+	// within the source margin (querySources, postingSearch.sourceLimit).
+	// 0, the default, is no limit, as before it was a setting; a negative
+	// number is refused. The server sets it from POSTINGEDGE_QUERY_SOURCES.
+	// It changes no list and nothing on disk: an index opened again without
+	// it searches as it did before it was set.
+	QuerySources int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -515,6 +523,8 @@ func (c *PersistentConfig) validate() error {
 	case c.DumpSeconds < 0:
 		return errors.Errorf("dumpSeconds must not be negative (0 is the default, %d), got %d", DefaultDumpSeconds,
 			c.DumpSeconds)
+	case c.QuerySources < 0:
+		return errors.Errorf("querySources must not be negative (0 is no limit, the default), got %d", c.QuerySources)
 	}
 	// The public config refuses every other distance where a class is
 	// parsed. This is for whoever gets here another way.
@@ -546,6 +556,10 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.insertSources == 0 {
 		c.insertSources = DefaultInsertSources
+	}
+	if c.querySources == 0 {
+		// The node's setting, unless a test set its own.
+		c.querySources = c.QuerySources
 	}
 	if c.dumpShare == 0 {
 		c.dumpShare = DefaultDumpShare

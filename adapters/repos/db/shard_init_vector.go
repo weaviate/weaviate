@@ -421,6 +421,9 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			// log what it does.
 			DumpInsertsPercent: s.index.Config.PostingEdgeDumpInsertsPercent,
 			DumpSeconds:        s.index.Config.PostingEdgeDumpSeconds,
+			// The limit of sources of the queries, none unless the node sets
+			// one (POSTINGEDGE_QUERY_SOURCES).
+			QuerySources: s.index.Config.PostingEdgeQuerySources,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

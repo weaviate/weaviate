@@ -583,6 +583,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		PostingEdgeHealWorkers:        appState.ServerConfig.Config.PostingEdgeHealWorkers,
 		PostingEdgeDumpInsertsPercent: appState.ServerConfig.Config.PostingEdgeDumpInsertsPercent,
 		PostingEdgeDumpSeconds:        appState.ServerConfig.Config.PostingEdgeDumpSeconds,
+		PostingEdgeQuerySources:       appState.ServerConfig.Config.PostingEdgeQuerySources,
 		BM25FilterTombMergeGateRatio:  appState.ServerConfig.Config.BM25FilterTombMergeGateRatio,
 		QueryAdmissionBudget:          appState.ServerConfig.Config.QueryAdmissionBudget,
 		QueryAdmissionMaxQueue:        appState.ServerConfig.Config.QueryAdmissionMaxQueue,

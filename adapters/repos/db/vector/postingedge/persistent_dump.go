@@ -217,7 +217,8 @@ func (p *Persistent) mode() string {
 // vectors inserted since the last dump and the seconds since it, the one that
 // comes first: PersistentConfig.DumpInsertsPercent and DumpSeconds; seconds
 // -1 for a rule that dumps only at close); its efConstruction; and the most
-// members of a loaded posting whose edges the search of an insert follows.
+// members of a loaded posting whose edges the search of an insert and that of
+// a query follow (query sources 0: no limit).
 func (p *Persistent) logModeOn() {
 	seconds := -1.0
 	if p.cfg.dumpEvery > 0 {
@@ -238,8 +239,9 @@ func (p *Persistent) logModeOn() {
 		"seconds":         seconds,
 		"ef_construction": p.uc.EFConstruction,
 		"insert_sources":  p.cfg.insertSources,
+		"query_sources":   max(p.cfg.querySources, 0),
 		"block_heal":      p.cfg.blockHeal != nil,
 	}).Infof("the posting-edge index opened in mode %s (log of its lists with checkpoints: %t, dumps its lists "+
-		"to its rows: %t), efConstruction %d, insert sources %d", mode, logs, dumps, p.uc.EFConstruction,
-		p.cfg.insertSources)
+		"to its rows: %t), efConstruction %d, insert sources %d, query sources %d (0: no limit)", mode, logs, dumps,
+		p.uc.EFConstruction, p.cfg.insertSources, max(p.cfg.querySources, 0))
 }

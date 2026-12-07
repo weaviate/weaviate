@@ -65,6 +65,12 @@ const (
 	DefaultPostingEdgeDumpInsertsPercent = 5.0
 	DefaultPostingEdgeDumpSeconds        = 60
 
+	// POSTINGEDGE_QUERY_SOURCES: the most members of a loaded posting whose
+	// edges the search of a query of a posting-edge index follows. 0, the
+	// default, is no limit; a negative number or one that is not an integer
+	// is refused, and the server does not start.
+	DefaultPostingEdgeQuerySources = 0
+
 	DefaultRuntimeOverridesLoadInterval = 2 * time.Minute
 
 	DefaultDistributedTasksSchedulerTickInterval = time.Minute
@@ -739,6 +745,14 @@ func FromEnv(config *Config) error {
 			return nil
 		},
 		func(val float64) { config.PostingEdgeDumpInsertsPercent = val },
+	); err != nil {
+		return err
+	}
+
+	if err := parseNonNegativeInt(
+		"POSTINGEDGE_QUERY_SOURCES",
+		func(val int) { config.PostingEdgeQuerySources = val },
+		DefaultPostingEdgeQuerySources,
 	); err != nil {
 		return err
 	}

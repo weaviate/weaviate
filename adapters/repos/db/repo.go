@@ -532,9 +532,15 @@ type Config struct {
 	// them in the background: the two change nothing.
 	PostingEdgeDumpInsertsPercent float64
 	PostingEdgeDumpSeconds        int
-	HNSWGeoIndexEF                int
-	VisitedListPoolMaxSize        int
-	BM25FilterTombMergeGateRatio  *configRuntime.DynamicValue[float64]
+	// PostingEdgeQuerySources is the most members of a loaded posting whose
+	// edges the search of a query of a posting-edge index follows
+	// (postingedge.PersistentConfig.QuerySources). The server sets it from
+	// POSTINGEDGE_QUERY_SOURCES; 0, the default, is no limit.
+	PostingEdgeQuerySources int
+
+	HNSWGeoIndexEF               int
+	VisitedListPoolMaxSize       int
+	BM25FilterTombMergeGateRatio *configRuntime.DynamicValue[float64]
 
 	TenantActivityReadLogLevel  *configRuntime.DynamicValue[string]
 	TenantActivityWriteLogLevel *configRuntime.DynamicValue[string]

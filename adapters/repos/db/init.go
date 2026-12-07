@@ -194,6 +194,7 @@ func (db *DB) init(ctx context.Context) error {
 			PostingEdgeHealWorkers:        db.config.PostingEdgeHealWorkers,
 			PostingEdgeDumpInsertsPercent: db.config.PostingEdgeDumpInsertsPercent,
 			PostingEdgeDumpSeconds:        db.config.PostingEdgeDumpSeconds,
+			PostingEdgeQuerySources:       db.config.PostingEdgeQuerySources,
 			HNSWAcornFilterRatio:          db.config.HNSWAcornFilterRatio,
 			BM25FilterTombMergeGateRatio:  db.config.BM25FilterTombMergeGateRatio,
 			HNSWGeoIndexEF:                db.config.HNSWGeoIndexEF,
