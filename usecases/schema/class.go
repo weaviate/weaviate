@@ -220,7 +220,7 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
 		// A namespaced class has one shard, and InitState puts its replicas on
-		// the nodes namespaceCandidates returned.
+		// the first factor nodes namespaceCandidates returned.
 		shardingCfg.DesiredCount = 1
 		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
 		shardingCfg.ActualCount = shardingCfg.DesiredCount
@@ -280,9 +280,9 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the first factor HomeNodes entries that are storage
-// candidates, or every storage candidate on NS-disabled clusters. It warns when it
-// skips one of the first factor entries, and refuses when fewer than factor remain.
+// namespaceCandidates returns every home node that is a storage candidate, in
+// storage-candidate order, or every storage candidate with namespaces disabled.
+// It refuses when fewer than factor home nodes are storage candidates.
 func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
@@ -304,22 +304,15 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
 	}
-	missing := got.MissingHomeNodes(h.membership.StorageCandidates())
-	present := slices.DeleteFunc(slices.Clone(got.HomeNodes), func(node string) bool {
-		return slices.Contains(missing, node)
-	})
-	if int64(len(present)) < factor {
+	candidates := h.membership.StorageCandidates()
+	placed := got.PlacementNodes(candidates)
+	if int64(len(placed)) < factor {
+		missing := got.MissingHomeNodes(candidates)
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
 			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
 				"replication factor %d; placement resumes when the others rejoin, or an administrator must "+
 				"replace them in its home_nodes",
-			len(present), len(got.HomeNodes), factor))
-	}
-	placed := present[:factor]
-	if !slices.Equal(placed, got.HomeNodes[:factor]) {
-		logger.WithField("home_nodes", missing).Warnf(
-			"placing shards on the other home nodes: %d home node(s) of the namespace are not storage candidates",
-			len(missing))
+			len(placed), len(got.HomeNodes), factor))
 	}
 	return placed, nil
 }

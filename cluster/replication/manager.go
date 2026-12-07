@@ -714,7 +714,7 @@ func (m *Manager) scalePlanNamespace(class string) (*cmd.Namespace, error) {
 }
 
 // adjustReplicas sets shard's replicas to factor. For a class in ns, a raise
-// adds the first home nodes that are storage candidates, so a raise past the
+// adds only home nodes, in storage-candidate order, so a raise past the
 // home-node count is a bad request. A shrink needs no home node.
 func (m *Manager) adjustReplicas(shard *sharding.Physical, factor int, ns *cmd.Namespace) error {
 	storageCandidates := m.nodeSelector.StorageCandidates()
@@ -727,7 +727,7 @@ func (m *Manager) adjustReplicas(shard *sharding.Physical, factor int, ns *cmd.N
 			"request at most %d, or an administrator must add home nodes", schema.ErrBadRequest, factor, shard.Name, homeNodes, ns.Name, homeNodes)
 	}
 	pool := slices.Clone(shard.BelongsToNodes)
-	for _, n := range ns.PlacementNodes(storageCandidates, len(ns.HomeNodes)) {
+	for _, n := range ns.PlacementNodes(storageCandidates) {
 		if !slices.Contains(pool, n) {
 			pool = append(pool, n)
 		}
@@ -742,7 +742,7 @@ func (m *Manager) adjustReplicas(shard *sharding.Physical, factor int, ns *cmd.N
 
 // homeNodesFirst orders replicas for a shrink, which keeps the first ones. Home
 // nodes of ns that are storage candidates lead, then other storage candidates,
-// its other home nodes and the rest. Home nodes keep HomeNodes order.
+// its other home nodes and the rest. Each group keeps the order of replicas.
 func homeNodesFirst(ns cmd.Namespace, replicas, storageCandidates []string) []string {
 	var live []string
 	for _, node := range replicas {
@@ -751,7 +751,7 @@ func homeNodesFirst(ns cmd.Namespace, replicas, storageCandidates []string) []st
 		}
 	}
 	ordered := make([]string, 0, len(replicas))
-	for _, node := range slices.Concat(ns.PlacementNodes(live, len(replicas)), live, ns.PlacementNodes(replicas, len(replicas)), replicas) {
+	for _, node := range slices.Concat(ns.PlacementNodes(live), live, ns.PlacementNodes(replicas), replicas) {
 		if !slices.Contains(ordered, node) {
 			ordered = append(ordered, node)
 		}
