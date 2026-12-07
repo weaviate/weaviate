@@ -346,6 +346,9 @@ func (c *PersistentConfig) validate() error {
 	return nil
 }
 
+// maxFileName is how long a file system lets a name be.
+const maxFileName = 255
+
 // Open opens the index of the given id under the root path, with its buckets
 // in the given store: the one that was there, or an empty one.
 func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persistent, err error) {
@@ -357,6 +360,15 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	}
 	if store == nil {
 		return nil, errors.New("invalid config: store cannot be nil")
+	}
+	// Before anything is created: with an id too long the index would make
+	// some of its directories and buckets and not others.
+	for _, name := range helpers.PostingEdgeNames(cfg.ID) {
+		if len(name) > maxFileName {
+			return nil, errors.Errorf("invalid config: the id of the index, of %d characters, is too long: "+
+				"%q, which the index names by it, would have %d, and a file system takes %d",
+				len(cfg.ID), name, len(name), maxFileName)
+		}
 	}
 	noCodes := uc.RQ.CacheMode == ent.CacheModeNone
 	if noCodes && cfg.listEdges {

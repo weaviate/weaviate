@@ -236,7 +236,7 @@ func TestVectorIndexArtifactNamesForID(t *testing.T) {
 				"hfresh_postings_vectors_title", "hfresh_shared_vectors_title", "vectors_compressed_title_centroids",
 				"postingedge_postings_vectors_title", "postingedge_map_vectors_title", "postingedge_routing_vectors_title",
 				"postingedge_edgedists_vectors_title", "postingedge_deleted_vectors_title", "postingedge_staging_vectors_title",
-				"postingedge_pending_vectors_title", "vectors_compressed_postingedge_centroids_vectors_title",
+				"postingedge_pending_vectors_title", "vectors_compressed_title_pe_graph",
 			},
 			dirs: []string{
 				"vectors_title.hnsw.commitlog.d", "vectors_title.hnsw.snapshot.d", "vectors_title.hfresh.d",
