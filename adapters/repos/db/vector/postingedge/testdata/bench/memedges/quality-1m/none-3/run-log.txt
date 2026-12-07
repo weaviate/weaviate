@@ -1,0 +1,8 @@
+built 2026-12-07 08:10:13 from /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step1base
+00534c77e5 postingedge: what names a checkpoint of the lists is on disk before the one before it is removed
+== 2026-12-07 15:26:53 q-db-none-3: arm control, grow and measure in one process, n=0, profiles 1, cold 0
+time 17774, test 17779 (grow)
+== 2026-12-07 15:34:51 q-db-none-3 grow exit 0
+--- PASS: TestHeal1MGrow (477.81s)
+PASS
+index: 6.68 GB

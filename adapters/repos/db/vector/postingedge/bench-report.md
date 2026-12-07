@@ -6312,6 +6312,63 @@ Datos: `pe-work/scratch/servercmp/cmp-*/steps.log`.
 
 **Calculo unos 7 minutos por corrida, unos 65 en total.** Salen cuando acabe de subir el recorte de los tests del `ef`, que compila. Las horas las da el `run.log` de cada una.
 
+### La sesión sólo de calidad en dbpedia 1M: resultado (escrito a las 15:51)
+
+**Con la regla tal como está escrita, no vale ninguno de los dos límites.** El de 32 queda fuera en una de las cinco cifras y el de 64 en dos. No toco el M de construir, ni en la candidata ni en la rama de Rodrigo: lo digo antes, como manda la regla, y decide el usuario.
+
+**Las nueve corridas** (de 14:41:49 a 15:48:33, en el orden pre-registrado; las nueve pasan, sin respuestas fantasma). Son 1 000 consultas con k = 10: un paso de recall de 0.0001 es una respuesta de 10 000.
+
+| corrida | brazo | recall a ef 20 | a ef 40 | a ef 160 | cargas a 0.95 (ef) | cargas a 0.99 (ef) |
+|---|---|---|---|---|---|---|
+| `q-db-none-1` | sin límite | 0.9501 | 0.9696 | 0.9893 | 18.56 (20) | 75.87 (175) |
+| `q-db-64-1` | 64 | 0.9462 | 0.9669 | 0.9884 | 19.51 (22) | 79.68 (188) |
+| `q-db-32-1` | 32 | 0.9511 | 0.9714 | 0.9889 | 17.65 (19) | 78.11 (184) |
+| `q-db-none-2` | sin límite | 0.9478 | 0.9720 | 0.9891 | 19.44 (22) | 81.42 (194) |
+| `q-db-64-2` | 64 | 0.9506 | 0.9701 | 0.9893 | 18.27 (20) | 76.49 (179) |
+| `q-db-32-2` | 32 | 0.9464 | 0.9693 | 0.9883 | 19.49 (22) | 77.77 (184) |
+| `q-db-none-3` | sin límite | 0.9474 | 0.9693 | 0.9892 | 18.71 (21) | 74.59 (171) |
+| `q-db-64-3` | 64 | 0.9459 | 0.9676 | 0.9879 | 20.19 (24) | 81.33 (195) |
+| `q-db-32-3` | 32 | 0.9476 | 0.9689 | 0.9891 | 19.41 (22) | 75.52 (175) |
+
+**Por brazo, la media y el recorrido** (en negrita, las medias fuera del recorrido del brazo sin límite):
+
+| | sin límite | 64 | 32 |
+|---|---|---|---|
+| recall a ef 20 | 0.9484 (0.9474 a 0.9501) | 0.9476 (0.9459 a 0.9506) | 0.9484 (0.9464 a 0.9511) |
+| recall a ef 40 | 0.9703 (0.9693 a 0.9720) | **0.9682** (0.9669 a 0.9701) | 0.9699 (0.9689 a 0.9714) |
+| recall a ef 160 | 0.9892 (0.9891 a 0.9893) | **0.9885** (0.9879 a 0.9893) | **0.9888** (0.9883 a 0.9891) |
+| cargas a 0.95 | 18.90 (18.56 a 19.44) | 19.32 (18.27 a 20.19) | 18.85 (17.65 a 19.49) |
+| cargas a 0.99 | 77.29 (74.59 a 81.42) | 79.17 (76.49 a 81.33) | 77.13 (75.52 a 78.11) |
+
+**La regla:**
+
+| límite | dentro | fuera | |
+|---|---|---|---|
+| 64 | recall a ef 20, cargas a 0.95 y a 0.99 | recall a ef 40, por 0.0011 bajo el mínimo del brazo sin límite; recall a ef 160, por 0.0006 | **no vale** (3 de 5) |
+| 32 | recall a ef 20 y a ef 40, cargas a 0.95 y a 0.99 | recall a ef 160, por 0.0003 bajo el mínimo | **no vale** (4 de 5) |
+
+**Lo que hay que saber para leerlo** (*mío*):
+
+- **A ef 160 el recorrido del brazo sin límite mide 0.0002:** sus tres tiradas caben en dos respuestas de 10 000. Las seis tiradas con límite se reparten en 0.0014 (de 0.9879 a 0.9893), y cinco de las seis quedan en el mínimo del brazo sin límite o por debajo. O un límite cuesta algo de recall con ef alto (−0.0004 con 32 y −0.0007 con 64, en las medias), o las tres tiradas sin límite salieron juntas por sorteo. Tres tiradas no separan las dos lecturas.
+- **El de 32 queda más cerca del brazo sin límite que el de 64 en las cinco medias.** Un límite de 64 deja pasar todo lo que deja el de 32 y más: no tengo un mecanismo por el que construir con 64 dé peor que con 32, y lo leo como sorteo. Tres tiradas no ordenan los dos límites en dbpedia 1M.
+- **En las cargas no se ve coste.** Las medias del de 32 quedan un 0.3 % y un 0.2 % por debajo de las del brazo sin límite (a 0.95 y a 0.99), y las del de 64, un 2.2 % y un 2.4 % por encima, las cuatro dentro del recorrido.
+- **La corrida de referencia de esta mañana** (`step1-db-base`, 64 fuentes, fuera de la sesión y sin contar en la media): 0.9493, 0.9684 y 0.9876 de recall, 18.85 cargas a 0.95 y 85.05 a 0.99. Queda por debajo de las nueve en recall a ef 160 (la peor, 0.9879) y por encima de las nueve en cargas a 0.99 (la peor, 81.42). Una tirada suelta de 64 cae, pues, fuera de lo que dieron tres del mismo brazo.
+
+**Lo que no vale de estas corridas: sus tiempos.** La Mac no estaba quieta y no los doy. Mientras corrieron no se compiló nada.
+
+**Lo que esta sesión no mide, y hace falta para decidir** (de las corridas de 10M en wiki-dpr del día 6, que **no son comparables** con éstas: otro conjunto, otro tamaño y una tirada por brazo):
+
+- **Lo que da un límite en la carga:** el de 64 dio un 37.9 % más de inserts por segundo que construir sin límite (`t10-g` frente a `t10-e`, las dos sin a)), y el de 32, un 31.5 % más que el de 64 (`t10-h` frente a `t10-i`, las dos con a)).
+- **Lo que costó el de 32 en calidad a 10M:** 75.21 cargas a 0.99 frente a 65.75 con 64 (+14.4 %), y de 0.0001 a 0.0027 por debajo de la peor de las cinco tiradas de aquel día de ef 20 a ef 40, donde el de 64 quedó dentro. Ahí está el motivo del 64, y dbpedia 1M no lo ve.
+
+**Lo que propongo** (*mío*; no hago nada de esto sin la palabra del usuario):
+
+1. **Dejar 64, que es no tocar nada.** Por la regla no vale, pero lo que le mide esta sesión frente a no tener límite es de −0.0007 a −0.0021 de recall en las medias y nada en las cargas que salga del recorrido; quitar el límite cuesta la carga de arriba; y lo que separa al 64 del 32 se vio a 10M, no aquí.
+2. **Si se quiere cerrar por la regla:** tres tiradas más de cada brazo, pre-registradas, con la misma regla sobre las seis. Son otros 65 minutos sin la Mac quieta. Lo que puede cambiar es el recorrido del brazo sin límite a ef 160, que hoy es de dos respuestas de 10 000.
+3. **Si lo que se quiere decidir es 32 contra 64:** la misma sesión en wiki-dpr 1M, que es el conjunto donde se vio la diferencia a 10M. No sé si a 1M se ve.
+
+**Datos:** `testdata/bench/memedges/quality-1m/`, con `run-one.sh` y `read.py`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

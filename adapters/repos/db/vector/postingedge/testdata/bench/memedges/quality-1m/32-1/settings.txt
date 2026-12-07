@@ -1,0 +1,12 @@
+label q-db-32-1
+arm control (no PE_HEAL)
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-step1base.test
+tree /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/step1base
+extra PE_EFC=96 PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1 PE_INSERT_SOURCES=32
+cold 0
+blockprofilerate 100000
+mutexprofilefraction 10
+iostat disk disk0
+index /Volumes/v40bench/memedges/mem-q-db-32-1
+sample 1500 20
