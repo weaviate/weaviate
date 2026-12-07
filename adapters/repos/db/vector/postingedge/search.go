@@ -191,11 +191,28 @@ func (ix *Index) SearchByVector(ctx context.Context, vector []float32, k int,
 	return ix.searchParams(ctx, vector, k, allow, params, nil)
 }
 
-// searchParams is the search of a request, with the parameters it gives.
+// searchParams is the search of a request, with the parameters it gives: of
+// them the index reads the ef alone (searchEF).
 func (ix *Index) searchParams(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
-	_ *searchparams.VectorIndexParams, stats *SearchStats,
+	params *searchparams.VectorIndexParams, stats *SearchStats,
 ) ([]uint64, []float32, error) {
-	return ix.searchFrom(ctx, vector, k, allow, nil, stats)
+	return ix.searchFromEF(ctx, vector, k, allow, nil, params.EFOrZero(), stats)
+}
+
+// searchEF is the ef of a search for k results: the one asked for, when it is
+// positive, else the one of the index, and never under k. It reads a request's
+// ef as HNSW does (hnsw.searchTimeEF): 0 and any negative value leave the ef
+// of the index, and whatever bounds a request's ef is checked by the API,
+// which caps it at HNSW_MAX_SEARCH_EF before it reaches any index.
+//
+// Everything a search derives from its ef derives from this one: the stop
+// threshold, whether the pool the rescore draws from doubles as the stop
+// heap, and the limit of loads (searchLoadLimit).
+func (ix *Index) searchEF(k, asked int) int {
+	if asked > 0 {
+		return max(asked, k)
+	}
+	return max(int(ix.ef.Load()), k)
 }
 
 // SearchByVectorWithStats is SearchByVector that also reports the work the
@@ -222,6 +239,14 @@ func (ix *Index) search(ctx context.Context, vector []float32, k int, allow help
 func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
 	entryIDs []uint64, stats *SearchStats,
 ) ([]uint64, []float32, error) {
+	return ix.searchFromEF(ctx, vector, k, allow, entryIDs, 0, stats)
+}
+
+// searchFromEF is searchFrom with the ef a request asks for, 0 for the one
+// of the index (searchEF).
+func (ix *Index) searchFromEF(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
+	entryIDs []uint64, askedEF int, stats *SearchStats,
+) ([]uint64, []float32, error) {
 	st := ix.state.Load()
 	if st == nil {
 		return nil, nil, ErrNotBuilt
@@ -243,7 +268,7 @@ func (ix *Index) searchFrom(ctx context.Context, vector []float32, k int, allow 
 	}
 
 	query := ix.normalized(vector)
-	ef := max(int(ix.ef.Load()), k)
+	ef := ix.searchEF(k, askedEF)
 	rescoreLimit := ix.rescoreLimitFor(k)
 	entries := int(ix.entryPostings.Load())
 	batch := int(ix.loadBatch.Load())

@@ -1285,9 +1285,11 @@ func (p *Persistent) SearchByVector(ctx context.Context, vector []float32, k int
 
 // search is SearchByVector, with the stats of the search of the index when
 // they are asked for: a search of the vectors kept aside leaves them as they
-// are.
+// are. Of the parameters of the request the index reads the ef alone
+// (Index.searchEF); the search of the vectors kept aside is exact and has
+// none.
 func (p *Persistent) search(ctx context.Context, vector []float32, k int, allow helpers.AllowList,
-	_ *searchparams.VectorIndexParams, stats *diskSearchStats,
+	params *searchparams.VectorIndexParams, stats *diskSearchStats,
 ) ([]uint64, []float32, error) {
 	// A filter that is dropped would return what the filter leaves out, and
 	// nothing above the index checks.
@@ -1308,7 +1310,9 @@ func (p *Persistent) search(ctx context.Context, vector []float32, k int, allow 
 		return nil, nil, nil
 	}
 	if p.g != nil {
-		ids, dists, err := p.g.searcher().run(ctx, vector, k, nil, stats)
+		search := p.g.searcher()
+		search.ef = params.EFOrZero()
+		ids, dists, err := search.run(ctx, vector, k, nil, stats)
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}

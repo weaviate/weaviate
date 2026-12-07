@@ -490,8 +490,8 @@ type fetchedSearch struct {
 	// The buffers of the posting are reused by the next round.
 	loaded func(p uint32, dp *diskPosting)
 	// ef, when positive, is the ef of this search in place of the one of the
-	// index: the search of an insert for its edges has its own
-	// (efConstruction), next to the queries.
+	// index (Index.searchEF): the search of an insert for its edges has its
+	// own (efConstruction), and a query the one its request asks for.
 	ef int
 	// live, when set, tells whether a posting the centroid graph returned is
 	// one of the index, and gone is told how many were not: an index that
@@ -518,10 +518,7 @@ func (f *fetchedSearch) run(ctx context.Context, vector []float32, k int, entryI
 		return nil, nil, errors.Wrap(err, "query")
 	}
 	query := ix.normalized(vector)
-	ef := max(int(ix.ef.Load()), k)
-	if f.ef > 0 {
-		ef = max(f.ef, k)
-	}
+	ef := ix.searchEF(k, f.ef)
 	rescoreLimit := ix.rescoreLimitFor(k)
 	entries := int(ix.entryPostings.Load())
 	batch := int(ix.loadBatch.Load())
