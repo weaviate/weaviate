@@ -727,7 +727,7 @@ func (m *Manager) adjustReplicas(shard *sharding.Physical, factor int, ns *cmd.N
 			"request at most %d, or an administrator must add home nodes", schema.ErrBadRequest, factor, shard.Name, homeNodes, ns.Name, homeNodes)
 	}
 	pool := slices.Clone(shard.BelongsToNodes)
-	for _, n := range ns.PlacementNodes(storageCandidates, len(ns.HomeNodes)) {
+	for _, n := range ns.PlacementNodes(storageCandidates) {
 		if !slices.Contains(pool, n) {
 			pool = append(pool, n)
 		}
@@ -751,7 +751,7 @@ func homeNodesFirst(ns cmd.Namespace, replicas, storageCandidates []string) []st
 		}
 	}
 	ordered := make([]string, 0, len(replicas))
-	for _, node := range slices.Concat(ns.PlacementNodes(live, len(replicas)), live, ns.PlacementNodes(replicas, len(replicas)), replicas) {
+	for _, node := range slices.Concat(ns.PlacementNodes(live), live, ns.PlacementNodes(replicas), replicas) {
 		if !slices.Contains(ordered, node) {
 			ordered = append(ordered, node)
 		}

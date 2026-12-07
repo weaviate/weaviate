@@ -21,17 +21,15 @@ func TestNamespace_PlacementNodes(t *testing.T) {
 	tests := []struct {
 		name      string
 		available []string
-		factor    int
 		want      []string
 	}{
-		{name: "the order of available, cut to the factor", available: []string{"n3", "n2", "n1"}, factor: 2, want: []string{"n3", "n2"}},
-		{name: "a foreign entry is dropped and the list is not padded", available: []string{"n3", "n4"}, factor: 2, want: []string{"n3"}},
-		{name: "no home node available", available: []string{"n4"}, factor: 2},
+		{name: "the order of available", available: []string{"n3", "n2", "n1"}, want: []string{"n3", "n2", "n1"}},
+		{name: "a foreign entry is dropped and the list is not padded", available: []string{"n3", "n4"}, want: []string{"n3"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ns := Namespace{Name: "alpha", HomeNodes: []string{"n1", "n2", "n3"}}
-			assert.Equal(t, tt.want, ns.PlacementNodes(tt.available, tt.factor))
+			assert.Equal(t, tt.want, ns.PlacementNodes(tt.available))
 		})
 	}
 }

@@ -282,7 +282,7 @@ func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("namespace %q not found", namespace)
 	}
-	return ns.PlacementNodes(storageCandidates, len(ns.HomeNodes)), nil
+	return ns.PlacementNodes(storageCandidates), nil
 }
 
 func (s *Raft) Stats() map[string]any {

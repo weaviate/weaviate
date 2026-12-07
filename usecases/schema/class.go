@@ -305,7 +305,7 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 		return nil, err
 	}
 	candidates := h.membership.StorageCandidates()
-	placed := got.PlacementNodes(candidates, len(got.HomeNodes))
+	placed := got.PlacementNodes(candidates)
 	if int64(len(placed)) < factor {
 		missing := got.MissingHomeNodes(candidates)
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(

@@ -505,7 +505,7 @@ func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandi
 		return fmt.Errorf("%w: %s: %w", ErrSchema, req.Type, ErrClassNotFound)
 	}
 	candidates := storageCandidates()
-	nodes := ns.PlacementNodes(candidates, len(ns.HomeNodes))
+	nodes := ns.PlacementNodes(candidates)
 
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT {
 		atr := &command.AddTenantsRequest{}
