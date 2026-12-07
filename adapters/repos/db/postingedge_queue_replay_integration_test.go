@@ -43,11 +43,13 @@ import (
 // vectors that came in the same parts of the chunk as the ones given again
 // were never indexed, and nothing said so but a log line.
 func TestPostingEdge_QueueGoesOnAfterAReplay(t *testing.T) {
+	// The objects given again, base to base+replayed, are past the base and
+	// among the first ones: the index holds them in its postings.
 	const (
 		dims     = 64
-		base     = 1000
-		first    = 1200
-		total    = 1600
+		base     = 400
+		first    = 520
+		total    = 700
 		replayed = 100
 		k        = 10
 	)

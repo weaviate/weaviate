@@ -197,10 +197,15 @@ func TestPostingEdge_ThroughAShardWithAsyncIndexingAndNoCodesInMemory(t *testing
 }
 
 func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
+	// The sizes are small, and still take every step through what the index
+	// does past its base: the base is built, the inserts past it split
+	// postings (four times or more in each variant, counted when the sizes
+	// were set), the deleted vectors are taken out and the vectors laid out
+	// again before the restart. Under the base none of that would run.
 	const (
 		dims  = 64
-		base  = 1000
-		total = 3200
+		base  = 500
+		total = 1600
 		k     = 10
 	)
 	// Not the context of the other tests of the package, which ends after
@@ -222,7 +227,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 		return openTestDatabase(t, dir, shardState, monitoring.GetMetrics(), func(config *Config) {
 			config.EnableLazyLoadShards = boolPtr(false)
 			// The index gathers this many vectors before it builds its first
-			// postings: the default is ten times as many.
+			// postings: the default is twenty times as many.
 			config.PostingEdgeBaseSize = base
 			config.AsyncIndexingEnabled = async
 		}, nil, class)
@@ -395,7 +400,7 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string) {
 	})
 
 	t.Run("after the restart it goes on", func(t *testing.T) {
-		more := newPostingEdgeCorpus(300, dims, 3)
+		more := newPostingEdgeCorpus(100, dims, 3)
 		for i, vector := range more.vectors {
 			require.NoError(t, repo.PutObject(ctx, &models.Object{
 				Class: postingEdgeTestClass, ID: more.ids[i],
@@ -503,8 +508,8 @@ func TestPostingEdge_ClassConfig(t *testing.T) {
 func TestPostingEdge_NamedVectors(t *testing.T) {
 	const (
 		dims  = 64
-		base  = 800
-		total = 2000
+		base  = 400
+		total = 1000
 		k     = 10
 	)
 	// Not the context of the other tests of the package, which ends after
