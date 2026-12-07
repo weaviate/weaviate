@@ -37,16 +37,17 @@ const vectorRebuildBatchSize = 1000
 // candidate replays them after it. The manifest records each step, so the
 // shard's next load resolves a crash at any point.
 type vectorIndexRebuilder struct {
-	shard   *Shard
-	name    string
-	rebuild vectormanifest.Rebuild
+	shard     *Shard
+	lifecycle *vectorIndexLifecycle
+	name      string
+	rebuild   vectormanifest.Rebuild
 
 	// afterFill runs once the candidate holds every scanned vector, in tests only
 	afterFill func()
 }
 
-func newVectorIndexRebuilder(s *Shard, name string, r vectormanifest.Rebuild) *vectorIndexRebuilder {
-	return &vectorIndexRebuilder{shard: s, name: name, rebuild: r}
+func newVectorIndexRebuilder(l *vectorIndexLifecycle, name string, r vectormanifest.Rebuild) *vectorIndexRebuilder {
+	return &vectorIndexRebuilder{shard: l.shard, lifecycle: l, name: name, rebuild: r}
 }
 
 // Run builds the candidate, switches the vector to it and deletes the source.
@@ -65,7 +66,12 @@ func (r *vectorIndexRebuilder) Run(ctx context.Context) error {
 		return fmt.Errorf("rebuild vector index %q: %w", r.name, err)
 	}
 
-	source, candidateEntry, err := s.manifest.BeginRebuild(r.name, r.rebuild)
+	var source, candidateEntry vectormanifest.Entry
+	err = r.lifecycle.change(func() error {
+		var err error
+		source, candidateEntry, err = s.manifest.BeginRebuild(r.name, r.rebuild)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("rebuild vector index: %w", err)
 	}
@@ -273,7 +279,11 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 			if u, ok := current.(upgradableIndexer); ok && u.UpgradeInProgress() {
 				return nil, errors.New("the source is being compressed")
 			}
-			err := s.manifest.SwitchRebuild(r.name, r.rebuild)
+			// a snapshot copying the shard would see the source's files and
+			// a record naming the candidate; it ends sooner than the wait
+			err := r.lifecycle.tryChange(func() error {
+				return s.manifest.SwitchRebuild(r.name, r.rebuild)
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -297,11 +307,13 @@ func (r *vectorIndexRebuilder) activate(ctx context.Context, candidate VectorInd
 // retire deletes the source the switch retired, then has the manifest finish
 // the rebuild. On error the task stays, so the next load finishes it.
 func (r *vectorIndexRebuilder) retire(ctx context.Context, retired VectorIndex) error {
-	err := dropOneVectorIndex(ctx, retired)
-	if err != nil {
-		return fmt.Errorf("drop the source: %w", err)
-	}
-	return r.shard.manifest.FinishRebuild(ctx, r.name, r.rebuild)
+	return r.lifecycle.change(func() error {
+		err := dropOneVectorIndex(ctx, retired)
+		if err != nil {
+			return fmt.Errorf("drop the source: %w", err)
+		}
+		return r.shard.manifest.FinishRebuild(ctx, r.name, r.rebuild)
+	})
 }
 
 // discard undoes an attempt that did not switch, joining cause with what
@@ -321,19 +333,17 @@ func (r *vectorIndexRebuilder) discard(ctx context.Context, logger logrus.FieldL
 		errs = append(errs, fmt.Errorf("release the queue's retention: %w", err))
 	}
 
-	dropped := true
-	if candidate != nil {
-		err = dropOneVectorIndex(ctx, candidate)
-		if err != nil {
-			dropped = false
-			errs = append(errs, fmt.Errorf("drop the candidate: %w", err))
+	err = r.lifecycle.change(func() error {
+		if candidate != nil {
+			err := dropOneVectorIndex(ctx, candidate)
+			if err != nil {
+				return fmt.Errorf("drop the candidate: %w", err)
+			}
 		}
-	}
-	if dropped {
-		err = s.manifest.FinishRebuild(ctx, r.name, r.rebuild)
-		if err != nil {
-			errs = append(errs, err)
-		}
+		return s.manifest.FinishRebuild(ctx, r.name, r.rebuild)
+	})
+	if err != nil {
+		errs = append(errs, err)
 	}
 	return fmt.Errorf("rebuild vector index %q: %w", r.name, stderrors.Join(errs...))
 }

@@ -159,6 +159,7 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		RemoveBucket: s.removeBucket,
 		Logger:       index.logger.WithField("shard", s.ID()),
 	})
+	s.vectorLifecycle = newVectorIndexLifecycle(s)
 
 	if err := s.sweepChangelogDir(); err != nil {
 		return nil, fmt.Errorf("sweep changelog dir for shard %q: %w", s.ID(), err)

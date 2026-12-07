@@ -413,6 +413,8 @@ type Shard struct {
 	metadataDB *shardmeta.DB
 	// manifest owns the persisted state of the shard's vector indexes.
 	manifest *vectormanifest.Manifest
+	// vectorLifecycle changes which index the shard's vectors use.
+	vectorLifecycle *vectorIndexLifecycle
 
 	// indicates whether shard is shut down or dropped (or ongoing)
 	shut atomic.Bool
