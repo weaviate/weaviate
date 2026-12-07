@@ -136,6 +136,88 @@ func TestVectorSearchPaginationTieOrder(t *testing.T) {
 	}
 }
 
+// TestVectorSearchPaginationLargeTieGroup pages through a tie group much
+// larger than the page, so a shard has to read past limit+1 to complete it.
+func TestVectorSearchPaginationLargeTieGroup(t *testing.T) {
+	indexTypes := []struct {
+		name string
+		cfg  schemaConfig.VectorIndexConfig
+	}{
+		{name: "hnsw", cfg: enthnsw.NewDefaultUserConfig()},
+		{name: "flat", cfg: entflat.NewDefaultUserConfig()},
+		{name: "hfresh", cfg: enthfresh.NewDefaultUserConfig()},
+	}
+	shardStates := []struct {
+		name  string
+		state func() *sharding.State
+	}{
+		{name: "one shard", state: singleShardState},
+		{name: "three shards", state: multiShardState},
+	}
+	const tied, far, pageSize = 60, 5, 10
+
+	for _, it := range indexTypes {
+		for _, ss := range shardStates {
+			t.Run(it.name+"/"+ss.name, func(t *testing.T) {
+				className := "PaginationLargeTie"
+				state := ss.state()
+				repo := setupPaginationTieRepo(t, state, &models.Class{
+					Class:               className,
+					Vectorizer:          "none",
+					VectorIndexType:     it.name,
+					VectorIndexConfig:   it.cfg,
+					InvertedIndexConfig: invertedConfig(),
+				})
+				defer repo.Shutdown(context.Background())
+
+				r := rand.New(rand.NewSource(7))
+				tiedVec := []float32{1, 0, 0}
+				farVec := []float32{0, 1, 0}
+				want := map[strfmt.UUID]struct{}{}
+				for i := 0; i < tied+far; i++ {
+					var b [16]byte
+					r.Read(b[:])
+					id, err := uuid.FromBytes(b[:])
+					require.NoError(t, err)
+					vec := tiedVec
+					if i >= tied {
+						vec = farVec
+					}
+					obj := &models.Object{Class: className, ID: strfmt.UUID(id.String()), Vector: vec}
+					require.NoError(t, repo.PutObject(context.Background(), obj, vec, nil, nil, nil, 0))
+					want[obj.ID] = struct{}{}
+				}
+
+				for run := 0; run < 3; run++ {
+					seen := map[strfmt.UUID]int{}
+					for offset := 0; offset < len(want); offset += pageSize {
+						res, err := repo.VectorSearch(context.Background(), dto.GetParams{
+							ClassName:  className,
+							Pagination: &filters.Pagination{Offset: offset, Limit: pageSize},
+						}, []string{""}, []models.Vector{tiedVec})
+						require.NoError(t, err)
+						require.Len(t, res, min(pageSize, len(want)-offset), "run %d offset %d", run, offset)
+						for _, r := range res {
+							seen[r.ID]++
+						}
+					}
+					repeated, missing := 0, 0
+					for id := range want {
+						switch seen[id] {
+						case 1:
+						case 0:
+							missing++
+						default:
+							repeated++
+						}
+					}
+					require.Zerof(t, repeated+missing, "run %d: %d objects repeated and %d missing across pages", run, repeated, missing)
+				}
+			})
+		}
+	}
+}
+
 // paginationTieUUIDs returns two uuids that route to the same shard, the
 // lexicographically lower one first, and a third uuid that routes to another
 // shard when the state has more than one.

@@ -3347,15 +3347,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	eg.SetLimit(_NUMCPU*2 + 1)
 	m := &sync.Mutex{}
 
-	// one slot per shard in sorted name order, so ties merge the same way on
-	// every request
-	shardNames := slices.Sorted(slices.Values(readPlan.Shards()))
-	shardSlot := make(map[string]int, len(shardNames))
-	for slot, name := range shardNames {
-		shardSlot[name] = slot
-	}
-	shardOut := make([][]*storobj.Object, len(shardNames))
-	shardDists := make([][]float32, len(shardNames))
+	out := make([]*storobj.Object, 0, shardCap)
+	dists := make([]float32, 0, shardCap)
 	var localSearches atomic.Int64
 	var localResponses atomic.Int64
 	var remoteSearches atomic.Int64
@@ -3370,9 +3363,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 		}
 		m.Lock()
 		remoteResponses.Add(1)
-		slot := shardSlot[shardName]
-		shardOut[slot] = remoteShardObject
-		shardDists[slot] = remoteShardScores
+		out = append(out, remoteShardObject...)
+		dists = append(dists, remoteShardScores...)
 		m.Unlock()
 		return nil
 	}
@@ -3395,9 +3387,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 
 			m.Lock()
 			localResponses.Add(1)
-			slot := shardSlot[shardName]
-			shardOut[slot] = localShardResult
-			shardDists[slot] = localShardScores
+			out = append(out, localShardResult...)
+			dists = append(dists, localShardScores...)
 			m.Unlock()
 		} else {
 			return remoteSearch(shardName)
@@ -3430,13 +3421,6 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	}
 	if err := eg.Wait(); err != nil {
 		return nil, nil, err
-	}
-
-	out := make([]*storobj.Object, 0, shardCap)
-	dists := make([]float32, 0, shardCap)
-	for slot := range shardOut {
-		out = append(out, shardOut[slot]...)
-		dists = append(dists, shardDists[slot]...)
 	}
 
 	// If we are force querying all replicas, we need to run deduplication on the result.

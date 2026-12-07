@@ -249,17 +249,6 @@ func NewPqMaxPool(defaultCap int) *PqMaxPool {
 	}
 }
 
-// NewPqMaxWithIdPool pools queues built with priorityqueue.NewMaxWithId.
-func NewPqMaxWithIdPool(defaultCap int) *PqMaxPool {
-	return &PqMaxPool{
-		pool: &sync.Pool{
-			New: func() interface{} {
-				return priorityqueue.NewMaxWithId[any](defaultCap)
-			},
-		},
-	}
-}
-
 func (pqh *PqMaxPool) GetMax(capacity int) *priorityqueue.Queue[any] {
 	pq := pqh.pool.Get().(*priorityqueue.Queue[any])
 	if pq.Cap() < capacity {

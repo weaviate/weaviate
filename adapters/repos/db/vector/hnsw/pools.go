@@ -44,7 +44,7 @@ func newPools(maxConnectionsLayerZero int, initialVisitedListPoolSize int) *pool
 			},
 		},
 		pqHeuristic:       newPqMinWithIndexPool(maxConnectionsLayerZero),
-		pqResults:         common.NewPqMaxWithIdPool(maxConnectionsLayerZero),
+		pqResults:         common.NewPqMaxPool(maxConnectionsLayerZero),
 		pqCandidates:      newPqMinPool(maxConnectionsLayerZero),
 		tempVectors:       common.NewTempVectorsPool(),
 		tempVectorsUint64: common.NewTempUint64VectorsPool(),

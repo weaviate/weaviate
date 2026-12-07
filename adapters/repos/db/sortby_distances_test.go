@@ -50,7 +50,7 @@ func Test_SortBy_Distances(t *testing.T) {
 			expectedDistances: []float32{0.1, 0.3, 0.5, 0.7, 0.9},
 		},
 		{
-			testName: "identical distances - input order kept, the shard decided it",
+			testName: "identical distances - sorted by ID ascending (deterministic tie-breaker)",
 			givenObjects: []*storobj.Object{
 				{Object: models.Object{ID: strfmt.UUID("dddddddd-0000-0000-0000-000000000000")}},
 				{Object: models.Object{ID: strfmt.UUID("bbbbbbbb-0000-0000-0000-000000000000")}},
@@ -59,15 +59,15 @@ func Test_SortBy_Distances(t *testing.T) {
 			},
 			givenDistances: []float32{0.5, 0.5, 0.5, 0.5},
 			expectedOrder: []string{
-				"dddddddd-0000-0000-0000-000000000000",
+				"aaaaaaaa-0000-0000-0000-000000000000",
 				"bbbbbbbb-0000-0000-0000-000000000000",
 				"cccccccc-0000-0000-0000-000000000000",
-				"aaaaaaaa-0000-0000-0000-000000000000",
+				"dddddddd-0000-0000-0000-000000000000",
 			},
 			expectedDistances: []float32{0.5, 0.5, 0.5, 0.5},
 		},
 		{
-			testName: "mixed equal and different distances - distance first, ties keep input order",
+			testName: "mixed equal and different distances - distance first, then ID",
 			givenObjects: []*storobj.Object{
 				{Object: models.Object{ID: strfmt.UUID("cccccccc-0000-0000-0000-000000000000")}},
 				{Object: models.Object{ID: strfmt.UUID("aaaaaaaa-0000-0000-0000-000000000000")}},
@@ -78,9 +78,9 @@ func Test_SortBy_Distances(t *testing.T) {
 			givenDistances: []float32{0.3, 0.3, 0.1, 0.3, 0.5},
 			expectedOrder: []string{
 				"dddddddd-0000-0000-0000-000000000000", // 0.1 (smallest distance)
-				"cccccccc-0000-0000-0000-000000000000", // 0.3 (tie, first in input)
-				"aaaaaaaa-0000-0000-0000-000000000000", // 0.3 (tie, second in input)
-				"bbbbbbbb-0000-0000-0000-000000000000", // 0.3 (tie, third in input)
+				"aaaaaaaa-0000-0000-0000-000000000000", // 0.3 (tie, smallest ID)
+				"bbbbbbbb-0000-0000-0000-000000000000", // 0.3 (tie, second smallest ID)
+				"cccccccc-0000-0000-0000-000000000000", // 0.3 (tie, third smallest ID)
 				"eeeeeeee-0000-0000-0000-000000000000", // 0.5 (largest distance)
 			},
 			expectedDistances: []float32{0.1, 0.3, 0.3, 0.3, 0.5},
@@ -129,11 +129,10 @@ func Test_SortBy_Distances_Determinism(t *testing.T) {
 	}
 	distances := []float32{0.5, 0.5, 0.5}
 
-	// ties keep the input order on every run
 	expectedOrder := []string{
-		"cccccccc-0000-0000-0000-000000000000",
 		"aaaaaaaa-0000-0000-0000-000000000000",
 		"bbbbbbbb-0000-0000-0000-000000000000",
+		"cccccccc-0000-0000-0000-000000000000",
 	}
 
 	// Run 100 times to verify determinism

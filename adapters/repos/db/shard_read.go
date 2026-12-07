@@ -781,6 +781,10 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 	eg.SetLimit(_NUMCPU)
 	idss := make([][]uint64, len(targetVectors))
 	distss := make([][]float32, len(targetVectors))
+	// a single-target search reads the whole tie group at the limit and cuts
+	// it by uuid below, so paged searches see the same cut on every shard
+	// and replica
+	wholeTies := limit > 0 && len(targetVectors) == 1 && groupBy == nil && len(sort) == 0
 	beforeVector := time.Now()
 
 	for i, targetVector := range targetVectors {
@@ -843,7 +847,13 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					if err != nil {
 						return fmt.Errorf("vector search: %w", err)
 					}
-					ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList, targetParams)
+					if wholeTies {
+						ids, dists, err = searchWholeTies(limit, func(k int) ([]uint64, []float32, error) {
+							return vidx.SearchByVector(ctx, searchVector, k, allowList, targetParams)
+						})
+					} else {
+						ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList, targetParams)
+					}
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -859,7 +869,13 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					if err != nil {
 						return fmt.Errorf("multi vector search: %w", err)
 					}
-					ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList, targetParams)
+					if wholeTies {
+						ids, dists, err = searchWholeTies(limit, func(k int) ([]uint64, []float32, error) {
+							return multiIndex.SearchByMultiVector(ctx, searchVector, k, allowList, targetParams)
+						})
+					} else {
+						ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList, targetParams)
+					}
 					if err != nil {
 						// This should normally not fail. A failure here could indicate that more
 						// attention is required, for example because data is corrupted. That's
@@ -931,6 +947,12 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 		return nil, nil, err
 	}
 	defer release()
+	if wholeTies {
+		idsCombined, distCombined, err = cutBoundaryTie(idsCombined, distCombined, limit, uuidsByDocID(ctx, bucket))
+		if err != nil {
+			return nil, nil, fmt.Errorf("cut tie at limit: %w", err)
+		}
+	}
 	// a doc ID the vector index still knows but the objects bucket no longer
 	// has is dropped together with its distance, instead of shifting the
 	// distances of every later hit onto the wrong object
@@ -938,6 +960,11 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 		additional, properties, s.index.logger)
 	if err != nil {
 		return nil, nil, err
+	}
+	if wholeTies {
+		// the same order the coordinator uses when it merges shards, so a
+		// single shard pages the same way as many
+		objs, distCombined = newDistancesSorter().sort(objs, distCombined)
 	}
 
 	took := time.Since(beforeObjects)
