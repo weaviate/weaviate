@@ -222,6 +222,14 @@ func TestListInactiveLSMFiles(t *testing.T) {
 	}
 }
 
+// writeEmptyIndexDB creates the shard's index.db with nothing recorded.
+func writeEmptyIndexDB(t *testing.T, shardDir string) {
+	t.Helper()
+	db, err := shardmeta.Open(shardDir, time.Second)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+}
+
 func TestListInactiveShardFiles(t *testing.T) {
 	indexID := "myclass"
 	shardName := "tenant1"
@@ -317,6 +325,10 @@ func TestListInactiveShardFiles(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(shardDir, "version"), []byte("2"), 0o644))
 
 			for _, name := range test.rootFiles {
+				if name == shardmeta.FileName {
+					writeEmptyIndexDB(t, shardDir) // read for its rebuild tasks
+					continue
+				}
 				require.NoError(t, os.WriteFile(filepath.Join(shardDir, name), []byte("bolt"), 0o644))
 			}
 
@@ -514,7 +526,7 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-123.wal"), walContent, 0o644))
 
 	// Dynamic index state DB at the shard root (mutable).
-	require.NoError(t, os.WriteFile(filepath.Join(shardDir, shardmeta.FileName), []byte("bolt-data"), 0o644))
+	writeEmptyIndexDB(t, shardDir)
 
 	// Flat vector index metadata (mutable), at the shard root where flat.New writes it.
 	require.NoError(t, os.WriteFile(filepath.Join(shardDir, "meta.db"), []byte("boltdb-data"), 0o644))
