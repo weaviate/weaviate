@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
@@ -44,10 +45,10 @@ func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Princip
 
 	classesShards := make(map[string][]string)
 	for _, obj := range objects {
-		// validateAndGetVector rejects an empty class for this object alone. resolveNS
-		// refuses a confined caller's "" under Prefixing, and authorizing a "" it
-		// passes through checks every collection. Either fails the whole batch.
-		if obj.Class == "" {
+		// validateAndGetVector fails a name with no class part, "" or "customer1:",
+		// for this object alone. resolveNS refuses most such names, and authorizing a
+		// "" it passes through checks every collection. Either fails the whole batch.
+		if namespacing.StripQualification(obj.Class) == "" {
 			continue
 		}
 		cls, _, err := b.resolveNS(principal, obj.Class)
@@ -207,7 +208,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 		// failed one too.
 		batchObjects[i].Object = obj
 
-		if obj.Class == "" {
+		if namespacing.StripQualification(obj.Class) == "" {
 			batchObjects[i].UUID = obj.ID
 			batchObjects[i].Err = ErrEmptyClass
 			continue
