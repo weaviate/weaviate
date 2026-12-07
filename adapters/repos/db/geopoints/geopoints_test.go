@@ -1024,3 +1024,181 @@ func TestRejectsBoxIsSound(t *testing.T) {
 	}
 	require.Greater(t, rejected, 1000, "too few boxes were rejected to prove anything")
 }
+
+// memtableOf holds points in the given order.
+func memtableOf(points []Point) *Memtable {
+	m := NewMemtable()
+	for _, p := range points {
+		m.Add(p.DocID, p.Lat, p.Lon)
+	}
+	return m
+}
+
+// TestMemtableMatchesBruteForce covers the shapes that stress the memtable's
+// index: sizes around a leaf split, points piled on one coordinate, points a
+// float32 step apart, the poles, the antimeridian, and doc IDs that arrive out
+// of order.
+func TestMemtableMatchesBruteForce(t *testing.T) {
+	pile := func(n int, lat, lon float32) func(*rand.Rand) []Point {
+		return func(*rand.Rand) []Point {
+			points := make([]Point, n)
+			for i := range points {
+				points[i] = Point{DocID: uint64(i), Lat: lat, Lon: lon}
+			}
+			return points
+		}
+	}
+	tests := []struct {
+		name   string
+		points func(r *rand.Rand) []Point
+	}{
+		{"empty", func(r *rand.Rand) []Point { return nil }},
+		{"one point", func(r *rand.Rand) []Point { return genPoints(r, 1) }},
+		{"one short of a split", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize-1) }},
+		{"a full leaf", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize) }},
+		{"one past a split", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize+1) }},
+		{"many points", func(r *rand.Rand) []Point { return genPoints(r, 60_000) }},
+		{"one coordinate", pile(5*memtableLeafSize, 40.7484, -73.9857)},
+		{"north pole", pile(3*memtableLeafSize, 90, 0)},
+		{"south pole corner", pile(3*memtableLeafSize, -90, -180)},
+		{"upper corner", pile(3*memtableLeafSize, 90, 180)},
+		{"origin", pile(3*memtableLeafSize, 0, 0)},
+		{"float32 neighbours", func(r *rand.Rand) []Point {
+			points := make([]Point, 6*memtableLeafSize)
+			lat, lon := float32(48.8566), float32(2.3522)
+			for i := range points {
+				points[i] = Point{DocID: uint64(i), Lat: lat, Lon: lon}
+				if i%2 == 0 {
+					lat = math.Nextafter32(lat, 90)
+				} else {
+					lon = math.Nextafter32(lon, 180)
+				}
+			}
+			return points
+		}},
+		{"along the antimeridian", func(r *rand.Rand) []Point {
+			points := make([]Point, 8*memtableLeafSize)
+			for i := range points {
+				lon := float32(180 - r.Float64()*0.01)
+				if r.Intn(2) == 0 {
+					lon = float32(-180 + r.Float64()*0.01)
+				}
+				points[i] = Point{DocID: uint64(i), Lat: float32(r.Float64()*0.02 - 0.01), Lon: lon}
+			}
+			return points
+		}},
+		{"dense cluster", func(r *rand.Rand) []Point {
+			points := make([]Point, 30_000)
+			for i := range points {
+				points[i] = Point{
+					DocID: uint64(i),
+					Lat:   float32(40.75 + r.NormFloat64()*0.02),
+					Lon:   float32(-73.98 + r.NormFloat64()*0.02),
+				}
+			}
+			return points
+		}},
+		{"doc IDs out of order", func(r *rand.Rand) []Point {
+			points := genPoints(r, 20_000)
+			r.Shuffle(len(points), func(i, j int) { points[i], points[j] = points[j], points[i] })
+			return points
+		}},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rand.New(rand.NewSource(int64(i)))
+			points := tt.points(r)
+			m := memtableOf(points)
+			assert.Equal(t, len(points)*16, m.Size())
+
+			for q := 0; q < 300; q++ {
+				c := randomCircle(r, points)
+				out, del := sroar.NewBitmap(), sroar.NewBitmap()
+				require.NoError(t, m.WithinRange(context.Background(), c, out, del))
+				assert.Equal(t, bruteForce(points, c), out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
+				assert.True(t, del.IsEmpty())
+			}
+
+			reader, err := NewSegmentReader(m.Body().Bytes())
+			require.NoError(t, err)
+			flushed, err := reader.Points()
+			require.NoError(t, err)
+			assertSamePoints(t, points, flushed, "every point reaches the flushed segment")
+		})
+	}
+}
+
+// TestMemtableNarrowQueryDoesNotScan pins that a query's cost follows the
+// points near its circle, not the size of the memtable: a memtable that fills
+// for a minute between flushes holds hundreds of thousands of points, and
+// scanning them all cost every geo filter several milliseconds.
+func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
+	r := rand.New(rand.NewSource(3))
+	points := make([]Point, 200_000)
+	for i := range points {
+		points[i] = Point{
+			DocID: uint64(i),
+			Lat:   float32(38.5 + r.Float64()*4.5),
+			Lon:   float32(-77.6 + r.Float64()*7.8),
+		}
+	}
+	m := memtableOf(points)
+
+	for q := 0; q < 50; q++ {
+		p := points[r.Intn(len(points))]
+		c, err := NewCircle(p.Lat, p.Lon, 100)
+		require.NoError(t, err)
+		out := sroar.NewBitmap()
+		require.NoError(t, m.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+		assert.Equal(t, bruteForce(points, c), out.ToArray())
+		// the circle counts its point checks until it builds its row table
+		assert.Nil(t, c.rows, "a 100 m query checked %d or more of %d points", rowBuildAfter, len(points))
+		assert.LessOrEqual(t, c.checks, 4*memtableLeafSize, "points checked for a 100 m query")
+	}
+}
+
+// BenchmarkMemtableWithinRange queries a memtable of 300k points, about what
+// an import leaves unflushed.
+func BenchmarkMemtableWithinRange(b *testing.B) {
+	r := rand.New(rand.NewSource(1))
+	centers := make([][2]float32, 200)
+	for i := range centers {
+		centers[i] = [2]float32{float32(r.Float64()*140 - 70), float32(r.Float64()*360 - 180)}
+	}
+	m := NewMemtable()
+	for i := 0; i < 300_000; i++ {
+		var lat, lon float32
+		if r.Intn(5) == 0 {
+			lat, lon = float32(r.Float64()*180-90), float32(r.Float64()*360-180)
+		} else {
+			c := centers[r.Intn(len(centers))]
+			lat, lon = c[0]+float32(r.NormFloat64()*0.5), c[1]+float32(r.NormFloat64()*0.5)
+		}
+		lat, lon = Canonical(lat, lon)
+		m.Add(uint64(i), lat, lon)
+	}
+
+	for _, radius := range []float32{500, 5_000, 50_000, 500_000} {
+		b.Run(fmt.Sprintf("%vm", radius), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				c := centers[i%len(centers)]
+				circle, _ := NewCircle(c[0], c[1], radius)
+				if err := m.WithinRange(context.Background(), circle, sroar.NewBitmap(), sroar.NewBitmap()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkMemtableAdd(b *testing.B) {
+	r := rand.New(rand.NewSource(1))
+	points := make([]Point, 300_000)
+	for i := range points {
+		points[i] = Point{DocID: uint64(i), Lat: float32(40 + r.NormFloat64()), Lon: float32(-74 + r.NormFloat64())}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		memtableOf(points)
+	}
+}
