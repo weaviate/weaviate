@@ -275,7 +275,7 @@ func TestObjectWritesAfterStoreTeardownReturnErrors(t *testing.T) {
 			return err
 		},
 		"mutable merge": func() error {
-			_, err := shard.mutableMergeObjectLSMThen(context.Background(), merge, idBytes, nil)
+			_, err := shard.mutableMergeObjectLSMThen(context.Background(), merge, idBytes, func(mutableMergeResult) error { return nil })
 			return err
 		},
 	}

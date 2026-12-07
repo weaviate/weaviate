@@ -330,7 +330,12 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// wrapped in function to handle lock/unlock
 	if err := func() error {
 		s.asyncReplicationRWMux.RLock()
-		defer s.asyncReplicationRWMux.RUnlock()
+		asyncReplLocked := true
+		defer func() {
+			if asyncReplLocked {
+				s.asyncReplicationRWMux.RUnlock()
+			}
+		}()
 
 		before = time.Now()
 		lock.Lock()
@@ -388,6 +393,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		if err := s.mayUpsertObjectHashTree(obj, idBytes, status); err != nil {
 			return errors.Wrap(err, "object creation in hashtree")
 		}
+
+		// The index update needs only the object lock. Under the read lock it would
+		// hold up a pending write lock, and every write queued behind that.
+		asyncReplLocked = false
+		s.asyncReplicationRWMux.RUnlock()
 
 		before = time.Now()
 		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {

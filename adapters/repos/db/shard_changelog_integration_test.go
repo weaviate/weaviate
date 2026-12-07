@@ -142,7 +142,7 @@ func TestShard_ChangeLog_AllWritePaths_Roundtrip(t *testing.T) {
 		Class:           "ChangelogTestClass",
 		PrimitiveSchema: map[string]interface{}{"label": "merged-mutable"},
 		UpdateTime:      3_000,
-	}, idBytes, nil)
+	}, idBytes, func(mutableMergeResult) error { return nil })
 	require.NoError(t, err)
 
 	// Site 4: DELETE single.

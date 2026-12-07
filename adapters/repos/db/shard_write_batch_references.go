@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
@@ -140,9 +141,8 @@ func (b *referencesBatcher) storeSingleBatchInLSM(ctx context.Context, batch obj
 				return err
 			}
 
-			// generally the batch ref is an append only change which does not alter
-			// the vector position. There is however one inverted index link that needs
-			// to be cleanup: the ref count
+			// A batch reference keeps the docID and the vector position: only the ref's
+			// own postings change (value, count, null state, length).
 			invertedMerger := inverted.NewDeltaMerger()
 			if err := b.analyzeInverted(invertedMerger, res, ref, prop); err != nil {
 				return err
@@ -293,6 +293,10 @@ func refsOf(obj *storobj.Object, propName string) (refs models.MultipleRef, ok b
 	}
 	parsed, ok := refProp.(models.MultipleRef)
 	if !ok {
+		// An empty reference list is stored untyped.
+		if list, isList := refProp.([]interface{}); isList && len(list) == 0 {
+			return make(models.MultipleRef, 0), true, nil
+		}
 		return nil, false, errors.Errorf("prop %s is present, but not a ref, got: %T", propName, refProp)
 	}
 	return parsed, true, nil
@@ -433,10 +437,5 @@ func (b *referencesBatcher) getSchemaProp(name string) (*models.Property, error)
 		return nil, err
 	}
 
-	for _, prop := range class.Properties {
-		if prop.Name == name {
-			return prop, nil
-		}
-	}
-	return nil, fmt.Errorf("property '%s' not found in schema", name)
+	return schema.GetPropertyByName(class, name)
 }

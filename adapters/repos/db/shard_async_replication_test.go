@@ -1725,7 +1725,7 @@ func asyncWriteJourneys(names ...string) []asyncWriteJourney {
 					Class:      s.class.Class,
 					ID:         id,
 					UpdateTime: updateTime,
-				}, idBytes, nil)
+				}, idBytes, func(mutableMergeResult) error { return nil })
 				return err
 			},
 		},

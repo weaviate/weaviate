@@ -184,8 +184,8 @@ func docIDRacePutOrRef(ctx context.Context, s *Shard, r *rand.Rand, id strfmt.UU
 
 var docIDRaceMissingObject = regexp.MustCompile(`object with id [0-9a-f-]{36} not found$`)
 
-// docIDRaceNotFound matches errObjectNotFound and the unwrapped "object with id
-// ... not found" the merge path returns for a missing object.
+// docIDRaceNotFound matches errObjectNotFound, which MergeObject returns for a
+// missing object, and the "object with id ... not found" a batch reference returns.
 func docIDRaceNotFound(err error) bool {
 	return errors.Is(err, errObjectNotFound) || docIDRaceMissingObject.MatchString(err.Error())
 }
