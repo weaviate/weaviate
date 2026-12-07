@@ -998,7 +998,12 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 		load := g.dumpLoad
 		p.logger.WithFields(logrus.Fields{
 			"action":           "postingedge_dump_load",
+			"class":            p.cfg.ClassName,
+			"shard":            p.cfg.ShardName,
 			"id":               p.cfg.ID,
+			"from":             load.From,
+			"postings_read":    load.Rows,
+			"bytes_read":       load.ReadBytes,
 			"dump_valid":       load.Valid,
 			"lists_loaded":     load.ListsLoaded,
 			"lists_dropped":    load.ListsDropped(),
@@ -1009,9 +1014,9 @@ func (p *Persistent) openGrown(ctx context.Context, base *growBaseEdges) error {
 			"rows_invalid":     load.RowsInvalid,
 			"edges_stale":      load.EdgesStale,
 			"edges_not_live":   load.EdgesNotLive,
-		}).Infof("the index in memory opened from the dump of its lists: %d lists loaded, %d dropped, %d edges dropped, "+
-			"%d vectors repaired with the search of the insert", load.ListsLoaded, load.ListsDropped(),
-			load.EdgesNotLive+load.EdgesStale, load.Repaired)
+		}).Infof("the index in memory opened with its lists read from %s (whole: %t): %d lists loaded, %d dropped, "+
+			"%d edges dropped, %d vectors repaired with the search of the insert", fromOrNone(load.From), load.Valid,
+			load.ListsLoaded, load.ListsDropped(), load.EdgesNotLive+load.EdgesStale, load.Repaired)
 	}
 	// An index that keeps the log of its lists and has none yet, just built
 	// or opened from what it had before, starts it with its first checkpoint,
@@ -2046,4 +2051,13 @@ func (p *Persistent) teardown(ctx context.Context) error {
 	}
 	keep(p.closeStaging(ctx))
 	return first
+}
+
+// fromOrNone is where the lists of an index were read from, as its line at
+// the open says it.
+func fromOrNone(from string) string {
+	if from == "" {
+		return "nowhere"
+	}
+	return from
 }

@@ -224,3 +224,45 @@ func TestPersistentDumpRuleShareSinceOpen(t *testing.T) {
 		return stats.Rounds > before.Rounds
 	}, 30*time.Second, 10*time.Millisecond, "a dump in the background, by the share of the inserts")
 }
+
+// The line an index in memory says when it opens with its lists says where it
+// read them from: its last checkpoint and the log since it (the default),
+// with nothing repaired; or the dump to its rows, where it dumps to them.
+func TestPersistentOpenSaysWhereItsListsCameFrom(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		rowDump bool
+		from    string
+	}{
+		{name: "the log", from: loadedFromEdgeLog},
+		{name: "the dump", rowDump: true, from: loadedFromDump},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			watched, hook := watchedBy(t, "OpenFrom"+strings.ReplaceAll(tt.name, " ", ""))
+			const total = persistentBase + 60
+			f := memFixture(t, total, func(cfg *PersistentConfig) {
+				watched(cfg)
+				cfg.rowDump = tt.rowDump
+			})
+			f.add(t, 0, persistentBase+20)
+			if !tt.rowDump {
+				require.NoError(t, f.index.checkpointNow(persistentCtx()))
+			}
+			// Changes after the checkpoint, which only the log holds.
+			f.add(t, persistentBase+20, total)
+			f.restart(t)
+			on := healLines(hook, "postingedge_dump_load")
+			require.Len(t, on, 1)
+			line := on[0]
+			assert.Equal(t, tt.from, line.Data["from"])
+			assert.Equal(t, true, line.Data["dump_valid"])
+			assert.EqualValues(t, 0, line.Data["vectors_repaired"], "nothing repaired with a search")
+			assert.EqualValues(t, total, line.Data["lists_loaded"])
+			assert.Positive(t, line.Data["postings_read"])
+			assert.Positive(t, line.Data["bytes_read"])
+			assert.Contains(t, line.Message, "read from "+tt.from)
+		})
+	}
+}

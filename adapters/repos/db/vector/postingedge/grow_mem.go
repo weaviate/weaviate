@@ -1062,6 +1062,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		if err := g.loadEdgeLog(side); err != nil {
 			return err
 		}
+		g.dumpLoad.From = loadedFromEdgeLog
 		if g.dumpLoad.Valid || !g.meta.EdgesDumped {
 			return nil
 		}
@@ -1080,6 +1081,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 		if err := g.loadDump(side); err != nil {
 			return err
 		}
+		g.dumpLoad.From = loadedFromRows
 		g.logger.WithField("action", "postingedge_lists_from_rows").
 			Warnf("the posting-edge index in memory could not read the log of its lists (%s): its meta says its rows "+
 				"hold them all, and it read %d lists from them", why, g.dumpLoad.ListsLoaded)
@@ -1099,6 +1101,7 @@ func (g *growIndex) openMem(side *sidecar, base *growBaseEdges, byPosting bool) 
 	case g.meta.EdgesDumped:
 		// What the dump holds is the index, but for what it repairs.
 		g.dumpWhole.Store(true)
+		g.dumpLoad.From = loadedFromDump
 		return g.loadDump(side)
 	default:
 		// No dump it can read: every live vector is repaired, and every
