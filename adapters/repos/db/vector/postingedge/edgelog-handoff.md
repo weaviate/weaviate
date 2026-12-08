@@ -1,9 +1,13 @@
 # The index in memory with the log of its lists: handoff
 
-**The branch:** `feat/posting-edge-edgelog-node`. It starts from `00534c77e5`,
-the tip of `feat/posting-edge-edgelog`, and adds the node wiring of
-`feat/posting-edge-ram-switch`, the short name of the centroid graph, and a
-limit of sources for queries as a node setting.
+**The branch:** `feat/posting-edge-edgelog-node`. It starts from `00534c77e5`
+and adds the node wiring of `feat/posting-edge-ram-switch`, the short name of
+the centroid graph, and the two limits of sources as node settings.
+
+**Since 8 December it carries the final candidate** (`d328b3dccf`): the insert
+batches hold the index for less ("The insert batches since 8 December",
+below). Nothing changes in how you run it, and an index written by this
+branch on 7 December opens as it is.
 
 A posting-edge index here keeps its edges **in memory, laid out by posting**.
 It writes every change to its lists to a **log**, and writes the lists whole
@@ -21,6 +25,7 @@ here, and so is the block healing, off.
 | efConstruction | 160 | 96 | 96 |
 | sources of the insert's search | all | all | at most 64 a posting (`POSTINGEDGE_INSERT_SOURCES`) |
 | what the insert's plan reads | copies of every vector its rescore read | the same | only the exact vectors of the neighbors it chose |
+| how a batch of inserts holds the index | every caller holds it for its whole window of 4 searches, and the batch is written with it held | the same | one search at a time, and the batch writes its record after it lets the index go |
 | switch to rows | no | debug endpoint | debug endpoint |
 | query sources setting | no | no | `POSTINGEDGE_QUERY_SOURCES`, off |
 | graph of a named vector | `vectors_postingedge_centroids_<id>` | the same | `<id>_pe_graph` |
@@ -40,11 +45,33 @@ Each one fails startup when its value is invalid.
 | `POSTINGEDGE_DUMP_INSERTS_PERCENT`, `POSTINGEDGE_DUMP_SECONDS` | `5`, `60` | still parsed and checked; they change nothing here, since the index keeps the log instead of dumping |
 | `DEBUG_ENDPOINTS_ENABLED` | `false` | needed for the switch endpoint |
 
+### The two optional variables
+
+Neither is needed: with both unset the node runs what we measured.
+
+- **`POSTINGEDGE_INSERT_SOURCES`, 64 by default: the M the index is built
+  with.** The insert's search follows the edges of at most that many members
+  of each loaded posting, those with the best estimates. `0` is no limit.
+  - What we measured at dbpedia 1M, three draws an arm (no limit, 64, 32):
+    any limit costs less than 0.001 of recall at ef 160 and nothing we can
+    measure in loads at recall 0.95 or 0.99, and 32 and 64 cannot be told
+    apart there.
+  - At wiki-dpr 10M, one draw each: built with 32 it loaded 31.5 % faster
+    than with 64, and needed 75.21 loads at recall 0.99 where 64 needed
+    65.75. That is why the default is 64.
+  - It is a setting of the node, not of the index: lists already built stay
+    as they are.
+- **`POSTINGEDGE_QUERY_SOURCES`, off by default: the same limit in the
+  queries.** It trades recall at a given ef for queries a second. At 10M in
+  memory, with 64, the points of recall 0.95 and 0.99 gave 17.8 % and 33.4 %
+  more queries a second; in rows and cold the p50 moved by −4.6 % and +0.6 %.
+  It changes no list and nothing on disk. **We would like your numbers with
+  and without it:** whether it goes into the product depends on them.
+
+There is no variable for the insert batches: what they do is fixed in the
+code (below).
+
 Not settings, fixed in the code:
-- **Insert sources: 64.** The insert's search follows the edges of at most 64
-  members of each loaded posting, those with the best estimates
-  (`DefaultInsertSources`, `b5722c8cc7`). With 32 one draw at dbpedia 1M left
-  two of three bands; with 64 every draw stayed inside, at 1M and 10M.
 - **The insert's plan reads the exact vectors of the neighbors it chose only**
   ("a)", `84de289d77`). The copies of before were 82 to 89 % of the bytes an
   insert allocated. The index grown is the same to the last list and distance.
@@ -98,6 +125,54 @@ curl -X POST "localhost:6060/debug/index/switch-to-rows/vector?collection=Foo&sh
   index reopens in rows (format version 3, which binaries older than `feat/posting-edge-ram-switch` refuse).
 - **`POSTINGEDGE_QUERY_SOURCES` applies after the switch too,** and after a
   restart in rows (`TestPersistentQuerySourcesFromTheNode`).
+
+## The insert batches since 8 December
+
+Two changes in how the batches of inserts take the index. Both are on, with
+no setting, in an index in memory laid out by posting (the default here). An
+index in rows, after its switch, writes its batches as before.
+
+- **A caller searches one vector at a time,** and lets the index go between
+  two. Before, it held the index for reading for its whole window of four
+  searches, and whoever applied a batch waited for the longest window.
+- **A batch writes its record after it lets the index go.** With the index
+  held it now only changes what is in memory, in one hold for the whole
+  batch. Then the searches of the next inserts and the queries go on, and
+  the batch writes the log of its lists, its journal record and its rows.
+  **A caller still returns only once the record is in the journal.**
+
+What that gave, against the same code with it off, 8 callers, on our Mac:
+
+| | inserts a second before | after | |
+|---|---|---|---|
+| dbpedia 1M, one search at a time | 2 561 | 2 703 | +5.5 % |
+| wiki-dpr 1M, one search at a time | 1 974 | 2 041 | +3.4 % |
+| dbpedia 1M, the record after the index is let go | 2 611 | 2 921 | +11.9 % |
+| wiki-dpr 1M, the record after the index is let go | 2 021 | 2 130 | +5.4 % |
+| wiki-dpr 10M, both (against the branch as it was on 6 December) | 1 362 | 1 496 | +9.9 % |
+
+- **The index is held for writing 46.6 µs a plan at dbpedia where it was
+  held 90.4,** and 34.8 where it was 67.9 at wiki-dpr. The CPU a vector does
+  not change (2.15 ms at dbpedia 1M, 4.28 ms at 10M).
+- **Quality.** Writing the record after the index is let go leaves the same
+  index, byte for byte (a test pins it). One search at a time does not: at
+  dbpedia 1M, three draws, the means of recall at ef 20, 40 and 160 and of
+  loads at recall 0.95 and 0.99 are all within the range of three draws of
+  the code before. At 10M, one draw: recall at ef 160 0.9928 (0.9922
+  before), 20.01 loads at 0.95 and 66.14 at 0.99 (21.17 and 65.75).
+- **The 10M run was killed with SIGKILL at 5 000 400 vectors and went on:**
+  it opened in 5.80 s with its 5 000 400 lists read from the checkpoint and
+  the log, none dropped, nothing repaired, and no vector of a batch that had
+  no record. Closed and opened again, and switched to rows: 0 of 1 000
+  answers changed either time.
+- **What changes for a reader:** a query can return a vector of a batch
+  whose record is not written yet. If the process dies right there, that
+  vector is not in the index when it opens again; its insert had not
+  returned. Nothing of such a batch is left: no vector, no edge to one.
+- **Not on:** splitting a posting after its batch instead of inside it is in
+  the code behind a test switch. It gave one point more of inserts a second
+  and may cost loads at recall 0.99 on wiki-dpr (68.87 against 66.87, three
+  and six draws that overlap), so it stays off.
 
 ## Importing, and when it is done
 
@@ -265,6 +340,10 @@ Each one with what a user would have seen without it.
   insert. A machine that goes down (power, kernel) can lose recent inserts.
   A process that dies (SIGKILL) while the machine stays up did not lose an
   acknowledged insert in the run below: the OS keeps what was written.
+- **A query can see an insert that is not durable yet.** Since 8 December a
+  batch is in memory, and searched, before its journal record is written
+  ("The insert batches since 8 December"). The caller of the insert has not
+  returned by then, so nothing acknowledged is lost by a kill there.
 - **Not supported:** filtered search, search by distance (a `nearVector` with
   `distance` or `certainty`), backups, multi-vectors, distances other than
   cosine, RQ other than 1 bit. A filtered query fails; it is never answered
@@ -295,14 +374,12 @@ Each one with what a user would have seen without it.
 
 ## The test through a server
 
-Run on 7 December 2026 on our Mac, single node, with a binary built from
-`283289aeeb` of this branch. The commits after it are what the healing
-turned on does to an index that has its lists (Known limits), which the run
-does not exercise but in the compatibility run, a shard test of the query
-sources setting, the scripts and this document. The scripts are in
-`edgelog-servertest/` next to this document. The dataset is dbpedia-openai 1M
-(1 536 d, cosine); the scripts read `train.f32` and `test.f32` from
-`$PE_DATASET`.
+Run again on 8 December 2026 on our Mac, single node, with a binary built
+from `d328b3dccf` (the tip of this branch but for this document). The scripts
+are in `edgelog-servertest/` next to this document. The dataset is
+dbpedia-openai 1M (1 536 d, cosine); the scripts read it from `$PE_DATASET`.
+The numbers of the run of 7 December, with a binary of `283289aeeb`, are in
+brackets where they differ.
 
 ```
 go build -trimpath -o /path/to/weaviate ./cmd/weaviate-server
@@ -315,15 +392,15 @@ It uses ports 8080, 6060, 2112, 7100 and 7101, and removes nothing.
 `$OUT/steps.log` has every number below; `$OUT/server-<n>.log` is each start.
 
 **1. Import and query (PE100k).** 100 000 vectors by REST batches of 500 in
-203.9 s (491 a second). 100 queries, limit 10. The index opened in
+139.4 s (717 a second). 100 queries, limit 10. The index opened in
 `ram_blocks` with `edge_log: true`, `dumps: false`, efConstruction 96, insert
-sources 64, query sources 0.
+sources 64, query sources 0. [203.9 s on the 7th, on a loaded machine; the
+same binary gave 139.4 and 139.6 s that afternoon on a quiet one.]
 
-**2. The switch to rows.** HTTP 200 in 2.74 s: the final dump of 414 postings
-(7.9 MB) took 2.07 s, flushing its rows 0.64 s, the meta sync 21 ms, the turn
-0.53 ms. 36.4 MB released. **0 of 100 answers changed.** The final dump
-writes every posting, since an index with the log never dumped before: the
-switch of `feat/posting-edge-ram-switch` took 0.195 s at the same size.
+**2. The switch to rows.** HTTP 200 in 0.33 s: the final dump of 409 postings
+(7.8 MB) took 0.20 s, flushing its rows 0.12 s, the meta sync 10 ms, the turn
+0.32 ms. 36.4 MB released. **0 of 100 answers changed.** [2.74 s on the 7th,
+on the loaded machine.]
 
 **3. Restart (SIGTERM).** The index opened in `rows_switched`. **0 of 100
 answers changed.** A second switch was refused: `it is in rows already`. When
@@ -335,29 +412,34 @@ were acknowledged. After the restart:
 - the class held **60 000 objects**; of rows [0, 60 000), **0 missing** by
   id, and **600 of 600** sampled vectors were their own nearest;
 - the index said `postingedge_dump_load` with `from: checkpoint_and_log`,
-  **60 000 lists loaded, 0 dropped, 0 repaired with a search**, 189 postings
-  of checkpoint and 4.7 MB read in 8 ms;
-- the lsmkv write-ahead logs of four buckets were torn, as a kill leaves them
-  (`lsm_recover_from_active_wal_corruption`, error level): the centroid codes,
-  the postings, the map and the routing codes. Nothing was missing;
-- the import went on from 60 000 to **100 000 objects** (95.2 s), and the 100
+  **60 000 lists loaded, 0 dropped, 0 repaired with a search**, 203 postings
+  of checkpoint and 4.7 MB read in 6 ms;
+- the lsmkv write-ahead logs of three buckets were torn, as a kill leaves
+  them (`lsm_recover_from_active_wal_corruption`, error level): the postings,
+  the map and the routing codes. Nothing was missing;
+- the import went on from 60 000 to **100 000 objects** (57 s), and the 100
   queries answered.
+
+This is the step the change of 8 December touches: a batch that was in memory
+and not in the journal when the process died is not there after the restart,
+and every object the server had acknowledged is.
 
 **5. `POSTINGEDGE_QUERY_SOURCES=64`.** The node started and every
 `postingedge_mode` line said `query_sources: 64`. The 100 queries answered:
-3 of 100 differ from the run without it on PE100k (in rows), 5 of 100 on
-PEKill (in memory). That is information, not a failure: the limit trades
-recall for speed. PEKill opened from its checkpoint and log again: 100 000
-lists, 0 repaired.
+5 of 100 differ from the run without it on PE100k (in rows), 0 of 100 on
+PEKill (in memory) [3 and 5 on the 7th]. That is information, not a failure:
+the limit trades recall for speed. PEKill opened from its checkpoint and log
+again: 100 000 lists, 0 repaired.
 
 **6. The meta removed.** On a stopped node, PEKill's `meta.json` was moved
 aside. At the start the shard was refused: `the index has no meta
 (<path>/main.postingedge.d/meta.json is not there) and was neither being
-built nor being dropped, and 16 files or directories of it are left: ...`.
-PEKill's queries failed (`tried to browse non-existing index for PEKill`) and
-PE100k still answered. **0 of 33 files** of PEKill's index were removed. With
-the meta back the index opened as it was: 100 000 objects, 100 000 lists from
-the checkpoint and log, 0 repaired, **0 of 100 answers changed**.
+built nor being dropped, and ... files or directories of it are left: ...`.
+PEKill's queries failed (`tried to browse non-existing index for PEKill`; the
+script prints a Python traceback there, which is that) and PE100k still
+answered. **0 of 27 files** of PEKill's index were removed. With the meta
+back the index opened as it was: 100 000 objects, 100 000 lists from the
+checkpoint and log, 0 repaired, **0 of 100 answers changed**.
 
 ### The compatibility run
 
@@ -366,8 +448,9 @@ OLD=<binary of the other branch> NEW=<binary of this branch> DATA=<empty> OUT=<e
   bash adapters/repos/db/vector/postingedge/edgelog-servertest/compat.sh
 ```
 
-The old binary creates PEUnnamed and PENamed (named vector `a`), imports
-12 000 rows into each and queries 20; the new binary opens them, and then
+Not run again on 8 December: nothing of what it tests changed. The old
+binary creates PEUnnamed and PENamed (named vector `a`), imports 12 000 rows
+into each and queries 20; the new binary opens them, and then
 opens them again with `POSTINGEDGE_BLOCK_HEAL=true`. Old binaries: built from
 `3446c2e9ad` (heal-consolidated), and from `5d85eba853` (ram-switch: the same
 code as `6904ba7c75`).
@@ -385,17 +468,23 @@ code as `6904ba7c75`).
 
 ## Verified on this branch
 
-With `-trimpath`, on 7 December 2026:
+With `-trimpath`, on 8 December 2026, at `d328b3dccf`:
 - `go build ./...`; `go vet` of the touched packages, plain and with
   `-tags integrationTest`: no finding in a touched file.
-- The posting-edge package with `-race`, with `DISABLE_RECOVERY_ON_PANIC=true`
-  and without: 0 races, every test passes.
+- The posting-edge package with `-race` and `DISABLE_RECOVERY_ON_PANIC=true`:
+  0 races, every test passes (255 s).
 - `DISABLE_RECOVERY_ON_PANIC=true go test -tags integrationTest -race -run
-  'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (311 s). Among them,
+  'PostingEdge|Postingedge' ./adapters/repos/db/`: ok (333 s). Among them,
   `TestPostingEdge_QuerySourcesOfTheNode` and
   `TestPostingEdge_InsertSourcesOfTheNode`: the two settings of the node
   reach the index of the shard.
-- `usecases/config`, `entities/vectorindex/...`, `adapters/repos/db/helpers`
-  and the debug handler tests, with `-race`: ok.
-- golangci-lint over the touched packages, with and without the integration
-  tag: 0 issues; `./tools/linter_go_routines.sh`: ok.
+- `usecases/config`, `entities/vectorindex/...` and
+  `adapters/repos/db/helpers`: ok.
+- golangci-lint over the touched packages: 0 issues;
+  `./tools/linter_go_routines.sh`: ok.
+- The test through a server, above.
+- The insert batches: nine tests of what the change of 8 December must keep
+  (`persistent_late_test.go`), each checked against a change of the code that
+  must turn it red: a process that dies between a batch in memory and its
+  record, a caller that returned has its record, a write that fails stops
+  the index, and no checkpoint or sync runs in between.
