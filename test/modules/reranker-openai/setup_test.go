@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/test/docker"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 const (
@@ -50,6 +51,7 @@ func TestRerankerOpenAIAgainstAFakeProvider(t *testing.T) {
 	compose, err := docker.New().
 		WithWeaviateWithGRPC().
 		WithWeaviateHostGateway().
+		WithWeaviateEnv(modulecomponents.AllowedBaseURLsEnv, fake.baseURL()).
 		WithRerankerOpenAI(fakeAPIKey, fakeOrganization).
 		Start(ctx)
 	require.NoError(t, err)
