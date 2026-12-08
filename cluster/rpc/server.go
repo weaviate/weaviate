@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,7 @@ import (
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -173,6 +175,11 @@ func (s *Server) Open() error {
 	// Add OpenTelemetry tracing interceptors
 	options = monitoring.AddTracingToGRPCOptions(options, s.log)
 
+	// Appended last so it is the innermost interceptor and metrics see the error.
+	if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
+		options = append(options, grpc.ChainUnaryInterceptor(recoverUnary(s.log)))
+	}
+
 	s.grpcServer = grpc.NewServer(options...)
 	cmd.RegisterClusterServiceServer(s.grpcServer, s)
 	enterrors.GoWrapper(func() {
@@ -182,6 +189,20 @@ func (s *Server) Open() error {
 		}
 	}, s.log)
 	return nil
+}
+
+// recoverUnary turns a handler panic into codes.Internal instead of crashing the node.
+func recoverUnary(log logrus.FieldLogger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.WithField("method", info.FullMethod).Errorf("recovered from panic in raft rpc handler: %v", r)
+				enterrors.PrintStack(log)
+				err = status.Errorf(codes.Internal, "panic in %s: %v", info.FullMethod, r)
+			}
+		}()
+		return handler(ctx, req)
+	}
 }
 
 // Close closes the server and free any used ressources.

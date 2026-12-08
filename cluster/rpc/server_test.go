@@ -16,12 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -536,6 +538,69 @@ func (m *MockExecutor) Query(ctx context.Context, req *cmd.QueryRequest) (*cmd.Q
 		return m.qf(req)
 	}
 	return &cmd.QueryResponse{}, nil
+}
+
+func TestServerRecoversHandlerPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	sm := monitoring.NewGRPCServerMetrics("rpc_test", prometheus.NewPedanticRegistry())
+
+	tests := []struct {
+		name     string
+		executor func(panicked *atomic.Bool) *MockExecutor
+		call     func(ctx context.Context, c *Client, addr string) error
+	}{
+		{
+			name: "Query",
+			executor: func(panicked *atomic.Bool) *MockExecutor {
+				return &MockExecutor{qf: func(*cmd.QueryRequest) (*cmd.QueryResponse, error) {
+					if panicked.CompareAndSwap(false, true) {
+						panic("boom")
+					}
+					return &cmd.QueryResponse{}, nil
+				}}
+			},
+			call: func(ctx context.Context, c *Client, addr string) error {
+				_, err := c.Query(ctx, addr, &cmd.QueryRequest{})
+				return err
+			},
+		},
+		{
+			name: "Apply",
+			executor: func(panicked *atomic.Bool) *MockExecutor {
+				return &MockExecutor{ef: func() error {
+					if panicked.CompareAndSwap(false, true) {
+						panic("boom")
+					}
+					return nil
+				}}
+			},
+			call: func(ctx context.Context, c *Client, addr string) error {
+				_, err := c.Apply(ctx, addr, &cmd.ApplyRequest{})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			addr := fmt.Sprintf("localhost:%v", utils.MustGetFreeTCPPort())
+			logger, _ := logrustest.NewNullLogger()
+			var panicked atomic.Bool
+			server := NewServer(&MockMembers{leader: addr}, tt.executor(&panicked), addr, raftGrpcMessageMaxSize, sm, logger)
+			require.NoError(t, server.Open())
+			defer server.Close()
+			client := NewClient(fakes.NewFakeRPCAddressResolver(addr, nil), raftGrpcMessageMaxSize, logger)
+			defer client.Close()
+
+			err := tt.call(context.Background(), client, addr)
+			require.True(t, panicked.Load())
+			st, ok := status.FromError(err)
+			require.True(t, ok, "got %v", err)
+			assert.Equal(t, codes.Internal, st.Code())
+
+			assert.NoError(t, tt.call(context.Background(), client, addr), "server keeps serving after a panic")
+		})
+	}
 }
 
 // A leader whose FSM has not caught up is transient.
