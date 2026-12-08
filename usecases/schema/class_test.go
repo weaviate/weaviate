@@ -2445,7 +2445,7 @@ func Test_UpdateClass(t *testing.T) {
 				store.parser = handler.parser
 
 				fakeSchemaManager.On("AddClass", test.initial, mock.Anything).Return(nil)
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 				fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				fakeSchemaManager.On("ReadOnlyClass", test.initial.Class, mock.Anything).Return(test.initial)
 				fakeSchemaManager.On("CopyShardingState", mock.Anything).Return(&sharding.State{}, nil)
@@ -2457,7 +2457,7 @@ func Test_UpdateClass(t *testing.T) {
 				assert.Nil(t, err)
 				store.AddClass(test.initial)
 
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 				fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				err = handler.UpdateClass(ctx, nil, test.initial.Class, test.update)
 				if err == nil {
@@ -2545,7 +2545,7 @@ func Test_UpdateClass_ObjectTTLConfig(t *testing.T) {
 			store.parser = handler.parser
 
 			fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
-			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
+			fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 			fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
 
@@ -4116,9 +4116,8 @@ func TestValidatePropertyProcessing_ASCIIFoldIgnoreRequiresFold(t *testing.T) {
 	})
 }
 
-func TestManagerUpdateClassInternal_ProposesOrigin(t *testing.T) {
+func TestManagerInternalClassWrites_ProposeOrigin(t *testing.T) {
 	const origin = command.ClassUpdateOriginDropVectorFinalize
-	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
 	newClass := func() *models.Class {
 		return &models.Class{
 			Class:             "C",
@@ -4126,14 +4125,41 @@ func TestManagerUpdateClassInternal_ProposesOrigin(t *testing.T) {
 			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
 		}
 	}
-	initial := newClass()
-	fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
-	fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
-	fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, origin).Return(nil)
-	_, _, err := handler.AddClass(context.Background(), nil, initial)
-	require.NoError(t, err)
+	tests := []struct {
+		name   string
+		method string
+		args   []any
+		write  func(m *Manager) error
+	}{
+		{
+			name:   "update",
+			method: "UpdateClass",
+			args:   []any{mock.Anything, mock.Anything, origin, []string{command.ClassFieldUsingBlockMaxWAND}},
+			write: func(m *Manager) error {
+				return m.UpdateClassInternal(context.Background(), "C", newClass(), origin, command.ClassFieldUsingBlockMaxWAND)
+			},
+		},
+		{
+			name:   "replace",
+			method: "ReplaceClass",
+			args:   []any{mock.Anything, mock.Anything, origin},
+			write: func(m *Manager) error {
+				return m.ReplaceClassInternal(context.Background(), "C", newClass(), origin)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			initial := newClass()
+			fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
+			fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
+			fakeSchemaManager.On(tt.method, tt.args...).Return(nil)
+			_, _, err := handler.AddClass(context.Background(), nil, initial)
+			require.NoError(t, err)
 
-	m := &Manager{Handler: *handler}
-	require.NoError(t, m.UpdateClassInternal(context.Background(), initial.Class, newClass(), origin))
-	fakeSchemaManager.AssertExpectations(t)
+			require.NoError(t, tt.write(&Manager{Handler: *handler}))
+			fakeSchemaManager.AssertExpectations(t)
+		})
+	}
 }

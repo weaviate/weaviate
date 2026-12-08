@@ -275,7 +275,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 				return dto.GetParams{}, fmt.Errorf("hybrid: only 1 vector supported, found %d vectors", len(hs.Vectors))
 			}
 		} else if len(hs.VectorBytes) > 0 {
-			vector = byteops.Fp32SliceFromBytes(hs.VectorBytes)
+			vector, err = byteops.Fp32SliceFromBytesChecked(hs.VectorBytes)
+			if err != nil {
+				return dto.GetParams{}, fmt.Errorf("hybrid: vector_bytes: %w", err)
+			}
 		} else if len(hs.Vector) > 0 {
 			vector = hs.Vector
 		}
@@ -1363,7 +1366,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 			return nil, nil, fmt.Errorf("near_vector: only 1 vector supported, found %d vectors", len(nv.Vectors))
 		}
 	} else if len(nv.VectorBytes) > 0 {
-		vector = byteops.Fp32SliceFromBytes(nv.VectorBytes)
+		vector, err = byteops.Fp32SliceFromBytesChecked(nv.VectorBytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("near_vector: vector_bytes: %w", err)
+		}
 	} else if len(nv.Vector) > 0 {
 		vector = nv.Vector
 	}
@@ -1430,7 +1436,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 					return nil, nil, fmt.Errorf("near_vector: vector for targets: extract vectors[%v]: %w", i, err)
 				}
 			} else {
-				vectors[i] = byteops.Fp32SliceFromBytes(nv.VectorForTargets[i].VectorBytes)
+				vectors[i], err = byteops.Fp32SliceFromBytesChecked(nv.VectorForTargets[i].VectorBytes)
+				if err != nil {
+					return nil, nil, fmt.Errorf("near_vector: vector for target %s: vector_bytes: %w", nv.VectorForTargets[i].Name, err)
+				}
 			}
 		}
 	} else if nv.VectorPerTarget != nil {
@@ -1439,7 +1448,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 		}
 		for i, target := range targetVectorsTmp {
 			if vec, ok := nv.VectorPerTarget[target]; ok {
-				vectors[i] = byteops.Fp32SliceFromBytes(vec)
+				vectors[i], err = byteops.Fp32SliceFromBytesChecked(vec)
+				if err != nil {
+					return nil, nil, fmt.Errorf("near_vector: vector per target %s: %w", target, err)
+				}
 			} else {
 				var allNames []string
 				for k := range nv.VectorPerTarget {
@@ -1603,7 +1615,11 @@ func extractVector(vector *pb.Vectors) (models.Vector, error) {
 	if vector != nil {
 		switch vector.Type {
 		case *pb.Vectors_VECTOR_TYPE_UNSPECIFIED.Enum(), *pb.Vectors_VECTOR_TYPE_SINGLE_FP32.Enum():
-			return byteops.Fp32SliceFromBytes(vector.VectorBytes), nil
+			out, err := byteops.Fp32SliceFromBytesChecked(vector.VectorBytes)
+			if err != nil {
+				return nil, fmt.Errorf("extract vector: %w", err)
+			}
+			return out, nil
 		case *pb.Vectors_VECTOR_TYPE_MULTI_FP32.Enum():
 			out, err := byteops.Fp32SliceOfSlicesFromBytes(vector.VectorBytes)
 			if err != nil {

@@ -986,7 +986,7 @@ func TestUpdateClass_QualifiesPropertyDataTypes(t *testing.T) {
 			sm.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 
 			var captured *models.Class
-			sm.On("UpdateClass", mock.MatchedBy(func(c *models.Class) bool {
+			sm.On("ReplaceClass", mock.MatchedBy(func(c *models.Class) bool {
 				captured = c
 				return true
 			}), mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
@@ -1088,18 +1088,18 @@ func TestUpdateClass_NamespaceFactorAboveHomeNodes(t *testing.T) {
 				reader := args.Get(1).(func(*models.Class, *sharding.State) error)
 				_ = reader(stored, state)
 			}).Return(nil).Maybe()
-			sm.On("UpdateClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
+			sm.On("ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
 
 			err := handler.UpdateClass(context.Background(), principal, bodyName, class(bodyName, tt.factor))
 			if tt.wantErr != "" {
 				require.ErrorIs(t, err, ErrValidation)
 				assert.ErrorContains(t, err, tt.wantErr)
 				assertErrorOmits(t, err, append([]string{"customer1"}, tt.exister.byName["customer1"].HomeNodes...)...)
-				sm.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything, mock.Anything)
+				sm.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
 				return
 			}
 			require.NoError(t, err)
-			sm.AssertCalled(t, "UpdateClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser)
+			sm.AssertCalled(t, "ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser)
 		})
 	}
 }
