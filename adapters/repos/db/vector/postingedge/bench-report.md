@@ -7307,8 +7307,8 @@ Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospe
 **Qué queda pendiente:**
 
 1. **La opinión del equipo sobre el modo RAM.** De ella cuelgan los PR del plan de la pila, que no están abiertos; el plan, con las decisiones del usuario, está en «El plan de la pila de PR, con las decisiones del usuario».
-2. **Mirar una vez el CI de #14013** tras la subida de `d06a0dd603`: el tiempo del paquete en el job unitario dirá el factor de hoy entre el CI y mi máquina. Rojos conocidos y ajenos al recorte: protolint en los tres PR (el límite de 20 000 líneas de diff) y `TestVectorIndexRebuilder_WritesDuringTheBuild`, de `main`, en el job de integración de #14023 y #14013.
-3. **Bajar el recorte a `m2` y a integración,** o dejarlo solo en backup: decisión del usuario (arriba).
+2. **Mirar una vez el CI de #14013** tras la subida de `d06a0dd603` (**hecho a las 11:15,** en la mirada de más abajo: el job unitario pasa, con el paquete en 449.0 s): el tiempo del paquete en el job unitario dirá el factor de hoy entre el CI y mi máquina. Rojos conocidos y ajenos al recorte: protolint en los tres PR (el límite de 20 000 líneas de diff) y `TestVectorIndexRebuilder_WritesDuringTheBuild`, de `main`, en el job de integración de #14023 y #14013.
+3. **Bajar el recorte a `m2` y a integración,** o dejarlo solo en backup: decisión del usuario (arriba). **Decidido a las 11:15:** no se baja mientras su job unitario pase con margen.
 4. **Dónde va la candidata final** más allá de la rama de Rodrigo, y la medida de Rodrigo con y sin `POSTINGEDGE_QUERY_SOURCES`.
 5. **De las decisiones del plan, sin hacer:** llevar los relojes de los lotes a una rama local de diagnóstico cuando se preparen los PR.
 6. **HNSW y la unión de RAFT:** nada subido; el usuario dijo que los revisaba él.
@@ -7323,6 +7323,45 @@ Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospe
 - **No tocar las dos ramas viejas de Rodrigo,** y comprobarlo tras cada subida.
 - **No lanzar nada nuevo:** lo siguiente lo decide el usuario con la respuesta del equipo.
 - **Las de siempre siguen:** pre-registrar en este informe antes de compilar o correr y marcar lo *mío;* `date` antes de escribir una hora; sin Auto-fix en los PR y sin «Update branch»; sin `git stash` a secas; no tocar `~/tmp`, `~/Documents/datasets`, `grow10m` ni sus clones, `v40` ni `filter1m`; un subagente no da permisos.
+
+### Órdenes del usuario (hacia las 11:15 del 8; anotadas a las 11:17)
+
+> No bajes el recorte a m2 ni a integración mientras su job unitario pase con margen. Mira una vez el CI de #14013. Después no lances nada hasta que llegue el feedback del equipo.
+
+### El CI de #14013 tras el recorte: una mirada, a las 11:15 (escrito a las 11:17)
+
+**El job unitario pasa.** Con `d06a0dd603` el paquete de posting-edge tarda **449.0 s** en el CI (cobertura 86.7 %), 151 s por debajo de los 600 s; en la corrida anterior, con `a694a9d182`, se cortó a los 600.5 s.
+
+- **Mi estimación de 325 a 350 s estaba mal.** El factor entre el CI y mi máquina es hoy de 1.94 (449.0 s frente a unos 232 s), no de 1.4 a 1.5; el día 7 fue de 1.38. No es estable de una corrida a otra.
+- **El runner de esta corrida fue de los rápidos.** Los paquetes de `main` del mismo job tardaron entre un 7 y un 12 % menos que en la anterior:
+
+| paquete | anterior (`a694a9d182`) | esta (`d06a0dd603`) |
+|---|---|---|
+| `vector/hfresh` | 516.2 s | 457.0 s |
+| `vector/hnsw` | 433.1 s | 397.7 s |
+| `adapters/repos/db` | 355.7 s | 311.9 s |
+| `vector/hnsw/compact` | 328.0 s | 301.2 s |
+| `lsmkv` | 184.6 s | 171.5 s |
+| `vector/postingedge` | cortado a los 600.5 s | **449.0 s** |
+
+- ***Mío,* y es una estimación:** en un runner como el de la anterior el paquete tardaría de 490 a 510 s. Cabe, con unos 100 s de margen; el de HFresh, que es de `main`, llegó a 516.2 s en ese mismo job.
+
+**Lo demás del PR, en esa mirada:**
+
+| check | estado | qué es |
+|---|---|---|
+| integration tests (without vector) | **falla** | `TestVectorIndexRebuilder_WritesDuringTheBuild`, de `main`, el punto 5 de `main-defects.md`; es el único test que falla |
+| integration tests (with vectors) | seguía corriendo | no lo he vuelto a mirar |
+| protolint, en sus dos checks | pasa | como en las miradas anteriores de este PR; donde falla es en #14041 y #14023 |
+| el resto de los jobs de tests, lint y build | pasan o se saltan | |
+
+- El flujo «PR Security Lint» falla al arrancar, como en las dos corridas anteriores de esta rama; no es un check de los tests.
+
+**Lo que cambia en el estado de arriba:**
+
+- **El punto 2 de lo pendiente está hecho:** es esta mirada.
+- **El punto 3 está decidido por el usuario:** el recorte no se baja a `m2` ni a integración mientras su job unitario pase con margen. A las 06:13 de hoy su job unitario pasaba en los dos, sin el tiempo anotado; los últimos tiempos anotados son de las 15:52 del día 7, 362.0 s en `m2` y 383.3 s en integración.
+- **Regla nueva:** no se lanza nada hasta que llegue el feedback del equipo.
 
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
