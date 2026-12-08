@@ -39,7 +39,7 @@ import (
 // (TestSearchOfAFarVectorOrQueryIn8000): over one index of 8 000 vectors of
 // 768 dimensions in postings of 4, some 2 000 postings, with the default
 // limit of loads, which a far query passes there without it. The unit test
-// keeps both searches on an index of 3 000 with a limit of its own.
+// keeps both searches on an index of 2 400 with a limit of its own.
 //
 // # How to run them
 //

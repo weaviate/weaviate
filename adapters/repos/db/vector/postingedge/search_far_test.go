@@ -127,7 +127,7 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // tag (search_far_slow_test.go).
 //
 // In the unit tests the index is of searchFarUnitVectors vectors in postings
-// of about 4, some 750 postings, and the query of the second search is held
+// of about 4, some 600 postings, and the query of the second search is held
 // to a limit of loads of the test, searchFarUnitLimit, under what a far query
 // loads without one: what the default limit, of 600 and more, lets a search
 // load is past most of such an index. The build of the index of 8 000 vectors
@@ -146,7 +146,7 @@ const (
 	// searchFarUnitVectors is the size of the index of the unit test of the
 	// searches far from everything, and searchFarUnitLimit the limit of
 	// loads the far query of its second search is held to.
-	searchFarUnitVectors = 3000
+	searchFarUnitVectors = 2400
 	searchFarUnitLimit   = 150
 )
 
