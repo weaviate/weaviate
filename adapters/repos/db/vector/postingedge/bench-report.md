@@ -7117,6 +7117,30 @@ Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospe
 - **La cuarta decisión, que no es del plan:** los tests lentos del paquete en backup, para que el job unitario quepa.
 - **Las tres del plan,** arriba.
 
+### La carrera del ayudante de test de HFresh, arreglada en las ramas de PR (*mío*; del CI de la noche; escrito a las 02:59 del 8)
+
+**Qué era.** `populateRandomSingleVectorIndex` (`adapters/repos/db/vector/hfresh/helper_for_test.go`, de `main` desde #11785) llena un mapa sin cerrojo, vector a vector, sobre un índice en marcha cuyos trabajadores lo leen por `VectorForIDThunk`. Con los 2 000 vectores de nuestro `TestSearchByDistanceIsOneSearch` el llenado dispara reasignaciones, y el detector de carreras vio la lectura junto a la escritura en el job unitario de #14023. Es del test, no del producto.
+
+**En `m2`, y propagado:**
+
+| commit | qué |
+|---|---|
+| `af77e872ce` | test rojo: `TestFilledVectorsAreReadWhileTheyAreFilled`, con el almacén sacado del ayudante tal como estaba, sin cerrojo. Falla con «DATA RACE» y «concurrent map read and map write» |
+| `b779b25077` | el almacén toma turnos con quien lo llena |
+
+| rama | commit |
+|---|---|
+| `feat/posting-edge-integration-m2` (#14041) | `b779b25077` |
+| `feat/posting-edge-integration` (#14023) | `c2d0891330` |
+| `feat/posting-edge-backup` (#14013) | `a694a9d182` |
+| `feat/posting-edge-none-direct` | `cd555cd07e` |
+
+- **Verificado en `m2`:** el test nuevo y los de la paginación, tres veces con `-race`; el paquete de HFresh entero con `-race`, pasa, 111.3 s; `golangci-lint` con 0 hallazgos y el linter de goroutines.
+- **En las otras tres,** que sólo reciben el merge de dos ficheros de test de HFresh: `go vet` del paquete, y el test nuevo y los de búsqueda dos veces con `-race`, pasan. No repetí `verify-tree.sh`: las tres se verificaron enteras a las 22:15, y esto no toca nada más.
+- **En local la carrera no salió en 6 pasadas del test de la paginación;** el test nuevo la hace salir siempre.
+- **`main` lo necesitará** con el PR de la paginación (#13964), que lleva el mismo test. Está dicho en `main-defects.md`.
+- **Lo que no arregla:** el paquete de posting-edge de backup sigue sin caber de forma fiable en los 600 s del job unitario.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
