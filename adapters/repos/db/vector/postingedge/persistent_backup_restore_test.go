@@ -32,27 +32,22 @@ import (
 // are in a bucket of the store and nowhere else: of them the backup holds
 // what the flush wrote, as of every bucket of the shard.
 //
-// In the unit tests the index with no codes in memory takes one of the
-// backups, the base split during the backup, and the one with routing codes
-// all four: each backup grows an index of 1 000 vectors, and with the race
-// detector and the coverage of the CI the eight were 170 s of CPU of the
-// package. Every backup with both is under the slow tag
-// (TestPersistentBackupRestoresTheIndexItTookInEveryCell,
-// persistent_backup_restore_slow_test.go).
+// In the unit tests the index takes the four backups with its routing codes
+// in memory: each backup grows an index of 1 000 vectors, and with the race
+// detector and the coverage of the CI the eight of both ways of keeping the
+// codes were 170 s of CPU of the package. A backup of an index with no codes
+// in memory, restored, is in the unit tests by TestPersistentFarVectorsOfABackup;
+// these four with both ways are under the slow tag
+// (TestPersistentBackupRestoresTheIndexItTookInEveryCell, cells_slow_test.go).
 func TestPersistentBackupRestoresTheIndexItTook(t *testing.T) {
 	t.Parallel()
-	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) {
-			t.Parallel()
-			persistentBackupRestoresTheIndexItTook(t, cacheMode, false)
-		})
-	}
+	runModes(t, []string{ent.CacheModeRouting}, persistentBackupRestoresTheIndexItTook)
 }
 
 // persistentBackupRestoresTheIndexItTook takes the backups of
 // TestPersistentBackupRestoresTheIndexItTook of an index with the given
-// cacheMode: with every, all of them, else those of the unit tests.
-func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string, every bool) {
+// cacheMode.
+func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string) {
 	ctx := context.Background()
 	const k = 10
 	const total = 2*persistentBase + 600
@@ -69,21 +64,16 @@ func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string, ever
 		// centroid graph.
 		window int
 		split  bool
-		// noCodes has the unit tests take it with no codes in memory too.
-		noCodes bool
 	}{
 		{name: "gathering", added: 300, deleted: []uint64{7}},
 		{name: "the base", added: persistentBase + 50, deleted: []uint64{3, 640, 700}},
 		{
 			name: "the base, split during the backup", added: persistentBase + 50, deleted: []uint64{3, 640, 1000},
-			window: 300, split: true, noCodes: true,
+			window: 300, split: true,
 		},
 		{name: "a pass over the vectors due", added: 2*persistentBase + 50, deleted: []uint64{11, 1210, 1260}, laidOut: true},
 	}
 	for _, tt := range tests {
-		if cacheMode == ent.CacheModeNone && !tt.noCodes && !every {
-			continue
-		}
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.noBackground = true })

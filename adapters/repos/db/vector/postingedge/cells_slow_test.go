@@ -45,12 +45,7 @@ import (
 // of keeping the codes (persistent_backup_restore_test.go).
 func TestPersistentBackupRestoresTheIndexItTookInEveryCell(t *testing.T) {
 	t.Parallel()
-	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) {
-			t.Parallel()
-			persistentBackupRestoresTheIndexItTook(t, cacheMode, true)
-		})
-	}
+	runModes(t, cacheModes, persistentBackupRestoresTheIndexItTook)
 }
 
 // The tests of the list of far vectors on disk with both ways of keeping the
