@@ -1550,9 +1550,9 @@ func TestOnTaskCompleted_UncoveredTenant_DefersFinalize(t *testing.T) {
 
 // TestOnTaskCompleted_ReconcileNudge pins when the completion callback pokes
 // the reconcile loop: on every path that leaves the marker waiting for another
-// round (FAILED/CANCELLED terminal, uncovered-shard deferral) it must nudge so
-// healing starts within dropVectorNudgeDelay instead of a full poll interval —
-// and on paths reconciliation cannot help (success, replay) it must stay quiet.
+// round (FAILED/CANCELLED terminal, uncovered-shard deferral, FINISHED seen
+// without SWAPPING) it must nudge so healing starts within dropVectorNudgeDelay
+// instead of a full poll interval, and after a clean finalize it must stay quiet.
 // The hook is optional (nil at construction); unset must not panic.
 func TestOnTaskCompleted_ReconcileNudge(t *testing.T) {
 	tests := []struct {
@@ -1565,7 +1565,7 @@ func TestOnTaskCompleted_ReconcileNudge(t *testing.T) {
 		{name: "CANCELLED nudges", status: distributedtask.TaskStatusCancelled, wantNudge: true},
 		{name: "uncovered deferral nudges", status: distributedtask.TaskStatusSwapping, uncovered: true, wantNudge: true},
 		{name: "clean finalize does not nudge", status: distributedtask.TaskStatusSwapping},
-		{name: "FINISHED replay does not nudge", status: distributedtask.TaskStatusFinished},
+		{name: "FINISHED seen without SWAPPING nudges", status: distributedtask.TaskStatusFinished, wantNudge: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
