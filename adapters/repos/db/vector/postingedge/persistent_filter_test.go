@@ -103,6 +103,11 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	// and half of them through the index.
 	const cutoff = 100
 	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = cutoff })
+	// Ten of the queries of the fixture: every filter is searched by every
+	// way, before and after the deletes and the restart, with the truth by
+	// brute force of each, and with the race detector and the coverage of
+	// the CI the twenty were most of what the test cost.
+	f.queries = f.queries[:10]
 	near, far := f.normalized[0], f.normalized[0]
 	worst := float32(0)
 	for _, vector := range f.normalized {
