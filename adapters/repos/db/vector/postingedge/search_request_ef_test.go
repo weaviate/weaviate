@@ -490,8 +490,15 @@ func persistentSearchLoadLimitFollowsRequestEF(t *testing.T, f *persistentFixtur
 // the last of the pool the rescore draws from, which is one and the same
 // heap when the ef is as large as the pool. The last two rows have the index
 // configured with an ef as large as the pool, which a request leaves.
+//
+// It searches three of the queries of the others: the automatic rescore reads
+// up to 1 200 exact vectors for each, and with six it was most of what the
+// test cost with the race detector and the coverage of the CI.
 func persistentAutoRescoreFollowsRequestEF(t *testing.T, f *persistentFixture) {
 	const k = 10
+	queries := f.queries
+	f.queries = queries[:3]
+	t.Cleanup(func() { f.queries = queries })
 	ix := f.index.g.ix
 	pool := max(ix.rescoreLimitFor(k), k)
 	require.Equal(t, autoRescoreLimit(scanBitsOf(&f.index.g.meta)), int(ix.rescoreLimit.Load()))
