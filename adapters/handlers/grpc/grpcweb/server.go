@@ -119,20 +119,6 @@ func msgBufferLimit(maxMsgSize int) uint32 {
 	return uint32(maxMsgSize)
 }
 
-// splitTrim splits a comma-separated config value and trims each element.
-// The trim is critical: DefaultCORSAllowHeaders is ", "-separated and
-// rs/cors matches header names verbatim, so a leading space on " Authorization"
-// would silently fail the browser's preflight and block authenticated requests.
-func splitTrim(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // Mount routes requests under prefix to grpcWeb (with prefix stripped, so the
 // transcoder sees the canonical /<pkg>.<Service>/<Method> path) and everything
 // else to next. The grpc-web branch deliberately sits outside the REST
