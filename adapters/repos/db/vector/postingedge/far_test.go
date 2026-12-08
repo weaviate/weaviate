@@ -543,13 +543,13 @@ func TestFarListOfABatch(t *testing.T) {
 	require.Nil(t, st.far, "too few vectors to tell")
 	require.NotNil(t, st.farHist)
 
-	// 1 500 vectors, past farMinCount: the two builds are the whole cost of
+	// 1 100 vectors, past farMinCount: the two builds are the whole cost of
 	// the test, and with 3 000 the second took most of its 64 s of CPU.
-	vectors = normalizedCopy(append(manifoldVectors(1500, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
+	vectors = normalizedCopy(append(manifoldVectors(1100, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
 	index = buildTestIndex(t, vectors, provider, uc)
 	st = index.state.Load()
 	require.NotNil(t, st.far)
-	require.Subset(t, st.far.docIDs, []uint64{1500, 1501, 1502, 1503, 1504})
+	require.Subset(t, st.far.docIDs, []uint64{1100, 1101, 1102, 1103, 1104})
 	threshold, known := st.farHist.threshold()
 	require.True(t, known)
 	start := st.postings.start
