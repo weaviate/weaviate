@@ -79,6 +79,7 @@ function main() {
   run_acceptance_self_recovery=false
   run_acceptance_self_recovery_lazy=false
   run_acceptance_self_recovery_intact=false
+  run_acceptance_backup_crafted_archive=false
 
   while [[ "$#" -gt 0 ]]; do
       case $1 in
@@ -158,6 +159,7 @@ function main() {
           --acceptance-self-recovery|-asr) run_all_tests=false; run_acceptance_self_recovery=true;;
           --acceptance-self-recovery-lazy|-asrl) run_all_tests=false; run_acceptance_self_recovery_lazy=true;;
           --acceptance-self-recovery-intact|-asri) run_all_tests=false; run_acceptance_self_recovery_intact=true;;
+          --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
           --help|-h) printf '%s\n' \
@@ -222,6 +224,7 @@ function main() {
               "--acceptance-self-recovery | -asr"\
               "--acceptance-self-recovery-lazy | -asrl"\
               "--acceptance-self-recovery-intact | -asri"\
+              "--acceptance-backup-crafted-archive | -abca"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
               "--benchmark-only | -b" \
@@ -326,11 +329,9 @@ function main() {
 
   if $run_acceptance_only_python_namespaces
   then
-    # Dedicated 3-node namespaces-enabled cluster on ports 8190/8191/8192
-    # (HTTP) + 50190/50191/50192 (gRPC). Kept separate from the standard
-    # docker-compose-test.yml flow because NAMESPACES_ENABLED forces
-    # DISABLE_GRAPHQL=true and REPLICATION_MAXIMUM_FACTOR=1, which the rest
-    # of the python suite isn't built to assume.
+    # docker-compose-namespaces-test.yml runs its own 3-node cluster, apart from
+    # docker-compose-test.yml, because NAMESPACES_ENABLED forces DISABLE_GRAPHQL=true,
+    # which the rest of the python suite is not built to assume.
     echo_green "acceptance — python-namespaces: building weaviate/test-server image..."
     GIT_REVISION=$(git rev-parse --short HEAD)
     GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
@@ -343,8 +344,7 @@ function main() {
     docker compose -f docker-compose-namespaces-test.yml up -d
 
     # Poll each node's /v1/.well-known/ready. RAFT bootstrap waits on all
-    # three nodes (REPLICATION_MAXIMUM_FACTOR=1 still requires the cluster
-    # to be quorate at start), so give each a generous window.
+    # three nodes, so give each a generous window.
     for port in 8190 8191 8192; do
       echo_green "acceptance — python-namespaces: waiting for node on :$port..."
       ready=false
@@ -572,6 +572,11 @@ function main() {
     echo "running self-recovery intact-node acceptance tests"
     run_acceptance_self_recovery_intact
   fi
+
+  if $run_acceptance_backup_crafted_archive; then
+    echo "running crafted backup archive acceptance tests"
+    run_acceptance_backup_crafted_archive
+  fi
   echo "Done!"
 }
 
@@ -775,6 +780,7 @@ function get_fast_acceptance_packages() {
     | grep -v 'test/acceptance/reindex_backup' \
     | grep -v 'test/acceptance/backups' \
     | grep -v 'test/acceptance/backup_dedupe_replicas' \
+    | grep -v 'test/acceptance/backup_crafted_archive' \
     | grep -v 'test/acceptance/distributed_tasks' \
     | grep -v 'test/acceptance/drop_vector_index' \
     | grep -v 'test/acceptance/selfrecovery' \
@@ -870,7 +876,7 @@ function get_aof_group() {
     2) echo "test/acceptance/schema test/acceptance/cluster_api_auth test/acceptance/batch_request_endpoints" ;;
     3) echo "test/acceptance/grpc" ;;
     4) echo "test/acceptance/alter_schema test/acceptance/vector_index_restrictions" ;;
-    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups" ;;
+    6) echo "test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups test/acceptance/backup_crafted_archive" ;;
     *) echo "" ;;
   esac
 }
@@ -1353,6 +1359,13 @@ function run_acceptance_backup_dedupe_misc() {
   echo_green "acceptance — backup-dedupe-misc"
   AOF_GROUP_SKIP='^(TestBackupDedupeReplicas|TestBackupCrossVersionRestore|TestBackupDedupeRestoreWithoutLicense|TestBackupDedupeIncremental)$' \
     run_aof_group "backup-dedupe-misc" test/acceptance/backup_dedupe_replicas
+}
+
+function run_acceptance_backup_crafted_archive() {
+  build_weaviate_test_image
+  echo_green "acceptance — backup-crafted-archive"
+  run_aof_group "backup-crafted-archive" \
+    test/acceptance/backup_crafted_archive
 }
 
 # get_fast_go_client_packages returns a list of fast go client test packages.

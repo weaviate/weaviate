@@ -12,6 +12,8 @@
 package db
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -43,17 +45,29 @@ func TestObjectsByID(t *testing.T) {
 		{class: "ns1:Plain"},
 		{class: "ns2:Plain"},
 		{class: "ns4:Closed"},
+		{class: "ns5:Dropping"},
+		{class: "ns5:Plain"},
+		{class: "ns6:Closing"},
+		{class: "ns7:Gone"},
 	} {
 		db.indices[indexID(schema.ClassName(c.class))] = objectsByIDTestIndex(t, c.class, c.multiTenant, id)
 	}
-	require.NoError(t, db.indices[indexID("ns4:Closed")].ForEachShard(func(_ string, shard ShardLike) error {
-		return shard.Shutdown(t.Context())
-	}))
+	for class, cause := range map[string]error{"ns4:Closed": nil, "ns5:Dropping": errIndexDropped, "ns6:Closing": errIndexShutdown, "ns7:Gone": nil} {
+		idx := db.indices[indexID(schema.ClassName(class))]
+		require.NoError(t, idx.ForEachShard(func(_ string, shard ShardLike) error {
+			return shard.Shutdown(t.Context())
+		}))
+		if cause != nil {
+			idx.signalCloseRequested(cause)
+		}
+	}
+	db.indices[indexID("ns7:Gone")].getSchema = withoutClass{db.indices[indexID("ns7:Gone")].getSchema}
 
 	cases := []struct {
 		name      string
 		namespace string
 		want      []string // the classes the lookup finds the id in
+		cancelled bool
 		wantErr   error
 	}{
 		{
@@ -79,10 +93,35 @@ func TestObjectsByID(t *testing.T) {
 			namespace: "ns4",
 			wantErr:   errAlreadyShutdown,
 		},
+		{
+			name:      "a collection being deleted is left out",
+			namespace: "ns5",
+			want:      []string{"ns5:Plain"},
+		},
+		{
+			name:      "a collection whose class left the schema is left out",
+			namespace: "ns7",
+		},
+		{
+			name:      "a collection shutting down fails the lookup",
+			namespace: "ns6",
+			wantErr:   errAlreadyShutdown,
+		},
+		{
+			name:      "a cancelled lookup fails rather than report a miss",
+			namespace: "ns3",
+			cancelled: true,
+			wantErr:   context.Canceled,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			results, err := db.ObjectsByID(t.Context(), id, nil, additional.Properties{}, "", tc.namespace)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			results, err := db.ObjectsByID(ctx, id, nil, additional.Properties{}, "", tc.namespace)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				return
@@ -93,6 +132,42 @@ func TestObjectsByID(t *testing.T) {
 				got = append(got, res.ClassName)
 			}
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestObjectsByIDWithClassCheck(t *testing.T) {
+	id := strfmt.UUID("5a9e1c2b-0d3f-4e6a-9b8c-7d1e2f3a4b5c")
+	logger, _ := test.NewNullLogger()
+	denied := errors.New("denied")
+
+	for _, tc := range []struct {
+		name     string
+		checkErr error
+	}{
+		{name: "a skipped collection is not read"},
+		{name: "a failed check prevents the collection read", checkErr: denied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &DB{logger: logger, indices: map[string]*Index{}}
+			db.indices[indexID("Closed")] = objectsByIDTestIndex(t, "Closed", false, id)
+			// A read of the closed shard would fail with errAlreadyShutdown.
+			require.NoError(t, db.indices[indexID("Closed")].ForEachShard(func(_ string, shard ShardLike) error {
+				return shard.Shutdown(t.Context())
+			}))
+
+			results, err := db.ObjectsByIDWithClassCheck(t.Context(), id, nil, additional.Properties{}, "", "",
+				func(class string) (bool, error) {
+					assert.Equal(t, "Closed", class)
+					return false, tc.checkErr
+				})
+			require.NotErrorIs(t, err, errAlreadyShutdown)
+			if tc.checkErr != nil {
+				require.ErrorIs(t, err, tc.checkErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Empty(t, results)
 		})
 	}
 }

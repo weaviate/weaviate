@@ -14,6 +14,7 @@ package grpcweb
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/rs/cors"
@@ -32,10 +33,13 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 	shapes := []struct {
 		name         string
 		allowHeaders string
+		// shapeHeaders are request headers allowed only because this shape
+		// configures them.
+		shapeHeaders []string
 	}{
-		{`default ", "-separated`, config.DefaultCORSAllowHeaders},
-		{"comma-only, no spaces", "Content-Type,Authorization"},
-		{"irregular whitespace", "Content-Type ,  Authorization ,Batch"},
+		{`default ", "-separated`, config.DefaultCORSAllowHeaders, []string{"x-weaviate-accept-backup-principals"}},
+		{"comma-only, no spaces", "Content-Type,Authorization", nil},
+		{"irregular whitespace", "Content-Type ,  Authorization ,Batch", nil},
 	}
 	// Allowed in every shape: Content-Type/Authorization are present in all the
 	// configured values above, and X-Grpc-Web is always appended by corsOptions.
@@ -68,7 +72,7 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 				AllowMethods: config.DefaultCORSAllowMethods,
 				AllowHeaders: sh.allowHeaders,
 			})).Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-			for _, reqHeaders := range requestHeaderCases {
+			for _, reqHeaders := range slices.Concat(requestHeaderCases, sh.shapeHeaders) {
 				t.Run(reqHeaders, func(t *testing.T) {
 					req := httptest.NewRequest(http.MethodOptions, "/v1/grpc-web/weaviate.v1.Weaviate/Search", nil)
 					req.Header.Set("Origin", "http://localhost:3000")

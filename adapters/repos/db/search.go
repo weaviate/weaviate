@@ -200,7 +200,7 @@ func (db *DB) VectorSearch(ctx context.Context,
 	targetDist := extractDistanceFromParams(params)
 	res, dists, err := idx.objectVectorSearch(ctx, searchVectors, targetVectors,
 		targetDist, totalLimit, params.Filters, params.Sort, params.GroupBy,
-		params.AdditionalProperties, params.ReplicationProperties, params.Tenant, params.TargetVectorCombination, params.Properties.GetPropertyNames())
+		params.AdditionalProperties, params.ReplicationProperties, params.Tenant, params.TargetVectorCombination, params.Properties.GetPropertyNames(), params.VectorIndexParams)
 	if err != nil {
 		return nil, errors.Wrapf(err, "object vector search at index %s", idx.ID())
 	}
@@ -239,9 +239,14 @@ func extractDistanceFromParams(params dto.GetParams) float32 {
 	return float32(dist)
 }
 
+// CrossClassVectorSearch searches every collection. It refuses with
+// NAMESPACES_ENABLED.
 func (db *DB) CrossClassVectorSearch(ctx context.Context, vector models.Vector, targetVector string, offset, limit int,
 	filters *filters.LocalFilter,
 ) ([]search.Result, error) {
+	if db.config.NamespacesEnabled {
+		return nil, errLookupWithoutClass
+	}
 	start := time.Now()
 	defer func() {
 		took := time.Since(start)
@@ -267,7 +272,7 @@ func (db *DB) CrossClassVectorSearch(ctx context.Context, vector models.Vector, 
 
 			objs, dist, err := index.objectVectorSearch(ctx, []models.Vector{vector}, []string{targetVector},
 				0, totalLimit, filters, nil, nil,
-				additional.Properties{}, nil, "", nil, nil)
+				additional.Properties{}, nil, "", nil, nil, nil)
 			if err != nil {
 				mutex.Lock()
 				searchErrors = append(searchErrors, errors.Wrapf(err, "search index %s", index.ID()))
@@ -347,7 +352,9 @@ func (db *DB) Query(ctx context.Context, q *objects.QueryInput) (search.Results,
 	return db.getSearchResults(storobj.SearchResults(res, q.Additional, ""), q.Offset, q.Limit), nil
 }
 
-// ObjectSearch search each index.
+// ObjectSearch searches every collection that tenant reaches: without a tenant
+// each single-tenant collection, with one each collection holding that tenant.
+// It refuses with NAMESPACES_ENABLED.
 // Deprecated by Query which searches a specific index
 func (db *DB) ObjectSearch(ctx context.Context, offset, limit int,
 	filters *filters.LocalFilter, sort []filters.Sort,
@@ -372,59 +379,60 @@ func (db *DB) objectSearch(ctx context.Context, offset, limit int,
 	filters *filters.LocalFilter, sort []filters.Sort,
 	additional additional.Properties, tenant string,
 ) (search.Results, error) {
+	if db.config.NamespacesEnabled {
+		return nil, errLookupWithoutClass
+	}
+
 	var found []*storobj.Object
 
-	if err := db.validateSort(sort); err != nil {
+	// Not under indexLock: a remote read can wait on a lagging peer, and a
+	// queued collection create/drop then blocks every lookup on this node.
+	collections := db.listedCollections()
+	if err := validateSort(collections, sort); err != nil {
 		return nil, errors.Wrap(err, "search")
 	}
 
 	totalLimit := offset + limit
 	// TODO: Search in parallel, rather than sequentially or this will be
 	// painfully slow on large schemas
-	// wrapped in func to unlock mutex within defer
-	if err := func() error {
-		db.indexLock.RLock()
-		defer db.indexLock.RUnlock()
-
-		for _, index := range db.indices {
-			// TODO support all additional props
-			props := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)).Properties
-			propsNames := make([]string, len(props))
-			for i, prop := range props {
-				propsNames[i] = prop.Name
-			}
-
-			res, _, err := index.objectSearch(ctx, totalLimit,
-				filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
-			if err != nil {
-				// Multi tenancy specific errors
-				if errors.As(err, &objects.ErrMultiTenancy{}) {
-					// validation failed (either MT class without tenant or non-MT class with tenant)
-					if strings.Contains(err.Error(), "has multi-tenancy enabled, but request was without tenant") ||
-						strings.Contains(err.Error(), "has multi-tenancy disabled, but request was with tenant") {
-						continue
-					}
-					// tenant not added to class
-					if strings.Contains(err.Error(), "no tenant found with key") {
-						continue
-					}
-					// tenant does belong to this class
-					if errors.Is(err, enterrors.ErrTenantNotFound) {
-						continue // tenant does belong to this class
-					}
-				}
-				return errors.Wrapf(err, "search index %s", index.ID())
-			}
-
-			found = append(found, res...)
-			if len(found) >= totalLimit {
-				// we are done
-				break
-			}
+	for _, c := range collections {
+		index, class := c.index, c.class
+		// TODO support all additional props
+		propsNames := make([]string, len(class.Properties))
+		for i, prop := range class.Properties {
+			propsNames[i] = prop.Name
 		}
-		return nil
-	}(); err != nil {
-		return nil, err
+
+		res, _, err := index.objectSearch(ctx, totalLimit,
+			filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
+		if err != nil {
+			// Multi tenancy specific errors
+			if errors.As(err, &objects.ErrMultiTenancy{}) {
+				// validation failed (either MT class without tenant or non-MT class with tenant)
+				if strings.Contains(err.Error(), "has multi-tenancy enabled, but request was without tenant") ||
+					strings.Contains(err.Error(), "has multi-tenancy disabled, but request was with tenant") {
+					continue
+				}
+				// tenant not added to class
+				if strings.Contains(err.Error(), "no tenant found with key") {
+					continue
+				}
+				// tenant does belong to this class
+				if errors.Is(err, enterrors.ErrTenantNotFound) {
+					continue // tenant does belong to this class
+				}
+			}
+			if ctx.Err() == nil && index.beingDropped() {
+				continue
+			}
+			return nil, errors.Wrapf(err, "search index %s", index.ID())
+		}
+
+		found = append(found, res...)
+		if len(found) >= totalLimit {
+			// we are done
+			break
+		}
 	}
 
 	return db.getSearchResults(storobj.SearchResults(found, additional, tenant), offset, limit), nil
@@ -470,18 +478,38 @@ func (db *DB) ResolveReferences(ctx context.Context, objs search.Results,
 	return res, nil
 }
 
-func (db *DB) validateSort(sort []filters.Sort) error {
+// listedCollection is a collection the class-less list reads, with its class
+// read once.
+type listedCollection struct {
+	index *Index
+	class *models.Class
+}
+
+// listedCollections reads each collection's class once, so a delete that lands
+// later cannot fail the list after its sort was validated. A collection whose
+// class already left the schema is left out: the drop follows.
+func (db *DB) listedCollections() []listedCollection {
+	indices := db.copyIndices()
+	collections := make([]listedCollection, 0, len(indices))
+	for _, index := range indices {
+		if class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)); class != nil {
+			collections = append(collections, listedCollection{index: index, class: class})
+		}
+	}
+	return collections
+}
+
+func validateSort(collections []listedCollection, sort []filters.Sort) error {
 	if len(sort) > 0 {
 		var errorMsgs []string
-		db.indexLock.RLock()
-		for _, index := range db.indices {
-			err := filters.ValidateSort(db.schemaGetter.ReadOnlyClass, index.Config.ClassName, sort)
+		for _, c := range collections {
+			getClass := func(string) *models.Class { return c.class }
+			err := filters.ValidateSort(getClass, c.index.Config.ClassName, sort)
 			if err != nil {
-				errorMsg := errors.Wrapf(err, "search index %s", index.ID()).Error()
+				errorMsg := errors.Wrapf(err, "search index %s", c.index.ID()).Error()
 				errorMsgs = append(errorMsgs, errorMsg)
 			}
 		}
-		db.indexLock.RUnlock()
 		if len(errorMsgs) > 0 {
 			return errors.Errorf("%s", strings.Join(errorMsgs, ", "))
 		}

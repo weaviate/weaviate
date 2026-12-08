@@ -49,6 +49,24 @@ func TestNewDiskQueue(t *testing.T) {
 	require.Equal(t, "test_queue", q.ID())
 }
 
+func TestShardQueueIDsOfDifferentNamesDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b [3]string // collection, shard, vector index
+	}{
+		{name: "same tenant in two collections", a: [3]string{"Docs", "t0", "main"}, b: [3]string{"Notes", "t0", "main"}},
+		{name: "underscore moved from tenant to vector", a: [3]string{"Docs", "acme", "body_title"}, b: [3]string{"Docs", "acme_body", "title"}},
+		{name: "underscore moved from collection to tenant", a: [3]string{"Foo_bar", "x", "main"}, b: [3]string{"Foo", "bar_x", "main"}},
+		{name: "namespaced collections", a: [3]string{"ns-a:Docs", "t0", "main"}, b: [3]string{"ns-b:Docs", "t0", "main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotEqual(t,
+				ShardQueueID("kind", tc.a[0], tc.a[1], tc.a[2]),
+				ShardQueueID("kind", tc.b[0], tc.b[1], tc.b[2]))
+		})
+	}
+}
+
 func TestQueuePush(t *testing.T) {
 	s := makeScheduler(t)
 	s.Start()
@@ -3027,6 +3045,32 @@ func TestRewind_QueuesAChunkStillListedOnce(t *testing.T) {
 	assert.Zero(t, q.Size())
 }
 
+// A rewind that cannot list the folder leaves the reader as it was, so the
+// queue resumes where it stood rather than serving one kept chunk early.
+func TestRewind_ChangesNothingWhenItCannotListTheFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not apply to root")
+	}
+	s := startedScheduler(t)
+	q := sealedQueue(t, s, t.TempDir())
+	chunks, _ := chunksOf(t, q)
+	require.NoError(t, q.Retain())
+	// a failed tombstone leaves the first chunk listed as processed
+	blocker := chunks[0] + ".processed"
+	require.NoError(t, os.Mkdir(blocker, 0o755))
+	processNext(t, q)
+	require.NoError(t, os.Remove(blocker))
+
+	require.NoError(t, os.Chmod(q.dir, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(q.dir, 0o755) })
+	require.Error(t, q.Rewind())
+	require.NoError(t, os.Chmod(q.dir, 0o755))
+
+	batch, err := q.DequeueBatch()
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{4, 5, 6}, taskIDs(t, batch))
+}
+
 // A kept chunk whose header no longer reads is quarantined, and the rest is
 // served.
 func TestRewind_QuarantinesAKeptChunkWithAnUnreadableHeader(t *testing.T) {
@@ -3086,6 +3130,7 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 		q, newest := setup(t, s, dir)
 		require.NoError(t, q.Close(t.Context()))
 
+		require.NoError(t, RewindDir(dir))
 		q, err := NewDiskQueue(DiskQueueOptions{
 			ID:          fmt.Sprintf("test_queue_%d", queueIDCounter.Add(1)),
 			Scheduler:   s,
@@ -3095,7 +3140,6 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 			ChunkSize:   50,
 		})
 		require.NoError(t, err)
-		require.NoError(t, q.Rewind())
 		require.NoError(t, q.Init())
 		assert.NoFileExists(t, newest)
 		assert.FileExists(t, newest+".corrupt")
@@ -3103,9 +3147,9 @@ func TestRewind_QuarantinesAChunkAlreadyLinked(t *testing.T) {
 	})
 }
 
-// On a queue not initialized yet, Rewind saves the kept chunks from Init,
+// RewindDir saves the kept chunks of a folder no queue opened yet from Init,
 // which would delete them. A crash in between repeats it safely.
-func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
+func TestRewindDir_ResumesAfterARestart(t *testing.T) {
 	newQueue := func(t *testing.T, s *Scheduler, dir string) *DiskQueue {
 		t.Helper()
 		q, err := NewDiskQueue(DiskQueueOptions{
@@ -3133,9 +3177,9 @@ func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
 		s := startedScheduler(t)
 		dir := setup(t, s)
 
+		require.NoError(t, RewindDir(dir))
+		require.NoError(t, RewindDir(dir), "a crash before the queue opens repeats it")
 		q := newQueue(t, s, dir)
-		require.NoError(t, q.Rewind())
-		require.NoError(t, q.Rewind(), "a crash before Init repeats it")
 		require.NoError(t, q.Init())
 		assert.EqualValues(t, 9, q.Size())
 		batch, err := q.DequeueBatch()
@@ -3152,11 +3196,23 @@ func TestRewind_BeforeInitResumesAfterARestart(t *testing.T) {
 		assert.EqualValues(t, 6, q.Size())
 	})
 
-	t.Run("a queue without a directory has nothing to rewind", func(t *testing.T) {
-		s := startedScheduler(t)
-		q := newQueue(t, s, filepath.Join(t.TempDir(), "absent"))
-		require.NoError(t, q.Rewind())
+	t.Run("no folder, nothing to rewind", func(t *testing.T) {
+		require.NoError(t, RewindDir(filepath.Join(t.TempDir(), "absent")))
 	})
+}
+
+// A queue not initialized yet is rewound through its folder.
+func TestRewind_RefusesAQueueNotInitialized(t *testing.T) {
+	q, err := NewDiskQueue(DiskQueueOptions{
+		ID:          fmt.Sprintf("test_queue_%d", queueIDCounter.Add(1)),
+		Scheduler:   startedScheduler(t),
+		Logger:      newTestLogger(),
+		Dir:         t.TempDir(),
+		TaskDecoder: discardExecutor(),
+		ChunkSize:   50,
+	})
+	require.NoError(t, err)
+	require.ErrorContains(t, q.Rewind(), "use RewindDir")
 }
 
 // A running queue only rewinds what a retention kept: the tombstones of a

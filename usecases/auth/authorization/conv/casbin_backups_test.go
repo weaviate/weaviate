@@ -14,6 +14,7 @@ package conv
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -111,6 +112,69 @@ func TestBackupPrincipalPermissions(t *testing.T) {
 			require.Error(t, err, name)
 		}
 	})
+}
+
+// TestBackupPrincipalLookupPolicies pins that a users or roles backups target
+// treats a typed ".*" as a collections target of the same text does. The
+// targets start uppercase, so the class-name uppercasing leaves them as typed.
+func TestBackupPrincipalLookupPolicies(t *testing.T) {
+	manage := authorization.ManageBackups
+	principals := []struct {
+		segment string
+		backups func(target string) *models.PermissionBackups
+	}{
+		{segment: "users", backups: func(target string) *models.PermissionBackups { return &models.PermissionBackups{User: &target} }},
+		{segment: "roles", backups: func(target string) *models.PermissionBackups { return &models.PermissionBackups{Role: &target} }},
+	}
+	targets := []struct {
+		name   string
+		target string
+	}{
+		{name: "a typed dot-star", target: "M.*"},
+		{name: "a typed dot-star beside a glob star", target: "Team.*x*"},
+	}
+	resources := func(policies []*authorization.Policy) []string {
+		out := make([]string, len(policies))
+		for i, p := range policies {
+			out[i] = p.Resource
+		}
+		return out
+	}
+	for _, p := range principals {
+		for _, tt := range targets {
+			t.Run(p.segment+" target, "+tt.name+", reads as a collections target", func(t *testing.T) {
+				collection := &models.Permission{Action: &manage, Backups: &models.PermissionBackups{Collection: &tt.target}}
+				principal := &models.Permission{Action: &manage, Backups: p.backups(tt.target)}
+				asPrincipal := func(resources ...string) []string {
+					out := make([]string, len(resources))
+					for i, r := range resources {
+						out[i] = strings.Replace(r, "backups/collections/", "backups/"+p.segment+"/", 1)
+					}
+					return out
+				}
+
+				wantStored, err := policy(collection)
+				require.NoError(t, err)
+				gotStored, err := policy(principal)
+				require.NoError(t, err)
+				assert.Equal(t, asPrincipal(wantStored.Resource), []string{gotStored.Resource})
+
+				wantLookup, err := PermissionToLookupPolicies(collection)
+				require.NoError(t, err)
+				require.Len(t, wantLookup, 2, "the collections target looks up its stored and its every-star row")
+				gotLookup, err := PermissionToLookupPolicies(principal)
+				require.NoError(t, err)
+				assert.Equal(t, asPrincipal(resources(wantLookup)...), resources(gotLookup))
+
+				wantBack, err := PoliciesToPermission(logrus.New(), true, *wantStored)
+				require.NoError(t, err)
+				gotBack, err := PoliciesToPermission(logrus.New(), true, *gotStored)
+				require.NoError(t, err)
+				require.Len(t, gotBack, 1)
+				assert.Equal(t, p.backups(*wantBack[0].Backups.Collection), gotBack[0].Backups)
+			})
+		}
+	}
 }
 
 func TestBackupPrincipalGrants(t *testing.T) {

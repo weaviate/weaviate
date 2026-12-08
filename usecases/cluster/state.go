@@ -28,6 +28,9 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/utils"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/version"
+	"github.com/weaviate/weaviate/usecases/build"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 var (
@@ -87,6 +90,7 @@ type memberInfo struct {
 	meta       NodeMetadata
 	metaOK     bool
 	hostAddr   string // host:dataPort, precomputed so resolver reads stay allocation-free
+	version    version.Version
 }
 
 // memberView mirrors the live member set: Members() Node fields race in-place alive updates.
@@ -99,6 +103,7 @@ func (v *memberView) record(node *memberlist.Node) (metaOK bool) {
 	info := memberInfo{addr: node.Addr.String(), gossipPort: node.Port}
 	if len(node.Meta) > 0 && json.Unmarshal(node.Meta, &info.meta) == nil {
 		info.metaOK = true
+		info.version = version.Parse(info.meta.Version)
 	}
 	info.hostAddr = net.JoinHostPort(info.addr, strconv.Itoa(info.dataPort()))
 	v.Lock()
@@ -178,10 +183,22 @@ type AuthConfig struct {
 type BasicAuth struct {
 	Username string `json:"username" yaml:"username"`
 	Password string `json:"password" yaml:"password"`
+	// With SendOnly true, a node sends its credentials on outgoing cluster
+	// requests but does not check them on incoming ones. The runtime overrides
+	// key cluster_basic_auth_send_only sets it. It is read on every request, so
+	// basic auth can be turned on with one rolling restart and a config edit.
+	SendOnly *runtime.DynamicValue[bool] `json:"sendOnly" yaml:"sendOnly"`
 }
 
+// Enabled reports whether credentials are configured, and so whether they are
+// sent on outgoing cluster requests.
 func (ba BasicAuth) Enabled() bool {
 	return ba.Username != "" || ba.Password != ""
+}
+
+// VerifyEnabled reports whether incoming cluster requests must carry valid credentials.
+func (ba BasicAuth) VerifyEnabled() bool {
+	return ba.Enabled() && !ba.SendOnly.Get()
 }
 
 func Init(userConfig Config, raftTimeoutsMultiplier int, dataPath string, nonStorageNodes map[string]struct{}, logger logrus.FieldLogger) (_ *State, err error) {
@@ -221,6 +238,7 @@ func Init(userConfig Config, raftTimeoutsMultiplier int, dataPath string, nonSto
 			metadata: NodeMetadata{
 				RestPort: userConfig.DataBindPort,
 				GrpcPort: userConfig.DataBindPort,
+				Version:  build.Version,
 			},
 		},
 	}

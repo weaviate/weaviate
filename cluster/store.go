@@ -204,15 +204,6 @@ type Config struct {
 	// ReplicationEngineMaxWorkers is the maximum number of workers for the replication engine
 	ReplicationEngineMaxWorkers int
 
-	// DistributedTaskCollectionExtractors are registered on the
-	// distributed-task Manager at FSM construction time, BEFORE RAFT
-	// replay runs, so the DELETE_CLASS cascade fires on catchup-replay
-	// (schemaOnly) apply too. Late post-construction registration would
-	// miss tasks resurrected by replay. See [distributedtask.CollectionExtractor]
-	// and weaviate/0-weaviate-issues#231.
-	DistributedTaskCollectionExtractors map[string]distributedtask.CollectionExtractor
-	// DistributedTaskTargetVectorExtractors mirror the collection extractors for
-	// per-target cascade deletion (drop-vector marker introduction).
 	DistributedTaskTargetVectorExtractors map[string]distributedtask.TargetVectorExtractor
 	// DistributedTaskConflictDetectors and DistributedTaskSchemaMutationDetectors
 	// reach the Manager when NewFSM runs, before RAFT replay, like the
@@ -221,7 +212,6 @@ type Config struct {
 	DistributedTaskSchemaMutationDetectors map[string]distributedtask.SchemaMutationDetector
 	// DistributedTaskShardReplicasExtractors let admitTaskReplicas refuse a task
 	// whose units no longer match the current replicas of the shards they name.
-	// A namespace without a collection extractor is never checked.
 	DistributedTaskShardReplicasExtractors map[string]distributedtask.ShardReplicasExtractor
 
 	// DrainSleep is the time the node will wait for the cluster to process any ongoing
@@ -254,10 +244,9 @@ type Config struct {
 	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
 	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
 
-	// RebalanceMeasure reads one node's resources and its draft for task taskID
-	// at version, for the rebalance planner. When nil, every planning run that
-	// reaches collection ends PLANNING_FAILED.
-	RebalanceMeasure func(ctx context.Context, node, taskID string, version uint64) (replicationTypes.RebalanceNodeMeasurement, error)
+	// NewRebalancePlanner builds the rebalance planner. It is nil on a node
+	// that may not run the planner, and such a node completes no planning run.
+	NewRebalancePlanner func(RebalancePlannerDeps) (RebalancePlanner, error)
 
 	// DBLoadProgress reports local shard-loading progress (loaded,
 	// total) while the DB is being restored on startup.
@@ -368,6 +357,11 @@ type Store struct {
 	// count.
 	collectionAddLocks *entsync.KeyLocker
 
+	// homeNodesLocks orders an UPDATE_NAMESPACE on the leader against the class
+	// and tenant commands in its namespace that lockHomeNodes lists, so each
+	// pre-commit check reads the other's applied outcome.
+	homeNodesLocks *evictingKeyRWLocker
+
 	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
@@ -463,7 +457,9 @@ func newStoreMetrics(nodeID string, reg prometheus.Registerer) *storeMetrics {
 func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, cfg.NamespacesController, reg, cfg.Logger)
 	schemaManager.SetMetadataOnly(cfg.MetadataOnlyVoters)
+	schemaManager.SetMinimumFactor(cfg.Replication.MinimumFactor)
 	replicationManager := replication.NewManager(schemaManager.NewSchemaReader(), cfg.NodeSelector, reg)
+	replicationManager.SetNamespaces(cfg.NamespacesController)
 	schemaManager.SetReplicationFSM(replicationManager.GetReplicationFSM())
 	errTemplate := func() string { return "" }
 	if t := cfg.UsageLimitsErrorMessage; t != nil {
@@ -492,14 +488,6 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 	schemaManager.SetMutationGuard(distributedTasksManager)
 	schemaManager.SetDistributedTaskManager(distributedTasksManager)
 
-	// Register collection extractors BEFORE RAFT.Apply replay can fire.
-	// The DELETE_CLASS cascade lives in updateSchema (runs even on
-	// schemaOnly replay), but with no extractor registered for the
-	// reindex namespace the cascade is a no-op and the resurrected task
-	// records survive. weaviate/0-weaviate-issues#231.
-	for namespace, extractor := range cfg.DistributedTaskCollectionExtractors {
-		distributedTasksManager.RegisterCollectionExtractor(namespace, extractor)
-	}
 	for namespace, extractor := range cfg.DistributedTaskTargetVectorExtractors {
 		distributedTasksManager.RegisterTargetVectorExtractor(namespace, extractor)
 	}
@@ -530,6 +518,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		schemaManager:           schemaManager,
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
+		homeNodesLocks:          newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
@@ -958,6 +947,8 @@ const (
 	waitOutcomeCaughtUp  = "caught_up"
 	waitOutcomeDeadline  = "deadline"
 	waitOutcomeCanceled  = "canceled"
+	// waitOutcomeWithinApply counts waits refused because they ran inside the apply loop.
+	waitOutcomeWithinApply = "within_apply"
 )
 
 // WaitForAppliedIndex waits until the update with the given version is propagated to this follower node
@@ -972,6 +963,15 @@ func (st *Store) WaitForAppliedIndex(ctx context.Context, period time.Duration, 
 	if idx >= version {
 		outcome = waitOutcomeImmediate
 		return nil
+	}
+	if types.IsWithinApply(ctx) {
+		outcome = waitOutcomeWithinApply
+		st.log.WithFields(logrus.Fields{
+			"action": "wait_for_applied_index",
+			"got":    idx,
+			"want":   version,
+		}).Errorf("refused a wait for version %d inside the raft apply loop: it would block the loop until the wait times out", version)
+		return fmt.Errorf("%w: version got=%d want=%d", types.ErrWaitWithinApply, idx, version)
 	}
 	ctx, cancel := context.WithTimeout(ctx, st.cfg.ConsistencyWaitTimeout)
 	defer cancel()

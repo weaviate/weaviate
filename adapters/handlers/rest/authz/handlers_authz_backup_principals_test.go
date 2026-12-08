@@ -524,6 +524,25 @@ func TestLegacyBackupPrincipalWrites(t *testing.T) {
 		assert.Equal(t, 1, countCalls(auth.authorized, updateAll))
 	})
 
+	// A typed ".*" target has two lookup rows: ".*", the form stored today, and
+	// "..*", the form stored before typed ".*" targets were kept unchanged.
+	// A role may hold either one.
+	manageTyped := backupsCollection(authorization.ManageBackups, "M.*")
+	typedRow := func(target string) authorization.Policy {
+		p := policy(manageTyped)
+		p.Resource = "backups/collections/" + target
+		return p
+	}
+	typedRows := []authorization.Policy{typedRow("M.*"), typedRow("M..*")}
+	for _, target := range []string{"M.*", "M..*"} {
+		t.Run("removing a typed .* collections grant stored as "+target+" removes both lookup rows and its wildcards", func(t *testing.T) {
+			stored := append([]authorization.Policy{typedRow(target)}, manageWildcards...)
+			h, writes := writeHandler(t, allowAll(), map[string][]authorization.Policy{roleName: stored})
+			require.IsType(t, &authz.RemovePermissionsOK{}, remove(h, "", manageTyped))
+			assert.ElementsMatch(t, append(slices.Clone(typedRows), manageWildcards...), writes.removed)
+		})
+	}
+
 	t.Run("header true: remove removes exactly the request", func(t *testing.T) {
 		stored := append(toPolicies(t, manageMovies), manageWildcards...)
 		h, writes := writeHandler(t, allowAll(), map[string][]authorization.Policy{roleName: stored})

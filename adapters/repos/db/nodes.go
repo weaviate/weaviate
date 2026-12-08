@@ -74,7 +74,11 @@ func (db *DB) GetOneNodeStatus(ctx context.Context, nodeName, className, shardNa
 		}
 		return status, err
 	}
-	status, err := db.remoteNode.GetNodeStatus(ctx, nodeName, className, shardName, output)
+	var schemaVersion uint64
+	if className != "" {
+		schemaVersion = db.schemaReader.ReadOnlyVersionedClass(className).Version
+	}
+	status, err := db.remoteNode.GetNodeStatus(ctx, nodeName, className, shardName, output, schemaVersion)
 	if err != nil {
 		// the reported status carries no reason, so the cause is only visible here
 		db.logger.Warnf("node %q did not report its status: %v", nodeName, err)
@@ -111,11 +115,23 @@ func unavailableNodeStatus(nodeName string) *models.NodeStatus {
 	return &models.NodeStatus{Name: nodeName, Status: &unavailable}
 }
 
-// IncomingGetNodeStatus reports this node as timed out when indexForRead hits
-// RAFT_CONSISTENCY_WAIT_TIMEOUT while the asking node still waits. A shard scan
-// runs out of time only once the asker has given up, so its error is returned.
-func (db *DB) IncomingGetNodeStatus(ctx context.Context, className, shardName, verbosity string) (*models.NodeStatus, error) {
-	status, err := db.LocalNodeStatus(ctx, className, shardName, verbosity)
+// IncomingGetNodeStatus first waits, as indexForIncoming does, so a node that
+// has not applied the class yet does not report it missing, and a class this
+// node has still answers when the wait fails. It reports this node as timed out
+// when the wait hits RAFT_CONSISTENCY_WAIT_TIMEOUT for a class it does not have.
+// A shard scan runs out of time only once the asker has given up, so its error
+// is returned.
+func (db *DB) IncomingGetNodeStatus(ctx context.Context, className, shardName, verbosity string,
+	schemaVersion uint64,
+) (*models.NodeStatus, error) {
+	var err error
+	if className != "" {
+		_, err = db.indexForIncoming(ctx, schema.ClassName(className), schemaVersion)
+	}
+	var status *models.NodeStatus
+	if err == nil {
+		status, err = db.LocalNodeStatus(ctx, className, shardName, verbosity)
+	}
 	if errors.Is(err, types.ErrDeadlineExceeded) {
 		return timedOutNodeStatus(db.localNodeName), nil
 	}
@@ -192,7 +208,7 @@ func (db *DB) localNodeShardStats(ctx context.Context,
 		}, nil
 	}
 
-	idx := db.GetIndex(schema.ClassName(className))
+	idx := db.GetIndex(ctx, schema.ClassName(className))
 	if idx == nil {
 		db.logger.WithField("action", "local_node_status_for_class").
 			Warningf("no index found for class %q", className)
@@ -318,56 +334,115 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 			continue
 		}
 
-		// Don't force load a lazy shard to get nodes status
-		if lazy, ok := shard.(*LazyLoadShard); ok && !lazy.isLoaded() {
-			shardStatus := &models.NodeShardStatus{
-				Name:                 name,
-				Class:                className,
-				VectorIndexingStatus: shard.GetStatus().String(),
-				Loaded:               false,
-				ReplicationFactor:    replicationFactor,
-				NumberOfReplicas:     replicaCountOf(name),
-				// don't add compression status as this would trigger loading the shard
-			}
-			*status = append(*status, shardStatus)
-			shardCount++
-			continue
-		}
-
-		objectCount, err := shard.ObjectCountAsync(ctx)
-		if err != nil {
-			i.logger.Warnf("error while getting object count for shard %s: %v", shard.Name(), err)
-		}
-
-		totalCount += int64(objectCount)
-
-		// FIXME stats of target vectors
-		var queueLen int64
-		_ = shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
-			queueLen += queue.Size()
-			return nil
-		})
-		_ = shard.ForEachGeoQueue(func(_ string, queue *VectorIndexQueue) error {
-			queueLen += queue.Size()
-			return nil
-		})
-
-		shardStatus := &models.NodeShardStatus{
-			Name:                   name,
-			Class:                  className,
-			ObjectCount:            objectCount,
-			VectorIndexingStatus:   shard.GetStatus().String(),
-			VectorQueueLength:      queueLen,
-			Compressed:             isAnyVectorIndexCompressed(shard),
-			Loaded:                 true,
-			AsyncReplicationStatus: shard.getAsyncReplicationStats(ctx),
-			ReplicationFactor:      replicationFactor,
-			NumberOfReplicas:       replicaCountOf(name),
-		}
+		shardStatus, objectCount := i.shardNodeStatus(ctx, name, shard, replicationFactor, replicaCountOf(name))
+		totalCount += objectCount
 		*status = append(*status, shardStatus)
 		shardCount++
 	}
 	return totalCount, shardCount, nil
+}
+
+// shardNodeStatus reports one shard without loading it; a cold lazy shard is
+// reported unloaded, and objectCount counts only a loaded shard's objects.
+func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLike,
+	replicationFactor, replicas int64,
+) (status *models.NodeShardStatus, objectCount int64) {
+	shard, release, cold := i.resolveNodeStatusShard(name, shard, replicationFactor, replicas)
+	defer release()
+
+	if cold != nil {
+		return cold, cold.ObjectCount
+	}
+
+	count, err := shard.ObjectCountAsync(ctx)
+	if err != nil {
+		i.logger.Warnf("error while getting object count for shard %s: %v", shard.Name(), err)
+	}
+
+	// FIXME stats of target vectors
+	var queueLen int64
+	_ = shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
+		queueLen += queue.Size()
+		return nil
+	})
+	_ = shard.ForEachGeoQueue(func(_ string, queue *VectorIndexQueue) error {
+		queueLen += queue.Size()
+		return nil
+	})
+
+	return &models.NodeShardStatus{
+		Name:                   name,
+		Class:                  i.Config.ClassName.String(),
+		ObjectCount:            count,
+		VectorIndexingStatus:   shard.GetStatus().String(),
+		VectorQueueLength:      queueLen,
+		Compressed:             isAnyVectorIndexCompressed(shard),
+		Loaded:                 true,
+		AsyncReplicationStatus: shard.getAsyncReplicationStats(ctx),
+		ReplicationFactor:      replicationFactor,
+		NumberOfReplicas:       replicas,
+	}, count
+}
+
+// resolveNodeStatusShard is nodeStatusShard that reports a shard to report as unloaded in cold, and
+// resolves again when the shard loaded meanwhile, as a reload clears the saved figures once it publishes.
+func (i *Index) resolveNodeStatusShard(name string, shard ShardLike, replicationFactor, replicas int64,
+) (resolved ShardLike, release func(), cold *models.NodeShardStatus) {
+	for attempt := 1; ; attempt++ {
+		resolved, release, loaded := i.nodeStatusShard(name, shard)
+		if loaded {
+			return resolved, release, nil
+		}
+		status, stable := i.coldShardNodeStatus(name, resolved, replicationFactor, replicas)
+		if stable || attempt == shardResolveAttempts {
+			return resolved, release, status
+		}
+	}
+}
+
+// coldShardNodeStatus reports a shard nodeStatusShard resolved as unloaded; stable is false once it loaded since.
+func (i *Index) coldShardNodeStatus(name string, shard ShardLike, replicationFactor, replicas int64,
+) (status *models.NodeShardStatus, stable bool) {
+	afterColdRead(shard)
+	// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
+	var objectCount int64
+	var compressed bool
+	lazy, isLazy := shard.(*LazyLoadShard)
+	if isLazy {
+		if count, ok := lazy.idleUnloadedCount(); ok {
+			objectCount = count
+		}
+		compressed = lazy.idleUnloadedCompressed()
+	}
+	return &models.NodeShardStatus{
+		Name:                 name,
+		Class:                i.Config.ClassName.String(),
+		ObjectCount:          objectCount,
+		VectorIndexingStatus: shard.GetStatus().String(),
+		Compressed:           compressed,
+		Loaded:               false,
+		ReplicationFactor:    replicationFactor,
+		NumberOfReplicas:     replicas,
+	}, !isLazy || lazy.currentShard() == nil
+}
+
+// nodeStatusShard resolves the shard a status read works on. With unloading
+// on it pins a loaded shard, so the reads neither race its unload nor reload
+// it; loaded is false for a shard to report as unloaded. release is never nil.
+// The caller holds closeLock.RLock, as scanIndexShards does.
+func (i *Index) nodeStatusShard(name string, shard ShardLike) (resolved ShardLike, release func(), loaded bool) {
+	if i.Config.lazyShardUnloading() {
+		pinned, release, err := i.getLoadedShardCloseLocked(name)
+		if err != nil || pinned == nil {
+			release()
+			return shard, func() {}, false
+		}
+		return pinned, release, true
+	}
+	if lazy, ok := shard.(*LazyLoadShard); ok && !lazy.isLoaded() {
+		return shard, func() {}, false
+	}
+	return shard, func() {}, true
 }
 
 // readReplicationDetails reads the sharding state once for the whole collection,

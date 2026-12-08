@@ -98,7 +98,7 @@ func (db *DB) Backupable(ctx context.Context, classes []string) error {
 	var errs []error
 	for _, c := range classes {
 		className := schema.ClassName(c)
-		idx := db.GetIndex(className)
+		idx := db.GetIndex(ctx, className)
 		if idx == nil || idx.Config.ClassName != className {
 			// No node/class prefix here: the message already names the
 			// class, and the integration test casing-permutation case
@@ -155,7 +155,7 @@ func (db *DB) BackupDescriptors(ctx context.Context, bakid string, classes []str
 			}
 			desc := backup.ClassDescriptor{Name: c, BackupID: bakid}
 			func() {
-				idx := db.GetIndex(schema.ClassName(c))
+				idx := db.GetIndex(ctx, schema.ClassName(c))
 				if idx == nil {
 					desc.Error = fmt.Errorf("class %v doesn't exist any more", c)
 					return
@@ -208,7 +208,7 @@ func (db *DB) ReleaseBackup(ctx context.Context, bakID, class string) (err error
 		l.Debug("finish")
 	}()
 
-	idx := db.GetIndex(schema.ClassName(class))
+	idx := db.GetIndex(ctx, schema.ClassName(class))
 	if idx != nil {
 		return idx.ReleaseBackup(ctx, bakID)
 	}

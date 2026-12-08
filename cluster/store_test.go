@@ -1565,7 +1565,7 @@ type MockStore struct {
 	replicationFSM *schema.MockreplicationFSM
 }
 
-// tweaks edit the config before NewFSM reads it, e.g. to register DistributedTaskCollectionExtractors.
+// tweaks edit the config before NewFSM reads it, e.g. to set DistributedTaskConflictDetectors.
 func NewMockStore(t *testing.T, nodeID string, raftPort int, tweaks ...func(*Config)) MockStore {
 	indexer := fakes.NewMockSchemaExecutor()
 	parser := fakes.NewMockParser()
@@ -1718,13 +1718,29 @@ var exclusionMovement = &cmd.ReplicationReplicateShardRequest{
 func exclusionStore(t *testing.T) *Store {
 	t.Helper()
 	return NewMockStore(t, "node1", 0, func(c *Config) {
-		c.DistributedTaskCollectionExtractors = map[string]distributedtask.CollectionExtractor{
-			exclusionNamespace: namesExclusionCollection,
+		c.DistributedTaskConflictDetectors = map[string]distributedtask.ConflictDetector{
+			exclusionNamespace: decodeCollection(namesExclusionCollection),
 		}
 	}).store
 }
 
 func namesExclusionCollection([]byte) (string, bool) { return exclusionCollection, true }
+
+type collectionHeader string
+
+func (h collectionHeader) Collection() string { return string(h) }
+
+// decodeCollection is a detector that only supplies headers, refusing nothing.
+type decodeCollection func([]byte) (string, bool)
+
+func (d decodeCollection) CheckConflict([]byte, []*distributedtask.Task) error { return nil }
+
+func (d decodeCollection) DecodeHeader(payload []byte) (distributedtask.TaskHeader, error) {
+	if collection, ok := d(payload); ok {
+		return collectionHeader(collection), nil
+	}
+	return nil, errors.New("unreadable payload")
+}
 
 func exclusionMovementCommand(t *testing.T) *cmd.ApplyRequest {
 	t.Helper()
@@ -1757,8 +1773,8 @@ func seedExclusionMovement(t *testing.T, s *Store) {
 func openExclusionStore(t *testing.T) *Store {
 	t.Helper()
 	srv, _ := newBarrierTestStore(t, func(c *Config) {
-		c.DistributedTaskCollectionExtractors = map[string]distributedtask.CollectionExtractor{
-			exclusionNamespace: namesExclusionCollection,
+		c.DistributedTaskConflictDetectors = map[string]distributedtask.ConflictDetector{
+			exclusionNamespace: decodeCollection(namesExclusionCollection),
 		}
 	})
 
@@ -1923,6 +1939,35 @@ func TestStoreWaitForAppliedIndexDeadlineBranch(t *testing.T) {
 	})
 }
 
+// A wait made from inside the apply loop waits for the apply running it, so it
+// would hold the loop until the wait times out.
+func TestStoreWaitForAppliedIndexWithinApply(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		applied uint64
+		wantErr error
+	}{
+		{name: "a version not yet applied is refused at once", applied: 5, wantErr: clusterTypes.ErrWaitWithinApply},
+		{name: "an applied version passes", applied: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := logrustest.NewNullLogger()
+			m := newStoreMetrics(t.Name(), prometheus.NewPedanticRegistry())
+			st := &Store{log: logger, metrics: m, cfg: Config{ConsistencyWaitTimeout: time.Minute}}
+			st.lastAppliedIndex.Store(tc.applied)
+
+			start := time.Now()
+			err := st.WaitForAppliedIndex(clusterTypes.WithinApply(context.Background()), 10*time.Millisecond, 10)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Less(t, time.Since(start), time.Second)
+
+			var refused dto.Metric
+			require.NoError(t, m.waitForIndex.WithLabelValues(waitOutcomeWithinApply).(prometheus.Metric).Write(&refused))
+			require.EqualValues(t, map[bool]uint64{true: 1, false: 0}[tc.wantErr != nil], refused.Histogram.GetSampleCount())
+		})
+	}
+}
+
 func TestAdmitPropose_TaskBuiltAgainstOtherReplicas(t *testing.T) {
 	// placement is the sharding state the leader reads when it admits the task. Each case's taskReplicas stands for a payload built from an earlier read.
 	placement := map[string]sharding.Physical{
@@ -1979,12 +2024,12 @@ type replicasPayload struct {
 func replicasAdmissionStore(t *testing.T, placement map[string]sharding.Physical) *Store {
 	t.Helper()
 	m := NewMockStore(t, "node1", 0, func(c *Config) {
-		c.DistributedTaskCollectionExtractors = map[string]distributedtask.CollectionExtractor{
-			exclusionNamespace: func(payload []byte) (string, bool) {
+		c.DistributedTaskConflictDetectors = map[string]distributedtask.ConflictDetector{
+			exclusionNamespace: decodeCollection(func(payload []byte) (string, bool) {
 				var p replicasPayload
 				err := json.Unmarshal(payload, &p)
 				return p.Collection, err == nil
-			},
+			}),
 		}
 		c.DistributedTaskShardReplicasExtractors = map[string]distributedtask.ShardReplicasExtractor{
 			exclusionNamespace: func(payload []byte) (map[string][]string, bool) {
@@ -2138,7 +2183,6 @@ const heldClass = "Held"
 func reindexTenantsStore(t *testing.T, tweaks ...func(*Config)) (*Store, *MockStore) {
 	t.Helper()
 	srv, m := newBarrierTestStore(t, append([]func(*Config){func(c *Config) {
-		c.DistributedTaskCollectionExtractors = map[string]distributedtask.CollectionExtractor{db.ReindexNamespace: db.ExtractReindexTaskCollection}
 		c.DistributedTaskShardReplicasExtractors = map[string]distributedtask.ShardReplicasExtractor{db.ReindexNamespace: db.ExtractReindexTaskReplicas}
 		c.DistributedTaskSchemaMutationDetectors = map[string]distributedtask.SchemaMutationDetector{db.ReindexNamespace: db.ReindexDetector{}}
 	}}, tweaks...)...)

@@ -26,6 +26,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/text2vec-digitalocean/ent"
 	"github.com/weaviate/weaviate/usecases/build"
@@ -127,6 +128,10 @@ func (c *Client) vectorize(ctx context.Context, input []string, cfg moduletools.
 	if err != nil {
 		return nil, nil, 0, errors.Wrap(err, "API key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Digitalocean-Api-Key", endpoint,
+		[]string{c.apiKey}, ent.DefaultBaseURL); err != nil {
+		return nil, nil, 0, err
+	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Set("Content-Type", "application/json")
 	if weaviateUUID := settings.WeaviateUUID(); weaviateUUID != "" {
@@ -209,8 +214,8 @@ func (c *Client) vectorize(ctx context.Context, input []string, cfg moduletools.
 	}, rateLimit, modulecomponents.GetTotalTokens(parsed.Usage), nil
 }
 
-func buildURL(ctx context.Context, baseURL string) (string, error) {
-	baseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Digitalocean-Baseurl", baseURL)
+func buildURL(ctx context.Context, classBaseURL string) (string, error) {
+	baseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Digitalocean-Baseurl", "", classBaseURL, "X-Digitalocean-Api-Key")
 	if err != nil {
 		return "", err
 	}
@@ -306,5 +311,5 @@ func (c *Client) getApiKey(ctx context.Context) (string, error) {
 	if c.apiKey != "" {
 		return c.apiKey, nil
 	}
-	return "", fmt.Errorf("no api key found neither in request header: X-Digitalocean-Api-Key nor in environment variable under DIGITALOCEAN_APIKEY")
+	return "", enterrors.NewErrModulePrecondition(fmt.Errorf("no api key found neither in request header: X-Digitalocean-Api-Key nor in environment variable under DIGITALOCEAN_APIKEY"))
 }

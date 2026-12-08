@@ -34,6 +34,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/config"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -699,6 +700,8 @@ func dbWithTenants(t *testing.T, statuses map[string]string) *db.DB {
 		func(_ string, _ bool, fn func(*models.Class, *sharding.State) error) error {
 			return fn(nil, state)
 		})
+	// C has no local index and no pending apply.
+	reader.EXPECT().ReadOnlyVersionedClass("C").Return(versioned.Class{}).Maybe()
 	database := &db.DB{}
 	database.SetSchemaReader(reader)
 	return database
@@ -1030,7 +1033,7 @@ func TestDropAndReAddAfterALandedRun(t *testing.T) {
 				map[string]*distributedtask.Unit{"a": {ID: "a", GroupID: "a"}, "b": {ID: "b", GroupID: "b"}})
 			run.SwapDecidedGroups = map[string]time.Time{"a": {}, "b": {}}
 			run.SwapsOwed = map[string][]string{"b": {"n2"}}
-			require.True(t, db.ReindexDetector{}.CutoverLanded(run, func(string) *models.Class { return class }))
+			require.True(t, db.ReindexDetector{}.CutoverLanded(loadReindexTasks(t, run)[0], func(string) *models.Class { return class }))
 			run.Status = distributedtask.TaskStatusFinished
 			tasks := []*distributedtask.Task{run}
 

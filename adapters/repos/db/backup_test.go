@@ -1625,7 +1625,7 @@ func backupTestDBWithLoadedShards(t *testing.T, classNames []string, state *shar
 	db := openTestDatabase(t, t.TempDir(), state, monitoring.GetMetrics(), nil, nil, classes...)
 	t.Cleanup(func() { require.NoError(t, db.Shutdown(context.Background())) })
 	for _, className := range classNames {
-		idx := db.GetIndex(schema.ClassName(className))
+		idx := db.GetIndex(context.Background(), schema.ClassName(className))
 		require.NotNil(t, idx)
 		for _, name := range state.AllPhysicalShards() {
 			require.NoError(t, idx.LoadLocalShardForTenantAdd(context.Background(), name))
