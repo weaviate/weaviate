@@ -135,11 +135,12 @@ func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			// 500 inserts over a base of 500: every insert is made twice, on
+			// 300 inserts over a base of 400: every insert is made twice, on
 			// disk and in memory, and with the race detector and atomic
 			// coverage they are most of what the test costs (1 200 over 1 000
-			// took 19 s for each format).
-			const total, base, dims, k = 1000, 500, 64, 10
+			// took 19 s for each format, and 500 over 500 a minute of the
+			// package's).
+			const total, base, dims, k = 700, 400, 64, 10
 			f := newGrowFixtureFormat(t, total, base, dims, false, tt.bits, 60, tt.format)
 			for f.inserted < total {
 				difference, err := f.insert(ctx)
