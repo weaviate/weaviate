@@ -59,8 +59,15 @@ type Manager struct {
 var _ local.SchemaReader = (*Manager)(nil)
 
 // UpdateClassInternal updates a class without an authorization check.
-func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
-	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin)
+func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin,
+	field string, more ...string,
+) error {
+	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin, field, more...)
+}
+
+// ReplaceClassInternal replaces a class without an authorization check.
+func (m *Manager) ReplaceClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return ReplaceClassInternal(&m.Handler, ctx, className, updated, origin)
 }
 
 type VectorConfigParser func(in interface{}, vectorIndexType string, isMultiVector bool) (schemaConfig.VectorIndexConfig, error)
