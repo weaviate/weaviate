@@ -87,3 +87,12 @@ func TestPersistentLaysOutOnlyWithRoomOnTheDiskInEveryCell(t *testing.T) {
 	t.Parallel()
 	persistentLaysOutOnlyWithRoomOnTheDisk(t, true)
 }
+
+// TestPersistentCleansWhatABuildLeft with every case in both ways of keeping
+// the codes (persistent_meta_test.go).
+func TestPersistentCleansWhatABuildLeftInEveryCell(t *testing.T) {
+	t.Parallel()
+	runModes(t, cacheModes, func(t *testing.T, cacheMode string) {
+		persistentCleansWhatABuildLeft(t, cacheMode, true)
+	})
+}

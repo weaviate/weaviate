@@ -315,19 +315,35 @@ func leftOfABase(t *testing.T, root, id string) {
 // from not all kept aside, or something of a base the list does not name, the
 // index does not open and nothing is removed (integration-plan.md, section
 // 9, the decision of the user of 2026-11-23).
+//
+// With no codes in memory the unit tests take three of the cases, of the
+// files a build left when it died: while it wrote the base, with its list
+// written, and something of a base the list does not name. The other four
+// run with the routing codes in memory alone there: every case builds a base
+// of its own, and with the race detector and the coverage of the CI the
+// fourteen were a minute of the package. Every case with both is under the
+// slow tag (TestPersistentCleansWhatABuildLeftInEveryCell, cells_slow_test.go).
 func TestPersistentCleansWhatABuildLeft(t *testing.T) {
 	t.Parallel()
-	for _, cacheMode := range cacheModes {
-		t.Run(cacheMode, func(t *testing.T) {
-			t.Parallel()
-			persistentCleansWhatABuildLeft(t, cacheMode)
-		})
-	}
+	runModes(t, cacheModes, func(t *testing.T, cacheMode string) {
+		persistentCleansWhatABuildLeft(t, cacheMode, false)
+	})
 }
 
-func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
+// persistentCleansWhatABuildLeft runs the cases of
+// TestPersistentCleansWhatABuildLeft with the given rq.cacheMode: with every,
+// all of them, else those of the unit tests.
+func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string, every bool) {
 	ctx := context.Background()
 	const k = 10
+	// runEither runs the cases the unit tests run with the routing codes
+	// alone.
+	runEither := func(name string, test func(t *testing.T)) {
+		if cacheMode == ent.CacheModeNone && !every {
+			return
+		}
+		t.Run(name, test)
+	}
 
 	t.Run("a build that dies while it writes the base", func(t *testing.T) {
 		b := newBuildLeftFixture(t, cacheMode)
@@ -378,7 +394,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 	// first, and then the buckets, and the directory of the build with its
 	// list last: one that stopped halfway leaves the list, and the index that
 	// opens next removes the rest.
-	t.Run("a cleanup that stopped halfway", func(t *testing.T) {
+	runEither("a cleanup that stopped halfway", func(t *testing.T) {
 		b := newBuildLeftFixture(t, cacheMode)
 		root := b.copyNow(t)
 		b.finish(t, nil)
@@ -402,7 +418,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 		opened.close(t)
 	})
 
-	t.Run("a build that fails without dying", func(t *testing.T) {
+	runEither("a build that fails without dying", func(t *testing.T) {
 		b := newBuildLeftFixture(t, cacheMode)
 		b.finish(t, errors.New("the write is made to fail"))
 		b.index.mu.RLock()
@@ -430,7 +446,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 		b.expect(t, "opened again", buildLeftTotal, buildLeftHeld)
 	})
 
-	t.Run("the vectors it was built from not all kept aside", func(t *testing.T) {
+	runEither("the vectors it was built from not all kept aside", func(t *testing.T) {
 		b := newBuildLeftFixture(t, cacheMode)
 		root := b.copyNow(t)
 		b.finish(t, nil)
@@ -500,7 +516,7 @@ func persistentCleansWhatABuildLeft(t *testing.T, cacheMode string) {
 	// once, and restored under another directory. A backup that copies them
 	// must carry the directory of the build, whose list is what lets the
 	// index remove what the build wrote.
-	t.Run("a copy made in the middle of a build, restored", func(t *testing.T) {
+	runEither("a copy made in the middle of a build, restored", func(t *testing.T) {
 		steps := newWriteSteps()
 		logger, logs := logtest.NewNullLogger()
 		f := newPersistentFixtureMode(t, buildLeftBase, cacheMode, func(cfg *PersistentConfig) {
