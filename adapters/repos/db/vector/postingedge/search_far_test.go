@@ -123,13 +123,39 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // vectors needs more than 512 dimensions, and at 768 a far query runs away
 // only with a routing code narrower than those 512 bits, whose error is then
 // as wide against the band of its distances. The same searches at the size
-// they were found at, 20 000 vectors of 1 536 dimensions, are under the
-// integration tag (search_far_integration_test.go).
+// they were found at, 20 000 vectors of 1 536 dimensions, are under the slow
+// tag (search_far_slow_test.go).
+//
+// In the unit tests the index is of searchFarUnitVectors vectors in postings
+// of about 4, some 750 postings, and the query of the second search is held
+// to a limit of loads of the test, searchFarUnitLimit, under what a far query
+// loads without one: what the default limit, of 600 and more, lets a search
+// load is past most of such an index. The build of the index of 8 000 vectors
+// was most of what the package cost with the race detector and the coverage
+// of the CI (380 s of CPU, its exact assignment of every vector to its
+// nearest centroid alone 200 s), and its searches are under the slow tag
+// (TestSearchFarFromEverythingAtItsSize, search_far_slow_test.go). The search
+// with no load past the entry postings is what the list of far vectors is
+// pinned by at this size: without the list, far vectors are lost there.
 func TestSearchFarFromEverything(t *testing.T) {
 	t.Parallel()
+	searchFarFromEverything(t, searchFarUnitVectors, searchFarUnitLimit)
+}
+
+const (
+	// searchFarUnitVectors is the size of the index of the unit test of the
+	// searches far from everything, and searchFarUnitLimit the limit of
+	// loads the far query of its second search is held to.
+	searchFarUnitVectors = 3000
+	searchFarUnitLimit   = 150
+)
+
+// searchFarFromEverything runs the two searches of TestSearchFarFromEverything
+// over an index of n vectors in postings of about 4. queryLimit is the limit
+// of loads of the second search, 0 for the default one.
+func searchFarFromEverything(t *testing.T, n, queryLimit int) {
 	const (
 		k          = 10
-		n          = 8000
 		dims       = 768
 		far        = 40
 		near       = 50
@@ -214,6 +240,10 @@ func TestSearchFarFromEverything(t *testing.T) {
 	t.Run("a query far from every vector loads at most the limit", func(t *testing.T) {
 		ef := max(int(index.ef.Load()), k)
 		entries, batch := int(index.entryPostings.Load()), int(index.loadBatch.Load())
+		if queryLimit > 0 {
+			index.setSearchLoadLimit(func(int) int { return queryLimit })
+			t.Cleanup(func() { index.setSearchLoadLimit(nil) })
+		}
 		limit := index.searchLoadLimit(ef)
 		require.Greater(t, postings, entries+limit+batch, "the index must hold more postings than a search is let load")
 
@@ -249,5 +279,19 @@ func TestSearchFarFromEverything(t *testing.T) {
 				"%s: a query far from every vector loads %d of %d postings, past the limit of %d (with %d entries and a round of %d)",
 				tt.name, farMost, postings, limit, entries, batch)
 		}
+		// Without a limit the far queries run away past it, with the routing
+		// code of 128 bits: the limit is what held them.
+		set := index.loadLimit.Load()
+		index.setSearchLoadLimit(func(int) int { return 1 << 30 })
+		unlimited := most(farQueryVectors)
+		if set != nil {
+			index.loadLimit.Store(set)
+		} else {
+			index.setSearchLoadLimit(nil)
+		}
+		t.Logf("routing code of 128 bits, without a limit: a far query loads %d at most", unlimited)
+		require.Greater(t, unlimited, entries+limit+batch,
+			"without a limit a far query loads %d postings, within the limit of %d past %d entries and a round of %d: "+
+				"the index does not show a search that runs away", unlimited, limit, entries, batch)
 	})
 }
