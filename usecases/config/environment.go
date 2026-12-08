@@ -2106,7 +2106,13 @@ const (
 
 // QueryBitmapBufsIdleBudget returns the bitmap buffer pool's idle budget and
 // its source, which is "configured" for a set value, else "derived", "floor" or "cap".
-func QueryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string) {
+// aboveMemLimit reports a budget the soft memory limit could not hold.
+func QueryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string, aboveMemLimit bool) {
+	budget, source = queryBitmapBufsIdleBudget(configured, memLimit)
+	return budget, source, int64(budget) > memLimit
+}
+
+func queryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string) {
 	if configured != nil {
 		return *configured, "configured"
 	}

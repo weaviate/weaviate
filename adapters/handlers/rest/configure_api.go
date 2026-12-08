@@ -1195,10 +1195,16 @@ func shardReindexActivityBuilder(ctx context.Context,
 
 func configureBitmapBufPool(appState *state.State) (pool roaringset.BitmapBufPool, close func()) {
 	// debug.SetMemoryLimit(-1) reads the limit limitResources sets, so this must run after it.
-	budget, source := config.QueryBitmapBufsIdleBudget(
-		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory, debug.SetMemoryLimit(-1))
-	appState.Logger.WithFields(logrus.Fields{"budget": humanize.IBytes(uint64(budget)), "source": source}).
-		Info("bitmap buffer pool idle budget")
+	memLimit := debug.SetMemoryLimit(-1)
+	budget, source, aboveMemLimit := config.QueryBitmapBufsIdleBudget(
+		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory, memLimit)
+	log := appState.Logger.WithFields(logrus.Fields{"budget": humanize.IBytes(uint64(budget)), "source": source})
+	if aboveMemLimit {
+		log.Warnf("bitmap buffer pool idle budget is above the soft memory limit of %s",
+			humanize.IBytes(uint64(memLimit)))
+	} else {
+		log.Info("bitmap buffer pool idle budget")
+	}
 	return roaringset.NewBitmapBufPoolDefault(appState.Logger, appState.Metrics,
 		appState.ServerConfig.Config.QueryBitmapBufsMaxBufSize, budget)
 }
