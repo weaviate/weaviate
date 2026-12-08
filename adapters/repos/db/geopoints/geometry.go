@@ -11,8 +11,7 @@
 
 // Package geopoints is the lsmkv strategy behind a geoCoordinates property's
 // filterable index: an immutable BKD tree per segment, built at flush and
-// rebuilt at compaction, plus a per-segment bitmap of deleted doc IDs. See
-// docs/geo-index.md.
+// rebuilt at compaction, plus a per-segment bitmap of deleted doc IDs.
 package geopoints
 
 import (

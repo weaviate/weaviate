@@ -374,6 +374,11 @@ func (bucketCreator) NewBucket(ctx context.Context, dir, rootDir string, logger 
 		return nil, errors.New("strategy needs to be explicitly set for all buckets")
 	}
 
+	// a geopoints segment has no keys, so a filter would index nothing
+	if b.strategy == StrategyGeoPoints {
+		b.useBloomFilter = false
+	}
+
 	// These strategies write their own index and skip the shared writer, so none
 	// of them emits the secondary-index offsets table a header claiming one
 	// needs. Refusing here rather than at the first flush means the bucket never
