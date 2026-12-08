@@ -80,3 +80,10 @@ func TestFarVectorsOutOfAFilterInEveryCell(t *testing.T) {
 	t.Parallel()
 	runModes(t, cacheModes, farVectorsOutOfAFilterOnDisk)
 }
+
+// TestPersistentLaysOutOnlyWithRoomOnTheDisk with every case of room on the
+// disk (persistent_layout_room_test.go).
+func TestPersistentLaysOutOnlyWithRoomOnTheDiskInEveryCell(t *testing.T) {
+	t.Parallel()
+	persistentLaysOutOnlyWithRoomOnTheDisk(t, true)
+}

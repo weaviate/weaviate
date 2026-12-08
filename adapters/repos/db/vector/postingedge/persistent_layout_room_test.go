@@ -30,8 +30,22 @@ import (
 // else that writes to it. Without room the index stays as it is, whoever
 // settles it is told of no error, nothing of the pass is left on the disk,
 // and the pass is tried again once the index has grown by a tenth.
+//
+// The unit tests take the two cases at the edge, a byte short and just
+// enough, and the disk that does not tell; the two with less room than a
+// byte short, which grow the index by a tenth more each and were most of
+// what the test cost with the race detector and the coverage of the CI, are
+// under the slow tag with the rest
+// (TestPersistentLaysOutOnlyWithRoomOnTheDiskInEveryCell, cells_slow_test.go).
 func TestPersistentLaysOutOnlyWithRoomOnTheDisk(t *testing.T) {
 	t.Parallel()
+	persistentLaysOutOnlyWithRoomOnTheDisk(t, false)
+}
+
+// persistentLaysOutOnlyWithRoomOnTheDisk runs the cases of
+// TestPersistentLaysOutOnlyWithRoomOnTheDisk: with every, all of them, else
+// those of the unit tests.
+func persistentLaysOutOnlyWithRoomOnTheDisk(t *testing.T, every bool) {
 	const (
 		base  = doublingBase
 		first = 2*base + 10
@@ -43,14 +57,19 @@ func TestPersistentLaysOutOnlyWithRoomOnTheDisk(t *testing.T) {
 		// Without it the disk does not tell.
 		free    func(writes uint64) uint64
 		laysOut bool
+		// slow has the case under the slow tag alone.
+		slow bool
 	}{
-		{name: "no room at all", free: func(uint64) uint64 { return 0 }},
-		{name: "room for its files and no more", free: func(writes uint64) uint64 { return writes }},
+		{name: "no room at all", free: func(uint64) uint64 { return 0 }, slow: true},
+		{name: "room for its files and no more", free: func(writes uint64) uint64 { return writes }, slow: true},
 		{name: "a byte short", free: func(writes uint64) uint64 { return layoutRoom(writes) - 1 }},
 		{name: "just enough", free: layoutRoom, laysOut: true},
 		{name: "the disk does not tell", laysOut: true},
 	}
 	for _, tt := range tests {
+		if tt.slow && !every {
+			continue
+		}
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var (
