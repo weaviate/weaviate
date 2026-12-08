@@ -383,7 +383,7 @@ func TestMemtable(t *testing.T) {
 	assert.ElementsMatch(t, []Point{{1, 10, 10}, {3, 50, 50}}, points, "the removed point is dropped")
 	del, err := reader.Deletions()
 	require.NoError(t, err)
-	assert.Equal(t, []uint64{99}, del.ToArray(), "the spent deletion is dropped, the other kept")
+	assert.Equal(t, []uint64{2, 99}, del.ToArray(), "every removal is kept")
 
 	// an add after a remove is a write that lost a race with the delete of its
 	// object: the removal stands, in the memtable and in the flushed segment
@@ -404,7 +404,7 @@ func TestMemtable(t *testing.T) {
 	assert.ElementsMatch(t, []Point{{1, 10, 10}, {3, 50, 50}}, points, "the late add is dropped at flush")
 	del, err = reader.Deletions()
 	require.NoError(t, err)
-	assert.True(t, del.IsEmpty(), "both deletions found their point in this memtable")
+	assert.Equal(t, []uint64{2, 99}, del.ToArray(), "every removal is kept")
 }
 
 func TestMemtableSerializeEmpty(t *testing.T) {
@@ -433,7 +433,7 @@ func TestMerge(t *testing.T) {
 		cleanup       bool
 		wantDeletions []uint64
 	}{
-		{name: "deletions kept for older segments", cleanup: false, wantDeletions: []uint64{1000, 2000}},
+		{name: "deletions kept for older segments", cleanup: false, wantDeletions: []uint64{2, 4, 1000, 2000}},
 		{name: "oldest segment drops every deletion", cleanup: true, wantDeletions: []uint64{}},
 	}
 	for _, test := range tests {
@@ -493,7 +493,7 @@ func TestMergeMatchesBruteForce(t *testing.T) {
 
 	del, err := merged.Deletions()
 	require.NoError(t, err)
-	assert.Equal(t, []uint64{1_000_000}, del.ToArray())
+	assert.Equal(t, rightDel.ToArray(), del.ToArray(), "every deletion is carried")
 
 	for q := 0; q < 100; q++ {
 		c := randomCircle(r, want)

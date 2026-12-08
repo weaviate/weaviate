@@ -226,22 +226,18 @@ func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sro
 	return nil
 }
 
-// Body is the segment content for a flush. A point this memtable also removes
-// is dropped along with the removal, which can refer to nothing else since a
-// doc ID is added once.
+// Body is the segment content for a flush. Every removal is kept, also those
+// whose point this memtable dropped: an older layer may hold the doc ID too.
 func (m *Memtable) Body() *Body {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
 	points := make([]Point, 0, m.count)
-	carried := m.deleted.Clone()
 	keep := func(leaf []Point) {
 		for _, p := range leaf {
-			if m.deleted.Contains(p.DocID) {
-				carried.Remove(p.DocID)
-				continue
+			if !m.deleted.Contains(p.DocID) {
+				points = append(points, p)
 			}
-			points = append(points, p)
 		}
 	}
 	keep(m.outliers)
@@ -250,8 +246,8 @@ func (m *Memtable) Body() *Body {
 	}
 
 	body := &Body{Points: points}
-	if !carried.IsEmpty() {
-		body.Deletions = carried.ToBuffer()
+	if !m.deleted.IsEmpty() {
+		body.Deletions = m.deleted.ToBufferWithCopy()
 	}
 	return body
 }

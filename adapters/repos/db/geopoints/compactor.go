@@ -17,7 +17,6 @@ import (
 	"io"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/compactor"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -110,9 +109,9 @@ func MergeMemoryEstimate(left, right *SegmentReader) int64 {
 }
 
 // Merge computes the body of the segment replacing left and right. A point
-// deleted by either segment is dropped and its deletion spent, since a doc ID
-// is added once; the deletion sits in the older segment when a stale write
-// added the point after it.
+// deleted by either segment is dropped. Every deletion is carried unless left
+// is the oldest segment: the doc ID may be stored again in an older layer, and
+// a later add of it is stale.
 func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions bool) (*Body, error) {
 	leftDel, err := left.Deletions()
 	if err != nil {
@@ -125,21 +124,9 @@ func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions boo
 	deleted := leftDel.Clone()
 	deleted.Or(rightDel)
 
-	var carried *sroar.Bitmap // kept for older segments, less those spent here
-	if !cleanupDeletions {
-		carried = deleted.Clone()
-	}
 	var drop func(docID uint64) bool
 	if !deleted.IsEmpty() {
-		drop = func(docID uint64) bool {
-			if !deleted.Contains(docID) {
-				return false
-			}
-			if carried != nil {
-				carried.Remove(docID)
-			}
-			return true
-		}
+		drop = deleted.Contains
 	}
 
 	points := make([]Point, 0, left.PointCount()+right.PointCount())
@@ -159,8 +146,8 @@ func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions boo
 	}
 
 	body := &Body{Points: points}
-	if carried != nil && !carried.IsEmpty() {
-		body.Deletions = carried.ToBuffer()
+	if !cleanupDeletions && !deleted.IsEmpty() {
+		body.Deletions = deleted.ToBuffer()
 	}
 	return body, nil
 }
