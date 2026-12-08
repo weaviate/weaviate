@@ -203,11 +203,12 @@ func TestGrowFlatSearch(t *testing.T) {
 	// flat search that rescores every allowed vector reads each from disk,
 	// and the default reads each in a goroutine of its own.
 	ctx := persistentCtx()
-	// 400 inserts over a base of 400: the inserts, made on disk and in
+	// 200 inserts over a base of 400: the inserts, made on disk and in
 	// memory, are most of what the test costs with the race detector and
-	// atomic coverage (1 200 over 1 000 took 39 s). The best 40 rescored are
-	// still fewer than the filters of a tenth and of half allow.
-	const total, base, dims, k = 800, 400, 64, 10
+	// atomic coverage (1 200 over 1 000 took 39 s, and 400 over 400 most of a
+	// minute of the package's). The best 40 rescored are still fewer than
+	// the filters of a tenth and of half allow.
+	const total, base, dims, k = 600, 400, 64, 10
 	f := newCleanFixtureFormat(t, total, base, dims, false, 60, haloFormat(8, true))
 	f.insertSome(t, total-base)
 	g := f.g
