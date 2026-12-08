@@ -351,7 +351,8 @@ func addMultiVectorToIndex(t *testing.T, tf *TestHFresh, docID uint64, vectors [
 // split or a reassign that the fill itself sets off reads the vectors of the
 // postings it moves). An id that was not put has no vector, and no error.
 type filledVectors struct {
-	m map[uint64][]float32
+	mu sync.RWMutex
+	m  map[uint64][]float32
 }
 
 func newFilledVectors(n int) *filledVectors {
@@ -359,10 +360,14 @@ func newFilledVectors(n int) *filledVectors {
 }
 
 func (s *filledVectors) put(id uint64, v []float32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.m[id] = v
 }
 
 func (s *filledVectors) get(_ context.Context, id uint64) ([]float32, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.m[id], nil
 }
 
