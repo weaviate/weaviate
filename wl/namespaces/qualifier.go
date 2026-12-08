@@ -40,14 +40,15 @@ func (*Prefixing) Qualify(principal *models.Principal, name string) (string, err
 }
 
 // QualifyForCreate rejects an unconfined caller with namespacing.ErrCreateRequiresNamespace,
-// an empty raw name, and a raw name longer than namespacing.ShortNameMaxLength.
+// an empty raw name with namespacing.ErrEmptyName, and a raw name longer than
+// namespacing.ShortNameMaxLength.
 func (*Prefixing) QualifyForCreate(principal *models.Principal, raw string) (string, error) {
 	ns := namespacing.ConfinedNamespace(principal)
 	if ns == "" {
 		return "", namespacing.ErrCreateRequiresNamespace
 	}
 	if raw == "" {
-		return "", errors.New("name must not be empty")
+		return "", namespacing.ErrEmptyName
 	}
 	if len(raw) > namespacing.ShortNameMaxLength {
 		return "", fmt.Errorf("'%s' is too long: namespaced names must be at most %d characters before qualification", raw, namespacing.ShortNameMaxLength)
@@ -56,12 +57,12 @@ func (*Prefixing) QualifyForCreate(principal *models.Principal, raw string) (str
 }
 
 // QualifyRefTarget rejects a target whose prefix names a namespace other than
-// sourceClass's, because refs cannot cross namespaces. It also rejects a prefix
-// with no class after it, whose short form would store a classless beacon.
+// sourceClass's, because refs cannot cross namespaces. It also rejects "" and a
+// prefix with no class after it, whose short form would store a classless beacon.
 func (*Prefixing) QualifyRefTarget(sourceClass, target string) (qualified, short string, err error) {
 	sourceNS := namespacing.NamespaceFromQualified(sourceClass)
 	short = namespacing.StripQualification(target)
-	if ns := namespacing.NamespaceFromQualified(target); ns != "" && (ns != sourceNS || short == "") {
+	if ns := namespacing.NamespaceFromQualified(target); short == "" || (ns != "" && ns != sourceNS) {
 		return "", "", fmt.Errorf("'%s' is not a valid class name", target)
 	}
 	return namespacing.QualifiedName(sourceNS, short), short, nil

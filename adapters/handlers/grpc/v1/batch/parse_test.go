@@ -523,25 +523,26 @@ func TestGRPCBatchRequest_MultiTargetNamespace(t *testing.T) {
 		}}}
 	}
 
-	t.Run("namespaced principal short target writes short beacon", func(t *testing.T) {
-		principal := &models.Principal{Username: "u", Namespace: "customer1"}
-		out, _, errs := batch.BatchObjectsFromProto(makeReq("Animal"), getClass, principal, wlnamespaces.NewPrefixing())
-		require.Len(t, errs, 0)
-		require.Len(t, out, 1)
-		refs := out[0].Properties.(map[string]interface{})["linkedTo"].([]interface{})
-		require.Len(t, refs, 1)
-		require.Equal(t, batch.BEACON_START+"Animal/"+UUID3, refs[0].(map[string]interface{})["beacon"])
-	})
-
-	t.Run("admin own-namespace qualified target is stripped to short", func(t *testing.T) {
-		admin := &models.Principal{Username: "admin"}
-		out, _, errs := batch.BatchObjectsFromProto(makeReq("customer1:Animal"), getClass, admin, wlnamespaces.NewPrefixing())
-		require.Len(t, errs, 0)
-		require.Len(t, out, 1)
-		refs := out[0].Properties.(map[string]interface{})["linkedTo"].([]interface{})
-		require.Len(t, refs, 1)
-		require.Equal(t, batch.BEACON_START+"Animal/"+UUID3, refs[0].(map[string]interface{})["beacon"])
-	})
+	namespaced := &models.Principal{Username: "u", Namespace: "customer1"}
+	for _, tc := range []struct {
+		name       string
+		principal  *models.Principal
+		target     string
+		wantBeacon string
+	}{
+		{name: "namespaced principal short target writes short beacon", principal: namespaced, target: "Animal", wantBeacon: batch.BEACON_START + "Animal/" + UUID3},
+		{name: "admin own-namespace qualified target is stripped to short", principal: &models.Principal{Username: "admin"}, target: "customer1:Animal", wantBeacon: batch.BEACON_START + "Animal/" + UUID3},
+		{name: "empty target writes a classless beacon", principal: namespaced, target: "", wantBeacon: batch.BEACON_START + "/" + UUID3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _, errs := batch.BatchObjectsFromProto(makeReq(tc.target), getClass, tc.principal, wlnamespaces.NewPrefixing())
+			require.Len(t, errs, 0)
+			require.Len(t, out, 1)
+			refs := out[0].Properties.(map[string]interface{})["linkedTo"].([]interface{})
+			require.Len(t, refs, 1)
+			require.Equal(t, tc.wantBeacon, refs[0].(map[string]interface{})["beacon"])
+		})
+	}
 
 	t.Run("admin foreign-namespace qualified target is rejected", func(t *testing.T) {
 		admin := &models.Principal{Username: "admin"}

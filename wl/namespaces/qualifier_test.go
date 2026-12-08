@@ -76,7 +76,7 @@ func TestPrefixing(t *testing.T) {
 			{name: "global principal rejected with sentinel", principal: operator, raw: "Movies", wantSentinel: true},
 			{name: "nil principal rejected with sentinel", principal: nil, raw: "Movies", wantSentinel: true},
 			{name: "global principal with empty name rejected with sentinel", principal: operator, raw: "", wantSentinel: true},
-			{name: "namespaced principal with empty name rejected with non-sentinel error", principal: namespaced, raw: "", wantOtherErr: true},
+			{name: "namespaced principal with empty name rejected", principal: namespaced, raw: "", wantOtherErr: true},
 			{
 				name:      "namespaced principal at the cap accepted",
 				principal: namespaced,
@@ -127,6 +127,8 @@ func TestPrefixing(t *testing.T) {
 			{name: "own-NS qualified target normalizes", sourceClass: "customer1:Zoo", target: "customer1:Animal", wantQualified: "customer1:Animal", wantShort: "Animal"},
 			{name: "cross-NS qualified target is rejected", sourceClass: "customer1:Zoo", target: "customer2:Animal", wantErr: true},
 			{name: "own-NS prefix with no class is rejected", sourceClass: "customer1:Zoo", target: "customer1:", wantErr: true},
+			{name: "empty target is rejected", sourceClass: "customer1:Zoo", target: "", wantErr: true},
+			{name: "empty target from an unqualified source is rejected", sourceClass: "Zoo", target: "", wantErr: true},
 			{name: "unqualified source leaves target untouched", sourceClass: "Zoo", target: "Animal", wantQualified: "Animal", wantShort: "Animal"},
 		}
 		for _, tc := range cases {

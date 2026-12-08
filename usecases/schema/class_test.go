@@ -2997,12 +2997,14 @@ func Test_DeleteClass(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
-		name          string
-		classToDelete string
-		expErr        bool
-		expErrMsg     string
-		existing      []*models.Class
-		expected      []*models.Class
+		name              string
+		namespacesEnabled bool
+		principal         *models.Principal
+		classToDelete     string
+		expErr            bool
+		expErrMsg         string
+		existing          []*models.Class
+		expected          []*models.Class
 	}{
 		{
 			name:          "class exists",
@@ -3039,24 +3041,35 @@ func Test_DeleteClass(t *testing.T) {
 			},
 			expErr: false,
 		},
+		{
+			name:              "operator's bare namespace prefix is refused",
+			namespacesEnabled: true,
+			principal:         globalPrincipal(),
+			classToDelete:     "customer1:",
+			expErr:            true,
+			expErrMsg:         "empty class name",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler, fakeSchemaManager := newTestHandlerWithNamespaces(t, test.namespacesEnabled)
 
 			// NOTE: mocking schema manager's `DeleteClass` (not handler's)
 			// underlying schemaManager should still work with canonical class name.
 			canonical := schema.UppercaseClassName(test.classToDelete)
-			fakeSchemaManager.On("DeleteClass", canonical).Return(nil)
+			if !test.expErr {
+				fakeSchemaManager.On("DeleteClass", canonical).Return(nil)
+			}
 
 			// but layer above like handler's `DeleteClass` should work independent of case sensitivity.
-			err := handler.DeleteClass(ctx, nil, test.classToDelete)
+			err := handler.DeleteClass(ctx, test.principal, test.classToDelete)
 			if test.expErr {
-				require.NotNil(t, err)
+				require.Error(t, err)
 				assert.Contains(t, err.Error(), test.expErrMsg)
+				fakeSchemaManager.AssertNotCalled(t, "DeleteClass", mock.Anything)
 			} else {
-				require.Nil(t, err)
+				require.NoError(t, err)
 			}
 			fakeSchemaManager.AssertExpectations(t)
 		})
