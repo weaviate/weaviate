@@ -108,15 +108,18 @@ func requireWorkFollows(t *testing.T, got, base searchWork, configuredEF, baseEF
 // postings of ten vectors, so that the ef decides how many a search loads,
 // and eight queries: every case searches them several times, with the stats
 // of every search, and with the race detector and the coverage of the CI
-// twenty of them took the tests a minute each.
+// twenty of them took the tests a minute each. 1 200 vectors, some 120
+// postings, more than the largest ef but the one past the whole index loads:
+// 2 000 took twice as long to build.
 func requestEFIndex(t *testing.T, ef int) (*Index, UserConfig, [][]float32) {
 	t.Helper()
-	all := normalizedCopy(manifoldVectors(2008, 64, 8, 0.1, 5))
+	const n = 1200
+	all := normalizedCopy(manifoldVectors(n+8, 64, 8, 0.1, 5))
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
 	uc.BuildProbe = 32
 	uc.EF = ef
-	return buildTestIndex(t, all[:2000], distancer.NewCosineDistanceProvider(), uc), uc, all[2000:]
+	return buildTestIndex(t, all[:n], distancer.NewCosineDistanceProvider(), uc), uc, all[n:]
 }
 
 // configureEF sets the ef of the index's config, and sets it back to the
