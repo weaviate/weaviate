@@ -134,6 +134,53 @@ func Test_Config(t *testing.T) {
 			expectedErr: errors.New("sharding config: desiredCount must not be " +
 				"negative, got: -1"),
 		},
+
+		{
+			name: "negative virtualPerPhysical",
+			input: map[string]interface{}{
+				"virtualPerPhysical": json.Number("-1"),
+			},
+			expectedErr: errors.New("sharding config: virtualPerPhysical must not be " +
+				"negative, got: -1"),
+		},
+
+		{
+			name: "desired virtual count at the limit",
+			input: map[string]interface{}{
+				"virtualPerPhysical": json.Number("128"),
+				"desiredCount":       json.Number("8192"),
+			},
+			expected: Config{
+				VirtualPerPhysical:  128,
+				DesiredCount:        8192,
+				DesiredVirtualCount: MaxDesiredVirtualCount,
+				ActualCount:         8192,
+				ActualVirtualCount:  MaxDesiredVirtualCount,
+				Key:                 DefaultKey,
+				Strategy:            DefaultStrategy,
+				Function:            DefaultFunction,
+			},
+		},
+
+		{
+			name: "desired virtual count above the limit",
+			input: map[string]interface{}{
+				"virtualPerPhysical": json.Number("32768"),
+				"desiredCount":       json.Number("65536"),
+			},
+			expectedErr: errors.New("sharding config: desiredCount * virtualPerPhysical " +
+				"must not exceed 1048576, got: 65536 * 32768"),
+		},
+
+		{
+			name: "desired virtual count would overflow int",
+			input: map[string]interface{}{
+				"virtualPerPhysical": json.Number("4611686018427387904"),
+				"desiredCount":       json.Number("4"),
+			},
+			expectedErr: errors.New("sharding config: desiredCount * virtualPerPhysical " +
+				"must not exceed 1048576, got: 4 * 4611686018427387904"),
+		},
 	}
 
 	for _, test := range tests {

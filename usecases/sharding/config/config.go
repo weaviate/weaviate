@@ -23,6 +23,9 @@ const (
 	DefaultKey                = "_id"
 	DefaultStrategy           = "hash"
 	DefaultFunction           = "murmur3"
+
+	// MaxDesiredVirtualCount caps desiredCount * virtualPerPhysical
+	MaxDesiredVirtualCount = 1 << 20
 )
 
 type Config struct {
@@ -69,6 +72,18 @@ func (c *Config) validate() error {
 	if c.DesiredCount < 0 {
 		return errors.Errorf("sharding config: desiredCount must not be negative, "+
 			"got: %d", c.DesiredCount)
+	}
+
+	if c.VirtualPerPhysical < 0 {
+		return errors.Errorf("sharding config: virtualPerPhysical must not be negative, "+
+			"got: %d", c.VirtualPerPhysical)
+	}
+
+	// allocation grows with desiredCount * virtualPerPhysical, so check the
+	// product. Divide instead of multiplying, the product could overflow int
+	if c.VirtualPerPhysical > 0 && c.DesiredCount > MaxDesiredVirtualCount/c.VirtualPerPhysical {
+		return errors.Errorf("sharding config: desiredCount * virtualPerPhysical must not "+
+			"exceed %d, got: %d * %d", MaxDesiredVirtualCount, c.DesiredCount, c.VirtualPerPhysical)
 	}
 
 	return nil
