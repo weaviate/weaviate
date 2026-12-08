@@ -94,15 +94,19 @@ func TestPersistentFilteredSearch(t *testing.T) {
 
 func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	ctx := persistentCtx()
-	// 600 vectors, some six postings: every insert past the base searches the
-	// index, and with the race detector and atomic coverage the inserts and
-	// the searches are what the test costs (3 000 took 206 s, both ways of
-	// keeping the codes, and 900 were the heaviest test of the package).
+	// 600 vectors, some six postings, a base of 400 and 200 inserts past it:
+	// every insert past the base searches the index, and with the race
+	// detector and atomic coverage the inserts and the searches are what the
+	// test costs (3 000 took 206 s, both ways of keeping the codes, and 900
+	// over a base of 200 were the heaviest test of the package).
 	const total, k = 600, 10
 	// Under the cutoff of the test, a tenth of the vectors is searched flat
 	// and half of them through the index.
 	const cutoff = 100
-	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = cutoff })
+	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) {
+		cfg.flatCutoff = cutoff
+		cfg.BaseSize = 400
+	})
 	// Ten of the queries of the fixture: every filter is searched by every
 	// way, before and after the deletes and the restart, with the truth by
 	// brute force of each, and with the race detector and the coverage of
@@ -210,12 +214,17 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 // full code, so they differ only in how ties of the code fall.
 func TestPersistentFlatSearchTwins(t *testing.T) {
 	t.Parallel()
-	// 700 vectors each: the inserts past the base are most of what the test
-	// costs with the race detector and atomic coverage (3 000 took 75 s).
+	// 700 vectors each, in a base built in one go: the flat search reads
+	// what the postings hold however they came to hold it, and the inserts
+	// past a base of 200 were most of what the test cost with the race
+	// detector and atomic coverage (3 000 took 75 s).
 	const total, k = 700, 10
 	twins := map[string]*persistentFixture{}
 	for _, cacheMode := range cacheModes {
-		f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = math.MaxInt })
+		f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) {
+			cfg.flatCutoff = math.MaxInt
+			cfg.BaseSize = total
+		})
 		f.add(t, 0, total)
 		twins[cacheMode] = f
 	}
