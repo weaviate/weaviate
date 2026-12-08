@@ -166,11 +166,15 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	}
 	require.NoError(t, f.index.Delete(ids...))
 	held := func(id uint64) bool { return !deleted[id] }
+	// What they return is what the index opened again must return, by both
+	// ways: nothing is written between them and the restart.
+	before := map[string][][]uint64{}
 	for _, path := range paths[1:] {
 		f.index.cfg.flatCutoff = path.cutoff
 		for _, filter := range filters {
 			at := path.name + ", deleted, " + filter.name
-			_, recall := f.filteredAnswers(t, total, k, filter.allow, held, at)
+			answers, recall := f.filteredAnswers(t, total, k, filter.allow, held, at)
+			before[path.name+", "+filter.name] = answers
 			t.Logf("%s: recall %.3f", at, recall)
 			if flatOn(path.cutoff, filter.allow) {
 				assert.GreaterOrEqual(t, recall, 0.95, at)
@@ -179,14 +183,6 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	}
 
 	// Opened again, the same answers, by both ways.
-	before := map[string][][]uint64{}
-	for _, path := range paths[1:] {
-		f.index.cfg.flatCutoff = path.cutoff
-		for _, filter := range filters {
-			at := path.name + ", " + filter.name
-			before[at], _ = f.filteredAnswers(t, total, k, filter.allow, held, "before the restart, "+at)
-		}
-	}
 	f.restart(t)
 	for _, path := range paths[1:] {
 		f.index.cfg.flatCutoff = path.cutoff
@@ -260,7 +256,10 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 		t.Run(cacheMode, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			const base, total, k = persistentBase, persistentBase + 250, 10
+			// 120 vectors aside next to the base: each the filter allows is
+			// searched with its own vector at both points, and with the
+			// race detector and the coverage of the CI 250 took twice as long.
+			const base, total, k = persistentBase, persistentBase + 120, 10
 			steps := newBaseSteps()
 			// The index is held before it takes the first vector kept aside,
 			// with no lock held, until the test lets it go.
