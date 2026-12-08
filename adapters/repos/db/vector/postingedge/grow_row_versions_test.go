@@ -203,7 +203,7 @@ func TestGrowRowVersionsCrash(t *testing.T) {
 
 func TestGrowRowVersionsSkipKey(t *testing.T) {
 	t.Parallel()
-	g := &growIndex{retired: []bool{false, true, false}, rowKept: []uint32{3, 3, 0}}
+	g := &growIndex{droppable: []bool{false, true, false}, rowKept: []uint32{3, 3, 0}}
 	odd := rowKey(0, 1)
 	odd[4] = diskBlockMembers
 	tests := []struct {

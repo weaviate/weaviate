@@ -513,6 +513,12 @@ type growIndex struct {
 	// store asks, from wherever it runs.
 	retiredMu sync.RWMutex
 	retired   []bool
+	// droppable tells, of the retired postings, those whose rows the store
+	// may leave out (skipKey), guarded by retiredMu: one a step retires is
+	// among them only once the record of that step is in the journal
+	// (retiredHanded). retiring has those of the step that runs.
+	droppable []bool
+	retiring  []uint32
 	// rowKept is, by posting, the oldest version of its row of edges the
 	// store keeps (RowVersions), guarded by retiredMu (keepRowVersion).
 	rowKept []uint32
@@ -1209,10 +1215,40 @@ func (g *growIndex) skipKey(key []byte, _ context.Context) (bool, error) {
 	p := binary.BigEndian.Uint32(key)
 	g.retiredMu.RLock()
 	defer g.retiredMu.RUnlock()
-	if int(p) < len(g.retired) && g.retired[p] {
+	if int(p) < len(g.droppable) && g.droppable[p] {
 		return true, nil
 	}
 	return versioned && int(p) < len(g.rowKept) && binary.BigEndian.Uint32(key[diskKeyBytes:]) < g.rowKept[p], nil
+}
+
+// retire marks posting p retired. The store keeps its rows until the record
+// of the step that retires it is in the journal (retiredHanded): a process
+// that dies before that opens an index that still has the posting.
+func (g *growIndex) retire(p uint32) {
+	g.retiredMu.Lock()
+	g.retired[p] = true
+	g.retiredMu.Unlock()
+	g.retiring = append(g.retiring, p)
+	if !g.journal.active() {
+		g.retiredHanded()
+	}
+}
+
+// retiredHanded lets the store drop the rows of the postings retired since
+// it was last called.
+func (g *growIndex) retiredHanded() {
+	if len(g.retiring) == 0 {
+		return
+	}
+	g.retiredMu.Lock()
+	for _, p := range g.retiring {
+		if int(p) >= len(g.droppable) {
+			g.droppable = append(g.droppable, make([]bool, int(p)+1-len(g.droppable))...)
+		}
+		g.droppable[p] = true
+	}
+	g.retiredMu.Unlock()
+	g.retiring = g.retiring[:0]
 }
 
 // openStore opens the buckets of the index: the four it has always, the one
@@ -1581,13 +1617,16 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 			}
 		}
 	}
-	g.retired = make([]bool, meta.Postings)
+	retired := make([]bool, meta.Postings)
 	for p, size := range g.size {
-		g.retired[p] = size == 0
-		if g.retired[p] {
+		retired[p] = size == 0
+		if retired[p] {
 			g.st.centroids.release(uint32(p))
 		}
 	}
+	g.retiredMu.Lock()
+	g.retired, g.droppable = retired, slices.Clone(retired)
+	g.retiredMu.Unlock()
 	g.haloAdded, g.haloWholeSeq = make([]uint32, meta.Postings), make([]uint64, meta.Postings)
 	g.listSeq = make([]uint64, meta.Postings)
 	// The counts of the writes to the rows have room for every posting there
@@ -3355,8 +3394,8 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	g.retiredMu.Lock()
 	g.retired = append(g.retired, false, false)
 	g.listSeq = append(g.listSeq, g.seq, g.seq)
-	g.retired[p] = true
 	g.retiredMu.Unlock()
+	g.retire(p)
 	g.size = append(g.size, uint32(sizes[0]), uint32(sizes[1]))
 	g.size[p] = 0
 	g.haloAdded, g.haloWholeSeq = append(g.haloAdded, 0, 0), append(g.haloWholeSeq, 0, 0)

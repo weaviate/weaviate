@@ -664,6 +664,7 @@ func (g *growIndex) step(write func() error) error {
 	}
 	if err != nil {
 		j.reset()
+		g.retiring = g.retiring[:0]
 		return err
 	}
 	return g.endStep()
@@ -679,6 +680,7 @@ func (g *growIndex) endStep() error {
 		return err
 	}
 	if len(j.entries) == 0 && bytes.Equal(meta, j.meta) {
+		g.retiring = g.retiring[:0]
 		return nil
 	}
 	record := growRecord{meta: meta, entries: j.entries}
@@ -706,6 +708,7 @@ func (g *growIndex) endStep() error {
 			j.crash("after a write", i+1)
 		}
 	}
+	g.retiredHanded()
 	if j.size > growJournalLimit {
 		return g.sync()
 	}
