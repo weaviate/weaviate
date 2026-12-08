@@ -404,7 +404,10 @@ func TestPersistentRefusesWhatIsLeftOfAnIndexWithoutItsMeta(t *testing.T) {
 func TestPersistentDropThatDidNotEnd(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
-	const total, k = persistentBase + 150, 10
+	// A base and fifty inserts past it: what a drop removes is the same for
+	// any index that grew past its base, and with the race detector and the
+	// coverage of the CI the inserts were most of what the test cost.
+	const total, k = persistentBase + 50, 10
 	var (
 		mu sync.Mutex
 		// marked is a copy of everything as the sync of the mark of the drop
