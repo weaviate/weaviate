@@ -51,8 +51,8 @@ import (
 //	go test -count 1 -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
 //
 // The tag adds these three tests to those of the package and takes none
-// away, so -run is what keeps the rest from running. The first two take 12
-// seconds together on a laptop of 10 cores, and the third SLOWTIME; none
+// away, so -run is what keeps the rest from running. The three take 6 to 12
+// seconds together on a laptop of 10 cores, the third one of them, and none
 // needs the race detector: what they pin is how many postings a search loads
 // and what it returns, with one caller.
 //

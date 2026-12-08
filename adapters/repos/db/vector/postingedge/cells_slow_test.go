@@ -33,7 +33,7 @@ import (
 //	go test -count 1 -race -tags integrationTestSlow -run 'InEveryCell$' ./adapters/repos/db/vector/postingedge/
 //
 // The tag adds these tests to those of the package and takes none away, so
-// -run is what keeps the rest from running. They take SLOWCELLS on a laptop
+// -run is what keeps the rest from running. They take 17 seconds on a laptop
 // of 10 cores with the race detector.
 //
 // Why not the plain integration tag: under integrationTest the job of the
