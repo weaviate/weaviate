@@ -22,7 +22,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/local"
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/local/get"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modules"
@@ -104,7 +103,6 @@ func buildGraphqlSchema(dbSchema *schema.SchemaWithAliases, logger logrus.FieldL
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				entsentry.Recover(r)
 				err = fmt.Errorf("%v at %s", r, debug.Stack())
 			}
 		}()

@@ -19,8 +19,6 @@ import (
 	"strconv"
 	"strings"
 
-	grpc_middleware "github.com/grpc-ecosystem/go-grpc-middleware"
-	grpc_sentry "github.com/johnbellone/grpc-middleware-sentry"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -68,7 +66,6 @@ type Server struct {
 	listenAddress      string
 	grpcMessageMaxSize int
 	log                *logrus.Logger
-	sentryEnabled      bool
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
@@ -82,7 +79,6 @@ func NewServer(
 	raftFSM raftFSM,
 	listenAddress string,
 	grpcMessageMaxSize int,
-	sentryEnabled bool,
 	metrics *monitoring.GRPCServerMetrics,
 	log *logrus.Logger,
 ) *Server {
@@ -92,7 +88,6 @@ func NewServer(
 		listenAddress:      listenAddress,
 		log:                log,
 		grpcMessageMaxSize: grpcMessageMaxSize,
-		sentryEnabled:      sentryEnabled,
 		metrics:            metrics,
 	}
 }
@@ -170,12 +165,6 @@ func (s *Server) Open() error {
 
 	var options []grpc.ServerOption
 	options = append(options, grpc.MaxRecvMsgSize(s.grpcMessageMaxSize))
-	if s.sentryEnabled {
-		options = append(options,
-			grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
-				grpc_sentry.UnaryServerInterceptor(),
-			)))
-	}
 
 	if s.metrics != nil {
 		options = append(options, monitoring.InstrumentGrpc(s.metrics)...)

@@ -42,7 +42,6 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -811,12 +810,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					ids, dists, err = vidx.SearchByVectorDistance(
 						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("vector search by distance: %w", err)
-						entsentry.CaptureException(err)
-						return err
+						return fmt.Errorf("vector search by distance: %w", err)
 					}
 				case [][]float32:
 					multiIndex, err := asMultiVectorIndex(vidx, targetVector)
@@ -826,12 +820,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					ids, dists, err = multiIndex.SearchByMultiVectorDistance(
 						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("multi vector search by distance: %w", err)
-						entsentry.CaptureException(err)
-						return err
+						return fmt.Errorf("multi vector search by distance: %w", err)
 					}
 				default:
 					return fmt.Errorf("vector search by distance: unsupported type: %T", searchVectors[i])
@@ -845,14 +834,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					}
 					ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("vector search: %w", err)
-						// annotate for sentry so we know which collection/shard this happened on
-						entsentry.CaptureException(fmt.Errorf("collection %q shard %q: %w",
-							s.index.Config.ClassName, s.name, err))
-						return err
+						return fmt.Errorf("vector search: %w", err)
 					}
 				case [][]float32:
 					multiIndex, err := asMultiVectorIndex(vidx, targetVector)
@@ -861,14 +843,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					}
 					ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("multi vector search: %w", err)
-						// annotate for sentry so we know which collection/shard this happened on
-						entsentry.CaptureException(fmt.Errorf("collection %q shard %q: %w",
-							s.index.Config.ClassName, s.name, err))
-						return err
+						return fmt.Errorf("multi vector search: %w", err)
 					}
 				default:
 					return fmt.Errorf("vector search: unsupported type: %T", searchVectors[i])
