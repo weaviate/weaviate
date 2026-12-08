@@ -345,6 +345,27 @@ func addMultiVectorToIndex(t *testing.T, tf *TestHFresh, docID uint64, vectors [
 	require.NoError(t, err)
 }
 
+// filledVectors are the original vectors populateRandomSingleVectorIndex
+// serves through VectorForIDThunk: the test fills them one vector at a time,
+// and from the first one on the workers of the index read them next to it (a
+// split or a reassign that the fill itself sets off reads the vectors of the
+// postings it moves). An id that was not put has no vector, and no error.
+type filledVectors struct {
+	m map[uint64][]float32
+}
+
+func newFilledVectors(n int) *filledVectors {
+	return &filledVectors{m: make(map[uint64][]float32, n)}
+}
+
+func (s *filledVectors) put(id uint64, v []float32) {
+	s.m[id] = v
+}
+
+func (s *filledVectors) get(_ context.Context, id uint64) ([]float32, error) {
+	return s.m[id], nil
+}
+
 // populateRandomSingleVectorIndex creates a non-muvera index, fills it with
 // nDocs seeded random vectors, wires vectorForID to serve them (the rescore
 // step reads originals from the shard in production), and returns a probe
@@ -352,13 +373,11 @@ func addMultiVectorToIndex(t *testing.T, tf *TestHFresh, docID uint64, vectors [
 func populateRandomSingleVectorIndex(t *testing.T, nDocs, dim int, seed int64) (TestHFresh, []float32) {
 	t.Helper()
 	tf := createHFreshIndex(t)
-	stored := make(map[uint64][]float32, nDocs)
+	stored := newFilledVectors(nDocs)
 	// Assign via the config so the delegating temp thunk (the pooled
 	// with-view read path used by search rescore) sees it at call time, and
 	// mirror it onto the plain field for paths that still use it directly.
-	tf.Index.config.VectorForIDThunk = func(_ context.Context, id uint64) ([]float32, error) {
-		return stored[id], nil
-	}
+	tf.Index.config.VectorForIDThunk = stored.get
 	tf.Index.vectorForID = tf.Index.config.VectorForIDThunk
 	rng := rand.New(rand.NewSource(seed))
 	for i := 0; i < nDocs; i++ {
@@ -366,7 +385,7 @@ func populateRandomSingleVectorIndex(t *testing.T, nDocs, dim int, seed int64) (
 		for j := range vec {
 			vec[j] = rng.Float32()
 		}
-		stored[uint64(i)] = vec
+		stored.put(uint64(i), vec)
 		addVectorToIndex(t, &tf, uint64(i), vec)
 	}
 	probe := make([]float32, dim)
