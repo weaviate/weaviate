@@ -655,6 +655,10 @@ func TrimRoleNamePrefix(name string) string {
 	return strings.TrimPrefix(name, ROLE_NAME_PREFIX)
 }
 
+func TrimGroupNamePrefix(name string) string {
+	return strings.TrimPrefix(name, OIDC_GROUP_NAME_PREFIX)
+}
+
 // GetUserAndPrefix splits an internal casbin user key into the user
 // identifier and its prefix and returns them as (user, prefix). The key is
 // `<prefix>:<user>` where prefix is "db", "oidc", or "group" and `<user>`
