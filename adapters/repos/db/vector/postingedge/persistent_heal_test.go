@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,16 +45,36 @@ func newHealFixture(t *testing.T, n int, heal healConfig, change func(cfg *Persi
 }
 
 // healChecked checks what the index keeps of its healing (checkHeal), with
-// nothing running next to the check.
+// nothing running next to the check. A worker lets go of the postings of its
+// block (growHeal.done) with pickMu held and not the index, so the check
+// holds pickMu, and waits for the blocks in flight with the index let go:
+// one between two holds needs it to end.
 func (f *persistentFixture) healChecked(t *testing.T, at string) {
 	t.Helper()
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
-	f.index.mu.Lock()
-	defer f.index.mu.Unlock()
-	require.NotNil(t, f.index.g, at)
-	require.NoError(t, f.index.g.checkHeal(), at)
+	check := func(wait bool) (inFlight bool) {
+		f.index.writeMu.Lock()
+		defer f.index.writeMu.Unlock()
+		f.index.mu.Lock()
+		defer f.index.mu.Unlock()
+		g := f.index.g
+		require.NotNil(t, g, at)
+		if h := g.heal; h != nil {
+			h.pickMu.Lock()
+			defer h.pickMu.Unlock()
+			if wait && len(h.busy) != 0 {
+				return true
+			}
+		}
+		require.NoError(t, g.checkHeal(), at)
+		return false
+	}
+	for until := time.Now().Add(healCheckWait); check(time.Now().Before(until)); {
+		time.Sleep(time.Millisecond)
+	}
 }
+
+// healCheckWait is how long healChecked waits for the blocks in flight.
+const healCheckWait = 10 * time.Second
 
 // healView is what the healing changes of an index, by doc id: the posting
 // of every vector it holds, its list of edges with their distances, and its
