@@ -136,11 +136,13 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 	t.Run("object without class", func(t *testing.T) {
 		ids := []strfmt.UUID{"8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c11", "8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c12"}
 		namespaced := &models.Principal{Username: "u", Namespace: "customer1"}
+		operator := &models.Principal{Username: "admin", IsGlobalOperator: true}
 		tests := []struct {
 			name          string
 			principal     *models.Principal
 			nsEnabled     bool
 			class         string
+			firstClass    string
 			secondClass   string
 			denyAll       bool
 			wantActivated map[string][]string
@@ -151,6 +153,22 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
 			},
 			{name: "every object, caller denied everything", class: "Foo", denyAll: true},
+			{
+				name: "global operator, bare namespace prefix", principal: operator, nsEnabled: true, firstClass: "customer1:",
+				class: "customer1:Foo", secondClass: "customer1:Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "global operator, separator alone", principal: operator, nsEnabled: true, firstClass: ":",
+				class: "customer1:Foo", secondClass: "customer1:Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "namespaced caller, bare namespace prefix", principal: namespaced, nsEnabled: true, firstClass: "customer1:",
+				class: "customer1:Foo", secondClass: "Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "namespaces off, bare namespace prefix", firstClass: "customer1:", class: "Foo", secondClass: "Foo",
+				wantActivated: map[string][]string{"Foo": {"t1"}},
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -160,8 +178,9 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				}}
 				var sm *fakeSchemaManager
 				_, b, repo, mp, authz := newNSManagers(t, classes, tt.nsEnabled, func(_ *config.WeaviateConfig, s *fakeSchemaManager) { sm = s })
-				// Deny the every-collection resource, as RBAC does for a caller scoped to named collections.
-				authz.Deny(authorization.ShardsData("", "")...)
+				// Deny every resource authorizing the first object could check, as RBAC does for a
+				// caller scoped to named collections.
+				authz.Deny(authorization.ShardsData(tt.firstClass, "", "t2")...)
 				if tt.denyAll {
 					authz.SetErr(errors.New("forbidden"))
 				}
@@ -169,7 +188,7 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				mp.On("BatchUpdateVector").Return(nil, nil)
 
 				objs := []*models.Object{
-					{Class: "", ID: ids[0], Tenant: "t2", Vector: []float32{0.1, 0.1, 0.1111}},
+					{Class: tt.firstClass, ID: ids[0], Tenant: "t2", Vector: []float32{0.1, 0.1, 0.1111}},
 					{Class: tt.secondClass, ID: ids[1], Tenant: "t1", Vector: []float32{0.2, 0.2, 0.2222}},
 				}
 				resp, err := b.AddObjects(ctx, tt.principal, objs, []*string{}, nil)
@@ -177,7 +196,7 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				require.Len(t, resp, 2)
 
 				for i, entry := range resp {
-					if objs[i].Class != "" {
+					if objs[i].Class != tt.firstClass {
 						require.NoError(t, entry.Err)
 						require.Equal(t, tt.class, entry.Object.Class)
 						continue

@@ -47,8 +47,8 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 
 		collection := schema.UppercaseClassName(obj.Collection)
 		// An empty collection fails this object alone, before anything is parsed.
-		// Resolving it would qualify it to "<namespace>:" for a namespaced caller,
-		// and authorizing it would check every collection for anyone else.
+		// Resolving passes "" through for an unconfined caller under Prefixing and for
+		// every caller under namespacing.Disabled. Authorizing "" checks every collection.
 		if collection == "" {
 			objectErrors[i] = objects.ErrEmptyClass
 			continue
@@ -178,11 +178,15 @@ func extractMultiRefTarget(class *models.Class, properties []*pb.BatchObject_Mul
 			return fmt.Errorf("target is a single-target reference, need multi-target %v", prop.DataType)
 		}
 		// TargetCollection is user-supplied; route through QualifyRefTarget
-		// for cross-NS policy + storage-shape rule.
+		// for cross-NS policy + storage-shape rule. An empty one stays a classless beacon,
+		// which validation.CheckMultiTargetRefWithoutClass counts and refuses with namespaces on.
 		targetCollection := schema.UppercaseClassName(refMulti.TargetCollection)
-		_, shortTarget, err := namespacing.QualifyRefTarget(principal, qualifier, class.Class, targetCollection)
-		if err != nil {
-			return err
+		var shortTarget string
+		if targetCollection != "" {
+			_, shortTarget, err = namespacing.QualifyRefTarget(principal, qualifier, class.Class, targetCollection)
+			if err != nil {
+				return err
+			}
 		}
 		beacons := make([]interface{}, len(refMulti.Uuids))
 		for j, uid := range refMulti.Uuids {

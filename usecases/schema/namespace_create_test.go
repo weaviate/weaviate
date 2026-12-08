@@ -796,6 +796,22 @@ func TestAddAlias(t *testing.T) {
 			wantErrMsg: "is not a valid alias name",
 		},
 		{
+			name:       "namespaced principal empty alias named in error",
+			enabled:    true,
+			principal:  namespacedPrincipal("customer1"),
+			alias:      "",
+			class:      "Movies",
+			wantErrMsg: "alias name must not be empty",
+		},
+		{
+			name:       "namespaced principal empty target named in error",
+			enabled:    true,
+			principal:  namespacedPrincipal("customer1"),
+			alias:      "Films",
+			class:      "",
+			wantErrMsg: "class name must not be empty",
+		},
+		{
 			name:       "alias first letter whose uppercase is ASCII rejected",
 			enabled:    false,
 			principal:  globalPrincipal(),
