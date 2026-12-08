@@ -226,13 +226,15 @@ func (r *SegmentReader) collectLeaf(c *Circle, n node, matches *collector) error
 	return nil
 }
 
-// collector gathers a layer's matches as sorted runs, one per leaf, and turns
-// them into a bitmap once. A few runs are or'ed in one by one; many are set in
-// a dense bitset over the doc ID range first, since or'ing a run into an
-// already dense bitmap walks the whole bitmap every time.
+// collector gathers a layer's matches as runs, one per leaf, and turns them
+// into a bitmap once. Doc IDs within a dense range are set in a bitset over
+// that range and read back in order; spread-out ones are sorted by merging the
+// runs pairwise, since or'ing every run into the result separately walks the
+// growing bitmap each time.
 type collector struct {
 	ids      []uint64
 	runEnds  []int
+	scratch  []uint64
 	dense    []uint64
 	min, max uint64
 }
@@ -243,10 +245,10 @@ var collectorPool = sync.Pool{New: func() any { return &collector{} }}
 
 func (c *collector) release() {
 	const keep = 1 << 20 // entries; larger buffers are left to the garbage collector
-	if cap(c.ids) > keep || cap(c.dense) > keep {
+	if cap(c.ids) > keep || cap(c.dense) > keep || cap(c.scratch) > keep {
 		return
 	}
-	c.ids, c.runEnds, c.dense = c.ids[:0], c.runEnds[:0], c.dense[:0]
+	c.ids, c.runEnds, c.scratch, c.dense = c.ids[:0], c.runEnds[:0], c.scratch[:0], c.dense[:0]
 	collectorPool.Put(c)
 }
 
@@ -269,22 +271,13 @@ func (c *collector) flush(out *sroar.Bitmap) {
 	if len(c.ids) == 0 {
 		return
 	}
-	const fewRuns = 16
-	if len(c.runEnds) <= fewRuns {
-		start := 0
-		for _, end := range c.runEnds {
-			addSorted(out, c.ids[start:end])
-			start = end
-		}
-		return
-	}
+	c.endRun()
 
 	// a dense bitset, unless the doc IDs are so spread out that it would dwarf
 	// the matches; 8 words per match is 64 bytes against their 8
 	words := (c.max-c.min)/64 + 1
 	if words > uint64(len(c.ids))*8 {
-		slices.Sort(c.ids)
-		out.Or(sroar.FromSortedList(c.ids))
+		out.Or(sroar.FromSortedList(c.mergeRuns()))
 		return
 	}
 	if uint64(cap(c.dense)) < words {
@@ -307,15 +300,71 @@ func (c *collector) flush(out *sroar.Bitmap) {
 	out.Or(sroar.FromSortedList(sorted))
 }
 
-// addSorted ors ids into out as a sorted run, sorting first if they are not.
-func addSorted(out *sroar.Bitmap, ids []uint64) {
-	if len(ids) == 0 {
+// mergeRuns returns all ids sorted. A run that is not sorted is sorted first.
+// It overwrites runEnds and may return either buffer.
+func (c *collector) mergeRuns() []uint64 {
+	start := 0
+	for _, end := range c.runEnds {
+		if run := c.ids[start:end]; !slices.IsSorted(run) {
+			slices.Sort(run)
+		}
+		start = end
+	}
+	if len(c.runEnds) < 2 {
+		return c.ids
+	}
+	if cap(c.scratch) < len(c.ids) {
+		c.scratch = make([]uint64, max(len(c.ids), cap(c.ids)))
+	}
+	return mergeSortedRuns(c.ids, c.scratch[:len(c.ids)], c.runEnds)
+}
+
+// mergeSortedRuns merges the sorted runs of ids, which end at the offsets in
+// ends, pairwise and bottom-up, ping-ponging between ids and scratch. It
+// overwrites ends and returns whichever buffer holds the result.
+func mergeSortedRuns(ids, scratch []uint64, ends []int) []uint64 {
+	src, dst := ids, scratch
+	for len(ends) > 1 {
+		w, start, i := 0, 0, 0
+		for ; i+1 < len(ends); i += 2 {
+			mid, end := ends[i], ends[i+1]
+			merge2(dst[start:end], src[start:mid], src[mid:end])
+			ends[w] = end
+			w++
+			start = end
+		}
+		if i < len(ends) {
+			copy(dst[start:ends[i]], src[start:ends[i]])
+			ends[w] = ends[i]
+			w++
+		}
+		ends = ends[:w]
+		src, dst = dst, src
+	}
+	return src
+}
+
+// merge2 merges the sorted a and b into dst, which holds len(a)+len(b). The
+// loop is branchless: a data-dependent branch mispredicts on random ids.
+func merge2(dst, a, b []uint64) {
+	if len(a) == 0 || len(b) == 0 || a[len(a)-1] <= b[0] {
+		copy(dst[copy(dst, a):], b)
 		return
 	}
-	if !slices.IsSorted(ids) {
-		slices.Sort(ids)
+	i, j, k := 0, 0, 0
+	for i < len(a) && j < len(b) {
+		x, y := a[i], b[j]
+		t := 0
+		if x <= y {
+			t = 1
+		}
+		dst[k] = min(x, y)
+		i += t
+		j += 1 - t
+		k++
 	}
-	out.Or(sroar.FromSortedList(ids))
+	k += copy(dst[k:], a[i:])
+	copy(dst[k:], b[j:])
 }
 
 // pointChunk bounds the scratch a pread source allocates per read to a megabyte.
