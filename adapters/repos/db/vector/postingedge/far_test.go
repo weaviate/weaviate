@@ -25,6 +25,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 )
 
 func TestFarHist(t *testing.T) {
@@ -115,60 +116,131 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 	return out
 }
 
-// The index on disk keeps its list of far vectors (far.go, grow_far.go) in
-// both ways of keeping its codes: a far vector is found from a posting that
-// does not hold it with no round past the entry postings, which it would not
-// be without the list; the list is in its file across a restart, and made
-// again by a pass over the postings without it; a far vector that came
-// before the index had enough vectors to judge is judged when it has; a
-// deleted far vector is not returned, and leaves the list when the pass over
-// the deleted vectors takes it out of the index. The searches load their
-// entry postings and nothing more: the limit of loads of their index is 0
-// (checkFar).
+// The index on disk keeps its list of far vectors (far.go, grow_far.go), in
+// the unit tests with its routing codes in memory (farUnitModes): a far
+// vector is found from a posting that does not hold it with no round past
+// the entry postings, which it would not be without the list; the list is in
+// its file across a restart, and made again by a pass over the postings
+// without it; a far vector of a base built in one go is in the list of the
+// base; a deleted far vector is not returned, and leaves the list when the
+// pass over the deleted vectors takes it out of the index. The searches load
+// their entry postings and nothing more: the limit of loads of their index is
+// 0 (checkFar).
 func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			// Just past the 1 000 vectors a list needs (farMinCount): the
-			// inserts are what the test costs.
-			const (
-				n     = 1100
-				early = 60 // before the histogram tells
-				late  = 1050
-				count = 4
-			)
-			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 37, count, early, late)
-			f.add(t, 0, n)
+	runModes(t, farUnitModes, persistentFarVectorsFindThemselves)
+}
 
-			deleted := map[uint64]bool{}
-			checkFar(t, f, farIDs, deleted, "after the inserts", farFromFile)
+func persistentFarVectorsFindThemselves(t *testing.T, mode string) {
+	// Just past the 1 000 vectors a list needs (farMinCount), the first
+	// 1 000 a base built in one go (farBuiltBase): the far vectors that come
+	// before the histogram tells, inserted, and the pass that judges them
+	// when it does, are TestPersistentFarVectorsOfBeforeTheHistogramTells.
+	const (
+		n     = 1100
+		early = 60 // in the base
+		late  = 1050
+		count = 4
+		// room is how many vectors there are past those n to fill a posting
+		// with until it splits (farFollowsItsSplit).
+		room = 250
+	)
+	f := newPersistentFixtureMode(t, n+room, mode, farBuiltBase)
+	farIDs := plantFar(f, persistentDims, 37, count, early, late)
+	f.add(t, 0, n)
 
-			f.restart(t)
-			checkFar(t, f, farIDs, deleted, "after a restart", farFromFile)
+	deleted := map[uint64]bool{}
+	checkFar(t, f, farIDs, deleted, "after the inserts", farFromFile)
 
-			require.NoError(t, os.Remove(filepath.Join(f.index.dir, farFileName)))
-			f.restart(t)
-			require.NoError(t, f.index.rebuildFar(persistentCtx()))
-			checkFar(t, f, farIDs, deleted, "after a restart without its file", farFromPass)
+	// The posting of a far vector of the base splits, and the list has the
+	// vector in the half it went to: here, in its file after the restart,
+	// and made again by the pass.
+	farFollowsItsSplit(t, f, farIDs[1], n, n+room)
+	checkFar(t, f, farIDs, deleted, "after the posting of a far vector split", farFromFile)
 
-			require.NoError(t, f.index.Delete(farIDs[0], farIDs[count]))
-			deleted[farIDs[0]], deleted[farIDs[count]] = true, true
-			checkFar(t, f, farIDs, deleted, "with two deleted", farFromPass)
-			require.NoError(t, f.index.cleanPasses(context.Background(), true))
-			for _, id := range []uint64{farIDs[0], farIDs[count]} {
-				f.index.mu.RLock()
-				live, listed := f.index.g.live[id], f.index.g.st.far.holds(uint32(id))
-				f.index.mu.RUnlock()
-				require.False(t, live, "doc %d taken out", id)
-				require.False(t, listed, "doc %d out of the list", id)
-			}
-			checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
-			f.restart(t)
-			checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
-		})
+	f.restart(t)
+	checkFar(t, f, farIDs, deleted, "after a restart", farFromFile)
+
+	require.NoError(t, os.Remove(filepath.Join(f.index.dir, farFileName)))
+	f.restart(t)
+	require.NoError(t, f.index.rebuildFar(persistentCtx()))
+	checkFar(t, f, farIDs, deleted, "after a restart without its file", farFromPass)
+
+	require.NoError(t, f.index.Delete(farIDs[0], farIDs[count]))
+	deleted[farIDs[0]], deleted[farIDs[count]] = true, true
+	checkFar(t, f, farIDs, deleted, "with two deleted", farFromPass)
+	require.NoError(t, f.index.cleanPasses(context.Background(), true))
+	for _, id := range []uint64{farIDs[0], farIDs[count]} {
+		f.index.mu.RLock()
+		live, listed := f.index.g.live[id], f.index.g.st.far.holds(uint32(id))
+		f.index.mu.RUnlock()
+		require.False(t, live, "doc %d taken out", id)
+		require.False(t, listed, "doc %d out of the list", id)
 	}
+	checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
+	f.restart(t)
+	checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
+}
+
+// farFollowsItsSplit has the posting that holds the far vector docID split,
+// and checks that the list follows the vector to the half it went to: the
+// vector stays in the list, in the posting it is in now. The vectors of the
+// doc ids [from, to), which the index does not hold yet, become vectors next
+// to a member of that posting that is not in the list, and are added one at a
+// time until the posting splits. A base built in one go (farBuiltBase) leaves
+// every posting far under its threshold, and the other inserts of the tests
+// of the list split none that holds a vector of it: without this, no unit
+// test has a split change the list (farSplit).
+func farFollowsItsSplit(t *testing.T, f *persistentFixture, docID uint64, from, to int) {
+	t.Helper()
+	look := func() (posting, listed uint32, in bool) {
+		f.index.mu.RLock()
+		defer f.index.mu.RUnlock()
+		g := f.index.g
+		held, in := g.far.members[docID]
+		return g.st.side.postingOf[docID], held.posting, in
+	}
+	before, listed, in := look()
+	require.True(t, in, "doc %d is in the list before its posting splits", docID)
+	require.Equal(t, before, listed, "the list has doc %d in its posting", docID)
+
+	f.index.mu.RLock()
+	g := f.index.g
+	var dp diskPosting
+	err := g.fetchMembers(before, &dp)
+	near := -1
+	for _, id := range dp.docIDs {
+		if _, far := g.far.members[id]; !far && near < 0 {
+			near = int(id)
+		}
+	}
+	f.index.mu.RUnlock()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, near, 0, "posting %d holds a vector that is not in the list", before)
+
+	rng := rand.New(rand.NewPCG(docID, 43))
+	for i := from; i < to; i++ {
+		vector := slices.Clone(f.vectors[near])
+		for j := range vector {
+			vector[j] += 0.05 * float32(rng.NormFloat64())
+		}
+		f.vectors[i], f.normalized[i] = vector, distancer.Normalize(vector)
+	}
+	at := from
+	for posting, _, _ := look(); posting == before; posting, _, _ = look() {
+		require.Less(t, at, to, "posting %d did not split with %d vectors next to one of its members", before, to-from)
+		f.add(t, at, at+1)
+		at++
+	}
+	f.index.mu.RLock()
+	retired := f.index.g.retired[before]
+	f.index.mu.RUnlock()
+	require.True(t, retired, "posting %d was split", before)
+	after, listed, in := look()
+	require.True(t, in, "doc %d is still in the list after its posting split", docID)
+	require.Equal(t, after, listed, "the list has doc %d in the half it went to", docID)
+	t.Logf("posting %d split with %d vectors more next to doc %d, and doc %d of the list went to posting %d",
+		before, at-from, near, docID, after)
 }
 
 // A far vector that came before the index had enough vectors to judge it
@@ -176,55 +248,58 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 // only when its posting splits: the insert with which the histogram first
 // tells splits no posting here, and after it the far vectors of before, those
 // of the base and those inserted since, are all in the list, of which there
-// was none. So in both ways of keeping the codes.
+// was none. So in both ways of keeping the codes, the one with none in
+// memory under the slow tag (farUnitModes).
 func TestPersistentFarVectorsOfBeforeTheHistogramTells(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			const (
-				n       = farMinCount + 100
-				inBase  = 60
-				arrived = 500
-				count   = 4
-			)
-			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 67, count, inBase, arrived)
-			look := func() (known bool, postings, listed int) {
-				f.index.mu.RLock()
-				defer f.index.mu.RUnlock()
-				g := f.index.g
-				_, known = g.far.hist.threshold()
-				for _, id := range farIDs {
-					if g.st.far != nil && g.st.far.holds(uint32(id)) {
-						listed++
-					}
-				}
-				return known, g.meta.Postings, listed
-			}
+	runModes(t, farUnitModes, persistentFarVectorsOfBeforeTheHistogramTells)
+}
 
-			at := farMinCount - 100
-			f.add(t, 0, at)
-			known, postings, listed := look()
-			require.False(t, known, "the histogram tells with %d vectors", at)
-			require.Zero(t, listed, "far vectors listed before the histogram tells")
-			for !known {
-				require.Less(t, at, n, "the histogram never told")
-				before := postings
-				f.add(t, at, at+1)
-				at++
-				known, postings, listed = look()
-				if !known {
-					require.Zero(t, listed, "far vectors listed before the histogram tells, at %d", at)
-					continue
-				}
-				require.Equal(t, before, postings, "the insert with which the histogram tells split a posting: "+
-					"the test needs one that does not, to tell the pass from the split")
+func persistentFarVectorsOfBeforeTheHistogramTells(t *testing.T, mode string) {
+	const (
+		n       = farMinCount + 100
+		inBase  = 60
+		arrived = 500
+		count   = 4
+	)
+	// A base of 400 built in one go, with the far vectors of inBase, and the
+	// rest inserted: the inserts up to the 900 vectors past which the test
+	// inserts one at a time were most of what it cost.
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.BaseSize = 400 })
+	farIDs := plantFar(f, persistentDims, 67, count, inBase, arrived)
+	look := func() (known bool, postings, listed int) {
+		f.index.mu.RLock()
+		defer f.index.mu.RUnlock()
+		g := f.index.g
+		_, known = g.far.hist.threshold()
+		for _, id := range farIDs {
+			if g.st.far != nil && g.st.far.holds(uint32(id)) {
+				listed++
 			}
-			require.Equal(t, len(farIDs), listed, "the far vectors of before, listed when the histogram tells, at %d", at)
-			checkFar(t, f, farIDs, map[uint64]bool{}, "when the histogram tells", farFromFile)
-		})
+		}
+		return known, g.meta.Postings, listed
 	}
+
+	at := farMinCount - 100
+	f.add(t, 0, at)
+	known, postings, listed := look()
+	require.False(t, known, "the histogram tells with %d vectors", at)
+	require.Zero(t, listed, "far vectors listed before the histogram tells")
+	for !known {
+		require.Less(t, at, n, "the histogram never told")
+		before := postings
+		f.add(t, at, at+1)
+		at++
+		known, postings, listed = look()
+		if !known {
+			require.Zero(t, listed, "far vectors listed before the histogram tells, at %d", at)
+			continue
+		}
+		require.Equal(t, before, postings, "the insert with which the histogram tells split a posting: "+
+			"the test needs one that does not, to tell the pass from the split")
+	}
+	require.Equal(t, len(farIDs), listed, "the far vectors of before, listed when the histogram tells, at %d", at)
+	checkFar(t, f, farIDs, map[uint64]bool{}, "when the histogram tells", farFromFile)
 }
 
 // An index that a crash leaves with steps in its journal, those of far
@@ -233,32 +308,31 @@ func TestPersistentFarVectorsOfBeforeTheHistogramTells(t *testing.T) {
 // those of the steps the journal gives back too, finds itself.
 func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			// Just past the 1 000 vectors a list needs (farMinCount), with
-			// far vectors before the flush and after it.
-			const (
-				n       = 1100
-				flushed = 1060
-				count   = 4
-			)
-			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 43, count, 1030, 1070)
-			f.add(t, 0, flushed)
-			require.NoError(t, f.index.Flush())
-			f.add(t, flushed, n)
-			journaled, err := readGrowJournal(filepath.Join(f.index.dir, growJournalFile))
-			require.NoError(t, err)
-			require.NotEmpty(t, journaled, "the steps since the flush are in the journal")
+	runModes(t, farUnitModes, persistentFarVectorsAfterACrash)
+}
 
-			c := f.crashed(t)
-			require.NoError(t, c.index.rebuildFar(persistentCtx()))
-			checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash", farFromPass)
-			c.restart(t)
-			checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash and a restart", farFromFile)
-		})
-	}
+func persistentFarVectorsAfterACrash(t *testing.T, mode string) {
+	// Just past the 1 000 vectors a list needs (farMinCount), with
+	// far vectors before the flush and after it.
+	const (
+		n       = 1100
+		flushed = 1060
+		count   = 4
+	)
+	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
+	farIDs := plantFar(f, persistentDims, 43, count, 1030, 1070)
+	f.add(t, 0, flushed)
+	require.NoError(t, f.index.Flush())
+	f.add(t, flushed, n)
+	journaled, err := readGrowJournal(filepath.Join(f.index.dir, growJournalFile))
+	require.NoError(t, err)
+	require.NotEmpty(t, journaled, "the steps since the flush are in the journal")
+
+	c := f.crashed(t)
+	require.NoError(t, c.index.rebuildFar(persistentCtx()))
+	checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash", farFromPass)
+	c.restart(t)
+	checkFar(t, c, farIDs, map[uint64]bool{}, "after a crash and a restart", farFromFile)
 }
 
 // An index with no file of its list of far vectors opens without making the
@@ -270,98 +344,97 @@ func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 // a crash in the middle leaves an index that makes the list again.
 func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			// Opened just past the 1 000 vectors a list needs (farMinCount),
-			// and grown by enough for postings to split while the list is
-			// made again.
-			const (
-				n      = 1400
-				opened = 1050
-				count  = 4
-			)
-			ctx := persistentCtx()
-			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			farIDs := plantFar(f, persistentDims, 59, count, 1020, 1150, 1300)
-			f.add(t, 0, opened)
-			// Flushed first, the index that closes writes no list again.
-			require.NoError(t, f.index.Flush())
-			file := filepath.Join(f.index.dir, farFileName)
-			require.NoError(t, os.Remove(file))
-			f.restart(t)
+	runModes(t, farUnitModes, persistentFarListMadeAgainInTheBackground)
+}
 
-			f.index.mu.RLock()
-			rebuilding, list, splits := f.index.g.far.rebuild != nil, f.index.g.st.far, f.index.g.meta.Splits
-			f.index.mu.RUnlock()
-			require.True(t, rebuilding, "the list is made again")
-			require.Nil(t, list, "and the searches have none meanwhile")
-			found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil, nil)
-			require.NoError(t, err)
-			require.NotEmpty(t, found, "a search without the list")
+func persistentFarListMadeAgainInTheBackground(t *testing.T, mode string) {
+	// Opened just past the 1 000 vectors a list needs (farMinCount),
+	// and grown by enough for postings to split while the list is
+	// made again.
+	const (
+		n      = 1400
+		opened = 1050
+		count  = 4
+	)
+	ctx := persistentCtx()
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { farBuiltBase(cfg); cfg.noMaintenance = true })
+	farIDs := plantFar(f, persistentDims, 59, count, 1020, 1150, 1300)
+	f.add(t, 0, opened)
+	// Flushed first, the index that closes writes no list again.
+	require.NoError(t, f.index.Flush())
+	file := filepath.Join(f.index.dir, farFileName)
+	require.NoError(t, os.Remove(file))
+	f.restart(t)
 
-			// The pass reads every posting but the last, and then a far
-			// vector is taken out and vectors arrive, far ones among them:
-			// what the writes do to the postings the pass has read is theirs
-			// to tell.
-			for {
-				f.index.mu.RLock()
-				left := len(f.index.g.retired) - int(f.index.g.far.rebuild.next)
-				f.index.mu.RUnlock()
-				if left <= 1 {
-					break
-				}
-				_, err := f.index.rebuildFarSteps(ctx, 1, 1)
-				require.NoError(t, err)
-			}
-			// The posting of the first far vector loses all its other
-			// members, and the cleanup merges what is left of it into
-			// another: the far vector moves.
-			f.index.mu.RLock()
-			merged := f.index.g.st.side.postingOf[farIDs[0]]
-			var dp diskPosting
-			require.NoError(t, f.index.g.fetchMembers(merged, &dp))
-			f.index.mu.RUnlock()
-			far := map[uint64]bool{}
-			for _, id := range farIDs {
-				far[id] = true
-			}
-			gone := []uint64{farIDs[1]}
-			for _, id := range dp.docIDs {
-				if !far[id] {
-					gone = append(gone, id)
-				}
-			}
-			deleted := map[uint64]bool{farIDs[1]: true}
-			require.NoError(t, f.index.Delete(gone...))
-			require.NoError(t, f.index.cleanPasses(ctx, true))
-			f.index.mu.RLock()
-			retired, moved := f.index.g.retired[merged], f.index.g.st.side.postingOf[farIDs[0]]
-			f.index.mu.RUnlock()
-			require.True(t, retired, "posting %d merged into another", merged)
-			require.NotEqual(t, merged, moved, "the far vector moved")
-			f.add(t, opened, n)
-			f.index.mu.RLock()
-			rebuilding, splitsNow := f.index.g.far.rebuild != nil, f.index.g.meta.Splits
-			f.index.mu.RUnlock()
-			require.True(t, rebuilding, "the pass is still on")
-			require.Greater(t, splitsNow, splits, "postings split while the list was made again")
+	f.index.mu.RLock()
+	rebuilding, list, splits := f.index.g.far.rebuild != nil, f.index.g.st.far, f.index.g.meta.Splits
+	f.index.mu.RUnlock()
+	require.True(t, rebuilding, "the list is made again")
+	require.Nil(t, list, "and the searches have none meanwhile")
+	found, _, err := f.index.SearchByVector(ctx, f.vectors[0], 10, nil, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, found, "a search without the list")
 
-			require.NoError(t, f.index.Flush())
-			_, err = os.Stat(file)
-			require.True(t, os.IsNotExist(err), "no file of the list while it is made again")
-			c := f.crashed(t)
-			require.NoError(t, c.index.rebuildFar(ctx))
-			checkFar(t, c, farIDs, deleted, "a crash in the middle of the pass", farFromPass)
-
-			done, err := f.index.rebuildFarSteps(ctx, -1, 1)
-			require.NoError(t, err)
-			require.True(t, done)
-			checkFar(t, f, farIDs, deleted, "made again in the background", farFromPass)
-			f.restart(t)
-			checkFar(t, f, farIDs, deleted, "made again, after a restart", farFromFile)
-		})
+	// The pass reads every posting but the last, and then a far
+	// vector is taken out and vectors arrive, far ones among them:
+	// what the writes do to the postings the pass has read is theirs
+	// to tell.
+	for {
+		f.index.mu.RLock()
+		left := len(f.index.g.retired) - int(f.index.g.far.rebuild.next)
+		f.index.mu.RUnlock()
+		if left <= 1 {
+			break
+		}
+		_, err := f.index.rebuildFarSteps(ctx, 1, 1)
+		require.NoError(t, err)
 	}
+	// The posting of the first far vector loses all its other
+	// members, and the cleanup merges what is left of it into
+	// another: the far vector moves.
+	f.index.mu.RLock()
+	merged := f.index.g.st.side.postingOf[farIDs[0]]
+	var dp diskPosting
+	require.NoError(t, f.index.g.fetchMembers(merged, &dp))
+	f.index.mu.RUnlock()
+	far := map[uint64]bool{}
+	for _, id := range farIDs {
+		far[id] = true
+	}
+	gone := []uint64{farIDs[1]}
+	for _, id := range dp.docIDs {
+		if !far[id] {
+			gone = append(gone, id)
+		}
+	}
+	deleted := map[uint64]bool{farIDs[1]: true}
+	require.NoError(t, f.index.Delete(gone...))
+	require.NoError(t, f.index.cleanPasses(ctx, true))
+	f.index.mu.RLock()
+	retired, moved := f.index.g.retired[merged], f.index.g.st.side.postingOf[farIDs[0]]
+	f.index.mu.RUnlock()
+	require.True(t, retired, "posting %d merged into another", merged)
+	require.NotEqual(t, merged, moved, "the far vector moved")
+	f.add(t, opened, n)
+	f.index.mu.RLock()
+	rebuilding, splitsNow := f.index.g.far.rebuild != nil, f.index.g.meta.Splits
+	f.index.mu.RUnlock()
+	require.True(t, rebuilding, "the pass is still on")
+	require.Greater(t, splitsNow, splits, "postings split while the list was made again")
+
+	require.NoError(t, f.index.Flush())
+	_, err = os.Stat(file)
+	require.True(t, os.IsNotExist(err), "no file of the list while it is made again")
+	c := f.crashed(t)
+	require.NoError(t, c.index.rebuildFar(ctx))
+	checkFar(t, c, farIDs, deleted, "a crash in the middle of the pass", farFromPass)
+
+	done, err := f.index.rebuildFarSteps(ctx, -1, 1)
+	require.NoError(t, err)
+	require.True(t, done)
+	checkFar(t, f, farIDs, deleted, "made again in the background", farFromPass)
+	f.restart(t)
+	checkFar(t, f, farIDs, deleted, "made again, after a restart", farFromFile)
 }
 
 // The end of the pass that makes the list of far vectors again marks the
@@ -370,36 +443,73 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 // first flush after it writes the file of the list.
 func TestPersistentFarListMadeAgainNextToFlushes(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
+	runModes(t, farUnitModes, persistentFarListMadeAgainNextToFlushes)
+}
+
+func persistentFarListMadeAgainNextToFlushes(t *testing.T, mode string) {
+	// Just past the 1 000 vectors a list needs (farMinCount).
+	const n = 1100
+	ctx := persistentCtx()
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { farBuiltBase(cfg); cfg.noMaintenance = true })
+	plantFar(f, persistentDims, 61, 4, 1050)
+	f.add(t, 0, n)
+	require.NoError(t, f.index.Flush())
+	file := filepath.Join(f.index.dir, farFileName)
+	require.NoError(t, os.Remove(file))
+	f.restart(t)
+
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		_, err := f.index.rebuildFarSteps(ctx, -1, 1)
+		done <- err
+	}, testLogger())
+	for over := false; !over; {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			over = true
+		default:
+		}
+		require.NoError(t, f.index.Flush())
+	}
+	_, err := os.Stat(file)
+	require.NoError(t, err, "the file of the list, written by the flush after the pass")
+}
+
+// farUnitModes are the ways of keeping the codes the unit tests of the list
+// of far vectors on disk run with, but for TestPersistentFarVectorsOfABackup,
+// which runs with both: every one of them grows an index past the 1 000
+// vectors a list needs, and with no codes in memory the inserts read the
+// codes of the postings from the store; with the race detector and the
+// coverage of the CI the far vectors of an index with no codes in memory took
+// a tenth of the CPU of the package, and the package did not fit in its ten
+// minutes. What the list does with no codes in memory, its inserts, the
+// backup that leaves its file out and the pass that makes it again, its file
+// across a restart, is in that one; every test with both, the deletes with
+// no codes in memory of TestPersistentFarVectorsFindThemselves among them, is
+// under the slow tag (cells_slow_test.go).
+var farUnitModes = []string{ent.CacheModeRouting}
+
+// farBuiltBase has the index of a test of the list of far vectors build its
+// base of the first farMinCount vectors, in one go, in place of the
+// persistentBase of the fixture and inserts after it: the list of the base
+// built in batch (farOfBatch) is where the inserts past those 1 000 start
+// from, and the inserts of the 800 vectors between were most of what these
+// tests cost with the race detector and the coverage of the CI.
+// The far vectors that come before the histogram tells, inserted, are in
+// TestPersistentFarVectorsOfBeforeTheHistogramTells.
+func farBuiltBase(cfg *PersistentConfig) {
+	cfg.BaseSize = farMinCount
+}
+
+// runModes runs test in a parallel subtest for every one of modes, named
+// after it.
+func runModes(t *testing.T, modes []string, test func(t *testing.T, mode string)) {
+	t.Helper()
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			// Just past the 1 000 vectors a list needs (farMinCount).
-			const n = 1100
-			ctx := persistentCtx()
-			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			plantFar(f, persistentDims, 61, 4, 1050)
-			f.add(t, 0, n)
-			require.NoError(t, f.index.Flush())
-			file := filepath.Join(f.index.dir, farFileName)
-			require.NoError(t, os.Remove(file))
-			f.restart(t)
-
-			done := make(chan error, 1)
-			enterrors.GoWrapper(func() {
-				_, err := f.index.rebuildFarSteps(ctx, -1, 1)
-				done <- err
-			}, testLogger())
-			for over := false; !over; {
-				select {
-				case err := <-done:
-					require.NoError(t, err)
-					over = true
-				default:
-				}
-				require.NoError(t, f.index.Flush())
-			}
-			_, err := os.Stat(file)
-			require.NoError(t, err, "the file of the list, written by the flush after the pass")
+			test(t, mode)
 		})
 	}
 }
@@ -506,13 +616,13 @@ func TestFarListOfABatch(t *testing.T) {
 	require.Nil(t, st.far, "too few vectors to tell")
 	require.NotNil(t, st.farHist)
 
-	// 1 500 vectors, past farMinCount: the two builds are the whole cost of
+	// 1 100 vectors, past farMinCount: the two builds are the whole cost of
 	// the test, and with 3 000 the second took most of its 64 s of CPU.
-	vectors = normalizedCopy(append(manifoldVectors(1500, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
+	vectors = normalizedCopy(append(manifoldVectors(1100, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
 	index = buildTestIndex(t, vectors, provider, uc)
 	st = index.state.Load()
 	require.NotNil(t, st.far)
-	require.Subset(t, st.far.docIDs, []uint64{1500, 1501, 1502, 1503, 1504})
+	require.Subset(t, st.far.docIDs, []uint64{1100, 1101, 1102, 1103, 1104})
 	threshold, known := st.farHist.threshold()
 	require.True(t, known)
 	start := st.postings.start

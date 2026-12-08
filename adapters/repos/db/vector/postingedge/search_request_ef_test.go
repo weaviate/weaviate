@@ -108,15 +108,18 @@ func requireWorkFollows(t *testing.T, got, base searchWork, configuredEF, baseEF
 // postings of ten vectors, so that the ef decides how many a search loads,
 // and eight queries: every case searches them several times, with the stats
 // of every search, and with the race detector and the coverage of the CI
-// twenty of them took the tests a minute each.
+// twenty of them took the tests a minute each. 1 200 vectors, some 120
+// postings, more than the largest ef but the one past the whole index loads:
+// 2 000 took twice as long to build.
 func requestEFIndex(t *testing.T, ef int) (*Index, UserConfig, [][]float32) {
 	t.Helper()
-	all := normalizedCopy(manifoldVectors(2008, 64, 8, 0.1, 5))
+	const n = 1200
+	all := normalizedCopy(manifoldVectors(n+8, 64, 8, 0.1, 5))
 	uc := NewDefaultUserConfig()
 	uc.TargetPostingSize = 10
 	uc.BuildProbe = 32
 	uc.EF = ef
-	return buildTestIndex(t, all[:2000], distancer.NewCosineDistanceProvider(), uc), uc, all[2000:]
+	return buildTestIndex(t, all[:n], distancer.NewCosineDistanceProvider(), uc), uc, all[n:]
 }
 
 // configureEF sets the ef of the index's config, and sets it back to the
@@ -380,13 +383,43 @@ func persistentRun(t *testing.T, f *persistentFixture, k int, params *searchpara
 
 // The ef of a request in the index a shard runs: its search, the limit of its
 // loads and its automatic rescore, over one index built once, as the tests
-// of the in-memory one.
+// of the in-memory one, and its searches with a filter, through the index and
+// flat (persistent_filter_request_ef_test.go), over the same index: each of
+// them built one of its own of 1 500 vectors before. The search and the limit
+// of loads run with the rescore limit of the fixture, 20, in place of the
+// automatic one: what they pin is the ef the search is given, and the
+// automatic rescore reads up to 1 200 exact vectors a query, with the race
+// detector and the coverage of the CI most of the two minutes they took with
+// it. The automatic rescore has its own part, with the automatic limit.
 func TestPersistentSearchRequestEF(t *testing.T) {
 	t.Parallel()
 	f := requestEFPersistent(t, requestEFVectors)
-	t.Run("the search", func(t *testing.T) { persistentSearchRequestEF(t, f) })
-	t.Run("the limit of loads", func(t *testing.T) { persistentSearchLoadLimitFollowsRequestEF(t, f) })
+	t.Run("the search", func(t *testing.T) {
+		withFixedRescore(t, f)
+		persistentSearchRequestEF(t, f)
+	})
+	t.Run("the limit of loads", func(t *testing.T) {
+		withFixedRescore(t, f)
+		persistentSearchLoadLimitFollowsRequestEF(t, f)
+	})
 	t.Run("the automatic rescore", func(t *testing.T) { persistentAutoRescoreFollowsRequestEF(t, f) })
+	t.Run("the search with a filter", func(t *testing.T) { persistentFilteredSearchRequestEF(t, f) })
+	t.Run("the flat search with a filter", func(t *testing.T) { persistentFlatSearchRescoresByRequestEF(t, f) })
+}
+
+// withFixedRescore has the index of f rescore the 20 candidates of the
+// fixture until the test ends, and then the automatic limit again.
+func withFixedRescore(t *testing.T, f *persistentFixture) {
+	t.Helper()
+	auto := f.uc
+	fixed := auto
+	fixed.RQ.RescoreLimit = 20
+	require.NoError(t, f.index.UpdateUserConfig(fixed, func() {}))
+	f.uc = fixed
+	t.Cleanup(func() {
+		f.uc = auto
+		require.NoError(t, f.index.UpdateUserConfig(auto, func() {}))
+	})
 }
 
 // The index a shard runs: what TestSearchRequestEF asks of the in-memory one.
@@ -460,8 +493,15 @@ func persistentSearchLoadLimitFollowsRequestEF(t *testing.T, f *persistentFixtur
 // the last of the pool the rescore draws from, which is one and the same
 // heap when the ef is as large as the pool. The last two rows have the index
 // configured with an ef as large as the pool, which a request leaves.
+//
+// It searches three of the queries of the others: the automatic rescore reads
+// up to 1 200 exact vectors for each, and with six it was most of what the
+// test cost with the race detector and the coverage of the CI.
 func persistentAutoRescoreFollowsRequestEF(t *testing.T, f *persistentFixture) {
 	const k = 10
+	queries := f.queries
+	f.queries = queries[:3]
+	t.Cleanup(func() { f.queries = queries })
 	ix := f.index.g.ix
 	pool := max(ix.rescoreLimitFor(k), k)
 	require.Equal(t, autoRescoreLimit(scanBitsOf(&f.index.g.meta)), int(ix.rescoreLimit.Load()))

@@ -33,10 +33,16 @@ func TestPersistentSearchesReadAsTheirCallerAllows(t *testing.T) {
 	for _, mode := range []string{ent.CacheModeRouting, ent.CacheModeNone} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// The first part, with a budget of one, splits postings; the
+			// second, with no budget, needs only some inserts that load
+			// several postings, and with the race detector and the coverage
+			// of the CI the goroutines of its reads were most of what 300
+			// cost.
 			const (
 				batch = 50
 				part  = 300
-				total = persistentBase + 2*part
+				rest  = 100
+				total = persistentBase + part + rest
 			)
 			f := newPersistentFixtureMode(t, total, mode, func(cfg *PersistentConfig) {
 				cfg.noBackground = true

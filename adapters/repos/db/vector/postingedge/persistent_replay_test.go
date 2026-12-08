@@ -42,7 +42,10 @@ import (
 // (TestPostingEdge_QueueGoesOnAfterAReplay, through a shard).
 func TestPersistentTakesAReplayedBatch(t *testing.T) {
 	t.Parallel()
-	const total = persistentBase + 200
+	// A base and a hundred vectors past it: the replays past the base are of
+	// the last fifty, and with the race detector and the coverage of the CI
+	// the inserts were most of what the eight cases cost.
+	const total = persistentBase + 100
 	tests := []struct {
 		name string
 		// in is how many vectors the index takes before the replay, and

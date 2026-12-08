@@ -24,8 +24,10 @@ import (
 // A far vector that a filter leaves out is never returned, though every
 // search scores the list of far vectors whatever it loads (scoreFar), and
 // one the filter allows is found: searched with its own vector, it is the
-// nearest there is. So in an index built in batch, and in an index on disk
-// in both ways of keeping its codes, searched through the index and flat.
+// nearest there is. So in an index built in batch, and in an index on disk,
+// searched through the index and flat: in the unit tests with the routing
+// codes in memory (farUnitModes), in both ways of keeping its codes under the
+// slow tag (TestFarVectorsOutOfAFilterInEveryCell, cells_slow_test.go).
 func TestFarVectorsOutOfAFilter(t *testing.T) {
 	t.Parallel()
 	// A budget of one worker: a search rescores in the goroutine of the test,
@@ -61,33 +63,40 @@ func TestFarVectorsOutOfAFilter(t *testing.T) {
 		})
 	})
 
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			// Just past the 1 000 vectors a list needs (farMinCount).
-			const n = 1100
-			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 47, 4, 1050)
-			f.add(t, 0, n)
-			f.index.mu.RLock()
-			for _, id := range farIDs {
-				require.True(t, f.index.g.st.far.holds(uint32(id)), "doc %d listed", id)
-			}
-			f.index.mu.RUnlock()
-			for _, path := range []struct {
-				name   string
-				cutoff int
-			}{
-				{name: "through the index", cutoff: -1},
-				{name: "flat", cutoff: math.MaxInt},
-			} {
-				f.index.cfg.flatCutoff = path.cutoff
-				checkFarFiltered(t, mode+", "+path.name, n, farIDs, func(id uint64, allow helpers.AllowList) []uint64 {
-					ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], k, allow, nil)
-					require.NoError(t, err)
-					return ids
-				})
-			}
+	runModes(t, farUnitModes, farVectorsOutOfAFilterOnDisk)
+}
+
+// farVectorsOutOfAFilterOnDisk is TestFarVectorsOutOfAFilter in an index on
+// disk with the given rq.cacheMode.
+func farVectorsOutOfAFilterOnDisk(t *testing.T, mode string) {
+	ctx := persistentCtx()
+	const k = 10
+	// Just past the 1 000 vectors a list needs (farMinCount).
+	const n = 1100
+	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
+	farIDs := plantFar(f, persistentDims, 47, 4, 1050)
+	f.add(t, 0, n)
+	listed := make([]bool, len(farIDs))
+	f.index.mu.RLock()
+	for i, id := range farIDs {
+		listed[i] = f.index.g.st.far.holds(uint32(id))
+	}
+	f.index.mu.RUnlock()
+	for i, id := range farIDs {
+		require.True(t, listed[i], "doc %d listed", id)
+	}
+	for _, path := range []struct {
+		name   string
+		cutoff int
+	}{
+		{name: "through the index", cutoff: -1},
+		{name: "flat", cutoff: math.MaxInt},
+	} {
+		f.index.cfg.flatCutoff = path.cutoff
+		checkFarFiltered(t, mode+", "+path.name, n, farIDs, func(id uint64, allow helpers.AllowList) []uint64 {
+			ids, _, err := f.index.SearchByVector(ctx, f.vectors[id], k, allow, nil)
+			require.NoError(t, err)
+			return ids
 		})
 	}
 }

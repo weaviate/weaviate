@@ -164,7 +164,7 @@ func (p *Persistent) ingesting() bool {
 // may make more work due.
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
-		due, _ := p.layoutDueNow(func() bool { return p.layoutDue(true) })
+		due, _ := p.layoutDueNow(true)
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.farOn() {
 			return nil
 		}
@@ -210,11 +210,13 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	// stillDue is asked again once the pass has its turn: whoever settles
 	// the index and what runs in the background may both find it due when
 	// the index comes to rest, and the one that waits for the other must not
-	// write every vector again once the first has.
+	// write every vector again once the first has. Nor does it start one
+	// while a backup holds the index, if one came to hold it meanwhile.
 	stillDue := func() bool {
-		return p.layoutDue(atRest) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
+		due, _ := p.layoutDueLocked(atRest)
+		return due
 	}
-	due, slots := p.layoutDueNow(stillDue)
+	due, slots := p.layoutDueNow(atRest)
 	if !due {
 		return nil
 	}
@@ -233,16 +235,23 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	return nil
 }
 
-// layoutDueNow tells whether a pass that lays the vectors out is due, by the
-// given rule, and how many slots the file of vectors has.
-func (p *Persistent) layoutDueNow(due func() bool) (bool, int64) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.closed || p.failed != nil || p.g == nil {
+// layoutDueLocked tells whether a pass over the vectors is due, by the rule
+// of an index at rest or by whether it is being ingested into (layoutDue),
+// and how many slots the file of vectors has then. None is while a backup
+// holds the index. The caller holds mu.
+func (p *Persistent) layoutDueLocked(atRest bool) (bool, int64) {
+	if p.closed || p.failed != nil || p.g == nil || p.backupHeld || !p.layoutDue(atRest) ||
+		int64(p.g.nextSlot) < p.layoutNotBefore.Load() {
 		return false, 0
 	}
-	slots := int64(p.g.nextSlot)
-	return due() && slots >= p.layoutNotBefore.Load(), slots
+	return true, int64(p.g.nextSlot)
+}
+
+// layoutDueNow is layoutDueLocked for whoever does not hold mu.
+func (p *Persistent) layoutDueNow(atRest bool) (bool, int64) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.layoutDueLocked(atRest)
 }
 
 // layOutOrWait is layOutIf for whoever found a pass due over the given slots.
@@ -291,13 +300,25 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 			pass.abort()
 		}
 	}()
-	for done := false; !done; {
+	for step, done := 0, false; !done; step++ {
+		if p.cfg.layoutHook != nil {
+			p.cfg.layoutHook(step)
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var on bool
-		if on, done, err = p.layoutStepRead(pass); !on || err != nil {
+		var resumed <-chan struct{}
+		if on, done, resumed, err = p.layoutStepRead(pass); !on || err != nil {
 			return err
+		}
+		if resumed != nil {
+			// A backup holds the index: the pass waits for it to let go.
+			select {
+			case <-resumed:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 	// The bulk of the new file reaches the disk before anybody waits for it.
@@ -333,25 +354,33 @@ func (p *Persistent) beginLayoutIf(due func() bool) (*growIndex, *growLayout, er
 
 // layoutStepRead copies the next vectors of a pass, next to the searches. It
 // tells whether the index is still open, and whether the pass has copied
-// every vector.
-func (p *Persistent) layoutStepRead(pass *growLayout) (on, done bool, err error) {
+// every vector. While a backup holds the index it copies nothing, and gives
+// back what tells that the backup let go: a backup links the files of the
+// generation the pass would remove, and the pass waits for it.
+func (p *Persistent) layoutStepRead(pass *growLayout) (on, done bool, resumed <-chan struct{}, err error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.closed || p.failed != nil {
-		return false, false, nil
+		return false, false, nil, nil
+	}
+	if p.backupHeld {
+		return true, false, p.resumed, nil
 	}
 	p.at("a step of the layout")
 	done, err = pass.step(layoutStep)
-	return true, done, err
+	return true, done, nil, err
 }
 
-// endLayout ends a pass, with everybody else kept out: it copies what came in
-// since it started and swaps the files. It aborts the pass if it does not
-// end it. If it panics part-way the index stops.
+// endLayout ends a pass, with everybody else kept out and no backup holding
+// the index: it copies what came in since it started and swaps the files. It
+// aborts the pass if it does not end it. If it panics part-way the index
+// stops.
 func (p *Persistent) endLayout(ctx context.Context, g *growIndex, pass *growLayout) error {
-	p.writeMu.Lock()
+	if err := p.lockOutsideBackup(ctx); err != nil {
+		pass.abort()
+		return err
+	}
 	defer p.writeMu.Unlock()
-	p.mu.Lock()
 	defer p.unlockWrite()
 	if p.closed || p.failed != nil || ctx.Err() != nil {
 		pass.abort()

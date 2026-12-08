@@ -34,6 +34,13 @@ import (
 // routing code of 512 bits, the width of the index at 1M: at 768 dimensions
 // it does only with 128 bits.
 //
+// And the two searches of TestSearchFarFromEverything as the unit tests had
+// them until the unit job of the CI ran out of time
+// (TestSearchOfAFarVectorOrQueryIn8000): over one index of 8 000 vectors of
+// 768 dimensions in postings of 4, some 2 000 postings, with the default
+// limit of loads, which a far query passes there without it. The unit test
+// keeps both searches on an index of 2 400 with a limit of its own.
+//
 // # How to run them
 //
 // They are under the tag of the slow integration tests, integrationTestSlow,
@@ -43,10 +50,11 @@ import (
 //
 //	go test -count 1 -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
 //
-// The tag adds these two tests to those of the package and takes none away,
-// so -run is what keeps the rest from running. The two take 12 seconds
-// together on a laptop of 10 cores, and need no race detector: what they pin
-// is how many postings a search loads and what it returns, with one caller.
+// The tag adds these three tests to those of the package and takes none
+// away, so -run is what keeps the rest from running. The three take 6 to 12
+// seconds together on a laptop of 10 cores, the third one of them, and none
+// needs the race detector: what they pin is how many postings a search loads
+// and what it returns, with one caller.
 //
 // Why not the plain integration tag: under integrationTest the job of the
 // integration tests of the vector packages would run this whole package, as
@@ -223,4 +231,12 @@ func TestSearchOfAFarQueryLoadsAtMostTheLimit(t *testing.T) {
 			"%s: a query far from every vector loads %d of %d postings, past the limit of %d (with %d entries and a round of %d)",
 			tt.name, farMost, postings, limit, entries, batch)
 	}
+}
+
+// The two searches of TestSearchFarFromEverything over the index of 8 000
+// vectors in postings of 4 it had in the unit tests, with the default limit
+// of loads.
+func TestSearchOfAFarVectorOrQueryIn8000(t *testing.T) {
+	t.Parallel()
+	searchFarFromEverything(t, 8000, 0)
 }

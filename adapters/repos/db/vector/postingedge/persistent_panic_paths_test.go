@@ -115,8 +115,8 @@ type panicSite struct {
 const (
 	// panicTotal is how many vectors the fixtures of the panics have, and
 	// panicGrown how many an index that has grown past its base holds.
-	panicTotal = persistentBase + 300
-	panicGrown = persistentBase + 100
+	panicTotal = persistentBase + 250
+	panicGrown = persistentBase + 50
 )
 
 // grownTo adds the vectors of the doc ids [0, n) and flushes.

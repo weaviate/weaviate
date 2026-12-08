@@ -94,15 +94,24 @@ func TestPersistentFilteredSearch(t *testing.T) {
 
 func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	ctx := persistentCtx()
-	// 900 vectors, some ten postings: every insert past the base searches the
-	// index, and with the race detector and atomic coverage the inserts and
-	// the searches are what the test costs (3 000 took 206 s, both ways of
-	// keeping the codes).
-	const total, k = 900, 10
+	// 600 vectors, some six postings, a base of 400 and 200 inserts past it:
+	// every insert past the base searches the index, and with the race
+	// detector and atomic coverage the inserts and the searches are what the
+	// test costs (3 000 took 206 s, both ways of keeping the codes, and 900
+	// over a base of 200 were the heaviest test of the package).
+	const total, k = 600, 10
 	// Under the cutoff of the test, a tenth of the vectors is searched flat
 	// and half of them through the index.
-	const cutoff = 150
-	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = cutoff })
+	const cutoff = 100
+	f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) {
+		cfg.flatCutoff = cutoff
+		cfg.BaseSize = 400
+	})
+	// Ten of the queries of the fixture: every filter is searched by every
+	// way, before and after the deletes and the restart, with the truth by
+	// brute force of each, and with the race detector and the coverage of
+	// the CI the twenty were most of what the test cost.
+	f.queries = f.queries[:10]
 	near, far := f.normalized[0], f.normalized[0]
 	worst := float32(0)
 	for _, vector := range f.normalized {
@@ -166,11 +175,15 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	}
 	require.NoError(t, f.index.Delete(ids...))
 	held := func(id uint64) bool { return !deleted[id] }
+	// What they return is what the index opened again must return, by both
+	// ways: nothing is written between them and the restart.
+	before := map[string][][]uint64{}
 	for _, path := range paths[1:] {
 		f.index.cfg.flatCutoff = path.cutoff
 		for _, filter := range filters {
 			at := path.name + ", deleted, " + filter.name
-			_, recall := f.filteredAnswers(t, total, k, filter.allow, held, at)
+			answers, recall := f.filteredAnswers(t, total, k, filter.allow, held, at)
+			before[path.name+", "+filter.name] = answers
 			t.Logf("%s: recall %.3f", at, recall)
 			if flatOn(path.cutoff, filter.allow) {
 				assert.GreaterOrEqual(t, recall, 0.95, at)
@@ -179,14 +192,6 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 	}
 
 	// Opened again, the same answers, by both ways.
-	before := map[string][][]uint64{}
-	for _, path := range paths[1:] {
-		f.index.cfg.flatCutoff = path.cutoff
-		for _, filter := range filters {
-			at := path.name + ", " + filter.name
-			before[at], _ = f.filteredAnswers(t, total, k, filter.allow, held, "before the restart, "+at)
-		}
-	}
 	f.restart(t)
 	for _, path := range paths[1:] {
 		f.index.cfg.flatCutoff = path.cutoff
@@ -209,12 +214,17 @@ func persistentFilteredSearch(t *testing.T, cacheMode string) {
 // full code, so they differ only in how ties of the code fall.
 func TestPersistentFlatSearchTwins(t *testing.T) {
 	t.Parallel()
-	// 700 vectors each: the inserts past the base are most of what the test
-	// costs with the race detector and atomic coverage (3 000 took 75 s).
+	// 700 vectors each, in a base built in one go: the flat search reads
+	// what the postings hold however they came to hold it, and the inserts
+	// past a base of 200 were most of what the test cost with the race
+	// detector and atomic coverage (3 000 took 75 s).
 	const total, k = 700, 10
 	twins := map[string]*persistentFixture{}
 	for _, cacheMode := range cacheModes {
-		f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) { cfg.flatCutoff = math.MaxInt })
+		f := newPersistentFixtureMode(t, total, cacheMode, func(cfg *PersistentConfig) {
+			cfg.flatCutoff = math.MaxInt
+			cfg.BaseSize = total
+		})
 		f.add(t, 0, total)
 		twins[cacheMode] = f
 	}
@@ -260,7 +270,10 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 		t.Run(cacheMode, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			const base, total, k = persistentBase, persistentBase + 250, 10
+			// 120 vectors aside next to the base: each the filter allows is
+			// searched with its own vector at both points, and with the
+			// race detector and the coverage of the CI 250 took twice as long.
+			const base, total, k = persistentBase, persistentBase + 120, 10
 			steps := newBaseSteps()
 			// The index is held before it takes the first vector kept aside,
 			// with no lock held, until the test lets it go.

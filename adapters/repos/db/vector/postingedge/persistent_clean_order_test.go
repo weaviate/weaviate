@@ -163,7 +163,11 @@ func TestPersistentCleanupKeepsListsNearestFirst(t *testing.T) {
 // many offers the exact distances decided.
 func TestPersistentInsertsKeepListsNearestFirst(t *testing.T) {
 	t.Parallel()
-	const base, arrivals = 900, 150
+	// A base of 400 built in one go and 150 arrivals: the order of the lists
+	// is what the inserts keep, whatever the size of the base, and with the
+	// race detector and the coverage of the CI the base of 900 was most of
+	// what the two cases cost.
+	const base, arrivals = 400, 150
 	const total = base + arrivals
 	const noise = 1e-5
 	tests := []struct {

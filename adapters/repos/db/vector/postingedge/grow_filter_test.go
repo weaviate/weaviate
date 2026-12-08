@@ -135,11 +135,12 @@ func TestGrowFilteredSearchEqualsMemory(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			// 500 inserts over a base of 500: every insert is made twice, on
+			// 300 inserts over a base of 400: every insert is made twice, on
 			// disk and in memory, and with the race detector and atomic
 			// coverage they are most of what the test costs (1 200 over 1 000
-			// took 19 s for each format).
-			const total, base, dims, k = 1000, 500, 64, 10
+			// took 19 s for each format, and 500 over 500 a minute of the
+			// package's).
+			const total, base, dims, k = 700, 400, 64, 10
 			f := newGrowFixtureFormat(t, total, base, dims, false, tt.bits, 60, tt.format)
 			for f.inserted < total {
 				difference, err := f.insert(ctx)
@@ -202,11 +203,12 @@ func TestGrowFlatSearch(t *testing.T) {
 	// flat search that rescores every allowed vector reads each from disk,
 	// and the default reads each in a goroutine of its own.
 	ctx := persistentCtx()
-	// 400 inserts over a base of 400: the inserts, made on disk and in
+	// 200 inserts over a base of 400: the inserts, made on disk and in
 	// memory, are most of what the test costs with the race detector and
-	// atomic coverage (1 200 over 1 000 took 39 s). The best 40 rescored are
-	// still fewer than the filters of a tenth and of half allow.
-	const total, base, dims, k = 800, 400, 64, 10
+	// atomic coverage (1 200 over 1 000 took 39 s, and 400 over 400 most of a
+	// minute of the package's). The best 40 rescored are still fewer than
+	// the filters of a tenth and of half allow.
+	const total, base, dims, k = 600, 400, 64, 10
 	f := newCleanFixtureFormat(t, total, base, dims, false, 60, haloFormat(8, true))
 	f.insertSome(t, total-base)
 	g := f.g
