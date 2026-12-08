@@ -176,7 +176,7 @@ func testGeoPointsBucket(t *testing.T, checksums, pread bool) {
 
 		// the oldest segment carries no deletions once everything is merged
 		if len(b.disk.segments) == 1 {
-			reader, err := b.disk.segments[0].newGeoPointsReader()
+			reader, err := b.disk.segments[0].geoPointsReader()
 			require.NoError(t, err)
 			del, err := reader.Deletions()
 			require.NoError(t, err)
@@ -295,7 +295,7 @@ func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 	assert.Equal(t, []uint64{1}, within(t))
 	require.NoError(t, b.FlushAndSwitch())
 	assert.Equal(t, []uint64{1}, within(t))
-	reader, err := b.disk.segments[0].newGeoPointsReader()
+	reader, err := b.disk.segments[0].geoPointsReader()
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), reader.PointCount())
 	del, err := reader.Deletions()
@@ -322,7 +322,7 @@ func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 
 func mustGeoReader(t *testing.T, seg Segment) *geopoints.SegmentReader {
 	t.Helper()
-	reader, err := seg.newGeoPointsReader()
+	reader, err := seg.geoPointsReader()
 	require.NoError(t, err)
 	return reader
 }
@@ -375,7 +375,7 @@ func TestGeoPointsBucketDuplicateAddStaysRemoved(t *testing.T) {
 	compact()
 	require.Len(t, b.disk.segments, 1)
 	assert.Empty(t, within(), "removed doc stays hidden after the last compaction")
-	reader, err := b.disk.segments[0].newGeoPointsReader()
+	reader, err := b.disk.segments[0].geoPointsReader()
 	require.NoError(t, err)
 	del, err := reader.Deletions()
 	require.NoError(t, err)

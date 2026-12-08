@@ -100,12 +100,12 @@ func (c *Compactor) Do(ctx context.Context) error {
 }
 
 // MergeMemoryEstimate is the heap Merge needs: the points at 16 bytes each,
-// the nodes over them, the deletion bitmaps and the read scratch.
+// the nodes over them, the deletion bitmaps and the write scratch.
 func MergeMemoryEstimate(left, right *SegmentReader) int64 {
 	points := left.hdr.pointCount + right.hdr.pointCount
-	nodes := points/128 + 1 // at most one leaf per 256 points, two nodes per leaf
+	nodes := 2*(points/(MaxPointsPerLeaf/2)) + 1 // a leaf holds at least half the maximum (257 points split 128 and 129), two nodes per leaf
 	deletions := 2 * (left.hdr.deletionsLen + right.hdr.deletionsLen)
-	return int64(points*16 + nodes*nodeSize + deletions + 3*pointChunk*8)
+	return int64(points*16 + nodes*nodeSize + deletions + scratchSize + 2*maxBlockSize)
 }
 
 // Merge computes the body of the segment replacing left and right. A point

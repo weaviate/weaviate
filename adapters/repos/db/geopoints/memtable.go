@@ -149,8 +149,8 @@ func (m *Memtable) Remove(docID uint64) {
 }
 
 // Size drives the flush decision and must be positive once anything was
-// written, or the write-ahead log is discarded as empty. It counts what the
-// flushed segment will hold, not the slack of the leaves' slices.
+// written, or the write-ahead log is discarded as empty. It estimates the
+// memtable's own bytes; the flushed segment is about half that.
 func (m *Memtable) Size() int {
 	m.lock.RLock()
 	defer m.lock.RUnlock()

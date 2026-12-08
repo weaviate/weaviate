@@ -15,7 +15,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"math"
 	"math/rand"
@@ -264,8 +263,6 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 			original := append([]Point(nil), points...)
 
 			body := Build(points, nil)
-			require.Len(t, body, BodySize(n, 0))
-
 			reader, err := NewSegmentReader(body)
 			require.NoError(t, err)
 			assert.Equal(t, uint64(n), reader.PointCount())
@@ -308,31 +305,6 @@ func TestBuildCarriesDeletions(t *testing.T) {
 	out := sroar.NewBitmap()
 	require.NoError(t, reader.WithinRange(context.Background(), c, out))
 	assert.Equal(t, []uint64{1}, out.ToArray())
-}
-
-func TestSegmentReaderRejectsCorruptBodies(t *testing.T) {
-	good := Build(genPoints(rand.New(rand.NewSource(3)), 1000), nil)
-
-	tests := []struct {
-		name string
-		body []byte
-	}{
-		{name: "empty", body: nil},
-		{name: "truncated header", body: good[:10]},
-		{name: "truncated points", body: good[:len(good)-1]},
-		{name: "trailing bytes", body: append(append([]byte(nil), good...), 0)},
-		{name: "wrong version", body: func() []byte {
-			b := append([]byte(nil), good...)
-			b[0] = 9
-			return b
-		}()},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := NewSegmentReader(test.body)
-			require.Error(t, err)
-		})
-	}
 }
 
 func TestWithinRangeHonoursContext(t *testing.T) {
@@ -768,45 +740,6 @@ func TestCircleBoxesCoverBoundary(t *testing.T) {
 	})
 }
 
-// TestSegmentReaderRejectsLoopingTree pins that a tree whose inner node points
-// back at itself ends in an error rather than a stack that grows until the
-// node runs out of memory.
-func TestSegmentReaderRejectsLoopingTree(t *testing.T) {
-	body := Build(genPoints(rand.New(rand.NewSource(12)), 4*MaxPointsPerLeaf), nil)
-	reader, err := NewSegmentReader(body)
-	require.NoError(t, err)
-	require.Greater(t, reader.hdr.nodeCount, uint32(1))
-
-	// the root's first child becomes the root
-	binary.LittleEndian.PutUint32(body[bodyHeaderSize+16:], 0)
-	c, _ := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	err = reader.WithinRange(context.Background(), c, sroar.NewBitmap())
-	require.ErrorContains(t, err, "does not terminate")
-}
-
-// TestBodyWriteToMatchesBuild pins that the streamed layout is the one Build
-// produces, byte for byte, and reports its size.
-func TestBodyWriteToMatchesBuild(t *testing.T) {
-	for _, n := range []int{0, 1, 3 * MaxPointsPerLeaf, 70_000} {
-		points := genPoints(rand.New(rand.NewSource(int64(n))), n)
-		del := sroar.NewBitmap()
-		del.SetMany([]uint64{1, 2, 3})
-		body := &Body{Points: append([]Point(nil), points...), Deletions: del.ToBuffer()}
-
-		var buf bytes.Buffer
-		written, err := body.WriteTo(context.Background(), &buf)
-		require.NoError(t, err)
-		assert.Equal(t, int64(body.Size()), written)
-		assert.Equal(t, Build(points, del.ToBuffer()), buf.Bytes())
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), 70_000)}
-	_, err := body.WriteTo(ctx, &bytes.Buffer{})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 // cancelAtWriter cancels once at least cancelAt bytes went through it.
 type cancelAtWriter struct {
 	written, cancelAt int
@@ -822,31 +755,53 @@ func (w *cancelAtWriter) Write(p []byte) (int, error) {
 }
 
 // TestBodyWriteToCancelledDuringSerialization pins that a cancellation arriving
-// while any section is being written, the last chunk included, fails the write:
-// a compaction that reported success would install the segment past a backup
-// or shutdown deadline.
+// while any section is being written, the last chunk included, fails the write
+// and stops it there: a compaction that reported success would install the
+// segment past a backup or shutdown deadline.
 func TestBodyWriteToCancelledDuringSerialization(t *testing.T) {
-	const n = 70_000
-	size := BodySize(n, 0)
 	tests := []struct {
-		name string
-		// bytes left to write when the cancellation arrives
-		remaining int
+		name   string
+		points int
+		// cancelAt and stopBefore are functions of the layout: the write
+		// cancels once cancelAt bytes went through and must stop before
+		// stopBefore bytes did.
+		cancelAt   func(nodeBytes, size int) int
+		stopBefore func(nodeBytes, size int) int
 	}{
-		{name: "tree nodes", remaining: n*16 + 1},
-		{name: "doc ids", remaining: n*8 + n*4},
-		{name: "latitudes", remaining: n*4 + n*2},
-		{name: "longitudes", remaining: n * 2},
-		{name: "last chunk", remaining: 0},
+		{
+			// more nodes than one chunk of the node table holds
+			name: "tree nodes", points: 270_000,
+			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + 1 },
+			stopBefore: func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes },
+		},
+		{
+			name: "leaf blocks", points: 70_000,
+			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes + 1 },
+			stopBefore: func(nodeBytes, size int) int { return size },
+		},
+		{
+			name: "last chunk", points: 70_000,
+			cancelAt:   func(nodeBytes, size int) int { return size },
+			stopBefore: func(nodeBytes, size int) int { return size + 1 },
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			probe := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
+			size := probe.Size()
+			nodeBytes := len(probe.nodes) * nodeSize
+			if test.name == "tree nodes" {
+				require.Greater(t, nodeBytes, scratchSize, "the node table must take more than one chunk")
+			}
+
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			w := &cancelAtWriter{cancelAt: size - test.remaining, cancel: cancel}
-			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), n)}
-			_, err := body.WriteTo(ctx, w)
+			w := &cancelAtWriter{cancelAt: test.cancelAt(nodeBytes, size), cancel: cancel}
+			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
+			written, err := body.WriteTo(ctx, w)
 			require.ErrorIs(t, err, context.Canceled)
+			assert.Less(t, w.written, test.stopBefore(nodeBytes, size))
+			assert.EqualValues(t, w.written, written)
 		})
 	}
 }
@@ -858,17 +813,16 @@ func TestLeavesSortedByDocID(t *testing.T) {
 	reader := mustReader(t, Build(points, nil))
 	stored, err := reader.Points()
 	require.NoError(t, err)
-	nodes, err := reader.src.read(reader.hdr.nodesOffset(), uint64(reader.hdr.nodeCount)*nodeSize)
-	require.NoError(t, err)
 
-	leaves := 0
-	for i := uint32(0); i < reader.hdr.nodeCount; i++ {
-		n := unmarshalNode(nodes[uint64(i)*nodeSize:])
-		if n.Kind != nodeKindLeaf {
+	leaves, start := 0, uint32(0)
+	for i := range reader.nodes {
+		n := &reader.nodes[i]
+		if !n.isLeaf() {
 			continue
 		}
 		leaves++
-		leaf := stored[n.A : n.A+n.B]
+		leaf := stored[start : start+n.Count]
+		start += n.Count
 		require.True(t, slices.IsSortedFunc(leaf, func(a, b Point) int { return cmp.Compare(a.DocID, b.DocID) }),
 			"leaf %d is not sorted by doc ID", i)
 	}

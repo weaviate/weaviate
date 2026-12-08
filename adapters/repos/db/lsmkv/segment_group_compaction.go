@@ -545,11 +545,11 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 		}
 
 	case segmentindex.StrategyGeoPoints:
-		leftReader, err := left.newGeoPointsReader()
+		leftReader, err := left.geoPointsReader()
 		if err != nil {
 			return false, fmt.Errorf("open left segment: %w", err)
 		}
-		rightReader, err := right.newGeoPointsReader()
+		rightReader, err := right.geoPointsReader()
 		if err != nil {
 			return false, fmt.Errorf("open right segment: %w", err)
 		}

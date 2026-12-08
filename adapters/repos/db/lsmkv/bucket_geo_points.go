@@ -69,7 +69,7 @@ func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance fl
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reader, err := seg.newGeoPointsReader()
+		reader, err := seg.geoPointsReader()
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)
 		}
