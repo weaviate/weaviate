@@ -177,7 +177,7 @@ func (p *Persistent) healAllClocked(ctx context.Context, clock *healClock, from 
 			break
 		}
 		if blocks++; blocks%healFlushEvery == 0 {
-			err := p.flush(from, clock)
+			err := p.flushHealing(from, clock)
 			clock.commit()
 			if err != nil {
 				return blocks, err
@@ -189,9 +189,18 @@ func (p *Persistent) healAllClocked(ctx context.Context, clock *healClock, from 
 	}
 	// Whoever waited for the postings of these blocks may have one now.
 	p.wakeHeal()
-	err = p.flush(from, clock)
+	err = p.flushHealing(from, clock)
 	clock.commit()
 	return blocks, err
+}
+
+// flushHealing flushes at the end of a run of blocks, or every healFlushEvery:
+// paced when it is a worker's.
+func (p *Persistent) flushHealing(from healFlushSource, clock *healClock) error {
+	if from == healFlushWorkers {
+		return p.flushByWorker(clock)
+	}
+	return p.flush(from, clock)
 }
 
 // stepped counts a step of the healing, and commits what the clock measured
@@ -272,6 +281,10 @@ func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
 				blocks, err := p.healAllClocked(ctx, clock, healFlushWorkers)
 				if blocks == 0 {
 					p.healRun.wokeEmpty.Add(1)
+					if ferr := p.flushOwedToWorker(clock); ferr != nil && err == nil {
+						err = ferr
+					}
+					clock.commit()
 				}
 				if err != nil && ctx.Err() == nil {
 					p.logger.WithFields(logrus.Fields{

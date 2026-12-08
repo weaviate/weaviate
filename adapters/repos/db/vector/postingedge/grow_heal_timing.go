@@ -261,6 +261,9 @@ type healRunCounts struct {
 	// flushes are the calls of Flush, by who called, and syncs those of them
 	// that synced the index: it had changed since the last one.
 	flushes, syncs [healFlushSources]atomic.Int64
+	// flushesSkipped are the flushes of the workers left for later, for the
+	// pace (Persistent.flushByWorker).
+	flushesSkipped atomic.Int64
 	// timing is nil unless healConfig.timing.
 	timing *healTiming
 }
@@ -300,6 +303,7 @@ type healWorkerStats struct {
 	Steps          int64            `json:"steps"`
 	EmptySteps     int64            `json:"emptySteps"`
 	FlushesWorkers int64            `json:"flushesByWorkers"`
+	FlushesSkipped int64            `json:"flushesSkippedByWorkers"`
 	FlushesCallers int64            `json:"flushesByCallers"`
 	FlushesOther   int64            `json:"flushesOther"`
 	SyncsWorkers   int64            `json:"syncsByWorkers"`
@@ -315,7 +319,7 @@ func (r *healRunCounts) snapshot() healWorkerStats {
 		Wakes: r.wakes.Load(), Ticks: r.ticks.Load(), WokeEmpty: r.wokeEmpty.Load(),
 		Steps: r.steps.Load(), EmptySteps: r.empty.Load(),
 		FlushesWorkers: r.flushes[healFlushWorkers].Load(), FlushesCallers: r.flushes[healFlushCallers].Load(),
-		FlushesOther: r.flushes[healFlushOther].Load(),
+		FlushesOther: r.flushes[healFlushOther].Load(), FlushesSkipped: r.flushesSkipped.Load(),
 		SyncsWorkers: r.syncs[healFlushWorkers].Load(), SyncsCallers: r.syncs[healFlushCallers].Load(),
 		SyncsOther: r.syncs[healFlushOther].Load(),
 	}

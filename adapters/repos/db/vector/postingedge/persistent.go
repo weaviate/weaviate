@@ -168,6 +168,11 @@ type Persistent struct {
 	// healWake tells the workers of the healing by blocks that there may be
 	// blocks to cross (persistent_heal.go): it has room for one call a worker.
 	healWake chan struct{}
+	// lastFlush is when the last flush that synced the index ended, in
+	// nanoseconds since flushEpoch, zero for none; flushOwed tells that a
+	// flush of a worker was skipped for the pace and has not been made up for.
+	lastFlush atomic.Int64
+	flushOwed atomic.Bool
 	// healWorkers counts the workers of the healing that run, and
 	// healedInLine the blocks crossed by callers that waited for its brake.
 	healWorkers  atomic.Int32
@@ -369,6 +374,9 @@ type PersistentConfig struct {
 	// baseHook, in the tests, is called at every point of the build of the
 	// base and of what follows it, with what has just happened.
 	baseHook func(point string) error
+	// healFlushPace is how long after the last flush of the index a worker of
+	// the healing waits to flush it again: defaultHealFlushPace when zero.
+	healFlushPace time.Duration
 	// blockHeal, when set, has the index heal by blocks (grow_heal.go,
 	// block-healing-design.md): a vector comes in without a search for its
 	// edges, with a provisional list read from its posting alone, and workers
@@ -1636,6 +1644,8 @@ func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
 		p.writeMu.Unlock()
 		clock.lap(healFlushSync)
 	}()
+	// Every block applied before this lock is in what is synced below.
+	p.flushOwed.Store(false)
 	if p.closed || p.failed != nil || !p.dirty {
 		return nil
 	}
@@ -1651,7 +1661,49 @@ func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
 		}
 	}
 	p.dirty = false
+	p.lastFlush.Store(max(1, int64(time.Since(flushEpoch))))
 	return nil
+}
+
+var flushEpoch = time.Now()
+
+const defaultHealFlushPace = 200 * time.Millisecond
+
+// flushByWorker is the flush of a worker of the healing: skipped, and owed,
+// when the index was flushed less than a pace ago. Skipping is safe, the
+// journal holds every step already; the flush only bounds it.
+func (p *Persistent) flushByWorker(clock *healClock) error {
+	if !p.flushPaceOver() {
+		p.healRun.flushesSkipped.Add(1)
+		p.flushOwed.Store(true)
+		return nil
+	}
+	return p.flush(healFlushWorkers, clock)
+}
+
+// flushOwedToWorker makes up for a flush a worker skipped, once a pace has
+// passed; only one of the workers that find it owed does.
+func (p *Persistent) flushOwedToWorker(clock *healClock) error {
+	if !p.flushOwed.Load() || !p.flushPaceOver() || !p.flushOwed.CompareAndSwap(true, false) {
+		return nil
+	}
+	err := p.flush(healFlushWorkers, clock)
+	if err != nil {
+		p.flushOwed.Store(true)
+	}
+	return err
+}
+
+func (p *Persistent) flushPaceOver() bool {
+	last := p.lastFlush.Load()
+	if last == 0 {
+		return true
+	}
+	pace := p.cfg.healFlushPace
+	if pace == 0 {
+		pace = defaultHealFlushPace
+	}
+	return time.Since(flushEpoch)-time.Duration(last) >= pace
 }
 
 // ListFiles is of a backup, which the index does not take part in.
