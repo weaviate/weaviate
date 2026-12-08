@@ -380,13 +380,39 @@ func persistentRun(t *testing.T, f *persistentFixture, k int, params *searchpara
 
 // The ef of a request in the index a shard runs: its search, the limit of its
 // loads and its automatic rescore, over one index built once, as the tests
-// of the in-memory one.
+// of the in-memory one. The search and the limit of loads run with the
+// rescore limit of the fixture, 20, in place of the automatic one: what they
+// pin is the ef the search is given, and the automatic rescore reads up to
+// 1 200 exact vectors a query, with the race detector and the coverage of
+// the CI most of the two minutes they took with it. The automatic rescore
+// has its own part, with the automatic limit.
 func TestPersistentSearchRequestEF(t *testing.T) {
 	t.Parallel()
 	f := requestEFPersistent(t, requestEFVectors)
-	t.Run("the search", func(t *testing.T) { persistentSearchRequestEF(t, f) })
-	t.Run("the limit of loads", func(t *testing.T) { persistentSearchLoadLimitFollowsRequestEF(t, f) })
+	t.Run("the search", func(t *testing.T) {
+		withFixedRescore(t, f)
+		persistentSearchRequestEF(t, f)
+	})
+	t.Run("the limit of loads", func(t *testing.T) {
+		withFixedRescore(t, f)
+		persistentSearchLoadLimitFollowsRequestEF(t, f)
+	})
 	t.Run("the automatic rescore", func(t *testing.T) { persistentAutoRescoreFollowsRequestEF(t, f) })
+}
+
+// withFixedRescore has the index of f rescore the 20 candidates of the
+// fixture until the test ends, and then the automatic limit again.
+func withFixedRescore(t *testing.T, f *persistentFixture) {
+	t.Helper()
+	auto := f.uc
+	fixed := auto
+	fixed.RQ.RescoreLimit = 20
+	require.NoError(t, f.index.UpdateUserConfig(fixed, func() {}))
+	f.uc = fixed
+	t.Cleanup(func() {
+		f.uc = auto
+		require.NoError(t, f.index.UpdateUserConfig(auto, func() {}))
+	})
 }
 
 // The index a shard runs: what TestSearchRequestEF asks of the in-memory one.
