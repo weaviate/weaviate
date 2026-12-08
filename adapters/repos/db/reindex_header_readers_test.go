@@ -23,7 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/cluster/schema/local"
+	"github.com/weaviate/weaviate/entities/versioned"
 )
+
+// noClassSchemaReader holds no class, so GetIndex answers a miss without waiting.
+type noClassSchemaReader struct{ local.SchemaReader }
+
+func (noClassSchemaReader) ReadOnlyVersionedClass(string) versioned.Class { return versioned.Class{} }
 
 type staticTaskLister map[string][]*distributedtask.Task
 
@@ -50,7 +57,8 @@ func TestReindexHeaderReaders(t *testing.T) {
 				map[distributedtask.TaskDescriptor]*distributedtask.Task{task.TaskDescriptor: task})
 		}},
 		{"StartTask", distributedtask.TaskStatusStarted, func(task *distributedtask.Task) bool {
-			_, err := NewReindexProvider(&DB{}, nil, nil, logger, "n1", nil, context.Background()).StartTask(task)
+			_, err := NewReindexProvider(&DB{schemaReader: noClassSchemaReader{}}, nil, nil, logger, "n1", nil, context.Background()).
+				StartTask(task)
 			return err != nil && strings.Contains(err.Error(), `collection "C" not found`)
 		}},
 		{"payloadOf", distributedtask.TaskStatusSwapping, func(task *distributedtask.Task) bool {
