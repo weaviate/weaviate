@@ -192,6 +192,8 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 		b := h.newBlock(healByCentroid)
 		b.posts = append(b.posts, seed)
 		b.voting = true
+		b.votesKept = h.votesHold(seed, hp)
+		hp.waits = false
 		h.busy[seed] = struct{}{}
 		stats.SeedPicks++
 		return b, nil
@@ -211,6 +213,77 @@ func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32
 		}
 		return busy && h.taken(q)
 	}
+}
+
+// votesHold tells whether the next block of an open posting as a seed may be
+// made of the votes it has, not counted again: they were counted for its last
+// block, which waited, and since the count started the posting has not
+// changed, no list of it was written and none of its recent vectors crossed.
+// The caller holds what a search holds, pickMu, and the lock of the healing
+// for reading.
+func (h *growHeal) votesHold(p uint32, hp *healPosting) bool {
+	g := h.g
+	return hp.votesWaited && hp.voted != nil && hp.votedAt == hp.change &&
+		int(p) < len(g.listSeq) && g.listSeq[p] <= hp.votedSeq
+}
+
+// parked tells whether an open posting is not a seed now: its last block
+// waited for a posting that is still live and taken. The caller holds pickMu,
+// and the lock of the healing for reading.
+func (h *growHeal) parked(hp *healPosting) bool {
+	if !hp.waits {
+		return false
+	}
+	g := h.g
+	q := hp.waitsFor
+	return int(q) < len(g.retired) && !g.retired[q] && h.taken(q)
+}
+
+// park has the seed of a block that waited for posting q wait for it
+// (parked), and its release wake the workers (freeAwaited). The caller holds
+// pickMu.
+func (h *growHeal) park(hp *healPosting, q uint32, stats *growHealStats) {
+	hp.waits, hp.waitsFor = true, q
+	if h.awaited == nil {
+		h.awaited = make(map[uint32]struct{})
+	}
+	h.awaited[q] = struct{}{}
+	stats.VoteParks++
+}
+
+// freeAwaited forgets, of the given postings, those a seed waits for that are
+// not taken any more, and tells whether there was one: the workers are woken
+// (wakeWorkers) once pickMu is let go. The caller holds pickMu.
+func (h *growHeal) freeAwaited(posts []uint32) (freed bool) {
+	if len(h.awaited) == 0 {
+		return false
+	}
+	for _, p := range posts {
+		if _, awaited := h.awaited[p]; awaited && !h.taken(p) {
+			delete(h.awaited, p)
+			freed = true
+		}
+	}
+	return freed
+}
+
+// wakeWorkers tells whoever runs the workers that there may be a block to
+// cross. It never waits.
+func (h *growHeal) wakeWorkers() {
+	if h.wake != nil {
+		h.wake()
+	}
+}
+
+// firstTaken returns the first of the postings that is taken. The caller
+// holds pickMu.
+func (h *growHeal) firstTaken(posts []uint32) (uint32, bool) {
+	for _, q := range posts {
+		if h.taken(q) {
+			return q, true
+		}
+	}
+	return 0, false
 }
 
 // anyBusy tells whether one of the postings is in a block in flight: what a
@@ -514,58 +587,32 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		b.gone = true
 		return nil, nil
 	}
+	if b.votesKept && !h.votesHold(seed, hp) {
+		// It changed since its votes were counted: it waits, to count them
+		// again at its next pick.
+		hp.votesWaited = false
+		b.waited = true
+		return nil, nil
+	}
 	k := h.cfg.blockPostings - 1
 	// Its nearest by the centroid graph, for the order of the votes and to
 	// fill its block.
 	if _, _, err := h.nextOfAsking(ctx, seed, hp, k, nil, &b.stats, ask); err != nil {
 		return nil, err
 	}
-	// The place of a posting among the nearest of the seed: a map without the
-	// fast path, as it was.
-	var rankOf map[uint32]int32
-	if h.cfg.noFastPath {
-		rankOf = make(map[uint32]int32, len(hp.near))
-		for i, q := range hp.near {
-			if _, twice := rankOf[q]; !twice {
-				rankOf[q] = int32(i)
-			}
+	votes := hp.voted
+	if !b.votesKept {
+		if votes, want = h.orderVotes(b, hp, dists); len(want) > 0 {
+			return want, nil
 		}
-	} else {
-		b.rankAt.reset(len(g.retired))
-		for i, q := range hp.near {
-			if _, twice := b.rankAt.get(q); !twice {
-				b.rankAt.set(q, int32(i))
-			}
+		hp.voted, hp.votedAt, hp.votedSeq = votes, hp.change, b.seq
+	}
+	wait := func(q uint32, found bool) {
+		hp.votesWaited, b.waited = true, true
+		if found {
+			h.park(hp, q, &b.stats)
 		}
 	}
-	rankIn := func(q uint32) (int32, bool) {
-		if rankOf != nil {
-			rank, near := rankOf[q]
-			return rank, near
-		}
-		return b.rankAt.get(q)
-	}
-	votes := make([]healVote, 0, len(b.voteTouched))
-	for _, q := range b.voteTouched {
-		if int(q) >= len(g.retired) || g.retired[q] {
-			continue
-		}
-		v := healVote{p: q, votes: b.voteCountOf(q), rank: -1}
-		if rank, near := rankIn(q); near {
-			v.rank = rank
-		} else if dist, known := dists.get(q); known {
-			v.dist = dist
-		} else {
-			want = append(want, q)
-			continue
-		}
-		votes = append(votes, v)
-	}
-	if len(want) > 0 {
-		return want, nil
-	}
-	healOrderVotes(votes)
-	hp.voted, hp.votedAt = votes, hp.change
 
 	var picks []uint32
 	if len(hp.crossed) < h.cfg.maxPairs {
@@ -576,15 +623,21 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 				return nil, err
 			}
 			if taken {
-				b.waited = true
+				q, found := h.firstTaken(picks)
+				if !found {
+					q, found = h.firstTaken(more)
+				}
+				wait(q, found)
 				return nil, nil
 			}
 			picks = append(picks, more...)
 		}
 	}
-	if !h.cfg.loose && h.anyTaken(picks) {
-		b.waited = true
-		return nil, nil
+	if !h.cfg.loose {
+		if q, taken := h.firstTaken(picks); taken {
+			wait(q, true)
+			return nil, nil
+		}
 	}
 
 	b.posts = append(b.posts[:1], picks...)
@@ -663,7 +716,65 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		h.busy[p] = struct{}{}
 	}
 	b.voting = false
+	hp.votesWaited = false
+	if b.votesKept {
+		b.stats.VoteKept++
+	}
 	return nil, nil
+}
+
+// orderVotes returns the votes the block counted for its seed, in their
+// order, without those for a retired posting; or, when a vote needs a
+// distance dists does not have, the postings whose distances are wanted. The
+// caller holds pickMu, and the lock of the healing for reading.
+func (h *growHeal) orderVotes(b *healBlock, hp *healPosting, dists healDists) (votes []healVote, want []uint32) {
+	g := h.g
+	// The place of a posting among the nearest of the seed: a map without the
+	// fast path, as it was.
+	var rankOf map[uint32]int32
+	if h.cfg.noFastPath {
+		rankOf = make(map[uint32]int32, len(hp.near))
+		for i, q := range hp.near {
+			if _, twice := rankOf[q]; !twice {
+				rankOf[q] = int32(i)
+			}
+		}
+	} else {
+		b.rankAt.reset(len(g.retired))
+		for i, q := range hp.near {
+			if _, twice := b.rankAt.get(q); !twice {
+				b.rankAt.set(q, int32(i))
+			}
+		}
+	}
+	rankIn := func(q uint32) (int32, bool) {
+		if rankOf != nil {
+			rank, near := rankOf[q]
+			return rank, near
+		}
+		return b.rankAt.get(q)
+	}
+	votes = make([]healVote, 0, len(b.voteTouched))
+	for _, q := range b.voteTouched {
+		if int(q) >= len(g.retired) || g.retired[q] {
+			continue
+		}
+		v := healVote{p: q, votes: b.voteCountOf(q), rank: -1}
+		if rank, near := rankIn(q); near {
+			v.rank = rank
+		} else if dist, known := dists.get(q); known {
+			v.dist = dist
+		} else {
+			want = append(want, q)
+			continue
+		}
+		votes = append(votes, v)
+	}
+	if len(want) > 0 {
+		return nil, want
+	}
+	healOrderVotes(votes)
+	return votes, nil
 }
 
 // healDists has the squared distances of centroids of postings to that of a

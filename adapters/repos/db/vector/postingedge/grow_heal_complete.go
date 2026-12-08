@@ -132,6 +132,12 @@ func (h *growHeal) queueCompletion(c *healCompletion) {
 // completions that wait and of those in flight: whatever has its doc id next
 // is another vector. The caller writes alone.
 func (h *growHeal) forgetCompleting(docID uint32) {
+	freed := false
+	defer func() {
+		if freed {
+			h.wakeWorkers()
+		}
+	}()
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	drop := func(c *healCompletion) {
@@ -145,6 +151,7 @@ func (h *growHeal) forgetCompleting(docID uint32) {
 		// What was found of the others is found again, and what it held for
 		// that is let go.
 		h.unreserve(c)
+		freed = h.freeAwaited(c.posts) || freed
 		c.detected, c.checked, c.bad, c.missing, c.posts = false, 0, c.bad[:0], c.missing[:0], c.posts[:0]
 	}
 	for _, c := range h.completions {
@@ -202,11 +209,18 @@ func (h *growHeal) claimCompletion(b *healBlock) {
 // in the batch form, it waits for its postings holding them (reserve).
 func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
 	defer h.cfg.watch.poke()
+	freed := false
+	defer func() {
+		if freed {
+			h.wakeWorkers()
+		}
+	}()
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)
 	if len(c.docs) == 0 || !found {
 		h.unreserve(c)
+		freed = h.freeAwaited(c.posts)
 	}
 	if len(c.docs) == 0 {
 		return
@@ -222,10 +236,17 @@ func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
 // completed lets go of a completion that is done.
 func (h *growHeal) completed(c *healCompletion) {
 	defer h.cfg.watch.poke()
+	freed := false
+	defer func() {
+		if freed {
+			h.wakeWorkers()
+		}
+	}()
 	h.pickMu.Lock()
 	defer h.pickMu.Unlock()
 	delete(h.completing, c)
 	h.unreserve(c)
+	freed = h.freeAwaited(c.posts)
 }
 
 // reserve has a detected completion of the batch form, which waits for its

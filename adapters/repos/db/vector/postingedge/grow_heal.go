@@ -168,12 +168,17 @@ type growHealStats struct {
 	// first hop, the entries they went through in the first hop and in the
 	// second, the seeds that waited because a posting their votes chose was in
 	// a block in flight, and the seeds settled before a block for having
-	// nobody left to cross with.
+	// nobody left to cross with. VoteParks are the seeds that waited and are
+	// not picked again while the posting they waited for is taken, and
+	// VoteKept the blocks made with the votes of a block of their seed that
+	// waited, not counted again.
 	VoteRecounts  int64  `json:"voteRecounts"`
 	VoteRows      growIO `json:"voteRowReads"`
 	VoteFirstHop  int64  `json:"voteFirstHopEntries"`
 	VoteSecondHop int64  `json:"voteSecondHopEntries"`
 	VoteWaits     int64  `json:"voteSeedsThatWaited"`
+	VoteParks     int64  `json:"voteSeedsParked"`
+	VoteKept      int64  `json:"voteSeedsThatKeptVotes"`
 	// The crossing by code (healBlock.decide, offerByCode, flush): the exact
 	// vectors read for entries an old list took, and those read when the
 	// deposits of a posting that settles were read into the lists of its
@@ -435,6 +440,8 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.VoteFirstHop += o.VoteFirstHop
 	s.VoteSecondHop += o.VoteSecondHop
 	s.VoteWaits += o.VoteWaits
+	s.VoteParks += o.VoteParks
+	s.VoteKept += o.VoteKept
 	s.InverseReads += o.InverseReads
 	s.SettleReads += o.SettleReads
 	s.CompleteChecked += o.CompleteChecked
@@ -580,6 +587,9 @@ type growHeal struct {
 	line     []uint32
 	lineAt   int
 	turn     uint64
+	// awaited has, under pickMu, the postings a seed waits for
+	// (healPosting.waits): their release wakes the workers (freeAwaited).
+	awaited map[uint32]struct{}
 
 	// centroidVecs has the centroids decoded so far, by posting, and
 	// centroidMu guards it: the workers read it next to each other with

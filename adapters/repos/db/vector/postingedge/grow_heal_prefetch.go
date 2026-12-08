@@ -97,6 +97,8 @@ func (b *healBlock) planNext() {
 	// The members the healing keeps as their rows are are not read
 	// (grow_heal_kept.go).
 	switch {
+	case b.voting && b.votesKept:
+		// Its votes are not counted: it reads nothing before its block is made.
 	case b.voting && !b.voteStarted:
 		if h.keptOf(b.posts[0]) == nil {
 			b.plan(b.posts[0], healPreMembers)

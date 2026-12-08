@@ -200,9 +200,12 @@ type healBlock struct {
 	// read, voteWanted the lists of those vectors once read, voteSeen the
 	// postings asked for, and voteCounts and voteTouched the votes. waited
 	// tells that the block its votes chose had a posting in a block in
-	// flight, and gone that the seed was not open any more.
+	// flight, and gone that the seed was not open any more. votesKept tells
+	// that the block is made of the votes the seed has (votesHold), which
+	// are not counted again.
 	voting      bool
 	voteStarted bool
+	votesKept   bool
 	waited      bool
 	gone        bool
 	voters      []uint32
@@ -357,7 +360,7 @@ func (b *healBlock) reset() {
 	}
 	clear(b.extraAt)
 	clear(b.memberAt)
-	b.voting, b.voteStarted, b.waited, b.gone = false, false, false, false
+	b.voting, b.voteStarted, b.votesKept, b.waited, b.gone = false, false, false, false, false
 	b.voters, b.voteRows, b.voteRead, b.voteTouched = b.voters[:0], b.voteRows[:0], 0, b.voteTouched[:0]
 	clear(b.voteWanted)
 	clear(b.voteSeen)
@@ -434,10 +437,10 @@ func (b *healBlock) wantList(place int32) {
 
 // bestSeed returns the open posting that is the seed of the next block by
 // the policy, among those that are not taken (in no block in flight, nor
-// held for a completion that waits for it) and not among the given ones, and
-// what is kept of it: nil if there is none. The caller holds pickMu, and the
-// lock of the healing for reading: the apply of a block changes the open
-// postings next to it.
+// held for a completion that waits for it), not parked (parked) and not among
+// the given ones, and what is kept of it: nil if there is none. The caller
+// holds pickMu, and the lock of the healing for reading: the apply of a block
+// changes the open postings next to it.
 func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 	var (
 		best   uint32
@@ -447,7 +450,7 @@ func (h *growHeal) bestSeed(waiting []uint32) (uint32, *healPosting) {
 		if hp.recent <= 0 || slices.Contains(waiting, p) {
 			continue
 		}
-		if h.taken(p) {
+		if h.taken(p) || h.parked(hp) {
 			continue
 		}
 		if bestHP == nil || h.seedBefore(p, hp, best, bestHP) {
@@ -1770,6 +1773,10 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			} else {
 				r.cand = b.cand[place]
 			}
+			if hp := h.postings[b.posts[b.post[place]]]; hp != nil {
+				// Its posting's votes were counted with its list as it was.
+				hp.votesWaited = false
+			}
 			if keeps && r.est == nil && b.estVec[place] != nil {
 				size := healEstimatorBytes(len(b.estVec[place]), b.words)
 				if budget := h.cfg.estimatorBudget; budget > 0 && h.estBytes+size > budget {
@@ -2007,10 +2014,14 @@ func (h *growHeal) done(b *healBlock) {
 	for _, p := range b.posts {
 		delete(h.busy, p)
 	}
+	freed := h.freeAwaited(b.posts)
 	if b.hasOwn {
 		h.line = append(h.line, b.own)
 	}
 	h.pickMu.Unlock()
+	if freed {
+		h.wakeWorkers()
+	}
 	// What it read with no lock held and did not come to use.
 	b.dropPlan()
 	if b.requeuedOnly {
@@ -2145,7 +2156,10 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 
 	if b.voting {
 		// The votes of the seed, and its block made of them.
-		stale, err := reading(func() (bool, error) { return b.voteSome(healLoadStep) })
+		var stale bool
+		if !b.votesKept {
+			stale, err = reading(func() (bool, error) { return b.voteSome(healLoadStep) })
+		}
 		if err == nil && !stale {
 			err = read(func() error {
 				if err := h.compose(ctx, b); err != nil {
