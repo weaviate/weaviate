@@ -39,9 +39,13 @@ import (
 // in memory, restored, is in the unit tests by TestPersistentFarVectorsOfABackup;
 // these four with both ways are under the slow tag
 // (TestPersistentBackupRestoresTheIndexItTookInEveryCell, cells_slow_test.go).
+// The four are subtests of the test itself, with no subtest of the way of
+// keeping the codes between: a parallel subtest waits for its parent to get
+// its turn before it waits for its own, and the four, the longest of the
+// package, were the last to start and its tail.
 func TestPersistentBackupRestoresTheIndexItTook(t *testing.T) {
 	t.Parallel()
-	runModes(t, []string{ent.CacheModeRouting}, persistentBackupRestoresTheIndexItTook)
+	persistentBackupRestoresTheIndexItTook(t, ent.CacheModeRouting)
 }
 
 // persistentBackupRestoresTheIndexItTook takes the backups of
