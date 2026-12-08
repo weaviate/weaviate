@@ -91,7 +91,7 @@ func KeepOwnNamespace[T any](principal *models.Principal, items []T, namespaceOf
 // Rejects with `<name> is not a valid class name`:
 //   - any prefix from a namespaced principal (resolver adds it for them)
 //   - a prefix naming a different namespace from sourceClass
-//   - a prefix with no class after it
+//   - an empty target, or a prefix with no class after it
 //
 // NS-disabled: pass-through. Centralises the policy shared by
 // every reference write and by QualifyPropertyDataTypes. Callers handle an

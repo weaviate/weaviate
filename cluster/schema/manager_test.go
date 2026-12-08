@@ -1151,6 +1151,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 		name        string
 		class       string
 		updated     *models.Class
+		fields      []string
 		subCommand  []byte
 		reject      error
 		wantCalled  int
@@ -1193,6 +1194,23 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			subCommand: []byte("not json"),
 			reject:     fmt.Errorf("should not be reached"),
 		},
+		{
+			name:  "a stale masked write does not own the dropped entry it lacks",
+			class: "C",
+			updated: &models.Class{
+				Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw},
+				InvertedIndexConfig: &models.InvertedIndexConfig{UsingBlockMaxWAND: true},
+			},
+			fields: []string{cmd.ClassFieldUsingBlockMaxWAND},
+			reject: fmt.Errorf("should not be reached"),
+		},
+		{
+			name:    "a masked write naming an unknown field is left for the apply to reject",
+			class:   "C",
+			updated: withVectors("keep"),
+			fields:  []string{"description"},
+			reject:  fmt.Errorf("should not be reached"),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1201,7 +1219,10 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			sm := NewSchemaManager("test-node", nil, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 			guard := &recordingMutationGuard{rejectProposeWith: tt.reject}
 			sm.SetMutationGuard(guard)
-			initial := &models.Class{Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw, "vec1": none}}
+			initial := &models.Class{
+				Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw, "vec1": none},
+				InvertedIndexConfig: &models.InvertedIndexConfig{},
+			}
 			require.NoError(t, sm.schema.addClass(initial, &sharding.State{Physical: map[string]sharding.Physical{
 				"shardB": {Name: "shardB"}, "shardA": {Name: "shardA"},
 			}}, 1))
@@ -1209,7 +1230,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			sub := tt.subCommand
 			if sub == nil {
 				var err error
-				sub, err = json.Marshal(&cmd.UpdateClassRequest{Class: tt.updated})
+				sub, err = json.Marshal(&cmd.UpdateClassRequest{Class: tt.updated, FieldsToUpdate: tt.fields})
 				require.NoError(t, err)
 			}
 			req := &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_UPDATE_CLASS, Class: tt.class, Version: 2, SubCommand: sub}
@@ -1228,7 +1249,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			}
 			require.Zero(t, guard.called, "the propose must not ask the apply-time gate")
 
-			if tt.class == "C" && tt.subCommand == nil && !tt.wantErr {
+			if tt.class == "C" && tt.subCommand == nil && !tt.wantErr && tt.fields == nil {
 				proposeCalls := guard.proposeCalled
 				require.NoError(t, sm.UpdateClass(req, "test-node", true, false))
 				require.Equal(t, proposeCalls, guard.proposeCalled, "the apply must not ask the propose-time gate")
@@ -1636,8 +1657,8 @@ func TestSchemaManager_WriteTenantNodes(t *testing.T) {
 		wantErr    string // the refusal's text; req stays unchanged
 	}{
 		{
-			name:       "a sent list longer than the factor is replaced by the first home nodes",
-			candidates: []string{"n1", "n2", "n3"}, want: []string{"n1", "n2"},
+			name:       "an add writes every home node that is a storage candidate, in candidate order",
+			candidates: []string{"n3", "n1", "n2"}, want: []string{"n3", "n1", "n2"},
 		},
 		{
 			name:       "a home node that is not a storage candidate is skipped, not filled",
@@ -1828,7 +1849,6 @@ func tenantApplyRequest(t *testing.T, typ cmd.ApplyRequest_Type, req gproto.Mess
 func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 	tests := []struct {
 		name      string
-		class     string // alpha:Foo when empty
 		factor    int64
 		homeNodes []string
 		sent      []string
@@ -1844,12 +1864,12 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			wantNodes: map[string][]string{"t1": {"n1", "n2"}, "t2": {"n1", "n2"}, "t3": {"n1", "n2"}},
 		},
 		{
-			name:      "a sent list longer than the factor is cut to it",
-			factor:    2,
+			name:      "a sent list longer than the factor spreads the tenants over it",
+			factor:    1,
 			homeNodes: []string{"n1", "n2", "n3"},
 			sent:      []string{"n1", "n2", "n3"},
 			tenants:   []string{"t1", "t2", "t3"},
-			wantNodes: map[string][]string{"t1": {"n1", "n2"}, "t2": {"n1", "n2"}, "t3": {"n1", "n2"}},
+			wantNodes: map[string][]string{"t1": {"n1"}, "t2": {"n2"}, "t3": {"n3"}},
 		},
 		{
 			name:      "a sent list no longer than the factor is kept",
@@ -1858,14 +1878,6 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			sent:      []string{"n4"},
 			tenants:   []string{"t1"},
 			wantNodes: map[string][]string{"t1": {"n4"}},
-		},
-		{
-			name:      "an unqualified class's list is not cut",
-			class:     "Foo",
-			factor:    1,
-			sent:      []string{"n4", "n5"},
-			tenants:   []string{"t1", "t2"},
-			wantNodes: map[string][]string{"t1": {"n4"}, "t2": {"n5"}},
 		},
 		{
 			name:      "a factor above the home-node count is refused",
@@ -1878,19 +1890,12 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			class := cmp.Or(tt.class, "alpha:Foo")
 			sm := newManagerWithNamespacedClass(t, tt.factor, tt.homeNodes, nil)
-			require.NoError(t, sm.schema.addClass(&models.Class{
-				Class:              "Foo",
-				MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
-				ReplicationConfig:  &models.ReplicationConfig{Factor: tt.factor},
-			}, &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{}}, 1))
 			req := &cmd.AddTenantsRequest{ClusterNodes: tt.sent}
 			for _, name := range tt.tenants {
 				req.Tenants = append(req.Tenants, &cmd.Tenant{Name: name, Status: models.TenantActivityStatusHOT})
 			}
 			apply := tenantApplyRequest(t, cmd.ApplyRequest_TYPE_ADD_TENANT, req)
-			apply.Class = class
 
 			err := sm.AddTenants(apply, true)
 			if tt.wantErr != "" {
@@ -1899,7 +1904,7 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			}
 			require.NoError(t, err)
 			for name, want := range tt.wantNodes {
-				owners, _, err := sm.schema.ShardReplicas(class, name)
+				owners, _, err := sm.schema.ShardReplicas(apply.Class, name)
 				require.NoError(t, err)
 				assert.ElementsMatch(t, want, owners, name)
 			}

@@ -901,6 +901,9 @@ func (p *DropVectorIndexProvider) OnTaskCompleted(task *distributedtask.Task) er
 	if task.Status != distributedtask.TaskStatusSwapping {
 		logger.WithField("status", task.Status).
 			Info("drop-vector: task-completion replay: not SWAPPING; leaving the marker to reconciliation")
+		// The reconcile loop runs only on the leader, and a peer can finalize the
+		// task before the leader's tick sees SWAPPING, so the leader nudges here.
+		p.nudgeReconcile()
 		return nil
 	}
 

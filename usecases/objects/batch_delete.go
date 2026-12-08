@@ -35,9 +35,9 @@ func (b *BatchManager) DeleteObjects(ctx context.Context, principal *models.Prin
 ) (*BatchDeleteResponse, error) {
 	class := "*"
 	if match != nil {
-		// An empty class is refused before resolveNS, which would qualify it to
-		// "<namespace>:" for a namespaced caller. Authorization reads "" as every
-		// collection.
+		// resolveNS returns "" unchanged for an unconfined caller under Prefixing,
+		// and for every caller under namespacing.Disabled. Authorization reads ""
+		// as every collection.
 		if match.Class == "" {
 			return nil, NewErrInvalidUserInput("empty match.class clause")
 		}
