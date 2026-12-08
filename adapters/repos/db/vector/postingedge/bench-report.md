@@ -7141,6 +7141,90 @@ Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospe
 - **`main` lo necesitará** con el PR de la paginación (#13964), que lleva el mismo test. Está dicho en `main-defects.md`.
 - **Lo que no arregla:** el paquete de posting-edge de backup sigue sin caber de forma fiable en los 600 s del job unitario.
 
+### Órdenes del usuario (hacia las 06:10 del 8; anotadas a las 06:29)
+
+> 1. Volcado en segundo plano: fuera de la pila. Queda solo como el final del cambio a filas.
+>
+> 2. Relojes de los lotes: fuera, en una rama local de diagnóstico. Límite en las consultas: fuera de estos PR; si la medida de Rodrigo lo confirma, entra después en un PR propio.
+>
+> 3. Log de las listas: PR aparte, justo detrás del índice en memoria. En el PR del índice en memoria, el modo no se puede activar desde la configuración hasta que entre el del log; dilo en su descripción.
+>
+> 4. Tests de backup: propón un recorte que deje el paquete por debajo de 230 s en local, solo y con las opciones del CI. Empieza por los más pesados y comprueba por mutación que siguen fallando sin su código. Un test solo pasa a la etiqueta de lentos si queda una versión reducida suya en el job unitario. Dime qué recortas antes de subir.
+>
+> 5. Rama de Rodrigo: lleva a feat/posting-edge-edgelog-node la candidata final (d328b3dccf). Repite la prueba por el servidor (importar 100 000, cambio a filas, reinicio y SIGKILL), actualiza edgelog-handoff.md con las cifras de anoche y las dos variables opcionales, súbela y dime el commit.
+>
+> 6. No abras todavía los PR del plan: primero quiero la opinión del equipo sobre el modo RAM.
+>
+> 7. Mira el CI de las cuatro ramas tras el arreglo de la carrera del ayudante de HFresh.
+
+### El plan de la pila de PR, con las decisiones del usuario (puntos 1, 2, 3 y 6; escrito a las 06:29)
+
+**No se abre ningún PR del plan todavía** (punto 6): primero, la opinión del equipo sobre el modo RAM.
+
+**El plan queda así** (sobre `none-direct`, cada PR sobre el anterior):
+
+| # | PR | qué cambia con las decisiones |
+|---|---|---|
+| 1 | arreglos que la pila no tiene | sólo el arreglo de la serie de métricas y el test rojo de la consulta lejana: las listas en orden de cercanía ya están en la pila |
+| 2 | las cuatro palancas del insert | igual |
+| 3 | la búsqueda del insert | su límite de fuentes (64) y a). **Fuera los relojes de los lotes,** que van a una rama local de diagnóstico, **y fuera el límite en las consultas** (`POSTINGEDGE_QUERY_SOURCES`), que entrará después en un PR propio si la medida de Rodrigo lo confirma |
+| 4 | el índice en memoria, por posting | **el modo no se puede activar desde la configuración** hasta que entre el PR 5, y su descripción lo dice |
+| 5 | el log de las listas con puntos de control | **aparte, justo detrás del 4** |
+| 6 | el volcado de las listas a las filas | **sin el volcado en segundo plano ni su regla:** queda sólo como el final del cambio a filas |
+| 7 | el cambio a filas | igual |
+| 8 | las ventanas | el paso 1 y la entrega tardía; el split tardío, detrás de su interruptor |
+| 9 | los valores por defecto del nodo | igual; aquí se abre el modo en memoria a la configuración, si no se abrió en el 5 |
+
+- **Lo que sale de la cuenta de ayer:** el volcado en segundo plano (185 líneas de código y 217 de test) y, del PR 3, los relojes y el ajuste del límite en las consultas. No he recontado las líneas de cada PR.
+- **Siguen sin escribir,** como se dijo: los filtros sobre el índice en memoria y el backup de un índice en memoria.
+
+### El CI tras el arreglo de la carrera del ayudante de HFresh: una mirada, a las 06:13 (punto 7; escrito a las 06:29)
+
+| PR | pasan | fallan |
+|---|---|---|
+| #14041 (`m2`, `b779b25077`) | 86 | protolint |
+| #14023 (integración, `c2d0891330`) | 82 | integration tests (without vector); protolint |
+| #14013 (backup, `a694a9d182`) | 83 | integration tests (without vector); unit tests (adapters) |
+
+`none-direct` (`cd555cd07e`) no tiene PR y no corre CI.
+
+- **La carrera de HFresh ya no sale:** el job unitario pasa en #14041 y en #14023.
+- **Los dos tests de `main` que fallaron anoche** (`TestCoordinatorReleasesSlotOnSynchronousPanic` y `TestNamespaces_UpdateHomeNode`) **pasan esta vez** en las mismas ramas, sin que nada suyo haya cambiado: son intermitentes.
+- **El job de integración** falla en dos por `TestVectorIndexRebuilder_WritesDuringTheBuild`, el de la lista de defectos. **protolint,** por el límite de líneas de diff.
+- **En backup el paquete de posting-edge vuelve a cortarse a los 600 s** del job unitario. Es el punto 4: el recorte está en marcha, y no se sube nada sin decir antes qué se recorta.
+
+### La candidata final, en la rama de Rodrigo (punto 5 de las 06:10; escrito a las 08:23 del 8)
+
+**Subida:** `feat/posting-edge-edgelog-node` en `e997ad9c19740c58a8cf4c6bfa67b97fec059fcb`. Es la candidata final (`d328b3dccf`), que entró por avance rápido porque ya llevaba la rama dentro, más un commit con el documento de entrega. Sus otras dos ramas no se tocan (`3446c2e9ad` y `6904ba7c75`, comprobado tras subir).
+
+**La prueba por el servidor, repetida** con un binario de `d328b3dccf` (de 06:38 a 06:43, bajo la marca de sesión cronometrada, sin compilar nada a la vez):
+
+| paso | resultado | el día 7 |
+|---|---|---|
+| 1. importar 100 000 por REST | 139.4 s, 717 por segundo | 203.9 s con la máquina cargada; 139.4 y 139.6 s con ella quieta |
+| 2. el cambio a filas | 200 en 0.33 s; el giro, 0.32 ms; **0 de 100 respuestas cambian** | 2.74 s, con la máquina cargada |
+| 3. reinicio | abre en filas, **0 de 100 cambian;** un segundo cambio se niega | igual |
+| 4. SIGKILL con 60 000 confirmados | **60 000 objetos, 0 faltan, 600 de 600 son su propio vecino más cercano;** 60 000 listas del punto de control y el log, 0 descartadas, 0 reparadas; sigue hasta 100 000 | igual |
+| 5. `POSTINGEDGE_QUERY_SOURCES=64` | arranca y lo dice en su línea; 5 de 100 respuestas distintas en una clase y 0 en la otra | 3 y 5 |
+| 6. el meta apartado | el shard se niega y **no se borra ninguno de sus 27 ficheros;** con el meta de vuelta, 0 de 100 cambian | igual, con 33 ficheros |
+
+- **El paso 4 es el que toca la entrega tardía:** un lote que estaba en memoria y no en el diario al morir el proceso no está tras el reinicio, y todo lo que el servidor había confirmado, sí.
+- **La importación por el servidor tarda lo mismo que ayer** con la máquina quieta (139.4 s). Los pasos de las ventanas no se ven ahí: con un cliente en lotes de 500 por REST lo que limita no es el tramo con el índice tomado.
+
+**`edgelog-handoff.md`,** actualizado en la rama:
+
+- **las cifras de anoche:** lo que dio cada cambio de los lotes a 1M y a 10M, la muerte a los 5 000 000 y la calidad;
+- **las dos variables opcionales** (*mío:* leo «las dos variables opcionales» como los dos límites de fuentes): `POSTINGEDGE_INSERT_SOURCES`, 64 por omisión, con lo medido a 1M y a 10M, y `POSTINGEDGE_QUERY_SOURCES`, apagada, con lo que dio a 10M y la petición de sus cifras con y sin ella;
+- **lo que cambia para quien lee:** una consulta puede ver un lote cuyo registro aún no está escrito;
+- **lo que no está encendido:** el split tardío, detrás de un interruptor de los tests, sin variable del nodo;
+- **la prueba por el servidor** de hoy y lo verificado.
+
+**Verificado en `d328b3dccf` antes de subir:** `go build ./...`; `go vet` de los paquetes tocados; el paquete de posting-edge con `-race`, pasa, 255.3 s (anoche); los tests de posting-edge del shard con `-race` y el tag de integración, pasan, 332.6 s; `usecases/config`, `entities/vectorindex` y `helpers`, pasan; `golangci-lint` con 0 hallazgos y el linter de goroutines.
+
+**Lo que cambia respecto a la orden de anoche:** entonces la rama no recibía los pasos 1 y 2 mientras Rodrigo medía; ahora los lleva, por la orden de hoy.
+
+**Datos:** `testdata/bench/memedges/servercmp/final-server-test/`.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
