@@ -33,7 +33,11 @@ import (
 func TestPersistentBackupCopiesWhatChangesInPlace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const total = persistentBase + 600
+	// The split during the backup takes 200 inserts past a base and 100 more
+	// in place of 400: the base of 200 is two postings, the first of which
+	// splits some 150 inserts in, and the inserts were most of what the
+	// test cost.
+	const total = persistentBase + 400
 	tests := []struct {
 		name  string
 		added int
