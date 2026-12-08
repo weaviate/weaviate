@@ -113,11 +113,33 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		return nil
 	}
 
+	if err := s.mergeObjectIndexes(ctx, idBytes, obj, status, class); err != nil {
+		return err
+	}
+
+	if err := s.store.WriteWALs(); err != nil {
+		return errors.Wrap(err, "flush all buffered WALs")
+	}
+
+	return nil
+}
+
+// mergeObjectIndexes updates the vector and geo indexes for an object row that
+// mergeObjectInStorage wrote.
+func (s *Shard) mergeObjectIndexes(ctx context.Context, idBytes []byte, obj *storobj.Object,
+	status objectInsertStatus, class *models.Class,
+) (err error) {
+	defer func() {
+		if rerr := s.deleteDocIDIfRetired(idBytes, obj, status); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
+
 	for targetVector, vector := range obj.Vectors {
 		if isDroppedVectorIndex(class, targetVector) {
 			continue
 		}
-		if err = s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
+		if err := s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
 			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
 		}
 	}
@@ -125,23 +147,19 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		if isDroppedVectorIndex(class, targetVector) {
 			continue
 		}
-		if err = s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
+		if err := s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
 		}
 	}
 
 	if s.hasLegacyVectorIndex() {
-		if err = s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
+		if err := s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
 			return errors.Wrap(err, "update vector index")
 		}
 	}
 
 	if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
 		return errors.Wrap(err, "update property-specific indices")
-	}
-
-	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
 	}
 
 	return nil

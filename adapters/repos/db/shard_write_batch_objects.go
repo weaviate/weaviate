@@ -302,12 +302,14 @@ func (ob *objectsBatcher) storeAdditionalStorageWithAsyncQueue(ctx context.Conte
 	shouldGeoIndex := ob.shard.hasGeoIndex()
 
 	targetVectors := make(map[string][]common.VectorRecord)
+	var written []int
 	for i, object := range ob.objects {
 		status := ob.statuses[object.ID()]
 
 		if ob.shouldSkipInAdditionalStorage(i, status) {
 			continue
 		}
+		written = append(written, i)
 
 		if shouldGeoIndex {
 			if err := ob.shard.updatePropertySpecificIndices(ctx, object, status); err != nil {
@@ -359,6 +361,23 @@ func (ob *objectsBatcher) storeAdditionalStorageWithAsyncQueue(ctx context.Conte
 			}
 		}
 	}
+
+	for _, i := range written {
+		object := ob.objects[i]
+		if err := ob.deleteDocIDIfRetired(object, ob.statuses[object.ID()]); err != nil {
+			ob.setErrorAtIndex(err, i)
+		}
+	}
+}
+
+// deleteDocIDIfRetired runs [Shard.deleteDocIDIfRetired] for a batch object
+// after its index inserts.
+func (ob *objectsBatcher) deleteDocIDIfRetired(object *storobj.Object, status objectInsertStatus) error {
+	uid, err := uuid.Parse(object.ID().String())
+	if err != nil {
+		return errors.Wrap(err, "invalid id")
+	}
+	return ob.shard.deleteDocIDIfRetired(uid[:], object, status)
 }
 
 func (ob *objectsBatcher) shouldSkipInAdditionalStorage(i int, status objectInsertStatus) bool {
@@ -401,6 +420,18 @@ func (ob *objectsBatcher) storeSingleObjectInAdditionalStorage(ctx context.Conte
 		return
 	}
 
+	err := ob.insertIntoAdditionalStorage(ctx, object, status)
+	if rerr := ob.deleteDocIDIfRetired(object, status); rerr != nil && err == nil {
+		err = rerr
+	}
+	if err != nil {
+		ob.setErrorAtIndex(err, index)
+	}
+}
+
+func (ob *objectsBatcher) insertIntoAdditionalStorage(ctx context.Context,
+	object *storobj.Object, status objectInsertStatus,
+) error {
 	if len(object.Vector) > 0 || len(object.Vectors) > 0 || len(object.MultiVectors) > 0 {
 		// By this time all required deletes (e.g. because of DocID changes) have
 		// already been grouped and performed in bulk. Only the insertions are
@@ -423,28 +454,25 @@ func (ob *objectsBatcher) storeSingleObjectInAdditionalStorage(ctx context.Conte
 		// ignores deletes.
 		if len(object.Vectors) > 0 {
 			if err := ob.shard.updateVectorIndexesIgnoreDelete(ctx, object.Vectors, status); err != nil {
-				ob.setErrorAtIndex(errors.Wrap(err, "insert to vector index"), index)
-				return
+				return errors.Wrap(err, "insert to vector index")
 			}
 		}
 		if len(object.MultiVectors) > 0 {
 			if err := ob.shard.updateMultiVectorIndexesIgnoreDelete(ctx, object.MultiVectors, status); err != nil {
-				ob.setErrorAtIndex(errors.Wrap(err, "insert to multi vector index"), index)
-				return
+				return errors.Wrap(err, "insert to multi vector index")
 			}
 		}
 		if len(object.Vector) > 0 {
 			if err := ob.shard.updateVectorIndexIgnoreDelete(ctx, object.Vector, status); err != nil {
-				ob.setErrorAtIndex(errors.Wrap(err, "insert to vector index"), index)
-				return
+				return errors.Wrap(err, "insert to vector index")
 			}
 		}
 	}
 
 	if err := ob.shard.updatePropertySpecificIndices(ctx, object, status); err != nil {
-		ob.setErrorAtIndex(errors.Wrap(err, "update prop-specific indices"), index)
-		return
+		return errors.Wrap(err, "update prop-specific indices")
 	}
+	return nil
 }
 
 // hasErrorAtIndex is thread-safe as it uses the underlying mutex to lock
