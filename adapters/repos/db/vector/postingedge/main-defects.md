@@ -95,3 +95,13 @@ Añadida a las 15:59 del 7 de diciembre, al mirar el CI de las ramas de PR. No e
 - **Rama con el test rojo.** Ninguna. El test rojo es el de `main`, y es intermitente. Para reproducirlo hace falta un clúster de 3 nodos con Docker, que no está arrancado en esta Mac: no lo arranco sin la palabra del usuario.
 - **Arreglo.** No hay. Hay dos sitios posibles, y no he probado ninguno: que la exportación espere a la clase como ya espera `indexForRead`, o que el test espere antes de exportar.
 - **En `origin/main` `9878f9ba44`:** el código leído es el de esa base (verificado (lectura)). Los tres commits que `main` lleva de más (`069ae781a3`) no tocan la exportación.
+
+## 7 y 8. Dos tests de `main` que fallaron en el CI de la noche del 7 al 8 (sospechas, sin investigar)
+
+Añadidos a las 02:50 del 8 de diciembre, al mirar el CI tras subir el arreglo de las listas. Ninguno toca código nuestro; los pongo aquí para que estén con los demás.
+
+- **7. `TestCoordinatorReleasesSlotOnSynchronousPanic/create: abort after a refused canCommit panics`** (`usecases/backup/coordinator_slot_test.go:103`, en `main`). Falló en el job `unit tests (non-adapters)` de #14013 (`8294e92726`): «Error "node \"N2\": any error" does not contain "panic"». La rama de backup no cambia nada en `usecases/backup` frente a `main` (verificado (lectura)). Frecuencia, causa y desde cuándo: desconocido. Visto una vez.
+- **8. `TestNamespaces_UpdateHomeNode/new_shard_lands_on_updated_home_node`** (`test/acceptance/namespace`). Falló en el job `acceptance with license (licensed)` de #14041 (`eb9aa1646b`) y de #14023 (`4c41bc18c4`), en la misma tanda: `[GET /nodes/{className}][404] nodesGetClassNotFound` durante 30 s tras crear la clase. Se parece al punto 6 (una clase recién creada que un nodo aún no conoce), pero aquí no pasa en 30 s. No tocamos los namespaces. No investigado: hace falta el clúster de aceptación con licencia.
+
+**Y una carrera en un ayudante de test de HFresh, que sí arreglamos en nuestras ramas:** `populateRandomSingleVectorIndex` (`adapters/repos/db/vector/hfresh/helper_for_test.go`, en `main` desde #11785) llena un mapa mientras los trabajadores del índice lo leen por `VectorForIDThunk`. Con 2 000 vectores, como en nuestro test de la paginación por distancia, hay reasignaciones durante el llenado y el detector de carreras lo ve a veces (una vez en el CI de #14023; 0 de 6 en local). Los tests de `main` que usan el ayudante llenan 300. El arreglo va en las ramas de PR; `main` lo necesitará con #13964.
+

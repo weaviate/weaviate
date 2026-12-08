@@ -6980,6 +6980,143 @@ Si no se cumplen las dos, se queda el paso 2 completo. La cuenta la hace `latesp
 
 **Salen en cuanto suba esta nota y avise al usuario.** Las horas las da el `run.log` de cada una. Calculo unos 12 minutos la de 1M y de 2 a 3.5 horas la de 10M.
 
+### La candidata final a 1M y a 10M: resultados (`final-db-c8` y `t10-j`; escrito a las 02:50 del 8)
+
+**Las dos acabaron bien.** A 10M la candidata final carga un 9.9 % más rápido que la de antes (`t10-i`) con la misma calidad, y tras el SIGKILL a los 5 000 000 abre en 5.80 s sin reparar ni perder ningún vector. Sus índices se borraron al acabar.
+
+**Ruido:** el teclado y el ratón no se tocaron en ninguna (inactividad mínima de 6 481 s al empezar la de 1M, creciendo hasta 15 105 s al acabar la de 10M). No compilé ni corrí nada mientras.
+
+**`t10-j`, la muerte a los 5 000 000** (de 00:30:33 a 02:44:09):
+
+| | `t10-j`, la candidata final | lo esperado (*mío*) | `t10-f`, día 6, sin los pasos |
+|---|---|---|---|
+| el primer proceso | SIGKILL con **5 000 400 vectores,** 2 930.1 s tras el inicio: 1 703 inserts por segundo, 3.96 ms de CPU por vector. Huella máxima 5.40 GB | | 4 465.3 s; 1 118 por segundo; 5.54 ms; 6.81 GB |
+| abrir tras el SIGKILL | **5.80 s:** 1.99 s de cargar las listas (558.9 MB, del último punto de control y el registro posterior) y el resto | como `t10-f` | 3.83 s |
+| las listas al abrir | las **5 000 400,** cargadas; ninguna descartada y ninguna arista descartada | | las 5 000 400 |
+| reparados | **0** | 0: se cumple | 0 |
+| vectores de un lote sin registro | **ninguno:** el arnés comprueba uno a uno que lo que el primer proceso había aceptado está, y al final hay 10 000 000 vivos y ninguna respuesta fantasma | ninguno: se cumple | ninguno |
+| el segundo proceso | 4 999 600 vectores en 3 745.9 s: **1 335 por segundo,** 4.59 ms de CPU por vector con 6.13 núcleos. Huella máxima 9.29 GB | | 6 017.0 s; 831 por segundo; 6.82 ms; 9.57 GB |
+| en total | **6 681.9 s** = 2 930.1 + 5.8 de abrir + 3 745.9 | | 10 486.1 s |
+| B: cierre ordenado y reabrir | abre en **9.44 s. 0 de 1 000 respuestas cambian** | idénticas: se cumple | 13.28 s |
+| el cambio a filas | la llamada 34.20 s; el giro, **0.84 ms. 0 ids y 0 distancias cambian** | | no lo llevaba |
+| disco | el índice llega a 59.83 GiB y acaba en 36.39 GB; el libre baja a 27.67 GiB | pico de 69 GiB | 60.59 GiB y 35.81 GB |
+
+- **`t10-f` no es la referencia de la velocidad:** construía sin límite de fuentes y sin a). La referencia es `t10-i`, abajo.
+- **Lo nuevo que prueba esta corrida:** el paso 2 a 10M con un SIGKILL en medio. Con la entrega tardía un lote está en memoria antes que su registro; tras la muerte no queda nada de un lote sin registro, y no hay nada que reparar.
+
+**Frente a `t10-i`,** la candidata de antes (64 fuentes y a), sin los pasos 1 y 2, crecida de una vez):
+
+| | `t10-i` | `t10-j` | |
+|---|---|---|---|
+| la carga | 7 334.7 s | 6 676.0 s (2 930.1 + 3 745.9) | −9.0 % |
+| inserts por segundo | 1 362.0 | 1 496.4 | **+9.9 %** |
+| hasta los 5M, y de 5M a 10M | 1 581.6 y 1 196.2 | 1 703.2 y 1 334.7 | +7.7 % y +11.6 % |
+| CPU por vector | 4.28 ms | 4.28 ms (3.96 y 4.59 por mitades) | igual |
+| heap del índice, asentado | 3 686.8 MB | 3 699.7 MB | |
+| tras el cambio a filas | 1 103.6 MB | 1 114.5 MB | |
+| huella máxima de la carga | 8.48 GB | 9.29 GB, el segundo proceso; 5.40 GB el primero | |
+| recall a ef 20, 40 y 160 | 0.9385, 0.9680 y 0.9922 | 0.9396, 0.9688 y 0.9928 | |
+| cargas a ef 20, 40 y 160 | 17.18, 28.37 y 87.46 | 17.51, 28.60 y 87.07 | |
+| 0.95 | ef 27, 21.17 cargas, 3 829 QPS | ef 25, 20.01 cargas, 3 927 QPS | |
+| 0.99 | ef 113, 65.75 cargas, 1 684 QPS | ef 114, 66.14 cargas, 1 569 QPS | |
+| en frío, una a una: p50 a 0.95 y a 0.99 | 6.84 y 8.60 ms | 6.49 y 8.57 ms | |
+| tras el cambio a filas, 0.95 y 0.99 | 2 748 y 1 018 QPS | 2 773 y 1 021 QPS | |
+| el giro del cambio a filas | 0.89 ms | 0.84 ms | |
+
+- **Los diez millones van más rápido, uno a uno:** de un 5.6 a un 16.0 % menos de tiempo por millón (`millions.txt` en el archivo).
+- **Queda por encima de lo que pre-registré** (de +3 a +9 %), por 0.9 puntos. Aquel rango era el del paso 2 solo; frente a `t10-i` la candidata final lleva además el paso 1, que a 1M dio +3.4 % en wiki-dpr.
+- **La calidad es la de `t10-i`:** a ef fijo, de 0.0006 a 0.0011 más de recall y las mismas cargas (±2 %). Es una tirada de cada una.
+- **La huella del segundo proceso es 0.8 GB mayor que la de una carga entera.** Pasó igual en `t10-f` (9.57 GB). No lo he separado.
+- **Lo que no es comparable:** `t10-j` muere y reabre a mitad; `t10-i` no. Matar y seguir no costó carga en `t10-f`, y aquí tampoco se ve.
+- **Lo escrito:** el segundo proceso escribió 47.1 GB (`t10-i`, 96.9 en toda la carga); del primero no hay cifra, porque murió.
+
+**`final-db-c8`, dbpedia 1M** (de 00:20:09 a 00:30:22):
+
+| | `c8`, día 6 (construida con 32, sin los pasos) | `final-db-c8` |
+|---|---|---|
+| la carga | 328.8 s | 342.0 s |
+| inserts por segundo | 2 980.5 | **2 865.9** |
+| CPU por vector | 1.86 ms | 2.15 ms |
+| heap del índice | 475.6 MB | 475.7 MB |
+| tras el cambio a filas | 113.5 MB | 149.7 MB |
+| huella máxima de la carga | 1.58 GB | 1.59 GB |
+| GB escritos | 14.0 | 14.2 |
+| 0.95 | ef 20, 18.32 cargas, 6 546 QPS | ef 22, 19.38 cargas, 6 444 QPS |
+| 0.99 | ef 212, 85.74 cargas, 1 888 QPS | ef 178, 76.27 cargas, 1 956 QPS |
+| tras el cambio a filas, 0.95 y 0.99 | 3 754 y 911 QPS | 3 421 y 1 038 QPS |
+| el giro del cambio a filas | 2.29 ms | 0.32 ms |
+| reabrir, y el cambio a filas | 0 respuestas cambian | 0 respuestas cambian |
+
+- **No es más lenta que `c8` por los pasos: `c8` construía con 32 fuentes.** Con 64 y sin los pasos el mismo conjunto dio 2 610.8 anoche (`ls-db-off`): la candidata final queda un 9.8 % por encima. La pareja de anoche con su misma configuración (`ls-db-nosplit`) dio 2 921.1; ésta, 2 865.9, un 1.9 % menos, en otra sesión.
+- **Su calidad cae dentro del brazo de 64 de ayer** en recall (0.9478, 0.9682 y 0.9887 a ef 20, 40 y 160) y en cargas a 0.95; las de 0.99 quedan por debajo del recorrido, 76.27 con mínimo 76.49. Una tirada.
+- **Los relojes:** con el índice tomado, 46.8 µs por plan; la entrega, 17.7 µs; 37.4 planes por lote.
+- **El heap justo tras el giro sale 36 MB más alto que en `c8`** (149.7 frente a 113.5 MB). Medido después, ya en filas, es el mismo (189.0 y 190.2 MB). No he mirado qué son esos 36 MB.
+
+**Datos:** `testdata/bench/memedges/10m/t10-j/` y `testdata/bench/memedges/final/`.
+
+### Resumen de la mañana del 8 de diciembre (punto 5 de las 22:00; escrito a las 02:50)
+
+**La candidata final** (`d328b3dccf`, local y sin subir): 64 fuentes al construir, a), el paso 1 de las ventanas y, del paso 2, la entrega tardía. El split tardío queda apagado por omisión, por la regla.
+
+**Su fila en la tabla única,** junto a la de la candidata de antes:
+
+| | candidata de antes, 1M (`c8`, construida con 32) | **candidata final, 1M** (`final-db-c8`) | candidata de antes, 10M (`t10-i`) | **candidata final, 10M** (`t10-j`, con la muerte a los 5M) |
+|---|---|---|---|---|
+| carga, s | 328.8 | **342.0** | 7 334.7 | **6 676.0** (2 930.1 + 3 745.9) |
+| inserts por segundo | 2 980.5 | **2 865.9** | 1 362.0 | **1 496.4** |
+| CPU por vector | 1.86 ms | **2.15 ms** | 4.28 ms | **4.28 ms** |
+| heap del índice | 475.6 MB | **475.7 MB** | 3 686.8 MB | **3 699.7 MB** |
+| heap del índice tras el cambio a filas | 113.5 MB | **149.7 MB** | 1 103.6 MB | **1 114.5 MB** |
+| huella máxima | 1.58 GB | **1.59 GB** | 8.48 GB | **9.29 GB** (el proceso que reabre) |
+| GB escritos | 14.0 | **14.2** | 96.9 | 47.1 de 5M a 10M; el primer proceso murió sin dar cifra |
+| 0.95 | ef 20, 18.32 cargas, 6 546 QPS | **ef 22, 19.38 cargas, 6 444 QPS** | ef 27, 21.17 cargas, 3 829 QPS | **ef 25, 20.01 cargas, 3 927 QPS** |
+| 0.99 | ef 212, 85.74 cargas, 1 888 QPS | **ef 178, 76.27 cargas, 1 956 QPS** | ef 113, 65.75 cargas, 1 684 QPS | **ef 114, 66.14 cargas, 1 569 QPS** |
+| 0.95 y 0.99 tras el cambio a filas | 3 754 y 911 QPS | **3 421 y 1 038 QPS** | 2 748 y 1 018 QPS | **2 773 y 1 021 QPS** |
+| el giro del cambio a filas | 2.29 ms | **0.32 ms** | 0.89 ms | **0.84 ms** |
+
+- **A 1M las dos columnas no son el mismo límite al construir:** `c8` es de 32 fuentes y la final de 64. Frente a 64 sin los pasos (2 610.8 anoche) la final da un 9.8 % más.
+- **A 10M la final carga un 9.9 % más rápido que `t10-i`** con la misma CPU por vector y la misma calidad, y además murió a los 5 000 000: abrió en 5.80 s, sin reparar ni perder nada.
+- **Las columnas de HFresh y de la base en filas no cambian** (la tabla única del día 6, arriba).
+
+**Lo que se hizo desde las 22:00:**
+
+1. **Las listas en orden de cercanía,** en las cuatro ramas de PR, cada arreglo en su commit tras su test rojo: `m2` `eb9aa1646b`, integración `4c41bc18c4`, backup `8294e92726` y `none-direct` `4232f96077`. El churn del 3 de diciembre está citado aquí y en #14041.
+2. **El split tardío, por la regla: apagado por omisión.** Sin él, 66.93 cargas a 0.99 en wiki-dpr, a 0.06 del brazo apagado y a 1.94 del paso 2 completo; y se conserva +11.9 % de +12.8 % en dbpedia y +5.4 % de +6.4 % en wiki-dpr. Los brazos no se separan en las cargas, y con las tiradas de las corridas cronometradas la primera condición se leería al revés: está dicho en su sección.
+3. **Las corridas de la candidata final,** arriba.
+4. **La rama de Rodrigo no se ha tocado:** `270e1315f7`.
+
+**Las tres decisiones del plan de la pila de PR, que son del usuario:**
+
+1. **El volcado en segundo plano con su regla** (el 5 % de los inserts o 60 s; 185 líneas de código y 217 de test): con el log de las listas ya no hace falta para sobrevivir a un reinicio. Propongo que no entre, y que el volcado quede sólo como el final del cambio a filas.
+2. **Los relojes de los lotes y el límite en las consultas** (`POSTINGEDGE_QUERY_SOURCES`): son de diagnóstico y de un experimento. Entran apagados, como están, o se quedan fuera.
+3. **El PR del log de las listas dentro del PR del índice en memoria, o aparte.** Aparte se revisan mejor (1 884 y 1 688 líneas); juntos, ningún PR deja un índice que rehace sus listas al abrir.
+
+Y lo que cambia en el plan desde ayer: el PR 1 se queda en el arreglo de la serie de métricas y el test rojo de la consulta lejana (las listas ya están en la pila); y el PR 8, las ventanas, lleva el paso 1 y la entrega tardía, con el split tardío detrás de su interruptor o fuera.
+
+**El CI tras las subidas de anoche: una mirada, a las 02:46.** Hay fallos nuevos, y ninguno es del arreglo de las listas:
+
+| PR | fallan |
+|---|---|
+| #14041 (`m2`, `eb9aa1646b`) | acceptance with license; protolint |
+| #14023 (integración, `4c41bc18c4`) | unit tests (adapters); acceptance with license; integration tests (without vector); protolint |
+| #14013 (backup, `8294e92726`) | unit tests (adapters); unit tests (non-adapters); integration tests (without vector) |
+
+| qué falla | dónde | de quién es |
+|---|---|---|
+| una carrera de datos en `TestSearchByDistanceIsOneSearch` de HFresh | unit tests (adapters), #14023 | **nuestro test sobre un ayudante de `main`:** `populateRandomSingleVectorIndex` llena un mapa sin cerrojo mientras los trabajadores del índice lo leen. Lo arreglo en `m2` y propago, abajo |
+| el paquete de posting-edge pasa de los 600 s | unit tests (adapters), #14013 | **nuestro, y conocido:** ayer pasó con 503.6 s. En backup el paquete no cabe de forma fiable; necesita la decisión de las etiquetas de tests lentos, que sigue pendiente |
+| `TestCoordinatorReleasesSlotOnSynchronousPanic` (`usecases/backup`) | unit tests (non-adapters), #14013 | de `main`: nuestra rama no cambia `usecases/backup`. No investigado |
+| `TestNamespaces_UpdateHomeNode` (404 al pedir los nodos de una clase recién creada) | acceptance with license, #14041 y #14023 | de `main`: no tocamos los namespaces. No investigado |
+| `TestVectorIndexRebuilder_WritesDuringTheBuild` | integration tests (without vector), #14023 y #14013 | de `main`, en la lista de defectos |
+
+Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospechas, con el de export de ayer.
+
+**Lo que espera la palabra del usuario:**
+
+- **La candidata final:** sigue local. No la he subido a ninguna rama.
+- **La cuarta decisión, que no es del plan:** los tests lentos del paquete en backup, para que el job unitario quepa.
+- **Las tres del plan,** arriba.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»

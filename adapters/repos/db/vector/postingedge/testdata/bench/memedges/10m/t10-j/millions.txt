@@ -1,0 +1,19 @@
+The seconds of every million vectors of t10-j next to t10-i (the reference of
+the candidate of before: grown in one go, without steps 1 and 2 of the
+windows). t10-i and the second process of t10-j: from their samples, one a
+second. The first process of t10-j, which was killed: from its progress
+lines, one a minute, interpolated, its clock anchored on the SIGKILL (5 000 400
+vectors, 2 930.1 s after the start of the timed inserts).
+
+stretch   t10-i     t10-j     t10-j against t10-i
+0-1M      503.0 s   448.6 s   -10.8 %
+1M-2M     596.0 s   555.7 s    -6.8 %
+2M-3M     657.0 s   611.3 s    -7.0 %
+3M-4M     684.0 s   639.6 s    -6.5 %
+4M-5M     715.0 s   674.7 s    -5.6 %
+5M-6M     765.0 s   683.3 s   -10.7 %   (the SIGKILL and the open are in it; the 5.8 s of the open are not counted)
+6M-7M     767.0 s   707.0 s    -7.8 %
+7M-8M     813.0 s   753.0 s    -7.4 %
+8M-9M     861.0 s   785.0 s    -8.8 %
+9M-10M    973.7 s   817.9 s   -16.0 %
+the load  7 334.7 s 6 676.0 s  -9.0 %   (2 930.1 + 3 745.9; with the open, 6 681.9)

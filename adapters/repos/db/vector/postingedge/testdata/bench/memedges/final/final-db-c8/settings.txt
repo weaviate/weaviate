@@ -1,0 +1,12 @@
+label final-db-c8
+arm control (no PE_HEAL)
+vectors 0 (0 = every row)
+binary /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/memedges-diag/postingedge-mem-final.test
+tree /Users/abdel/Documents/Projects/hnsw+pq/pe-work/scratch/finaltree
+extra PE_EFC=96 PE_MEMSPLIT=1 PE_BATCH_CLOCKS=1 PE_REOPEN_SWITCH=1 PE_ROWS_QUERY_SOURCES=64
+cold 1
+blockprofilerate 100000
+mutexprofilefraction 10
+iostat disk disk0
+index /Volumes/v40bench/memedges/mem-final-db-c8
+sample 1500 20
