@@ -225,7 +225,7 @@ func newSchemaWithModules(t *testing.T) *schemaWithModules {
 	handler, schemaManager := newTestHandlerWithModules(t, &fakeDB{}, mutableModules{}, recorder, vectorizers)
 	schemaManager.On("QueryCollectionsCount").Return(0, nil)
 	schemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil)
-	schemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+	schemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil)
 
 	store := NewFakeStore()
 	store.parser = handler.parser

@@ -210,7 +210,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 			continue
 		}
 
-		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, true, fetchedClasses, obj)
+		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, b.authorizer, true, fetchedClasses, obj)
 		if err != nil {
 			batchObjects[i].Err = err
 		}
@@ -262,7 +262,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 
 	for className, objectsForClass := range objectsPerClass {
 		class := fetchedClasses[className]
-		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, b.findObject, b.logger)
+		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, findObjectFor(b.vectorRepo, class.Class), b.logger)
 		if err != nil {
 			for i := range objectsForClass {
 				origIndex := originalIndexPerClass[className][i]

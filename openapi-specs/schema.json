@@ -2270,7 +2270,7 @@
           ]
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -2876,53 +2876,21 @@
           "description": "The payload of the task.",
           "type": "object"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "x-omitempty": true,
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          }
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -4541,7 +4509,7 @@
     },
     "description": "# Introduction<br/> Weaviate is an open source, AI-native vector database that helps developers create intuitive and reliable AI-powered applications. <br/> ### Base Path <br/>The base path for the Weaviate server is structured as `[YOUR-WEAVIATE-HOST]:[PORT]/v1`. As an example, if you wish to access the `schema` endpoint on a local instance, you would navigate to `http://localhost:8080/v1/schema`. Ensure you replace `[YOUR-WEAVIATE-HOST]` and `[PORT]` with your actual server host and port number respectively. <br/> ### Questions? <br/>If you have any comments or questions, please feel free to reach out to us at the community forum [https://forum.weaviate.io/](https://forum.weaviate.io/). <br/>### Issues? <br/>If you find a bug or want to file a feature request, please open an issue on our GitHub repository for [Weaviate](https://github.com/weaviate/weaviate). <br/>### Need more documentation? <br/>For a quickstart, code examples, concepts and more, please visit our [documentation page](https://docs.weaviate.io/weaviate).",
     "title": "Weaviate REST API",
-    "version": "1.40.7"
+    "version": "1.40.10"
   },
   "parameters": {
     "CommonAfterParameterQuery": {
@@ -7731,6 +7699,12 @@
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -7801,6 +7775,12 @@
           },
           "404": {
             "description": "Object not found."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
@@ -8023,6 +8003,12 @@
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -10600,7 +10586,7 @@
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -10665,7 +10651,7 @@
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -10713,7 +10699,7 @@
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }

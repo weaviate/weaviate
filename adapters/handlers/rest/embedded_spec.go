@@ -48,7 +48,7 @@ func init() {
       "url": "https://github.com/weaviate",
       "email": "hello@weaviate.io"
     },
-    "version": "1.40.7"
+    "version": "1.40.10"
   },
   "basePath": "/v1",
   "paths": {
@@ -370,7 +370,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -435,7 +435,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -483,7 +483,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -3863,6 +3863,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4014,6 +4020,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4078,6 +4090,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -8351,7 +8369,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -9282,13 +9300,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -9296,43 +9309,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -12807,7 +12793,7 @@ func init() {
       "url": "https://github.com/weaviate",
       "email": "hello@weaviate.io"
     },
-    "version": "1.40.7"
+    "version": "1.40.10"
   },
   "basePath": "/v1",
   "paths": {
@@ -13129,7 +13115,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -13194,7 +13180,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -13242,7 +13228,7 @@ func init() {
             }
           },
           "404": {
-            "description": "Not Found - Alias does not exist, or the caller has no permission to read it.",
+            "description": "Not Found - Alias does not exist",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -16660,6 +16646,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -16820,6 +16812,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -16890,6 +16888,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -21208,7 +21212,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -22250,13 +22254,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -22264,43 +22263,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },

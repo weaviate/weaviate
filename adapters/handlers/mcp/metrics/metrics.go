@@ -121,6 +121,16 @@ func (m *MCPMetrics) ObserveListed(writeAccessEnabled bool) {
 	m.toolsListed.WithLabelValues(label).Inc()
 }
 
+// ObserveRejected records a call to tool refused before reaching its handler
+// as an error with zero duration. Safe on a nil receiver.
+func (m *MCPMetrics) ObserveRejected(tool string) {
+	if m == nil {
+		return
+	}
+	m.toolCalls.WithLabelValues(tool, StatusError).Inc()
+	m.toolCallDuration.WithLabelValues(tool, StatusError).Observe(0)
+}
+
 // Instrument wraps a typed structured tool handler so we can record call
 // metrics with accurate status classification. We can't do this from a
 // stock mcp-go middleware because mcp.NewStructuredToolHandler converts

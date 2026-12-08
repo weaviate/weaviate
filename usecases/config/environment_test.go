@@ -881,6 +881,8 @@ func TestEnvironmentHaltForTransferTimeout(t *testing.T) {
 
 func TestEnvironmentParseClusterConfig(t *testing.T) {
 	hostname, _ := os.Hostname()
+	// SendOnly is always a non-nil runtime value, so the overrides key can set it.
+	noCreds := cluster.AuthConfig{BasicAuth: cluster.BasicAuth{SendOnly: configRuntime.NewDynamicValue(false)}}
 	tests := []struct {
 		name           string
 		envVars        map[string]string
@@ -901,6 +903,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				DataBindPort:     7101,
 				AdvertiseAddr:    "193.0.0.1",
 				AdvertisePort:    9999,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -911,6 +914,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				GossipBindPort:   DefaultGossipBindPort,
 				DataBindPort:     DefaultGossipBindPort + 1,
 				AdvertiseAddr:    "",
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -923,6 +927,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7777,
 				DataBindPort:     7778,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -936,6 +941,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7100,
 				DataBindPort:     7111,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -949,41 +955,12 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				GossipBindPort:          7946,
 				DataBindPort:            7947,
 				IgnoreStartupSchemaSync: true,
+				AuthConfig:              noCreds,
 				MaintenanceNodes:        make([]string, 0),
 			},
 		},
 		{
-			name: "basic auth send only enabled",
-			envVars: map[string]string{
-				"CLUSTER_BASIC_AUTH_USERNAME":  "user",
-				"CLUSTER_BASIC_AUTH_PASSWORD":  "pass",
-				"CLUSTER_BASIC_AUTH_SEND_ONLY": "true",
-			},
-			expectedResult: cluster.Config{
-				Hostname:         hostname,
-				GossipBindPort:   7946,
-				DataBindPort:     7947,
-				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass", SendOnly: true}},
-				MaintenanceNodes: make([]string, 0),
-			},
-		},
-		{
-			name: "basic auth send only disabled",
-			envVars: map[string]string{
-				"CLUSTER_BASIC_AUTH_USERNAME":  "user",
-				"CLUSTER_BASIC_AUTH_PASSWORD":  "pass",
-				"CLUSTER_BASIC_AUTH_SEND_ONLY": "false",
-			},
-			expectedResult: cluster.Config{
-				Hostname:         hostname,
-				GossipBindPort:   7946,
-				DataBindPort:     7947,
-				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass"}},
-				MaintenanceNodes: make([]string, 0),
-			},
-		},
-		{
-			name: "basic auth send only unset",
+			name: "basic auth credentials verify by default",
 			envVars: map[string]string{
 				"CLUSTER_BASIC_AUTH_USERNAME": "user",
 				"CLUSTER_BASIC_AUTH_PASSWORD": "pass",
@@ -992,7 +969,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7946,
 				DataBindPort:     7947,
-				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass"}},
+				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass", SendOnly: configRuntime.NewDynamicValue(false)}},
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -1000,10 +977,6 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			// unset the var so the process env cannot leak in; t.Setenv
-			// first so the original value is restored after the test
-			t.Setenv("CLUSTER_BASIC_AUTH_SEND_ONLY", "")
-			os.Unsetenv("CLUSTER_BASIC_AUTH_SEND_ONLY")
 			for k, v := range test.envVars {
 				t.Setenv(k, v)
 			}
@@ -1014,6 +987,9 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 			} else {
 				assert.Nil(t, err, "expected nil, got: %v", err)
 				assert.EqualValues(t, test.expectedResult, cfg)
+				// with a nil pointer, the runtime override would do nothing and report no error
+				require.NotNil(t, cfg.AuthConfig.BasicAuth.SendOnly)
+				assert.False(t, cfg.AuthConfig.BasicAuth.SendOnly.Get())
 			}
 		})
 	}
@@ -1245,6 +1221,30 @@ func TestEnvironmentDisableGraphQL(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.DisableGraphQL.Get())
 			}
+		})
+	}
+}
+
+func TestEnvironmentRedactInternals(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    []string
+		fromFile bool
+		expected bool
+	}{
+		{name: "env true", value: []string{"true"}, expected: true},
+		{name: "env on", value: []string{"on"}, expected: true},
+		{name: "file on, env not given", fromFile: true, expected: true},
+		{name: "file on, env false", value: []string{"false"}, fromFile: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("REDACT_INTERNALS", tt.value[0])
+			}
+			conf := Config{RedactInternals: tt.fromFile}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.expected, conf.RedactInternals)
 		})
 	}
 }
@@ -3172,6 +3172,43 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 			require.NoError(t, FromEnv(&conf))
 			require.Equal(t, tt.expectedReindex, conf.ReindexVectorDimensionsAtStartup)
 			require.Equal(t, tt.expectedToRoaringSet, conf.ReindexVectorDimensionsToRoaringsetAtStartup)
+		})
+	}
+}
+
+func TestEnvironmentBackupDedupeEnabled(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+	tests := []struct {
+		name     string
+		env      *string
+		fromFile *bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "unset keeps the config file value", fromFile: boolPtr(true), expected: true},
+		{name: "empty is off", env: strPtr(""), expected: false},
+		{name: "false is off", env: strPtr("false"), expected: false},
+		{name: "true is on", env: strPtr("true"), expected: true},
+		{name: "on is on", env: strPtr("on"), expected: true},
+		{name: "env overrides the config file value", env: strPtr("false"), fromFile: boolPtr(true), expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", "")
+			if tc.env == nil {
+				require.NoError(t, os.Unsetenv("BACKUP_DEDUPE_ENABLED"))
+			} else {
+				t.Setenv("BACKUP_DEDUPE_ENABLED", *tc.env)
+			}
+
+			conf := Config{}
+			if tc.fromFile != nil {
+				conf.Backup.DedupeEnabled = configRuntime.NewDynamicValue(*tc.fromFile)
+			}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
 		})
 	}
 }

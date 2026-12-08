@@ -448,6 +448,109 @@ func TestMCPPermissionSeparation(t *testing.T) {
 	})
 }
 
+// TestMCPHybridReferenceFilterAuthZ verifies that a hybrid search filtering
+// through a reference needs read_data on the referenced collection too.
+func TestMCPHybridReferenceFilterAuthZ(t *testing.T) {
+	adminKey := "admin-key"
+	customUser := "custom-user"
+	customKey := "custom-key"
+
+	compose, down := composeUpShared(t)
+	defer down()
+
+	mcpURL := fmt.Sprintf("http://%s", compose.GetWeaviate().McpURI())
+	adminAuth := helper.CreateAuth(adminKey)
+	movieClass := "MCPFilterMovie"
+	authorClass := "MCPFilterAuthor"
+	allCollections := "*"
+	pureKeyword := float64(0)
+	filter := map[string]any{
+		"path":      []any{"hasAuthor", authorClass, "name"},
+		"operator":  "Equal",
+		"valueText": "Frank Herbert",
+	}
+
+	cases := []struct {
+		name   string
+		tenant string
+	}{
+		{name: "without tenant"},
+		{name: "with tenant on multi-tenant collections", tenant: "t1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mt := &models.MultiTenancyConfig{Enabled: tc.tenant != ""}
+			helper.DeleteClassWithAuthz(t, movieClass, adminAuth)
+			helper.DeleteClassWithAuthz(t, authorClass, adminAuth)
+			helper.CreateClassAuth(t, &models.Class{
+				Class:              authorClass,
+				Properties:         []*models.Property{{Name: "name", DataType: schema.DataTypeText.PropString()}},
+				Vectorizer:         "none",
+				MultiTenancyConfig: mt,
+			}, adminKey)
+			helper.CreateClassAuth(t, &models.Class{
+				Class: movieClass,
+				Properties: []*models.Property{
+					{Name: "title", DataType: schema.DataTypeText.PropString()},
+					{Name: "hasAuthor", DataType: []string{authorClass}},
+				},
+				Vectorizer:         "none",
+				MultiTenancyConfig: mt,
+			}, adminKey)
+			defer helper.DeleteClassWithAuthz(t, authorClass, adminAuth)
+			defer helper.DeleteClassWithAuthz(t, movieClass, adminAuth)
+
+			var tenantPtr *string
+			if tc.tenant != "" {
+				tenantPtr = &tc.tenant
+				for _, className := range []string{authorClass, movieClass} {
+					helper.CreateTenantsAuth(t, className, []*models.Tenant{
+						{Name: tc.tenant, ActivityStatus: models.TenantActivityStatusHOT},
+					}, adminKey)
+				}
+			}
+
+			// read_collections on both, so only the missing read_data can refuse the filter.
+			roleName := "mcp-reference-filter-role"
+			helper.DeleteRole(t, adminKey, roleName)
+			helper.CreateRole(t, adminKey, &models.Role{
+				Name: &roleName,
+				Permissions: []*models.Permission{
+					{Action: &authorization.ReadMcp},
+					{Action: &authorization.ReadCollections, Collections: &models.PermissionCollections{Collection: &allCollections}},
+					{Action: &authorization.ReadData, Data: &models.PermissionData{Collection: &movieClass, Tenant: tenantPtr}},
+				},
+			})
+			defer helper.DeleteRole(t, adminKey, roleName)
+			helper.AssignRoleToUser(t, adminKey, roleName, customUser)
+			defer helper.RevokeRoleFromUser(t, adminKey, roleName, customUser)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			args := search.QueryHybridArgs{
+				Query:          "dune",
+				CollectionName: movieClass,
+				TenantName:     tc.tenant,
+				Alpha:          &pureKeyword,
+				Filters:        filter,
+			}
+
+			var resp search.QueryHybridResp
+			err := callToolOnceWithAuth(ctx, t, mcpURL, "weaviate-query-hybrid", customKey, args, &resp)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "forbidden")
+			require.Contains(t, err.Error(), authorClass)
+
+			helper.AddPermissions(t, adminKey, roleName, &models.Permission{
+				Action: &authorization.ReadData,
+				Data:   &models.PermissionData{Collection: &authorClass, Tenant: tenantPtr},
+			})
+			err = callToolOnceWithAuth(ctx, t, mcpURL, "weaviate-query-hybrid", customKey, args, &resp)
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestMCPTenantsListAuthZ pins down that weaviate-tenants-list only requires
 // read_mcp + read_tenants — not read_data. A pre-fix CollectionsData
 // pre-check would have denied the read_tenants-only role.

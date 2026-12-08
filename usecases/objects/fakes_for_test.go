@@ -39,7 +39,7 @@ import (
 	"github.com/weaviate/weaviate/entities/versioned"
 )
 
-const FindObjectFn = "func(context.Context, string, strfmt.UUID, " +
+const FindObjectFn = "func(context.Context, string, string, strfmt.UUID, " +
 	"search.SelectProperties, additional.Properties, string) (*search.Result, error)"
 
 type fakeSchemaManager struct {
@@ -262,6 +262,13 @@ func (f *fakeSchemaManager) EnsureTenantActiveForWrite(ctx context.Context, clas
 type fakeObjectFinder struct {
 	mock.Mock
 	CapturedSchemaVersion uint64
+	CapturedPuts          []capturedPut
+}
+
+type capturedPut struct {
+	object       *models.Object
+	vectors      map[string][]float32
+	multiVectors map[string][][]float32
 }
 
 func (f *fakeObjectFinder) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
@@ -302,6 +309,27 @@ func (f *fakeObjectFinder) ObjectsByID(ctx context.Context, id strfmt.UUID,
 	return nil, args.Error(1)
 }
 
+func (f *fakeObjectFinder) ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID,
+	props search.SelectProperties, additional additional.Properties,
+	tenant, namespace string, check func(class string) (bool, error),
+) (search.Results, error) {
+	results, err := f.ObjectsByID(ctx, id, props, additional, tenant, namespace)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(search.Results, 0, len(results))
+	for _, result := range results {
+		ok, err := check(result.ClassName)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			allowed = append(allowed, result)
+		}
+	}
+	return allowed, nil
+}
+
 func (f *fakeObjectFinder) ObjectSearch(ctx context.Context, offset, limit int, filters *filters.LocalFilter,
 	sort []filters.Sort, additional additional.Properties, tenant string,
 ) (search.Results, error) {
@@ -320,6 +348,7 @@ func (f *fakeObjectFinder) PutObject(ctx context.Context, concept *models.Object
 	vectors map[string][]float32, multiVectors map[string][][]float32, repl *additional.ReplicationProperties, schemaVersion uint64,
 ) error {
 	f.CapturedSchemaVersion = schemaVersion
+	f.CapturedPuts = append(f.CapturedPuts, capturedPut{object: concept, vectors: vectors, multiVectors: multiVectors})
 	args := f.Called(concept, vector)
 	return args.Error(0)
 }
@@ -473,6 +502,12 @@ func (p *fakeModulesProvider) UpdateVector(ctx context.Context, object *models.O
 	default:
 		return args.Error(1)
 	}
+}
+
+func (p *fakeModulesProvider) UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class,
+	findObjFn modulecapabilities.FindObjectFn, logger logrus.FieldLogger,
+) error {
+	return p.UpdateVector(ctx, object, class, findObjFn, logger)
 }
 
 func (p *fakeModulesProvider) BatchUpdateVector(ctx context.Context, class *models.Class, objects []*models.Object,

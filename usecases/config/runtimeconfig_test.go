@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
@@ -1190,6 +1191,56 @@ func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
 	})
 }
 
+func TestBackupDedupeEnabledRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	tests := []struct {
+		name     string
+		env      string
+		override string
+		expected bool
+	}{
+		{name: "override turns an off env on", env: "false", override: "backup_dedupe_enabled: true", expected: true},
+		{name: "override turns an on env off", env: "true", override: "backup_dedupe_enabled: false", expected: false},
+		{name: "absent key keeps an on env", env: "true", override: "autoschema_enabled: true", expected: true},
+		{name: "absent key keeps an off env", env: "false", override: "autoschema_enabled: true", expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.env)
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+
+			registered := BuildRegisteredRuntimeConfig(&conf)
+			require.Same(t, conf.Backup.DedupeEnabled, registered.BackupDedupeEnabled)
+
+			parsed, err := ParseRuntimeConfig([]byte(tc.override))
+			require.NoError(t, err)
+			require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+
+	t.Run("removing the key falls back to the env value", func(t *testing.T) {
+		t.Setenv("BACKUP_DEDUPE_ENABLED", "false")
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+		registered := BuildRegisteredRuntimeConfig(&conf)
+
+		on, err := ParseRuntimeConfig([]byte("backup_dedupe_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, on, nil, nil))
+		require.True(t, conf.Backup.DedupeEnabled.Get())
+
+		without, err := ParseRuntimeConfig([]byte("autoschema_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, without, nil, nil))
+		assert.False(t, conf.Backup.DedupeEnabled.Get())
+	})
+}
+
 func TestAsyncReplicationInMaintenanceEnabledRuntimeOverride(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)
@@ -1252,4 +1303,45 @@ func TestBuildRegisteredRuntimeConfig_RegistersAsyncReplicationInMaintenanceEnab
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
 	require.Same(t, cfg.Replication.AsyncReplicationInMaintenanceEnabled, registered.AsyncReplicationInMaintenanceEnabled)
+}
+
+func TestClusterBasicAuthSendOnlyRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	cfg := &Config{}
+	cfg.Cluster.AuthConfig.BasicAuth = cluster.BasicAuth{
+		Username: "user",
+		Password: "pass",
+		SendOnly: runtime.NewDynamicValue(false),
+	}
+	registered := BuildRegisteredRuntimeConfig(cfg)
+	basicAuth := cfg.Cluster.AuthConfig.BasicAuth
+
+	steps := []struct {
+		yaml       string
+		wantVerify bool
+	}{
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "cluster_basic_auth_send_only: false\n", wantVerify: true},
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "", wantVerify: true}, // an absent key resets to the default
+	}
+	for i, step := range steps {
+		parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+		assert.Equal(t, step.wantVerify, basicAuth.VerifyEnabled(), "step %d", i)
+	}
+}
+
+func TestBuildRegisteredRuntimeConfig(t *testing.T) {
+	t.Run("registers cluster basic auth send only", func(t *testing.T) {
+		cfg := &Config{}
+		cfg.Cluster.AuthConfig.BasicAuth.SendOnly = runtime.NewDynamicValue(false)
+
+		registered := BuildRegisteredRuntimeConfig(cfg)
+
+		require.Same(t, cfg.Cluster.AuthConfig.BasicAuth.SendOnly, registered.ClusterBasicAuthSendOnly)
+	})
 }

@@ -14,12 +14,17 @@ package objects
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/go-openapi/strfmt"
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/modelsext"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 )
 
@@ -36,8 +41,8 @@ func (m *Manager) updateRefVector(ctx context.Context,
 
 		obj := parent.Object()
 
-		if err := m.modulesProvider.UpdateVector(
-			ctx, obj, class, m.findObject, m.logger); err != nil {
+		if err := m.modulesProvider.UpdateRefVector(
+			ctx, obj, class, findObjectFor(m.vectorRepo, class), m.logger); err != nil {
 			return fmt.Errorf("calculate ref vector for '%s/%s': %w",
 				className, id, err)
 		}
@@ -46,6 +51,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 			return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
 		}
 
+		obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 		vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 		if err != nil {
 			return fmt.Errorf("put object: cannot get vectors: %w", err)
@@ -62,30 +68,46 @@ func (m *Manager) updateRefVector(ctx context.Context,
 	return nil
 }
 
-// TODO: remove this method and just pass m.vectorRepo.Object to
-// m.modulesProvider.UpdateVector when m.vectorRepo.ObjectByID
-// is finally removed
-func (m *Manager) findObject(ctx context.Context, class string,
-	id strfmt.UUID, props search.SelectProperties, addl additional.Properties,
-	tenant string,
-) (*search.Result, error) {
-	// to support backwards compat
-	if class == "" {
-		return m.vectorRepo.ObjectByID(ctx, id, props, addl, tenant)
+// withoutDroppedVectors returns vectors without the named vectors whose index
+// is mid-drop. A read still returns them until the background strip finishes,
+// but PutObject rejects any object carrying one, so a read-modify-write must
+// leave them out. The input map is not modified.
+func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+	var kept models.Vectors
+	for name, cfg := range class.VectorConfig {
+		if _, ok := vectors[name]; !ok || !modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		if kept == nil {
+			kept = maps.Clone(vectors)
+		}
+		delete(kept, name)
 	}
-	return m.vectorRepo.Object(ctx, class, id, props, addl, nil, tenant)
+	if kept == nil {
+		return vectors
+	}
+	return kept
 }
 
-// TODO: remove this method and just pass b.vectorRepo.Object to
-// b.modulesProvider.UpdateVector when b.vectorRepo.ObjectByID
-// is finally removed
-func (b *BatchManager) findObject(ctx context.Context, class string,
-	id strfmt.UUID, props search.SelectProperties, addl additional.Properties,
-	tenant string,
-) (*search.Result, error) {
-	// to support backwards compat
-	if class == "" {
-		return b.vectorRepo.ObjectByID(ctx, id, props, addl, tenant)
+// findObjectFor returns the lookup that vectorizing an object of sourceClass
+// uses. A beacon without a class is looked up only in the collections its
+// property targets, the only ones writing it authorizes reading.
+func findObjectFor(repo VectorRepo, sourceClass *models.Class) modulecapabilities.FindObjectFn {
+	return func(ctx context.Context, class, property string, id strfmt.UUID,
+		props search.SelectProperties, addl additional.Properties, tenant string,
+	) (*search.Result, error) {
+		if class != "" {
+			return repo.Object(ctx, class, id, props, addl, nil, tenant)
+		}
+		var targets []string
+		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
+			targets = prop.DataType
+		}
+		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, "",
+			func(class string) (bool, error) { return slices.Contains(targets, class), nil })
+		if err != nil || len(results) == 0 {
+			return nil, err
+		}
+		return &results[0], nil
 	}
-	return b.vectorRepo.Object(ctx, class, id, props, addl, nil, tenant)
 }

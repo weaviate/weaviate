@@ -34,9 +34,9 @@ const maxTargetLength = 256
 // validateRegexTarget rejects a permission target that would not survive being
 // stored as a casbin resource pattern: it is over-long, contains a '/' (which
 // shifts the segment boundaries used on read-back), or does not compile as a
-// regex. It compiles the target with the '*' wildcard expanded and KeyMatch5's
-// "{...}" rewrite applied, so constructs the rewrite would break (e.g. "\p{L}",
-// "\x{263a}") are caught here, not at enforce.
+// regex. It compiles the target with the '*' wildcard expanded as conv stores it
+// and KeyMatch5's "{...}" rewrite applied, so constructs the rewrite would break
+// (e.g. "\p{L}", "\x{263a}") are caught here, not at enforce.
 func validateRegexTarget(field, value string) error {
 	if len(value) > maxTargetLength {
 		return fmt.Errorf("%s exceeds the maximum length of %d characters", field, maxTargetLength)
@@ -44,7 +44,7 @@ func validateRegexTarget(field, value string) error {
 	if strings.Contains(value, "/") {
 		return fmt.Errorf("%s '%s' must not contain '/'", field, value)
 	}
-	expanded := keyMatch5BraceRe.ReplaceAllString(strings.ReplaceAll(value, "*", ".*"), "[^/]+")
+	expanded := keyMatch5BraceRe.ReplaceAllString(conv.ExpandStars(value), "[^/]+")
 	if _, err := regexp.Compile(expanded); err != nil {
 		return fmt.Errorf("%s '%s' is not a valid pattern: %w", field, value, err)
 	}

@@ -51,7 +51,7 @@ func newPausableTestQueue(t *testing.T, vi VectorIndex) *VectorIndexQueue {
 	t.Cleanup(func() { _ = dq.Close(context.Background()) })
 	viq.DiskQueue = dq
 
-	s.RegisterQueue(viq)
+	require.NoError(t, s.RegisterQueue(viq))
 
 	return viq
 }

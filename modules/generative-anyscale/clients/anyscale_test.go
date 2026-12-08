@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -73,6 +74,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout: test.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", test.timeout, nullLogger())
@@ -91,7 +93,7 @@ func TestGetAnswer(t *testing.T) {
 	t.Run("when X-Anyscale-BaseURL header is passed", func(t *testing.T) {
 		c := New("apiKey", 5*time.Second, nullLogger())
 		baseUrl := "https://api.endpoints.anyscale.com"
-		buildURL, err := c.getAnyscaleUrl(context.Background(), baseUrl)
+		buildURL, err := c.getAnyscaleUrl(context.Background(), baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://api.endpoints.anyscale.com/v1/chat/completions", buildURL)
 	})
