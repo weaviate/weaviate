@@ -62,15 +62,14 @@ func persistentFilteredRun(t *testing.T, f *persistentFixture, k int, allow help
 // search of the index, and it takes the ef of its request: its answers and
 // its work are those of an index configured with that ef, the limit of loads
 // and the vectors it rescores with them, and the work moves as the ef does.
-func TestPersistentFilteredSearchRequestEF(t *testing.T) {
-	t.Parallel()
+// It runs on the index of TestPersistentSearchRequestEF, with the rescore
+// limit of the fixture, built once for the tests of the request's ef.
+func persistentFilteredSearchRequestEF(t *testing.T, f *persistentFixture) {
 	const k, n = 10, requestEFVectors
-	f := newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) {
-		// No filter is searched flat.
-		cfg.BaseSize, cfg.flatCutoff = n, -1
-	})
-	f.add(t, 0, n)
-	f.queries = f.queries[:requestEFQueries]
+	withFixedRescore(t, f)
+	// No filter is searched flat.
+	f.index.cfg.flatCutoff = -1
+	t.Cleanup(func() { f.index.cfg.flatCutoff = 0 })
 	allow := everyOther(n)
 	baseEF := f.uc.EF
 
@@ -103,17 +102,12 @@ func TestPersistentFilteredSearchRequestEF(t *testing.T) {
 // the request does as the one of the index, and with none the one of the
 // index stays. The rescore limit of the class is small here, so that the ef
 // is what decides: with the automatic limit of these dimensions it would be
-// the limit.
-func TestPersistentFlatSearchRescoresByRequestEF(t *testing.T) {
-	t.Parallel()
+// the limit. It runs on the index of TestPersistentSearchRequestEF, with its
+// default cutoff.
+func persistentFlatSearchRescoresByRequestEF(t *testing.T, f *persistentFixture) {
 	const k, n, limit = 10, requestEFVectors, 20
-	f := newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) { cfg.BaseSize = n })
-	f.add(t, 0, n)
-	f.queries = f.queries[:requestEFQueries]
-	small := f.uc
-	small.RQ.RescoreLimit = limit
-	require.NoError(t, f.index.UpdateUserConfig(small, func() {}))
-	f.uc = small
+	withFixedRescore(t, f)
+	require.Equal(t, limit, f.uc.RQ.RescoreLimit)
 	allow := everyOther(n)
 	require.Less(t, allow.Len(), f.index.flatCutoff(), "the filter is searched flat")
 	baseEF := f.uc.EF
