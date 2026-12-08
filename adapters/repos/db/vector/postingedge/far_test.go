@@ -130,10 +130,12 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Just past the 1 000 vectors a list needs (farMinCount): the
+			// inserts are what the test costs.
 			const (
-				n     = 1300
+				n     = 1100
 				early = 60 // before the histogram tells
-				late  = 1200
+				late  = 1050
 				count = 4
 			)
 			f := newPersistentFixtureMode(t, n, mode, nil)
@@ -169,6 +171,62 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	}
 }
 
+// A far vector that came before the index had enough vectors to judge it
+// (farMinCount) is judged when it has, by a pass over every posting, and not
+// only when its posting splits: the insert with which the histogram first
+// tells splits no posting here, and after it the far vectors of before, those
+// of the base and those inserted since, are all in the list, of which there
+// was none. So in both ways of keeping the codes.
+func TestPersistentFarVectorsOfBeforeTheHistogramTells(t *testing.T) {
+	t.Parallel()
+	for _, mode := range cacheModes {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const (
+				n       = farMinCount + 100
+				inBase  = 60
+				arrived = 500
+				count   = 4
+			)
+			f := newPersistentFixtureMode(t, n, mode, nil)
+			farIDs := plantFar(f, persistentDims, 67, count, inBase, arrived)
+			look := func() (known bool, postings, listed int) {
+				f.index.mu.RLock()
+				defer f.index.mu.RUnlock()
+				g := f.index.g
+				_, known = g.far.hist.threshold()
+				for _, id := range farIDs {
+					if g.st.far != nil && g.st.far.holds(uint32(id)) {
+						listed++
+					}
+				}
+				return known, g.meta.Postings, listed
+			}
+
+			at := farMinCount - 100
+			f.add(t, 0, at)
+			known, postings, listed := look()
+			require.False(t, known, "the histogram tells with %d vectors", at)
+			require.Zero(t, listed, "far vectors listed before the histogram tells")
+			for !known {
+				require.Less(t, at, n, "the histogram never told")
+				before := postings
+				f.add(t, at, at+1)
+				at++
+				known, postings, listed = look()
+				if !known {
+					require.Zero(t, listed, "far vectors listed before the histogram tells, at %d", at)
+					continue
+				}
+				require.Equal(t, before, postings, "the insert with which the histogram tells split a posting: "+
+					"the test needs one that does not, to tell the pass from the split")
+			}
+			require.Equal(t, len(farIDs), listed, "the far vectors of before, listed when the histogram tells, at %d", at)
+			checkFar(t, f, farIDs, map[uint64]bool{}, "when the histogram tells", farFromFile)
+		})
+	}
+}
+
 // An index that a crash leaves with steps in its journal, those of far
 // vectors among them, does not trust the file of its list, written at the
 // last flush: it makes the list again with a pass, and every far vector,
@@ -178,13 +236,15 @@ func TestPersistentFarVectorsAfterACrash(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Just past the 1 000 vectors a list needs (farMinCount), with
+			// far vectors before the flush and after it.
 			const (
-				n       = 1300
-				flushed = 1250
+				n       = 1100
+				flushed = 1060
 				count   = 4
 			)
 			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 43, count, 1200, 1270)
+			farIDs := plantFar(f, persistentDims, 43, count, 1030, 1070)
 			f.add(t, 0, flushed)
 			require.NoError(t, f.index.Flush())
 			f.add(t, flushed, n)
@@ -213,14 +273,17 @@ func TestPersistentFarListMadeAgainInTheBackground(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
+			// Opened just past the 1 000 vectors a list needs (farMinCount),
+			// and grown by enough for postings to split while the list is
+			// made again.
 			const (
-				n      = 1600
-				opened = 1200
+				n      = 1400
+				opened = 1050
 				count  = 4
 			)
 			ctx := persistentCtx()
 			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			farIDs := plantFar(f, persistentDims, 59, count, 1100, 1300, 1500)
+			farIDs := plantFar(f, persistentDims, 59, count, 1020, 1150, 1300)
 			f.add(t, 0, opened)
 			// Flushed first, the index that closes writes no list again.
 			require.NoError(t, f.index.Flush())
@@ -310,10 +373,11 @@ func TestPersistentFarListMadeAgainNextToFlushes(t *testing.T) {
 	for _, mode := range cacheModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			const n = 1300
+			// Just past the 1 000 vectors a list needs (farMinCount).
+			const n = 1100
 			ctx := persistentCtx()
 			f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
-			plantFar(f, persistentDims, 61, 4, 1200)
+			plantFar(f, persistentDims, 61, 4, 1050)
 			f.add(t, 0, n)
 			require.NoError(t, f.index.Flush())
 			file := filepath.Join(f.index.dir, farFileName)
@@ -442,11 +506,13 @@ func TestFarListOfABatch(t *testing.T) {
 	require.Nil(t, st.far, "too few vectors to tell")
 	require.NotNil(t, st.farHist)
 
-	vectors = normalizedCopy(append(manifoldVectors(3000, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
+	// 1 500 vectors, past farMinCount: the two builds are the whole cost of
+	// the test, and with 3 000 the second took most of its 64 s of CPU.
+	vectors = normalizedCopy(append(manifoldVectors(1500, 64, 8, 0.1, 3), farVectors(5, 64, 5)...))
 	index = buildTestIndex(t, vectors, provider, uc)
 	st = index.state.Load()
 	require.NotNil(t, st.far)
-	require.Subset(t, st.far.docIDs, []uint64{3000, 3001, 3002, 3003, 3004})
+	require.Subset(t, st.far.docIDs, []uint64{1500, 1501, 1502, 1503, 1504})
 	threshold, known := st.farHist.threshold()
 	require.True(t, known)
 	start := st.postings.start

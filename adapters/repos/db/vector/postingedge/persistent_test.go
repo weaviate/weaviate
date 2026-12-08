@@ -262,8 +262,10 @@ func (f *persistentFixture) cycle() {
 // hold as many as had come when its build in the background read them,
 // which depends on the machine, and with them where the postings split and
 // when the index has doubled, and the index would take the others in the
-// background, with the budget of no query. What an index does with the
-// vectors that come while it builds its base is in the tests of the base.
+// background, with the budget of no query
+// (TestPersistentFixtureBuildsItsBaseFromItsBaseSize). What an index does
+// with the vectors that come while it builds its base is in the tests of the
+// base.
 func (f *persistentFixture) add(t *testing.T, from, to int) {
 	t.Helper()
 	if base := f.cfg.BaseSize; from < base && base < to {
@@ -271,6 +273,17 @@ func (f *persistentFixture) add(t *testing.T, from, to int) {
 		f.add(t, base, to)
 		return
 	}
+	f.addBatches(t, from, to)
+	// The base is built in the background, and the vectors that came
+	// meanwhile wait for the index to take them: the tests look at an index
+	// that has them all.
+	require.NoError(t, f.index.settleBase(persistentCtx()))
+}
+
+// addBatches adds the vectors of the doc ids [from, to), in batches, and
+// waits for nothing done in the background.
+func (f *persistentFixture) addBatches(t *testing.T, from, to int) {
+	t.Helper()
 	const batch = 50
 	ctx := persistentCtx()
 	for start := from; start < to; start += batch {
@@ -278,10 +291,6 @@ func (f *persistentFixture) add(t *testing.T, from, to int) {
 		ids := sequentialIDs(end-start, uint64(start))
 		require.NoError(t, f.index.AddBatch(ctx, ids, f.vectors[start:end]), "docs [%d, %d)", start, end)
 	}
-	// The base is built in the background, and the vectors that came
-	// meanwhile wait for the index to take them: the tests look at an index
-	// that has them all.
-	require.NoError(t, f.index.settleBase(ctx))
 }
 
 // truth returns the k doc ids nearest to a query among the first n vectors
@@ -723,12 +732,12 @@ func TestPersistentUnsupported(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"a filtered search", func() error {
-			_, _, err := f.index.SearchByVector(ctx, query, 10, allow, nil)
-			return err
-		}},
 		{"a search by distance", func() error {
 			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, nil, nil)
+			return err
+		}},
+		{"a filtered search by distance", func() error {
+			_, _, err := f.index.SearchByVectorDistance(ctx, query, 0.2, 100, allow, nil)
 			return err
 		}},
 		{"a backup", func() error { return f.index.PrepareForBackup(ctx) }},
