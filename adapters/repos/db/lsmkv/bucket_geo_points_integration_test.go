@@ -381,3 +381,77 @@ func TestGeoPointsBucketDuplicateAddStaysRemoved(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, del.IsEmpty(), "the oldest segment holds no deletions")
 }
+
+// TestGeoPointsBucketRemovalsInEveryLayer pins that the result is every
+// layer's matches less every layer's removals, wherever the removed doc ID and
+// its removal sit.
+func TestGeoPointsBucketRemovalsInEveryLayer(t *testing.T) {
+	tests := []struct {
+		name        string
+		inSegment   []uint64
+		inFlushing  []uint64
+		inActive    []uint64
+		wantVisible []uint64
+	}{
+		{name: "no removals", wantVisible: []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
+		{name: "removals in a segment", inSegment: []uint64{1, 6}, wantVisible: []uint64{2, 3, 4, 5, 7, 8, 9, 10, 11, 12}},
+		{name: "removals in the flushing memtable", inFlushing: []uint64{2, 7, 9}, wantVisible: []uint64{1, 3, 4, 5, 6, 8, 10, 11, 12}},
+		{name: "removals in the active memtable", inActive: []uint64{3, 8, 10, 12}, wantVisible: []uint64{1, 2, 4, 5, 6, 7, 9, 11}},
+		{
+			name: "removals in every layer", inSegment: []uint64{1}, inFlushing: []uint64{5, 9}, inActive: []uint64{11, 2, 1},
+			wantVisible: []uint64{3, 4, 6, 7, 8, 10, 12},
+		},
+		{
+			name: "the same doc removed in every layer", inSegment: []uint64{4}, inFlushing: []uint64{4}, inActive: []uint64{4},
+			wantVisible: []uint64{1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testCtx()
+			b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,
+				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+				WithStrategy(StrategyGeoPoints), WithWriteSegmentInfoIntoFileName(true))
+			require.NoError(t, err)
+			defer b.Shutdown(ctx)
+
+			add := func(ids ...uint64) {
+				for _, id := range ids {
+					require.NoError(t, b.GeoPointsAdd(id, 52.5, 13.4))
+				}
+			}
+			remove := func(ids []uint64) {
+				for _, id := range ids {
+					require.NoError(t, b.GeoPointsRemove(id))
+				}
+			}
+			within := func() []uint64 {
+				bm, err := b.GeoPointsWithinRange(ctx, 52.5, 13.4, 1_000)
+				require.NoError(t, err)
+				return bm.ToArray()
+			}
+
+			add(1, 2, 3, 4)
+			require.NoError(t, b.FlushAndSwitch())
+			add(5, 6, 7, 8)
+			remove(tc.inSegment)
+			require.NoError(t, b.FlushAndSwitch())
+
+			add(9, 10)
+			remove(tc.inFlushing)
+			switched, err := b.atomicallySwitchMemtable(b.createNewActiveMemtable)
+			require.NoError(t, err)
+			require.True(t, switched)
+			require.NotNil(t, b.flushing)
+
+			add(11, 12)
+			remove(tc.inActive)
+			assert.Equal(t, tc.wantVisible, within(), "segments, flushing and active memtable")
+
+			require.NoError(t, b.flushFlushingLocked(b.atomicallyAddDiskSegmentAndRemoveFlushing))
+			assert.Equal(t, tc.wantVisible, within(), "segments and active memtable")
+			require.NoError(t, b.FlushAndSwitch())
+			assert.Equal(t, tc.wantVisible, within(), "segments only")
+		})
+	}
+}

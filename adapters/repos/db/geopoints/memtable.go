@@ -158,11 +158,20 @@ func (m *Memtable) Size() int {
 	return m.count*16 + m.deletedCount*8
 }
 
-func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sroar.Bitmap) error {
+func (m *Memtable) RemoveDeleted(out *sroar.Bitmap) error {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
-	deleted.Or(m.deleted)
+	if m.deletedCount > 0 && !out.IsEmpty() {
+		out.AndNot(m.deleted)
+	}
+	return nil
+}
+
+func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+
 	if m.count == 0 {
 		return nil
 	}

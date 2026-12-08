@@ -57,11 +57,13 @@ func delVisible(t *testing.T, layers ...InnerReader) []uint64 {
 	t.Helper()
 	c, err := NewCircle(delLat, delLon, 1_000)
 	require.NoError(t, err)
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
+	out := sroar.NewBitmap()
 	for _, l := range layers {
-		require.NoError(t, l.WithinRange(context.Background(), c, out, deleted))
+		require.NoError(t, l.WithinRange(context.Background(), c, out))
 	}
-	out.AndNot(deleted)
+	for _, l := range layers {
+		require.NoError(t, l.RemoveDeleted(out))
+	}
 	return out.ToArray()
 }
 

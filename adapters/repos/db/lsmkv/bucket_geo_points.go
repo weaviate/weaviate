@@ -50,9 +50,7 @@ func (b *Bucket) GeoPointsRemove(docID uint64) error {
 }
 
 // GeoPointsWithinRange returns the doc IDs within distance meters of (lat,
-// lon). Every layer adds its matches and its deletions, and the deletions are
-// subtracted at the end, which is exact because a doc ID is added once and
-// removed at most once.
+// lon): the matches of every layer, less the deletions of every layer.
 func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance float32) (*sroar.Bitmap, error) {
 	if err := CheckStrategyGeoPoints(b.strategy); err != nil {
 		return nil, err
@@ -65,7 +63,8 @@ func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance fl
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
+	out := sroar.NewBitmap()
+	layers := make([]geopoints.InnerReader, 0, len(view.Disk)+2)
 	for _, seg := range view.Disk {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -74,21 +73,31 @@ func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance fl
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)
 		}
-		if err := reader.WithinRange(ctx, circle, out, deleted); err != nil {
+		if err := reader.WithinRange(ctx, circle, out); err != nil {
 			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)
 		}
+		layers = append(layers, reader)
 	}
 	if view.Flushing != nil {
-		if err := view.Flushing.newGeoPointsReader().WithinRange(ctx, circle, out, deleted); err != nil {
+		reader := view.Flushing.newGeoPointsReader()
+		if err := reader.WithinRange(ctx, circle, out); err != nil {
 			return nil, fmt.Errorf("flushing memtable: %w", err)
 		}
+		layers = append(layers, reader)
 	}
-	if err := view.Active.newGeoPointsReader().WithinRange(ctx, circle, out, deleted); err != nil {
+	active := view.Active.newGeoPointsReader()
+	if err := active.WithinRange(ctx, circle, out); err != nil {
 		return nil, fmt.Errorf("active memtable: %w", err)
 	}
+	layers = append(layers, active)
 
-	if !deleted.IsEmpty() {
-		out.AndNot(deleted)
+	for _, layer := range layers {
+		if out.IsEmpty() {
+			break
+		}
+		if err := layer.RemoveDeleted(out); err != nil {
+			return nil, fmt.Errorf("remove deleted: %w", err)
+		}
 	}
 	return out, nil
 }

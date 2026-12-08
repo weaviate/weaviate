@@ -25,12 +25,13 @@ import (
 )
 
 // InnerReader answers a circle query from one layer of a bucket, a memtable or
-// a segment: matches go to out, the layer's deletions to deleted, and the
-// bucket subtracts the second from the first once all layers are in. A doc ID
-// is added once and deleted at most once, so the order of the layers does not
-// matter.
+// a segment. The bucket collects the matches of every layer first, then has
+// every layer remove its deletions from the result, so layer order is
+// irrelevant.
 type InnerReader interface {
-	WithinRange(ctx context.Context, c *Circle, out, deleted *sroar.Bitmap) error
+	WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error
+	// RemoveDeleted removes from out the doc IDs this layer deletes.
+	RemoveDeleted(out *sroar.Bitmap) error
 }
 
 // source reads a byte range of a segment body: a slice of the mapping, or a
@@ -118,14 +119,19 @@ func (r *SegmentReader) Deletions() (*sroar.Bitmap, error) {
 	return sroar.FromBuffer(buf), nil
 }
 
-func (r *SegmentReader) WithinRange(ctx context.Context, c *Circle, out, deleted *sroar.Bitmap) error {
-	if r.hdr.deletionsLen > 0 {
-		del, err := r.Deletions()
-		if err != nil {
-			return err
-		}
-		deleted.Or(del)
+func (r *SegmentReader) RemoveDeleted(out *sroar.Bitmap) error {
+	if r.hdr.deletionsLen == 0 || out.IsEmpty() {
+		return nil
 	}
+	del, err := r.Deletions()
+	if err != nil {
+		return err
+	}
+	out.AndNot(del)
+	return nil
+}
+
+func (r *SegmentReader) WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
 	if r.hdr.nodeCount == 0 {
 		return nil
 	}

@@ -281,13 +281,12 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 				c := randomCircle(r, original)
 				want := bruteForce(original, c)
 
-				out, del := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, reader.WithinRange(context.Background(), c, out, del))
+				out := sroar.NewBitmap()
+				require.NoError(t, reader.WithinRange(context.Background(), c, out))
 				assert.Equal(t, want, out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
-				assert.True(t, del.IsEmpty())
 
-				out2, del2 := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, pread.WithinRange(context.Background(), c, out2, del2))
+				out2 := sroar.NewBitmap()
+				require.NoError(t, pread.WithinRange(context.Background(), c, out2))
 				assert.Equal(t, want, out2.ToArray(), "pread circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
 			}
 		})
@@ -306,10 +305,9 @@ func TestBuildCarriesDeletions(t *testing.T) {
 	assert.Equal(t, []uint64{3, 5, 700}, got.ToArray())
 
 	c, _ := NewCircle(1, 1, 10)
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, reader.WithinRange(context.Background(), c, out, deleted))
+	out := sroar.NewBitmap()
+	require.NoError(t, reader.WithinRange(context.Background(), c, out))
 	assert.Equal(t, []uint64{1}, out.ToArray())
-	assert.Equal(t, []uint64{3, 5, 700}, deleted.ToArray())
 }
 
 func TestSegmentReaderRejectsCorruptBodies(t *testing.T) {
@@ -345,14 +343,14 @@ func TestWithinRangeHonoursContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c, _ := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	err = reader.WithinRange(ctx, c, sroar.NewBitmap(), sroar.NewBitmap())
+	err = reader.WithinRange(ctx, c, sroar.NewBitmap())
 	require.ErrorIs(t, err, context.Canceled)
 
 	m := NewMemtable()
 	for _, p := range points {
 		m.Add(p.DocID, p.Lat, p.Lon)
 	}
-	err = m.WithinRange(ctx, c, sroar.NewBitmap(), sroar.NewBitmap())
+	err = m.WithinRange(ctx, c, sroar.NewBitmap())
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -370,11 +368,11 @@ func TestMemtable(t *testing.T) {
 	assert.Equal(t, 64, m.Size())
 
 	c, _ := NewCircle(10, 10, 1_000)
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c, out, deleted))
-	// the memtable reports both; the bucket subtracts
-	assert.Equal(t, []uint64{1, 2}, out.ToArray())
-	assert.Equal(t, []uint64{2, 99}, deleted.ToArray())
+	out := sroar.NewBitmap()
+	require.NoError(t, m.WithinRange(context.Background(), c, out))
+	assert.Equal(t, []uint64{1, 2}, out.ToArray(), "matches include the removed point")
+	require.NoError(t, m.RemoveDeleted(out))
+	assert.Equal(t, []uint64{1}, out.ToArray())
 
 	reader, err := NewSegmentReader(m.Body().Bytes())
 	require.NoError(t, err)
@@ -392,9 +390,9 @@ func TestMemtable(t *testing.T) {
 	assert.Equal(t, 4*16+2*8, m.Size())
 
 	c99, _ := NewCircle(1, 1, 1_000)
-	out, deleted = sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c99, out, deleted))
-	out.AndNot(deleted)
+	out = sroar.NewBitmap()
+	require.NoError(t, m.WithinRange(context.Background(), c99, out))
+	require.NoError(t, m.RemoveDeleted(out))
 	assert.True(t, out.IsEmpty(), "the bucket's subtraction hides the late add")
 
 	reader, err = NewSegmentReader(m.Body().Bytes())
@@ -413,7 +411,7 @@ func TestMemtableSerializeEmpty(t *testing.T) {
 	assert.Zero(t, reader.PointCount())
 	c, _ := NewCircle(0, 0, 1e9)
 	out := sroar.NewBitmap()
-	require.NoError(t, reader.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+	require.NoError(t, reader.WithinRange(context.Background(), c, out))
 	assert.True(t, out.IsEmpty())
 }
 
@@ -498,7 +496,7 @@ func TestMergeMatchesBruteForce(t *testing.T) {
 	for q := 0; q < 100; q++ {
 		c := randomCircle(r, want)
 		out := sroar.NewBitmap()
-		require.NoError(t, merged.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+		require.NoError(t, merged.WithinRange(context.Background(), c, out))
 		assert.Equal(t, bruteForce(want, c), out.ToArray())
 	}
 }
@@ -782,7 +780,7 @@ func TestSegmentReaderRejectsLoopingTree(t *testing.T) {
 	// the root's first child becomes the root
 	binary.LittleEndian.PutUint32(body[bodyHeaderSize+16:], 0)
 	c, _ := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	err = reader.WithinRange(context.Background(), c, sroar.NewBitmap(), sroar.NewBitmap())
+	err = reader.WithinRange(context.Background(), c, sroar.NewBitmap())
 	require.ErrorContains(t, err, "does not terminate")
 }
 
@@ -904,7 +902,7 @@ func BenchmarkWithinRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				c := centers[i%len(centers)]
 				circle, _ := NewCircle(c[0], c[1], radius)
-				if err := reader.WithinRange(context.Background(), circle, sroar.NewBitmap(), sroar.NewBitmap()); err != nil {
+				if err := reader.WithinRange(context.Background(), circle, sroar.NewBitmap()); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -1113,10 +1111,9 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 
 			for q := 0; q < 300; q++ {
 				c := randomCircle(r, points)
-				out, del := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, m.WithinRange(context.Background(), c, out, del))
+				out := sroar.NewBitmap()
+				require.NoError(t, m.WithinRange(context.Background(), c, out))
 				assert.Equal(t, bruteForce(points, c), out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
-				assert.True(t, del.IsEmpty())
 			}
 
 			reader, err := NewSegmentReader(m.Body().Bytes())
@@ -1149,7 +1146,7 @@ func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
 		c, err := NewCircle(p.Lat, p.Lon, 100)
 		require.NoError(t, err)
 		out := sroar.NewBitmap()
-		require.NoError(t, m.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+		require.NoError(t, m.WithinRange(context.Background(), c, out))
 		assert.Equal(t, bruteForce(points, c), out.ToArray())
 		// the circle counts its point checks until it builds its row table
 		assert.Nil(t, c.rows, "a 100 m query checked %d or more of %d points", rowBuildAfter, len(points))
@@ -1183,7 +1180,7 @@ func BenchmarkMemtableWithinRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				c := centers[i%len(centers)]
 				circle, _ := NewCircle(c[0], c[1], radius)
-				if err := m.WithinRange(context.Background(), circle, sroar.NewBitmap(), sroar.NewBitmap()); err != nil {
+				if err := m.WithinRange(context.Background(), circle, sroar.NewBitmap()); err != nil {
 					b.Fatal(err)
 				}
 			}
