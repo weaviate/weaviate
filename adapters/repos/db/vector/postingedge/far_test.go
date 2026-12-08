@@ -141,13 +141,22 @@ func persistentFarVectorsFindThemselves(t *testing.T, mode string) {
 		early = 60 // in the base
 		late  = 1050
 		count = 4
+		// room is how many vectors there are past those n to fill a posting
+		// with until it splits (farFollowsItsSplit).
+		room = 250
 	)
-	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
+	f := newPersistentFixtureMode(t, n+room, mode, farBuiltBase)
 	farIDs := plantFar(f, persistentDims, 37, count, early, late)
 	f.add(t, 0, n)
 
 	deleted := map[uint64]bool{}
 	checkFar(t, f, farIDs, deleted, "after the inserts", farFromFile)
+
+	// The posting of a far vector of the base splits, and the list has the
+	// vector in the half it went to: here, in its file after the restart,
+	// and made again by the pass.
+	farFollowsItsSplit(t, f, farIDs[1], n, n+room)
+	checkFar(t, f, farIDs, deleted, "after the posting of a far vector split", farFromFile)
 
 	f.restart(t)
 	checkFar(t, f, farIDs, deleted, "after a restart", farFromFile)
@@ -171,6 +180,67 @@ func persistentFarVectorsFindThemselves(t *testing.T, mode string) {
 	checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
 	f.restart(t)
 	checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
+}
+
+// farFollowsItsSplit has the posting that holds the far vector docID split,
+// and checks that the list follows the vector to the half it went to: the
+// vector stays in the list, in the posting it is in now. The vectors of the
+// doc ids [from, to), which the index does not hold yet, become vectors next
+// to a member of that posting that is not in the list, and are added one at a
+// time until the posting splits. A base built in one go (farBuiltBase) leaves
+// every posting far under its threshold, and the other inserts of the tests
+// of the list split none that holds a vector of it: without this, no unit
+// test has a split change the list (farSplit).
+func farFollowsItsSplit(t *testing.T, f *persistentFixture, docID uint64, from, to int) {
+	t.Helper()
+	look := func() (posting, listed uint32, in bool) {
+		f.index.mu.RLock()
+		defer f.index.mu.RUnlock()
+		g := f.index.g
+		held, in := g.far.members[docID]
+		return g.st.side.postingOf[docID], held.posting, in
+	}
+	before, listed, in := look()
+	require.True(t, in, "doc %d is in the list before its posting splits", docID)
+	require.Equal(t, before, listed, "the list has doc %d in its posting", docID)
+
+	f.index.mu.RLock()
+	g := f.index.g
+	var dp diskPosting
+	err := g.fetchMembers(before, &dp)
+	near := -1
+	for _, id := range dp.docIDs {
+		if _, far := g.far.members[id]; !far && near < 0 {
+			near = int(id)
+		}
+	}
+	f.index.mu.RUnlock()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, near, 0, "posting %d holds a vector that is not in the list", before)
+
+	rng := rand.New(rand.NewPCG(docID, 43))
+	for i := from; i < to; i++ {
+		vector := slices.Clone(f.vectors[near])
+		for j := range vector {
+			vector[j] += 0.05 * float32(rng.NormFloat64())
+		}
+		f.vectors[i], f.normalized[i] = vector, distancer.Normalize(vector)
+	}
+	at := from
+	for posting, _, _ := look(); posting == before; posting, _, _ = look() {
+		require.Less(t, at, to, "posting %d did not split with %d vectors next to one of its members", before, to-from)
+		f.add(t, at, at+1)
+		at++
+	}
+	f.index.mu.RLock()
+	retired := f.index.g.retired[before]
+	f.index.mu.RUnlock()
+	require.True(t, retired, "posting %d was split", before)
+	after, listed, in := look()
+	require.True(t, in, "doc %d is still in the list after its posting split", docID)
+	require.Equal(t, after, listed, "the list has doc %d in the half it went to", docID)
+	t.Logf("posting %d split with %d vectors more next to doc %d, and doc %d of the list went to posting %d",
+		before, at-from, near, docID, after)
 }
 
 // A far vector that came before the index had enough vectors to judge it
