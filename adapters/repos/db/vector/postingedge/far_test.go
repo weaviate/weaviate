@@ -245,7 +245,7 @@ func persistentFarVectorsAfterACrash(t *testing.T, mode string) {
 		flushed = 1060
 		count   = 4
 	)
-	f := newPersistentFixtureMode(t, n, mode, nil)
+	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
 	farIDs := plantFar(f, persistentDims, 43, count, 1030, 1070)
 	f.add(t, 0, flushed)
 	require.NoError(t, f.index.Flush())
@@ -283,7 +283,7 @@ func persistentFarListMadeAgainInTheBackground(t *testing.T, mode string) {
 		count  = 4
 	)
 	ctx := persistentCtx()
-	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { farBuiltBase(cfg); cfg.noMaintenance = true })
 	farIDs := plantFar(f, persistentDims, 59, count, 1020, 1150, 1300)
 	f.add(t, 0, opened)
 	// Flushed first, the index that closes writes no list again.
@@ -376,7 +376,7 @@ func persistentFarListMadeAgainNextToFlushes(t *testing.T, mode string) {
 	// Just past the 1 000 vectors a list needs (farMinCount).
 	const n = 1100
 	ctx := persistentCtx()
-	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.noMaintenance = true })
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { farBuiltBase(cfg); cfg.noMaintenance = true })
 	plantFar(f, persistentDims, 61, 4, 1050)
 	f.add(t, 0, n)
 	require.NoError(t, f.index.Flush())
@@ -413,6 +413,20 @@ func persistentFarListMadeAgainNextToFlushes(t *testing.T, mode string) {
 // in memory, its file, the pass that makes it again and the deletes, is in
 // those two; every test with both is under the slow tag (cells_slow_test.go).
 var farUnitModes = []string{ent.CacheModeRouting}
+
+// farBuiltBase has the index of a test of the list of far vectors build its
+// base of the first farMinCount vectors, in one go, in place of the
+// persistentBase of the fixture and inserts after it: where the far vectors
+// of the test all come past those 1 000, the list of the base built in batch
+// (farOfBatch) is where the inserts of the far vectors start from, as it is
+// with a base of 200, and the inserts of the 800 vectors between were most of
+// what these tests cost with the race detector and the coverage of the CI.
+// The far vectors that come before the histogram tells, inserted, are in
+// TestPersistentFarVectorsFindThemselves and
+// TestPersistentFarVectorsOfBeforeTheHistogramTells.
+func farBuiltBase(cfg *PersistentConfig) {
+	cfg.BaseSize = farMinCount
+}
 
 // runModes runs test in a parallel subtest for every one of modes, named
 // after it.

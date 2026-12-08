@@ -34,7 +34,7 @@ func TestPersistentFarVectorsOfABackup(t *testing.T) {
 				before = 1060
 				count  = 4
 			)
-			f := newPersistentFixtureMode(t, n, mode, nil)
+			f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
 			farIDs := plantFar(f, persistentDims, 53, count, 1030, 1070)
 			f.add(t, 0, before)
 			cut := f.backup(t, 10, func() { f.add(t, before, n) }, nil)

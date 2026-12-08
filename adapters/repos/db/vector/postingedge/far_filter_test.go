@@ -73,7 +73,7 @@ func farVectorsOutOfAFilterOnDisk(t *testing.T, mode string) {
 	const k = 10
 	// Just past the 1 000 vectors a list needs (farMinCount).
 	const n = 1100
-	f := newPersistentFixtureMode(t, n, mode, nil)
+	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
 	farIDs := plantFar(f, persistentDims, 47, 4, 1050)
 	f.add(t, 0, n)
 	listed := make([]bool, len(farIDs))
