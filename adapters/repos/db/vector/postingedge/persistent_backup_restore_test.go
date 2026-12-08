@@ -54,7 +54,11 @@ func TestPersistentBackupRestoresTheIndexItTook(t *testing.T) {
 func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string) {
 	ctx := context.Background()
 	const k = 10
-	const total = 2*persistentBase + 600
+	// 800 vectors, and 200 on each side of the flush where postings split
+	// during the backup: each backup grows its own index, and with the race
+	// detector and the coverage of the CI 1 000 with 300 on each side made
+	// the four the longest tests of the package.
+	const total = 2*persistentBase + 400
 	tests := []struct {
 		name string
 		// added are the vectors before the backup; before and after it
@@ -73,7 +77,7 @@ func persistentBackupRestoresTheIndexItTook(t *testing.T, cacheMode string) {
 		{name: "the base", added: persistentBase + 50, deleted: []uint64{3, 640, 700}},
 		{
 			name: "the base, split during the backup", added: persistentBase + 50, deleted: []uint64{3, 640, 1000},
-			window: 300, split: true,
+			window: 200, split: true,
 		},
 		{name: "a pass over the vectors due", added: 2*persistentBase + 50, deleted: []uint64{11, 1210, 1260}, laidOut: true},
 	}
