@@ -385,12 +385,12 @@ func persistentRun(t *testing.T, f *persistentFixture, k int, params *searchpara
 // loads and its automatic rescore, over one index built once, as the tests
 // of the in-memory one, and its searches with a filter, through the index and
 // flat (persistent_filter_request_ef_test.go), over the same index: each of
-// them built one of its own of 1 500 vectors before. The search and the limit of loads run with the
-// rescore limit of the fixture, 20, in place of the automatic one: what they
-// pin is the ef the search is given, and the automatic rescore reads up to
-// 1 200 exact vectors a query, with the race detector and the coverage of
-// the CI most of the two minutes they took with it. The automatic rescore
-// has its own part, with the automatic limit.
+// them built one of its own of 1 500 vectors before. The search and the limit
+// of loads run with the rescore limit of the fixture, 20, in place of the
+// automatic one: what they pin is the ef the search is given, and the
+// automatic rescore reads up to 1 200 exact vectors a query, with the race
+// detector and the coverage of the CI most of the two minutes they took with
+// it. The automatic rescore has its own part, with the automatic limit.
 func TestPersistentSearchRequestEF(t *testing.T) {
 	t.Parallel()
 	f := requestEFPersistent(t, requestEFVectors)

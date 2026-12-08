@@ -119,13 +119,13 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 // The index on disk keeps its list of far vectors (far.go, grow_far.go), in
 // the unit tests with its routing codes in memory (farUnitModes): a far
 // vector is found from a posting that does not hold it with no round past
-// the entry postings, which it would not be without the list; the list is in its file across a restart, and made
-// again by a pass over the postings without it; a far vector of a base
-// built in one go is in the list of the base; a deleted far vector is not
-// returned, and leaves the list when the pass over
-// the deleted vectors takes it out of the index. The searches load their
-// entry postings and nothing more: the limit of loads of their index is 0
-// (checkFar).
+// the entry postings, which it would not be without the list; the list is in
+// its file across a restart, and made again by a pass over the postings
+// without it; a far vector of a base built in one go is in the list of the
+// base; a deleted far vector is not returned, and leaves the list when the
+// pass over the deleted vectors takes it out of the index. The searches load
+// their entry postings and nothing more: the limit of loads of their index is
+// 0 (checkFar).
 func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	t.Parallel()
 	runModes(t, farUnitModes, persistentFarVectorsFindThemselves)

@@ -134,7 +134,7 @@ func manifoldVectors(n, dims, m int, noise float64, seed uint64) [][]float32 {
 // was most of what the package cost with the race detector and the coverage
 // of the CI (380 s of CPU, its exact assignment of every vector to its
 // nearest centroid alone 200 s), and its searches are under the slow tag
-// (TestSearchFarFromEverythingAtItsSize, search_far_slow_test.go). The search
+// (TestSearchOfAFarVectorOrQueryIn8000, search_far_slow_test.go). The search
 // with no load past the entry postings is what the list of far vectors is
 // pinned by at this size: without the list, far vectors are lost there.
 func TestSearchFarFromEverything(t *testing.T) {
