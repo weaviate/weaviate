@@ -51,6 +51,11 @@ func TestPersistentBackupRestoresTheIndexItTookInEveryCell(t *testing.T) {
 // The tests of the list of far vectors on disk with both ways of keeping the
 // codes, of which the unit tests run those with the routing codes in memory
 // alone (farUnitModes, far_test.go).
+func TestPersistentFarVectorsFindThemselvesInEveryCell(t *testing.T) {
+	t.Parallel()
+	runModes(t, cacheModes, persistentFarVectorsFindThemselves)
+}
+
 func TestPersistentFarVectorsOfBeforeTheHistogramTellsInEveryCell(t *testing.T) {
 	t.Parallel()
 	runModes(t, cacheModes, persistentFarVectorsOfBeforeTheHistogramTells)

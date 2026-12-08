@@ -116,10 +116,10 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 	return out
 }
 
-// The index on disk keeps its list of far vectors (far.go, grow_far.go) in
-// both ways of keeping its codes: a far vector is found from a posting that
-// does not hold it with no round past the entry postings, which it would not
-// be without the list; the list is in its file across a restart, and made
+// The index on disk keeps its list of far vectors (far.go, grow_far.go), in
+// the unit tests with its routing codes in memory (farUnitModes): a far
+// vector is found from a posting that does not hold it with no round past
+// the entry postings, which it would not be without the list; the list is in its file across a restart, and made
 // again by a pass over the postings without it; a far vector that came
 // before the index had enough vectors to judge is judged when it has; a
 // deleted far vector is not returned, and leaves the list when the pass over
@@ -128,48 +128,47 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 // (checkFar).
 func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 	t.Parallel()
-	for _, mode := range cacheModes {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			// Just past the 1 000 vectors a list needs (farMinCount): the
-			// inserts are what the test costs.
-			const (
-				n     = 1100
-				early = 60 // before the histogram tells
-				late  = 1050
-				count = 4
-			)
-			f := newPersistentFixtureMode(t, n, mode, nil)
-			farIDs := plantFar(f, persistentDims, 37, count, early, late)
-			f.add(t, 0, n)
+	runModes(t, farUnitModes, persistentFarVectorsFindThemselves)
+}
 
-			deleted := map[uint64]bool{}
-			checkFar(t, f, farIDs, deleted, "after the inserts", farFromFile)
+func persistentFarVectorsFindThemselves(t *testing.T, mode string) {
+	// Just past the 1 000 vectors a list needs (farMinCount): the
+	// inserts are what the test costs.
+	const (
+		n     = 1100
+		early = 60 // before the histogram tells
+		late  = 1050
+		count = 4
+	)
+	f := newPersistentFixtureMode(t, n, mode, nil)
+	farIDs := plantFar(f, persistentDims, 37, count, early, late)
+	f.add(t, 0, n)
 
-			f.restart(t)
-			checkFar(t, f, farIDs, deleted, "after a restart", farFromFile)
+	deleted := map[uint64]bool{}
+	checkFar(t, f, farIDs, deleted, "after the inserts", farFromFile)
 
-			require.NoError(t, os.Remove(filepath.Join(f.index.dir, farFileName)))
-			f.restart(t)
-			require.NoError(t, f.index.rebuildFar(persistentCtx()))
-			checkFar(t, f, farIDs, deleted, "after a restart without its file", farFromPass)
+	f.restart(t)
+	checkFar(t, f, farIDs, deleted, "after a restart", farFromFile)
 
-			require.NoError(t, f.index.Delete(farIDs[0], farIDs[count]))
-			deleted[farIDs[0]], deleted[farIDs[count]] = true, true
-			checkFar(t, f, farIDs, deleted, "with two deleted", farFromPass)
-			require.NoError(t, f.index.cleanPasses(context.Background(), true))
-			for _, id := range []uint64{farIDs[0], farIDs[count]} {
-				f.index.mu.RLock()
-				live, listed := f.index.g.live[id], f.index.g.st.far.holds(uint32(id))
-				f.index.mu.RUnlock()
-				require.False(t, live, "doc %d taken out", id)
-				require.False(t, listed, "doc %d out of the list", id)
-			}
-			checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
-			f.restart(t)
-			checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
-		})
+	require.NoError(t, os.Remove(filepath.Join(f.index.dir, farFileName)))
+	f.restart(t)
+	require.NoError(t, f.index.rebuildFar(persistentCtx()))
+	checkFar(t, f, farIDs, deleted, "after a restart without its file", farFromPass)
+
+	require.NoError(t, f.index.Delete(farIDs[0], farIDs[count]))
+	deleted[farIDs[0]], deleted[farIDs[count]] = true, true
+	checkFar(t, f, farIDs, deleted, "with two deleted", farFromPass)
+	require.NoError(t, f.index.cleanPasses(context.Background(), true))
+	for _, id := range []uint64{farIDs[0], farIDs[count]} {
+		f.index.mu.RLock()
+		live, listed := f.index.g.live[id], f.index.g.st.far.holds(uint32(id))
+		f.index.mu.RUnlock()
+		require.False(t, live, "doc %d taken out", id)
+		require.False(t, listed, "doc %d out of the list", id)
 	}
+	checkFar(t, f, farIDs, deleted, "with two taken out", farFromPass)
+	f.restart(t)
+	checkFar(t, f, farIDs, deleted, "with two taken out, after a restart", farFromFile)
 }
 
 // A far vector that came before the index had enough vectors to judge it
@@ -403,15 +402,17 @@ func persistentFarListMadeAgainNextToFlushes(t *testing.T, mode string) {
 }
 
 // farUnitModes are the ways of keeping the codes the unit tests of the list
-// of far vectors on disk run with, but for TestPersistentFarVectorsFindThemselves
-// and TestPersistentFarVectorsOfABackup, which run with both: every one of
-// them grows an index past the 1 000 vectors a list needs, and with no codes
-// in memory the inserts read the codes of the postings from the store; with
-// the race detector and the coverage of the CI the far vectors of an index
-// with no codes in memory took a tenth of the CPU of the package, and the
-// package did not fit in its ten minutes. What the list does with no codes
-// in memory, its file, the pass that makes it again and the deletes, is in
-// those two; every test with both is under the slow tag (cells_slow_test.go).
+// of far vectors on disk run with, but for TestPersistentFarVectorsOfABackup,
+// which runs with both: every one of them grows an index past the 1 000
+// vectors a list needs, and with no codes in memory the inserts read the
+// codes of the postings from the store; with the race detector and the
+// coverage of the CI the far vectors of an index with no codes in memory took
+// a tenth of the CPU of the package, and the package did not fit in its ten
+// minutes. What the list does with no codes in memory, its inserts, the
+// backup that leaves its file out and the pass that makes it again, its file
+// across a restart, is in that one; every test with both, the deletes with
+// no codes in memory of TestPersistentFarVectorsFindThemselves among them, is
+// under the slow tag (cells_slow_test.go).
 var farUnitModes = []string{ent.CacheModeRouting}
 
 // farBuiltBase has the index of a test of the list of far vectors build its
