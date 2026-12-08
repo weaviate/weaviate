@@ -120,9 +120,9 @@ func farVectors(n, dims int, seed uint64) [][]float32 {
 // the unit tests with its routing codes in memory (farUnitModes): a far
 // vector is found from a posting that does not hold it with no round past
 // the entry postings, which it would not be without the list; the list is in its file across a restart, and made
-// again by a pass over the postings without it; a far vector that came
-// before the index had enough vectors to judge is judged when it has; a
-// deleted far vector is not returned, and leaves the list when the pass over
+// again by a pass over the postings without it; a far vector of a base
+// built in one go is in the list of the base; a deleted far vector is not
+// returned, and leaves the list when the pass over
 // the deleted vectors takes it out of the index. The searches load their
 // entry postings and nothing more: the limit of loads of their index is 0
 // (checkFar).
@@ -132,15 +132,17 @@ func TestPersistentFarVectorsFindThemselves(t *testing.T) {
 }
 
 func persistentFarVectorsFindThemselves(t *testing.T, mode string) {
-	// Just past the 1 000 vectors a list needs (farMinCount): the
-	// inserts are what the test costs.
+	// Just past the 1 000 vectors a list needs (farMinCount), the first
+	// 1 000 a base built in one go (farBuiltBase): the far vectors that come
+	// before the histogram tells, inserted, and the pass that judges them
+	// when it does, are TestPersistentFarVectorsOfBeforeTheHistogramTells.
 	const (
 		n     = 1100
-		early = 60 // before the histogram tells
+		early = 60 // in the base
 		late  = 1050
 		count = 4
 	)
-	f := newPersistentFixtureMode(t, n, mode, nil)
+	f := newPersistentFixtureMode(t, n, mode, farBuiltBase)
 	farIDs := plantFar(f, persistentDims, 37, count, early, late)
 	f.add(t, 0, n)
 
@@ -190,7 +192,10 @@ func persistentFarVectorsOfBeforeTheHistogramTells(t *testing.T, mode string) {
 		arrived = 500
 		count   = 4
 	)
-	f := newPersistentFixtureMode(t, n, mode, nil)
+	// A base of 400 built in one go, with the far vectors of inBase, and the
+	// rest inserted: the inserts up to the 900 vectors past which the test
+	// inserts one at a time were most of what it cost.
+	f := newPersistentFixtureMode(t, n, mode, func(cfg *PersistentConfig) { cfg.BaseSize = 400 })
 	farIDs := plantFar(f, persistentDims, 67, count, inBase, arrived)
 	look := func() (known bool, postings, listed int) {
 		f.index.mu.RLock()
@@ -417,13 +422,11 @@ var farUnitModes = []string{ent.CacheModeRouting}
 
 // farBuiltBase has the index of a test of the list of far vectors build its
 // base of the first farMinCount vectors, in one go, in place of the
-// persistentBase of the fixture and inserts after it: where the far vectors
-// of the test all come past those 1 000, the list of the base built in batch
-// (farOfBatch) is where the inserts of the far vectors start from, as it is
-// with a base of 200, and the inserts of the 800 vectors between were most of
-// what these tests cost with the race detector and the coverage of the CI.
+// persistentBase of the fixture and inserts after it: the list of the base
+// built in batch (farOfBatch) is where the inserts past those 1 000 start
+// from, and the inserts of the 800 vectors between were most of what these
+// tests cost with the race detector and the coverage of the CI.
 // The far vectors that come before the histogram tells, inserted, are in
-// TestPersistentFarVectorsFindThemselves and
 // TestPersistentFarVectorsOfBeforeTheHistogramTells.
 func farBuiltBase(cfg *PersistentConfig) {
 	cfg.BaseSize = farMinCount
