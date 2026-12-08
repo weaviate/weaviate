@@ -11,7 +11,10 @@
 
 package sync
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 type ReadPreferringRWMutex struct {
 	mainlock *sync.RWMutex
@@ -31,15 +34,36 @@ func NewReadPreferringRWMutex() *ReadPreferringRWMutex {
 }
 
 func (m *ReadPreferringRWMutex) Lock() {
+	m.lock(nil)
+}
+
+// LockWithin lets new readers in ahead of it as Lock does, but only for maxWait.
+// After that it blocks new readers until it has the lock, so overlapping readers
+// cannot starve it.
+func (m *ReadPreferringRWMutex) LockWithin(maxWait time.Duration) {
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+
+	if !m.lock(timer.C) {
+		m.mainlock.Lock()
+	}
+}
+
+// lock returns false if giveUp fires first. A nil giveUp never fires.
+func (m *ReadPreferringRWMutex) lock(giveUp <-chan time.Time) bool {
 	for {
-		<-m.ch
+		select {
+		case <-m.ch:
+		case <-giveUp:
+			return false
+		}
 		// If multiple TryLocks calls are made in parallel, it may happen
 		// that none of them will acquire the lock despite lock being free.
 		// For that reason aux lock was added to prevent concurrent TryLock executions.
 		m.trylock.Lock()
 		if m.mainlock.TryLock() {
 			m.trylock.Unlock()
-			return
+			return true
 		}
 		m.trylock.Unlock()
 	}

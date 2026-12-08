@@ -41,7 +41,6 @@ type SegmentInMemory struct {
 	merging       bool        // mergeMemtables is running, guarded by memtablesLock
 	memtablesLock *sync.Mutex
 
-	changed         bool // compactIfDue skips compaction unless a merge changed the layers since the last one
 	compactedAt     time.Time
 	compactInterval time.Duration
 }
@@ -148,14 +147,13 @@ func (s *SegmentInMemory) mergePending() (pending int) {
 		prepared[i] = memtables[i].Nodes()
 	}
 
-	s.bitmapsLock.Lock()
+	s.bitmapsLock.LockWithin(mergeLockMaxWait)
 	defer s.bitmapsLock.Unlock()
 
 	for _, nodes := range prepared {
 		if len(nodes) == 0 {
 			continue
 		}
-		s.changed = true
 		if deletions := nodes[0].Deletions; !deletions.IsEmpty() {
 			for key := range s.bitmaps {
 				s.bitmaps[key].AndNotConc(deletions, concurrency.SROAR_MERGE)
@@ -178,15 +176,18 @@ const (
 	// mergeBatchMemtables bounds the memtables whose nodes mergePending holds at once.
 	mergeBatchMemtables = 4
 	// compactDeferBatches is how many batches a backlog may merge before compactIfDue runs
-	// anyway, so readers starving the merge cannot defer compaction indefinitely.
+	// anyway, so a backlog that never empties cannot defer compaction indefinitely.
 	compactDeferBatches = 8
+	// mergeLockMaxWait bounds how long overlapping readers can keep the merge from
+	// bitmapsLock. Past it, new readers wait for one batch instead.
+	mergeLockMaxWait = 100 * time.Millisecond
 )
 
 // compactIfDue swaps in compacted copies of the layers, so live memory peaks at a
 // second copy of the index. Only the swap takes bitmapsLock, since the goroutine
 // running it is the only one to change the layers of a published index.
 func (s *SegmentInMemory) compactIfDue() {
-	if !s.changed || time.Since(s.compactedAt) < s.compactInterval {
+	if time.Since(s.compactedAt) < s.compactInterval {
 		return
 	}
 
@@ -201,11 +202,10 @@ func (s *SegmentInMemory) compactIfDue() {
 	var compacted rangeBitmaps
 	s.compactInto(&compacted)
 
-	s.bitmapsLock.Lock()
+	s.bitmapsLock.LockWithin(mergeLockMaxWait)
 	defer s.bitmapsLock.Unlock()
 
 	s.bitmaps = compacted
-	s.changed = false
 	s.compactedAt = time.Now()
 }
 

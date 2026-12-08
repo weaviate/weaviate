@@ -842,6 +842,7 @@ func TestSegmentInMemoryMemtableAddedWhileMerging(t *testing.T) {
 			checker := newBlockingAllocChecker(t)
 			seg := NewSegmentInMemory(logger, checker)
 			seg.compactInterval = 0
+			before := seg.bitmaps[0]
 
 			seg.memtables = append(seg.memtables, mt1)
 			seg.MergeMemtableEventually(mt2)
@@ -858,7 +859,7 @@ func TestSegmentInMemoryMemtableAddedWhileMerging(t *testing.T) {
 			synctest.Wait()
 			require.Zero(t, seg.countPendingMemtables())
 			assertServesAll(t, seg)
-			assert.False(t, seg.changed)
+			assert.NotSame(t, before, seg.bitmaps[0], "the compaction did not swap the layers")
 		})
 	})
 }
@@ -912,7 +913,59 @@ func TestSegmentInMemoryMergeBacklog(t *testing.T) {
 	}
 }
 
-// Pins compaction only once compactInterval has passed since the last one and a merge changed the layers.
+// Pins a merge backlog draining, and compacting, while overlapping readers never leave bitmapsLock free.
+func TestSegmentInMemoryMergeBacklogUnderContinuousReaders(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	seg := NewSegmentInMemory(logger, nil)
+	seg.compactInterval = 0
+	before := seg.bitmaps[0]
+
+	const readers, hold = 4, 2 * time.Millisecond
+	var holders atomic.Int32
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range readers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, release := seg.Readers(roaringset.NewBitmapBufPoolNoop())
+				holders.Add(1)
+				time.Sleep(hold)
+				// hand over to another reader, so the lock is never free between them
+				for deadline := time.Now().Add(hold); holders.Load() < 2 && time.Now().Before(deadline); {
+					runtime.Gosched()
+				}
+				holders.Add(-1)
+				release()
+			}
+		})
+	}
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+	})
+	require.Eventually(t, func() bool { return holders.Load() > 0 }, time.Second, time.Millisecond)
+
+	for docID := range 3 * mergeBatchMemtables {
+		mem := NewMemtable(logger)
+		mem.Insert(1, []uint64{uint64(docID)})
+		seg.MergeMemtableEventually(mem)
+	}
+
+	require.Eventually(t, func() bool { return seg.countPendingMemtables() == 0 },
+		2*time.Second, 10*time.Millisecond, "readers starve the merge")
+	require.Eventually(t, func() bool {
+		seg.bitmapsLock.RLock()
+		defer seg.bitmapsLock.RUnlock()
+		return seg.bitmaps[0] != before
+	}, 2*time.Second, 10*time.Millisecond, "readers starve the compaction swap")
+}
+
+// Pins compaction only once compactInterval has passed since the last one.
 func TestSegmentInMemoryCompactionDue(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	docIDs := func(first, count uint64) []uint64 {
@@ -938,27 +991,6 @@ func TestSegmentInMemoryCompactionDue(t *testing.T) {
 		before := seg.bitmaps[0]
 		mergeMemtableNow(seg, mem)
 		return seg.bitmaps[0] != before
-	}
-
-	for _, tc := range []struct {
-		name  string
-		after time.Duration
-		mem   *Memtable
-		want  bool
-	}{
-		{"appends after an interval", compactInterval, inserts(1000, 1), true},
-		{"nothing changed after an interval", compactInterval, NewMemtable(logger), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				seg := newSeg(t, nil)
-				time.Sleep(tc.after)
-				assert.Equal(t, tc.want, mergeCompacts(seg, tc.mem))
-				if tc.want {
-					assert.False(t, seg.changed)
-				}
-			})
-		})
 	}
 
 	t.Run("an interval after the last compaction", func(t *testing.T) {
@@ -1031,7 +1063,6 @@ func TestSegmentInMemoryCompactionAllocChecker(t *testing.T) {
 
 	mergeMemtableNow(seg, update)
 	require.True(t, before == seg.bitmaps, "a refused compaction must keep every layer")
-	require.True(t, seg.changed)
 	require.Len(t, checked, 1)
 	assert.Equal(t, 1, countLogs(hook, logrus.DebugLevel))
 	assert.Len(t, hook.AllEntries(), 1)
@@ -1041,7 +1072,6 @@ func TestSegmentInMemoryCompactionAllocChecker(t *testing.T) {
 	one.Insert(3, []uint64{1})
 	mergeMemtableNow(seg, one)
 	require.NotSame(t, before[0], seg.bitmaps[0])
-	assert.False(t, seg.changed)
 	require.Len(t, checked, 2)
 	assert.GreaterOrEqual(t, checked[1], int64(seg.Size()), "must cover the copies")
 }
@@ -1162,7 +1192,6 @@ func TestSegmentInMemoryCompactionPanic(t *testing.T) {
 		require.False(t, seg.merging, "the panic left merging set")
 		require.Zero(t, seg.countPendingMemtables())
 		require.Same(t, before, seg.bitmaps[0])
-		require.True(t, seg.changed)
 
 		seg.bitmaps[64] = sroar.NewBitmap()
 		one := NewMemtable(logger)
