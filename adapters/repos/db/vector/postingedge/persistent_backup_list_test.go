@@ -35,7 +35,9 @@ import (
 func TestPersistentBackupListsItsFiles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const total = 2*persistentBase + 300
+	// Laid out once the index doubles its base of 200: 450 vectors in place
+	// of 700, whose inserts were most of what the cases laid out cost.
+	const total = 2*persistentBase + 50
 	tests := []struct {
 		name  string
 		added int
