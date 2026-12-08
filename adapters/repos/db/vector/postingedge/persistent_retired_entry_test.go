@@ -56,7 +56,11 @@ func TestPersistentCentroidGraphReturnsARetiredPosting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			const total = persistentBase + 520
+			// Some 260 inserts past the base, which split postings, and
+			// some 140 after the graph is made to return a retired one: with
+			// the race detector and the coverage of the CI the 260 that
+			// followed were most of what the test cost.
+			const total = persistentBase + 400
 			f := newPersistentFixtureWith(t, total, func(cfg *PersistentConfig) { cfg.noBackground = true })
 			f.add(t, 0, persistentBase+260)
 			answers := f.answers(t, 10)
