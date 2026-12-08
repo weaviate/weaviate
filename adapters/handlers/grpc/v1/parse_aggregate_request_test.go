@@ -294,6 +294,17 @@ func TestGRPCAggregateRequest(t *testing.T) {
 			error: false,
 		},
 		{
+			name: "hybrid vector_bytes not a multiple of 4",
+			req: &pb.AggregateRequest{
+				Collection:   mixedVectorsClass,
+				ObjectsCount: true,
+				Search: &pb.AggregateRequest_Hybrid{
+					Hybrid: &pb.Hybrid{Alpha: 0.5, Query: "q", VectorBytes: make([]byte, 5)},
+				},
+			},
+			error: true,
+		},
+		{
 			name: "text top occurrences without a limit",
 			req: &pb.AggregateRequest{
 				Collection: mixedVectorsClass,

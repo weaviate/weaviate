@@ -60,5 +60,5 @@ func updateToBlockMaxInvertedIndexConfig(ctx context.Context, sc schemaClassUpda
 		class.VectorConfig[i] = tempConfig
 	}
 	class.InvertedIndexConfig.UsingBlockMaxWAND = true
-	return sc.UpdateClassInternal(ctx, className, class, api.ClassUpdateOriginBlockmaxCutover)
+	return sc.UpdateClassInternal(ctx, className, class, api.ClassUpdateOriginBlockmaxCutover, api.ClassFieldUsingBlockMaxWAND)
 }

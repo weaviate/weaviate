@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	clusterUtils "github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
@@ -585,13 +586,23 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	return UpdateClassInternal(h, ctx, className, updated, api.ClassUpdateOriginUser)
+	return h.updateClass(ctx, className, updated, api.ClassUpdateOriginUser, nil)
 }
 
 // UpdateClassInternal updates a class without an authorization check.
 func UpdateClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class,
-	origin api.ClassUpdateOrigin,
+	origin api.ClassUpdateOrigin, field string, more ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
+	return h.updateClass(ctx, className, updated, origin, append([]string{field}, more...))
+}
+
+func ReplaceClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return h.updateClass(ctx, className, updated, origin, nil)
+}
+
+func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin, fields []string) error {
 	cur := h.schemaReader.ReadOnlyClass(className)
 
 	// An update body that omits the legacy vector fields is still validated
@@ -724,8 +735,12 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 		}
 	}
 	// A nil sharding state means that the sharding state will not be updated.
-
-	_, err := h.schemaManager.UpdateClass(ctx, updated, nil, origin)
+	var err error
+	if len(fields) == 0 {
+		_, err = h.schemaManager.ReplaceClass(ctx, updated, nil, origin)
+	} else {
+		_, err = h.schemaManager.UpdateClass(ctx, updated, nil, origin, fields[0], fields[1:]...)
+	}
 	return err
 }
 
@@ -786,6 +801,8 @@ func UpdatePropertyInternal(h *Handler, ctx context.Context, className string, p
 func UpdatePropertyInternalFromMigration(h *Handler, ctx context.Context, className string, run api.MigrationRun,
 	prop *models.Property, fields ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
 	setPropertyDefaults(prop)
 	version, err := h.schemaManager.UpdatePropertyFromMigration(ctx, className, run, prop, fields...)
 	if err != nil {
