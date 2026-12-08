@@ -175,6 +175,11 @@ type growMeta struct {
 	// miembros"). A Set cannot replace a value: writing the row again takes
 	// the old one out, with a tombstone that carries it, and adds the new.
 	RowsWithMembers bool `json:"rowsWithMembers,omitempty"`
+	// RowVersions, with RowsWithMembers, has every write of the row of edges
+	// of a posting under a key of its own (rowKey): no tombstone is written,
+	// and the store drops the keys of the versions before the current one
+	// (skipKey).
+	RowVersions bool `json:"rowVersions,omitempty"`
 	// VectorGen, when positive, tells that the exact vectors have slots: the
 	// vector of a doc id is wherever the table of slots says, and not at the
 	// position of its doc id. A vector that comes in takes the next slot, so
@@ -508,6 +513,9 @@ type growIndex struct {
 	// store asks, from wherever it runs.
 	retiredMu sync.RWMutex
 	retired   []bool
+	// rowKept is, by posting, the oldest version of its row of edges the
+	// store keeps (RowVersions), guarded by retiredMu (keepRowVersion).
+	rowKept []uint32
 	// rowSeq counts, by posting, the writes to its row of members and to its
 	// row of edges (rowWritten): a posting past its end has had none. A block
 	// of the healing that read the rows of a posting with no lock of the index
@@ -519,6 +527,11 @@ type growIndex struct {
 	// read with the posting locked (grow_heal_locks.go). It has room for
 	// every posting from the opening on, which that apply never grows.
 	rowSeq []uint64
+	// rowVer is, by posting, the version of its row of edges (RowVersions),
+	// 0 for none. It is written and read as rowSeq is, and has room for the
+	// same postings. rowVers is its file.
+	rowVer  []uint32
+	rowVers *os.File
 	// memberSeq counts, by posting, the writes to its row of members alone
 	// (membersWritten), each of which counts in rowSeq too: the members the
 	// healing keeps in memory are those of the count they were read at
@@ -952,6 +965,9 @@ type growConfig struct {
 	// rowsWithMembers has those rows in the bucket of postings, next to the
 	// members (growMeta.RowsWithMembers).
 	rowsWithMembers bool
+	// rowVersions writes every row of edges under a key of its own
+	// (growMeta.RowVersions).
+	rowVersions bool
 	// slots gives the exact vectors slots (growMeta.VectorGen): the base is
 	// written with the vectors of every posting in a row.
 	slots bool
@@ -977,6 +993,9 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	if cfg.halo && !cfg.rowsWithMembers {
 		return errors.New("the postings carry their halo only with their rows of edges next to their members")
+	}
+	if cfg.rowVersions && !cfg.rowsWithMembers {
+		return errors.New("the rows of edges have versions only next to their members")
 	}
 	if st == nil {
 		return ErrNotBuilt
@@ -1013,10 +1032,10 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	g := &growIndex{dir: dir, logger: logger, provider: provider}
 	g.meta = growMeta{
-		Version: growFormatVersion, Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
+		Version: growVersionOf(cfg.rowVersions), Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
 		ScanCodeWords: store.codeWords, RoutingBits: routingBits, RoutingCodeWords: st.side.codeWords,
 		Neighbors: cfg.neighbors, Threshold: cfg.threshold, Seed: cfg.seed, Postings: postings, Live: n,
-		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, Halo: cfg.halo,
+		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, RowVersions: cfg.rowVersions, Halo: cfg.halo,
 	}
 	// The halo of a posting has the code of every endpoint of its edges,
 	// which the base has by slot.
@@ -1067,6 +1086,16 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 			err = closed
 		}
 	}()
+	if cfg.rowVersions {
+		if g.rowVers, err = os.OpenFile(path(growRowVersionsFile), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+			return err
+		}
+		defer func() {
+			if closed := g.rowVers.Close(); err == nil {
+				err = closed
+			}
+		}()
+	}
 
 	raw := make([]byte, 4*st.dims)
 	written := uint32(0)
@@ -1168,17 +1197,22 @@ func (g *growIndex) writeMeta() error {
 	return errors.Wrap(os.Rename(path+".tmp", path), "write the meta")
 }
 
-// skipKey tells the store that a row is of a posting that was split: nothing
+// skipKey tells the store that a row is of a posting that was split, or is a
+// version of a row of edges before the one the store keeps (rowKept): nothing
 // reads it again, and a flush or a compaction can leave it out.
 func (g *growIndex) skipKey(key []byte, _ context.Context) (bool, error) {
-	if len(key) != diskKeyBytes {
+	versioned := len(key) == rowKeyBytes && key[4] == diskBlockEdges
+	if len(key) != diskKeyBytes && !versioned {
 		// Skipping is an optimization: a key that is not understood stays.
 		return false, errors.Errorf("a key of %d bytes in the bucket of postings", len(key))
 	}
 	p := binary.BigEndian.Uint32(key)
 	g.retiredMu.RLock()
 	defer g.retiredMu.RUnlock()
-	return int(p) < len(g.retired) && g.retired[p], nil
+	if int(p) < len(g.retired) && g.retired[p] {
+		return true, nil
+	}
+	return versioned && int(p) < len(g.rowKept) && binary.BigEndian.Uint32(key[diskKeyBytes:]) < g.rowKept[p], nil
 }
 
 // openStore opens the buckets of the index: the four it has always, the one
@@ -1385,8 +1419,13 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	meta := &g.meta
 	switch {
-	case meta.Version != growFormatVersion:
-		return nil, errors.Errorf("format version %d, this reader reads %d", meta.Version, growFormatVersion)
+	case meta.Version != growFormatVersion && meta.Version != growFormatRowVersions:
+		return nil, errors.Errorf("format version %d, this reader reads %d and %d", meta.Version, growFormatVersion,
+			growFormatRowVersions)
+	case meta.Version != growVersionOf(meta.RowVersions):
+		return nil, errors.Errorf("format version %d with rowVersions %v", meta.Version, meta.RowVersions)
+	case meta.RowVersions && !meta.RowsWithMembers:
+		return nil, errors.New("the rows of edges have versions and are not next to the members")
 	case meta.Distance != provider.Type():
 		return nil, errors.Errorf("the index was written for distance %q, opened with %q", meta.Distance, provider.Type())
 	case meta.Dims <= 0 || meta.Keys <= 0 || meta.Postings <= 0:
@@ -1556,6 +1595,9 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	// readers, and must not grow them (rowWritten). Only a split adds
 	// postings, with the index held for writing.
 	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
+	if err := g.openRowVersions(); err != nil {
+		return nil, err
+	}
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.
 	g.sinceMerge = live
@@ -1746,7 +1788,7 @@ func (g *growIndex) release(ctx context.Context) error {
 	if g.lsm != nil {
 		keep(g.closeStore(ctx))
 	}
-	for _, file := range []*os.File{g.vectors, g.slots, g.built, g.centroids} {
+	for _, file := range []*os.File{g.vectors, g.slots, g.built, g.centroids, g.rowVers} {
 		if file != nil {
 			keep(file.Close())
 		}

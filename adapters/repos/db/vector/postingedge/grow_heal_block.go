@@ -253,11 +253,12 @@ type healBlock struct {
 
 	// The rows it reads next with no lock of the index held
 	// (grow_heal_prefetch.go): the first preN of pre, which keeps its
-	// buffers from block to block. withMembers is growMeta.RowsWithMembers,
-	// noted under the lock for those reads.
+	// buffers from block to block. withMembers and rowVersions are of
+	// growMeta, noted under the lock for those reads.
 	pre         []healPre
 	preN        int
 	withMembers bool
+	rowVersions bool
 	// stripes are the locks of its postings, which its apply holds next to
 	// the searches (grow_heal_locks.go).
 	stripes []uint32
@@ -380,7 +381,7 @@ func (h *growHeal) newBlock(kind healKind) *healBlock {
 	b.seq, b.removed = g.seqNow(), g.removedSeq
 	b.scan, b.provider, b.kernel = scanCodec(g.st), g.provider, h.cfg.kernel
 	b.words, b.dims, b.limit = g.meta.ScanCodeWords, g.meta.Dims, g.meta.Neighbors
-	b.withMembers = g.meta.RowsWithMembers
+	b.withMembers, b.rowVersions = g.meta.RowsWithMembers, g.meta.RowVersions
 	b.keep = h.cfg.keep
 	switch {
 	case kind == healByQuery || kind == healByOwn:

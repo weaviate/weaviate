@@ -90,6 +90,9 @@ const (
 	// growTargetHeal is the file of the bytes of the healing by blocks
 	// (grow_heal.go), which only an index that heals has open.
 	growTargetHeal
+	// growTargetRowVersions is the file of the versions of the rows of edges
+	// (growMeta.RowVersions).
+	growTargetRowVersions
 	growTargets
 )
 
@@ -560,6 +563,8 @@ func (g *growIndex) fileOf(target growTarget) *os.File {
 			return g.heal.file
 		}
 		return nil
+	case growTargetRowVersions:
+		return g.rowVers
 	default:
 		// A bucket, or no target at all.
 		return nil
@@ -601,8 +606,15 @@ func (g *growIndex) hand(entry *growEntry) error {
 		if file == nil || len(entry.values) != 1 {
 			return errors.Errorf("the journal writes to the file %d, which the index does not have", entry.target)
 		}
-		_, err := file.WriteAt(entry.values[0], entry.offset)
-		return errors.Wrapf(err, "write to the file %d", entry.target)
+		if _, err := file.WriteAt(entry.values[0], entry.offset); err != nil {
+			return errors.Wrapf(err, "write to the file %d", entry.target)
+		}
+		if entry.target == growTargetRowVersions && len(entry.values[0]) == 4 {
+			// The record of the version is in the journal, and its row in the
+			// store: the versions before it can go.
+			g.keepRowVersion(uint32(entry.offset/4), binary.LittleEndian.Uint32(entry.values[0]))
+		}
+		return nil
 	}
 	bucket := g.storeOf(entry.target)
 	if bucket == nil {
@@ -764,7 +776,8 @@ func replayGrowFiles(dir string, meta *growMeta, records []growRecord) (missing 
 		growTargetCentroids: diskCentroidFile,
 		// Whatever the index is opened with: the bytes of the healing a step
 		// wrote are in their file once the journal is read.
-		growTargetHeal: growHealFile,
+		growTargetHeal:        growHealFile,
+		growTargetRowVersions: growRowVersionsFile,
 	}
 	files := make(map[growTarget]*os.File)
 	defer func() {

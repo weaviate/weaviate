@@ -525,6 +525,16 @@ func reorganizeGrowIndex(ctx context.Context, logger logrus.FieldLogger, src *gr
 			err = errors.Wrap(shut, "close the store")
 		}
 	}()
+	if dst.meta.RowVersions {
+		if dst.rowVers, err = os.OpenFile(path(growRowVersionsFile), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+			return err
+		}
+		defer func() {
+			if closed := dst.rowVers.Close(); err == nil {
+				err = closed
+			}
+		}()
+	}
 	// Nothing is flushed until everything is written: the store only
 	// flushes when its cycles are called, and nothing calls them here.
 	for _, buckets := range [][2]*lsmkv.Bucket{

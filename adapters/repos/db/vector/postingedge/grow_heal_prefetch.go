@@ -67,9 +67,11 @@ const (
 type healPre struct {
 	p    uint32
 	what uint8
-	// seq is the count of the writes to its rows (growIndex.rowVersion), and
-	// size its members, when it was planned.
+	// seq is the count of the writes to its rows (growIndex.rowVersion), ver
+	// the version of its row of edges (growIndex.rowVerOf), and size its
+	// members, when it was planned.
 	seq  uint64
+	ver  uint32
 	size uint32
 	// read tells that its rows were read and decoded into dp, and used that
 	// the block took them.
@@ -129,7 +131,7 @@ func (b *healBlock) plan(p uint32, what uint8) {
 	}
 	pre := &b.pre[b.preN]
 	b.preN++
-	pre.p, pre.what, pre.seq, pre.size = p, what, g.rowVersion(p), 0
+	pre.p, pre.what, pre.seq, pre.ver, pre.size = p, what, g.rowVersion(p), g.rowVerOf(p), 0
 	if int(p) < len(g.size) {
 		pre.size = g.size[p]
 	}
@@ -195,7 +197,7 @@ func (b *healBlock) readPre(pre *healPre) error {
 		}
 	}
 	if pre.what&healPreRow != 0 {
-		block, err := g.getRowFree(pre.p, b.withMembers)
+		block, err := g.getRowFree(pre.p, b.withMembers, b.rowVersions, pre.ver)
 		if err != nil {
 			return err
 		}
