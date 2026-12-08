@@ -1,0 +1,7 @@
+RED: grow_far.go: a vector of the list keeps the posting it was in when its posting changes
+    --- FAIL: TestPersistentFarVectorsFindThemselves (0.00s)
+    --- FAIL: TestPersistentFarVectorsFindThemselves/routing (2.67s)
+RED: grow_far.go: a split that changes the list does not publish it
+    --- FAIL: TestPersistentFarVectorsFindThemselves (0.00s)
+    --- FAIL: TestPersistentFarVectorsFindThemselves/routing (2.62s)
+END

@@ -1,0 +1,3 @@
+GREEN (the mutation is not caught): grow_far.go: a vector of the list keeps the posting it was in when its posting changes
+GREEN (the mutation is not caught): grow_far.go: a split that changes the list does not publish it
+END

@@ -7225,6 +7225,105 @@ Los dos de `main` sin investigar quedan anotados en `main-defects.md` como sospe
 
 **Datos:** `testdata/bench/memedges/servercmp/final-server-test/`.
 
+### Órdenes del usuario (hacia las 10:40 del 8; anotadas a las 10:54)
+
+> 1. Recorte de backup: si tu medida confirma unos 230 s y las mutaciones salen en rojo, dime en cuatro líneas qué se recorta y súbelo a backup. No hace falta bajar los 2 s que faltan.
+>
+> 2. Voy a cambiar de modelo tras esta iteración. Antes de acabar, deja el estado escrito en el informe y en tu memoria:
+>    - qué está subido y en qué commit: las cuatro ramas de PR, la rama de Rodrigo y la candidata local;
+>    - qué queda pendiente;
+>    - las reglas vigentes: test rojo primero, nada cronometrado sin avisar, no abrir los PR del plan y no tocar las dos ramas viejas de Rodrigo.
+>
+> 3. Después no lances nada nuevo. Lo siguiente lo decido con la respuesta del equipo.
+
+### El recorte de los tests del paquete en backup: de 410.5 s a unos 232 s, subido en `d06a0dd603` (punto 4 de las 06:10 y punto 1 de las 10:40; escrito a las 10:54)
+
+**El objetivo de 230 s no se cumple, por 1 a 3 s, y el usuario lo da por bueno** («No hace falta bajar los 2 s que faltan»). El paquete de posting-edge de backup, solo y con las opciones del CI (`ciwork/time-pkg-ci.sh`, bajo la marca de sesión cronometrada, sin compilaciones ni tests de otro al lado en ninguna de las cinco):
+
+| medida | commit | el paquete |
+|---|---|---|
+| antes | `a694a9d182` | 410.5 s |
+| las dos últimas del subagente | `38cecbe880` | 233.5 y 231.7 s |
+| las dos mías, con el test añadido | `d06a0dd603` | 233.2 y 231.0 s |
+
+- **El ruido entre corridas es de unos ±7 s:** las últimas corridas del subagente, sobre casi el mismo código, dieron entre 220.8 y 235.1 s.
+- **De dónde salía el 230:** del factor de noviembre (el CI tarda 2.6 veces lo que mi máquina), que no se había vuelto a medir. Las parejas de esta semana dan menos: 364.8 s en local y 503.6 s en el CI el día 7 (1.38 veces), y hoy 410.5 s en local con el paquete cortado a los 600 s (más de 1.46 veces). *Mío,* y sin comprobar: con 1.4 a 1.5 veces, 232 s en local son de 325 a 350 s en el CI.
+- **El CI de #14013 tras la subida no está mirado.**
+
+**Qué se recorta,** en 34 commits sobre `a694a9d182`, todos de ficheros de test (ningún fichero de producción cambia); 29 tests en 21 ficheros:
+
+1. **Tamaños, en 25 tests:** crecen índices más pequeños o construyen su base de una vez en lugar de con inserts. El mayor, `TestSearchFarFromEverything`, pasa de 8 000 a 2 400 vectores, con un límite de cargas propio de 150 y una comprobación nueva de que sin límite la consulta lejana lo pasa. Los de la lista de lejanos en disco construyen sus primeros 1 000 vectores como una base (`farBuiltBase`); los cuatro backups de `TestPersistentBackupRestoresTheIndexItTook` crecen 800 vectores en lugar de 1 000.
+2. **El modo sin códigos en memoria, a la etiqueta de lentos** en seis tests de la lista de lejanos en disco, en los cuatro backups de `TestPersistentBackupRestoresTheIndexItTook` y en cuatro de los siete casos de `TestPersistentCleansWhatABuildLeft`. El modo por omisión (routing) se queda en todos en el job unitario, y `TestPersistentFarVectorsOfABackup` se queda con los dos modos.
+3. **Casos enteros a la etiqueta de lentos:** dos de los cinco de `TestPersistentLaysOutOnlyWithRoomOnTheDisk` (sin sitio, y sitio justo para sus ficheros; se quedan «un byte de menos», «justo lo bastante» y «el disco no lo dice») y el índice de 8 000 de `TestSearchFarFromEverything` (`TestSearchOfAFarVectorOrQueryIn8000`).
+4. **Dos tests pasan a ser subtests de otro:** `TestPersistentFilteredSearchRequestEF` y `TestPersistentFlatSearchRescoresByRequestEF` corren dentro de `TestPersistentSearchRequestEF`, sobre su mismo índice de 1 500 vectores en lugar de construir cada uno el suyo.
+
+**La etiqueta de lentos** es `integrationTestSlow`, que ningún job del CI corre con este paquete: se corre a mano. Las casillas, en el fichero nuevo `cells_slow_test.go` (`-race -tags integrationTestSlow -run 'InEveryCell$'`, 16.1 s); las búsquedas lejanas, en `search_far_slow_test.go` (`-tags integrationTestSlow -run TestSearchOfAFar`, 7.0 s). Pasan las dos en `d06a0dd603`.
+
+**Lo que encontré al verificar, y añadí** (*mío,* commit `d06a0dd603`): con la base de los tests de la lista construida de una vez, ningún test unitario partía ya un posting que tuviera un vector de la lista.
+
+- **Cómo se vio:** comparando los perfiles de cobertura de antes y de después. La cobertura del código de producción no baja: 6 281 sentencias de 7 215 antes (87.05 %) y de 6 278 a 6 321 en las ocho medidas de después que tienen perfil (87.01 % a 87.61 %); lo que cambia de una corrida a otra son caminos que dependen del orden de los hilos. Lo único que dejaba de cubrirse en todas las de después eran 3 bloques (4 sentencias) de `grow_far.go`: la lista que sigue a un vector cuyo posting cambia (`judgeFar`) y su publicación tras un split (`farSplit`). Con el test añadido vuelven a cubrirse, en mis dos medidas.
+- **Por mutación:**
+
+| mutación | antes del recorte (`a694a9d182`) | con el recorte (`85a51b21c0`) | con el test añadido (`d06a0dd603`) |
+|---|---|---|---|
+| la lista se queda con el posting en el que estaba el vector | rojo | **verde** | rojo |
+| un split que cambia la lista no la publica | **verde** | **verde** | rojo |
+
+- **El arreglo:** `TestPersistentFarVectorsFindThemselves` llena el posting de un vector lejano de su base con vectores junto a uno de sus miembros hasta que se parte (51 inserts), y comprueba que la lista tiene al vector en la mitad a la que fue: ahí, en su fichero tras el reinicio y rehecha por la pasada (`farFollowsItsSplit`). La segunda mutación no la veía ningún test tampoco antes del recorte.
+
+**Lo demás verificado por mí, en `d06a0dd603`:**
+
+- **Diez de las mutaciones del subagente, repetidas, todas en rojo** (`ciwork/bk-mutations.py`): sin `scoreFar` en la búsqueda en memoria y en la de disco; el límite de cargas que no para una búsqueda; el `ef` de la petición tirado en la búsqueda y en la búsqueda con filtro; la marca del grafo de centroides enlazada en lugar de copiada en el backup; los vectores que faltan aparte que no niegan el índice; un byte de menos de sitio que sí dispone; el filtro que no deja a nadie fuera, y la baja a medias que no se termina.
+- **El diff entero leído;** tres comentarios corregidos (`85a51b21c0`).
+- `golangci-lint` con 0 hallazgos, sin etiqueta y con la de lentos; el linter de goroutines; `go vet` sin etiqueta, con `integrationTestSlow` y con `integrationTest`; `gofumpt`.
+
+**Lo que queda del recorte:**
+
+- **Está solo en backup.** De los 21 ficheros, 11 existen también en `m2` y 4 más en integración, y allí siguen con sus versiones largas: un cambio de esos tests por debajo chocará al fusionarlo hacia arriba, y los paquetes de `m2` y de integración (409.9 y 365.5 s en el CI el día 7) no se acortan. Bajarlo a la rama más baja que tenga cada test y propagar es decisión del usuario; no está hecho.
+- **`farFollowsItsSplit` está solo en backup.** En `m2` y en integración la segunda mutación de la tabla no la ve ningún test.
+- **Una mutación que no ve el test que se esperaba** (del subagente, sin defecto de producto a la vista): quitar la comprobación de los borrados en la búsqueda plana no la ve `TestPersistentFilteredSearch`; sí la ve `TestGrowFlatSearch`.
+- **`checkFar` comprueba con el índice tomado para leer** en los tests de la lista: si una comprobación falla ahí, el test puede quedarse colgado en lugar de fallar. Es anterior al recorte y no se ha tocado.
+- **Un camino de producción que solo se cubre a veces** (*mío,* sin investigar; no es del recorte): el ensanchado de las tablas por doc id (`growIndex.extend`, unas 40 sentencias de `grow.go`) se cubre en 3 de las 9 medidas con perfil, y la de antes no es una de ellas. Qué test llega a él depende del orden de los hilos.
+
+**Datos:** `testdata/bench/ci-package-time/20261208/` (los resúmenes de las cinco medidas, los resultados de las mutaciones, los segundos por test antes y después y los tres scripts).
+
+### Estado al cierre de la iteración del 8 de diciembre, para el cambio de modelo (punto 2 de las 10:40; escrito a las 10:54)
+
+**Qué está subido, y en qué commit:**
+
+| rama | PR | commit | qué lleva de lo último |
+|---|---|---|---|
+| `feat/posting-edge-integration-m2` | #14041 | `b779b25077` | las listas en orden de cercanía (`placeEdge`, `sortOwn`) y la carrera del ayudante de test de HFresh |
+| `feat/posting-edge-integration` | #14023 | `c2d0891330` | lo mismo, propagado |
+| `feat/posting-edge-backup` | #14013 | `d06a0dd603` | lo mismo, y el recorte de los tests de hoy |
+| `feat/posting-edge-none-direct` | sin PR, sin CI | `cd555cd07e` | lo mismo, propagado |
+| `feat/posting-edge-edgelog-node`, la de Rodrigo | sin PR | `e997ad9c19` | la candidata final (`d328b3dccf`) y `edgelog-handoff.md` al día |
+| `feat/posting-edge-edgelog`, la candidata | **solo local** (`pe-work/scratch/edgelog`) | `d328b3dccf` | los pasos 1 y 2a de las ventanas encendidos, el split tardío apagado tras un interruptor |
+| `feat/posting-edge-index`, este informe | sin PR | el commit de esta nota | |
+
+- **Las dos ramas viejas de Rodrigo no se han tocado:** `feat/posting-edge-heal-consolidated` sigue en `3446c2e9ad` y `feat/posting-edge-ram-switch` en `6904ba7c75`, mirado tras la subida de hoy.
+- **Árboles de trabajo,** en `pe-work/scratch/`: `m2b`, `intb`, `bkb` (rama local `local/backup-assembled-b`, igual a la remota de backup) y `ndb` para las cuatro ramas de PR; `rodrigo3` para la de Rodrigo; `edgelog` para la candidata. Sin cambios por confirmar en ninguno; en `rodrigo3` hay dos directorios sin seguimiento, de la prueba por el servidor (`servertest-out/` y `verify/`).
+
+**Qué queda pendiente:**
+
+1. **La opinión del equipo sobre el modo RAM.** De ella cuelgan los PR del plan de la pila, que no están abiertos; el plan, con las decisiones del usuario, está en «El plan de la pila de PR, con las decisiones del usuario».
+2. **Mirar una vez el CI de #14013** tras la subida de `d06a0dd603`: el tiempo del paquete en el job unitario dirá el factor de hoy entre el CI y mi máquina. Rojos conocidos y ajenos al recorte: protolint en los tres PR (el límite de 20 000 líneas de diff) y `TestVectorIndexRebuilder_WritesDuringTheBuild`, de `main`, en el job de integración de #14023 y #14013.
+3. **Bajar el recorte a `m2` y a integración,** o dejarlo solo en backup: decisión del usuario (arriba).
+4. **Dónde va la candidata final** más allá de la rama de Rodrigo, y la medida de Rodrigo con y sin `POSTINGEDGE_QUERY_SOURCES`.
+5. **De las decisiones del plan, sin hacer:** llevar los relojes de los lotes a una rama local de diagnóstico cuando se preparen los PR.
+6. **HNSW y la unión de RAFT:** nada subido; el usuario dijo que los revisaba él.
+7. **La lista de defectos de `main`** (`main-defects.md`, puntos 1 a 8 y la nota del ayudante de HFresh): a quién va cada uno. `TestExport_EmptyCollection` se queda como sospecha, sin arrancar Docker.
+8. **PR que se quedan como están:** #14089 sigue en borrador y no se marca listo para revisión; #14003 y #14004 siguen rojos a propósito, sin arreglo de producto hasta que decida el equipo.
+
+**Las reglas vigentes:**
+
+- **Test rojo primero.** Ningún defecto queda fuera de alcance: test rojo y arreglo, o test rojo fijado y escalado al usuario.
+- **Nada cronometrado sin avisar antes al usuario,** y nada cronometrado mientras algo compila. Antes de compilar, probar, hacer commit o subir, `bash pe-work/scratch/timed-check.sh` y leer lo que imprime. La corrida de 10M necesita unas dos horas con la Mac quieta.
+- **No abrir los PR del plan** hasta tener la opinión del equipo sobre el modo RAM.
+- **No tocar las dos ramas viejas de Rodrigo,** y comprobarlo tras cada subida.
+- **No lanzar nada nuevo:** lo siguiente lo decide el usuario con la respuesta del equipo.
+- **Las de siempre siguen:** pre-registrar en este informe antes de compilar o correr y marcar lo *mío;* `date` antes de escribir una hora; sin Auto-fix en los PR y sin «Update branch»; sin `git stash` a secas; no tocar `~/tmp`, `~/Documents/datasets`, `grow10m` ni sus clones, `v40` ni `filter1m`; un subagente no da permisos.
+
 ## Propuesta: leer las filas de lsmkv en su sitio en la búsqueda del insert (sin código; escrita a las 19:37)
 
 **La orden** (17:4x, punto 3): «Sin código: propón cómo leer las filas de lsmkv en su sitio en la búsqueda del insert, sin decodificar a estructuras ni reservar memoria, con cuánto bajaría la CPU por vector según el reparto que ya medimos (GC 33 %, decodificar 18 %, mapas 10 %).»
