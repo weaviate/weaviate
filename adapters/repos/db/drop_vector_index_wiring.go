@@ -13,7 +13,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -285,27 +284,13 @@ func (a managerClassUpdater) ReadOnlyClass(collection string) *models.Class {
 }
 
 func (a managerClassUpdater) UpdateClassInternal(ctx context.Context, collection string, updated *models.Class) error {
-	return schema.UpdateClassInternal(&a.mgr.Handler, ctx, collection, updated)
+	return schema.ReplaceClassInternal(&a.mgr.Handler, ctx, collection, updated)
 }
 
 // NewSchemaVectorConfigFinalizer builds the schema finalizer used to construct
 // the DropVectorIndexProvider (exported so the REST wiring can pass it).
 func NewSchemaVectorConfigFinalizer(mgr *schema.Manager) *schemaVectorConfigFinalizer {
 	return &schemaVectorConfigFinalizer{mgr: managerClassUpdater{mgr}}
-}
-
-// deepCopyClass returns a fully independent copy (JSON round-trip; finalize is
-// rare, cost is irrelevant).
-func deepCopyClass(c *models.Class) (*models.Class, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var cp models.Class
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		return nil, err
-	}
-	return &cp, nil
 }
 
 const dropVectorFinalizeMaxAttempts = 5
@@ -322,7 +307,7 @@ func (f *schemaVectorConfigFinalizer) RemoveDroppedVectorConfig(ctx context.Cont
 		// ReadOnlyClass returns a SHALLOW clone whose nested pointers are shared
 		// with the live FSM class; the update path (setClassDefaults etc.) writes
 		// through them. Deep-copy before mutating anything.
-		next, err := deepCopyClass(orig)
+		next, err := modelsext.DeepCopyClass(orig)
 		if err != nil {
 			return fmt.Errorf("drop-vector finalize: copy class %q: %w", collection, err)
 		}

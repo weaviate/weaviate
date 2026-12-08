@@ -1520,30 +1520,37 @@ func activeDropTask(id, collection string, targets ...string) *distributedtask.T
 	}
 }
 
+func headerOf(t *testing.T, decoder distributedtask.HeaderDecoder, payload []byte) distributedtask.TaskHeader {
+	t.Helper()
+	header, err := decoder.DecodeHeader(payload)
+	require.NoError(t, err)
+	return header
+}
+
 func TestCheckConflict(t *testing.T) {
 	p := NewDropVectorIndexDetector(logrus.New())
 	newPayload, _ := (&DropVectorIndexTaskPayload{Collection: "C", Targets: []string{"v1"}, OpID: "new"}).encode()
 
 	t.Run("overlapping target same collection conflicts", func(t *testing.T) {
-		err := p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v1", "v2")})
+		err := p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v1", "v2")})
 		require.Error(t, err)
 	})
 	t.Run("different collection does not conflict", func(t *testing.T) {
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "Other", "v1")}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "Other", "v1")}))
 	})
 	t.Run("disjoint targets do not conflict", func(t *testing.T) {
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v9")}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v9")}))
 	})
 	t.Run("terminal task does not conflict", func(t *testing.T) {
 		done := activeDropTask("t1", "C", "v1")
 		done.Status = distributedtask.TaskStatusFinished
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{done}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{done}))
 	})
 	t.Run("a task known to be on another collection is not decoded", func(t *testing.T) {
 		logger, hook := test.NewNullLogger()
 		other := loadTasks(t, DropVectorIndexNamespace, activeDropTask("t1", "Other", "v1"))
 		other[0].Payload = []byte("garbage")
-		require.NoError(t, NewDropVectorIndexDetector(logger).CheckConflict(newPayload, other))
+		require.NoError(t, NewDropVectorIndexDetector(logger).CheckConflict(nil, newPayload, other))
 		require.Empty(t, hook.AllEntries(), "decoding it warns about an unparseable payload")
 	})
 }
@@ -1745,7 +1752,7 @@ func TestCheckConflict_InheritanceSourceGuard(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := p.CheckConflict(tt.payload, tt.tasks)
+			err := p.CheckConflict(nil, tt.payload, tt.tasks)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -2316,17 +2323,16 @@ func TestCheckConflict_SkipsCorruptActiveTask(t *testing.T) {
 		Payload:   []byte("not json"),
 		Status:    distributedtask.TaskStatusStarted,
 	}
-	require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{corrupt}))
+	require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{corrupt}))
 }
 
-func TestExtractDropVectorIndexTaskCollection(t *testing.T) {
+func TestDropVectorIndexHeaderCollection(t *testing.T) {
+	p := NewDropVectorIndexDetector(logrus.New())
 	enc, _ := (&DropVectorIndexTaskPayload{Collection: "C", Targets: []string{"v"}, OpID: "op"}).encode()
-	got, ok := ExtractDropVectorIndexTaskCollection(enc)
-	require.True(t, ok)
-	require.Equal(t, "C", got)
+	require.Equal(t, "C", headerOf(t, p, enc).Collection())
 
-	_, ok = ExtractDropVectorIndexTaskCollection([]byte("not json"))
-	require.False(t, ok)
+	_, err := p.DecodeHeader([]byte("not json"))
+	require.Error(t, err)
 }
 
 func TestExtractDropVectorIndexTaskTargets(t *testing.T) {
