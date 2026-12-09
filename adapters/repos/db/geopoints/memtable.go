@@ -158,20 +158,8 @@ func (m *Memtable) Size() int {
 	return m.count*16 + m.deletedCount*8
 }
 
-func (m *Memtable) RemoveDeleted(out *sroar.Bitmap) error {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	if m.deletedCount > 0 && !out.IsEmpty() {
-		out.AndNot(m.deleted)
-	}
-	return nil
-}
-
-func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
+// withinRange requires the read lock.
+func (m *Memtable) withinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
 	if m.count == 0 {
 		return nil
 	}
@@ -235,8 +223,8 @@ func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap
 	return nil
 }
 
-// Body is the segment content for a flush. Every removal is kept, also those
-// whose point this memtable dropped: an older layer may hold the doc ID too.
+// Body is the segment content for a flush: the points not removed here and
+// every removal, including those of points dropped here.
 func (m *Memtable) Body() *Body {
 	m.lock.RLock()
 	defer m.lock.RUnlock()

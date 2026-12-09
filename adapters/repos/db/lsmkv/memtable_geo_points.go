@@ -91,7 +91,7 @@ func (m *Memtable) geoPointsAddCommitLog(docID uint64, additions, deletions []ui
 	return nil
 }
 
-func (m *Memtable) newGeoPointsReader() geopoints.InnerReader {
+func (m *Memtable) geoPointsMemtable() *geopoints.Memtable {
 	return m.geoPoints
 }
 

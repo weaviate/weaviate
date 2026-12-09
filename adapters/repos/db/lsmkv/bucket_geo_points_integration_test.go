@@ -328,8 +328,8 @@ func mustGeoReader(t *testing.T, seg Segment) *geopoints.SegmentReader {
 }
 
 // TestGeoPointsBucketDuplicateAddStaysRemoved pins that a doc ID stored in two
-// segments, as a replayed write-ahead log leaves it, stays removed while the
-// two newest segments are compacted and again once the oldest joins them.
+// segments stays removed while the two newest segments are compacted and again
+// once the oldest joins them.
 func TestGeoPointsBucketDuplicateAddStaysRemoved(t *testing.T) {
 	ctx := testCtx()
 	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,

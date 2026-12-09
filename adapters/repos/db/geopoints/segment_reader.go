@@ -23,16 +23,6 @@ import (
 	"github.com/weaviate/sroar"
 )
 
-// InnerReader answers a circle query from one layer of a bucket, a memtable or
-// a segment. The bucket collects the matches of every layer first, then has
-// every layer remove its deletions from the result, so layer order is
-// irrelevant.
-type InnerReader interface {
-	WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error
-	// RemoveDeleted removes from out the doc IDs this layer deletes.
-	RemoveDeleted(out *sroar.Bitmap) error
-}
-
 // source reads a byte range of a segment body: a slice of the mapping, or a
 // copy with pread.
 type source interface {
@@ -224,12 +214,14 @@ func (r *SegmentReader) PointCount() uint64 {
 	return r.hdr.pointCount
 }
 
-// Deletions are the doc IDs this segment deletes from older ones. The bitmap is
-// shared by every caller and may alias the mapping, so it is read-only.
+// Deletions are the doc IDs this segment removes, which hides them in every
+// layer. The bitmap is shared by every caller and may alias the mapping, so it
+// is read-only.
 func (r *SegmentReader) Deletions() (*sroar.Bitmap, error) {
 	return r.deletions, nil
 }
 
+// RemoveDeleted removes this segment's deletions from out.
 func (r *SegmentReader) RemoveDeleted(out *sroar.Bitmap) error {
 	if out.IsEmpty() {
 		return nil
@@ -238,6 +230,7 @@ func (r *SegmentReader) RemoveDeleted(out *sroar.Bitmap) error {
 	return nil
 }
 
+// WithinRange adds the points of this segment within c to out.
 func (r *SegmentReader) WithinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
 	if len(r.nodes) == 0 {
 		return nil

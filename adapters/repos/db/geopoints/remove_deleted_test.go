@@ -13,6 +13,7 @@ package geopoints
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,51 +22,68 @@ import (
 )
 
 func TestRemoveDeleted(t *testing.T) {
-	segment := func(removes ...uint64) InnerReader {
-		return delSeg(t, nil, removes...)
+	// hide returns what remains of in once a layer with the removals hides them
+	segment := func(pread bool) func(t *testing.T, removes, in []uint64) []uint64 {
+		return func(t *testing.T, removes, in []uint64) []uint64 {
+			var del []byte
+			if len(removes) > 0 {
+				bm := sroar.NewBitmap()
+				bm.SetMany(removes)
+				del = bm.ToBuffer()
+			}
+			raw := Build([]Point{{DocID: 100, Lat: delLat, Lon: delLon}}, del)
+			var reader *SegmentReader
+			var err error
+			if pread {
+				reader, err = NewSegmentReaderPread(bytes.NewReader(raw), 0, int64(len(raw)))
+			} else {
+				reader, err = NewSegmentReader(raw)
+			}
+			require.NoError(t, err)
+			out := sroar.NewBitmap()
+			out.SetMany(in)
+			require.NoError(t, reader.RemoveDeleted(out))
+			return out.ToArray()
+		}
 	}
-	memtable := func(removes ...uint64) InnerReader {
+	memtable := func(t *testing.T, removes, in []uint64) []uint64 {
 		m := NewMemtable()
+		for _, id := range in {
+			m.Add(id, delLat, delLon)
+		}
 		for _, id := range removes {
 			m.Remove(id)
 		}
-		return m
-	}
-	// a memtable that holds points but no removal
-	memtableWithPoints := func() InnerReader {
-		m := NewMemtable()
-		m.Add(1, delLat, delLon)
-		return m
+		c, err := NewCircle(delLat, delLon, 1_000)
+		require.NoError(t, err)
+		out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+		require.NoError(t, err)
+		return out.ToArray()
 	}
 
 	kinds := []struct {
-		name   string
-		layer  func(removes ...uint64) InnerReader
-		points func() InnerReader
+		name string
+		hide func(t *testing.T, removes, in []uint64) []uint64
 	}{
-		{"segment", segment, func() InnerReader { return delSeg(t, []uint64{1}) }},
-		{"memtable", memtable, memtableWithPoints},
+		{"mapped segment", segment(false)},
+		{"pread segment", segment(true)},
+		{"memtable", memtable},
+	}
+	tests := []struct {
+		name        string
+		removes, in []uint64
+		want        []uint64
+	}{
+		{"removes the layer's deletions", []uint64{2, 4, 1 << 40}, []uint64{1, 2, 3, 4, 1 << 40}, []uint64{1, 3}},
+		{"deletions that match nothing", []uint64{9}, []uint64{1, 2}, []uint64{1, 2}},
+		{"no deletions", nil, []uint64{1, 2}, []uint64{1, 2}},
+		{"empty result", []uint64{1, 2}, nil, nil},
 	}
 	for _, kind := range kinds {
 		t.Run(kind.name, func(t *testing.T) {
-			tests := []struct {
-				name  string
-				layer InnerReader
-				in    []uint64
-				want  []uint64
-			}{
-				{"removes the layer's deletions", kind.layer(2, 4, 1<<40), []uint64{1, 2, 3, 4, 1 << 40}, []uint64{1, 3}},
-				{"deletions that match nothing", kind.layer(9), []uint64{1, 2}, []uint64{1, 2}},
-				{"no deletions", kind.points(), []uint64{1, 2}, []uint64{1, 2}},
-				{"empty layer", kind.layer(), []uint64{1, 2}, []uint64{1, 2}},
-				{"empty result", kind.layer(1, 2), nil, nil},
-			}
 			for _, tc := range tests {
 				t.Run(tc.name, func(t *testing.T) {
-					out := sroar.NewBitmap()
-					out.SetMany(tc.in)
-					require.NoError(t, tc.layer.RemoveDeleted(out))
-					got := out.ToArray()
+					got := kind.hide(t, tc.removes, tc.in)
 					if len(tc.want) == 0 {
 						assert.Empty(t, got)
 					} else {
@@ -75,17 +93,4 @@ func TestRemoveDeleted(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRemoveDeletedOnPreadSegment(t *testing.T) {
-	del := sroar.NewBitmap()
-	del.SetMany([]uint64{1, 5})
-	body := Build([]Point{{DocID: 2, Lat: delLat, Lon: delLon}}, del.ToBuffer())
-	reader, err := NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)))
-	require.NoError(t, err)
-
-	out := sroar.NewBitmap()
-	out.SetMany([]uint64{1, 2, 5})
-	require.NoError(t, reader.RemoveDeleted(out))
-	assert.Equal(t, []uint64{2}, out.ToArray())
 }

@@ -109,9 +109,8 @@ func MergeMemoryEstimate(left, right *SegmentReader) int64 {
 }
 
 // Merge computes the body of the segment replacing left and right. A point
-// deleted by either segment is dropped. Every deletion is carried unless left
-// is the oldest segment: the doc ID may be stored again in an older layer, and
-// a later add of it is stale.
+// deleted by either segment is dropped, and the deletions of both are carried
+// unless cleanupDeletions, where they are discarded.
 func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions bool) (*Body, error) {
 	leftDel, err := left.Deletions()
 	if err != nil {

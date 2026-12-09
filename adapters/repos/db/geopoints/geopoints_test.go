@@ -322,7 +322,7 @@ func TestWithinRangeHonoursContext(t *testing.T) {
 	for _, p := range points {
 		m.Add(p.DocID, p.Lat, p.Lon)
 	}
-	err = m.WithinRange(ctx, c, sroar.NewBitmap())
+	_, err = WithinRange(ctx, c, nil, []*Memtable{m})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -341,9 +341,10 @@ func TestMemtable(t *testing.T) {
 
 	c, _ := NewCircle(10, 10, 1_000)
 	out := sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c, out))
+	require.NoError(t, m.withinRange(context.Background(), c, out))
 	assert.Equal(t, []uint64{1, 2}, out.ToArray(), "matches include the removed point")
-	require.NoError(t, m.RemoveDeleted(out))
+	out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, out.ToArray())
 
 	reader, err := NewSegmentReader(m.Body().Bytes())
@@ -362,9 +363,8 @@ func TestMemtable(t *testing.T) {
 	assert.Equal(t, 4*16+2*8, m.Size())
 
 	c99, _ := NewCircle(1, 1, 1_000)
-	out = sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c99, out))
-	require.NoError(t, m.RemoveDeleted(out))
+	out, err = WithinRange(context.Background(), c99, nil, []*Memtable{m})
+	require.NoError(t, err)
 	assert.True(t, out.IsEmpty(), "the bucket's subtraction hides the late add")
 
 	reader, err = NewSegmentReader(m.Body().Bytes())
@@ -1097,8 +1097,8 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 
 			for q := 0; q < 300; q++ {
 				c := randomCircle(r, points)
-				out := sroar.NewBitmap()
-				require.NoError(t, m.WithinRange(context.Background(), c, out))
+				out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+				require.NoError(t, err)
 				assert.Equal(t, bruteForce(points, c), out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
 			}
 
@@ -1131,8 +1131,8 @@ func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
 		p := points[r.Intn(len(points))]
 		c, err := NewCircle(p.Lat, p.Lon, 100)
 		require.NoError(t, err)
-		out := sroar.NewBitmap()
-		require.NoError(t, m.WithinRange(context.Background(), c, out))
+		out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+		require.NoError(t, err)
 		assert.Equal(t, bruteForce(points, c), out.ToArray())
 		// the circle counts its point checks until it builds its row table
 		assert.Nil(t, c.rows, "a 100 m query checked %d or more of %d points", rowBuildAfter, len(points))
@@ -1166,7 +1166,7 @@ func BenchmarkMemtableWithinRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				c := centers[i%len(centers)]
 				circle, _ := NewCircle(c[0], c[1], radius)
-				if err := m.WithinRange(context.Background(), circle, sroar.NewBitmap()); err != nil {
+				if _, err := WithinRange(context.Background(), circle, nil, []*Memtable{m}); err != nil {
 					b.Fatal(err)
 				}
 			}

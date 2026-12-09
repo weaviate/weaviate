@@ -15,6 +15,7 @@ package lsmkv
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"testing"
 
@@ -78,6 +79,39 @@ func TestGeoPointsReaderOpenFailureIsNotCached(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, compacted)
 	f.check(t, b, 20)
+}
+
+// TestGeoPointsReadFailureNamesTheSegment pins that a read that fails after
+// the segment's reader opened names the segment's path.
+func TestGeoPointsReadFailureNamesTheSegment(t *testing.T) {
+	ctx := testCtx()
+	b := openGeoBucket(t, t.TempDir(), true)
+	defer b.Shutdown(ctx)
+
+	f := newGeoFixture(7)
+	f.add(t, b, 1500)
+	require.NoError(t, b.FlushAndSwitch())
+	f.add(t, b, 300)
+	require.NoError(t, b.FlushAndSwitch())
+	require.Len(t, b.disk.segments, 2)
+
+	_, err := b.GeoPointsWithinRange(ctx, 0, 0, geoWorld)
+	require.NoError(t, err)
+
+	seg := b.disk.segments[0]
+	path := seg.getPath()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Greater(t, len(raw), 8192)
+
+	body := geoBodyStart(t, seg)
+	nodeCount := binary.LittleEndian.Uint32(raw[body+4:])
+	raw[body+32+int64(nodeCount)*32+8] = 9
+	require.NoError(t, os.WriteFile(path, raw, 0o666))
+
+	_, err = b.GeoPointsWithinRange(ctx, 0, 0, geoWorld)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), path)
 }
 
 // TestGeoPointsCorruptSegment pins that a segment whose body cannot be opened
