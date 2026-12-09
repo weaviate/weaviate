@@ -169,7 +169,8 @@ func (p *Persistent) ingesting() bool {
 
 // Settle does whatever maintenance is due now and returns once nothing is:
 // for whoever needs the index to stay as it is for a while, which what runs in
-// the background does not promise. It runs in the goroutine of the caller, one
+// the background does not promise. It returns with the index flushed, whatever
+// the workers skipped for their pace. It runs in the goroutine of the caller, one
 // pass at a time with the one of the index. Whatever the index is given next
 // may make more work due.
 func (p *Persistent) Settle(ctx context.Context) error {
@@ -179,7 +180,7 @@ func (p *Persistent) Settle(ctx context.Context) error {
 			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
 		p.mu.RUnlock()
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() && !p.farOn() {
-			return nil
+			return p.Flush()
 		}
 		if err := p.maintain(ctx, true); err != nil {
 			return err
