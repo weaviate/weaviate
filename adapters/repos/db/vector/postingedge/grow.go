@@ -178,7 +178,8 @@ type growMeta struct {
 	// RowVersions, with RowsWithMembers, has every write of the row of edges
 	// of a posting under a key of its own (rowKey): no tombstone is written,
 	// and the store drops the keys of the versions before the current one
-	// (skipKey).
+	// (skipKey). The open refuses a file of versions that disagrees with the
+	// store (checkRowVersions); a machine death is not covered.
 	RowVersions bool `json:"rowVersions,omitempty"`
 	// VectorGen, when positive, tells that the exact vectors have slots: the
 	// vector of a doc id is wherever the table of slots says, and not at the

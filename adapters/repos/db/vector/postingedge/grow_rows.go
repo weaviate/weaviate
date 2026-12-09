@@ -521,26 +521,52 @@ func (g *growIndex) keepRowVersion(p, ver uint32) {
 }
 
 // openRowVersions reads the versions of the rows of edges and opens their
-// file to be written (growMeta.RowVersions). Of the postings past the end of
-// the file none has a row. The journal was read again into the file.
+// file to be written (growMeta.RowVersions). The journal was read again into
+// the file and the store, and the retired postings are known. The store drops
+// no version on the word of the file before the file agrees with it.
 func (g *growIndex) openRowVersions() error {
-	g.rowVer = make([]uint32, g.meta.Postings)
 	if !g.meta.RowVersions {
+		g.rowVer = make([]uint32, g.meta.Postings)
 		return nil
 	}
 	path := filepath.Join(g.dir, growRowVersionsFile)
-	raw, err := os.ReadFile(path)
+	vers, err := readArray(path, 4, g.meta.Postings, binary.LittleEndian.Uint32)
 	if err != nil {
 		return errors.Wrap(err, "read the versions of the rows of edges")
 	}
-	for p := range min(len(raw)/4, len(g.rowVer)) {
-		g.rowVer[p] = binary.LittleEndian.Uint32(raw[4*p:])
+	g.rowVer = vers
+	if err := g.checkRowVersions(); err != nil {
+		return err
 	}
 	g.retiredMu.Lock()
 	g.rowKept = slices.Clone(g.rowVer)
 	g.retiredMu.Unlock()
 	g.rowVers, err = os.OpenFile(path, os.O_RDWR, 0o644)
 	return errors.Wrap(err, "open the versions of the rows of edges")
+}
+
+// checkRowVersions checks that, of every posting that is not retired, the
+// newest version of its row of edges in the store is the one rowVer names. One
+// cursor seeks the versions of each posting in turn: the key-only cursor of a
+// Set bucket yields no key.
+func (g *growIndex) checkRowVersions() error {
+	cursor := g.postings.SetCursor()
+	defer cursor.Close()
+	for p, ver := range g.rowVer {
+		if g.retired[p] {
+			continue
+		}
+		held := uint32(0)
+		key, _ := cursor.Seek(rowKey(uint32(p), 1))
+		for ; len(key) == rowKeyBytes && binary.BigEndian.Uint32(key) == uint32(p) && key[4] == diskBlockEdges; key, _ = cursor.Next() {
+			held = binary.BigEndian.Uint32(key[diskKeyBytes:])
+		}
+		if held != ver {
+			return errors.Errorf("posting %d: %s names version %d of its row of edges, the newest the store holds is %d (0 for none)",
+				p, growRowVersionsFile, ver, held)
+		}
+	}
+	return nil
 }
 
 // edgesRowOf reads the row of edges of posting p, next to its members, from

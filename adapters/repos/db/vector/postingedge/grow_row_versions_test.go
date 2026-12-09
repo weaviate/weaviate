@@ -322,3 +322,93 @@ func TestGrowRowVersionsFormatGate(t *testing.T) {
 		})
 	}
 }
+
+// The open checks the file of versions against the store and refuses one that
+// disagrees, before the store can drop a version on its word.
+func TestGrowRowVersionsCheckedAtOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const total, base, dims = 310, 300, 32
+	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, rowVersionsFormat(true))
+	g := f.g
+	p := uint32(0)
+	first, err := g.getRow(p)
+	require.NoError(t, err)
+	// Version 1 in a segment of its own, and version 2 dropped by the flush
+	// that keeps 3: the store holds 1 and 3.
+	require.NoError(t, g.flushAll())
+	second, third := rewritten(first, 1), rewritten(first, 2)
+	require.NoError(t, g.step(func() error { return g.putRow(p, first, second) }))
+	require.NoError(t, g.step(func() error { return g.putRow(p, second, third) }))
+	require.NoError(t, g.sync())
+	require.NoError(t, g.flushAll())
+	for ver, held := range map[uint32]bool{1: true, 2: false, 3: true} {
+		values, err := g.postings.Bucket.SetRawList(rowKey(p, ver))
+		require.NoError(t, err)
+		require.Equal(t, held, len(values) > 0, "version %d", ver)
+	}
+
+	var replay string
+	g.journal.crash = func(at string, _ int) {
+		if at == "after its record" {
+			replay = f.copyNow(t)
+		}
+	}
+	other, err := g.getRow(1)
+	require.NoError(t, err)
+	require.NoError(t, g.step(func() error { return g.putRow(1, other, rewritten(other, 1)) }))
+	g.journal.crash = nil
+	require.NotEmpty(t, replay)
+	clean := f.copyNow(t)
+
+	setEntry := func(ver uint32) func(raw []byte) []byte {
+		return func(raw []byte) []byte {
+			binary.LittleEndian.PutUint32(raw[4*p:], ver)
+			return raw
+		}
+	}
+	tests := []struct {
+		name   string
+		dir    string
+		change func(raw []byte) []byte
+		err    string
+	}{
+		{name: "clean", dir: clean},
+		{name: "a journal to replay", dir: replay},
+		{name: "rewound", dir: clean, change: setEntry(2), err: "posting 0: rowver.u32 names version 2 of its row of edges, the newest the store holds is 3"},
+		{name: "rewound to a version the store still holds", dir: clean, change: setEntry(1), err: "names version 1 of its row of edges, the newest the store holds is 3"},
+		{name: "raised", dir: clean, change: setEntry(4), err: "names version 4 of its row of edges, the newest the store holds is 3"},
+		{name: "cut by one entry", dir: clean, err: "rowver.u32 holds", change: func(raw []byte) []byte {
+			return raw[:len(raw)-4]
+		}},
+		{name: "cut inside an entry", dir: clean, err: "rowver.u32 holds", change: func(raw []byte) []byte {
+			return raw[:len(raw)-1]
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.CopyFS(dir, os.DirFS(tt.dir)))
+			path := filepath.Join(dir, growRowVersionsFile)
+			good, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if tt.change != nil {
+				require.NoError(t, os.WriteFile(path, tt.change(slices.Clone(good)), 0o644))
+			}
+			c, err := openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				require.NoError(t, os.WriteFile(path, good, 0o644))
+				c, err = openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
+			}
+			require.NoError(t, err)
+			defer func() { require.NoError(t, c.release(ctx)) }()
+			_, err = c.compactAll()
+			require.NoError(t, err)
+			requireRowVersions(t, c, p, 3, third, true)
+			if tt.dir == replay {
+				requireRowVersions(t, c, 1, 2, rewritten(other, 1), true)
+			}
+		})
+	}
+}
