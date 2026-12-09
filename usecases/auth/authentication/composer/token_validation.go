@@ -19,6 +19,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 type TokenFunc func(token string, scopes []string) (*models.Principal, error)
@@ -28,9 +29,9 @@ type TokenFunc func(token string, scopes []string) (*models.Principal, error)
 // depending on which is configured. If both are configured, the scheme is
 // figured out at runtime.
 //
-// On namespace-enabled clusters every authenticated principal must be either
-// namespace-confined or a global operator; the returned function rejects any
-// principal that is neither (see assertClassified).
+// On namespace-enabled clusters the returned function rejects any authenticated
+// principal that is not exactly one of namespace-confined and global operator
+// (see assertClassified).
 func New(config config.Authentication, namespacesEnabled bool, logger logrus.FieldLogger,
 	apikey authValidator, oidc authValidator,
 ) TokenFunc {
@@ -69,18 +70,20 @@ func selectScheme(config config.Authentication,
 	}
 }
 
-// assertClassified rejects an authenticated principal that carries no namespace
-// and no global-operator flag on a namespace-enabled cluster. Such a principal
-// would otherwise be treated as a least-privilege caller with cluster-wide
-// reach; fail immediately instead.
+// assertClassified rejects an authenticated principal that fails
+// namespacing.IsClassified on a namespace-enabled cluster, because
+// ConfinedNamespace reads such a principal as unconfined.
 func assertClassified(principal *models.Principal, namespacesEnabled bool, logger logrus.FieldLogger) error {
 	if !namespacesEnabled || principal == nil {
 		return nil
 	}
-	if principal.Namespace == "" && !principal.IsGlobalOperator {
-		logger.WithField("user", principal.Username).
-			Warn("rejecting authenticated principal with neither a namespace nor global-operator classification on namespace-enabled cluster")
-		return openapi.New(401, "unauthorized: principal is neither namespace-confined nor a global operator")
+	if !namespacing.IsClassified(principal) {
+		logger.WithFields(logrus.Fields{
+			"user":            principal.Username,
+			"namespace":       principal.Namespace,
+			"global_operator": principal.IsGlobalOperator,
+		}).Warn("rejecting authenticated principal on namespace-enabled cluster: it must carry exactly one of a namespace and the global-operator flag")
+		return openapi.New(401, "unauthorized: principal must be exactly one of namespace-confined and global operator")
 	}
 	return nil
 }

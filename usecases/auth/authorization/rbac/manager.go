@@ -1146,6 +1146,13 @@ func (m *Manager) checkPermissions(principal *models.Principal, resource, verb s
 	m.restoreLock.RLock()
 	defer m.restoreLock.RUnlock()
 
+	// ConfinedNamespace returns "" for a principal failing namespacing.IsClassified.
+	// With that "", namespaceAwareMatcher would skip its operator-only deny and
+	// widen unqualified policy segments to every namespace.
+	if m.namespacesEnabled && !namespacing.IsClassified(principal) {
+		return false, nil
+	}
+
 	ns := namespacing.ConfinedNamespace(principal)
 
 	// first check group permissions
