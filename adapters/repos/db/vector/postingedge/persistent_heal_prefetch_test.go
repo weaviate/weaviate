@@ -656,3 +656,47 @@ func TestPersistentHealPrefetchHealsTheSame(t *testing.T) {
 		})
 	}
 }
+
+// A read with no lock held that asks for a version of a row the store has
+// dropped fails, and the failure stays in prefetch: the posting is "not
+// read", and the block reads it under the lock.
+func TestPersistentHealPrefetchOfADroppedRowVersionIsNotRead(t *testing.T) {
+	t.Parallel()
+	const base, arrivals = 900, 60
+	f := newVotesFixture(t, base+arrivals, base, healConfig{})
+	f.add(t, 0, base+arrivals)
+	p := f.index
+	g := p.g
+	ctx := persistentCtx()
+	p.mu.RLock()
+	b, err := g.heal.pickAny(ctx, nil)
+	p.mu.RUnlock()
+	require.NoError(t, err)
+	require.NotNil(t, b, "a block")
+
+	p.mu.RLock()
+	b.dropPlan()
+	for q := range uint32(len(g.retired)) {
+		if !g.retired[q] && g.rowVerOf(q) > 0 {
+			b.plan(q, healPreRow)
+			break
+		}
+	}
+	p.mu.RUnlock()
+	require.Equal(t, 1, b.preN, "a posting whose row was rewritten")
+	dropped := &b.pre[0]
+
+	// The version it asks for is one the store does not hold: the store
+	// drops the versions before the one the index keeps, and the read was
+	// planned before the index moved on.
+	dropped.ver += 1000
+	_, err = g.getRowFree(dropped.p, true, true, dropped.ver)
+	require.ErrorContains(t, err, "holds no row of edges")
+
+	b.prefetch(ctx)
+	assert.False(t, dropped.read, "the row of a dropped version is not read")
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	require.Nil(t, b.prefetched(dropped.p, healPreRow))
+	assert.EqualValues(t, 1, b.stats.PrefetchUnread)
+}
