@@ -34,6 +34,7 @@ import (
 	"github.com/KimMachineGun/automemlimit/memlimit"
 	armonmetrics "github.com/armon/go-metrics"
 	armonprometheus "github.com/armon/go-metrics/prometheus"
+	"github.com/dustin/go-humanize"
 	"github.com/getsentry/sentry-go"
 	openapierrors "github.com/go-openapi/errors"
 	"github.com/go-openapi/runtime"
@@ -1188,9 +1189,19 @@ func shardReindexActivityBuilder(ctx context.Context, source reindexGateSource, 
 }
 
 func configureBitmapBufPool(appState *state.State) (pool roaringset.BitmapBufPool, close func()) {
+	// debug.SetMemoryLimit(-1) reads the limit limitResources sets, so this must run after it.
+	memLimit := debug.SetMemoryLimit(-1)
+	budget, source, aboveMemLimit := config.QueryBitmapBufsIdleBudget(
+		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory, memLimit)
+	log := appState.Logger.WithFields(logrus.Fields{"budget": humanize.IBytes(uint64(budget)), "source": source})
+	if aboveMemLimit {
+		log.Warnf("bitmap buffer pool idle budget is above the soft memory limit of %s",
+			humanize.IBytes(uint64(memLimit)))
+	} else {
+		log.Info("bitmap buffer pool idle budget")
+	}
 	return roaringset.NewBitmapBufPoolDefault(appState.Logger, appState.Metrics,
-		appState.ServerConfig.Config.QueryBitmapBufsMaxBufSize,
-		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory)
+		appState.ServerConfig.Config.QueryBitmapBufsMaxBufSize, budget)
 }
 
 // initReindexAndDistributedTasks registers the reindex and drop-vector-index
