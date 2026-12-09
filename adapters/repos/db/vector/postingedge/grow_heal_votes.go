@@ -228,15 +228,20 @@ func (h *growHeal) votesHold(p uint32, hp *healPosting) bool {
 }
 
 // parked tells whether an open posting is not a seed now: its last block
-// waited for a posting that is still live and taken. The caller holds pickMu,
-// and the lock of the healing for reading.
+// waited for a posting that is still live and taken, whose release then
+// wakes the workers (freeAwaited), however often it was taken again. The
+// caller holds pickMu, and the lock of the healing for reading.
 func (h *growHeal) parked(hp *healPosting) bool {
 	if !hp.waits {
 		return false
 	}
 	g := h.g
 	q := hp.waitsFor
-	return int(q) < len(g.retired) && !g.retired[q] && h.taken(q)
+	if int(q) >= len(g.retired) || g.retired[q] || !h.taken(q) {
+		return false
+	}
+	h.await(q)
+	return true
 }
 
 // park has the seed of a block that waited for posting q wait for it
@@ -244,11 +249,17 @@ func (h *growHeal) parked(hp *healPosting) bool {
 // pickMu.
 func (h *growHeal) park(hp *healPosting, q uint32, stats *growHealStats) {
 	hp.waits, hp.waitsFor = true, q
+	h.await(q)
+	stats.VoteParks++
+}
+
+// await has the release of posting q wake the workers. The caller holds
+// pickMu.
+func (h *growHeal) await(q uint32) {
 	if h.awaited == nil {
 		h.awaited = make(map[uint32]struct{})
 	}
 	h.awaited[q] = struct{}{}
-	stats.VoteParks++
 }
 
 // freeAwaited forgets, of the given postings, those a seed waits for that are

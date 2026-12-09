@@ -303,6 +303,43 @@ func TestPersistentHealParkedSeedWakesTheWorkersOnItsRelease(t *testing.T) {
 			require.EqualValues(t, 1, f.wakes.Load(), "nobody waits for %d any more", q)
 		})
 	}
+
+	// Two seeds wait for one posting. Once it is let go, another seed is
+	// picked and its block takes it again: its next release wakes the
+	// workers for the seed.
+	t.Run("two seeds, the posting taken again by one of them", func(t *testing.T) {
+		t.Parallel()
+		f := newParkFixture(t, 8, nil)
+		seed, q := f.parkSeed(t)
+		other := uint32(math.MaxUint32)
+		f.picking(func(h *growHeal) {
+			for p, hp := range h.postings {
+				if p != seed && p != q && hp.recent > 0 && hp.voted == nil {
+					other = p
+					break
+				}
+			}
+			require.NotEqual(t, uint32(math.MaxUint32), other, "an open posting with no votes yet")
+			delete(h.busy, other)
+			h.park(h.postings[other], q, &growHealStats{})
+		})
+		require.Nil(t, f.pickVotes(t), "both wait for %d", q)
+
+		f.release(q)
+		require.EqualValues(t, 1, f.wakes.Load())
+		// The seed's last votes foresee that its block waits: another is
+		// picked, the other or q, and its block takes q.
+		b := f.pickVotes(t)
+		require.NotNil(t, b)
+		require.NotEqual(t, seed, b.posts[0])
+		f.take(q)
+		require.Nil(t, f.pickVotes(t), "the seed waits for %d again", q)
+
+		f.release(q)
+		require.EqualValues(t, 2, f.wakes.Load(), "the seed waits for %d", q)
+		f.index.g.heal.done(b)
+		f.picking(func(h *growHeal) { require.False(t, h.parked(h.postings[seed])) })
+	})
 }
 
 // A seed whose block waited plans its next one with the votes it counted,
