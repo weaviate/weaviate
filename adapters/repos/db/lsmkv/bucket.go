@@ -221,7 +221,7 @@ type Bucket struct {
 
 	// optional segment size limit. If set, a compaction will skip segments that
 	// sum to more than the specified value.
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	// optional segments cleanup interval. If set, segments will be cleaned of
 	// redundant obsolete data, that was deleted or updated in newer segments

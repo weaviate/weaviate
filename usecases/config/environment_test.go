@@ -2233,6 +2233,35 @@ func TestEnvironmentPersistenceMinMMapSize(t *testing.T) {
 	}
 }
 
+func TestEnvironmentPersistenceLSMMaxSegmentSize(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   []string
+		want    configRuntime.ByteSize
+		wantErr bool
+	}{
+		{"with unit", []string{"5GiB"}, 5 << 30, false},
+		{"zero means no limit", []string{"0"}, 0, false},
+		{"not given", []string{}, math.MaxInt64, false},
+		{"unknown unit", []string{"10XB"}, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", tt.value[0])
+			}
+			conf := Config{}
+			err := FromEnv(&conf)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "PERSISTENCE_LSM_MAX_SEGMENT_SIZE")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, conf.Persistence.LSMMaxSegmentSize.Get())
+		})
+	}
+}
+
 func TestEnvironmentPersistenceMaxReuseWalSize(t *testing.T) {
 	factors := []struct {
 		name        string

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/entities/cron"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 func ValidateFloatGreaterThan0(val float64) error {
@@ -44,6 +45,13 @@ func ValidateIntGreaterThanEqual0(val int) error {
 		return nil
 	}
 	return fmt.Errorf("int greater than equal 0 expected, got %v", val)
+}
+
+func ValidateByteSizeGreaterThanEqual0(val configRuntime.ByteSize) error {
+	if val >= 0 {
+		return nil
+	}
+	return fmt.Errorf("byte size greater than equal 0 expected, got %d", int64(val))
 }
 
 func ValidateDurationGreaterThan0(val time.Duration) error {

@@ -98,7 +98,7 @@ type SegmentGroup struct {
 	keepLevelCompaction      bool // see bucket for more details
 
 	allocChecker   memwatch.AllocChecker
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
@@ -148,7 +148,7 @@ type sgConfig struct {
 	calcCountNetAdditions        bool
 	forceCompaction              bool
 	keepLevelCompaction          bool
-	maxSegmentSize               int64
+	maxSegmentSize               *configRuntime.DynamicValue[configRuntime.ByteSize]
 	cleanupInterval              time.Duration
 	enableChecksumValidation     bool
 	keepSegmentsInMemory         bool

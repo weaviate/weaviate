@@ -297,6 +297,46 @@ func TestBackupMaxIndividualFilesRuntimeOverride(t *testing.T) {
 	})
 }
 
+// An invalid lsm_max_segment_size leaves the last valid limit in place, and removing the key restores the value FromEnv set.
+func TestLSMMaxSegmentSizeRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", "5GiB")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	require.Error(t, conf.Persistence.LSMMaxSegmentSize.SetValue(-1), "the validator also guards values set at runtime")
+
+	reg := BuildRegisteredRuntimeConfig(&conf)
+	require.Same(t, conf.Persistence.LSMMaxSegmentSize, reg.LSMMaxSegmentSize)
+	parse := NewRuntimeConfigParser(log)
+
+	steps := []struct {
+		name           string
+		yaml           string
+		wantSkipped    bool
+		wantSize       runtime.ByteSize
+		wantAutoschema bool
+	}{
+		{"set", "lsm_max_segment_size: 10GiB\nautoschema_enabled: true", false, 10 << 30, true},
+		{"unknown unit", "lsm_max_segment_size: 10XB\nautoschema_enabled: false", true, 10 << 30, false},
+		{"negative", "lsm_max_segment_size: -1\nautoschema_enabled: true", true, 10 << 30, true},
+		{"zero means unlimited", "lsm_max_segment_size: 0\nautoschema_enabled: true", false, 0, true},
+		{"key removed restores the env value", "autoschema_enabled: true", false, 5 << 30, true},
+	}
+	for _, step := range steps {
+		skipped := map[string]struct{}{}
+		parsed, err := parse([]byte(step.yaml), skipped)
+		require.NoError(t, err, step.name)
+		require.NoError(t, UpdateRuntimeConfig(log, reg, parsed, skipped, nil), step.name)
+
+		_, gotSkipped := skipped["lsm_max_segment_size"]
+		assert.Equal(t, step.wantSkipped, gotSkipped, step.name)
+		assert.Equal(t, step.wantSize, conf.Persistence.LSMMaxSegmentSize.Get(), step.name)
+		assert.Equal(t, step.wantAutoschema, conf.AutoSchema.Enabled.Get(), step.name)
+	}
+}
+
 func TestRuntimeConfigQueryAdmissionControlDisabled(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)
@@ -975,8 +1015,7 @@ maximum_allowed_collections_count: 13`)
 		assert.True(t, autoSchema.Get(), "one refused field must not hold back the rest of the push")
 	})
 
-	// No WeaviateRuntimeConfig field has these types yet, so drive updateRuntimeConfig over a local struct.
-	t.Run("int64 and ByteSize values are set and reset", func(t *testing.T) {
+	t.Run("ByteSize values are set and reset", func(t *testing.T) {
 		type sizes struct {
 			Size *runtime.DynamicValue[runtime.ByteSize] `yaml:"size"`
 		}
