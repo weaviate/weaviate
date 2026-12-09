@@ -769,7 +769,7 @@ type healPosting struct {
 	oldest int64
 	// voted has the postings its recent vectors voted for the last time it
 	// planned a block as a seed, the most voted first (grow_heal_votes.go),
-	// and votedAt the change it had then.
+	// and votedAt the change it had when they started to be counted.
 	voted   []healVote
 	votedAt uint64
 	// votedSeq is the count of the writes of the index when those votes

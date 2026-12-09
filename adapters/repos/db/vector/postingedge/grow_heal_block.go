@@ -2016,14 +2016,11 @@ func (h *growHeal) done(b *healBlock) {
 	for _, p := range b.posts {
 		delete(h.busy, p)
 	}
-	freed := h.freeAwaited(b.posts)
+	h.freeAwaited(b.posts)
 	if b.hasOwn {
 		h.line = append(h.line, b.own)
 	}
 	h.pickMu.Unlock()
-	if freed {
-		h.wakeWorkers()
-	}
 	// What it read with no lock held and did not come to use.
 	b.dropPlan()
 	if b.requeuedOnly {

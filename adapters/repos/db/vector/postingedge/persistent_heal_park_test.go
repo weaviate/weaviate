@@ -245,17 +245,28 @@ func TestPersistentHealParkedSeedWakesTheWorkersOnItsRelease(t *testing.T) {
 		// hold has the posting the seed waits for held as the case holds it,
 		// and release lets it go.
 		hold    func(f *parkFixture, q uint32)
-		release func(f *parkFixture, q uint32)
+		release func(t *testing.T, f *parkFixture, q uint32)
 	}{
 		{
 			name:    "in a block in flight",
 			hold:    func(*parkFixture, uint32) {},
-			release: func(f *parkFixture, q uint32) { f.release(q) },
+			release: func(_ *testing.T, f *parkFixture, q uint32) { f.release(q) },
 		},
 		{
 			name: "held for a completion that is found again",
 			hold: func(f *parkFixture, q uint32) { reserve(f, q, nil) },
-			release: func(f *parkFixture, q uint32) {
+			release: func(_ *testing.T, f *parkFixture, q uint32) {
+				f.index.g.heal.requeueCompletion(&healCompletion{posts: []uint32{q}, reserving: true}, false)
+			},
+		},
+		{
+			name: "in a block in flight and held for a completion",
+			hold: func(f *parkFixture, q uint32) {
+				f.picking(func(h *growHeal) { h.reserved = map[uint32]int32{q: 1} })
+			},
+			release: func(t *testing.T, f *parkFixture, q uint32) {
+				f.release(q)
+				require.Zero(t, f.wakes.Load(), "%d is still held for the completion", q)
 				f.index.g.heal.requeueCompletion(&healCompletion{posts: []uint32{q}, reserving: true}, false)
 			},
 		},
@@ -267,7 +278,7 @@ func TestPersistentHealParkedSeedWakesTheWorkersOnItsRelease(t *testing.T) {
 					posts: []uint32{q}, reserving: true,
 				})
 			},
-			release: func(f *parkFixture, q uint32) {
+			release: func(_ *testing.T, f *parkFixture, q uint32) {
 				f.index.mu.Lock()
 				defer f.index.mu.Unlock()
 				f.index.g.heal.forgetCompleting(gone)
@@ -293,7 +304,7 @@ func TestPersistentHealParkedSeedWakesTheWorkersOnItsRelease(t *testing.T) {
 			f.release(other)
 			require.Zero(t, f.wakes.Load(), "nobody waits for %d", other)
 
-			tt.release(f, q)
+			tt.release(t, f, q)
 			require.EqualValues(t, 1, f.wakes.Load(), "the seed waits for %d", q)
 			f.picking(func(h *growHeal) {
 				require.Empty(t, h.awaited)
@@ -388,8 +399,7 @@ func TestPersistentHealSeedThatWaitedKeepsItsVotes(t *testing.T) {
 }
 
 // The votes a seed counted are counted again when the seed changed since
-// the count started, when a list of edges of it was written since, or when
-// the block made of them did not wait.
+// the count started, or when a list of edges of it was written since.
 func TestPersistentHealSeedCountsItsVotesAgain(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -440,12 +450,6 @@ func TestPersistentHealSeedCountsItsVotesAgain(t *testing.T) {
 				defer f.index.mu.Unlock()
 				g := f.index.g
 				g.listSeq[seed] = atomic.AddUint64(&g.seq, 1)
-			},
-		},
-		{
-			name: "the block made of them did not wait",
-			change: func(f *parkFixture, seed uint32) {
-				f.picking(func(h *growHeal) { h.postings[seed].votesReusable = false })
 			},
 		},
 	}
@@ -643,41 +647,49 @@ func TestPersistentHealVotesAreOfThePickAcrossTries(t *testing.T) {
 	f.picking(func(h *growHeal) { require.False(t, h.votesHold(seed, h.postings[seed])) })
 }
 
-// The mark of a seed that waits, and the votes it keeps, are of the posting
-// as it is: the half of a split one and a posting closed and opened again
-// have neither.
-func TestPersistentHealParkMarkIsNotInherited(t *testing.T) {
+// A split ends a park. The halves of a parked seed are not parked and count
+// their votes afresh, and a seed whose posting is split is a seed again,
+// though that posting is still in a block in flight.
+func TestPersistentHealSplitEndsThePark(t *testing.T) {
 	t.Parallel()
-	f := newParkFixture(t, 8, nil)
-	seed, q := f.parkSeed(t)
-	p := f.index
-	h := p.g.heal
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	parent := h.postings[seed]
-	require.True(t, parent.waits)
-	require.True(t, parent.votesReusable)
-
-	var members []uint64
-	for docID := range h.state {
-		if h.state[docID]&healRecentBit != 0 && p.g.st.side.postingOf[docID] == seed {
-			members = append(members, uint64(docID))
-		}
+	tests := []struct {
+		name      string
+		splitSeed bool
+	}{
+		{name: "the seed is split", splitSeed: true},
+		{name: "the posting it waits for is split"},
 	}
-	require.NotEmpty(t, members)
-	parent.crossedAt = map[uint32]uint64{q: math.MaxUint64}
-	half := &healPosting{}
-	h.inherit(half, parent, members)
-	require.Equal(t, []uint32{q}, half.crossed, "the half takes what its parent crossed")
-	require.False(t, half.waits)
-	require.False(t, half.votesReusable)
-	require.Nil(t, half.voted)
-
-	delete(h.postings, seed)
-	reopened := h.open(seed)
-	require.False(t, reopened.waits)
-	require.False(t, reopened.votesReusable)
-	require.False(t, h.parked(reopened))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newParkFixture(t, 8, nil)
+			// Every posting but the seed is taken, the one it waits for too.
+			seed, q := f.parkSeed(t)
+			split := q
+			if tt.splitSeed {
+				split = seed
+			}
+			var first uint32
+			func() {
+				p := f.index
+				p.writeMu.Lock()
+				defer p.writeMu.Unlock()
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				first = splitNow(t, f.persistentFixture, split)
+			}()
+			if !tt.splitSeed {
+				f.take(first, first+1)
+				require.Equal(t, seed, f.best(t))
+				return
+			}
+			best := f.best(t)
+			require.Contains(t, []uint32{first, first + 1}, best, "a half is the seed")
+			before := f.stats(t)
+			f.step(t)
+			after := f.stats(t)
+			require.Equal(t, before.VoteRecounts+1, after.VoteRecounts, "its votes are counted")
+			require.Equal(t, before.VoteKept, after.VoteKept)
+		})
+	}
 }

@@ -184,7 +184,7 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 		}
 		if !h.cfg.loose && hp.voted != nil {
 			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
-			if h.anyTaken(predicted) {
+			if _, taken := h.firstTaken(predicted); taken {
 				waiting = append(waiting, seed)
 				continue
 			}
@@ -263,25 +263,18 @@ func (h *growHeal) await(q uint32) {
 }
 
 // freeAwaited forgets, of the given postings, those a seed waits for that are
-// not taken any more, and tells whether there was one: the workers are woken
-// (wakeWorkers) once pickMu is let go. The caller holds pickMu.
-func (h *growHeal) freeAwaited(posts []uint32) (freed bool) {
-	if len(h.awaited) == 0 {
-		return false
-	}
+// not taken any more, and wakes the workers if there was one. The caller holds
+// pickMu.
+func (h *growHeal) freeAwaited(posts []uint32) {
+	freed := false
 	for _, p := range posts {
 		if _, awaited := h.awaited[p]; awaited && !h.taken(p) {
 			delete(h.awaited, p)
 			freed = true
 		}
 	}
-	return freed
-}
-
-// wakeWorkers tells whoever runs the workers that there may be a block to
-// cross. It never waits.
-func (h *growHeal) wakeWorkers() {
-	if h.wake != nil {
+	if freed && h.wake != nil {
+		// It never waits, and takes no lock.
 		h.wake()
 	}
 }
@@ -617,35 +610,22 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		}
 		hp.voted, hp.votedAt, hp.votedSeq = votes, b.voteChange, b.seq
 	}
-	wait := func(q uint32, found bool) {
-		hp.votesReusable, b.waited = true, true
-		if found {
-			h.park(hp, q, &b.stats)
-		}
-	}
-
 	var picks []uint32
 	if len(hp.crossed) < h.cfg.maxPairs {
 		picks = healPickVoted(votes, k, h.votedSkip(seed, hp, h.cfg.loose), nil)
 		if len(picks) < k {
-			more, taken, err := h.nextOfAsking(ctx, seed, hp, k-len(picks), picks, &b.stats, ask)
+			// One of them that is taken is found with the others below.
+			more, _, err := h.nextOfAsking(ctx, seed, hp, k-len(picks), picks, &b.stats, ask)
 			if err != nil {
 				return nil, err
-			}
-			if taken {
-				q, found := h.firstTaken(picks)
-				if !found {
-					q, found = h.firstTaken(more)
-				}
-				wait(q, found)
-				return nil, nil
 			}
 			picks = append(picks, more...)
 		}
 	}
 	if !h.cfg.loose {
 		if q, taken := h.firstTaken(picks); taken {
-			wait(q, true)
+			hp.votesReusable, b.waited = true, true
+			h.park(hp, q, &b.stats)
 			return nil, nil
 		}
 	}
