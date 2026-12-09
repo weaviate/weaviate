@@ -130,8 +130,9 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 		withCORS := cors.New(appState.ServerConfig.Config.CORS.Options())
 		handler = withCORS.Handler(handler)
 
-		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
+		handler = rejectSimplePOST(handler)
 		handler = internal.VerifyHost(handler, appState)
+		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = addLiveAndReadyness(appState, handler)
 		handler = addHandleRoot(handler)
 		handler = makeAddLogging(appState.Logger)(handler)
@@ -414,4 +415,29 @@ func whitelist(path string, whitelist map[string]struct{}) bool {
 		return true
 	}
 	return false
+}
+
+// [Simple] requests are not preflighted by browsers and may bypass CORS checks.
+// Weaviate's REST endpoints are all JSON over HTTP, so clients running in the
+// browser is expected to set Content-Type: application/json on POST requests.
+// This prevents the request from being treated as a "simple request".
+//
+// [Simple]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS#simple_requests
+func rejectSimplePOST(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodOptions:
+			if r.Header.Get("Access-Control-Request-Method") == http.MethodPost {
+				w.Header().Add("Accept-Post", "application/json")
+			}
+		case http.MethodPost:
+			browser := r.Header.Get("Origin") != ""
+			if browser && r.Header.Get("Content-Type") != "application/json" {
+				w.Header().Set("Accept-Post", "application/json")
+				http.Error(w, "POST requests must set Content-Type to application/json", http.StatusUnsupportedMediaType)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

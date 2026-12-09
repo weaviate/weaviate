@@ -366,3 +366,63 @@ func consistencyLevelRequestsTotal(t *testing.T) float64 {
 	}
 	return total
 }
+
+func TestRejectSimplePOST(t *testing.T) {
+	h := rejectSimplePOST(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+
+	t.Run("OPTIONS for POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodOptions, "http://example.com", nil)
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+		require.Equal(t, resp.Header().Get("Accept-Post"), "application/json", "Accept-Post response header")
+	})
+
+	t.Run("simple POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "text/plain")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusUnsupportedMediaType, resp.Code, "status code")
+		require.Equal(t, resp.Header().Get("Accept-Post"), "application/json", "Accept-Post response header")
+	})
+
+	t.Run("POST not browser", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Content-Type", "text/plain")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("POST with JSON body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("GET request", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+}
