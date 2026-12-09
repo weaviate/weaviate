@@ -240,8 +240,9 @@ const (
 	// healFlushOther is a Flush of whoever uses the index, or of the
 	// settling of the index.
 	healFlushOther healFlushSource = iota
-	// healFlushWorkers is a worker of the healing, every healFlushEvery
-	// blocks and when it finds nothing left to cross (healAll).
+	// healFlushWorkers is a worker of the healing, at the end of a run of
+	// blocks, every healFlushEvery blocks and when it wakes with nothing to
+	// cross, once a pace at most (flushByWorker).
 	healFlushWorkers
 	// healFlushCallers is a caller that crossed blocks itself while it
 	// waited for the brake, every healFlushEvery blocks.
