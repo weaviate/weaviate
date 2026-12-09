@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"testing"
 	"time"
@@ -972,6 +973,37 @@ maximum_allowed_collections_count: 13`)
 		assert.Len(t, atLevel(logrus.InfoLevel), 1,
 			"the accepted field still reports its change")
 		assert.True(t, autoSchema.Get(), "one refused field must not hold back the rest of the push")
+	})
+
+	// No WeaviateRuntimeConfig field has these types yet, so drive updateRuntimeConfig over a local struct.
+	t.Run("int64 and ByteSize values are set and reset", func(t *testing.T) {
+		type sizes struct {
+			Size *runtime.DynamicValue[runtime.ByteSize] `yaml:"size"`
+		}
+		source := sizes{Size: runtime.NewDynamicValue(runtime.ByteSize(1 << 30))}
+
+		calls := 0
+		hooks := map[string]func() error{
+			"Size": func() error { calls++; return nil },
+		}
+
+		steps := []struct {
+			name      string
+			yaml      string
+			wantSize  runtime.ByteSize
+			wantCalls int
+		}{
+			{"set", "size: 10GiB", 10 << 30, 1},
+			{"unchanged", "size: 10GiB", 10 << 30, 1},
+			{"key removed", "", 1 << 30, 2},
+		}
+		for _, step := range steps {
+			var parsed sizes
+			require.NoError(t, yaml.Unmarshal([]byte(step.yaml), &parsed), step.name)
+			updateRuntimeConfig(log, reflect.ValueOf(source), reflect.ValueOf(parsed), nil, hooks)
+			assert.Equal(t, step.wantSize, source.Size.Get(), step.name)
+			assert.Equal(t, step.wantCalls, calls, step.name)
+		}
 	})
 }
 

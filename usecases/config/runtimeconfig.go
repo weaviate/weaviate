@@ -312,6 +312,16 @@ func updateRuntimeConfig(log logrus.FieldLogger, source, parsed reflect.Value, s
 				r.err = sv.SetValue(p.Get())
 			}
 			r.newV = sv.Get()
+		case *runtime.DynamicValue[runtime.ByteSize]:
+			r.oldV = sv.Get()
+			if pf.IsNil() {
+				// Means the config is removed
+				sv.Reset()
+			} else {
+				p := pi.(*runtime.DynamicValue[runtime.ByteSize])
+				r.err = sv.SetValue(p.Get())
+			}
+			r.newV = sv.Get()
 		case *runtime.DynamicValue[float64]:
 			r.oldV = sv.Get()
 			if pf.IsNil() {

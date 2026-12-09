@@ -299,6 +299,7 @@ func TestDynamicValue_String(t *testing.T) {
 	assert.Equal(t, "true", fmt.Sprintf("%v", zeroBool))
 	assert.Equal(t, s.String(), fmt.Sprintf("%v", zeroDur))
 	assert.Equal(t, "weaviate", fmt.Sprintf("%v", zeroString))
+	assert.Equal(t, "10 GiB (10737418240 B)", fmt.Sprintf("%v", NewDynamicValue(ByteSize(10<<30))))
 }
 
 func TestDynamicValue_Validation(t *testing.T) {
