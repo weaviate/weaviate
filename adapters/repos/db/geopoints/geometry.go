@@ -324,7 +324,7 @@ func (c *Circle) containsFast(lat, lon float32) bool {
 		}
 	}
 	row := (float64(lat) - t.minLat) * t.invRowHeight
-	if row < 0 || row >= rowCount {
+	if !(row >= 0 && row < rowCount) { // also NaN, which int() turns into a platform-dependent index
 		return c.Contains(lat, lon)
 	}
 	i := int(row)
@@ -333,6 +333,9 @@ func (c *Circle) containsFast(lat, lon float32) bool {
 	d := math.Abs(float64(lon - c.Lon))
 	if d > 180 {
 		d = 360 - d
+	}
+	if !(d >= 0) { // NaN, or more than a turn away: the table's offsets are within half a turn
+		return c.Contains(lat, lon)
 	}
 	if d <= t.inner[i] {
 		return true

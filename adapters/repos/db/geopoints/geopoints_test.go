@@ -978,6 +978,38 @@ func TestContainsFastMatchesContains(t *testing.T) {
 	require.Greater(t, decidedByTable, 100_000, "the table decided too few points to have been tested")
 }
 
+// A coordinate read from a damaged segment can be anything a float32 holds.
+func TestContainsFastOutsideTheRowTable(t *testing.T) {
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	tests := []struct {
+		name     string
+		lat, lon float32
+		want     bool
+	}{
+		{"NaN latitude", nan, 13.4, false},
+		{"NaN longitude", 52.5, nan, false},
+		{"both NaN", nan, nan, false},
+		{"+Inf latitude", inf, 13.4, false},
+		{"-Inf latitude", -inf, 13.4, false},
+		{"+Inf longitude", 52.5, inf, false},
+		{"-Inf longitude", 52.5, -inf, false},
+		{"a turn east of the centre", 52.5, 13.4 + 360, true},
+		{"a turn west of the centre", 52.5, 13.4 - 360, true},
+		{"a turn and 5 degrees east", 52.5, 13.4 + 365, false},
+		{"two turns and 5 degrees west", 52.5, 13.4 - 725, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewCircle(52.5, 13.4, 50_000)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, c.Contains(tc.lat, tc.lon), "Contains")
+			c.checks = rowBuildAfter
+			require.Equal(t, tc.want, c.containsFast(tc.lat, tc.lon), "containsFast")
+			require.NotNil(t, c.rows, "the check did not go through the row table")
+		})
+	}
+}
+
 // TestRejectsBoxIsSound pins that a box the row table rejects holds no point
 // Contains accepts.
 func TestRejectsBoxIsSound(t *testing.T) {
