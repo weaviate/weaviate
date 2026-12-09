@@ -178,3 +178,159 @@ func TestMergeSortedRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestRadixSort(t *testing.T) {
+	r := rand.New(rand.NewSource(4))
+	randomIDs := func(n int, lo, span uint64) []uint64 {
+		ids := make([]uint64, n)
+		for i := range ids {
+			ids[i] = lo + r.Uint64()%span
+		}
+		return ids
+	}
+	asc := func(n int) []uint64 {
+		ids := make([]uint64, n)
+		for i := range ids {
+			ids[i] = uint64(i) * 977
+		}
+		return ids
+	}
+	desc := asc(500)
+	slices.Reverse(desc)
+
+	tests := []struct {
+		name string
+		ids  []uint64
+	}{
+		{"empty", nil},
+		{"one id", []uint64{42}},
+		{"two ids reversed", []uint64{1 << 40, 7}},
+		{"sorted", asc(500)},
+		{"reversed", desc},
+		{"all equal", slices.Repeat([]uint64{1 << 50}, 100)},
+		{"duplicates", []uint64{5, 3, 5, 3, 1 << 20, 5, 1 << 20, 0}},
+		{"one pass", randomIDs(300, 1000, 1<<11)},
+		{"two passes", randomIDs(300, 1000, 1<<22)},
+		{"three passes, non-zero min", randomIDs(300, 1<<40, 1<<33)},
+		{"six passes, full range", append(randomIDs(300, 0, 1<<63), 0, 1<<64-1)},
+		{"six passes, min near the top", append(randomIDs(300, 1<<64-1<<62, 1<<62), 1<<64-1)},
+	}
+	for range 300 {
+		n := r.Intn(3000)
+		tests = append(tests, struct {
+			name string
+			ids  []uint64
+		}{"random", randomIDs(n, r.Uint64()>>1, uint64(1)<<(1+r.Intn(62)))})
+	}
+	var counts [radixBuckets]int
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want := slices.Clone(tc.ids)
+			slices.Sort(want)
+			ids := slices.Clone(tc.ids)
+			var lo, hi uint64
+			if len(ids) > 0 {
+				lo, hi = slices.Min(ids), slices.Max(ids)
+			}
+			got := radixSort(ids, make([]uint64, len(ids)), lo, hi, &counts)
+			require.Equal(t, want, got)
+		})
+	}
+
+	t.Run("scratch and counters reused from a larger sort", func(t *testing.T) {
+		big := randomIDs(5000, 0, 1<<50)
+		scratch := make([]uint64, len(big))
+		radixSort(big, scratch, slices.Min(big), slices.Max(big), &counts)
+
+		small := randomIDs(40, 1<<30, 1<<35)
+		want := slices.Clone(small)
+		slices.Sort(want)
+		got := radixSort(small, scratch, slices.Min(small), slices.Max(small), &counts)
+		require.Equal(t, want, got)
+	})
+}
+
+func TestRadixBeatsMerge(t *testing.T) {
+	tests := []struct {
+		name    string
+		n, runs int
+		span    uint64
+		want    bool
+	}{
+		{"one run", 100000, 1, 1 << 40, false},
+		{"a few short runs", 300, 3, 1 << 33, false},
+		{"many runs of a narrow query", 2000, 8, 1 << 33, true},
+		{"few ids over many runs", 128, 128, 1 << 33, false},
+		{"many ids over many runs", 148000, 640, 5e9, true},
+		{"64 bit spread, few runs", 2048, 8, 1<<64 - 1, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, radixBeatsMerge(tc.n, tc.runs, tc.span))
+		})
+	}
+}
+
+func TestCollectorFlushRadixPath(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	spread := func(runs, length int, sorted bool) [][]uint64 {
+		out := randomRuns(r, runs, length, 5e9, 1<<20)
+		if !sorted {
+			for _, run := range out {
+				r.Shuffle(len(run), func(i, j int) { run[i], run[j] = run[j], run[i] })
+			}
+		}
+		return out
+	}
+
+	tests := []struct {
+		name string
+		runs [][]uint64
+	}{
+		{"sorted runs", spread(300, 100, true)},
+		{"unsorted runs", spread(300, 100, false)},
+		{"some runs unsorted", append(spread(200, 50, true), spread(100, 50, false)...)},
+		{"duplicates across runs", append(spread(200, 50, true), spread(200, 50, true)[:100]...)},
+		{"ids reaching 2^64-1", append(spread(200, 50, true), []uint64{0, 1<<64 - 1})},
+	}
+	c := &collector{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fillCollector(c, tc.runs)
+			c.endRun()
+			require.True(t, radixBeatsMerge(len(c.ids), len(c.runEnds), c.max-c.min), "input must take the radix path")
+			out := sroar.NewBitmap()
+			c.flush(out)
+			require.Equal(t, referenceBitmap(tc.runs).ToArray(), out.ToArray())
+			c.release()
+		})
+	}
+
+	t.Run("pooled collector after a dense flush and a merge flush", func(t *testing.T) {
+		for _, runs := range [][][]uint64{
+			randomRuns(r, 40, 100, 4000, 1000),
+			randomRuns(r, 3, 20, 1<<40, 0),
+			spread(300, 100, false),
+		} {
+			fillCollector(c, runs)
+			out := sroar.NewBitmap()
+			c.flush(out)
+			require.Equal(t, referenceBitmap(runs).ToArray(), out.ToArray())
+			c.release()
+		}
+	})
+
+	t.Run("no allocation once warmed", func(t *testing.T) {
+		runs := spread(300, 100, true)
+		fillCollector(c, runs)
+		c.flush(sroar.NewBitmap())
+		c.release()
+		allocs := testing.AllocsPerRun(20, func() {
+			fillCollector(c, runs)
+			c.endRun()
+			c.sortSpread()
+			c.release()
+		})
+		require.Zero(t, allocs)
+	})
+}

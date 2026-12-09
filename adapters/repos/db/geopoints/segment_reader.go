@@ -367,14 +367,15 @@ func (v *leafView) addAll(matches *collector, idMask uint64) {
 
 // collector gathers a layer's matches as runs, one per leaf, and turns them
 // into a bitmap once. Doc IDs within a dense range are set in a bitset over
-// that range and read back in order; spread-out ones are sorted by merging the
-// runs pairwise, since or'ing every run into the result separately walks the
-// growing bitmap each time.
+// that range and read back in order; spread-out ones are sorted, by merging the
+// runs pairwise or by a radix sort when there are many runs, since or'ing every
+// run into the result separately walks the growing bitmap each time.
 type collector struct {
 	ids      []uint64
 	runEnds  []int
 	scratch  []uint64
 	dense    []uint64
+	counts   [radixBuckets]int
 	min, max uint64
 }
 
@@ -416,7 +417,7 @@ func (c *collector) flush(out *sroar.Bitmap) {
 	// the matches; 8 words per match is 64 bytes against their 8
 	words := (c.max-c.min)/64 + 1
 	if words > uint64(len(c.ids))*8 {
-		out.Or(sroar.FromSortedList(c.mergeRuns()))
+		out.Or(sroar.FromSortedList(c.sortSpread()))
 		return
 	}
 	if uint64(cap(c.dense)) < words {
@@ -437,6 +438,69 @@ func (c *collector) flush(out *sroar.Bitmap) {
 		}
 	}
 	out.Or(sroar.FromSortedList(sorted))
+}
+
+// sortSpread returns all ids sorted, by whichever of the radix sort and the
+// run merge is cheaper for the runs collected. It may return either buffer.
+func (c *collector) sortSpread() []uint64 {
+	if !radixBeatsMerge(len(c.ids), len(c.runEnds), c.max-c.min) {
+		return c.mergeRuns()
+	}
+	if cap(c.scratch) < len(c.ids) {
+		c.scratch = make([]uint64, max(len(c.ids), cap(c.ids)))
+	}
+	return radixSort(c.ids, c.scratch[:len(c.ids)], c.min, c.max, &c.counts)
+}
+
+// Radix sort digits are radixBits wide.
+const (
+	radixBits    = 11
+	radixBuckets = 1 << radixBits
+)
+
+// Cost model of the two sorts, in units of one radix element move. The merge
+// moves each id once per level, about 2.3 times as slowly as a radix pass does;
+// every radix pass also clears and sums its counters, which costs as much as
+// moving radixPassFixed ids. The merge keeps near-ties: it is the cheaper
+// choice for the few short runs of a narrow query.
+const (
+	mergeCostNum, mergeCostDen = 7, 3
+	radixPassFixed             = 768
+)
+
+// radixBeatsMerge reports whether radix sorting n ids spread over span+1
+// values is cheaper than merging them from the given number of sorted runs.
+func radixBeatsMerge(n, runs int, span uint64) bool {
+	if runs < 2 {
+		return false
+	}
+	levels := bits.Len(uint(runs - 1))
+	passes := (bits.Len64(span) + radixBits - 1) / radixBits
+	return n*levels*mergeCostNum > passes*(n+radixPassFixed)*mergeCostDen
+}
+
+// radixSort sorts ids, which lie in [lo, hi], by LSD passes over id-lo,
+// ping-ponging between ids and scratch, and returns whichever holds the
+// result. The runs need not be sorted.
+func radixSort(ids, scratch []uint64, lo, hi uint64, counts *[radixBuckets]int) []uint64 {
+	src, dst := ids, scratch[:len(ids)]
+	for shift := 0; shift < bits.Len64(hi-lo); shift += radixBits {
+		clear(counts[:])
+		for _, id := range src {
+			counts[((id-lo)>>shift)&(radixBuckets-1)]++
+		}
+		sum := 0
+		for i, n := range counts {
+			counts[i], sum = sum, sum+n
+		}
+		for _, id := range src {
+			d := ((id - lo) >> shift) & (radixBuckets - 1)
+			dst[counts[d]] = id
+			counts[d]++
+		}
+		src, dst = dst, src
+	}
+	return src
 }
 
 // mergeRuns returns all ids sorted. A run that is not sorted is sorted first.
