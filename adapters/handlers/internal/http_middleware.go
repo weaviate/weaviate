@@ -46,10 +46,10 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			reqHost = h
 		}
-		if !allowAll && reqHost != srvHost {
+		if !allowAll && !strings.EqualFold(reqHost, srvHost) {
 			var ok bool
 			for _, h := range allowHosts {
-				if reqHost == h {
+				if strings.EqualFold(h, reqHost) {
 					ok = true
 				}
 			}

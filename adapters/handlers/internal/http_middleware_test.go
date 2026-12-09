@@ -59,6 +59,12 @@ func TestVerifyHost(t *testing.T) {
 			wantCode:       http.StatusOK,
 		},
 		{
+			name:        "cAsE sEnsiTivitY",
+			requestHost: "LOCALHOST:8080",
+			allowHosts:  "localhost,127.0.0.1,::1",
+			wantCode:    http.StatusOK,
+		},
+		{
 			name:           "unknown host",
 			serverHostname: "locahost:80",
 			requestHost:    "example.com",
