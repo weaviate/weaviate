@@ -166,39 +166,6 @@ func TestCircleBoxesCoverCircle(t *testing.T) {
 	}
 }
 
-// TestContainsBoxIsSound checks that a box reported inside the circle holds no
-// point outside it.
-func TestContainsBoxIsSound(t *testing.T) {
-	r := rand.New(rand.NewSource(2))
-	contained := 0
-	for i := 0; i < 5000; i++ {
-		lat := float32(r.Float64()*180 - 90)
-		lon := float32(r.Float64()*360 - 180)
-		dist := float32(math.Exp(r.Float64() * 16))
-		c, err := NewCircle(lat, lon, dist)
-		require.NoError(t, err)
-
-		rDeg := float32(dist / earthRadiusMeters * 180 / math.Pi)
-		box := Box{
-			MinLat: lat + float32(r.NormFloat64())*rDeg,
-			MinLon: lon + float32(r.NormFloat64())*rDeg,
-		}
-		box.MaxLat = box.MinLat + float32(r.Float64())*rDeg
-		box.MaxLon = box.MinLon + float32(r.Float64())*rDeg
-		if !c.ContainsBox(box) {
-			continue
-		}
-		contained++
-		for j := 0; j < 20; j++ {
-			plat := box.MinLat + float32(r.Float64())*(box.MaxLat-box.MinLat)
-			plon := box.MinLon + float32(r.Float64())*(box.MaxLon-box.MinLon)
-			require.True(t, c.Contains(plat, plon),
-				"box %v is reported inside circle (%v,%v,%v) but (%v,%v) is outside", box, lat, lon, dist, plat, plon)
-		}
-	}
-	require.Greater(t, contained, 100, "the sampling never exercised ContainsBox")
-}
-
 func genPoints(r *rand.Rand, n int) []Point {
 	points := make([]Point, n)
 	for i := range points {

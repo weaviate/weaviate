@@ -109,9 +109,11 @@ type Circle struct {
 	Lat, Lon float32 // canonical
 	Distance float32
 
-	boxes         []Box
-	innerDistance float32 // see ContainsBox
-	cosLat        float64 // precomputed as Distance computes it, so Contains matches it bit for bit
+	boxes  []Box
+	cosLat float64 // precomputed as Distance computes it, so Contains matches it bit for bit
+	// the box-independent inputs of ContainsBox
+	tanAbsLat        float64
+	underQuarterTurn bool
 	// the haversine term of the radius, with a band around it inside which
 	// only the full formula decides; see Contains
 	aBelow, aAbove float64
@@ -133,7 +135,9 @@ func NewCircle(lat, lon, distance float32) (*Circle, error) {
 	lat, lon = Canonical(lat, lon)
 	c := &Circle{Lat: lat, Lon: lon, Distance: distance}
 	c.cosLat = math.Cos(float64(lat * math.Pi / 180))
-	c.boxes, c.innerDistance = c.bounds()
+	c.tanAbsLat = math.Tan(math.Abs(float64(lat)) * math.Pi / 180)
+	c.underQuarterTurn = float64(distance)/earthRadiusMeters*(1+relSlack) < math.Pi/2
+	c.boxes = c.bounds()
 	c.aBelow, c.aAbove = c.haversineBand()
 	return c, nil
 }
@@ -170,12 +174,12 @@ func cosineSlack(maxAbsLat float64) float64 {
 	return 2 * latRadianErr * math.Tan(maxAbsLat*math.Pi/180)
 }
 
-// bounds computes the boxes and the inner radius for ContainsBox. The latitude
+// bounds computes the boxes. The latitude
 // extent of a cap is its angular radius; the longitude extent of one that
 // reaches neither pole is asin(sin(r)/cos(lat)).
-func (c *Circle) bounds() ([]Box, float32) {
+func (c *Circle) bounds() []Box {
 	if math.IsInf(float64(c.Distance), 1) {
-		return []Box{{MinLat: -90, MaxLat: 90, MinLon: -180, MaxLon: 180}}, 0
+		return []Box{{MinLat: -90, MaxLat: 90, MinLon: -180, MaxLon: 180}}
 	}
 
 	r := float64(c.Distance) / earthRadiusMeters * (1 + relSlack)
@@ -187,7 +191,7 @@ func (c *Circle) bounds() ([]Box, float32) {
 		return []Box{{
 			MinLat: max(nextDown32(minLat), -90), MaxLat: min(nextUp32(maxLat), 90),
 			MinLon: -180, MaxLon: 180,
-		}}, 0
+		}}
 	}
 	latBand := Box{MinLat: nextDown32(minLat), MaxLat: nextUp32(maxLat), MinLon: -180, MaxLon: 180}
 
@@ -195,41 +199,33 @@ func (c *Circle) bounds() ([]Box, float32) {
 	// within the cap whose haversine term is the radius' divided by (1 - slack)
 	slack := cosineSlack(math.Max(math.Abs(minLat), math.Abs(maxLat)))
 	if slack >= 1 {
-		return []Box{latBand}, 0
+		return []Box{latBand}
 	}
 	a := math.Pow(math.Sin(r/2), 2) / (1 - slack)
 	if a >= 1 {
-		return []Box{latBand}, 0
+		return []Box{latBand}
 	}
 	rEff := 2 * math.Asin(math.Sqrt(a))
 	// the widened cap may reach a pole where the original did not; past that
 	// point sin(rEff) shrinks again and the formula below would narrow the box
 	if math.Abs(cLat)*math.Pi/180+rEff >= math.Pi/2 {
-		return []Box{latBand}, 0
+		return []Box{latBand}
 	}
 	ratio := math.Sin(rEff) / math.Cos(cLat*math.Pi/180)
 	if ratio >= 1 {
-		return []Box{latBand}, 0
+		return []Box{latBand}
 	}
 	dLon := math.Asin(ratio)*180/math.Pi*(1+relSlack) + lonPad
 	minLon, maxLon := cLon-dLon, cLon+dLon
 
-	// a point the formula places within the inner radius is within the radius
-	// however the roundings fall, twice over, which ContainsBox needs
-	inner := float64(c.Distance)*(1-2*slack-2*relSlack) - 2*paddingMeters
-	if inner < 0 {
-		inner = 0
-	}
-	innerDistance := float32(inner)
-
 	if maxLon-minLon >= 360 {
-		return []Box{latBand}, innerDistance
+		return []Box{latBand}
 	}
 	if minLon >= -180 && maxLon <= 180 {
 		return []Box{{
 			MinLat: latBand.MinLat, MaxLat: latBand.MaxLat,
 			MinLon: nextDown32(minLon), MaxLon: nextUp32(maxLon),
-		}}, innerDistance
+		}}
 	}
 
 	// wraps around the antimeridian; the turn is applied before the float32 rounding
@@ -237,12 +233,12 @@ func (c *Circle) bounds() ([]Box, float32) {
 		return []Box{
 			{MinLat: latBand.MinLat, MaxLat: latBand.MaxLat, MinLon: -180, MaxLon: nextUp32(maxLon)},
 			{MinLat: latBand.MinLat, MaxLat: latBand.MaxLat, MinLon: nextDown32(minLon + 360), MaxLon: 180},
-		}, innerDistance
+		}
 	}
 	return []Box{
 		{MinLat: latBand.MinLat, MaxLat: latBand.MaxLat, MinLon: nextDown32(minLon), MaxLon: 180},
 		{MinLat: latBand.MinLat, MaxLat: latBand.MaxLat, MinLon: -180, MaxLon: nextUp32(maxLon - 360)},
-	}, innerDistance
+	}
 }
 
 func nextUp32(f float64) float32 {
@@ -264,27 +260,45 @@ func (c *Circle) IntersectsBox(b Box) bool {
 }
 
 // ContainsBox reports whether every point of the box is inside the circle, so
-// a leaf can be collected without per-point distances. The farthest point of a
-// rectangle from the center is a corner as long as every longitude offset
-// stays under a half turn, which holds for a rectangle inside the circle's own
-// bounding box when that box reaches neither a pole nor the antimeridian. The
-// corners are held to the inner radius so the float32 roundings of Contains
-// cannot reject a point of a box whose corners pass.
+// a leaf can be collected without per-point distances. At one latitude a point
+// is farther from the center the larger its longitude offset from the center's
+// meridian, up to the antipodal meridian, so the farthest point of each
+// parallel of the box lies on a meridian edge. A cap under a quarter turn is
+// convex, so a meridian edge is inside when both its ends are. The box is thus
+// inside when its four corners are, given that radius and a longitude interval
+// that does not contain the antipodal meridian. The corners are held to an
+// inner radius, with the slack of the center's and the box's latitudes, so the
+// float32 roundings of Contains cannot reject a point of a box whose corners pass.
 func (c *Circle) ContainsBox(b Box) bool {
-	if len(c.boxes) != 1 || c.innerDistance <= 0 {
+	if !c.underQuarterTurn {
 		return false
 	}
-	bb := c.boxes[0]
-	if bb.MinLon <= -180 || bb.MaxLon >= 180 || bb.MinLat <= -90 || bb.MaxLat >= 90 {
+	inBounds := false
+	for i := range c.boxes {
+		bb := &c.boxes[i]
+		if b.MinLat >= bb.MinLat && b.MaxLat <= bb.MaxLat && b.MinLon >= bb.MinLon && b.MaxLon <= bb.MaxLon {
+			inBounds = true
+			break
+		}
+	}
+	if !inBounds {
 		return false
 	}
-	if b.MinLat < bb.MinLat || b.MaxLat > bb.MaxLat || b.MinLon < bb.MinLon || b.MaxLon > bb.MaxLon {
+
+	lo := float64(b.MinLon) - float64(c.Lon)
+	lo -= 360 * math.Floor((lo+180)/360)
+	if lo <= -180 || lo+(float64(b.MaxLon)-float64(b.MinLon)) >= 180 {
 		return false
 	}
-	return c.distance(b.MinLat, b.MinLon) <= c.innerDistance &&
-		c.distance(b.MinLat, b.MaxLon) <= c.innerDistance &&
-		c.distance(b.MaxLat, b.MinLon) <= c.innerDistance &&
-		c.distance(b.MaxLat, b.MaxLon) <= c.innerDistance
+
+	maxAbsLat := math.Max(math.Abs(float64(b.MinLat)), math.Abs(float64(b.MaxLat)))
+	slack := latRadianErr * (c.tanAbsLat + math.Tan(maxAbsLat*math.Pi/180))
+	inner := float64(c.Distance)*(1-2*slack-2*relSlack) - 2*paddingMeters
+	in := float32(inner) // a negative radius admits no corner
+	return c.distance(b.MinLat, b.MinLon) <= in &&
+		c.distance(b.MinLat, b.MaxLon) <= in &&
+		c.distance(b.MaxLat, b.MinLon) <= in &&
+		c.distance(b.MaxLat, b.MaxLon) <= in
 }
 
 // rowTable answers most point checks of a broad query without trigonometry.
