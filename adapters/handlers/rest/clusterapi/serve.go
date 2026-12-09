@@ -20,8 +20,6 @@ import (
 	"runtime/debug"
 	"strings"
 
-	sentryhttp "github.com/getsentry/sentry-go/http"
-
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/raft"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -135,14 +133,6 @@ func NewServer(appState *state.State) *Server {
 	})
 
 	handler = addClusterHandlerMiddleware(handler, appState, auth)
-	if appState.ServerConfig.Config.Sentry.Enabled {
-		// Wrap the default mux with Sentry to capture panics, report errors and
-		// measure performance.
-		//
-		// Alternatively, you can also wrap individual handlers if you need to
-		// use different options for different parts of your app.
-		handler = sentryhttp.New(sentryhttp.Options{}).Handle(mux)
-	}
 
 	if appState.ServerConfig.Config.Monitoring.Enabled {
 		handler = monitoring.InstrumentHTTP(

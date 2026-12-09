@@ -132,7 +132,7 @@ func countLines(hook *logrustest.Hook, stem, unitID string) int {
 }
 
 // A waiting unit keeps its handle open, a started unit retries only its failed write, and a panicking unit
-// closes the handle and reaches GoWrapper's recover, which reports it to Sentry.
+// closes the handle and reaches GoWrapper's recover.
 func TestHandleRetriesItsDeferredUnits(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	const missing = "gone__node1"

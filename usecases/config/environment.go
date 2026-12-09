@@ -27,7 +27,6 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -1519,13 +1518,6 @@ func FromEnv(config *Config) error {
 	parseString("RESTRICTIONS_ERROR_MESSAGE", func(val string) {
 		config.Restrictions.ErrorMessage = configRuntime.NewDynamicValue(val)
 	}, DefaultRestrictionsErrorMessage)
-
-	// explicitly reset sentry config
-	sentry.Config = nil
-	config.Sentry, err = sentry.InitSentryConfig()
-	if err != nil {
-		return fmt.Errorf("parse sentry config from env: %w", err)
-	}
 
 	config.MetadataServer.Enabled = false
 	if entcfg.Enabled(os.Getenv("EXPERIMENTAL_METADATA_SERVER_ENABLED")) {

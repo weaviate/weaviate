@@ -31,7 +31,6 @@ require (
 	github.com/fatih/camelcase v1.0.0
 	github.com/felixge/httpsnoop v1.1.0
 	github.com/fortytw2/leaktest v1.3.0
-	github.com/getsentry/sentry-go v0.30.0
 	github.com/go-ego/gse v0.80.3
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-openapi/errors v0.22.9
@@ -57,7 +56,6 @@ require (
 	github.com/ikawaha/kagome-dict/ipa v1.2.6
 	github.com/ikawaha/kagome/v2 v2.10.3
 	github.com/jessevdk/go-flags v1.6.1
-	github.com/johnbellone/grpc-middleware-sentry v0.4.0
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/klauspost/compress v1.19.2
 	github.com/launchdarkly/go-sdk-common/v3 v3.5.0
