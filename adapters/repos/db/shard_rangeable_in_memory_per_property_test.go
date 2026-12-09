@@ -21,11 +21,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
 // A property that gets no in-memory rep still answers range filters from its
@@ -184,7 +186,9 @@ func TestMigratorAddClassFlattensPerCollectionProps(t *testing.T) {
 	const className = "Foo"
 
 	tests := []struct {
-		name       string
+		name string
+		// class defaults to className
+		class      string
 		configured map[string][]string
 		want       []string
 	}{
@@ -209,6 +213,13 @@ func TestMigratorAddClassFlattensPerCollectionProps(t *testing.T) {
 			// a lookup folding case would match "FOO" to Foo
 			name:       "a key differing in case does not match",
 			configured: map[string][]string{"FOO": {"price"}},
+		},
+		{
+			// a lookup by the class name past the namespace would take Foo's
+			name:       "a namespaced collection is matched by its qualified name",
+			class:      "acme:" + className,
+			configured: map[string][]string{"acme:" + className: {"price"}, className: {"weight"}},
+			want:       []string{"price"},
 		},
 	}
 
@@ -237,9 +248,17 @@ func TestMigratorAddClassFlattensPerCollectionProps(t *testing.T) {
 				t.Cleanup(func() { repo.Shutdown(context.Background()) })
 				field.set(&repo.config, tt.configured)
 
-				require.NoError(t, migrator.AddClass(ctx, newClassWithWarmProp(className)))
+				class := className
+				if tt.class != "" {
+					class = tt.class
+					exister := namespaces.NewMockExister(t)
+					exister.EXPECT().GetNamespace("acme").
+						Return(api.Namespace{Name: "acme", State: api.NamespaceStateActive}, true).Maybe()
+					repo.namespacesExister = exister
+				}
+				require.NoError(t, migrator.AddClass(ctx, newClassWithWarmProp(class)))
 
-				idx := repo.GetIndex(schema.ClassName(className))
+				idx := repo.GetIndex(schema.ClassName(class))
 				require.NotNil(t, idx)
 				// only the field set is filled, so a cross-wired migrator fails
 				for _, other := range fields {

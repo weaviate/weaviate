@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -439,6 +440,10 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.validateOIDCNamespaceClaims(); err != nil {
+		return configErr(err)
+	}
+
+	if err := c.validateCollectionPropsNamespaces(); err != nil {
 		return configErr(err)
 	}
 
@@ -1273,6 +1278,49 @@ func (p *Persistence) migrateIndexRangeableInMemory(logger logrus.FieldLogger) {
 	p.IndexRangeableInMemory = false
 }
 
+// validateCollectionPropsNamespaces refuses a collection the per-collection settings
+// can never match: an unqualified one when NAMESPACES_ENABLED=true stores every
+// collection as "<namespace>:<Collection>", and a qualified one when it does not.
+func (c *Config) validateCollectionPropsNamespaces() error {
+	settings := []struct {
+		source          string
+		collectionProps map[string][]string
+	}{
+		{
+			source:          indexRangeableInMemoryEnv + " (persistence.indexRangeableInMemoryProps)",
+			collectionProps: c.Persistence.IndexRangeableInMemoryProps,
+		},
+		{
+			source:          indexFilterableMMapEnv + " (persistence.indexFilterableMMapProps)",
+			collectionProps: c.Persistence.IndexFilterableMMapProps,
+		},
+		{
+			source:          "REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup)",
+			collectionProps: c.ReindexIndexesAtStartup,
+		},
+	}
+	for _, setting := range settings {
+		for _, collection := range slices.Sorted(maps.Keys(setting.collectionProps)) {
+			if collection == AllCollections {
+				continue
+			}
+			if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+				return fmt.Errorf("%s names %q: %w", setting.source, collection, err)
+			}
+			qualified := strings.Contains(collection, schema.NamespaceSeparator)
+			if c.Namespaces.Enabled && !qualified {
+				return fmt.Errorf("%s names %q, which NAMESPACES_ENABLED=true never matches: "+
+					"write it as \"<namespace>:%s\"", setting.source, collection, collection)
+			}
+			if !c.Namespaces.Enabled && qualified {
+				return fmt.Errorf("%s names %q, which only NAMESPACES_ENABLED=true can match",
+					setting.source, collection)
+			}
+		}
+	}
+	return nil
+}
+
 func validateCollectionProps(field string, collectionProps map[string][]string) error {
 	for collection, props := range collectionProps {
 		if collection == AllCollections {
@@ -1282,7 +1330,7 @@ func validateCollectionProps(field string, collectionProps map[string][]string) 
 			}
 			continue
 		}
-		if _, err := schema.ValidateClassName(collection); err != nil {
+		if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
 			return fmt.Errorf("%s names %q: %w", field, collection, err)
 		}
 		if len(props) == 0 {

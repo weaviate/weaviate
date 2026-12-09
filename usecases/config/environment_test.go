@@ -2034,6 +2034,39 @@ func TestParseCollectionPropsTenants(t *testing.T) {
 			},
 		},
 
+		// namespaced collections, in every form an unqualified one takes
+		{
+			env: "acme:Collection1;ns-2:Collection2:prop1;acme:Collection3:prop2:tenant1;acme:Collection4::tenant2",
+			expected: []CollectionPropsTenants{
+				{Collection: "acme:Collection1"},
+				{Collection: "ns-2:Collection2", Props: []string{"prop1"}},
+				{Collection: "acme:Collection3", Props: []string{"prop2"}, Tenants: []string{"tenant1"}},
+				{Collection: "acme:Collection4", Tenants: []string{"tenant2"}},
+			},
+		},
+		{
+			// whitespace around a namespace is trimmed
+			env:      "acme :Collection1:prop1",
+			expected: []CollectionPropsTenants{{Collection: "acme:Collection1", Props: []string{"prop1"}}},
+		},
+		{
+			// a collection starts with an uppercase letter, so this is not a namespace
+			env: "Collection1:prop1:tenant1",
+			expected: []CollectionPropsTenants{
+				{Collection: "Collection1", Props: []string{"prop1"}, Tenants: []string{"tenant1"}},
+			},
+		},
+		{
+			// a lowercase collection reads as a namespace, and the error says so
+			env:            "movies:title",
+			expectedErrMsg: "'movies' read as a namespace, since a collection starts with an uppercase letter: invalid collection name 'title'",
+		},
+		{
+			env:            "acme:Collection1;acme:Collection1:prop1",
+			expected:       []CollectionPropsTenants{{Collection: "acme:Collection1"}},
+			expectedErrMsg: "both with and without a property list",
+		},
+
 		// every property
 		{
 			env: "Collection1:*",
@@ -3081,6 +3114,21 @@ func TestEnvironmentIndexCollectionProps(t *testing.T) {
 			name:          "every property of a collection",
 			env:           "Foo:*",
 			expectedProps: map[string][]string{"Foo": {"*"}},
+		},
+		{
+			name:          "a namespaced collection",
+			env:           "acme:Foo:prop1;Bar:prop2",
+			expectedProps: map[string][]string{"acme:Foo": {"prop1"}, "Bar": {"prop2"}},
+		},
+		{
+			name:   "a namespaced collection with a tenant is refused",
+			env:    "acme:Foo:prop1:tenantA",
+			errMsg: "takes no tenants",
+		},
+		{
+			name:   "a namespaced collection with no properties is refused",
+			env:    "acme:Foo:",
+			errMsg: "with no properties",
 		},
 		{
 			name:   "a property starting with an uppercase letter is refused",

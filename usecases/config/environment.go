@@ -2382,8 +2382,7 @@ func parseIndexRangeableInMemory(p *collectionPropsTenantsParser, v string,
 }
 
 // parseIndexCollectionProps parses v, the value of the variable env names, in the
-// shape "Col1:prop1,prop2;Col2:*" or as [AllCollections] alone. A namespaced collection
-// cannot be named, since [schema.NamespaceSeparator] is the ":" a segment splits on.
+// shape "Col1:prop1,prop2;Col2:*" or "acme:Col1:prop1", or as [AllCollections] alone.
 func parseIndexCollectionProps(p *collectionPropsTenantsParser, env, v string,
 ) (map[string][]string, error) {
 	if v == AllCollections {
@@ -2418,9 +2417,10 @@ func parseIndexCollectionProps(p *collectionPropsTenantsParser, env, v string,
 }
 
 /*
-parses variable of format "colName1:propNames1:tenantNames1;colName2:propNames2:tenantNames2"
+parses variable of format "[ns1:]colName1:propNames1:tenantNames1;[ns2:]colName2:propNames2:tenantNames2"
 propNames = prop1,prop2,...
 tenantNames = tenant1,tenant2,...
+A first part matching the namespace name format is a namespace, e.g. "acme:ColName1:propName1".
 
 examples:
   - collection:
@@ -2435,6 +2435,8 @@ examples:
   - collection + tenants/shards:
     "ColName1::tenantName1"
     "ColName1::tenantName1,tenantName2;ColName2::tenantName3"
+  - namespaced collection, in any of the forms above:
+    "acme:ColName1:propName1"
 
 A property may be given as "*". Each consumer either reads it as every property
 of the collection or refuses it.
@@ -2451,6 +2453,7 @@ type collectionPropsTenantsParser struct {
 	regexpCollection *regexp.Regexp
 	regexpProp       *regexp.Regexp
 	regexpTenant     *regexp.Regexp
+	regexpNamespace  *regexp.Regexp
 }
 
 func newCollectionPropsTenantsParser() *collectionPropsTenantsParser {
@@ -2458,7 +2461,8 @@ func newCollectionPropsTenantsParser() *collectionPropsTenantsParser {
 		regexpCollection: regexp.MustCompile(`^` + schema.ClassNameRegexCore + `$`),
 		regexpProp: regexp.MustCompile(`^(` + schema.PropertyNameRegex + `|` +
 			regexp.QuoteMeta(AllProperties) + `)$`),
-		regexpTenant: regexp.MustCompile(`^` + schema.ShardNameRegexCore + `$`),
+		regexpTenant:    regexp.MustCompile(`^` + schema.ShardNameRegexCore + `$`),
+		regexpNamespace: regexp.MustCompile(`^` + schema.NamespaceNameRegexCore + `$`),
 	}
 }
 
@@ -2496,7 +2500,24 @@ func (p *collectionPropsTenantsParser) parse(v string) ([]CollectionPropsTenants
 	return cpts, ec.ToError()
 }
 
+// parseSingle parses "[<namespace>:]<Collection>[:<props>[:<tenants>]]". The first part
+// is a namespace when it matches [schema.NamespaceNameRegexCore], which no collection
+// does, since a collection starts with an uppercase letter.
 func (p *collectionPropsTenantsParser) parseSingle(single string) (CollectionPropsTenants, error) {
+	first, rest, found := strings.Cut(single, schema.NamespaceSeparator)
+	if namespace := strings.TrimSpace(first); found && p.regexpNamespace.MatchString(namespace) {
+		cpt, err := p.parseUnqualified(rest)
+		if err != nil {
+			return cpt, fmt.Errorf("'%s' read as a namespace, since a collection starts "+
+				"with an uppercase letter: %w", namespace, err)
+		}
+		cpt.Collection = namespace + schema.NamespaceSeparator + cpt.Collection
+		return cpt, nil
+	}
+	return p.parseUnqualified(single)
+}
+
+func (p *collectionPropsTenantsParser) parseUnqualified(single string) (CollectionPropsTenants, error) {
 	split := strings.Split(single, ":")
 	empty := CollectionPropsTenants{}
 

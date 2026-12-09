@@ -468,9 +468,11 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 // error substrings. Each row breaks at most one requirement.
 func TestConfigValidation_Namespaces(t *testing.T) {
 	const (
-		graphQLErr    = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
-		rbacErr       = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
-		staticUserErr = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+		graphQLErr     = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
+		rbacErr        = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
+		staticUserErr  = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+		unqualifiedErr = "which NAMESPACES_ENABLED=true never matches"
+		qualifiedErr   = "which only NAMESPACES_ENABLED=true can match"
 	)
 	tests := []struct {
 		name              string
@@ -480,6 +482,8 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 		// apiKeyUsers defaults to the single user "u".
 		apiKeyUsers    []string
 		apiKeyDisabled bool
+		persistence    Persistence
+		reindex        map[string][]string
 		// wantErrSubstr is empty when no namespace cross-field error is expected.
 		wantErrSubstr string
 	}{
@@ -536,6 +540,93 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			apiKeyDisabled:    true,
 			wantErrSubstr:     "",
 		},
+		{
+			name:              "namespaces enabled with an unqualified collection for rangeable in memory — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexRangeableInMemoryProps: map[string][]string{"Movies": {"price"}}},
+			wantErrSubstr: `INDEX_RANGEABLE_IN_MEMORY (persistence.indexRangeableInMemoryProps) names "Movies", ` +
+				unqualifiedErr + `: write it as "<namespace>:Movies"`,
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection for filterable mmap — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "Movies"`,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{"acme:Movies": {"price"}},
+				IndexFilterableMMapProps:    map[string][]string{"acme:Movies": {"title"}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection to reindex — names it",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"Movies": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "Movies", ` + unqualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection to reindex — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:Movies": {"title"}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces disabled with a qualified collection — names it",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"acme:Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "acme:Movies", ` + qualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with every collection named — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{AllCollections: {AllProperties}},
+				IndexFilterableMMapProps:    map[string][]string{AllCollections: {AllProperties}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces disabled with a collection named — no namespace error",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with a malformed collection — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"foo": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "foo": 'foo' is not a valid class name`,
+		},
+		{
+			name:              "namespaces enabled with a malformed collection to reindex — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:foo": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "acme:foo": 'acme:foo' is not a valid class name`,
+		},
 	}
 
 	for _, tc := range tests {
@@ -551,9 +642,11 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 					// so Validate gets past Authentication.Validate to the namespace checks.
 					DBUsers: DbUsers{Enabled: true},
 				},
-				Authorization:  Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
-				DisableGraphQL: runtime.NewDynamicValue(tc.disableGraphQL),
-				Namespaces:     Namespaces{Enabled: tc.namespacesEnabled},
+				Authorization:           Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
+				DisableGraphQL:          runtime.NewDynamicValue(tc.disableGraphQL),
+				Namespaces:              Namespaces{Enabled: tc.namespacesEnabled},
+				Persistence:             tc.persistence,
+				ReindexIndexesAtStartup: tc.reindex,
 			}
 			err := c.Validate()
 			if tc.wantErrSubstr != "" {
@@ -562,7 +655,7 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			} else if err != nil {
 				// Validate may still fail on an unrelated field such as Persistence,
 				// so the row only asserts that no namespace check fired.
-				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr} {
+				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr, unqualifiedErr, qualifiedErr} {
 					assert.NotContains(t, err.Error(), nsErr)
 				}
 			}
@@ -694,6 +787,15 @@ func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 			name:   "every collection with no properties is refused",
 			props:  map[string][]string{AllCollections: {}},
 			errMsg: "every collection takes only",
+		},
+		{
+			name:  "a namespaced collection",
+			props: map[string][]string{"acme:Foo": {"price"}},
+		},
+		{
+			name:   "a namespace starting with an uppercase letter is refused",
+			props:  map[string][]string{"Acme:Foo": {"price"}},
+			errMsg: "not a valid class name",
 		},
 		{
 			name:   "a collection with no properties is refused",
