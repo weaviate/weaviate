@@ -1289,6 +1289,27 @@ func validateCollectionProps(field string, collectionProps map[string][]string) 
 			return fmt.Errorf("%s names %q with no properties: list them, or write %q "+
 				"for every property it has", field, collection, AllProperties)
 		}
+		if err := validatePropNames(props); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+	}
+	return nil
+}
+
+// validatePropNames refuses a property name the schema never stores, so it would never
+// match: one that is not a valid property name, or that starts with an uppercase letter.
+func validatePropNames(props []string) error {
+	for _, prop := range props {
+		if prop == AllProperties {
+			continue
+		}
+		if _, err := schema.ValidatePropertyName(prop); err != nil {
+			return err
+		}
+		if lower := schema.LowercaseFirstLetter(prop); prop != lower {
+			return fmt.Errorf("property %q starts with an uppercase letter, "+
+				"which no stored property name does: write %q", prop, lower)
+		}
 	}
 	return nil
 }

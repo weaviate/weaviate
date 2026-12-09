@@ -2409,6 +2409,9 @@ func parseIndexCollectionProps(p *collectionPropsTenantsParser, env, v string,
 			return nil, fmt.Errorf("%s names %q with no properties: list them, or write %q "+
 				"for every property it has", env, cpt.Collection, cpt.Collection+":"+AllProperties)
 		}
+		if err := validatePropNames(cpt.Props); err != nil {
+			return nil, fmt.Errorf("%s names %q: %w", env, cpt.Collection, err)
+		}
 		props[cpt.Collection] = cpt.Props
 	}
 	return props, nil

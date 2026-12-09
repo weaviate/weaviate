@@ -701,6 +701,16 @@ func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 			errMsg: "with no properties",
 		},
 		{
+			name:   "a property starting with an uppercase letter is refused",
+			props:  map[string][]string{"Foo": {"price", "Weight"}},
+			errMsg: `property "Weight" starts with an uppercase letter`,
+		},
+		{
+			name:   "a property name the schema cannot hold is refused as invalid",
+			props:  map[string][]string{"Foo": {"émail"}},
+			errMsg: `'émail' is not a valid property name`,
+		},
+		{
 			name:   "a key that is not a collection name is refused",
 			props:  map[string][]string{"foo": {"price"}},
 			errMsg: `names "foo"`,

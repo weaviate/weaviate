@@ -3083,6 +3083,16 @@ func TestEnvironmentIndexCollectionProps(t *testing.T) {
 			expectedProps: map[string][]string{"Foo": {"*"}},
 		},
 		{
+			name:   "a property starting with an uppercase letter is refused",
+			env:    "Foo:prop1,Prop2",
+			errMsg: `property "Prop2" starts with an uppercase letter`,
+		},
+		{
+			name:          "an internal property is taken as written",
+			env:           "Foo:_id",
+			expectedProps: map[string][]string{"Foo": {"_id"}},
+		},
+		{
 			name:   "* is not a collection beside properties",
 			env:    "*:prop1",
 			errMsg: "invalid collection name '*'",

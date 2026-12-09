@@ -206,10 +206,9 @@ func TestMigratorAddClassFlattensPerCollectionProps(t *testing.T) {
 			want:       []string{config.AllProperties},
 		},
 		{
-			// indexID lowercases the class name for the directory, and the
-			// lookup must not
+			// a lookup folding case would match "FOO" to Foo
 			name:       "a key differing in case does not match",
-			configured: map[string][]string{"foo": {"price"}},
+			configured: map[string][]string{"FOO": {"price"}},
 		},
 	}
 
