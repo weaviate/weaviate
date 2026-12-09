@@ -199,7 +199,7 @@ func (b *healBlock) readPre(pre *healPre) error {
 		}
 	}
 	if pre.what&healPreRow != 0 {
-		block, err := g.getRowFree(pre.p, b.withMembers, b.rowVersions, pre.ver)
+		block, err := g.getRowFree(pre.p, b.withMembers, pre.ver)
 		if err != nil {
 			return err
 		}

@@ -420,48 +420,42 @@ func (b *growBlock) decode(block []byte) error {
 }
 
 // getRow reads the row of edges of posting p of an index with consolidated
-// edges: nil if it has none. Next to the members it is the one value of its
-// key, and the store holding more than one stops whatever asked.
+// edges: nil if it has none. Next to the members it is the row under the key
+// of its version (rowAt).
 func (g *growIndex) getRow(p uint32) ([]byte, error) {
-	switch {
-	case !g.meta.RowsWithMembers:
+	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
-	case g.meta.RowVersions:
-		return rowAt(g.postings, p, g.rowVerOf(p))
 	}
-	return edgesRowOf(g.postings, p)
+	return rowAt(g.postings, p, g.rowVerOf(p))
 }
 
 // getRowFree is getRow for a read with no lock of the index held
 // (healBlock.prefetch): the row as the store holds it, which is what getRow
 // reads whenever no step of the index runs, and nothing of the index in
-// memory. withMembers and rowVersions are of growMeta, and ver the version of
-// the row (rowVerOf), which the caller read under the lock.
-func (g *growIndex) getRowFree(p uint32, withMembers, rowVersions bool, ver uint32) ([]byte, error) {
-	switch {
-	case !withMembers:
+// memory. withMembers is growMeta.RowsWithMembers, and ver the version of the
+// row (rowVerOf), which the caller read under the lock.
+func (g *growIndex) getRowFree(p uint32, withMembers bool, ver uint32) ([]byte, error) {
+	if !withMembers {
 		return g.edges.Bucket.Get(growPostingKey(p))
-	case rowVersions:
-		return rowAt(g.postings.Bucket, p, ver)
 	}
-	return edgesRowOf(g.postings.Bucket, p)
+	return rowAt(g.postings.Bucket, p, ver)
 }
 
-// growFormatRowVersions is the format version of an index written with
-// growMeta.RowVersions, which a reader of version 1 alone refuses.
+// growFormatRowVersions is the format version of an index with its rows of
+// edges next to the members (growMeta.RowsWithMembers).
 const growFormatRowVersions = 2
 
-// growVersionOf is the format version of an index written with or without
-// growMeta.RowVersions.
-func growVersionOf(rowVersions bool) int {
-	if rowVersions {
+// growVersionOf is the format version of an index with its rows of edges next
+// to the members or apart.
+func growVersionOf(withMembers bool) int {
+	if withMembers {
 		return growFormatRowVersions
 	}
 	return growFormatVersion
 }
 
 // growRowVersionsFile holds, for every posting, the version of its row of
-// edges (growMeta.RowVersions), 0 for none.
+// edges next to the members, 0 for none.
 const growRowVersionsFile = "rowver.u32"
 
 // rowKeyBytes is the key of a version of a row of edges (rowKey).
@@ -521,11 +515,11 @@ func (g *growIndex) keepRowVersion(p, ver uint32) {
 }
 
 // openRowVersions reads the versions of the rows of edges and opens their
-// file to be written (growMeta.RowVersions). The journal was read again into
+// file to be written, next to the members. The journal was read again into
 // the file and the store, and the retired postings are known. The store drops
 // no version on the word of the file before the file agrees with it.
 func (g *growIndex) openRowVersions() error {
-	if !g.meta.RowVersions {
+	if !g.meta.RowsWithMembers {
 		g.rowVer = make([]uint32, g.meta.Postings)
 		return nil
 	}
@@ -567,22 +561,6 @@ func (g *growIndex) checkRowVersions() error {
 		}
 	}
 	return nil
-}
-
-// edgesRowOf reads the row of edges of posting p, next to its members, from
-// the given reader of the bucket of postings: nil if it has none.
-func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
-	values, err := set.SetList(diskKey(p, diskBlockEdges))
-	if err != nil {
-		return nil, err
-	}
-	switch len(values) {
-	case 0:
-		return nil, nil
-	case 1:
-		return values[0], nil
-	}
-	return nil, errors.Errorf("STOP: the store holds %d rows of edges for posting %d, not one", len(values), p)
 }
 
 // rowWritten counts a write to the row of members or to the row of edges of
@@ -635,9 +613,7 @@ func (g *growIndex) rowSeqOf(p uint32) uint64 {
 
 // putRow writes the row of edges of posting p, whose row so far is old, nil
 // if it has none. In a bucket of its own the new row replaces it. Next to the
-// members there is no replacing: with versions the new row goes under the key
-// of the next one (putRowVersion); without, the old row is taken out, with a
-// tombstone that carries it, and the new one is added.
+// members it goes under the key of the next version (putRowVersion).
 func (g *growIndex) putRow(p uint32, old, block []byte) error {
 	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
@@ -646,16 +622,7 @@ func (g *growIndex) putRow(p uint32, old, block []byte) error {
 	if old != nil && bytes.Equal(old, block) {
 		return nil
 	}
-	if g.meta.RowVersions {
-		return g.putRowVersion(p, block)
-	}
-	if old != nil {
-		if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockEdges), slices.Clone(old)); err != nil {
-			return err
-		}
-		g.stats.RowTombstones.add(1, len(old))
-	}
-	return g.postings.SetAdd(diskKey(p, diskBlockEdges), [][]byte{block})
+	return g.putRowVersion(p, block)
 }
 
 // putRowVersion writes block as the next version of the row of edges of

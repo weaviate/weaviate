@@ -1256,7 +1256,7 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		// The format the experiments left as the candidate (v5.3): the edges
 		// of a posting in one row, next to its members, and the vectors by
 		// slot, so that they can be laid out again as the index grows.
-		cfg.consolidate, cfg.rowsWithMembers, cfg.rowVersions, cfg.slots = DefaultConsolidate, true, true, true
+		cfg.consolidate, cfg.rowsWithMembers, cfg.slots = DefaultConsolidate, true, true
 		// With no codes in memory, every posting carries the codes of the
 		// endpoints of its edges: the base is written with them, and every
 		// write keeps them up.

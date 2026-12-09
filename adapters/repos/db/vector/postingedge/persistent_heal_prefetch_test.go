@@ -690,7 +690,7 @@ func TestPersistentHealPrefetchOfADroppedRowVersionIsNotRead(t *testing.T) {
 	// drops the versions before the one the index keeps, and the read was
 	// planned before the index moved on.
 	dropped.ver += 1000
-	_, err = g.getRowFree(dropped.p, true, true, dropped.ver)
+	_, err = g.getRowFree(dropped.p, true, dropped.ver)
 	require.ErrorContains(t, err, "holds no row of edges")
 
 	b.prefetch(ctx)

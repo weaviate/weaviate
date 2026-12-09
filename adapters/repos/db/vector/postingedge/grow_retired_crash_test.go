@@ -113,15 +113,15 @@ func TestGrowCrashBeforeTheRecordOfARetiredPostingKeepsItsRows(t *testing.T) {
 		}},
 	}
 	for _, retirer := range retirers {
-		for _, rowVersions := range []bool{true, false} {
-			name := retirer.name + ", rows of edges without versions"
-			if rowVersions {
-				name = retirer.name + ", rows of edges with versions"
+		for _, withMembers := range []bool{true, false} {
+			name := retirer.name + ", rows of edges apart"
+			if withMembers {
+				name = retirer.name + ", rows of edges next to the members"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				format := shardFormat(8)
-				format.rowVersions = rowVersions
+				format.rowsWithMembers = withMembers
 				f, dir := retirer.crashed(t, format)
 				require.NotEmpty(t, dir, "no step retired a posting with a compaction to run")
 				f.openedCopy(t, dir, "a crash before the record of "+retirer.name+", after a compaction")

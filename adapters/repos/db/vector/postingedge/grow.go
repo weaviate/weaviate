@@ -172,14 +172,13 @@ type growMeta struct {
 	// in the bucket of postings, as the one value of the key next to that
 	// of its members, instead of in a bucket of its own (v5.3,
 	// bench-report.md, "v5.3: la fila de aristas en un valor, junto a la de
-	// miembros"). A Set cannot replace a value: writing the row again takes
-	// the old one out, with a tombstone that carries it, and adds the new.
+	// miembros"). A Set cannot replace a value: every write of the row goes
+	// under a key of its own (rowKey), and the store drops the keys of the
+	// versions before the current one (skipKey).
 	RowsWithMembers bool `json:"rowsWithMembers,omitempty"`
-	// RowVersions, with RowsWithMembers, has every write of the row of edges
-	// of a posting under a key of its own (rowKey): no tombstone is written,
-	// and the store drops the keys of the versions before the current one
-	// (skipKey). The open refuses a file of versions that disagrees with the
-	// store (checkRowVersions); a machine death is not covered.
+	// RowVersions is RowsWithMembers, of format version 2. The open refuses a
+	// file of versions that disagrees with the store (checkRowVersions); a
+	// machine death is not covered.
 	RowVersions bool `json:"rowVersions,omitempty"`
 	// VectorGen, when positive, tells that the exact vectors have slots: the
 	// vector of a doc id is wherever the table of slots says, and not at the
@@ -296,12 +295,8 @@ type growStats struct {
 	RowWritesClose int    `json:"rowWritesClose"`
 	// RowWritesBudget counts the rows written before their share of changes
 	// because what waits took more heap than its budget.
-	RowWritesBudget int    `json:"rowWritesBudget"`
-	RowReads        growIO `json:"rowReads"`
-	// RowTombstones counts the rows taken out of the bucket of postings to
-	// be written again or because their posting was retired, where the rows
-	// of edges live next to the members: each is a tombstone with the row.
-	RowTombstones    growIO `json:"rowTombstones"`
+	RowWritesBudget  int    `json:"rowWritesBudget"`
+	RowReads         growIO `json:"rowReads"`
 	RowDists         growIO `json:"rowDistWrites"`
 	RowDeletes       int    `json:"rowDeletes"`
 	StoreRows        growIO `json:"storeRowReads"`
@@ -972,9 +967,6 @@ type growConfig struct {
 	// rowsWithMembers has those rows in the bucket of postings, next to the
 	// members (growMeta.RowsWithMembers).
 	rowsWithMembers bool
-	// rowVersions writes every row of edges under a key of its own
-	// (growMeta.RowVersions).
-	rowVersions bool
 	// slots gives the exact vectors slots (growMeta.VectorGen): the base is
 	// written with the vectors of every posting in a row.
 	slots bool
@@ -1000,9 +992,6 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	if cfg.halo && !cfg.rowsWithMembers {
 		return errors.New("the postings carry their halo only with their rows of edges next to their members")
-	}
-	if cfg.rowVersions && !cfg.rowsWithMembers {
-		return errors.New("the rows of edges have versions only next to their members")
 	}
 	if st == nil {
 		return ErrNotBuilt
@@ -1039,10 +1028,10 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	g := &growIndex{dir: dir, logger: logger, provider: provider}
 	g.meta = growMeta{
-		Version: growVersionOf(cfg.rowVersions), Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
+		Version: growVersionOf(cfg.rowsWithMembers), Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
 		ScanCodeWords: store.codeWords, RoutingBits: routingBits, RoutingCodeWords: st.side.codeWords,
 		Neighbors: cfg.neighbors, Threshold: cfg.threshold, Seed: cfg.seed, Postings: postings, Live: n,
-		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, RowVersions: cfg.rowVersions, Halo: cfg.halo,
+		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, RowVersions: cfg.rowsWithMembers, Halo: cfg.halo,
 	}
 	// The halo of a posting has the code of every endpoint of its edges,
 	// which the base has by slot.
@@ -1093,7 +1082,7 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 			err = closed
 		}
 	}()
-	if cfg.rowVersions {
+	if cfg.rowsWithMembers {
 		if g.rowVers, err = os.OpenFile(path(growRowVersionsFile), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
 			return err
 		}
@@ -1456,13 +1445,10 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	meta := &g.meta
 	switch {
-	case meta.Version != growFormatVersion && meta.Version != growFormatRowVersions:
-		return nil, errors.Errorf("format version %d, this reader reads %d and %d", meta.Version, growFormatVersion,
-			growFormatRowVersions)
-	case meta.Version != growVersionOf(meta.RowVersions):
-		return nil, errors.Errorf("format version %d with rowVersions %v", meta.Version, meta.RowVersions)
-	case meta.RowVersions && !meta.RowsWithMembers:
-		return nil, errors.New("the rows of edges have versions and are not next to the members")
+	case meta.Version != growVersionOf(meta.RowsWithMembers) || meta.RowVersions != meta.RowsWithMembers:
+		return nil, errors.Errorf("format version %d with rowsWithMembers %v and rowVersions %v: this reader reads "+
+			"version %d with the rows of edges apart and version %d with them next to the members, by version",
+			meta.Version, meta.RowsWithMembers, meta.RowVersions, growFormatVersion, growFormatRowVersions)
 	case meta.Distance != provider.Type():
 		return nil, errors.Errorf("the index was written for distance %q, opened with %q", meta.Distance, provider.Type())
 	case meta.Dims <= 0 || meta.Keys <= 0 || meta.Postings <= 0:

@@ -24,7 +24,7 @@ import (
 )
 
 func rowVersionsFormat(journal bool) growConfig {
-	return growConfig{consolidate: 4, rowsWithMembers: true, rowVersions: true, open: growOpen{journal: journal}}
+	return growConfig{consolidate: 4, rowsWithMembers: true, open: growOpen{journal: journal}}
 }
 
 // rewritten returns row with its last byte set to i: another row of the same
@@ -109,7 +109,6 @@ func TestGrowRowVersionsRewrite(t *testing.T) {
 				require.Equal(t, rowKey(p, 2), entries[0].key)
 				require.Equal(t, growTargetRowVersions, entries[1].target)
 			}
-			require.Zero(t, g.stats.RowTombstones.N)
 
 			_, err = g.compactAll()
 			require.NoError(t, err)
@@ -140,7 +139,6 @@ func TestGrowRowVersionsRewrite(t *testing.T) {
 			f.same(t, "after the inserts")
 			f.reopen(t)
 			f.same(t, "after the inserts, reopened")
-			require.Zero(t, f.g.stats.RowTombstones.N)
 		})
 	}
 }
@@ -241,84 +239,58 @@ func TestGrowRowVersionsSkipKey(t *testing.T) {
 	require.Equal(t, []uint32{3, 3, 0, 0, 0, 2}, g.rowKept, "grows, and never goes back")
 }
 
-// An index with versions of its rows is of format version 2, and one without
-// of version 1: a reader refuses the meta that says one and is the other.
+// An index with its rows of edges next to the members is of format version 2,
+// under keys of their versions, and one with them apart of version 1: a
+// reader refuses any other meta.
 func TestGrowRowVersionsFormatGate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const total, base, dims = 310, 300, 32
-	for _, versions := range []bool{false, true} {
-		name := "without versions"
-		if versions {
-			name = "with versions"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			format := growConfig{consolidate: 4, rowsWithMembers: true, rowVersions: versions}
-			f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, format)
-			require.Equal(t, versions, f.g.meta.RowVersions)
-			require.Equal(t, growVersionOf(versions), f.g.meta.Version)
-			raw, err := os.ReadFile(filepath.Join(f.dir, growRowVersionsFile))
-			if versions {
-				require.NoError(t, err)
-				require.Len(t, raw, 4*f.g.meta.Postings)
-				for p := range f.g.meta.Postings {
-					require.Equal(t, uint32(1), binary.LittleEndian.Uint32(raw[4*p:]), "posting %d", p)
-				}
-			} else {
-				require.True(t, os.IsNotExist(err))
-				require.Nil(t, f.g.rowVers)
-			}
+	next := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{consolidate: 4, rowsWithMembers: true})
+	require.Equal(t, 2, next.g.meta.Version)
+	require.True(t, next.g.meta.RowVersions)
+	raw, err := os.ReadFile(filepath.Join(next.dir, growRowVersionsFile))
+	require.NoError(t, err)
+	require.Len(t, raw, 4*next.g.meta.Postings)
+	for p := range next.g.meta.Postings {
+		require.Equal(t, uint32(1), binary.LittleEndian.Uint32(raw[4*p:]), "posting %d", p)
+	}
+	apart := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{consolidate: 4})
+	require.Equal(t, 1, apart.g.meta.Version)
+	require.False(t, apart.g.meta.RowVersions)
+	_, err = os.Stat(filepath.Join(apart.dir, growRowVersionsFile))
+	require.True(t, os.IsNotExist(err))
+	require.Nil(t, apart.g.rowVers)
 
-			tampered := []struct {
-				name   string
-				change func(meta map[string]any)
-				err    string
-			}{
-				{name: "the other version", err: "format version", change: func(meta map[string]any) {
-					meta["version"] = growVersionOf(!versions)
-				}},
-				{name: "the other flag", err: "format version", change: func(meta map[string]any) {
-					meta["rowVersions"] = !versions
-				}},
-				{name: "an unknown version", err: "format version 3", change: func(meta map[string]any) {
-					meta["version"] = 3
-				}},
+	tests := []struct {
+		name   string
+		f      *growFixture
+		change map[string]any
+	}{
+		{name: "an unknown version", f: next, change: map[string]any{"version": 3}},
+		{name: "an unknown version, rows apart", f: apart, change: map[string]any{"version": 3}},
+		{name: "version 1 with the rows next to the members", f: next, change: map[string]any{"version": 1, "rowVersions": false}},
+		{name: "version 2 without versions", f: next, change: map[string]any{"rowVersions": false}},
+		{name: "version 1 with versions", f: next, change: map[string]any{"version": 1}},
+		{name: "version 2 with the rows apart", f: apart, change: map[string]any{"version": 2}},
+		{name: "versions with the rows apart", f: apart, change: map[string]any{"rowVersions": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := tt.f.copyNow(t)
+			path := filepath.Join(dir, diskMetaFile)
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			meta := map[string]any{}
+			require.NoError(t, json.Unmarshal(raw, &meta))
+			for k, v := range tt.change {
+				meta[k] = v
 			}
-			if versions {
-				tampered = append(tampered, struct {
-					name   string
-					change func(meta map[string]any)
-					err    string
-				}{name: "versions apart from the members", err: "not next to the members", change: func(meta map[string]any) {
-					meta["rowsWithMembers"] = false
-				}})
-			}
-			for _, tt := range tampered {
-				dir := f.copyNow(t)
-				path := filepath.Join(dir, diskMetaFile)
-				raw, err := os.ReadFile(path)
-				require.NoError(t, err)
-				meta := map[string]any{}
-				require.NoError(t, json.Unmarshal(raw, &meta))
-				require.Equal(t, float64(growVersionOf(versions)), meta["version"], tt.name)
-				tt.change(meta)
-				raw, err = json.Marshal(meta)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(path, raw, 0o644))
-				_, err = openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
-				require.ErrorContains(t, err, tt.err, tt.name)
-			}
-
-			if versions {
-				return
-			}
-			// Versions only next to the members.
-			st := f.index.state.Load()
-			err = writeGrowIndex(ctx, testLogger(), t.TempDir(), st, growConfig{
-				keys: total, neighbors: f.uc.Edges, threshold: 30, seed: 7, consolidate: 4, rowVersions: true,
-			}, f.provider, func(id uint64) []float32 { return f.all[id] })
-			require.ErrorContains(t, err, "versions only next to their members")
+			raw, err = json.Marshal(meta)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, raw, 0o644))
+			_, err = openGrowIndex(ctx, testLogger(), dir, tt.f.provider, tt.f.uc, tt.f.how)
+			require.ErrorContains(t, err, "format version")
 		})
 	}
 }
