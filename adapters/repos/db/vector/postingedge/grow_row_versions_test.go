@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,6 +142,63 @@ func TestGrowRowVersionsRewrite(t *testing.T) {
 			f.same(t, "after the inserts, reopened")
 		})
 	}
+
+	stops := []struct {
+		name  string
+		after func(t *testing.T, f *growFixture, first []byte)
+		err   string
+	}{
+		{name: "the current key dropped", err: "STOP: the store holds no row of edges for posting 0 at version 1", after: func(t *testing.T, f *growFixture, _ []byte) {
+			// A second segment, for the compaction to have one to merge.
+			other, err := f.g.getRow(1)
+			require.NoError(t, err)
+			require.NoError(t, f.g.putRow(1, other, rewritten(other, 1)))
+			f.g.keepRowVersion(0, 2)
+			_, err = f.g.compactAll()
+			require.NoError(t, err)
+		}},
+		{name: "a second, different value", err: "STOP: the store holds 2 rows of edges for posting 0 at version 1, not one", after: func(t *testing.T, f *growFixture, first []byte) {
+			require.NoError(t, f.g.postings.SetAdd(rowKey(0, 1), [][]byte{rewritten(first, 1)}))
+		}},
+		{name: "the same value twice", after: func(t *testing.T, f *growFixture, first []byte) {
+			require.NoError(t, f.g.postings.SetAdd(rowKey(0, 1), [][]byte{first}))
+		}},
+	}
+	for _, tt := range stops {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSmallGrowFixture(t, 310, 300, 32, false, 64, 30, rowVersionsFormat(false))
+			first, err := f.g.getRow(0)
+			require.NoError(t, err)
+			tt.after(t, f, first)
+			got, err := f.g.getRow(0)
+			var dp diskPosting
+			fetched := f.g.fetchLists(0, &dp)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				require.ErrorContains(t, fetched, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, fetched)
+			require.Equal(t, first, got)
+		})
+	}
+}
+
+// A row of edges past the last version a key has room for is not written.
+func TestGrowRowVersionsLast(t *testing.T) {
+	t.Parallel()
+	f := newSmallGrowFixture(t, 310, 300, 32, false, 64, 30, rowVersionsFormat(false))
+	g := f.g
+	first, err := g.getRow(0)
+	require.NoError(t, err)
+	g.rowVer[0] = math.MaxUint32
+	require.ErrorContains(t, g.putRow(0, first, rewritten(first, 1)), "the last version a key has room for")
+	require.Equal(t, uint32(math.MaxUint32), g.rowVerOf(0))
+	values, err := g.postings.Bucket.SetRawList(rowKey(0, 0))
+	require.NoError(t, err)
+	require.Empty(t, values)
 }
 
 // A flush or a compaction drops the versions of a row before the one the
@@ -249,6 +307,8 @@ func TestGrowRowVersionsFormatGate(t *testing.T) {
 	next := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{consolidate: 4, rowsWithMembers: true})
 	require.Equal(t, 2, next.g.meta.Version)
 	require.True(t, next.g.meta.RowVersions)
+	require.Nil(t, next.g.edges)
+	require.NoDirExists(t, filepath.Join(next.dir, diskStoreDir, growBucketEdges))
 	raw, err := os.ReadFile(filepath.Join(next.dir, growRowVersionsFile))
 	require.NoError(t, err)
 	require.Len(t, raw, 4*next.g.meta.Postings)

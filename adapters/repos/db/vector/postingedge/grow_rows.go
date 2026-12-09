@@ -421,7 +421,8 @@ func (b *growBlock) decode(block []byte) error {
 
 // getRow reads the row of edges of posting p of an index with consolidated
 // edges: nil if it has none. Next to the members it is the row under the key
-// of its version (rowAt).
+// of its version (rowAt). A retired posting is never read: the store may have
+// dropped its keys.
 func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
@@ -472,8 +473,8 @@ func rowKey(p, ver uint32) []byte {
 }
 
 // rowAt reads version ver of the row of edges of posting p: nil for version
-// 0. A journal read again may have added the row twice; anything else under
-// the key stops whatever asked.
+// 0. A journal read again may have added the row twice; no value under the
+// key, or two that differ, stops whatever asked.
 func rowAt(set growSetReader, p, ver uint32) ([]byte, error) {
 	if ver == 0 {
 		return nil, nil
@@ -629,6 +630,9 @@ func (g *growIndex) putRow(p uint32, old, block []byte) error {
 // posting p, and that version to its file, in one step. The caller counted
 // the write (rowWritten).
 func (g *growIndex) putRowVersion(p uint32, block []byte) error {
+	if g.rowVer[p] == math.MaxUint32 {
+		return errors.Errorf("the row of edges of posting %d is at the last version a key has room for", p)
+	}
 	ver := g.rowVer[p] + 1
 	err := g.step(func() error {
 		if err := g.postings.SetAdd(rowKey(p, ver), [][]byte{block}); err != nil {

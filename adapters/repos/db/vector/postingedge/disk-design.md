@@ -453,6 +453,17 @@ Lo que queda por medir:
 
 **El scan con los códigos en RAM (v4.1, cerrado el 20): no es una opción.** Con los códigos de 512 o 768 bits en RAM para ruteo y scan, y en disco solo las aristas y los vectores, la mejor curva queda en frío a 0.95 a 1.49 veces de la celda de ruteo: ahorra una lectura de bloque por carga y paga 136 lecturas de rescore más por query. Con el presupuesto de un nodo, 1.46. Su modo, `scan`, se quitó de `rq.cacheMode` el 20: quedan `routing` y `none`. Sin medir: 768 bits con un rescore por debajo de 200, y 768d.
 
+## La fila de aristas junto a los miembros, por versiones (formato 2)
+
+Es lo que escribe el índice de un shard.
+
+- **El meta:** con las filas de aristas junto a los miembros dice `version: 2`, `rowsWithMembers: true` y `rowVersions: true`. Con ellas en un bucket propio, `version: 1` y ninguno de los dos. Cualquier otra combinación no abre.
+- **La clave de una fila es de 9 bytes** (`rowKey`): el posting y el bloque de aristas, como la de 5 de los miembros y del halo, y la versión, en big-endian. Cada reescritura añade la fila bajo la versión siguiente, sin lápida, y una lectura trae una sola clave.
+- **`rowver.u32`** tiene un uint32 en little-endian por posting: la versión de su fila, 0 si no tiene. Se escribe en el mismo paso que la fila, por el diario.
+- **El store deja fuera,** al vaciar una memtable y al compactar (`skipKey`), las versiones de un posting por debajo de la que guarda (`rowKept`). Esa sube cuando el registro del paso que escribió la nueva está en el diario y su fila en el store; sin diario, al escribirla. Las filas de un posting retirado se van cuando el registro que lo retiró está en el diario.
+- **Al abrir,** después de repetir el diario, `rowver.u32` tiene que tener una entrada por posting, y de cada posting no retirado la versión más nueva que guarda el store tiene que ser la del fichero (ninguna si dice 0). Si no, el índice no abre, y el error nombra el posting y las dos versiones. Hasta ahí el store no deja fuera ninguna versión por lo que diga el fichero. Lo comprueba un cursor que busca las filas de cada posting, y lee cada fila una vez: el cursor de solo claves de un Set no devuelve ninguna.
+- **No cubre la caída de la máquina.** Nada sincroniza `rowver.u32`: si queda por detrás o por delante del store, el índice no abre, en vez de servir una fila vieja o perder la única.
+
 ## Requisito de integración: los recursos compartidos del nodo (2026-11-19)
 
 Un nodo reparte dos recursos entre todos sus índices. El índice tiene que usarlos, no traer los suyos.

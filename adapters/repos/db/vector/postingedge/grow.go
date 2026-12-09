@@ -1193,9 +1193,10 @@ func (g *growIndex) writeMeta() error {
 	return errors.Wrap(os.Rename(path+".tmp", path), "write the meta")
 }
 
-// skipKey tells the store that a row is of a posting that was split, or is a
-// version of a row of edges before the one the store keeps (rowKept): nothing
-// reads it again, and a flush or a compaction can leave it out.
+// skipKey tells the store that a row is of a retired posting, once the record
+// that retired it is in the journal (droppable), or is a version of a row of
+// edges before the one the store keeps (rowKept): nothing reads it again, and
+// a flush or a compaction can leave it out.
 func (g *growIndex) skipKey(key []byte, _ context.Context) (bool, error) {
 	versioned := len(key) == rowKeyBytes && key[4] == diskBlockEdges
 	if len(key) != diskKeyBytes && !versioned {

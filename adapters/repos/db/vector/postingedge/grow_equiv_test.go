@@ -1101,55 +1101,27 @@ func TestGrowRowCount(t *testing.T) {
 	}
 }
 
-// With the rows of edges next to the members (v5.3) the key of a version of
-// the row of a posting holds one value. A store that holds two different ones
-// stops whatever reads the row: a search that loads the posting, and the
-// write of its row. And the format is told apart when the index is written:
-// it needs consolidated edges.
-func TestGrowRowsNextToMembersStop(t *testing.T) {
+// writeGrowIndex refuses a config whose parts do not go together.
+func TestGrowWriteRefusesFormats(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const total, base, dims = 310, 300, 32
-	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{consolidate: 4, rowsWithMembers: true})
-	g := f.g
-	require.Nil(t, g.edges)
-	require.True(t, g.meta.RowsWithMembers)
-	require.NoDirExists(t, filepath.Join(f.dir, diskStoreDir, growBucketEdges))
-
-	// A row written again is the next version.
-	p := uint32(0)
-	old, err := g.getRow(p)
-	require.NoError(t, err)
-	require.NotNil(t, old)
-	var row growBlock
-	require.NoError(t, row.decode(old))
-	require.NoError(t, g.putRow(p, old, old), "the same row written again writes nothing")
-	require.Equal(t, uint32(1), g.rowVerOf(p))
-	changed := slices.Clone(old)
-	changed[len(changed)-1] ^= 1
-	require.NoError(t, g.putRow(p, old, changed))
-	require.Equal(t, uint32(2), g.rowVerOf(p))
-	got, err := g.getRow(p)
-	require.NoError(t, err)
-	require.Equal(t, changed, got)
-	require.NoError(t, g.putRow(p, changed, old))
-	got, err = g.getRow(p)
-	require.NoError(t, err)
-	require.Equal(t, old, got)
-	f.same(t, "with the row of a posting written three times")
-
-	// A second value under the key of the row: the store holds two.
-	require.NoError(t, g.postings.SetAdd(rowKey(p, 3), [][]byte{changed}))
-	_, err = g.getRow(p)
-	require.ErrorContains(t, err, "STOP: the store holds 2 rows of edges for posting 0 at version 3")
-	var dp diskPosting
-	require.ErrorContains(t, g.fetchLists(p, &dp), "STOP: the store holds 2 rows")
-
-	// The rows next to the members are rows: without consolidated edges
-	// there is none.
+	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{})
 	st := f.index.state.Load()
-	err = writeGrowIndex(ctx, testLogger(), t.TempDir(), st, growConfig{
-		keys: total, neighbors: f.uc.Edges, threshold: 30, seed: 7, rowsWithMembers: true,
-	}, f.provider, func(id uint64) []float32 { return f.all[id] })
-	require.ErrorContains(t, err, "only with consolidated edges")
+	tests := []struct {
+		name   string
+		format growConfig
+		err    string
+	}{
+		{name: "rows next to the members, edges not consolidated", format: growConfig{rowsWithMembers: true}, err: "only with consolidated edges"},
+		{name: "a halo", format: growConfig{halo: true}, err: "carry their halo only with their rows of edges next to their members"},
+		{name: "a halo, rows apart", format: growConfig{halo: true, consolidate: 8}, err: "carry their halo only with their rows of edges next to their members"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.format.keys, tt.format.neighbors, tt.format.threshold, tt.format.seed = total, f.uc.Edges, 30, 7
+			err := writeGrowIndex(ctx, testLogger(), t.TempDir(), st, tt.format, f.provider, func(id uint64) []float32 { return f.all[id] })
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
 }
