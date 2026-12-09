@@ -223,7 +223,7 @@ func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32
 // for reading.
 func (h *growHeal) votesHold(p uint32, hp *healPosting) bool {
 	g := h.g
-	return hp.votesWaited && hp.voted != nil && hp.votedAt == hp.change &&
+	return hp.votesReusable && hp.voted != nil && hp.votedAt == hp.change &&
 		int(p) < len(g.listSeq) && g.listSeq[p] <= hp.votedSeq
 }
 
@@ -600,7 +600,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	if b.votesKept && !h.votesHold(seed, hp) {
 		// It changed since its votes were counted: it waits, to count them
 		// again at its next pick.
-		hp.votesWaited = false
+		hp.votesReusable = false
 		b.waited = true
 		return nil, nil
 	}
@@ -618,7 +618,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		hp.voted, hp.votedAt, hp.votedSeq = votes, b.voteChange, b.seq
 	}
 	wait := func(q uint32, found bool) {
-		hp.votesWaited, b.waited = true, true
+		hp.votesReusable, b.waited = true, true
 		if found {
 			h.park(hp, q, &b.stats)
 		}
@@ -730,7 +730,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		h.busy[p] = struct{}{}
 	}
 	b.voting = false
-	hp.votesWaited = false
+	hp.votesReusable = false
 	if b.votesKept {
 		b.stats.VoteKept++
 	}

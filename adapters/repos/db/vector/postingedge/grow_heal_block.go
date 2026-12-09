@@ -1777,7 +1777,7 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 			}
 			if hp := h.postings[b.posts[b.post[place]]]; hp != nil {
 				// Its posting's votes were counted with its list as it was.
-				hp.votesWaited = false
+				hp.votesReusable = false
 			}
 			if keeps && r.est == nil && b.estVec[place] != nil {
 				size := healEstimatorBytes(len(b.estVec[place]), b.words)

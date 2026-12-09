@@ -362,7 +362,7 @@ func TestPersistentHealSeedThatWaitedKeepsItsVotes(t *testing.T) {
 		})
 		seed, _ = f.parkSeed(t)
 		if recount {
-			f.picking(func(h *growHeal) { h.postings[seed].votesWaited = false })
+			f.picking(func(h *growHeal) { h.postings[seed].votesReusable = false })
 		}
 		f.releaseAll()
 		require.Equal(t, seed, f.best(t))
@@ -445,7 +445,7 @@ func TestPersistentHealSeedCountsItsVotesAgain(t *testing.T) {
 		{
 			name: "the block made of them did not wait",
 			change: func(f *parkFixture, seed uint32) {
-				f.picking(func(h *growHeal) { h.postings[seed].votesWaited = false })
+				f.picking(func(h *growHeal) { h.postings[seed].votesReusable = false })
 			},
 		},
 	}
@@ -516,7 +516,7 @@ func TestPersistentHealSeedCountsItsVotesAgainAfterItsVectorsCrossed(t *testing.
 	}
 	f.picking(func(h *growHeal) {
 		require.Equal(t, hp.votedAt, hp.change, "the seed did not change")
-		require.False(t, hp.votesWaited, "its recent vectors crossed")
+		require.False(t, hp.votesReusable, "its recent vectors crossed")
 		require.False(t, h.votesHold(seed, hp))
 	})
 }
@@ -617,7 +617,7 @@ func TestPersistentHealVotesAreOfThePickAcrossTries(t *testing.T) {
 	// making is that of the near pairs, after the postings are chosen.
 	seed, _ := f.parkSeed(t)
 	f.releaseAll()
-	f.picking(func(h *growHeal) { h.postings[seed].votesWaited = false })
+	f.picking(func(h *growHeal) { h.postings[seed].votesReusable = false })
 	var counting *healBlock
 	f.midCount = func(b *healBlock) {
 		counting = b
@@ -658,7 +658,7 @@ func TestPersistentHealParkMarkIsNotInherited(t *testing.T) {
 	defer h.mu.Unlock()
 	parent := h.postings[seed]
 	require.True(t, parent.waits)
-	require.True(t, parent.votesWaited)
+	require.True(t, parent.votesReusable)
 
 	var members []uint64
 	for docID := range h.state {
@@ -672,12 +672,12 @@ func TestPersistentHealParkMarkIsNotInherited(t *testing.T) {
 	h.inherit(half, parent, members)
 	require.Equal(t, []uint32{q}, half.crossed, "the half takes what its parent crossed")
 	require.False(t, half.waits)
-	require.False(t, half.votesWaited)
+	require.False(t, half.votesReusable)
 	require.Nil(t, half.voted)
 
 	delete(h.postings, seed)
 	reopened := h.open(seed)
 	require.False(t, reopened.waits)
-	require.False(t, reopened.votesWaited)
+	require.False(t, reopened.votesReusable)
 	require.False(t, h.parked(reopened))
 }
