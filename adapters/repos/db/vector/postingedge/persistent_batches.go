@@ -71,8 +71,8 @@ type insertBatches struct {
 	onPrefetch func(vectors map[uint64][]float32)
 }
 
-// batchEntry is an insert in a batch: its plan, and once it is applied, its
-// error.
+// batchEntry is an insert in a batch: its plan until it is applied, and then
+// what its caller reads of it.
 type batchEntry struct {
 	id   uint64
 	plan *growPlan
@@ -81,6 +81,9 @@ type batchEntry struct {
 	// inserted tells that its write put the vector in: one whose doc id was
 	// given since is left out (Persistent.write).
 	inserted bool
+	// admitted tells, once applied, that the brake of the healing let the
+	// vector in and it did not arrive: its caller gives it back.
+	admitted bool
 }
 
 func (b *insertBatches) init() {
@@ -121,7 +124,7 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 		from = to
 	}
 	// What this caller left in a batch is applied whatever happens to the
-	// rest of its vectors: it waits for it, and gives its plans back after.
+	// rest of its vectors: it waits for it.
 	b := &p.batches
 	b.mu.Lock()
 	for _, e := range entries {
@@ -136,12 +139,10 @@ func (p *Persistent) addInBatches(ctx context.Context, ids []uint64, vectors [][
 			// In, with the step of its batch.
 			inserted++
 		}
-		if e.plan.admitted {
-			// Let in, and left out or failed: it did not arrive.
-			e.plan.admitted = false
+		if e.admitted {
+			// Let in, and left out or failed.
 			unused++
 		}
-		p.plans.Put(e.plan)
 		if err == nil && e.err != nil {
 			err = errors.Wrapf(e.err, "add vector of id %d", e.id)
 		}
@@ -228,6 +229,7 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 		}
 		b.mu.Unlock()
 		p.applyBatch(ctx, batch)
+		p.releasePlans(batch)
 		b.mu.Lock()
 		for _, e := range batch {
 			e.done = true
@@ -236,6 +238,19 @@ func (p *Persistent) applyIfDue(ctx context.Context) {
 		b.largest = max(b.largest, len(batch))
 		b.applying = false
 		b.cond.Broadcast()
+	}
+}
+
+// releasePlans gives the plans of a batch that was applied back to the pool,
+// with what their callers read of them left in their entries: a caller holds
+// its entries until the last of them is applied, and a plan holds everything
+// its search read.
+func (p *Persistent) releasePlans(batch []*batchEntry) {
+	for _, e := range batch {
+		e.admitted, e.plan.admitted = e.plan.admitted, false
+		e.plan.release()
+		p.plans.Put(e.plan)
+		e.plan = nil
 	}
 }
 
