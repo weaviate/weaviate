@@ -580,7 +580,6 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		h.mu.RUnlock()
 		h.pickMu.Unlock()
 	}()
-	b.posts = b.posts[:1]
 	seed := b.posts[0]
 	hp := h.postings[seed]
 	if hp == nil || hp.recent <= 0 || int(seed) >= len(g.retired) || g.retired[seed] {
@@ -640,15 +639,17 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		}
 	}
 
-	b.posts = append(b.posts[:1], picks...)
+	// What it chose is its own only once it is taken: done lets go of
+	// b.posts, which another block may have taken while pickMu was free.
+	posts := append(b.posts[:1], picks...)
 	b.seq, b.removed = g.seqNow(), g.removedSeq
-	n := len(b.posts)
+	n := len(posts)
 	b.cross = resized(b.cross, n)
 	clear(b.cross)
 	b.change = resized(b.change, n)
 	b.self, b.pairs = 0, b.pairs[:0]
 	var open [maxHealBlock]*healPosting
-	for j, p := range b.posts {
+	for j, p := range posts {
 		b.change[j] = 0
 		if q := h.postings[p]; q != nil && q.recent > 0 {
 			open[j], b.change[j] = q, q.change
@@ -677,7 +678,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		}
 		if !asked[j] {
 			asked[j] = true
-			p := b.posts[j]
+			p := posts[j]
 			skip := h.votedSkip(p, x, false)
 			skipSeed := func(r uint32) bool { return r == seed || skip(r) }
 			var next []uint32
@@ -697,9 +698,9 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	}
 	for a := 1; a < n; a++ {
 		for c := a + 1; c < n; c++ {
-			near, err := among(a, b.posts[c])
+			near, err := among(a, posts[c])
 			if err == nil && !near {
-				near, err = among(c, b.posts[a])
+				near, err = among(c, posts[a])
 			}
 			if err != nil {
 				return nil, err
@@ -712,6 +713,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 			b.cross[c] |= 1 << uint(a)
 		}
 	}
+	b.posts = posts
 	for _, p := range b.posts[1:] {
 		h.busy[p] = struct{}{}
 	}

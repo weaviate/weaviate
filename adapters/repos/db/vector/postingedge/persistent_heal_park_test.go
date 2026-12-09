@@ -474,6 +474,60 @@ func TestPersistentHealKeptVotesCheckedAgainAtTheCompose(t *testing.T) {
 	f.picking(func(h *growHeal) { require.False(t, h.votesHold(seed, hp)) })
 }
 
+// cancelOnAsk is a context that is cancelled from the first time it is
+// asked, once armed, and runs hook then.
+type cancelOnAsk struct {
+	context.Context
+	armed, asked *atomic.Bool
+	hook         func()
+}
+
+func (c cancelOnAsk) Err() error {
+	if !c.armed.Load() {
+		return nil
+	}
+	if c.asked.CompareAndSwap(false, true) {
+		c.hook()
+	}
+	return context.Canceled
+}
+
+// A block whose making fails after it chose its postings, while another block
+// took them, lets go of its seed only: the marks of the other block stay.
+func TestPersistentHealFailedComposeLeavesOtherBlocksTaken(t *testing.T) {
+	t.Parallel()
+	f := newParkFixture(t, 8, nil)
+	seed, _ := f.parkSeed(t)
+	f.releaseAll()
+	var armed, asked atomic.Bool
+	var others []uint32
+	ctx := cancelOnAsk{Context: persistentCtx(), armed: &armed, asked: &asked}
+	// The centroid graph is asked with pickMu free, after the postings are
+	// chosen: another block takes every posting but the seed then.
+	ctx.hook = func() {
+		h := f.index.g.heal
+		h.pickMu.Lock()
+		defer h.pickMu.Unlock()
+		for _, p := range f.livePostings(t) {
+			if p != seed {
+				h.busy[p] = struct{}{}
+				others = append(others, p)
+			}
+		}
+	}
+	armed.Store(true)
+	_, err := f.index.healStep(ctx)
+	armed.Store(false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, asked.Load())
+	f.picking(func(h *growHeal) {
+		require.Len(t, h.busy, len(others), "the seed is let go, and nothing else")
+		for _, p := range others {
+			require.Contains(t, h.busy, p, "posting %d is in the other block", p)
+		}
+	})
+}
+
 // The mark of a seed that waits, and the votes it keeps, are of the posting
 // as it is: the half of a split one and a posting closed and opened again
 // have neither.
