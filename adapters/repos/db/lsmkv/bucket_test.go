@@ -1184,6 +1184,30 @@ func TestBucketRoaringSetStrategyConsistentView(t *testing.T) {
 	release()
 }
 
+// An undercount mid-flush lets the Contains fold exceed its memory budget.
+func TestNarrowedConsistentViewMemtableCount(t *testing.T) {
+	written := func() memtable { return newTestMemtableRoaringSet(map[string][]uint64{"k": {1}}) }
+	empty := func() memtable { return newTestMemtableRoaringSet(nil) }
+
+	tests := []struct {
+		name     string
+		active   memtable
+		flushing memtable
+		want     int
+	}{
+		{name: "empty active", active: empty(), want: 0},
+		{name: "written active", active: written(), want: 1},
+		{name: "empty active and flushing", active: empty(), flushing: written(), want: 1},
+		{name: "written active and flushing", active: written(), flushing: written(), want: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			view := BucketConsistentView{Active: tc.active, Flushing: tc.flushing}
+			require.Equal(t, tc.want, view.WithoutEmptyActiveMemtable().MemtableCount())
+		})
+	}
+}
+
 // TestBucketRoaringSetStrategyWriteVsFlush verifies that writers can keep
 // updating a RoaringSet while a flush-and-switch is in progress, and that all
 // writes are preserved once the flush completes.

@@ -1654,12 +1654,10 @@ func TestDocBitmapContainsBatch_MemoryClampBoundsTheFold(t *testing.T) {
 // check them and BytesPeak does not see them — that counter measures memtable
 // window bytes, while these are pooled bitmaps.
 //
-// The sequential cases are the model itself, one worker's worth: the
-// incremental fold holds its running partial and the row it is merging in at
-// once, and the accumulator holds only the row, since its staging is plain
-// memory rather than a pooled buffer. Charging one row where the incremental
-// fold holds two is what let the clamp admit half again as many workers as the
-// budget covers.
+// The sequential cases are the pooled buffers one worker holds on an mmap
+// bucket: the incremental fold holds its running partial and the row it is
+// merging in at once, and the accumulator holds only the row, since its
+// staging is plain memory rather than a pooled buffer.
 //
 // The parallel cases assert a floor as well as a ceiling. A ceiling alone
 // cannot fail: left to the scheduler the workers finish in turn and never hold
@@ -2573,7 +2571,8 @@ func TestClampWorkers(t *testing.T) {
 	}
 }
 
-// clampBoundaries is where the budget stops affording a worker: the largest
+// clampBoundaries is where the budget stops affording a worker, for a view
+// holding both memtables and a worker holding five live rows: the largest
 // shard that still gets `workers`, and the doc ID one past it. They are stated
 // rather than recomputed, so a change to the budget, the window or the
 // container size has to be argued for here instead of quietly moving the whole
@@ -2594,9 +2593,9 @@ var clampBoundaries = []struct {
 // TestClampWorkersBoundaries walks the crossover table one doc ID at a time
 // across every step in it. Checkpoints inside a step only show that the clamp
 // is in the right region; the boundaries are what pin the table itself, and
-// they are what the memory argument is actually stated in terms of — a shard of
-// 22.3M doc IDs still affording three concurrent workers, and one doc past it
-// affording two.
+// they are what the memory argument is actually stated in terms of — for a view
+// holding both memtables, a shard of 22.3M doc IDs still affording three
+// concurrent workers, and one doc past it affording two.
 func TestClampWorkersBoundaries(t *testing.T) {
 	for _, tc := range clampBoundaries {
 		t.Run(fmt.Sprintf("%d workers", tc.workers), func(t *testing.T) {
