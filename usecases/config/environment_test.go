@@ -1271,7 +1271,7 @@ func TestEnvironmentCORS_Origin(t *testing.T) {
 			if tt.expectedErr {
 				require.NotNil(t, err)
 			} else {
-				require.Equal(t, tt.expected, conf.CORS.AllowOrigins)
+				require.Equal(t, tt.expected, conf.CORS.Options().AllowedOrigins)
 			}
 		})
 	}
