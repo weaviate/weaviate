@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/modules/multi2vec-google/ent"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
 )
 
@@ -487,6 +488,7 @@ type fakeHandler struct {
 
 func (f *fakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.serverError != nil {
 		embeddingResponse := &embeddingsResponse{
@@ -552,6 +554,7 @@ type fakeGeminiHandler struct {
 
 func (f *fakeGeminiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.serverError != nil {
 		resp := &batchEmbedResponse{
@@ -839,5 +842,25 @@ func newTestClient(serverURL string) *google {
 			return serverURL
 		},
 		logger: nullLogger(),
+	}
+}
+
+func TestGoogleAPIClientHeader(t *testing.T) {
+	orig := build.Version
+	t.Cleanup(func() { build.Version = orig })
+
+	tests := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "empty version", version: "", want: "weaviate"},
+		{name: "nonempty version", version: "1.2.3", want: "weaviate/1.2.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			build.Version = tt.version
+			assert.Equal(t, tt.want, googleAPIClientHeader())
+		})
 	}
 }

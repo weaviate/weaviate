@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/generative-google/config"
 	googleparams "github.com/weaviate/weaviate/modules/generative-google/parameters"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/generative"
@@ -205,6 +206,7 @@ func (v *google) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 		return nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-client", googleAPIClientHeader())
 	if useGenerativeAIEndpoint {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {
@@ -435,6 +437,13 @@ func (v *google) checkResponse(statusCode int, googleApiError *googleApiError) e
 
 func (v *google) useGenerativeAIEndpoint(apiEndpoint string) bool {
 	return apiEndpoint == "generativelanguage.googleapis.com"
+}
+
+func googleAPIClientHeader() string {
+	if build.Version != "" {
+		return fmt.Sprintf("weaviate/%s", build.Version)
+	}
+	return "weaviate"
 }
 
 func (v *google) getPayload(useGenerativeAI bool, prompt string, params googleparams.Params) any {
