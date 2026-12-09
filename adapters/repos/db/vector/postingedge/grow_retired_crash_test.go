@@ -13,10 +13,24 @@ package postingedge
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// compactedCopy compacts the store and returns a copy of the index as it is
+// then, or "" if there was nothing to compact.
+func compactedCopy(t *testing.T, f *growFixture) string {
+	t.Helper()
+	rounds, err := f.g.compactAll()
+	require.NoError(t, err)
+	if rounds == 0 {
+		return ""
+	}
+	return f.copyNow(t)
+}
 
 // crashedRetiring runs write and returns a copy of the index as a process
 // would leave it that died before the record of a step of write that retired
@@ -46,11 +60,7 @@ func crashedRetiring(t *testing.T, f *growFixture, write func() error) (dir stri
 		if dir != "" || before == was {
 			return
 		}
-		rounds, err := g.compactAll()
-		require.NoError(t, err)
-		if rounds > 0 {
-			dir = f.copyNow(t)
-		}
+		dir = compactedCopy(t, f)
 	}
 	err := write()
 	g.journal.crash = nil
@@ -115,7 +125,64 @@ func TestGrowCrashBeforeTheRecordOfARetiredPostingKeepsItsRows(t *testing.T) {
 				f, dir := retirer.crashed(t, format)
 				require.NotEmpty(t, dir, "no step retired a posting with a compaction to run")
 				f.openedCopy(t, dir, "a crash before the record of "+retirer.name+", after a compaction")
+
+				// The step was handed: what the live store holds under what it
+				// retired goes at the next compaction.
+				_, err := f.g.compactAll()
+				require.NoError(t, err)
+				retired := 0
+				for p, gone := range f.g.retired {
+					if gone {
+						retired++
+						require.Empty(t, growRowValues(t, f.g, uint32(p), diskBlockMembers), "members of retired posting %d", p)
+					}
+				}
+				require.Positive(t, retired)
 			})
 		}
+	}
+}
+
+// A step that retired a posting and did not reach the journal leaves the
+// rows of that posting to the store: the step after it does not make them
+// droppable.
+func TestGrowFailedAppendDoesNotMakeARetiredPostingDroppable(t *testing.T) {
+	t.Parallel()
+	f := newSmallGrowFixture(t, 100, 80, 32, false, 64, 24, shardFormat(8))
+	g := f.g
+	const lost, kept = 1, 2
+	require.False(t, g.retired[lost])
+
+	require.NoError(t, g.journal.file.Close())
+	err := g.step(func() error {
+		g.retire(lost)
+		g.meta.Splits++
+		return nil
+	})
+	require.Error(t, err)
+
+	reopened, err := os.OpenFile(filepath.Join(g.dir, growJournalFile), os.O_RDWR, 0o644)
+	require.NoError(t, err)
+	g.journal.file = reopened
+	require.NoError(t, g.step(func() error {
+		g.retire(kept)
+		g.meta.Splits++
+		return nil
+	}))
+
+	for _, tc := range []struct {
+		name      string
+		p         uint32
+		droppable bool
+	}{
+		{name: "the posting of the step that failed", p: lost, droppable: false},
+		{name: "the posting of the step that ended", p: kept, droppable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skip, err := g.skipKey(diskKey(tc.p, diskBlockMembers), context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.droppable, skip)
+			require.Equal(t, tc.droppable, int(tc.p) < len(g.droppable) && g.droppable[tc.p])
+		})
 	}
 }

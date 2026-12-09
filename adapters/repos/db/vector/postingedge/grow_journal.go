@@ -675,12 +675,19 @@ func (g *growIndex) step(write func() error) error {
 func (g *growIndex) endStep() error {
 	j := g.journal
 	defer j.reset()
+	// What the step retired is made droppable only once its record is
+	// appended; a return before that forgets it.
+	appended := false
+	defer func() {
+		if !appended {
+			g.retiring = g.retiring[:0]
+		}
+	}()
 	meta, err := json.Marshal(g.meta)
 	if err != nil {
 		return err
 	}
 	if len(j.entries) == 0 && bytes.Equal(meta, j.meta) {
-		g.retiring = g.retiring[:0]
 		return nil
 	}
 	record := growRecord{meta: meta, entries: j.entries}
@@ -693,6 +700,7 @@ func (g *growIndex) endStep() error {
 	if _, err := j.file.WriteAt(j.buf, j.size); err != nil {
 		return errors.Wrap(err, "append to the journal")
 	}
+	appended = true
 	j.size += int64(len(j.buf))
 	j.records++
 	j.bytes += int64(len(j.buf))

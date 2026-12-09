@@ -173,13 +173,11 @@ func TestGrowRowVersionsCrash(t *testing.T) {
 				if at != point {
 					return
 				}
-				_, err := g.compactAll()
-				require.NoError(t, err)
-				dir = f.copyNow(t)
+				dir = compactedCopy(t, f)
 			}
 			require.NoError(t, g.step(func() error { return g.putRow(p, old, next) }))
 			g.journal.crash = nil
-			require.NotEmpty(t, dir)
+			require.NotEmpty(t, dir, "nothing was compacted at the crash point")
 
 			c, err := openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
 			require.NoError(t, err)
