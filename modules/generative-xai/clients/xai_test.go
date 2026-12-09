@@ -37,6 +37,7 @@ func TestGetAnswer(t *testing.T) {
 		errorResponse  *generateResponse
 		timeout        time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful answer",
@@ -60,6 +61,16 @@ func TestGetAnswer(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:        "when the server answers with no choices",
+			answer:      generateResponse{},
+			expectedErr: "xAI API returned no message",
+		},
+		{
+			name:        "when the server answers with a choice that has no message",
+			answer:      generateResponse{Choices: []choice{{FinishReason: "stop"}}},
+			expectedErr: "xAI API returned no message",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,9 +90,12 @@ func TestGetAnswer(t *testing.T) {
 			props := []*modulecapabilities.GenerateProperties{{Text: map[string]string{"prop": "My name is john"}}}
 			res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, settings)
 
-			if tt.errorResponse != nil {
+			switch {
+			case tt.errorResponse != nil:
 				assert.Contains(t, err.Error(), tt.errorResponse.Error.Message)
-			} else {
+			case tt.expectedErr != "":
+				require.EqualError(t, err, tt.expectedErr)
+			default:
 				assert.Equal(t, tt.expectedResult, *res.Result)
 			}
 		})
