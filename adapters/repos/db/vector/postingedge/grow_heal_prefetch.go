@@ -67,7 +67,7 @@ const (
 type healPre struct {
 	p    uint32
 	what uint8
-	// seq is the count of the writes to its rows (growIndex.rowVersion), ver
+	// seq is the count of the writes to its rows (growIndex.rowSeqOf), ver
 	// the version of its row of edges (growIndex.rowVerOf), and size its
 	// members, when it was planned.
 	seq  uint64
@@ -133,7 +133,7 @@ func (b *healBlock) plan(p uint32, what uint8) {
 	}
 	pre := &b.pre[b.preN]
 	b.preN++
-	pre.p, pre.what, pre.seq, pre.ver, pre.size = p, what, g.rowVersion(p), g.rowVerOf(p), 0
+	pre.p, pre.what, pre.seq, pre.ver, pre.size = p, what, g.rowSeqOf(p), g.rowVerOf(p), 0
 	if int(p) < len(g.size) {
 		pre.size = g.size[p]
 	}
@@ -230,7 +230,7 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 		}
 		pre.used = true
 		switch {
-		case g.rowVersion(p) != pre.seq || (pre.what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
+		case g.rowSeqOf(p) != pre.seq || (pre.what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
 			// Written in between: what was read, if it was, may be anything
 			// from before the write to after it.
 			b.stats.PrefetchMisses++

@@ -589,18 +589,18 @@ func (g *growIndex) membersWritten(p uint32) {
 	}
 }
 
-// memberVersion returns the count of the writes to the row of members of
+// memberSeqOf returns the count of the writes to the row of members of
 // posting p. The caller holds what a search holds.
-func (g *growIndex) memberVersion(p uint32) uint64 {
+func (g *growIndex) memberSeqOf(p uint32) uint64 {
 	if int(p) >= len(g.memberSeq) {
 		return 0
 	}
 	return g.memberSeq[p]
 }
 
-// rowVersion returns the count of the writes to the rows of posting p. The
+// rowSeqOf returns the count of the writes to the rows of posting p. The
 // caller holds what a search holds.
-func (g *growIndex) rowVersion(p uint32) uint64 {
+func (g *growIndex) rowSeqOf(p uint32) uint64 {
 	if int(p) >= len(g.rowSeq) {
 		return 0
 	}
