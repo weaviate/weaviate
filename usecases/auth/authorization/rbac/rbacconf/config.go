@@ -72,14 +72,37 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 	return nil
 }
 
+// NormalizeGroups drops blank configured groups, which casbin never binds, and
+// removes the "group:" prefix where the remainder binds the same casbin subject,
+// so validateRootGroup matches the bare name. It returns the entries it trimmed.
+func (c *Config) NormalizeGroups() []string {
+	var trimmed []string
+	for _, groups := range []*[]string{&c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
+		*groups = slices.DeleteFunc(*groups, func(group string) bool { return strings.TrimSpace(group) == "" })
+		for i, group := range *groups {
+			bare, ok := strings.CutPrefix(group, conv.OIDC_GROUP_NAME_PREFIX)
+			if ok && strings.TrimSpace(bare) != "" && !strings.HasPrefix(bare, conv.OIDC_GROUP_NAME_PREFIX) {
+				trimmed = append(trimmed, group)
+				(*groups)[i] = bare
+			}
+		}
+	}
+	return trimmed
+}
+
 // IsRootUser reports whether a principal with the given username and groups
 // would be granted the root role via the static RootUsers/RootGroups
 // bindings. username must be the same form casbin sees — i.e. the
-// namespace-qualified name on namespace-enabled clusters.
+// namespace-qualified name on namespace-enabled clusters. RootGroups must
+// have been through NormalizeGroups.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
-		if slices.Contains(c.RootGroups, group) {
-			return true
+		// Casbin compares conv.PrefixGroupName forms, which are equal exactly when the names are equal after one trim.
+		claim := conv.TrimGroupNamePrefix(group)
+		for _, root := range c.RootGroups {
+			if claim == conv.TrimGroupNamePrefix(root) {
+				return true
+			}
 		}
 	}
 	return slices.Contains(c.RootUsers, username)
