@@ -41,8 +41,9 @@ import (
 // leave, when they can.
 
 const (
-	// healFlushEvery is how many blocks a worker crosses between two flushes
-	// of the index: nobody flushes after what the index writes by itself.
+	// healFlushEvery is how many blocks a worker or a caller crosses between
+	// two flushes it asks for; a worker's is skipped within a pace of the last
+	// flush of the index (flushByWorker).
 	healFlushEvery = 64
 	// healCheckEvery is how often a worker looks for blocks to cross without
 	// being told, and healWait how long whoever settles the index waits when
@@ -252,6 +253,36 @@ func (p *Persistent) wakeHeal() {
 	}
 }
 
+// workerFlushError is a flush of a worker that failed: the worker goes on.
+type workerFlushError struct{ err error }
+
+func (e *workerFlushError) Error() string { return e.err.Error() }
+func (e *workerFlushError) Unwrap() error { return e.err }
+
+// logHealError logs what ended a run of a worker, unless the workers are
+// ending.
+func (p *Persistent) logHealError(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	log := p.logger.WithFields(logrus.Fields{"action": "postingedge_heal", "id": p.cfg.ID})
+	var flushErr *workerFlushError
+	if errors.As(err, &flushErr) {
+		log.Errorf("a worker of the healing by blocks could not flush the index: %v", err)
+		return
+	}
+	log.Errorf("a worker of the healing by blocks stopped before it ended: %v", err)
+}
+
+// flushWhenIdle is the flush of a worker that woke with nothing to cross: a
+// flush the workers skipped for the pace is made up here, and one that failed
+// is tried again. It costs one writeMu a call when the index is clean.
+func (p *Persistent) flushWhenIdle(ctx context.Context, clock *healClock) {
+	if p.flushPaceOver() {
+		p.logHealError(ctx, p.flushByWorker(clock))
+	}
+}
+
 // startHeal starts the workers of the healing, which end when ctx does, and
 // returns what waits for them to have ended.
 func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
@@ -281,17 +312,10 @@ func (p *Persistent) startHeal(ctx context.Context, workers int) (wait func()) {
 				blocks, err := p.healAllClocked(ctx, clock, healFlushWorkers)
 				if blocks == 0 {
 					p.healRun.wokeEmpty.Add(1)
-					if ferr := p.flushOwedToWorker(clock); ferr != nil && err == nil {
-						err = ferr
-					}
+					p.flushWhenIdle(ctx, clock)
 					clock.commit()
 				}
-				if err != nil && ctx.Err() == nil {
-					p.logger.WithFields(logrus.Fields{
-						"action": "postingedge_heal",
-						"id":     p.cfg.ID,
-					}).Errorf("a worker of the healing by blocks stopped before it ended: %v", err)
-				}
+				p.logHealError(ctx, err)
 			}
 		}, p.logger)
 	}

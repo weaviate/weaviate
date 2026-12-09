@@ -169,10 +169,9 @@ type Persistent struct {
 	// blocks to cross (persistent_heal.go): it has room for one call a worker.
 	healWake chan struct{}
 	// lastFlush is when the last flush that synced the index ended, in
-	// nanoseconds since flushEpoch, zero for none; flushOwed tells that a
-	// flush of a worker was skipped for the pace and has not been made up for.
+	// nanoseconds since flushEpoch, zero for none. It is stored under writeMu
+	// and read without it.
 	lastFlush atomic.Int64
-	flushOwed atomic.Bool
 	// healWorkers counts the workers of the healing that run, and
 	// healedInLine the blocks crossed by callers that waited for its brake.
 	healWorkers  atomic.Int32
@@ -1636,7 +1635,9 @@ func (p *Persistent) Flush() error {
 // flush is Flush, counted by who called it, with the wait for writeMu and
 // the sync on the clock of a worker or a caller of the healing, if timed.
 func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
-	p.healRun.flushes[from].Add(1)
+	if from != healFlushWorkers {
+		p.healRun.flushes[from].Add(1)
+	}
 	clock.lap(healComputeFree)
 	p.writeMu.Lock()
 	clock.lap(healWaitFlushMu)
@@ -1644,10 +1645,17 @@ func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
 		p.writeMu.Unlock()
 		clock.lap(healFlushSync)
 	}()
-	// Every block applied before this lock is in what is synced below.
-	p.flushOwed.Store(false)
 	if p.closed || p.failed != nil || !p.dirty {
 		return nil
+	}
+	// A worker that read the pace before it had the lock may find another
+	// has synced since.
+	if from == healFlushWorkers {
+		if !p.flushPaceOver() {
+			p.healRun.flushesSkipped.Add(1)
+			return nil
+		}
+		p.healRun.flushes[from].Add(1)
 	}
 	p.healRun.syncs[from].Add(1)
 	if p.staging != nil {
@@ -1669,29 +1677,18 @@ var flushEpoch = time.Now()
 
 const defaultHealFlushPace = 200 * time.Millisecond
 
-// flushByWorker is the flush of a worker of the healing: skipped, and owed,
-// when the index was flushed less than a pace ago. Skipping is safe, the
-// journal holds every step already; the flush only bounds it.
+// flushByWorker is the flush of a worker of the healing: skipped when the
+// index was flushed less than a pace ago. Skipping is safe, the journal holds
+// every step already; the flush only bounds it.
 func (p *Persistent) flushByWorker(clock *healClock) error {
 	if !p.flushPaceOver() {
 		p.healRun.flushesSkipped.Add(1)
-		p.flushOwed.Store(true)
 		return nil
 	}
-	return p.flush(healFlushWorkers, clock)
-}
-
-// flushOwedToWorker makes up for a flush a worker skipped, once a pace has
-// passed; only one of the workers that find it owed does.
-func (p *Persistent) flushOwedToWorker(clock *healClock) error {
-	if !p.flushOwed.Load() || !p.flushPaceOver() || !p.flushOwed.CompareAndSwap(true, false) {
-		return nil
+	if err := p.flush(healFlushWorkers, clock); err != nil {
+		return &workerFlushError{err}
 	}
-	err := p.flush(healFlushWorkers, clock)
-	if err != nil {
-		p.flushOwed.Store(true)
-	}
-	return err
+	return nil
 }
 
 func (p *Persistent) flushPaceOver() bool {
