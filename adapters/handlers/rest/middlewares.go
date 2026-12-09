@@ -127,11 +127,8 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 			)
 		}
 
-		corsOptions := appState.ServerConfig.Config.CORS.Options()
-		corsOptions.OptionsPassthrough = true
-		handler = cors.New(corsOptions).Handler(handler)
-		// NOTE(dyma): cors.Handler has OPTIONS handling built in, can we remove this here?
-		handler = addPreflight(handler, appState.ServerConfig.Config.CORS)
+		withCORS := cors.New(appState.ServerConfig.Config.CORS.Options())
+		handler = withCORS.Handler(handler)
 
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = internal.VerifyHost(handler, appState)
