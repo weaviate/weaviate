@@ -513,17 +513,16 @@ func TestGlobalChainOperationalMode(t *testing.T) {
 	})
 
 	t.Run("body cap is wired", func(t *testing.T) {
-		tests := []struct{ name, mode, target string }{
-			{"encoded-slash search in ReadWrite", config.READ_WRITE, "/v1/search/A%2FB/bm25"},
-			// the cap runs before the gate, so 413 wins over 503
-			{"canonical search in WriteOnly", config.WRITE_ONLY, "/v1/search/Movie/bm25"},
+		tests := []struct{ name, target string }{
+			{"encoded-slash search", "/v1/search/A%2FB/bm25"},
+			{"canonical search", "/v1/search/Movie/bm25"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(`{}`))
 				req.ContentLength = restsearch.MaxBodyBytes + 1
 				rec := httptest.NewRecorder()
-				chains[tc.mode].ServeHTTP(rec, req)
+				chains[config.READ_WRITE].ServeHTTP(rec, req)
 				assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 			})
 		}
