@@ -28,7 +28,15 @@ import (
 // Host are rejected with HTTP 400 Bad Request.
 func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
-	allowHosts := strings.Split(appState.ServerConfig.Config.AllowHosts, ",")
+
+	var allowHosts []string
+	if !allowAll {
+		for _, v := range strings.Split(appState.ServerConfig.Config.AllowHosts, ",") {
+			if h := strings.TrimSpace(v); h != "" {
+				allowHosts = append(allowHosts, h)
+			}
+		}
+	}
 
 	// Server's hostname is set after the middleware is attached,
 	// but is known by the time the first request is served.
