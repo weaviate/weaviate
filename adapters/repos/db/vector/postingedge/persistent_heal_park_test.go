@@ -24,10 +24,12 @@ import (
 
 // parkFixture is an index that heals by the votes, with blocks of the given
 // size, no completion and 32 open postings, nothing in the background, and
-// its wakes of the workers counted.
+// its wakes of the workers counted. midCount, when set, runs once in the
+// next block of the votes, between the start of the count and its end.
 type parkFixture struct {
 	*persistentFixture
-	wakes atomic.Int64
+	wakes    atomic.Int64
+	midCount func(b *healBlock)
 }
 
 // newParkFixture opens a parkFixture; hook, if set, runs right before a
@@ -39,6 +41,12 @@ func newParkFixture(t *testing.T, block int, hook func(f *parkFixture)) *parkFix
 	heal := healConfig{blockPostings: block, completeNearest: -1}
 	if hook != nil {
 		heal.beforeApply = func(context.Context) { hook(pf) }
+	}
+	heal.afterPrefetch = func(_ context.Context, b *healBlock) {
+		if do := pf.midCount; do != nil && b.voting && b.voteStarted {
+			pf.midCount = nil
+			do(b)
+		}
 	}
 	pf.persistentFixture = newVotesFixture(t, total, base, heal)
 	pf.add(t, 0, total)
@@ -342,15 +350,41 @@ func TestPersistentHealSeedThatWaitedKeepsItsVotes(t *testing.T) {
 	require.Len(t, kept, 8)
 }
 
-// The votes a seed counted are counted again when the seed changed since,
-// when a list of edges of it was written since, or when the block made of
-// them did not wait.
+// The votes a seed counted are counted again when the seed changed since
+// the count started, when a list of edges of it was written since, or when
+// the block made of them did not wait.
 func TestPersistentHealSeedCountsItsVotesAgain(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		change func(f *parkFixture, seed uint32)
+		name string
+		// midCount runs while the votes are counted, change after the block
+		// made of them waited.
+		midCount func(f *parkFixture, seed uint32)
+		change   func(f *parkFixture, seed uint32)
 	}{
+		{
+			name: "a vector came into the seed while its votes were counted",
+			midCount: func(f *parkFixture, seed uint32) {
+				p := f.index
+				var vec []float32
+				p.mu.RLock()
+				for docID, posting := range p.g.st.side.postingOf[:len(f.vectors)] {
+					if posting == seed {
+						vec = slices.Clone(f.vectors[docID])
+						break
+					}
+				}
+				listSeq := p.g.listSeq[seed]
+				p.mu.RUnlock()
+				require.NotNil(t, vec)
+				vec[0] += 0.01
+				require.NoError(t, p.Add(persistentCtx(), uint64(len(f.vectors)), vec))
+				p.mu.RLock()
+				defer p.mu.RUnlock()
+				require.Equal(t, seed, p.g.st.side.postingOf[len(f.vectors)], "it came into the seed")
+				require.Equal(t, listSeq, p.g.listSeq[seed], "no list of the seed was written")
+			},
+		},
 		{
 			name: "the seed changed",
 			change: func(f *parkFixture, seed uint32) {
@@ -382,8 +416,18 @@ func TestPersistentHealSeedCountsItsVotesAgain(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newParkFixture(t, 8, nil)
+			counted := false
+			if tt.midCount != nil {
+				f.midCount = func(b *healBlock) {
+					counted = true
+					tt.midCount(f, b.posts[0])
+				}
+			}
 			seed, _ := f.parkSeed(t)
-			tt.change(f, seed)
+			require.Equal(t, tt.midCount != nil, counted)
+			if tt.change != nil {
+				tt.change(f, seed)
+			}
 			f.releaseAll()
 			require.Equal(t, seed, f.best(t))
 			before := f.stats(t)
@@ -474,22 +518,28 @@ func TestPersistentHealKeptVotesCheckedAgainAtTheCompose(t *testing.T) {
 	f.picking(func(h *growHeal) { require.False(t, h.votesHold(seed, hp)) })
 }
 
-// cancelOnAsk is a context that is cancelled from the first time it is
-// asked, once armed, and runs hook then.
-type cancelOnAsk struct {
+// hookedCtx is a context whose Err is that of its hook.
+type hookedCtx struct {
 	context.Context
-	armed, asked *atomic.Bool
-	hook         func()
+	hook func() error
 }
 
-func (c cancelOnAsk) Err() error {
-	if !c.armed.Load() {
-		return nil
+func (c hookedCtx) Err() error { return c.hook() }
+
+// takeAllButIn has another block take every live posting but the seed, as
+// a worker does, with pickMu held.
+func (f *parkFixture) takeAllButIn(t *testing.T, seed uint32) (others []uint32) {
+	t.Helper()
+	h := f.index.g.heal
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	for _, p := range f.livePostings(t) {
+		if p != seed {
+			h.busy[p] = struct{}{}
+			others = append(others, p)
+		}
 	}
-	if c.asked.CompareAndSwap(false, true) {
-		c.hook()
-	}
-	return context.Canceled
+	return others
 }
 
 // A block whose making fails after it chose its postings, while another block
@@ -499,33 +549,61 @@ func TestPersistentHealFailedComposeLeavesOtherBlocksTaken(t *testing.T) {
 	f := newParkFixture(t, 8, nil)
 	seed, _ := f.parkSeed(t)
 	f.releaseAll()
-	var armed, asked atomic.Bool
 	var others []uint32
-	ctx := cancelOnAsk{Context: persistentCtx(), armed: &armed, asked: &asked}
-	// The centroid graph is asked with pickMu free, after the postings are
-	// chosen: another block takes every posting but the seed then.
-	ctx.hook = func() {
-		h := f.index.g.heal
-		h.pickMu.Lock()
-		defer h.pickMu.Unlock()
-		for _, p := range f.livePostings(t) {
-			if p != seed {
-				h.busy[p] = struct{}{}
-				others = append(others, p)
-			}
+	// The kept votes read nothing: the first ask is that of the centroid
+	// graph, with pickMu free, after the postings are chosen. Another block
+	// takes every posting but the seed then, and the ask fails.
+	ctx := hookedCtx{Context: persistentCtx(), hook: func() error {
+		if others == nil {
+			others = f.takeAllButIn(t, seed)
 		}
-	}
-	armed.Store(true)
+		return context.Canceled
+	}}
 	_, err := f.index.healStep(ctx)
-	armed.Store(false)
 	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, asked.Load())
+	require.NotNil(t, others)
 	f.picking(func(h *growHeal) {
 		require.Len(t, h.busy, len(others), "the seed is let go, and nothing else")
 		for _, p := range others {
 			require.Contains(t, h.busy, p, "posting %d is in the other block", p)
 		}
 	})
+}
+
+// The votes of a seed are of the index as it was at the pick, also when
+// its block is made in two tries: a list of the seed written while they were
+// counted has them counted again for its next block.
+func TestPersistentHealVotesAreOfThePickAcrossTries(t *testing.T) {
+	t.Parallel()
+	f := newParkFixture(t, 8, nil)
+	// Its nearest by the centroid graph are known: the first ask of the
+	// making is that of the near pairs, after the postings are chosen.
+	seed, _ := f.parkSeed(t)
+	f.releaseAll()
+	f.picking(func(h *growHeal) { h.postings[seed].votesWaited = false })
+	var counting *healBlock
+	f.midCount = func(b *healBlock) {
+		counting = b
+		f.index.mu.Lock()
+		defer f.index.mu.Unlock()
+		g := f.index.g
+		g.listSeq[seed] = atomic.AddUint64(&g.seq, 1)
+	}
+	var others []uint32
+	ctx := hookedCtx{Context: persistentCtx(), hook: func() error {
+		if counting != nil && counting.stats.VoteRecounts > 0 && others == nil {
+			others = f.takeAllButIn(t, seed)
+		}
+		return nil
+	}}
+	worked, err := f.index.healStep(ctx)
+	require.NoError(t, err)
+	require.True(t, worked)
+	require.NotNil(t, others, "the graph was asked between two tries")
+	stats := f.stats(t)
+	require.EqualValues(t, 2, stats.VoteWaits, "the second try waited")
+	require.EqualValues(t, 2, stats.VoteRecounts)
+	f.picking(func(h *growHeal) { require.False(t, h.votesHold(seed, h.postings[seed])) })
 }
 
 // The mark of a seed that waits, and the votes it keeps, are of the posting

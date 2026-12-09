@@ -192,7 +192,7 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 		b := h.newBlock(healByCentroid)
 		b.posts = append(b.posts, seed)
 		b.voting = true
-		b.votesKept = h.votesHold(seed, hp)
+		b.votesKept, b.voteChange = h.votesHold(seed, hp), hp.change
 		hp.waits = false
 		h.busy[seed] = struct{}{}
 		stats.SeedPicks++
@@ -604,7 +604,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		if votes, want = h.orderVotes(b, hp, dists); len(want) > 0 {
 			return want, nil
 		}
-		hp.voted, hp.votedAt, hp.votedSeq = votes, hp.change, b.seq
+		hp.voted, hp.votedAt, hp.votedSeq = votes, b.voteChange, b.seq
 	}
 	wait := func(q uint32, found bool) {
 		hp.votesWaited, b.waited = true, true
@@ -642,7 +642,6 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	// What it chose is its own only once it is taken: done lets go of
 	// b.posts, which another block may have taken while pickMu was free.
 	posts := append(b.posts[:1], picks...)
-	b.seq, b.removed = g.seqNow(), g.removedSeq
 	n := len(posts)
 	b.cross = resized(b.cross, n)
 	clear(b.cross)
@@ -713,7 +712,9 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 			b.cross[c] |= 1 << uint(a)
 		}
 	}
+	// Up to here b.seq is that of the pick, which the votes are stamped with.
 	b.posts = posts
+	b.seq, b.removed = g.seqNow(), g.removedSeq
 	for _, p := range b.posts[1:] {
 		h.busy[p] = struct{}{}
 	}

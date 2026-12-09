@@ -202,10 +202,12 @@ type healBlock struct {
 	// tells that the block its votes chose had a posting in a block in
 	// flight, and gone that the seed was not open any more. votesKept tells
 	// that the block is made of the votes the seed has (votesHold), which
-	// are not counted again.
+	// are not counted again, and voteChange is the change the seed had at
+	// the pick, which its votes are of.
 	voting      bool
 	voteStarted bool
 	votesKept   bool
+	voteChange  uint64
 	waited      bool
 	gone        bool
 	voters      []uint32
