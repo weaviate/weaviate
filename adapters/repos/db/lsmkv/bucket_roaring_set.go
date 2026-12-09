@@ -185,7 +185,11 @@ func (b *Bucket) roaringSetGetFromConsistentView(
 		layers[found] = layer
 		found++
 	}
-	bm, release, err := b.roaringSetGetWithLayers(view.Disk, key, bloomhash.Sum(key), mergeConc, layers[:found])
+	var h inverted.BloomHash
+	if len(view.Disk) > 0 {
+		h = bloomhash.Sum(key)
+	}
+	bm, release, err := b.roaringSetGetWithLayers(view.Disk, key, h, mergeConc, layers[:found])
 	if err == nil && bm == nil {
 		return sroar.NewBitmap(), noopRelease, nil
 	}

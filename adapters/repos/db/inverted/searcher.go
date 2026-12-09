@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unsafe"
 
 	"github.com/weaviate/weaviate/entities/concurrency"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -1300,9 +1301,7 @@ func (s *Searcher) extractContains(ctx context.Context,
 			return inverted.SortedKeys{}, err
 		}
 		// Inside the build, so every shard reading this value shares one table.
-		// ContainsAll takes none, because its fold can stop after a few keys and
-		// the first HashAt hashes them all.
-		if operator != filters.ContainsAll && value.ContainsHashesShared() {
+		if value.ContainsHashesShared() && sharesContainsHashes(operator, keys.Len()) {
 			return keys.WithHashes(bloomhash.Sum), nil
 		}
 		return keys, nil
@@ -1311,6 +1310,18 @@ func (s *Searcher) extractContains(ctx context.Context,
 		return nil, err
 	}
 	return newBatchedContainsPair(property, operator, class, keys)
+}
+
+// containsSharedHashesMaxBytes bounds the one hash table a query shares across
+// its local shards; a longer list goes without one, and each shard hashes per probe.
+const containsSharedHashesMaxBytes = 64 << 20 // 64 MiB
+
+// sharesContainsHashes reports whether a key build attaches a shared hash table.
+// ContainsAll takes none, because its fold can stop after a few keys and the
+// first HashAt hashes them all.
+func sharesContainsHashes(operator filters.Operator, numKeys int) bool {
+	return operator != filters.ContainsAll &&
+		numKeys <= containsSharedHashesMaxBytes/int(unsafe.Sizeof(inverted.BloomHash{}))
 }
 
 // extractContainsOperands turns a Contains filter's values into one Equal

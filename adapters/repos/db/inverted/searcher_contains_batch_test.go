@@ -278,6 +278,28 @@ func TestExtractContainsBatch_UnsharedValueGetsNoHashes(t *testing.T) {
 	}
 }
 
+// A shared table must stay within 64 MiB of 32-byte hashes, however many values a filter lists.
+func TestSharesContainsHashes(t *testing.T) {
+	const maxKeys = 2_097_152
+	tests := []struct {
+		operator filters.Operator
+		numKeys  int
+		want     bool
+	}{
+		{filters.ContainsAny, 2, true},
+		{filters.ContainsAny, maxKeys, true},
+		{filters.ContainsAny, maxKeys + 1, false},
+		{filters.ContainsNone, maxKeys, true},
+		{filters.ContainsNone, maxKeys + 1, false},
+		{filters.ContainsAll, 2, false},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/%d", tt.operator.Name(), tt.numKeys), func(t *testing.T) {
+			require.Equal(t, tt.want, sharesContainsHashes(tt.operator, tt.numKeys))
+		})
+	}
+}
+
 func TestExtractContainsBatch_Ineligible(t *testing.T) {
 	f := newContainsBatchGateFixture(t)
 	s := f.searcher
