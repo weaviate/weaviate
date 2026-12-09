@@ -111,34 +111,12 @@ func addHandleRoot(next http.Handler) http.Handler {
 // Contains "x-api-key", "x-api-token" for legacy reasons, older interfaces might need these headers.
 func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Context, telemeter *telemetry.Telemeter) func(http.Handler) http.Handler {
 	return func(handler http.Handler) http.Handler {
-		corsOptions := appState.ServerConfig.Config.CORS.Options()
-		corsOptions.OptionsPassthrough = true
-		handler = cors.New(corsOptions).Handler(handler)
+		// Innermost ----------------------------------------------------------
+		handler = addSearchBodyLimit(handler)
+		handler = addOperationalMode(appState, handler)
 
-		handler = internal.VerifyHost(handler, appState)
-		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
-		handler = makeAddLogging(appState.Logger)(handler)
 		if appState.ServerConfig.Config.Monitoring.Enabled {
 			handler = makeAddMonitoring(appState.Metrics)(handler)
-		}
-		// NOTE(dyma): cors.Handler has OPTIONS handling built in, can we remove this here?
-		handler = addPreflight(handler, appState.ServerConfig.Config.CORS)
-		handler = addLiveAndReadyness(appState, handler)
-		handler = addHandleRoot(handler)
-		// Add client tracking middleware early in the chain to capture all requests
-		if telemeter != nil {
-			handler = telemetry.ClientTrackingMiddleware(telemeter.GetClientTracker(), telemeter.GetIntegrationTracker())(handler)
-		}
-		handler = addInjectHeadersIntoContext(handler)
-		handler = makeCatchPanics(appState.Logger, newPanicsRequestsTotal(appState.Metrics, appState.Logger))(handler)
-		handler = addSourceIpToContext(handler)
-		handler = addClientIdentifierToContext(handler)
-		handler = addOperationalMode(appState, handler)
-		handler = addSearchBodyLimit(handler)
-		handler = addMatchedRoute(context, handler)
-		// Add OpenTelemetry tracing middleware (only has an effect if tracing is enabled)
-		handler = monitoring.AddTracingToHTTPMiddleware(handler, appState.Logger)
-		if appState.ServerConfig.Config.Monitoring.Enabled {
 			handler = monitoring.InstrumentHTTP(
 				handler,
 				staticRoute(context),
@@ -148,6 +126,32 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 				appState.HTTPServerMetrics.ResponseBodySize,
 			)
 		}
+
+		corsOptions := appState.ServerConfig.Config.CORS.Options()
+		corsOptions.OptionsPassthrough = true
+		handler = cors.New(corsOptions).Handler(handler)
+		// NOTE(dyma): cors.Handler has OPTIONS handling built in, can we remove this here?
+		handler = addPreflight(handler, appState.ServerConfig.Config.CORS)
+
+		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
+		handler = internal.VerifyHost(handler, appState)
+		handler = addLiveAndReadyness(appState, handler)
+		handler = addHandleRoot(handler)
+		handler = makeAddLogging(appState.Logger)(handler)
+
+		if telemeter != nil {
+			handler = telemetry.ClientTrackingMiddleware(telemeter.GetClientTracker(), telemeter.GetIntegrationTracker())(handler)
+		}
+
+		handler = addInjectHeadersIntoContext(handler)
+		handler = addSourceIpToContext(handler)
+		handler = addClientIdentifierToContext(handler)
+		handler = addMatchedRoute(context, handler)
+
+		handler = monitoring.AddTracingToHTTPMiddleware(handler, appState.Logger)
+		handler = makeCatchPanics(appState.Logger, newPanicsRequestsTotal(appState.Metrics, appState.Logger))(handler)
+		// Outermost ----------------------------------------------------------
+
 		return handler
 	}
 }
