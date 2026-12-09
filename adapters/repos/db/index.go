@@ -1811,14 +1811,14 @@ func (c IndexConfig) backgroundWarmupEnabled() bool {
 
 // keepRangeableInMemory reports whether propName's rangeable bucket keeps its
 // segments in memory.
-func (c IndexConfig) keepRangeableInMemory(propName string) bool {
+func (c *IndexConfig) keepRangeableInMemory(propName string) bool {
 	return slices.Contains(c.IndexRangeableInMemoryProps, config.AllProperties) ||
 		slices.Contains(c.IndexRangeableInMemoryProps, propName)
 }
 
-// filterableUsesPread reports whether propName's filterable bucket reads its
+// filterableUsesPread reports whether propName's filterable buckets read their
 // segments with pread. INDEX_FILTERABLE_MMAP takes a property off pread.
-func (c IndexConfig) filterableUsesPread(propName string) bool {
+func (c *IndexConfig) filterableUsesPread(propName string) bool {
 	return c.AvoidMMap &&
 		!slices.Contains(c.IndexFilterableMMapProps, config.AllProperties) &&
 		!slices.Contains(c.IndexFilterableMMapProps, propName)

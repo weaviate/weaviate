@@ -127,10 +127,12 @@ func (r *ShardInvertedReindexer) doTask(ctx context.Context, task ShardInvertedR
 		// (is filterable / is searchable / null or prop length index enabled)
 		bucketsToReindex[i] = r.bucketName(reindexProperty.PropertyName, reindexProperty.IndexType)
 		options := reindexProperty.BucketOptions
-		if reindexProperty.IndexType == IndexTypePropValue {
-			// ReplaceBuckets keeps the temp bucket's options on the filterable bucket.
+		switch reindexProperty.IndexType {
+		case IndexTypePropValue, IndexTypePropLength, IndexTypePropNull, IndexTypePropMetaCount:
+			// ReplaceBuckets keeps the temp bucket's options on the swapped-in bucket.
 			options = append(slices.Clone(options), lsmkv.WithPread(
 				r.shard.Index().Config.filterableUsesPread(reindexProperty.PropertyName)))
+		default:
 		}
 		if err := r.createTempBucket(ctx, bucketsToReindex[i], reindexProperty.DesiredStrategy,
 			options...); err != nil {

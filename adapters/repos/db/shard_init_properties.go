@@ -470,17 +470,15 @@ func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Prope
 		if schema.IsRefDataType(prop.DataType) {
 			if err := s.store.CreateOrLoadBucket(ctx,
 				helpers.BucketFromPropNameMetaCountLSM(prop.Name),
-				makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+				makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 			); err != nil {
 				return err
 			}
 		}
 
-		// The pread option goes last so it wins over makeDefaultBucketOptions' value.
-		opts := append(makeBucketOptions(lsmkv.StrategyRoaringSet),
-			lsmkv.WithPread(s.index.Config.filterableUsesPread(prop.Name)))
 		if err := s.store.CreateOrLoadBucket(ctx,
-			helpers.BucketFromPropNameLSM(prop.Name), opts...,
+			helpers.BucketFromPropNameLSM(prop.Name),
+			makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 		); err != nil {
 			return err
 		}
@@ -518,11 +516,9 @@ func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Prope
 	}
 
 	if inverted.HasRangeableIndex(prop) {
-		// Appended last so it wins over makeDefaultBucketOptions' value.
-		opts := append(makeBucketOptions(lsmkv.StrategyRoaringSetRange),
-			lsmkv.WithKeepSegmentsInMemory(s.index.Config.keepRangeableInMemory(prop.Name)))
 		if err := s.store.CreateOrLoadBucket(ctx,
-			helpers.BucketRangeableFromPropNameLSM(prop.Name), opts...,
+			helpers.BucketRangeableFromPropNameLSM(prop.Name),
+			makeBucketOptions(lsmkv.StrategyRoaringSetRange, s.rangeableMemoryMode(prop.Name))...,
 		); err != nil {
 			return err
 		}
@@ -548,7 +544,7 @@ func (s *Shard) createPropertyLengthIndex(ctx context.Context, prop *models.Prop
 
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLengthLSM(prop.Name),
-		makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+		makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 	)
 }
 
@@ -561,7 +557,7 @@ func (s *Shard) createPropertyNullIndex(ctx context.Context, prop *models.Proper
 
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameNullLSM(prop.Name),
-		makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+		makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 	)
 }
 
@@ -572,7 +568,8 @@ func (s *Shard) addIDProperty(ctx context.Context) error {
 
 	err := s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropID),
-		s.makeDefaultBucketOptions(lsmkv.StrategySetCollection)...,
+		s.makeDefaultBucketOptions(lsmkv.StrategySetCollection,
+			s.filterableReadMode(filters.InternalPropID))...,
 	)
 	if err != nil {
 		return fmt.Errorf("create id property: %w", err)
@@ -645,16 +642,16 @@ func (s *Shard) addTimestampProperties(ctx context.Context) error {
 func (s *Shard) addCreationTimeUnixProperty(ctx context.Context) error {
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropCreationTimeUnix),
-		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet, lsmkv.WithPread(
-			s.index.Config.filterableUsesPread(filters.InternalPropCreationTimeUnix)))...,
+		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet,
+			s.filterableReadMode(filters.InternalPropCreationTimeUnix))...,
 	)
 }
 
 func (s *Shard) addLastUpdateTimeUnixProperty(ctx context.Context) error {
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropLastUpdateTimeUnix),
-		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet, lsmkv.WithPread(
-			s.index.Config.filterableUsesPread(filters.InternalPropLastUpdateTimeUnix)))...,
+		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet,
+			s.filterableReadMode(filters.InternalPropLastUpdateTimeUnix))...,
 	)
 }
 

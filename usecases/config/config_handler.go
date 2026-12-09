@@ -1171,7 +1171,7 @@ type Persistence struct {
 	// collection, or under AllCollections for every collection.
 	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
 	// IndexFilterableMMapProps lists, keyed as IndexRangeableInMemoryProps, the properties
-	// whose filterable bucket reads through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
+	// whose filterable buckets read through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
 	IndexFilterableMMapProps       map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
 	MinMMapSize                    int64               `json:"minMMapSize" yaml:"minMMapSize"`
 	LazySegmentsDisabled           bool                `json:"lazySegmentsDisabled" yaml:"lazySegmentsDisabled"`
