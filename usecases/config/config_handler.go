@@ -1164,6 +1164,9 @@ type Persistence struct {
 	LSMEnableSegmentsChecksumValidation bool   `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
 	LSMSkipWriteClassNameEnabled        bool   `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
 	LSMCycleManagerRoutinesFactor       int    `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
+	// Deprecated: use INDEX_RANGEABLE_IN_MEMORY=true. A true value is read once from the
+	// config file as every property of every collection in IndexRangeableInMemoryProps.
+	IndexRangeableInMemory bool `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
 	// Properties whose rangeable index keeps its segments in memory, per
 	// collection, or under AllCollections for every collection.
 	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
@@ -1243,6 +1246,31 @@ func (p Persistence) Validate() error {
 	}
 	return validateCollectionProps("persistence.indexFilterableMMapProps",
 		p.IndexFilterableMMapProps)
+}
+
+// migrateIndexRangeableInMemory turns the deprecated bool into its map form. A true
+// bool replaces any map the same file sets.
+func (p *Persistence) migrateIndexRangeableInMemory(logger logrus.FieldLogger) {
+	if !p.IndexRangeableInMemory {
+		return
+	}
+	switch {
+	case strings.TrimSpace(os.Getenv(indexRangeableInMemoryEnv)) != "":
+		// FromEnv runs next and replaces whatever this sets
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and has no effect, "+
+			"since %s is set: remove it", indexRangeableInMemoryEnv)
+	case len(p.IndexRangeableInMemoryProps) > 0:
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and replaces "+
+			"persistence.indexRangeableInMemoryProps with every property of every collection: "+
+			"set %s=true and remove both", indexRangeableInMemoryEnv)
+	default:
+		// v1.40 refuses the map form's "*" key and earlier releases ignore the map, so
+		// only the env form survives a rollback.
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated: "+
+			"set %s=true instead", indexRangeableInMemoryEnv)
+	}
+	p.IndexRangeableInMemoryProps = map[string][]string{AllCollections: {AllProperties}}
+	p.IndexRangeableInMemory = false
 }
 
 func validateCollectionProps(field string, collectionProps map[string][]string) error {
@@ -1514,6 +1542,7 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 			return configErr(err)
 		}
 		f.Config = config
+		f.Config.Persistence.migrateIndexRangeableInMemory(logger)
 
 		deprecations.Log(logger, "config-files")
 	}

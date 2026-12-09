@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/swag"
@@ -583,6 +584,80 @@ func TestBackupGCSUseGRPCOrDefault(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, BackupGCS{UseGRPC: tt.useGRPC}.UseGRPCOrDefault())
+		})
+	}
+}
+
+// The deprecated config-file bool must still keep every rangeable bucket in memory.
+func TestLoadConfigIndexRangeableInMemoryBool(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		// json, when set, is the whole file, written as config.json instead
+		json     string
+		env      string
+		expected map[string][]string
+		// warning is the deprecation warning's advice, empty when none is logged
+		warning string
+	}{
+		{
+			name:     "bool alone keeps everything in memory",
+			yaml:     "indexRangeableInMemory: true",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+		{
+			name:     "bool wins over the map in the same file",
+			yaml:     "indexRangeableInMemory: true\n  indexRangeableInMemoryProps: {Movies: [price]}",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "replaces persistence.indexRangeableInMemoryProps",
+		},
+		{
+			name:     "environment wins over the bool",
+			yaml:     "indexRangeableInMemory: true",
+			env:      "Movies:price",
+			expected: map[string][]string{"Movies": {"price"}},
+			warning:  "has no effect, since INDEX_RANGEABLE_IN_MEMORY is set",
+		},
+		{
+			name: "false changes nothing",
+			yaml: "indexRangeableInMemory: false",
+		},
+		{
+			name:     "bool read from a json file",
+			json:     `{"persistence": {"indexRangeableInMemory": true}}`,
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(indexRangeableInMemoryEnv, tt.env)
+			path, content := filepath.Join(t.TempDir(), "config.yaml"), "persistence:\n  "+tt.yaml+"\n"
+			if tt.json != "" {
+				path, content = filepath.Join(t.TempDir(), "config.json"), tt.json
+			}
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			weaviateConfig := &WeaviateConfig{}
+			flags := &swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: path}}
+			logger, hook := logrustest.NewNullLogger()
+			require.NoError(t, weaviateConfig.LoadConfig(flags, logger))
+
+			assert.Equal(t, tt.expected, weaviateConfig.Config.Persistence.IndexRangeableInMemoryProps)
+			var warnings []string
+			for _, e := range hook.AllEntries() {
+				if strings.Contains(e.Message, "indexRangeableInMemory is deprecated") {
+					warnings = append(warnings, e.Message)
+				}
+			}
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], tt.warning)
 		})
 	}
 }
