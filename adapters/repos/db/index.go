@@ -357,6 +357,11 @@ type Index struct {
 	asyncReplicationScheduler    *AsyncReplicationScheduler
 	// unloadedCheckpoints answers the async-checkpoint protocol for shards that are not loaded, from their persisted .ht root.
 	unloadedCheckpoints unloadedCheckpointRegistry
+	// objectCounts holds the object counts of shards that are not loaded. It is
+	// nil on an Index not built by NewIndex.
+	objectCounts *objectCountStore
+	// gatheringObjectCounts is set while gatherObjectCounts runs.
+	gatheringObjectCounts atomic.Bool
 
 	shardLoadLimiter  *loadlimiter.LoadLimiter
 	bucketLoadLimiter *loadlimiter.LoadLimiter
@@ -509,6 +514,7 @@ func NewIndex(
 		bitmapBufPool:           bitmapBufPool,
 		tenantsManager:          tenantsManager,
 	}
+	index.objectCounts = newObjectCountStore(index.path())
 	index.closeRequestedCtx, index.signalCloseRequested = context.WithCancelCause(context.Background())
 	index.stopwordProvider.Store(stopwords.NewProvider(sd, presetDetectors))
 	if cfg.ReplicationFSM != nil {
@@ -4544,6 +4550,9 @@ func (i *Index) drop() error {
 		}
 	}
 
+	// The count store's file is inside the directory renamed below.
+	i.closeObjectCounts()
+
 	// A backup in flight reads its staging copy, not these files. The rename
 	// must complete even after ctx expires, so it runs synchronously and only
 	// the RemoveAll runs async.
@@ -4630,6 +4639,7 @@ func (i *Index) dropShards(names []string) error {
 			// on this shard invalidates its usage record as it finishes, which
 			// re-creates the count, and the drop is what waits that reference out.
 			shardusage.ForgetComputedUsageGeneration(i.path(), name)
+			i.forgetObjectCount(name)
 			i.unloadedCheckpoints.clear(name)
 
 			return nil
@@ -4738,6 +4748,8 @@ func (i *Index) Shutdown(ctx context.Context) error {
 		}
 		return nil
 	}))
+	// Closed after the shards shut down, because their teardowns write to the count store.
+	i.closeObjectCounts()
 	ec.Add(waitForCycleStops(ctx, "shutdown", cycleStops))
 
 	return ec.ToErrorLimited(maxReportedErrors)

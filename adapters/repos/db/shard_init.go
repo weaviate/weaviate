@@ -52,6 +52,8 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 	if err := shardusage.RemoveComputedUsageDataForUnloadedShard(index.path(), shardName); err != nil {
 		return nil, fmt.Errorf("shard %q: remove computed usage file for unloaded shard: %w", shardName, err)
 	}
+	// A loaded shard is counted live; its next teardown stores a new count.
+	index.forgetObjectCount(shardName)
 
 	if err := newVectorDropIndexHelper().ensureFilesAreRemovedForDroppedVectorIndexes(index.path(), shardName, class); err != nil {
 		return nil, fmt.Errorf("shard %q: remove dropped vector index files: %w", shardName, err)

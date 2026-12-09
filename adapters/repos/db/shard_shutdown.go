@@ -357,9 +357,9 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 // shutdownRequested, so a concurrent pin is never answered errShutdownInProgress.
 // stillIdle runs once no pin is left or can start, so it sees every stamp made under one.
 // capture runs next, before shut is set, so a panic in it leaves the shard serving.
-// marked runs once shut is set, before the teardown; the caller releases
-// shardCreateLocks there.
-func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capture, marked func()) (bool, error) {
+// marked runs once shut is set, before the teardown. It gets the object count
+// teardownLocked took. The caller releases shardCreateLocks in marked.
+func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capture func(), marked func(count int64)) (bool, error) {
 	if !s.shutdownLock.TryLock() {
 		return false, nil
 	}
@@ -385,17 +385,10 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 	return true, nil
 }
 
-// teardownLocked marks the shard shut and tears it down. Callers hold
-// shutdownLock for writing and have checked it is not shut and not in use.
-func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
-	s.shut.Store(true)
-	defer s.releaseCountedStatus()
-	s.shutdownRequested.Store(false)
-	if marked != nil {
-		marked()
-	}
-	s.shutCtxCancel(fmt.Errorf("shutdown %q", s.ID()))
-
+// teardownLocked counts the shard's objects, stores the count, marks the shard
+// shut and tears it down. marked gets the count, or -1 if it is unknown. Callers
+// hold shutdownLock for writing and have checked it is not shut and not in use.
+func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (err error) {
 	// The teardown below cannot be abandoned: every step of it consumes ctx.
 	// Stopping after s.shut is set leaves buckets unflushed and registry entries
 	// uncleared on a shard that already reads as shut. Only the cancellation is
@@ -407,6 +400,23 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	} else {
 		ctx = context.WithoutCancel(ctx)
 	}
+
+	// Counted before shut is set, so a panic here leaves the shard serving.
+	count := s.countBeforeTeardown(ctx)
+	if count >= 0 {
+		if err := s.index.objectCounts.put(s.name, count); err != nil {
+			s.index.logger.WithField("action", "shard_shutdown").WithField("shard", s.name).
+				Warnf("store object count; the shard counts as unknown while not loaded: %v", err)
+		}
+	}
+
+	s.shut.Store(true)
+	defer s.releaseCountedStatus()
+	s.shutdownRequested.Store(false)
+	if marked != nil {
+		marked(count)
+	}
+	s.shutCtxCancel(fmt.Errorf("shutdown %q", s.ID()))
 
 	// Track shard unloading: loaded -> unloading
 	// Only update metrics if the shard was properly registered (prevents double-counting
@@ -522,6 +532,25 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	}
 
 	return ec.ToError()
+}
+
+// countBeforeTeardown is the exact object count of a shard a teardown is about
+// to mark shut, or -1 if it cannot be read. No pin is left or can start, so no
+// write can change the count. A disk count taken after the teardown would miss
+// the memtable the teardown flushes. That flush writes a new segment, and a cold
+// count reads that segment's sidecar only at the shard's next load.
+func (s *Shard) countBeforeTeardown(ctx context.Context) int64 {
+	// s.store is nil when a failed init stopped before opening it.
+	if s.store == nil {
+		return -1
+	}
+	count, err := s.ObjectCount(ctx)
+	if err != nil {
+		s.index.logger.WithField("action", "shard_shutdown").WithField("shard", s.name).
+			Warnf("count objects before the teardown; the shard counts as unknown until it loads: %v", err)
+		return -1
+	}
+	return int64(count)
 }
 
 // drainRefsForDrop blocks new pins and waits for the in-flight ones to finish,

@@ -301,8 +301,8 @@ func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing
 		name string
 		arm  func(t *testing.T, f *unloadFixture, s *Shard) func()
 	}{
-		{name: "count", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
-			f.lazy.unloadCountHook = func() { panic("injected count panic") }
+		{name: "capture before the figures", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
+			f.lazy.unloadCountHook = func() { panic("injected capture panic") }
 			return func() { f.lazy.unloadCountHook = nil }
 		}},
 		{name: "compression", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {

@@ -215,7 +215,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		return len(shard.migrationMirrors.heldUnarmed()) == 0 && !shard.indexQueuesHoldWork()
 	}
 	// No pin is left or can start, so the figures are exact; read before shut, so a panic leaves the shard serving.
-	var count int64
+	// The object count is not read here: teardownLocked takes and stores it, then passes it to marked.
 	var dims *map[string]usagetypes.Dimensionality
 	var compression *map[string]bool
 	capture := func() {
@@ -224,7 +224,6 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		}
 		// Not cancellable, like the teardown: a stopped policy must not leave the figures unknown.
 		captureCtx := context.WithoutCancel(ctx)
-		count = l.countBeforeTeardown(captureCtx, shard)
 		dims = l.dimensionsBeforeTeardown(captureCtx, shard)
 		compression = compressionBeforeTeardown(shard)
 	}
@@ -237,7 +236,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 			l.markUnloaded()
 		}
 	}()
-	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, capture, func() {
+	unloaded, err := shard.tryShutdownIdle(ctx, stillIdle, capture, func(count int64) {
 		// Saved, and idleUnloaded published, before Tearing, from which readers take
 		// the shard as unloaded and status reads go to coldStatus.
 		l.savedManualReadOnly.Store(shard.manualReadOnly.Load())
@@ -279,22 +278,8 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	return unloaded
 }
 
-// countBeforeTeardown is the exact object count of a shard an unload is about to
-// mark shut, or -1 if it cannot be read. No pin is left or can start, so no write
-// changes it. A disk count after the teardown would miss the memtable it
-// flushes: that segment gets the sidecar a cold count reads only at its next load.
-func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) int64 {
-	count, err := shard.ObjectCount(ctx)
-	if err != nil {
-		l.shardOpts.index.logger.WithField("action", "lazy_shard_unload").WithField("shard", l.shardOpts.name).
-			Warnf("count objects before the unload; the unloaded shard counts as unknown until it loads: %v", err)
-		return -1
-	}
-	return int64(count)
-}
-
 // dimensionsBeforeTeardown is each target vector's raw dimensionality of a shard
-// an unload is about to mark shut, read like countBeforeTeardown, or nil if one cannot
+// an unload is about to mark shut, read like Shard.countBeforeTeardown, or nil if one cannot
 // be read or the gauges are off, which the disk fallback covers once they are
 // back on. The figures are raw, so the observer applies the vector index config
 // current at each pass, as a reload would.
