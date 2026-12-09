@@ -88,9 +88,10 @@ func (s *preadSource) size() uint64 { return s.n }
 // leaves it needs. It is safe for concurrent use: it is immutable after open,
 // and every query and compaction of a segment shares one.
 type SegmentReader struct {
-	src   source
-	hdr   bodyHeader
-	nodes []node
+	src       source
+	hdr       bodyHeader
+	nodes     []node
+	deletions *sroar.Bitmap
 }
 
 func NewSegmentReader(body []byte) (*SegmentReader, error) {
@@ -132,7 +133,27 @@ func newSegmentReader(src source) (*SegmentReader, error) {
 	if err := validateNodes(nodes, hdr); err != nil {
 		return nil, err
 	}
-	return &SegmentReader{src: src, hdr: hdr, nodes: nodes}, nil
+	deletions, err := openDeletions(src, hdr)
+	if err != nil {
+		return nil, err
+	}
+	return &SegmentReader{src: src, hdr: hdr, nodes: nodes, deletions: deletions}, nil
+}
+
+// openDeletions validates the deletions section and returns its bitmap, which
+// aliases the mapping or, for pread, the one copy read here.
+func openDeletions(src source, hdr bodyHeader) (*sroar.Bitmap, error) {
+	if hdr.deletionsLen == 0 {
+		return sroar.NewBitmap(), nil
+	}
+	buf, err := src.read(hdr.deletionsOffset(), hdr.deletionsLen)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateDeletions(buf); err != nil {
+		return nil, err
+	}
+	return sroar.FromBuffer(buf), nil
 }
 
 // validateNodes checks that the nodes form one preorder tree whose leaves lie
@@ -203,28 +224,17 @@ func (r *SegmentReader) PointCount() uint64 {
 	return r.hdr.pointCount
 }
 
-// Deletions are the doc IDs this segment deletes from older ones. The bitmap
-// may alias the mapping, so it is read-only.
+// Deletions are the doc IDs this segment deletes from older ones. The bitmap is
+// shared by every caller and may alias the mapping, so it is read-only.
 func (r *SegmentReader) Deletions() (*sroar.Bitmap, error) {
-	if r.hdr.deletionsLen == 0 {
-		return sroar.NewBitmap(), nil
-	}
-	buf, err := r.src.read(r.hdr.deletionsOffset(), r.hdr.deletionsLen)
-	if err != nil {
-		return nil, err
-	}
-	return sroar.FromBuffer(buf), nil
+	return r.deletions, nil
 }
 
 func (r *SegmentReader) RemoveDeleted(out *sroar.Bitmap) error {
-	if r.hdr.deletionsLen == 0 || out.IsEmpty() {
+	if out.IsEmpty() {
 		return nil
 	}
-	del, err := r.Deletions()
-	if err != nil {
-		return err
-	}
-	out.AndNot(del)
+	out.AndNot(r.deletions)
 	return nil
 }
 

@@ -16,11 +16,13 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"slices"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -596,47 +598,119 @@ func TestSegmentReaderRejectsInconsistentBlocksOnRead(t *testing.T) {
 	}
 }
 
-// TestSegmentReaderSurvivesAnyByteFlip pins that no single corrupted byte
-// makes a reader panic or hang.
-func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
-	del := sroar.NewBitmap()
-	del.Set(3)
-	deletions := del.ToBuffer()
-	good := Build(genPoints(rand.New(rand.NewSource(6)), 700), deletions)
-	_, err := NewSegmentReader(good)
-	require.NoError(t, err)
-	c, err := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	require.NoError(t, err)
-	narrow, err := NewCircle(10, 10, 500_000)
-	require.NoError(t, err)
+// flipOpener opens a body the two ways a segment is read.
+var flipOpeners = []struct {
+	name string
+	open func(body []byte) (*SegmentReader, error)
+}{
+	{"mapped", func(body []byte) (*SegmentReader, error) { return NewSegmentReader(body) }},
+	{"pread", func(body []byte) (*SegmentReader, error) {
+		return NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)))
+	}},
+}
 
-	// the deletions bitmap is the one section the reader cannot validate
-	opened := 0
-	for pos := range good[:len(good)-len(deletions)] {
-		for _, flip := range []byte{0x01, 0x80, 0xff} {
-			body := slices.Clone(good)
-			body[pos] ^= flip
-			for _, open := range []func() (*SegmentReader, error){
-				func() (*SegmentReader, error) { return NewSegmentReader(body) },
-				func() (*SegmentReader, error) {
-					return NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)))
-				},
-			} {
-				reader, err := open()
-				if err != nil {
-					continue
-				}
-				opened++
-				_, _ = reader.Points()
-				for _, q := range []*Circle{c, narrow} {
-					out := sroar.NewBitmap()
-					_ = reader.WithinRange(context.Background(), q, out)
-					_ = reader.RemoveDeleted(out)
+// survives runs fn and fails the test if it panics or takes longer than a
+// generous bound, naming the flipped byte.
+func survives(t *testing.T, what string, pos int, flip byte, fn func()) {
+	t.Helper()
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		fn()
+	}()
+	select {
+	case p := <-done:
+		require.Nil(t, p, "%s: byte %d ^ %#x panicked", what, pos, flip)
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%s: byte %d ^ %#x did not return", what, pos, flip)
+	}
+}
+
+// TestSegmentReaderSurvivesAnyByteFlip pins that no single corrupted byte
+// makes a reader panic or hang, in the header, the node table, the leaf data
+// or the deletions section. A flip in leaf data or a bitmap container's
+// payload decodes to other values without an error.
+func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
+	flips := []byte{0x01, 0x80, 0xff}
+	circles := make([]*Circle, 0, 2)
+	for _, args := range [][3]float32{{0, 0, float32(math.Pi * earthRadiusMeters)}, {10, 10, 500_000}} {
+		c, err := NewCircle(args[0], args[1], args[2])
+		require.NoError(t, err)
+		circles = append(circles, c)
+	}
+	other := mustReader(t, Build(genPoints(rand.New(rand.NewSource(7)), 20), bitmapOf(3, 1<<20).ToBuffer()))
+
+	t.Run("header, node table and leaf data", func(t *testing.T) {
+		good := Build(genPoints(rand.New(rand.NewSource(6)), 700), bitmapOf(3).ToBuffer())
+		_, err := NewSegmentReader(good)
+		require.NoError(t, err)
+
+		opened := 0
+		for pos := range good[:len(good)-len(bitmapOf(3).ToBuffer())] {
+			for _, flip := range flips {
+				body := slices.Clone(good)
+				body[pos] ^= flip
+				for _, o := range flipOpeners {
+					reader, err := o.open(body)
+					if err != nil {
+						continue
+					}
+					opened++
+					survives(t, o.name, pos, flip, func() {
+						_, _ = reader.Points()
+						for _, q := range circles {
+							out := sroar.NewBitmap()
+							_ = reader.WithinRange(context.Background(), q, out)
+							_ = reader.RemoveDeleted(out)
+						}
+					})
 				}
 			}
 		}
-	}
-	require.NotZero(t, opened, "some corrupt bodies must get past open, or the reads are never exercised")
+		require.NotZero(t, opened, "some corrupt bodies must get past open, or the reads are never exercised")
+	})
+
+	t.Run("deletions", func(t *testing.T) {
+		_, deletions := mixedDeletions()
+		good := Build(genPoints(rand.New(rand.NewSource(6)), 20), deletions)
+		first := len(good) - len(deletions)
+		// a bitmap container and array containers, to meet each kind of deleted container
+		candidates := bitmapOf(append(rangeIDs(0, 6000), 1<<16+7, 1<<16+8, 5<<16+1, 7<<16)...)
+
+		opened := 0
+		for pos := first; pos < len(good); pos++ {
+			for _, flip := range flips {
+				body := slices.Clone(good)
+				body[pos] ^= flip
+				for _, o := range flipOpeners {
+					reader, err := o.open(body)
+					if err != nil {
+						continue
+					}
+					opened++
+					survives(t, o.name, pos-first, flip, func() {
+						out := candidates.Clone()
+						_ = reader.RemoveDeleted(out)
+						del, _ := reader.Deletions()
+						if del.GetCardinality() < 1<<22 {
+							_ = del.ToArray()
+						}
+						_ = del.IsEmpty()
+						_ = del.Contains(1<<16 + 7)
+						merged, err := Merge(context.Background(), reader, other, false)
+						if err == nil {
+							_, _ = merged.WriteTo(context.Background(), io.Discard)
+						}
+						merged, err = Merge(context.Background(), other, reader, true)
+						if err == nil {
+							_, _ = merged.WriteTo(context.Background(), io.Discard)
+						}
+					})
+				}
+			}
+		}
+		require.NotZero(t, opened, "some corrupt deletions must get past open, or the reads are never exercised")
+	})
 }
 
 func TestPreadReadReusesScratch(t *testing.T) {
