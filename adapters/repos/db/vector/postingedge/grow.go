@@ -570,7 +570,7 @@ type growIndex struct {
 
 	// What the insert that is being applied keeps: the edges of the
 	// postings its search loaded, and the exact vectors its rescore read.
-	// They are those of its plan.
+	// They are those of its plan while it is applied, and of own otherwise.
 	kept     []growKept
 	keptAt   map[uint32]int
 	captured map[uint64][]float32
@@ -732,6 +732,17 @@ type growPlan struct {
 
 func newGrowPlan() *growPlan {
 	return &growPlan{keptAt: make(map[uint32]int), captured: make(map[uint64][]float32)}
+}
+
+// release lets go of what the plan's search read before it waits in a pool:
+// the vectors its rescore cloned, and the vector and posting it was for. What
+// the next search writes over in place stays, emptied.
+func (p *growPlan) release() {
+	clear(p.captured)
+	clear(p.keptAt)
+	p.kept = p.kept[:0]
+	p.vector, p.entry, p.work = nil, nil, nil
+	p.neighbors, p.dists = p.neighbors[:0], p.dists[:0]
 }
 
 // growPlanKey is how the search of a plan tells the read of an exact vector
@@ -2612,7 +2623,12 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	// what was written since (listOf).
 	g.begin(plan)
 	g.kept, g.keptAt, g.captured = plan.kept, plan.keptAt, plan.captured
-	defer func() { plan.kept = g.kept }()
+	defer func() {
+		// The plan may go back to a pool once applied, and the next search
+		// fill it next to whoever holds the index for reading.
+		plan.kept = g.kept
+		g.kept, g.keptAt, g.captured = g.own.kept, g.own.keptAt, g.own.captured
+	}()
 	searched := &plan.searched
 	g.stats.AssignTime += plan.assignTime
 	g.stats.SearchLoads += searched.Postings
