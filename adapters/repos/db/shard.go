@@ -50,6 +50,7 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/file"
@@ -394,12 +395,6 @@ type Shard struct {
 	cycleCallbacks *shardCycleCallbacks
 	bitmapFactory  *roaringset.BitmapFactory
 	bitmapBufPool  roaringset.BitmapBufPool
-	// docIDPruneWatermark is the doc id counter read at shard init. Every id below it
-	// is written or dead forever, so a scan that finds no object row for it may drop it
-	// from the doc id universe. An id at or above it may belong to an insert that has
-	// allocated the id and not yet written the row; dropping that one would hide a live
-	// object from every deny-list filter until the next shard init.
-	docIDPruneWatermark uint64
 	// unreadableRowSampler rate-limits FindUUIDs' warning about rows with no readable id.
 	// Such a row is never pruned or deleted, so every later call would warn about it again.
 	unreadableRowSampler *logrusext.Sampler
@@ -449,6 +444,9 @@ type Shard struct {
 
 	// shutdownRequested marks shard as requested for shutdown
 	shutdownRequested atomic.Bool
+	// report is the one the last Shutdown call carried in its ctx.
+	// performShutdown records into it, also when refCountSub runs it.
+	report atomic.Pointer[shutdownreport.Report]
 	// dropRequested marks shard as requested for drop.
 	dropRequested atomic.Bool
 
