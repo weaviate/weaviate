@@ -196,7 +196,7 @@ func TestSnapshotRestoreRBAC(t *testing.T) {
 	// Enabled set to enabled.
 	newRBACStore := func(t *testing.T, nodeID string, enabled bool) (*Store, *rbac.Manager) {
 		ms := NewMockStore(t, nodeID, utils.MustGetFreeTCPPort())
-		authZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: enabled}, config.Authentication{}, false, nil, ms.logger)
+		authZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: enabled}, config.Authentication{}, false, nil, ms.logger, ms.logger)
 		require.NoError(t, err)
 		cfg := ms.cfg
 		cfg.RBAC = authZ

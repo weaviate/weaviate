@@ -2984,7 +2984,7 @@ func TestSchedulerAuditLogOmitsUnrequestedClasses(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, hook := test.NewNullLogger()
-			m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+			m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 			require.NoError(t, err)
 			if tc.grant != "" {
 				role, action := "backup-articles", authorization.ManageBackups
@@ -3054,7 +3054,7 @@ func TestSchedulerReadBackupsAction(t *testing.T) {
 
 	setup := func(t *testing.T) (*Scheduler, *fakeBackend) {
 		logger, _ := test.NewNullLogger()
-		m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+		m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 		require.NoError(t, err)
 		role, action := "backup-reader", authorization.ReadBackups
 		policies, err := conv.RolesToPolicies(&models.Role{Name: &role, Permissions: []*models.Permission{
@@ -4343,7 +4343,7 @@ func makeRbacSnapshot(t *testing.T, roleNames ...string) []byte {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
 	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger)
+		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger, logger)
 	require.NoError(t, err)
 	perms := make(map[string][]authorization.Policy, len(roleNames))
 	for _, r := range roleNames {
@@ -4366,7 +4366,7 @@ func makeRbacSnapshotWithSubjects(t *testing.T, role string, dbUserIDs ...string
 	t.Helper()
 	logger, _ := test.NewNullLogger()
 	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger)
+		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger, logger)
 	require.NoError(t, err)
 	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
 		role: {{

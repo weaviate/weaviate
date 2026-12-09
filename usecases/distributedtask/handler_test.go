@@ -326,7 +326,7 @@ func rbacAuthorizer(t *testing.T, principal *models.Principal, permissions ...*m
 	t.Helper()
 	logger, _ := logrustest.NewNullLogger()
 	authorizer, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{}, false, nil, logger)
+		config.Authentication{}, false, nil, logger, logger)
 	require.NoError(t, err)
 	policies, err := conv.RolesToPolicies(&models.Role{
 		Name:        authorization.String("role"),

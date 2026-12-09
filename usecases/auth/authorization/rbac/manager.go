@@ -56,6 +56,7 @@ type NamespaceLister interface {
 type Manager struct {
 	casbin            *casbin.SyncedCachedEnforcer
 	logger            logrus.FieldLogger
+	auditLogger       logrus.FieldLogger
 	authNconf         config.Authentication
 	rbacConf          rbacconf.Config
 	namespacesEnabled bool
@@ -65,8 +66,9 @@ type Manager struct {
 
 // New builds the RBAC manager. namespaces must be non-nil when namespacesEnabled is
 // true, because the first namespace-qualified class reads its state.
-// configureAuthorizer refuses to boot without it.
-func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger logrus.FieldLogger) (*Manager, error) {
+// configureAuthorizer refuses to boot without it. auditLogger receives every
+// denial and the allows allowLogger picks it for.
+func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger, auditLogger logrus.FieldLogger) (*Manager, error) {
 	if !rbacConf.Enabled {
 		rbacConf = rbacconf.Config{}
 	}
@@ -78,6 +80,7 @@ func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authenticati
 	return &Manager{
 		casbin:            csbin,
 		logger:            logger,
+		auditLogger:       auditLogger,
 		authNconf:         authNconf,
 		rbacConf:          rbacConf,
 		namespacesEnabled: namespacesEnabled,

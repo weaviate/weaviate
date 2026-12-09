@@ -53,6 +53,33 @@ func (m *Manager) auditFields(principal *models.Principal) logrus.Fields {
 	return f
 }
 
+// requestFields adds the request's verb, mode, source IP, client and groups to auditFields.
+func (m *Manager) requestFields(ctx context.Context, principal *models.Principal, verb, auditMode string) logrus.Fields {
+	f := m.auditFields(principal)
+	f["request_action"] = verb
+	f["audit_mode"] = auditMode
+	if !m.rbacConf.IpInAuditDisabled {
+		f["source_ip"] = ctx.Value("sourceIp")
+	}
+	if clientIdentifier, _ := ctx.Value("clientIdentifier").(string); clientIdentifier != "" {
+		f["client_identifier"] = clientIdentifier
+	}
+	if len(principal.Groups) > 0 {
+		f["groups"] = principal.Groups
+	}
+	return f
+}
+
+// allowLogger returns the audit logger for a global operator on a
+// namespace-enabled cluster, so LOG_LEVEL cannot drop its allows. Every other
+// principal's allows, one per request, go to the regular logger.
+func (m *Manager) allowLogger(principal *models.Principal) logrus.FieldLogger {
+	if m.namespacesEnabled && principal.IsGlobalOperator {
+		return m.auditLogger
+	}
+	return m.logger
+}
+
 func (m *Manager) authorize(ctx context.Context, principal *models.Principal, verb string, skipAudit bool, resources ...string) error {
 	if principal == nil {
 		return fmt.Errorf("rbac: %w", errors.NewUnauthenticated())
@@ -62,21 +89,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 		return fmt.Errorf("at least 1 resource is required")
 	}
 
-	logger := m.logger.
-		WithFields(m.auditFields(principal)).
-		WithField("request_action", verb).
-		WithField("audit_mode", "authorize")
-	if !m.rbacConf.IpInAuditDisabled {
-		sourceIp := ctx.Value("sourceIp")
-		logger = logger.WithField("source_ip", sourceIp)
-	}
-	if clientIdentifier, _ := ctx.Value("clientIdentifier").(string); clientIdentifier != "" {
-		logger = logger.WithField("client_identifier", clientIdentifier)
-	}
-
-	if len(principal.Groups) > 0 {
-		logger = logger.WithField("groups", principal.Groups)
-	}
+	fields := m.requestFields(ctx, principal, verb, "authorize")
 
 	// Create a map to aggregate resources and their counts while preserving order
 	resourceCounts := make(map[string]int)
@@ -102,7 +115,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 			allowed, err = m.checkPermissions(principal, request, verb)
 		}
 		if err != nil {
-			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.logger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return enforceError(err)
 		}
 
@@ -120,7 +133,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 
 		if !allowed {
 			if !skipAudit {
-				logger.WithFields(logrus.Fields{
+				m.auditLogger.WithFields(fields).WithFields(logrus.Fields{
 					"resource":    prettyPermissionsResources(principal, perm),
 					"perm":        prettyPermissionsActions(perm),
 					"permissions": permResults,
@@ -132,7 +145,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 
 	// Log all results at once if audit is enabled
 	if !skipAudit {
-		logger.WithField("permissions", permResults).Info()
+		m.allowLogger(principal).WithFields(fields).WithField("permissions", permResults).Info()
 	}
 
 	return nil
@@ -171,9 +184,8 @@ func (m *Manager) AuthorizeAndRequireActiveNamespace(ctx context.Context, princi
 	if err := usecasesNamespaces.RequireActive(m.namespaces, namespace); err != nil {
 		// Authorize has already logged this request as allowed, so this line is the
 		// only record that the namespace refused it.
-		m.logger.WithFields(m.auditFields(principal)).
+		m.auditLogger.WithFields(m.requestFields(ctx, principal, verb, "authorize")).
 			WithField("class", class).
-			WithField("request_action", verb).
 			Infof("rbac: namespace refused the request: %v", err)
 		return err
 	}
@@ -197,21 +209,7 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		return nil, fmt.Errorf("at least 1 resource is required")
 	}
 
-	logger := m.logger.
-		WithFields(m.auditFields(principal)).
-		WithField("request_action", verb).
-		WithField("audit_mode", "filter")
-	if !m.rbacConf.IpInAuditDisabled {
-		sourceIp := ctx.Value("sourceIp")
-		logger = logger.WithField("source_ip", sourceIp)
-	}
-	if clientIdentifier, _ := ctx.Value("clientIdentifier").(string); clientIdentifier != "" {
-		logger = logger.WithField("client_identifier", clientIdentifier)
-	}
-
-	if len(principal.Groups) > 0 {
-		logger = logger.WithField("groups", principal.Groups)
-	}
+	fields := m.requestFields(ctx, principal, verb, "filter")
 
 	allowedResources := make([]string, 0, len(resources))
 
@@ -234,7 +232,7 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		}
 		allowed, err := m.checkPermissions(principal, resource, verb)
 		if err != nil {
-			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.logger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return nil, enforceError(err)
 		}
 
@@ -252,6 +250,6 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		}
 	}
 
-	logger.WithField("permissions", permResults).Info()
+	m.allowLogger(principal).WithFields(fields).WithField("permissions", permResults).Info()
 	return allowedResources, nil
 }

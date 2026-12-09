@@ -934,6 +934,99 @@ func TestAudit_UnclassifiedPrincipal_DeniedAndWarns(t *testing.T) {
 	}
 }
 
+// TestAuditLoggerRouting pins which logger receives each authorization
+// decision, by the levels of the entries each logger gets.
+func TestAuditLoggerRouting(t *testing.T) {
+	namespaced := &models.Principal{Username: "alpha:alice", Namespace: "alpha", UserType: models.UserTypeInputDb}
+	operator := &models.Principal{Username: "admin-key", IsGlobalOperator: true, UserType: models.UserTypeInputDb}
+	allow := []logrus.Level{logrus.InfoLevel}
+	deny := []logrus.Level{logrus.ErrorLevel}
+
+	authorize := func(m *Manager, p *models.Principal, class string) error {
+		return m.Authorize(context.Background(), p, authorization.READ, authorization.CollectionsData(class)...)
+	}
+	filter := func(m *Manager, p *models.Principal, class string) error {
+		_, err := m.FilterAuthorizedResources(context.Background(), p, authorization.READ, authorization.CollectionsData(class)...)
+		return err
+	}
+	requireActive := func(m *Manager, p *models.Principal, class string) error {
+		return m.AuthorizeAndRequireActiveNamespace(context.Background(), p, authorization.READ, class, authorization.CollectionsData(class)...)
+	}
+
+	tests := []struct {
+		name        string
+		nsDisabled  bool
+		principal   *models.Principal
+		denied      bool
+		suspended   bool
+		call        func(*Manager, *models.Principal, string) error
+		wantAudit   []logrus.Level
+		wantRegular []logrus.Level
+	}{
+		{name: "namespaced allow", principal: namespaced, call: authorize, wantRegular: allow},
+		{name: "namespaced filter allow", principal: namespaced, call: filter, wantRegular: allow},
+		{name: "global operator allow", principal: operator, call: authorize, wantAudit: allow},
+		{name: "global operator filter allow", principal: operator, call: filter, wantAudit: allow},
+		{name: "operator flag on a namespace-disabled cluster", nsDisabled: true, principal: operator, call: authorize, wantRegular: allow},
+		{name: "namespaced denial", principal: namespaced, denied: true, call: authorize, wantAudit: deny},
+		// Authorize writes its allow to the regular logger, and the refusal goes to the audit logger.
+		{name: "namespace refusal", principal: namespaced, suspended: true, call: requireActive, wantAudit: allow, wantRegular: allow},
+	}
+
+	levels := func(h *test.Hook) []logrus.Level {
+		var out []logrus.Level
+		for _, e := range h.AllEntries() {
+			out = append(out, e.Level)
+		}
+		return out
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, class := cmd.NamespaceStateActive, "alpha:Movies"
+			if tt.suspended {
+				state = cmd.NamespaceStateSuspended
+			}
+			if tt.nsDisabled {
+				class = "Movies"
+			}
+			regular, regularHook := test.NewNullLogger()
+			audit, auditHook := test.NewNullLogger()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{},
+				!tt.nsDisabled, fakeNamespaceLister{"alpha": state}, regular, audit)
+			require.NoError(t, err)
+			if !tt.denied {
+				grantDataRead(t, m, tt.principal.Username)
+			}
+			regularHook.Reset()
+			auditHook.Reset()
+
+			err = tt.call(m, tt.principal, class)
+			require.Equal(t, tt.denied || tt.suspended, err != nil, "err: %v", err)
+			require.Equal(t, tt.wantAudit, levels(auditHook), "audit logger")
+			require.Equal(t, tt.wantRegular, levels(regularHook), "regular logger")
+		})
+	}
+}
+
+// TestAuditOmitsSourceIPWhenDisabled pins that IpInAuditDisabled drops
+// source_ip from the audit line, and a client identifier adds client_identifier.
+func TestAuditOmitsSourceIPWhenDisabled(t *testing.T) {
+	ctx := context.WithValue(context.Background(), "sourceIp", "10.0.0.1")
+	ctx = context.WithValue(ctx, "clientIdentifier", "weaviate-client-python/4.10.0")
+	logger, hook := test.NewNullLogger()
+	m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true, IpInAuditDisabled: true},
+		config.Authentication{}, false, nil, logger, logger)
+	require.NoError(t, err)
+
+	alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	require.Error(t, m.Authorize(ctx, alice, authorization.READ, authorization.CollectionsData("Movies")...))
+	entry := hook.LastEntry()
+	require.NotNil(t, entry)
+	assert.NotContains(t, entry.Data, "source_ip")
+	assert.Equal(t, "weaviate-client-python/4.10.0", entry.Data["client_identifier"])
+}
+
 // TestAuthorizeEnforceErrorOmitsStack checks that a matcher panic on a stored
 // pattern keeps casbin's goroutine stack in the log and out of the error.
 func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
@@ -987,7 +1080,7 @@ func setupTestManager(t *testing.T, logger *logrus.Logger) (*Manager, error) {
 		Enabled: true,
 	}
 
-	return New(policyPath, conf, config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger)
+	return New(policyPath, conf, config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger, logger)
 }
 
 // setupTestManagerWithStaticUsers is setupTestManager with a caller-chosen
@@ -1007,7 +1100,7 @@ func setupTestManagerWithAPIKey(t *testing.T, logger *logrus.Logger, apiKey conf
 
 	return New(filepath.Join(rbacDir, "policy.csv"), rbacconf.Config{Enabled: true},
 		config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: apiKey},
-		false, nil, logger)
+		false, nil, logger, logger)
 }
 
 // fakeNamespaceLister reports a fixed namespace set and each namespace's state,
@@ -1063,7 +1156,7 @@ func setupNSEnabledTestManagerWithLister(t *testing.T, logger *logrus.Logger, li
 
 	return New(policyPath, rbacconf.Config{Enabled: true},
 		config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}},
-		true, lister, logger)
+		true, lister, logger, logger)
 }
 
 // TestNarrowedViewerVsReadOnly_ClusterReadDenied asserts enforcement of
@@ -1353,7 +1446,7 @@ func TestTenantGrantDoesNotReachCollection(t *testing.T) {
 		for _, namespace := range []string{"", "customer1"} {
 			t.Run(tc.tenantPattern+"/namespace="+namespace, func(t *testing.T) {
 				logger, _ := test.NewNullLogger()
-				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger)
+				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger, logger)
 				require.NoError(t, err)
 				var perms []*models.Permission
 				for _, action := range []string{authorization.UpdateTenants, authorization.DeleteTenants} {
@@ -1408,7 +1501,7 @@ func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {
 	for _, role := range []string{authorization.Viewer, authorization.Admin} {
 		t.Run(role, func(t *testing.T) {
 			logger, _ := test.NewNullLogger()
-			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger, logger)
 			require.NoError(t, err)
 			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{authorization.Admin}))
 			alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: "customer1"}
