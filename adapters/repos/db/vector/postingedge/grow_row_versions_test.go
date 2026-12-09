@@ -19,9 +19,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func rowVersionsFormat(journal bool) growConfig {
@@ -355,92 +358,309 @@ func TestGrowRowVersionsFormatGate(t *testing.T) {
 	}
 }
 
-// The open checks the file of versions against the store and refuses one that
-// disagrees, before the store can drop a version on its word.
-func TestGrowRowVersionsCheckedAtOpen(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+// rowVersionsStore is an index whose posting 0 has its row of edges at version
+// 4, and whose store holds versions 1, 3 and 4 of it, each in a segment of
+// its own: 2 was dropped by the flush that kept 3. clean is a copy of it, and
+// replay a copy with a journal to read again, which writes version 2 of the
+// row of posting 1. rows has the rows of posting 0 by version, and other the
+// row of posting 1 at version 2.
+type rowVersionsStore struct {
+	f      *growFixture
+	clean  string
+	replay string
+	rows   map[uint32][]byte
+	other  []byte
+}
+
+func newRowVersionsStore(t *testing.T) *rowVersionsStore {
+	t.Helper()
 	const total, base, dims = 310, 300, 32
 	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, rowVersionsFormat(true))
 	g := f.g
 	p := uint32(0)
 	first, err := g.getRow(p)
 	require.NoError(t, err)
-	// Version 1 in a segment of its own, and version 2 dropped by the flush
-	// that keeps 3: the store holds 1 and 3.
 	require.NoError(t, g.flushAll())
-	second, third := rewritten(first, 1), rewritten(first, 2)
-	require.NoError(t, g.step(func() error { return g.putRow(p, first, second) }))
-	require.NoError(t, g.step(func() error { return g.putRow(p, second, third) }))
+	rows := map[uint32][]byte{1: first, 2: rewritten(first, 1), 3: rewritten(first, 2), 4: rewritten(first, 3)}
+	require.NoError(t, g.step(func() error { return g.putRow(p, rows[1], rows[2]) }))
+	require.NoError(t, g.step(func() error { return g.putRow(p, rows[2], rows[3]) }))
 	require.NoError(t, g.sync())
 	require.NoError(t, g.flushAll())
-	for ver, held := range map[uint32]bool{1: true, 2: false, 3: true} {
-		values, err := g.postings.Bucket.SetRawList(rowKey(p, ver))
-		require.NoError(t, err)
-		require.Equal(t, held, len(values) > 0, "version %d", ver)
-	}
+	require.NoError(t, g.step(func() error { return g.putRow(p, rows[3], rows[4]) }))
+	require.NoError(t, g.sync())
+	require.NoError(t, g.flushAll())
+	delete(rows, 2)
+	requireRowsHeld(t, g, p, rows)
 
-	var replay string
+	s := &rowVersionsStore{f: f, rows: rows}
 	g.journal.crash = func(at string, _ int) {
 		if at == "after its record" {
-			replay = f.copyNow(t)
+			s.replay = f.copyNow(t)
 		}
 	}
 	other, err := g.getRow(1)
 	require.NoError(t, err)
-	require.NoError(t, g.step(func() error { return g.putRow(1, other, rewritten(other, 1)) }))
+	s.other = rewritten(other, 1)
+	require.NoError(t, g.step(func() error { return g.putRow(1, other, s.other) }))
 	g.journal.crash = nil
-	require.NotEmpty(t, replay)
-	clean := f.copyNow(t)
+	require.NotEmpty(t, s.replay)
+	s.clean = f.copyNow(t)
+	return s
+}
 
-	setEntry := func(ver uint32) func(raw []byte) []byte {
-		return func(raw []byte) []byte {
-			binary.LittleEndian.PutUint32(raw[4*p:], ver)
-			return raw
+// open opens a copy of the store whose file of versions change turns into
+// another, unchanged if nil.
+func (s *rowVersionsStore) open(t *testing.T, from string, change func(raw []byte) []byte) (*growIndex, error) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.CopyFS(dir, os.DirFS(from)))
+	if change != nil {
+		path := filepath.Join(dir, growRowVersionsFile)
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, change(raw), 0o644))
+	}
+	return openGrowIndex(context.Background(), testLogger(), dir, s.f.provider, s.f.uc, s.f.how)
+}
+
+// setRowVersion has the file of versions name ver for posting 0.
+func setRowVersion(ver uint32) func(raw []byte) []byte {
+	return func(raw []byte) []byte {
+		binary.LittleEndian.PutUint32(raw, ver)
+		return raw
+	}
+}
+
+// requireRowsHeld checks that the store holds, of the row of edges of posting
+// p, the given versions once each and no other from 1 to 8.
+func requireRowsHeld(t *testing.T, g *growIndex, p uint32, want map[uint32][]byte) {
+	t.Helper()
+	for ver := uint32(1); ver <= 8; ver++ {
+		values, err := g.postings.Bucket.SetRawList(rowKey(p, ver))
+		require.NoError(t, err)
+		if row, held := want[ver]; held {
+			require.Equal(t, [][]byte{row}, values, "version %d of posting %d", ver, p)
+		} else {
+			require.Empty(t, values, "version %d of posting %d", ver, p)
 		}
 	}
+}
+
+// The open takes the file of versions as it is, if it has one entry per
+// posting, and the first read of a posting checks its entry against the store:
+// one that disagrees fails every read of the posting, and the store drops
+// nothing of it on the word of the file.
+func TestGrowRowVersionsCheckedAtFirstUse(t *testing.T) {
+	t.Parallel()
+	s := newRowVersionsStore(t)
+	p := uint32(0)
 	tests := []struct {
-		name   string
-		dir    string
-		change func(raw []byte) []byte
-		err    string
+		name    string
+		dir     string
+		change  func(raw []byte) []byte
+		openErr string
+		readErr string
 	}{
-		{name: "clean", dir: clean},
-		{name: "a journal to replay", dir: replay},
-		{name: "rewound", dir: clean, change: setEntry(2), err: "posting 0: rowver.u32 names version 2 of its row of edges, the newest the store holds is 3"},
-		{name: "rewound to a version the store still holds", dir: clean, change: setEntry(1), err: "names version 1 of its row of edges, the newest the store holds is 3"},
-		{name: "raised", dir: clean, change: setEntry(4), err: "names version 4 of its row of edges, the newest the store holds is 3"},
-		{name: "cut by one entry", dir: clean, err: "rowver.u32 holds", change: func(raw []byte) []byte {
+		{name: "clean", dir: s.clean},
+		{name: "a journal to replay", dir: s.replay},
+		{name: "cut by one entry", dir: s.clean, openErr: "rowver.u32 holds", change: func(raw []byte) []byte {
 			return raw[:len(raw)-4]
 		}},
-		{name: "cut inside an entry", dir: clean, err: "rowver.u32 holds", change: func(raw []byte) []byte {
+		{name: "cut inside an entry", dir: s.clean, openErr: "rowver.u32 holds", change: func(raw []byte) []byte {
 			return raw[:len(raw)-1]
 		}},
+		{
+			name: "ahead of the store", dir: s.clean, change: setRowVersion(5),
+			readErr: "STOP: the store holds no row of edges for posting 0 at version 5",
+		},
+		{
+			name: "behind, at a version the store dropped", dir: s.clean, change: setRowVersion(2),
+			readErr: "STOP: the store holds no row of edges for posting 0 at version 2",
+		},
+		{
+			name: "behind, the next version in the store", dir: s.clean, change: setRowVersion(3),
+			readErr: "STOP: rowver.u32 names version 3 of the row of edges of posting 0, the store holds version 4",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, os.CopyFS(dir, os.DirFS(tt.dir)))
-			path := filepath.Join(dir, growRowVersionsFile)
-			good, err := os.ReadFile(path)
-			require.NoError(t, err)
-			if tt.change != nil {
-				require.NoError(t, os.WriteFile(path, tt.change(slices.Clone(good)), 0o644))
-			}
-			c, err := openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
-			if tt.err != "" {
-				require.ErrorContains(t, err, tt.err)
-				require.NoError(t, os.WriteFile(path, good, 0o644))
-				c, err = openGrowIndex(ctx, testLogger(), dir, f.provider, f.uc, f.how)
+			t.Parallel()
+			ctx := context.Background()
+			c, err := s.open(t, tt.dir, tt.change)
+			if tt.openErr != "" {
+				require.ErrorContains(t, err, tt.openErr)
+				return
 			}
 			require.NoError(t, err)
 			defer func() { require.NoError(t, c.release(ctx)) }()
+			if tt.readErr == "" {
+				// Read first: the store drops nothing of a posting not yet checked.
+				for q, want := range map[uint32][]byte{p: s.rows[4], 1: s.other} {
+					got, err := c.getRow(q)
+					require.NoError(t, err)
+					require.Equal(t, want, got, "posting %d", q)
+				}
+				_, err = c.compactAll()
+				require.NoError(t, err)
+				requireRowVersions(t, c, p, 4, s.rows[4], true)
+				requireRowVersions(t, c, 1, 2, s.other, true)
+				return
+			}
+			for range 2 {
+				_, err := c.getRow(p)
+				require.ErrorContains(t, err, tt.readErr)
+				var dp diskPosting
+				require.ErrorContains(t, c.fetchLists(p, &dp), tt.readErr)
+			}
 			_, err = c.compactAll()
 			require.NoError(t, err)
-			requireRowVersions(t, c, p, 3, third, true)
-			if tt.dir == replay {
-				requireRowVersions(t, c, 1, 2, rewritten(other, 1), true)
+			requireRowsHeld(t, c, p, s.rows)
+		})
+	}
+}
+
+// The limit of the check at the first use: a file behind the store, whose
+// next version is not in the store but a later one is, is not seen. The
+// posting reads its old row, and the writes that follow go under the versions
+// after it until one reaches a version the store holds: from then on the key
+// holds two rows, and its reads stop.
+func TestGrowRowVersionsBehindPastAGapIsNotSeen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newRowVersionsStore(t)
+	p := uint32(0)
+	c, err := s.open(t, s.clean, setRowVersion(1))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, c.release(ctx)) }()
+
+	got, err := c.getRow(p)
+	require.NoError(t, err, "version 2 is not in the store")
+	require.Equal(t, s.rows[1], got, "the old row")
+
+	second := rewritten(s.rows[1], 7)
+	require.NoError(t, c.step(func() error { return c.putRow(p, got, second) }))
+	got, err = c.getRow(p)
+	require.NoError(t, err)
+	require.Equal(t, second, got)
+
+	third := rewritten(s.rows[1], 8)
+	require.NotEqual(t, s.rows[3], third)
+	require.NoError(t, c.step(func() error { return c.putRow(p, second, third) }))
+	require.Equal(t, uint32(3), c.rowVerOf(p))
+	_, err = c.getRow(p)
+	require.ErrorContains(t, err, "STOP: the store holds 2 rows of edges for posting 0 at version 3, not one")
+}
+
+// A posting nobody used since the open keeps every version the store holds of
+// its row: the store drops the versions before its own once a read checked it.
+func TestGrowRowVersionsUncheckedAreKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newRowVersionsStore(t)
+	p := uint32(0)
+	c, err := s.open(t, s.clean, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, c.release(ctx)) }()
+	_, err = c.compactAll()
+	require.NoError(t, err)
+	requireRowsHeld(t, c, p, s.rows)
+
+	got, err := c.getRow(p)
+	require.NoError(t, err)
+	require.Equal(t, s.rows[4], got)
+	// Another segment, for the compaction to have two to merge.
+	other, err := c.getRow(2)
+	require.NoError(t, err)
+	require.NoError(t, c.step(func() error { return c.putRow(2, other, rewritten(other, 1)) }))
+	_, err = c.compactAll()
+	require.NoError(t, err)
+	requireRowsHeld(t, c, p, map[uint32][]byte{4: s.rows[4]})
+}
+
+// A write of the row of a posting nobody read since the open checks the
+// version the file names before it writes the next one.
+func TestGrowRowVersionsCheckedAtFirstWrite(t *testing.T) {
+	t.Parallel()
+	s := newRowVersionsStore(t)
+	p := uint32(0)
+	tests := []struct {
+		name string
+		ver  uint32
+		err  string
+	}{
+		{name: "clean", ver: 4},
+		{name: "ahead of the store", ver: 5, err: "STOP: the store holds no row of edges for posting 0 at version 5"},
+		{name: "behind, at a version the store dropped", ver: 2, err: "STOP: the store holds no row of edges for posting 0 at version 2"},
+		{name: "behind, the next version in the store", ver: 3, err: "STOP: rowver.u32 names version 3 of the row of edges of posting 0, the store holds version 4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			c, err := s.open(t, s.clean, setRowVersion(tt.ver))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, c.release(ctx)) }()
+			next := rewritten(s.rows[1], 9)
+			err = c.step(func() error { return c.putRow(p, nil, next) })
+			if tt.err == "" {
+				require.NoError(t, err)
+				requireRowVersions(t, c, p, 5, next, false)
+				return
 			}
+			require.ErrorContains(t, err, tt.err)
+			require.Equal(t, tt.ver, c.rowVerOf(p), "nothing written")
+			requireRowsHeld(t, c, p, s.rows)
+		})
+	}
+}
+
+// Readers of a posting nobody used since the open check it at once.
+func TestGrowRowVersionsCheckedByConcurrentReaders(t *testing.T) {
+	t.Parallel()
+	s := newRowVersionsStore(t)
+	p := uint32(0)
+	tests := []struct {
+		name string
+		ver  uint32
+		err  string
+	}{
+		{name: "clean", ver: 4},
+		{name: "behind, the next version in the store", ver: 3, err: "the store holds version 4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			c, err := s.open(t, s.clean, setRowVersion(tt.ver))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, c.release(ctx)) }()
+			const readers = 8
+			var wg sync.WaitGroup
+			errs := make([]error, readers)
+			rows := make([][]byte, readers)
+			for i := range readers {
+				wg.Add(1)
+				enterrors.GoWrapper(func() {
+					defer wg.Done()
+					rows[i], errs[i] = c.getRow(p)
+				}, testLogger())
+			}
+			wg.Wait()
+			for i := range readers {
+				if tt.err != "" {
+					require.ErrorContains(t, errs[i], tt.err, "reader %d", i)
+					continue
+				}
+				require.NoError(t, errs[i], "reader %d", i)
+				require.Equal(t, s.rows[tt.ver], rows[i], "reader %d", i)
+			}
+			if tt.err != "" {
+				require.Zero(t, c.rowChecked[p])
+				require.Zero(t, c.rowKept[p])
+				return
+			}
+			require.EqualValues(t, 1, c.rowChecked[p])
+			require.Equal(t, tt.ver, c.rowKept[p])
 		})
 	}
 }

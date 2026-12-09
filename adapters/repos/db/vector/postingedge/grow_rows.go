@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 
@@ -421,13 +422,22 @@ func (b *growBlock) decode(block []byte) error {
 
 // getRow reads the row of edges of posting p of an index with consolidated
 // edges: nil if it has none. Next to the members it is the row under the key
-// of its version (rowAt). A retired posting is never read: the store may have
+// of its version (rowAt), and the first read of p checks that version against
+// the store (checkRow). A retired posting is never read: the store may have
 // dropped its keys.
 func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
 	}
-	return rowAt(g.postings, p, g.rowVerOf(p))
+	ver := g.rowVerOf(p)
+	row, err := rowAt(g.postings, p, ver)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.checkRow(p, ver, true); err != nil {
+		return nil, err
+	}
+	return row, nil
 }
 
 // getRowFree is getRow for a read with no lock of the index held
@@ -517,11 +527,11 @@ func (g *growIndex) keepRowVersion(p, ver uint32) {
 
 // openRowVersions reads the versions of the rows of edges and opens their
 // file to be written, next to the members. The journal was read again into
-// the file and the store, and the retired postings are known. The store drops
-// no version on the word of the file before the file agrees with it.
+// the file and the store. It reads nothing of the store: the store drops no
+// version of a posting before its first use checks it (checkRow).
 func (g *growIndex) openRowVersions() error {
 	if !g.meta.RowsWithMembers {
-		g.rowVer = make([]uint32, g.meta.Postings)
+		g.rowVer, g.rowChecked = make([]uint32, g.meta.Postings), make([]uint32, g.meta.Postings)
 		return nil
 	}
 	path := filepath.Join(g.dir, growRowVersionsFile)
@@ -529,37 +539,48 @@ func (g *growIndex) openRowVersions() error {
 	if err != nil {
 		return errors.Wrap(err, "read the versions of the rows of edges")
 	}
-	g.rowVer = vers
-	if err := g.checkRowVersions(); err != nil {
-		return err
-	}
+	g.rowVer, g.rowChecked = vers, make([]uint32, len(vers))
 	g.retiredMu.Lock()
-	g.rowKept = slices.Clone(g.rowVer)
+	g.rowKept = make([]uint32, len(vers))
 	g.retiredMu.Unlock()
 	g.rowVers, err = os.OpenFile(path, os.O_RDWR, 0o644)
 	return errors.Wrap(err, "open the versions of the rows of edges")
 }
 
-// checkRowVersions checks that, of every posting that is not retired, the
-// newest version of its row of edges in the store is the one rowVer names. One
-// cursor seeks the versions of each posting in turn: the key-only cursor of a
-// Set bucket yields no key.
-func (g *growIndex) checkRowVersions() error {
-	cursor := g.postings.SetCursor()
-	defer cursor.Close()
-	for p, ver := range g.rowVer {
-		if g.retired[p] {
-			continue
+// checkRow checks, at the first use of the row of edges of posting p, that
+// ver, its version in rowVer, is in the store and the next one is not, and
+// only then lets the store drop the versions before ver. held tells that the
+// caller has just read ver from the store. The caller holds p as a read of
+// its row does: readers of p may check it at once, and nobody writes it.
+//
+// A store whose next version is not ver+1 but a later one is not seen: ver is
+// read as if it were the newest, until a write of p reaches the version the
+// store holds and rowAt finds two rows under its key.
+func (g *growIndex) checkRow(p, ver uint32, held bool) error {
+	known := int(p) < len(g.rowChecked)
+	if known && atomic.LoadUint32(&g.rowChecked[p]) != 0 {
+		return nil
+	}
+	if !held {
+		if _, err := rowAt(g.postings, p, ver); err != nil {
+			return err
 		}
-		held := uint32(0)
-		key, _ := cursor.Seek(rowKey(uint32(p), 1))
-		for ; len(key) == rowKeyBytes && binary.BigEndian.Uint32(key) == uint32(p) && key[4] == diskBlockEdges; key, _ = cursor.Next() {
-			held = binary.BigEndian.Uint32(key[diskKeyBytes:])
+	}
+	if ver < math.MaxUint32 {
+		values, err := g.postings.SetRawList(rowKey(p, ver+1))
+		if err != nil {
+			return err
 		}
-		if held != ver {
-			return errors.Errorf("posting %d: %s names version %d of its row of edges, the newest the store holds is %d (0 for none)",
-				p, growRowVersionsFile, ver, held)
+		if len(values) > 0 {
+			return errors.Errorf("STOP: %s names version %d of the row of edges of posting %d, the store holds version %d",
+				growRowVersionsFile, ver, p, ver+1)
 		}
+	}
+	if ver > 0 {
+		g.keepRowVersion(p, ver)
+	}
+	if known {
+		atomic.StoreUint32(&g.rowChecked[p], 1)
 	}
 	return nil
 }
@@ -574,6 +595,9 @@ func (g *growIndex) rowWritten(p uint32) {
 	}
 	if int(p) >= len(g.rowVer) {
 		g.rowVer = append(g.rowVer, make([]uint32, int(p)+1-len(g.rowVer))...)
+	}
+	if int(p) >= len(g.rowChecked) {
+		g.rowChecked = append(g.rowChecked, make([]uint32, int(p)+1-len(g.rowChecked))...)
 	}
 	g.rowSeq[p]++
 }
@@ -627,11 +651,14 @@ func (g *growIndex) putRow(p uint32, old, block []byte) error {
 }
 
 // putRowVersion writes block as the next version of the row of edges of
-// posting p, and that version to its file, in one step. The caller counted
-// the write (rowWritten).
+// posting p, and that version to its file, in one step, once the version so
+// far is checked (checkRow). The caller counted the write (rowWritten).
 func (g *growIndex) putRowVersion(p uint32, block []byte) error {
 	if g.rowVer[p] == math.MaxUint32 {
 		return errors.Errorf("the row of edges of posting %d is at the last version a key has room for", p)
+	}
+	if err := g.checkRow(p, g.rowVer[p], false); err != nil {
+		return err
 	}
 	ver := g.rowVer[p] + 1
 	err := g.step(func() error {

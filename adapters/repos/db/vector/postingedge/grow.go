@@ -176,9 +176,9 @@ type growMeta struct {
 	// under a key of its own (rowKey), and the store drops the keys of the
 	// versions before the current one (skipKey).
 	RowsWithMembers bool `json:"rowsWithMembers,omitempty"`
-	// RowVersions is RowsWithMembers, of format version 2. The open refuses a
-	// file of versions that disagrees with the store (checkRowVersions); a
-	// machine death is not covered.
+	// RowVersions is RowsWithMembers, of format version 2. The first use of
+	// the row of a posting checks the version the file names against the
+	// store (growIndex.checkRow); a machine death is not covered.
 	RowVersions bool `json:"rowVersions,omitempty"`
 	// VectorGen, when positive, tells that the exact vectors have slots: the
 	// vector of a doc id is wherever the table of slots says, and not at the
@@ -516,7 +516,8 @@ type growIndex struct {
 	droppable []bool
 	retiring  []uint32
 	// rowKept is, by posting, the oldest version of its row of edges the
-	// store keeps (RowVersions), guarded by retiredMu (keepRowVersion).
+	// store keeps (RowVersions), guarded by retiredMu (keepRowVersion): 0 at
+	// the open, until the version of the posting is checked (checkRow).
 	rowKept []uint32
 	// rowSeq counts, by posting, the writes to its row of members and to its
 	// row of edges (rowWritten): a posting past its end has had none. A block
@@ -534,6 +535,10 @@ type growIndex struct {
 	// same postings. rowVers is its file.
 	rowVer  []uint32
 	rowVers *os.File
+	// rowChecked is, by posting, 1 once its version in rowVer was checked
+	// against the store (checkRow). It grows with rowVer, and its words are
+	// read and written atomically: the readers of a posting check it at once.
+	rowChecked []uint32
 	// memberSeq counts, by posting, the writes to its row of members alone
 	// (membersWritten), each of which counts in rowSeq too: the members the
 	// healing keeps in memory are those of the count they were read at

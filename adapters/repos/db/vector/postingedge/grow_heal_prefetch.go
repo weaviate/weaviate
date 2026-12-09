@@ -217,7 +217,8 @@ func (b *healBlock) readPre(pre *healPre) error {
 // they were planned. nil otherwise, and the caller reads them under the lock,
 // as it did before; it counts which. A posting it loads whose members the
 // healing kept when it was planned has its row of edges alone planned
-// (planNext). The caller holds what a search holds.
+// (planNext). A row of edges it returns is checked as getRow checks it. The
+// caller holds what a search holds, and, for a row of edges, p locked.
 func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	if !b.h.cfg.prefetches() {
 		return nil
@@ -242,6 +243,12 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 			// Not written in between, and not read: the read failed, or the
 			// index was closing.
 			b.stats.PrefetchUnread++
+			return nil
+		case b.withMembers && what&pre.what&healPreRow != 0 && g.checkRow(p, pre.ver, true) != nil:
+			// Its first use, and its version disagrees with the store: the read
+			// under the lock checks it again and stops the block.
+			b.stats.PrefetchMisses++
+			b.stats.PrefetchWasted.add(1, pre.dp.bytes[diskBlockMembers]+pre.dp.bytes[diskBlockEdges])
 			return nil
 		}
 		b.stats.PrefetchHits++

@@ -13,6 +13,7 @@ package postingedge
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -699,4 +700,50 @@ func TestPersistentHealPrefetchOfADroppedRowVersionIsNotRead(t *testing.T) {
 	defer p.mu.RUnlock()
 	require.Nil(t, b.prefetched(dropped.p, healPreRow))
 	assert.EqualValues(t, 1, b.stats.PrefetchUnread)
+}
+
+// A block of the healing that uses a row of edges it read with no lock held
+// checks it, at the first use of the posting, as a read under the lock does.
+func TestPersistentHealPrefetchChecksTheRowVersion(t *testing.T) {
+	t.Parallel()
+	const base, arrivals = 900, 60
+	f := newVotesFixture(t, base+arrivals, base, healConfig{})
+	f.add(t, 0, base+arrivals)
+	p := f.index
+	g := p.g
+	ctx := persistentCtx()
+	p.mu.RLock()
+	b, err := g.heal.pickAny(ctx, nil)
+	p.mu.RUnlock()
+	require.NoError(t, err)
+	require.NotNil(t, b, "a block")
+
+	p.mu.Lock()
+	q, ver := uint32(0), uint32(0)
+	for q = range uint32(len(g.retired)) {
+		if ver = g.rowVerOf(q); !g.retired[q] && ver > 0 {
+			break
+		}
+	}
+	require.Positive(t, ver, "a posting with a row")
+	row, err := g.getRow(q)
+	require.NoError(t, err)
+	// The file behind the store: the store holds the version after the one
+	// the index names, and the posting is not checked yet.
+	require.NoError(t, g.postings.Bucket.SetAdd(rowKey(q, ver+1), [][]byte{rewritten(row, 1)}))
+	g.rowChecked[q] = 0
+	b.dropPlan()
+	b.plan(q, healPreRow)
+	p.mu.Unlock()
+
+	b.prefetch(ctx)
+	require.True(t, b.pre[0].read, "the row of the version the index names is read")
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	g.heal.stripes.rlockPosting(q)
+	defer g.heal.stripes.runlockPosting(q)
+	err = b.voteRow(q)
+	require.ErrorContains(t, err, fmt.Sprintf("STOP: rowver.u32 names version %d of the row of edges of posting %d, the store holds version %d",
+		ver, q, ver+1))
+	require.EqualValues(t, 0, b.stats.PrefetchHits)
 }

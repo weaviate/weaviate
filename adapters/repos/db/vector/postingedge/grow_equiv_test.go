@@ -873,6 +873,9 @@ func TestGrowConsolidatedEqualsMemory(t *testing.T) {
 			if tt.leveled {
 				f.leveled = false
 				f.reopen(t)
+				// The rows read, and so checked: the store drops the versions
+				// of a posting before its own only once it is checked.
+				f.same(t, "with everything written, opened again with the size-tiered compaction")
 			}
 			_, err := f.g.compactAll()
 			require.NoError(t, err)
