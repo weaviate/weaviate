@@ -1369,10 +1369,10 @@ func (c *CORS) toJSON() corsJSON {
 }
 
 // MarshalJSON writes slice values as comma-separated lists.
-func (c *CORS) MarshalJSON() ([]byte, error) { return json.Marshal(c.toJSON()) }
+func (c CORS) MarshalJSON() ([]byte, error) { return json.Marshal(c.toJSON()) }
 
 // MarshalYAML implements [yaml.Marshaler].
-func (c *CORS) MarshalYAML() (any, error) { return c.toJSON(), nil }
+func (c CORS) MarshalYAML() (any, error) { return c.toJSON(), nil }
 
 func (c *CORS) fromJSON(readFunc func(*corsJSON) error) error {
 	var cj corsJSON
