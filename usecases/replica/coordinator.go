@@ -472,6 +472,7 @@ func (c *coordinator[T, any]) pull(ctx context.Context,
 
 					resp, err = op(workerCtx, hr.host, isFullReadWorker)
 					if err == nil {
+						successful.Add(1)
 						hostSettled()
 						replyCh <- Result[T]{resp, err}
 						return
