@@ -79,6 +79,16 @@ func (c *Config) validate() error {
 			"got: %d", c.VirtualPerPhysical)
 	}
 
+	return nil
+}
+
+// kept out of validate so persisted classes still parse on restore
+func (c Config) ValidateAllocation() error {
+	if c.DesiredCount > MaxDesiredVirtualCount {
+		return errors.Errorf("sharding config: desiredCount must not exceed %d, "+
+			"got: %d", MaxDesiredVirtualCount, c.DesiredCount)
+	}
+
 	// allocation grows with desiredCount * virtualPerPhysical, so check the
 	// product. Divide instead of multiplying, the product could overflow int
 	if c.VirtualPerPhysical > 0 && c.DesiredCount > MaxDesiredVirtualCount/c.VirtualPerPhysical {

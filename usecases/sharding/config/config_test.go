@@ -163,23 +163,21 @@ func Test_Config(t *testing.T) {
 		},
 
 		{
-			name: "desired virtual count above the limit",
+			name: "desired virtual count above the limit still parses",
 			input: map[string]interface{}{
-				"virtualPerPhysical": json.Number("32768"),
-				"desiredCount":       json.Number("65536"),
+				"virtualPerPhysical": json.Number("524289"),
+				"desiredCount":       json.Number("2"),
 			},
-			expectedErr: errors.New("sharding config: desiredCount * virtualPerPhysical " +
-				"must not exceed 1048576, got: 65536 * 32768"),
-		},
-
-		{
-			name: "desired virtual count would overflow int",
-			input: map[string]interface{}{
-				"virtualPerPhysical": json.Number("4611686018427387904"),
-				"desiredCount":       json.Number("4"),
+			expected: Config{
+				VirtualPerPhysical:  524289,
+				DesiredCount:        2,
+				DesiredVirtualCount: 1048578,
+				ActualCount:         2,
+				ActualVirtualCount:  1048578,
+				Key:                 DefaultKey,
+				Strategy:            DefaultStrategy,
+				Function:            DefaultFunction,
 			},
-			expectedErr: errors.New("sharding config: desiredCount * virtualPerPhysical " +
-				"must not exceed 1048576, got: 4 * 4611686018427387904"),
 		},
 	}
 
@@ -193,6 +191,61 @@ func Test_Config(t *testing.T) {
 			} else {
 				require.NotNil(t, err, "should have error'd")
 				assert.Equal(t, test.expectedErr.Error(), err.Error())
+			}
+		})
+	}
+}
+
+func Test_ValidateAllocation(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         Config
+		expectedErr string
+	}{
+		{
+			name: "default config",
+			cfg:  Config{VirtualPerPhysical: DefaultVirtualPerPhysical, DesiredCount: 3},
+		},
+		{
+			name: "multi tenant config",
+			cfg:  Config{DesiredCount: 0},
+		},
+		{
+			name: "desired virtual count at the limit",
+			cfg:  Config{VirtualPerPhysical: 128, DesiredCount: 8192},
+		},
+		{
+			name: "desired virtual count above the limit",
+			cfg:  Config{VirtualPerPhysical: 32768, DesiredCount: 65536},
+			expectedErr: "sharding config: desiredCount * virtualPerPhysical " +
+				"must not exceed 1048576, got: 65536 * 32768",
+		},
+		{
+			name: "desired virtual count would overflow int",
+			cfg:  Config{VirtualPerPhysical: 4611686018427387904, DesiredCount: 4},
+			expectedErr: "sharding config: desiredCount * virtualPerPhysical " +
+				"must not exceed 1048576, got: 4 * 4611686018427387904",
+		},
+		{
+			name: "desired count at the limit without virtual shards",
+			cfg:  Config{VirtualPerPhysical: 0, DesiredCount: MaxDesiredVirtualCount},
+		},
+		{
+			name: "desired count above the limit without virtual shards",
+			cfg:  Config{VirtualPerPhysical: 0, DesiredCount: 2147483648},
+			expectedErr: "sharding config: desiredCount must not exceed 1048576, " +
+				"got: 2147483648",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.cfg.ValidateAllocation()
+			if test.expectedErr == "" {
+				assert.Nil(t, err)
+			} else {
+				require.NotNil(t, err, "should have error'd")
+				assert.Equal(t, test.expectedErr, err.Error())
 			}
 		})
 	}

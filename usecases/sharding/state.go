@@ -649,9 +649,9 @@ func (s *State) initVirtual() {
 // want to support dynamic sharding, we need to come up with something better
 // than this
 func (s *State) distributeVirtualAmongPhysical() {
-	ids := make([]string, len(s.Virtual))
-	for i, v := range s.Virtual {
-		ids[i] = v.Name
+	ids := make([]int, len(s.Virtual))
+	for i := range s.Virtual {
+		ids[i] = i
 	}
 
 	rand.Shuffle(len(s.Virtual), func(a, b int) {
@@ -663,13 +663,13 @@ func (s *State) distributeVirtualAmongPhysical() {
 		physicalIDs = append(physicalIDs, name)
 	}
 
-	for i, vid := range ids {
+	for i, idx := range ids {
 		pickedPhysical := physicalIDs[i%len(physicalIDs)]
 
-		virtual := s.VirtualByName(vid)
+		virtual := &s.Virtual[idx]
 		virtual.AssignedToPhysical = pickedPhysical
 		physical := s.Physical[pickedPhysical]
-		physical.OwnsVirtual = append(physical.OwnsVirtual, vid)
+		physical.OwnsVirtual = append(physical.OwnsVirtual, virtual.Name)
 		physical.OwnsPercentage += virtual.OwnsPercentage
 		s.Physical[pickedPhysical] = physical
 	}

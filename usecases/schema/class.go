@@ -229,6 +229,10 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		cls.ShardingConfig = shardingCfg
 	}
 
+	if err := shardingCfg.ValidateAllocation(); err != nil {
+		return nil, 0, err
+	}
+
 	// Per-collection shard cap. Config-time check only — shard count comes
 	// straight from the (post-namespace-override) DesiredCount, no live
 	// state to consult. Multi-tenant collections set DesiredCount=0 (shards
