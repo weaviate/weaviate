@@ -1325,7 +1325,13 @@ func (c *CORS) setAllowHeaders(headers string) {
 	c.AllowHeaders = c.split(headers)
 }
 
-func (c *CORS) split(s string) []string { return strings.Split(s, ",") }
+func (c *CORS) split(s string) []string {
+	ret := strings.Split(s, ",")
+	for i := range ret {
+		ret[i] = strings.TrimSpace(ret[i])
+	}
+	return ret
+}
 
 func (c *CORS) Options() cors.Options {
 	// cors package will allow all origins if AllowedOrigins is empty.
