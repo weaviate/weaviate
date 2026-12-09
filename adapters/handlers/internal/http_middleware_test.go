@@ -26,37 +26,34 @@ import (
 func TestVerifyHost(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	for _, tt := range []struct {
-		name           string
-		serverHostname string // Server's host or host:port.
-		requestHost    string // Value of the Host header.
-		allowHosts     string // AllowHosts config value.
-		wantCode       int    // Expected status code.
+		name        string
+		requestHost string // Value of the Host header.
+		allowHosts  string // AllowHosts config value.
+		wantCode    int    // Expected status code.
 	}{
 		{
-			name:           "on the local network",
-			serverHostname: "127.0.0.1",
-			requestHost:    "127.0.0.1",
-			wantCode:       http.StatusOK,
+			name:        "on the local network",
+			requestHost: "127.0.0.1",
+			allowHosts:  "localhost,127.0.0.1,::1",
+			wantCode:    http.StatusOK,
 		},
 		{
-			name:           "localhost with port",
-			serverHostname: "127.0.0.1",
-			requestHost:    "127.0.0.1:80",
-			wantCode:       http.StatusOK,
+			name:        "localhost with port",
+			requestHost: "127.0.0.1:80",
+			allowHosts:  "localhost,127.0.0.1,::1",
+			wantCode:    http.StatusOK,
 		},
 		{
-			name:           "allow all",
-			serverHostname: "127.0.0.1",
-			requestHost:    "example.com",
-			allowHosts:     "*",
-			wantCode:       http.StatusOK,
+			name:        "allow all",
+			requestHost: "example.com",
+			allowHosts:  "*",
+			wantCode:    http.StatusOK,
 		},
 		{
-			name:           "IPv6 address without a port",
-			serverHostname: "server.me:443",
-			requestHost:    "[::1]",
-			allowHosts:     "localhost,127.0.0.1,::1",
-			wantCode:       http.StatusOK,
+			name:        "IPv6 address without a port",
+			requestHost: "[::1]",
+			allowHosts:  "localhost,127.0.0.1,::1",
+			wantCode:    http.StatusOK,
 		},
 		{
 			name:        "cAsE sEnsiTivitY",
@@ -65,11 +62,10 @@ func TestVerifyHost(t *testing.T) {
 			wantCode:    http.StatusOK,
 		},
 		{
-			name:           "unknown host",
-			serverHostname: "locahost:80",
-			requestHost:    "example.com",
-			allowHosts:     "foo.bar",
-			wantCode:       http.StatusBadRequest,
+			name:        "unknown host",
+			requestHost: "example.com",
+			allowHosts:  "foo.bar",
+			wantCode:    http.StatusBadRequest,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,7 +86,6 @@ func TestVerifyHost(t *testing.T) {
 						},
 						AllowHosts: tt.allowHosts,
 					},
-					Hostname: tt.serverHostname,
 				},
 			})
 
