@@ -1353,22 +1353,19 @@ type corsJSON struct {
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
 }
 
-// marshal writes slice values as comma-separated lists.
-func (c *CORS) marshal(f func(any) ([]byte, error)) ([]byte, error) {
-	return f(corsJSON{
+// MarshalJSON writes slice values as comma-separated lists.
+func (c *CORS) MarshalJSON() ([]byte, error) {
+	return json.Marshal(corsJSON{
 		AllowOrigins: strings.Join(c.AllowOrigins, ","),
 		AllowMethods: strings.Join(c.AllowMethods, ","),
 		AllowHeaders: strings.Join(c.AllowHeaders, ","),
 	})
 }
 
-func (c CORS) MarshalJSON() ([]byte, error) { return c.marshal(json.Marshal) }
-func (c CORS) MarshalYAML() ([]byte, error) { return c.marshal(yaml.Marshal) }
-
-// unmarshal splits comma-separated list values into slices.
-func (c *CORS) unmarshal(data []byte, f func([]byte, any) error) error {
+// UnmarshalJSON splits comma-separated list values into slices.
+func (c *CORS) UnmarshalJSON(data []byte) error {
 	var cj corsJSON
-	if err := f(data, &cj); err != nil {
+	if err := json.Unmarshal(data, &cj); err != nil {
 		return err
 	}
 	*c = CORS{
@@ -1378,9 +1375,6 @@ func (c *CORS) unmarshal(data []byte, f func([]byte, any) error) error {
 	}
 	return nil
 }
-
-func (c *CORS) UnmarshalJSON(data []byte) error { return c.unmarshal(data, json.Unmarshal) }
-func (c *CORS) UnmarshalYAML(data []byte) error { return c.unmarshal(data, yaml.Unmarshal) }
 
 // Export holds operator-level configuration for data exports.
 // Both fields support runtime overrides via the runtime config YAML
