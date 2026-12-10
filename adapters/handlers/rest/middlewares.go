@@ -131,8 +131,8 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 		handler = withCORS.Handler(handler)
 
 		handler = rejectSimplePOST(handler)
-		handler = internal.VerifyHost(handler, appState)
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
+		handler = internal.VerifyHost(handler, appState)
 		handler = addLiveAndReadyness(appState, handler)
 		handler = addHandleRoot(handler)
 		handler = makeAddLogging(appState.Logger)(handler)
