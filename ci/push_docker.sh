@@ -6,19 +6,33 @@ DOCKER_REPO_WEAVIATE="semitechnologies/weaviate"
 
 only_build_amd64=false
 only_build_arm64=false
+push_by_digest=false
+merge_digests=false
 while [[ "$#" -gt 0 ]]; do
   case $1 in
     --amd64-only) only_build_amd64=true;;
     --arm64-only) only_build_arm64=true;;
+    --push-by-digest) push_by_digest=true;;
+    --merge) merge_digests=true;;
     --help|-h) printf '%s\n' \
       "Options:"\
       "--amd64-only"\
       "--arm64-only"\
+      "--push-by-digest  with --amd64-only or --arm64-only: push the image untagged and"\
+      "                  write its digest to \$DIGEST_DIR/<arch>"\
+      "--merge           tag one multi-arch image from the digests in \$DIGEST_DIR"\
       "--help | -h"; exit 1;;
     *) echo "Unknown parameter passed: $1"; exit 1 ;;
   esac
   shift
 done
+
+if $push_by_digest && [ "$only_build_amd64" == "$only_build_arm64" ]; then
+  echo "--push-by-digest needs exactly one of --amd64-only and --arm64-only"; exit 1
+fi
+if $merge_digests && { $push_by_digest || $only_build_amd64 || $only_build_arm64; }; then
+  echo "--merge takes no other option"; exit 1
+fi
 
 # Prints the highest stable release among origin's tags and the current version, without "v".
 # Reads origin because CI checkouts have no local tags.
@@ -52,13 +66,13 @@ function release() {
   DOCKER_REPO=$DOCKER_REPO_WEAVIATE
 
   # for multi-platform build
-  if [ "$only_build_amd64" == "false" ] && [ "$only_build_arm64" == "false" ]; then
+  if [ "$only_build_amd64" == "false" ] && [ "$only_build_arm64" == "false" ] && [ "$merge_digests" == "false" ]; then
     docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
   fi
 
   # Reuse the existing builder, if any. The build sets no remote cache, so only
-  # this builder's local cache applies. In the Multi-Arch-Docker-Build job it holds
-  # the scanned image, and the amd64 image reuses its `apk upgrade` layer.
+  # this builder's local cache applies. In the amd64 Multi-Arch-Docker-Build job it
+  # holds the scanned image, and the pushed image reuses its `apk upgrade` layer.
   docker buildx inspect >/dev/null 2>&1 || docker buildx create --use
 
   # Main branch builds include nightly; eligible stable releases include latest.
@@ -122,32 +136,45 @@ function release() {
     fi
   fi
 
-  args=("--build-arg=GIT_REVISION=$git_revision"
+  build_args=("--build-arg=GIT_REVISION=$git_revision"
         "--build-arg=GIT_BRANCH=$git_branch"
         "--build-arg=BUILD_USER=$build_user"
         "--build-arg=BUILD_DATE=$build_date"
         "--build-arg=CGO_ENABLED=0" # Force-disable CGO for cross-compilation - Fixes segmentation faults on arm64 (https://docs.docker.com/docker-hub/image-library/trusted-content/#alpine-images)
         "--platform=$build_platform"
-        "--target=weaviate"
-        "--push")
+        "--target=weaviate")
 
+  if $push_by_digest; then
+    push_digest
+    return
+  fi
+
+  tags=()
   if [ -n "$tag_exact" ]; then
     # exact tag on main
-    args+=("-t=$tag_exact")
+    tags+=("$tag_exact")
     if should_tag_latest "$weaviate_version"; then
-      args+=("-t=${DOCKER_REPO}:latest")
+      tags+=("${DOCKER_REPO}:latest")
     fi
   fi
   if [ -n "$tag_preview" ]; then
     # preview tag on PR builds
-    args+=("-t=$tag_preview")
-    args+=("-t=$tag_preview_semver")
+    tags+=("$tag_preview")
+    tags+=("$tag_preview_semver")
     if [ -n "$tag_nightly" ]; then
-      args+=("-t=$tag_nightly")
+      tags+=("$tag_nightly")
     fi
   fi
 
-  docker buildx build "${args[@]}" . || exit 1
+  if $merge_digests; then
+    tag_merged_image
+  else
+    args=("${build_args[@]}" "--push")
+    for tag in "${tags[@]}"; do
+      args+=("-t=$tag")
+    done
+    docker buildx build "${args[@]}" . || exit 1
+  fi
 
   if [ -n "$tag_preview" ]; then
     echo "PREVIEW_TAG=$tag_preview" >> "$GITHUB_OUTPUT"
@@ -156,6 +183,51 @@ function release() {
     echo "PREVIEW_TAG=$tag_exact" >> "$GITHUB_OUTPUT"
     echo "PREVIEW_SEMVER_TAG=$tag_exact" >> "$GITHUB_OUTPUT"
   fi
+}
+
+# Pushes the single-platform image untagged, so it is never visible under a tag
+# before --merge combines both platforms.
+function push_digest() {
+  local digest_dir=${DIGEST_DIR?DIGEST_DIR is required with --push-by-digest}
+  local metadata_file
+  metadata_file=$(mktemp)
+
+  docker buildx build "${build_args[@]}" \
+    --output="type=image,name=${DOCKER_REPO},push-by-digest=true,name-canonical=true,push=true" \
+    --metadata-file="$metadata_file" . || exit 1
+
+  local digest
+  digest=$(jq -r '."containerimage.digest"' < "$metadata_file")
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "No image digest in the build metadata: $(cat "$metadata_file")"
+    return 1
+  fi
+  mkdir -p "$digest_dir"
+  echo "$digest" > "$digest_dir/$arch"
+  echo "Pushed ${DOCKER_REPO}@${digest} ($arch)"
+}
+
+# imagetools copies each platform's index, provenance attestation included,
+# which `docker manifest create` cannot do.
+function tag_merged_image() {
+  local digest_dir=${DIGEST_DIR?DIGEST_DIR is required with --merge}
+  local sources=() platform digest
+  for platform in amd64 arm64; do
+    digest=$(cat "$digest_dir/$platform" 2>/dev/null || true)
+    if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      echo "Missing or invalid $platform digest in $digest_dir"
+      return 1
+    fi
+    sources+=("${DOCKER_REPO}@${digest}")
+  done
+
+  local tag_args=()
+  for tag in "${tags[@]}"; do
+    tag_args+=("--tag=$tag")
+  done
+  echo "Tagging ${sources[*]} as ${tags[*]}"
+  docker buildx imagetools create "${tag_args[@]}" "${sources[@]}" || exit 1
+  docker buildx imagetools inspect "${tags[0]}" || echo "::warning::Could not inspect ${tags[0]}"
 }
 
 release
