@@ -66,10 +66,12 @@ func healWork(s growHealStats) map[string]int64 {
 		"bytes of lists":          s.ListsWritten.Bytes,
 		"edges written":           s.EdgesWritten,
 		"vectors read":            s.VectorsRead.N,
-		"distances listed":        s.DistsRead.N,
-		"bytes of distances":      s.DistsRead.Bytes,
-		"estimators made":         s.EstimatorsMade,
-		"estimators reused":       s.EstimatorsReused,
+		// From the bucket, or from memory with the fast path
+		// (grow_heal_dists.go).
+		"distances listed":   s.DistsRead.N + s.DistsKept.N,
+		"bytes of distances": s.DistsRead.Bytes + s.DistsKept.Bytes,
+		"estimators made":    s.EstimatorsMade,
+		"estimators reused":  s.EstimatorsReused,
 	}
 }
 

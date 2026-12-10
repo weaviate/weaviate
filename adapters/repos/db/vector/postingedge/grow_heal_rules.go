@@ -332,6 +332,12 @@ type healConfig struct {
 	// against its row, which is read for it: for the tests too.
 	noFastPath bool
 	verifyKept bool
+	// verifyDists has every distance of a list taken from memory
+	// (grow_heal_dists.go) checked against its bucket, which is read for it,
+	// and distsRead, when set, is told of every doc whose distances a block
+	// read from their bucket: for the tests.
+	verifyDists bool
+	distsRead   func(docID uint64)
 
 	// watch is told of the recent vectors that settle, and of what may end
 	// what waits (persistent_heal_watch.go): the Persistent index that heals

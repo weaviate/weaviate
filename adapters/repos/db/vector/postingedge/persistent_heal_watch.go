@@ -179,6 +179,12 @@ type healPending struct {
 	records             int
 	aside               int
 	cleanup             int
+	// The most the members and the distances the healing keeps in memory
+	// took since the index opened (grow_heal_kept.go, grow_heal_dists.go),
+	// and the distances of the lists the blocks read from their bucket and
+	// took from memory: logged when nothing is left, not pending.
+	keptPeak, distsPeak  int64
+	distsRead, distsKept int64
 }
 
 func (h healPending) total() int64 {
@@ -232,6 +238,11 @@ func (h *growHeal) pending(pend *healPending) {
 	pend.busyPostings = len(h.busy)
 	h.pickMu.Unlock()
 	pend.records = len(h.records)
+	_, pend.keptPeak, _ = h.keptHeap()
+	_, pend.distsPeak = h.distsHeap()
+	h.statsMu.Lock()
+	pend.distsRead, pend.distsKept = h.stats.DistsRead.N, h.stats.DistsKept.N
+	h.statsMu.Unlock()
 }
 
 // observeHeal looks at the healing once: it publishes what is left that can
@@ -312,6 +323,15 @@ func (w *healWatch) observe(at time.Time, pend healPending) {
 			"at":       fell.Format(time.RFC3339Nano),
 			"inserted": w.insertedCount.Load(),
 			"settled":  w.settledCount.Load(),
+			// The most the healing kept in memory of the postings and of
+			// the distances of the edges, which it lets go once nothing is
+			// left.
+			"kept_peak_bytes":  pend.keptPeak,
+			"dists_peak_bytes": pend.distsPeak,
+			// The distances of the lists the blocks read from their bucket,
+			// and those they took from memory, since the index opened.
+			"dists_read": pend.distsRead,
+			"dists_kept": pend.distsKept,
 		}
 		if recentAt := w.recent.fellAt; w.recent.was == 0 && !recentAt.IsZero() && !fell.Before(recentAt) {
 			// How long after the recent vectors fell to 0.

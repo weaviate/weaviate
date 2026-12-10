@@ -225,6 +225,16 @@ func healWatchArrivals(t *testing.T, class string) {
 	require.Equal(t, float64(stats.SettledVectors), c.settled, "every recent vector settled with its posting")
 	require.EqualValues(t, stats.Arrivals, stats.SettledVectors)
 	f.healChecked(t, "the end")
+	// The line of the end says the most the healing kept in memory, which it
+	// lets go once nothing is left.
+	done := healLines(hook, "postingedge_heal_done")
+	require.Len(t, done, 1)
+	require.Positive(t, stats.KeptPeakBytes)
+	require.Positive(t, stats.DistsPeakBytes)
+	require.EqualValues(t, stats.KeptPeakBytes, done[0].Data["kept_peak_bytes"], "the most kept of the postings")
+	require.EqualValues(t, stats.DistsPeakBytes, done[0].Data["dists_peak_bytes"], "the most kept of the distances")
+	require.EqualValues(t, stats.DistsRead.N, done[0].Data["dists_read"], "the distances read from their bucket")
+	require.EqualValues(t, stats.DistsKept.N, done[0].Data["dists_kept"], "the distances taken from memory")
 
 	healWatchAtRest(t, c, hook)
 }

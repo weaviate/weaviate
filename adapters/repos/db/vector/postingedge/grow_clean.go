@@ -525,9 +525,17 @@ func (c *growClean) substitute() (bool, error) {
 		return false, err
 	}
 	c.stats.RowsWritten++
+	// And in memory, while the healing has a backlog (grow_heal_dists.go).
+	var kept *healEdgeDists
+	if g.heal != nil {
+		kept = g.heal.distsToWrite()
+	}
 	for _, changed := range changes {
 		if err := g.dists.Put(growDocKey(changed.docID), growDistsValue(changed.dists)); err != nil {
 			return false, errors.Wrapf(err, "write the distances of the edges of doc %d", changed.docID)
+		}
+		if kept != nil {
+			kept.set(changed.docID, changed.dists)
 		}
 		c.stats.DistsWritten++
 	}
@@ -711,6 +719,11 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 	}
 	if err := g.dists.Delete(key); err != nil {
 		return errors.Wrapf(err, "take out the distances of the edges of doc %d", docID)
+	}
+	if g.heal != nil {
+		if kept := g.heal.dists.Load(); kept != nil {
+			kept.forget(docID)
+		}
 	}
 	if err := g.marks.Delete(key); err != nil {
 		return errors.Wrapf(err, "take out the mark of doc %d", docID)

@@ -845,10 +845,21 @@ func (g *growIndex) dropPending(p uint32, writeDists bool) error {
 		return nil
 	}
 	if writeDists {
+		// And in memory, while the healing has a backlog
+		// (grow_heal_dists.go): whoever writes holds posting p locked for
+		// writing, or the index held for writing.
+		var kept *healEdgeDists
+		if g.heal != nil {
+			kept = g.heal.distsToWrite()
+		}
 		for _, docID := range pend.order {
-			value := growDistsValue(pend.dists[docID])
+			dists := pend.dists[docID]
+			value := growDistsValue(dists)
 			if err := g.dists.Put(growDocKey(docID), value); err != nil {
 				return errors.Wrapf(err, "write the distances of the edges of doc %d", docID)
+			}
+			if kept != nil {
+				kept.set(docID, dists)
 			}
 			g.stats.RowDists.add(1, len(value))
 		}

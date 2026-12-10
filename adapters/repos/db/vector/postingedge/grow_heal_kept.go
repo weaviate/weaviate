@@ -337,7 +337,8 @@ func (h *growHeal) poolBytes() (blocks int, bytes int64) {
 // where every vector is recent, came to 5.99 GB at 1M. Only blocks done are
 // kept, so none that a block in flight uses is let go; whichever comes next
 // takes a new block. The last block done of a backlog lets go of the pool,
-// itself with it. The caller holds nothing of the index.
+// itself with it, and of the distances kept in memory. The caller holds
+// nothing of the index.
 func (h *growHeal) letGoOfBlocks() {
 	if h.recentN.Load() != 0 {
 		return
@@ -349,9 +350,12 @@ func (h *growHeal) letGoOfBlocks() {
 		return
 	}
 	h.blockMu.Lock()
-	defer h.blockMu.Unlock()
 	clear(h.blockFree)
 	h.blockFree = nil
+	h.blockMu.Unlock()
+	// And the distances kept in memory, which the next backlog keeps again
+	// (grow_heal_dists.go).
+	h.dists.Store(nil)
 }
 
 // putBlock keeps a block, with its buffers, for the next one.
@@ -571,10 +575,11 @@ func (b *healBlock) newOld(list []uint32, dists []float32, room, holes int) *hea
 	return work
 }
 
-// distsOf is growIndex.distsOf, with the distances read from their bucket
-// decoded into a buffer of the block with the fast path: whoever gets them
-// copies them before the next read. They are read with the posting locked
-// (grow_heal_locks.go). The caller holds what a search holds, and no stripe.
+// distsOf is growIndex.distsOf, with the distances taken from memory, or
+// read from their bucket, into a buffer of the block with the fast path
+// (grow_heal_dists.go): whoever gets them copies them before the next read.
+// They are read with the posting locked (grow_heal_locks.go). The caller
+// holds what a search holds, and no stripe.
 func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
 	g := b.h.g
 	b.h.stripes.rlockPosting(p)
@@ -593,18 +598,15 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 			return waiting, 0, nil
 		}
 	}
-	stored, err := g.dists.Get(growDocKey(docID))
+	var kept bool
+	b.distBuf, read, kept, err = b.h.distsOfDoc(p, docID, b.distBuf)
 	if err != nil {
-		return nil, 0, errors.Wrapf(err, "read the distances of the edges of doc %d", docID)
+		return nil, 0, err
 	}
-	if len(stored)%4 != 0 {
-		return nil, 0, errors.Errorf("doc %d has %d bytes of distances", docID, len(stored))
+	if kept && len(b.distBuf) > 0 {
+		b.stats.DistsKept.add(1, 4*len(b.distBuf))
 	}
-	b.distBuf = resized(b.distBuf, len(stored)/4)
-	for e := range b.distBuf {
-		b.distBuf[e] = getFloat32(stored[4*e:])
-	}
-	return b.distBuf, len(stored), nil
+	return b.distBuf, read, nil
 }
 
 // offerDeposit offers vector id to the deposit of the member at place, as

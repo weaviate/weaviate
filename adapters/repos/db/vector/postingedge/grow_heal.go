@@ -304,6 +304,11 @@ type growHealStats struct {
 	KeptSeedHits int64 `json:"keptSeedHits"`
 	KeptMisses   int64 `json:"keptMisses"`
 	KeptVerified int64 `json:"keptVerified"`
+	// The distances of the lists the blocks took from memory
+	// (grow_heal_dists.go), and those of them checked against their bucket
+	// (healConfig.verifyDists): of the lists with edges, as DistsRead.
+	DistsKept     growIO `json:"distsKept"`
+	DistsVerified int64  `json:"distsVerified"`
 
 	// The merges of the cleanup (growHeal.merged): those the healing was told
 	// of, and the members that came from the posting merged away old and held,
@@ -380,6 +385,10 @@ type growHealStats struct {
 	KeptBytes     int64 `json:"keptBytes"`
 	KeptPeakBytes int64 `json:"keptPeakBytes"`
 	KeptPostings  int   `json:"keptPostings"`
+	// The heap of the distances of the edges kept in memory now
+	// (grow_heal_dists.go), and the most it was since the index opened.
+	DistsBytes     int64 `json:"distsBytes"`
+	DistsPeakBytes int64 `json:"distsPeakBytes"`
 	// The heap of the estimators the recent vectors keep, with their vectors,
 	// now and the most it was since the index opened, and the cap.
 	KeptEstimatorBytes     int64 `json:"keptEstimatorBytes"`
@@ -502,6 +511,7 @@ func (s *growHealStats) add(o *growHealStats) {
 	s.KeptSeedHits += o.KeptSeedHits
 	s.KeptMisses += o.KeptMisses
 	s.KeptVerified += o.KeptVerified
+	s.DistsKept.add(int(o.DistsKept.N), int(o.DistsKept.Bytes))
 	s.RequeuedBlocks += o.RequeuedBlocks
 	s.RequeuedRanked += o.RequeuedRanked
 	s.RequeuedOnlyBlocks += o.RequeuedOnlyBlocks
@@ -635,6 +645,16 @@ type growHeal struct {
 	keptBytes    int64
 	keptPeak     int64
 	keptPostings int
+
+	// dists has, by doc id, the distances of the edges the index wrote or the
+	// blocks read while the backlog lasts (grow_heal_dists.go), nil when there
+	// is none; distsFill has a lock a stripe for those that fill it, distsPeak
+	// the most it took, and distsVerified the reads of it checked against the
+	// bucket (healConfig.verifyDists).
+	dists         atomic.Pointer[healEdgeDists]
+	distsFill     [healStripeCount]sync.Mutex
+	distsPeak     atomic.Int64
+	distsVerified atomic.Int64
 
 	// estBytes is the heap of the estimators the recent vectors keep, with
 	// their vectors (healRecent.estBytes), and estPeak the most it was: under
@@ -807,6 +827,7 @@ func (h *growHeal) extend(keys int) {
 	copy(state, h.state)
 	h.state = state
 	h.holders.grow(keys)
+	h.extendDists(keys)
 }
 
 // set gives a doc its byte, in memory and, with the step that runs, in its
@@ -1695,6 +1716,8 @@ func (h *growHeal) snapshot() growHealStats {
 	h.mu.RUnlock()
 	stats.RecordsWaiting = len(h.records)
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
+	stats.DistsBytes, stats.DistsPeakBytes = h.distsHeap()
+	stats.DistsVerified = h.distsVerified.Load()
 	h.pickMu.Lock()
 	stats.CompletionsWaiting, stats.ReservedPostings = len(h.completions), len(h.reserved)
 	stats.CompletionsInFlight, stats.BusyPostings = len(h.completing), len(h.busy)

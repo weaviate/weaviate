@@ -33,8 +33,10 @@ import (
 func newHealFixture(t *testing.T, n int, heal healConfig, change func(cfg *PersistentConfig)) *persistentFixture {
 	t.Helper()
 	// Every member the blocks take from memory is checked against its row
-	// (grow_heal_kept.go).
+	// (grow_heal_kept.go), and every distance against its bucket
+	// (grow_heal_dists.go).
 	heal.verifyKept = !heal.noFastPath
+	heal.verifyDists = !heal.noFastPath
 	return newPersistentFixtureWith(t, n, func(cfg *PersistentConfig) {
 		cfg.noBackground = true
 		cfg.blockHeal = &heal

@@ -62,9 +62,10 @@ import (
 // the order of the postings: postings 2 and 4097 take stripes 2 and 1.
 //
 // The order is always writeMu, healWrites, the lock of the index, the
-// stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, keptMu, liveMu,
-// statsMu and the brake: nobody waits for one while it holds one that comes
-// after it. An apply waits for neither pickMu nor growHeal.mu with stepMu
+// stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, keptMu, the
+// locks of those that fill the distances in memory (growHeal.distsFill),
+// liveMu, statsMu and the brake: nobody waits for one while it holds one that
+// comes after it. An apply waits for neither pickMu nor growHeal.mu with stepMu
 // held, which every other write next to the searches waits for (the user's
 // order of 10 December): it changes what the healing keeps before its step,
 // and queues the completion of a seed that settled, under pickMu, once its
