@@ -127,12 +127,11 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 				appState.HTTPServerMetrics.ResponseBodySize,
 			)
 		}
+		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 
 		withCORS := cors.New(appState.ServerConfig.Config.CORS.Options())
 		handler = withCORS.Handler(handler)
-
 		handler = rejectSimplePOST(handler)
-		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 		handler = internal.VerifyHost(handler, appState)
 		handler = addLiveAndReadyness(appState, handler)
 		handler = addHandleRoot(handler)
