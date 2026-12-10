@@ -638,8 +638,9 @@ type growHeal struct {
 	// kept has, by posting, the members the healing keeps in memory
 	// (grow_heal_kept.go), and keptMu guards it: the workers fill it next to
 	// each other, within their read holds, and whoever writes the row of
-	// members of a posting, or retires it, forgets them. keptBytes is its
-	// heap, keptPeak the most it was, and keptPostings the postings kept.
+	// members of a posting, or retires it, forgets them; all of them are let
+	// go once the backlog is empty (letGoOfBlocks). keptBytes is its heap,
+	// keptPeak the most it was, and keptPostings the postings kept.
 	keptMu       sync.RWMutex
 	kept         []*healKept
 	keptBytes    int64

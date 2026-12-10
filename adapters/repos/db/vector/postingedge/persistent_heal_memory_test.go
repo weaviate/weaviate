@@ -18,6 +18,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The members the healing keeps of the postings it read (growHeal.kept), with
+// their scan codes, are let go once the backlog is empty, as the blocks kept
+// for the next ones are (letGoOfBlocks): an index healed to the end keeps
+// none. While recent vectors wait it keeps them, and the most it kept stays
+// counted. A burst healed to the end leaves none, and so does the next one,
+// which keeps them again first.
+func TestPersistentHealKeptLetGoWhenHealed(t *testing.T) {
+	t.Parallel()
+	ctx := persistentCtx()
+	const total, more = persistentBase + 400, 200
+	f := newHealFixture(t, total+more, healConfig{}, func(cfg *PersistentConfig) {
+		cfg.noMaintenance = true
+	})
+	f.add(t, 0, total)
+	for burst, at := range []string{"the first burst", "the next burst"} {
+		worked, err := f.index.healStep(ctx)
+		require.NoError(t, err, at)
+		require.True(t, worked, at)
+		stats, _ := f.index.healStats()
+		require.Positive(t, stats.RecentVectors, at)
+		require.Positive(t, stats.KeptPostings, "%s: the members of the postings read are kept while recent vectors wait", at)
+		require.Positive(t, stats.KeptBytes, at)
+
+		stats = f.healed(t, at)
+		require.Zero(t, stats.KeptPostings, "%s: postings kept once healed, %d bytes", at, stats.KeptBytes)
+		require.Zero(t, stats.KeptBytes, at)
+		require.Positive(t, stats.KeptPeakBytes, "%s: the most kept stays counted", at)
+		if burst == 0 {
+			f.add(t, total, total+more)
+		}
+	}
+}
+
 // distsReads counts, by doc id, the reads of the distances of the edges from
 // their bucket by the blocks (healConfig.distsRead).
 type distsReads struct {

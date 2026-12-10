@@ -175,8 +175,8 @@ func TestPersistentHealFastPathHealsTheSame(t *testing.T) {
 			assert.Equal(t, fast.KeptMisses, fast.MemberRowReads.N, "every row of members read is kept")
 			assert.Zero(t, slow.KeptHits+slow.KeptMisses+slow.KeptVerified, "nothing kept without the fast path")
 			assert.Zero(t, slow.KeptBytes+slow.KeptPeakBytes)
-			assert.Positive(t, fast.KeptBytes, "the heap of the members kept")
-			assert.GreaterOrEqual(t, fast.KeptPeakBytes, fast.KeptBytes)
+			assert.Positive(t, fast.KeptPeakBytes, "the heap of the members kept, at most")
+			assert.Zero(t, fast.KeptBytes, "the members kept are let go once healed")
 			t.Logf("%d blocks, %d postings loaded; members taken from memory %d (seeds %d), read and kept %d; "+
 				"%d postings kept, %d B now, %d B at most, %.0f B a member", fast.Blocks, fast.PostingsLoaded, fast.KeptHits,
 				fast.KeptSeedHits, fast.KeptMisses, fast.KeptPostings, fast.KeptBytes, fast.KeptPeakBytes,
@@ -350,27 +350,33 @@ func TestPersistentHealKeptForgetsAWrittenRow(t *testing.T) {
 	f.exactLists(t, "healed", f.healView(t), base)
 
 	// A posting whose members are kept is split: they are forgotten with it.
+	// The healing let go of those it kept once healed (letGoOfBlocks), so
+	// they are kept here, as a block keeps them.
+	_, _, kept := g.heal.keptHeap()
+	require.Zero(t, kept, "postings kept once healed")
 	p.mu.RLock()
 	var (
 		split   uint32
 		members []uint64
 	)
-	g.heal.keptMu.RLock()
-	for q, k := range g.heal.kept {
-		if k == nil || g.retired[q] {
+	for q := range g.size {
+		if g.retired[q] || g.size[q] == 0 {
 			continue
 		}
-		for _, docID := range k.docIDs {
+		var dp diskPosting
+		require.NoError(t, g.fetchMembers(uint32(q), &dp))
+		for _, docID := range dp.docIDs {
 			if docID < uint64(len(f.vectors)) {
 				members = append(members, docID)
 			}
 		}
 		if len(members) > 0 {
 			split = uint32(q)
+			g.heal.keepMembers(split, dp.docIDs, dp.codes)
 			break
 		}
 	}
-	g.heal.keptMu.RUnlock()
+	require.NotNil(t, g.heal.keptOf(split), "posting %d kept", split)
 	p.mu.RUnlock()
 	require.NotEmpty(t, members, "a posting whose members are kept")
 	next := uint64(total)

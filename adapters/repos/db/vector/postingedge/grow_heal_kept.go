@@ -337,8 +337,8 @@ func (h *growHeal) poolBytes() (blocks int, bytes int64) {
 // where every vector is recent, came to 5.99 GB at 1M. Only blocks done are
 // kept, so none that a block in flight uses is let go; whichever comes next
 // takes a new block. The last block done of a backlog lets go of the pool,
-// itself with it, and of the distances kept in memory. The caller holds
-// nothing of the index.
+// itself with it, of the distances kept in memory and of the members kept of
+// the postings. The caller holds nothing of the index.
 func (h *growHeal) letGoOfBlocks() {
 	if h.recentN.Load() != 0 {
 		return
@@ -354,8 +354,15 @@ func (h *growHeal) letGoOfBlocks() {
 	h.blockFree = nil
 	h.blockMu.Unlock()
 	// And the distances kept in memory, which the next backlog keeps again
-	// (grow_heal_dists.go).
+	// (grow_heal_dists.go), and the members kept of the postings read: some
+	// 200 bytes a member at 1536 dimensions, the doc id and the scan code,
+	// which at 1M were half the heap of an index healed (the user's order of
+	// 10 December). Nothing needs them: whoever finds none reads the row.
 	h.dists.Store(nil)
+	h.keptMu.Lock()
+	clear(h.kept)
+	h.kept, h.keptBytes, h.keptPostings = nil, 0, 0
+	h.keptMu.Unlock()
 }
 
 // putBlock keeps a block, with its buffers, for the next one.
