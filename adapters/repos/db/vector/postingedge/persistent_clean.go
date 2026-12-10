@@ -42,8 +42,9 @@ func mergeUnder(threshold int) int {
 
 // cleanStep takes the pass that is on a step further, starting one if it is
 // due, or if force is set and a vector is marked, and tells whether a pass is
-// still on. The caller holds writeMu: it is the one writer. A write that
-// fails halfway stops the index, as that of an insert does.
+// still on. The caller holds writeMu and healWrites (lockWrites): it is the
+// one writer. A write that fails halfway stops the index, as that of an
+// insert does.
 func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err error) {
 	g := p.g
 	if g == nil {
@@ -109,7 +110,7 @@ func (p *Persistent) cleanStep(ctx context.Context, force bool) (on bool, err er
 }
 
 // cleanInLine has a write pay its share of the pass that is on: the given
-// number of steps. The caller holds writeMu.
+// number of steps. The caller holds writeMu and healWrites.
 func (p *Persistent) cleanInLine(ctx context.Context, steps int) error {
 	if p.cfg.noMaintenance {
 		return nil
@@ -127,8 +128,8 @@ func (p *Persistent) cleanInLine(ctx context.Context, steps int) error {
 
 // cleanOn tells whether a pass over the deleted vectors is on or due.
 func (p *Persistent) cleanOn() bool {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return !p.closed && p.failed == nil && p.g != nil && (p.cleaning != nil || p.g.cleanDue())
@@ -144,9 +145,9 @@ func (p *Persistent) cleanPasses(ctx context.Context, force bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p.writeMu.Lock()
+		p.lockWrites()
 		on, err := p.cleanStep(ctx, force)
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		if err != nil {
 			return err
 		}

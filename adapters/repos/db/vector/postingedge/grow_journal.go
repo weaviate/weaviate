@@ -650,7 +650,7 @@ func (g *growIndex) step(write func() error) error {
 	if j == nil {
 		return write()
 	}
-	if j.depth == 0 && !g.sharedWrite {
+	if j.depth == 0 && !g.sharedWrite() {
 		j.readBack = true
 	}
 	j.depth++

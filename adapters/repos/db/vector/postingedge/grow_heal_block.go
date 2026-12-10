@@ -1570,10 +1570,12 @@ func (b *healBlock) offer() error {
 
 // apply writes what a block changed, in one step of the index, and notes
 // what it did. A block the index changed under is dropped instead, and
-// applied tells which. The caller writes alone. Next to the searches
-// (sharedWrite) the postings of the block are locked for writing from here to
-// the end of the step, its writes handed to the store: whoever reads one of
-// them waits for that, and nobody else does (grow_heal_locks.go).
+// applied tells which. Next to the searches (sharedWrite) the postings of the
+// block are locked for writing from here to the end of the step, its writes
+// handed to the store: whoever reads one of them waits for that, and nobody
+// else does; and the step, with what only the writer keeps, runs under stepMu,
+// one apply at a time (grow_heal_locks.go). Otherwise the caller writes
+// alone, with the index held for writing.
 func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	g := h.g
 	clock := time.Now()
@@ -1582,7 +1584,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		b.aborted(true)
 		return false, nil
 	}
-	if g.sharedWrite {
+	if g.sharedWrite() {
 		b.clock.lap(healWriteRest)
 		b.stripes = healStripesOf(append(b.stripes[:0], b.posts...))
 		h.stripes.lock(b.stripes)
@@ -1591,6 +1593,10 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		if hook := h.cfg.holdingPostings; hook != nil {
 			hook(b.posts)
 		}
+		g.stepMu.Lock()
+		b.clock.lap(healWaitStep)
+		// Let go before the postings: the deferred calls run last first.
+		defer g.stepMu.Unlock()
 	}
 	pending, rows, rowDists := g.stats.PendingLog, g.stats.RowWrites, g.stats.RowDists
 	var records, journaled int64
@@ -1607,7 +1613,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	b.clock.lap(healWriteStore)
 	g.endHold()
 	if err != nil {
-		if g.sharedWrite {
+		if g.sharedWrite() {
 			// Before its postings are let go: whoever waits for one of them
 			// finds the index stopped, and reads nothing of what it left.
 			g.breakOff(err)
@@ -1647,7 +1653,7 @@ func (h *growHeal) write(b *healBlock) error {
 		defer h.mu.Unlock()
 		b.clock.lap(healWaitHealMu)
 		completion, err := h.writeHeld(b)
-		if err != nil && h.g.sharedWrite {
+		if err != nil && h.g.sharedWrite() {
 			// Before what it changed of the healing halfway is let go.
 			h.g.breakOff(err)
 		}

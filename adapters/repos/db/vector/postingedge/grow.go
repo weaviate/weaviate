@@ -456,13 +456,23 @@ type growIndex struct {
 	// (pendingOf, grow_heal_locks.go). What an entry holds is read with its
 	// posting locked.
 	pendingMu sync.RWMutex
-	// sharedWrite tells that the write that runs holds the lock of the index
-	// for reading only, next to the searches: the apply of a block of the
-	// healing, which locks the postings it writes (Persistent.healStepClocked,
-	// growHeal.apply). Its step keeps nothing to be read back
-	// (growJournal.readBack), and it writes no row because what waits is past
-	// its budget (capOwed). Only the writer reads it.
-	sharedWrite bool
+	// sharedWrites counts the writes that run holding the lock of the index
+	// for reading only, next to the searches and to each other: the applies
+	// of blocks of the healing, which lock the postings they write
+	// (Persistent.healStepClocked, growHeal.apply). A write that holds the
+	// index for writing finds none, and one that holds it for reading finds
+	// itself (sharedWrite). The step of such a write keeps nothing to be read
+	// back (growJournal.readBack), and it writes no row because what waits is
+	// past its budget (capOwed).
+	sharedWrites atomic.Int32
+	// stepMu is held by a write next to the searches for its step of the
+	// journal and for what else only the writer keeps: the rows that wait
+	// and their heap (pending, touched, capping), the counts of the index
+	// (stats), the quota of a hold (beginHold) and the meta the record
+	// carries. The writes next to the searches take it one at a time, once
+	// they hold their postings; a write that holds the index for writing has
+	// all of it to itself, and does not take it.
+	stepMu sync.Mutex
 	// broken is the failure of such a write, set by it while it still holds
 	// locked the postings it wrote, and what the healing keeps (breakOff):
 	// whoever reads the index next to it checks it once it holds a posting,

@@ -239,8 +239,8 @@ func TestPersistentHealMergeMeetsWhoCrossedTheReceivingPosting(t *testing.T) {
 			require.EqualValues(t, healRecentBit, h.state[r])
 			var c *healCompletion
 			func() {
-				f.index.writeMu.Lock()
-				defer f.index.writeMu.Unlock()
+				f.index.lockWrites()
+				defer f.index.unlockWrites()
 				f.index.mu.Lock()
 				defer f.index.mu.Unlock()
 				hp := h.postings[scene.x]

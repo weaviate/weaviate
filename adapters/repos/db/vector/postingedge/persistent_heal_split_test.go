@@ -147,8 +147,8 @@ func TestPersistentHealHalvesKeepWhatTheirParentCrossed(t *testing.T) {
 			}
 			var halves uint32
 			func() {
-				p.writeMu.Lock()
-				defer p.writeMu.Unlock()
+				p.lockWrites()
+				defer p.unlockWrites()
 				p.mu.Lock()
 				defer p.mu.Unlock()
 				halves = splitNow(t, f, s)

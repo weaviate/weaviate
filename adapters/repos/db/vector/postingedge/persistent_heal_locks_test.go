@@ -203,21 +203,23 @@ func TestPersistentHealAppliesNextToTheReaders(t *testing.T) {
 	}
 }
 
-// The apply of a block locks its own postings, and only them: while a worker
-// is held with its postings locked, before it writes anything, another
-// worker crosses a block of other postings up to its own apply, which waits
-// for the first, the one writer; the lists of a posting of the second block
-// are read; and a reader of a posting of the first waits until the first is
-// applied. Both blocks are applied, and the index is whole. With the apply
-// holding the lock of the index for writing, as it did before the locks of
-// the postings, the second worker could not even pick its block until the
-// first was applied.
+// The apply of a block locks its own postings, and only them, and the applies
+// of two workers wait for each other only for their steps of the journal:
+// while a worker is held with its postings locked, before it writes anything,
+// another worker crosses a block of other postings and applies it; a posting
+// of the second block is read; and a reader of a posting of the first waits
+// until the first is applied. Both blocks are applied, and the index is
+// whole. With writeMu held by every apply, as the one writer, the second
+// worker crossed its block but waited for the first to apply it; with the
+// apply holding the lock of the index for writing, as it did before the locks
+// of the postings, it could not even pick its block.
 func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := persistentCtx()
 	const total = brakeBase + 160
 	var first atomic.Bool
 	held := make(chan []uint32, 1)
+	second := make(chan []uint32, 1)
 	release := make(chan struct{})
 	applying := make(chan struct{}, 8)
 	heal := healConfig{form: healFormCentroids, blockPostings: 2, loose: true}
@@ -232,6 +234,11 @@ func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 		if first.CompareAndSwap(false, true) {
 			held <- slices.Clone(posts)
 			<-release
+			return
+		}
+		select {
+		case second <- slices.Clone(posts):
+		default:
 		}
 	}
 	f := newHealFixture(t, total, heal, func(cfg *PersistentConfig) { cfg.BaseSize = brakeBase })
@@ -273,23 +280,24 @@ func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 		require.FailNow(t, "the first worker locks the postings of its block")
 	}
 
-	// The second crosses its block up to its apply meanwhile.
+	// The second crosses its block and applies it meanwhile.
 	step()
 	waitFor(applying, "the second worker crosses its block while the first is applied")
-	h := f.index.g.heal
-	h.pickMu.Lock()
 	var others []uint32
-	for q := range h.busy {
-		if !slices.Contains(posts, q) {
-			others = append(others, q)
-		}
+	select {
+	case others = <-second:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the second worker locks the postings of its block while the first holds its own")
 	}
-	h.pickMu.Unlock()
-	require.NotEmpty(t, others, "the second block has postings of its own, none of the first")
+	for _, q := range others {
+		require.NotContains(t, posts, q, "the second block has postings of its own, none of the first")
+	}
 	select {
 	case s := <-steps:
-		require.FailNow(t, "a worker ended while the first was held", "%+v", s)
-	default:
+		require.NoError(t, s.err)
+		require.True(t, s.worked)
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the second worker did not apply its block while the first was held")
 	}
 
 	// A posting of the second block is read while the first is applied; one of
@@ -310,14 +318,12 @@ func TestPersistentHealApplyLocksItsPostingsAlone(t *testing.T) {
 	}
 
 	let()
-	for range 2 {
-		select {
-		case s := <-steps:
-			require.NoError(t, s.err)
-			require.True(t, s.worked)
-		case <-time.After(time.Minute):
-			require.FailNow(t, "a worker did not end once the first was let go")
-		}
+	select {
+	case s := <-steps:
+		require.NoError(t, s.err)
+		require.True(t, s.worked)
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the first worker did not end once it was let go")
 	}
 	select {
 	case err := <-waited:
@@ -387,11 +393,11 @@ func failedApplyStopsItsReaders(t *testing.T, rowsFirst bool) {
 	p, g, h := f.index, f.index.g, f.index.g.heal
 	if rowsFirst {
 		// Nothing of any posting waits: no row is due in the step.
-		p.writeMu.Lock()
+		p.lockWrites()
 		p.mu.Lock()
 		err := g.step(g.flushPending)
 		p.mu.Unlock()
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		require.NoError(t, err)
 	}
 
@@ -455,10 +461,10 @@ func failedApplyStopsItsReaders(t *testing.T, rowsFirst bool) {
 	require.NoError(t, err)
 	g.journal.file = readOnly
 	defer func() {
-		// The worker first, which holds writeMu while it is held.
+		// The worker first, which holds healWrites while it is held.
 		let()
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.g != nil {

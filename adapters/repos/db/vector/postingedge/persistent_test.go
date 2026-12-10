@@ -390,8 +390,8 @@ func (f *persistentFixture) covered(t *testing.T, at string) {
 	t.Helper()
 	// Nothing of the index runs next to the check: not what it does in the
 	// background either.
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	g := f.index.g

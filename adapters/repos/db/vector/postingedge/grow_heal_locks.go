@@ -18,11 +18,13 @@ import (
 
 // The locks of the apply of a block of the healing (bench-report.md of
 // feat/posting-edge-index, "Cerrojos por posting en el apply del sanado").
-// A worker applies its block as the one writer of the index, with writeMu,
-// but holds the lock of the index for reading only, next to the searches,
-// to the arrivals that plan and to the reads of the other workers
+// A worker applies its block next to the searches, to the arrivals that plan,
+// to the reads of the other workers and to their applies: it holds the lock
+// of the index for reading only, and the lock of the writers (healWrites)
+// for reading too, which keeps out every other writer but the applier of a
+// batch of inserts, whose writes hold the index for writing
 // (Persistent.healStepClocked, growIndex.sharedWrite). What it writes is
-// kept from them by three locks of its own:
+// kept from the others by four locks of its own:
 //
 //   - the postings whose rows and lists it writes, locked for writing from
 //     before its step to after the step has handed its writes to the store
@@ -40,24 +42,32 @@ import (
 //     follow the notices, the counts.
 //   - the map of what waits, by posting (growIndex.pendingMu), whose entries
 //     come and go with the writes of any posting.
+//   - its step of the journal, and what else only the writer keeps
+//     (growIndex.stepMu), taken once it holds its postings: the applies of
+//     two workers wait for each other there, and only there, for the stretch
+//     of a step: what the healing keeps changing, the lists staged, the rows
+//     due written and the record appended.
 //
 // The locks of the postings are a fixed table of stripes, a posting the one
 // of its id modulo healStripeCount: no memory a posting. Whoever takes
 // several takes them in the order of the stripes, each once, which is not
 // the order of the postings: postings 2 and 4097 take stripes 2 and 1.
 //
-// The order is always writeMu, the lock of the index, the stripes, pickMu,
-// growHeal.mu, and then pendingMu, statsMu and the brake: nobody waits for
-// one while it holds one that comes after it. An apply queues the completion
-// of a seed that settled, under pickMu, once it has let go of growHeal.mu.
+// The order is always writeMu, healWrites, the lock of the index, the
+// stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, statsMu and the
+// brake: nobody waits for one while it holds one that comes after it. An
+// apply queues the completion of a seed that settled, under pickMu, once it
+// has let go of growHeal.mu. A worker takes no writeMu; the applier of a
+// batch takes no healWrites but around what it runs with the index let go
+// that writes (payInLine).
 //
-// What else such an apply changes is the writer's alone (its step of the
-// journal, which nobody reads back, growJournal.readBack; the rows that
-// wait to be written; the counts of the index), is of its own postings,
-// which no other block holds (growIndex.listSeq), or is read atomically
-// (growIndex.seq). It writes nothing because what waits is past its budget:
-// those would be rows of other postings, written next to their readers. The
-// hold writes them after it, with the index held for writing
+// What else such an apply changes is the writers' and kept under stepMu (its
+// step of the journal, which nobody reads back, growJournal.readBack; the
+// rows that wait to be written; the counts of the index), is of its own
+// postings, which no other block holds (growIndex.listSeq), or is read
+// atomically (growIndex.seq). It writes nothing because what waits is past
+// its budget: those would be rows of other postings, written next to their
+// readers. The hold writes them after it, with the index held for writing
 // (growIndex.capOwed).
 
 // A write of such an apply that fails halfway leaves in memory what is not on
@@ -154,6 +164,13 @@ type growBroken struct {
 // and still holds what it changed locked.
 func (g *growIndex) breakOff(err error) {
 	g.broken.CompareAndSwap(nil, &growBroken{err: err})
+}
+
+// sharedWrite tells the writer whether it writes next to the searches: it
+// holds the lock of the index for reading only, as the apply of a block of
+// the healing does (sharedWrites). The caller writes.
+func (g *growIndex) sharedWrite() bool {
+	return g.sharedWrites.Load() > 0
 }
 
 // brokenErr returns the error of a stopped index if a write next to the

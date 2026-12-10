@@ -204,8 +204,8 @@ func rewriteMember(t *testing.T, f *persistentFixture, p uint32, docID uint64, f
 	t.Helper()
 	ix := f.index
 	g := ix.g
-	ix.writeMu.Lock()
-	defer ix.writeMu.Unlock()
+	ix.lockWrites()
+	defer ix.unlockWrites()
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	size := g.size[p]

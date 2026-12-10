@@ -66,7 +66,7 @@ func (p *Persistent) rebuildFarSteps(ctx context.Context, steps, postings int) (
 		}
 		// The end keeps everybody else out, the writes and the flush too: it
 		// marks the index for the next flush, which the writers' lock guards.
-		p.writeMu.Lock()
+		p.lockWrites()
 		p.mu.Lock()
 		if !p.closed && p.failed == nil && p.g != nil && p.g.far != nil && p.g.far.rebuild != nil {
 			p.g.finishFarRebuild()
@@ -74,7 +74,7 @@ func (p *Persistent) rebuildFarSteps(ctx context.Context, steps, postings int) (
 			p.dirty = true
 		}
 		p.mu.Unlock()
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		return true, nil
 	}
 	return false, nil

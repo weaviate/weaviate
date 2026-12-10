@@ -276,9 +276,10 @@ func (p *Persistent) releasePlans(batch []*batchEntry) {
 // and the rest of the batch is another step. A process that dies then leaves
 // the first so many holds of the batch, whole, and none of the rest; a hold
 // that fails fails the inserts of it and those of the holds after it, and
-// leaves those of the holds before it in. Nobody else writes meanwhile: the
-// writer is the same all along, and no caller searches for an insert until
-// the batch is applied (insertBatches.applying).
+// leaves those of the holds before it in. No other insert, and no pass,
+// writes meanwhile: the writer is the same all along, and no caller searches
+// for an insert until the batch is applied (insertBatches.applying); the
+// workers of the healing apply their blocks between two holds (below).
 //
 // Every hold is one of the index's (growIndex.beginHold): the rows it writes
 // because what waits is past its budget have a quota, where the index was
@@ -288,6 +289,13 @@ func (p *Persistent) releasePlans(batch []*batchEntry) {
 // before the index is taken, once for the whole batch, however many holds it
 // is applied in (prefetchSplits): a split, with the index taken, takes those
 // that are there and reads the others. What the batch writes is the same.
+//
+// The applier holds writeMu for the whole batch, and not healWrites: the
+// workers of the healing apply their blocks between two holds of the batch,
+// and while it reads ahead. Their applies write no vector and no member of a
+// posting, which is all the batch reads with the index let go; the holds of
+// the batch keep them out, and so does healWrites, taken around the passes in
+// line.
 func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	applyCtx := context.WithoutCancel(ctx)
 	p.writeMu.Lock()
@@ -328,9 +336,13 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 		}
 		switch {
 		case owes:
+			// The passes in line write with the index let go, as the one
+			// writer: the workers of the healing do not apply meanwhile.
 			e := batch[at-1]
 			p.mu.Unlock()
+			p.healWrites.Lock()
 			e.err = p.payInLine(applyCtx, e.id)
+			p.healWrites.Unlock()
 			p.mu.Lock()
 		case at < len(batch):
 			// The hold had its inserts (applyChunk). Letting the index go
@@ -356,7 +368,8 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 // itself gives the doc id another vector or takes it out, and whoever does
 // that takes the vector out of those read ahead (growIndex.prefetched). What
 // takes mu for writing without writeMu changes no vector and no member of a
-// posting (mergeRows).
+// posting (mergeRows), nor do the applies of the healing, which write next to
+// it (healWrites).
 func (p *Persistent) prefetchSplits(batch []*batchEntry) map[uint64][]float32 {
 	g := p.g
 	if g == nil || !g.splitPrefetch {

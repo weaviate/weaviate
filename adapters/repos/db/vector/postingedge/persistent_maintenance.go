@@ -316,8 +316,8 @@ func (p *Persistent) layOut(ctx context.Context) error {
 		return err
 	}
 
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || p.failed != nil || ctx.Err() != nil {

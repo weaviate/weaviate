@@ -118,9 +118,9 @@ func (p *Persistent) settleBase(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		p.writeMu.Lock()
+		p.lockWrites()
 		more, err := p.drainStep(ctx, admitted)
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		if err != nil || !more {
 			return err
 		}
@@ -128,7 +128,7 @@ func (p *Persistent) settleBase(ctx context.Context) error {
 }
 
 // drainInLine has an insert pay its share of the vectors that are still
-// aside. The caller holds writeMu.
+// aside. The caller holds writeMu and healWrites.
 func (p *Persistent) drainInLine(ctx context.Context) error {
 	if p.cfg.noMaintenance {
 		return nil

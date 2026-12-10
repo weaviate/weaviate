@@ -97,8 +97,8 @@ func TestHealHolders(t *testing.T) {
 // there are.
 func forgetHolders(t *testing.T, f *persistentFixture, gone map[uint32]bool) (holders, inDeposits, recents int) {
 	t.Helper()
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	h := f.index.g.heal
@@ -126,8 +126,8 @@ func forgetHolders(t *testing.T, f *persistentFixture, gone map[uint32]bool) (ho
 // vector of [from, to) next to them.
 func forgetChoice(t *testing.T, f *persistentFixture, n int, from, to uint64) []uint64 {
 	t.Helper()
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	h := f.index.g.heal

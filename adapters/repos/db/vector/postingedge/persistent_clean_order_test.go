@@ -31,8 +31,8 @@ type edgeView struct {
 // next to it.
 func (f *persistentFixture) edgeView(t *testing.T) edgeView {
 	t.Helper()
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	g := f.index.g
@@ -206,11 +206,11 @@ func TestPersistentInsertsKeepListsNearestFirst(t *testing.T) {
 			assert.Empty(t, outOfOrder, "%d lists of %d are not nearest first", len(outOfOrder), len(view.dists))
 
 			// What the inserts did for it, by insert.
-			f.index.writeMu.Lock()
+			f.index.lockWrites()
 			f.index.mu.RLock()
 			stats := f.index.g.stats
 			f.index.mu.RUnlock()
-			f.index.writeMu.Unlock()
+			f.index.unlockWrites()
 			require.Positive(t, stats.Inserted, "the vectors after the base went in as inserts")
 			per := func(n int64) float64 { return float64(n) / float64(stats.Inserted) }
 			t.Logf("rescoreLimit %d, %d inserts: own lists sorted %d (%.3f an insert), offers checked %.2f an insert, "+

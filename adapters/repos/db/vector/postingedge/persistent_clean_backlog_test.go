@@ -52,8 +52,8 @@ func TestPersistentCleanStartsPastTheBacklog(t *testing.T) {
 	holders, _, recents := forgetHolders(t, f, set)
 
 	step := func(force bool) bool {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 		on, err := p.cleanStep(ctx, force)
 		require.NoError(t, err)
 		return on

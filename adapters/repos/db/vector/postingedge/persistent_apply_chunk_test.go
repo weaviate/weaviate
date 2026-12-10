@@ -55,9 +55,9 @@ func (f *persistentFixture) planned(t *testing.T, from, to int) []*batchEntry {
 	ctx := persistentCtx()
 	p := f.index
 	ids := sequentialIDs(to-from, uint64(from))
-	p.writeMu.Lock()
+	p.lockWrites()
 	based, err := p.admit(ids, f.vectors[from:to])
-	p.writeMu.Unlock()
+	p.unlockWrites()
 	require.NoError(t, err)
 	require.True(t, based, "the index has its base")
 

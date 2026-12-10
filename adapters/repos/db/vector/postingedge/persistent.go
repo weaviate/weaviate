@@ -88,8 +88,18 @@ type Persistent struct {
 
 	// writeMu lets one writer in at a time: an insert, a delete, a flush, a
 	// change of config, the teardown. An insert is its search and then its
-	// writes, so nothing changes between the two.
+	// writes, so nothing changes between the two. The workers of the healing
+	// do not take it: they apply their blocks next to each other, holding
+	// healWrites for reading.
 	writeMu sync.Mutex
+	// healWrites keeps the applies of the blocks of the healing, which hold it
+	// for reading, from every other writer, which holds it for writing with
+	// writeMu (lockWrites), but for the applier of a batch of inserts: the
+	// writes of its plans hold the index for writing, which keeps the applies
+	// out, and what it does with the index let go changes nothing an apply
+	// reads or writes but in its passes in line, which take it
+	// (Persistent.applyBatch).
+	healWrites sync.RWMutex
 	// mu guards what a search reads. The searches hold it for reading, and
 	// so does the search of an insert. Whatever changes what they read holds
 	// it for writing: the writes of an insert, a delete, the build of the
@@ -824,19 +834,19 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 		return errors.Errorf("addBatch called with empty lists")
 	}
 
-	p.writeMu.Lock()
+	p.lockWrites()
 	based, err := p.admit(ids, vectors)
 	if err == nil {
 		// A doc id the index holds is left out: the batch is a replay of the
 		// queue, or a conflict, logged (persistent_replay.go).
 		ids, vectors = p.leaveOutReplayed(ids, vectors)
 		if len(ids) == 0 {
-			p.writeMu.Unlock()
+			p.unlockWrites()
 			return nil
 		}
 	}
 	if err != nil || !based {
-		defer p.writeMu.Unlock()
+		defer p.unlockWrites()
 		if err != nil {
 			return err
 		}
@@ -866,7 +876,7 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 		p.wakeIfDue()
 		return nil
 	}
-	p.writeMu.Unlock()
+	p.unlockWrites()
 	return p.addInBatches(ctx, ids, vectors)
 }
 
@@ -956,7 +966,8 @@ func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) (b
 
 // payInLine has an insert pay its share of the passes that are on: of the
 // refresh of the edges of the oldest vectors, and of the one that takes the
-// deleted vectors out. The caller holds writeMu.
+// deleted vectors out. The caller holds writeMu and healWrites
+// (lockWrites): with the index let go, it is the one writer.
 func (p *Persistent) payInLine(ctx context.Context, id uint64) error {
 	if err := p.refreshInLine(ctx); err != nil {
 		return errors.Wrapf(err, "refresh edges after the vector of id %d", id)
@@ -1008,9 +1019,9 @@ func (p *Persistent) admitInLine(ctx context.Context, id uint64, normalized []fl
 	if taken > 0 {
 		return counted, false, nil
 	}
-	p.writeMu.Unlock()
+	p.unlockWrites()
 	_, counted, err = p.admitHeal(ctx, 1)
-	p.writeMu.Lock()
+	p.lockWrites()
 	if err != nil {
 		return false, false, err
 	}
@@ -1275,8 +1286,8 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 	// was told to stop.
 	ctx = context.WithoutCancel(ctx)
 	if !holdsWriteMu {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1312,8 +1323,8 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 // that is deleted already, is not an error: a shard deletes from every index
 // it has, and more than once.
 func (p *Persistent) Delete(ids ...uint64) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	if err := p.usable(); err != nil {
 		return err
 	}
@@ -1488,8 +1499,8 @@ func (p *Persistent) SearchByVectorDistance(ctx context.Context, vector []float3
 func (p *Persistent) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, callback func()) error {
 	defer callback()
 
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	if err := ent.ValidateUserConfigUpdate(p.uc, updated); err != nil {
 		return err
 	}
@@ -1639,10 +1650,10 @@ func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
 		p.healRun.flushes[from].Add(1)
 	}
 	clock.lap(healComputeFree)
-	p.writeMu.Lock()
+	p.lockWrites()
 	clock.lap(healWaitFlushMu)
 	defer func() {
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		clock.lap(healFlushSync)
 	}()
 	if p.closed || p.failed != nil || !p.dirty {
@@ -1674,6 +1685,20 @@ func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
 }
 
 var flushEpoch = time.Now()
+
+// lockWrites takes the index for a writer that is not a worker of the
+// healing: writeMu, and healWrites for writing, which waits for the applies
+// of the workers that run and keeps new ones out until unlockWrites.
+func (p *Persistent) lockWrites() {
+	p.writeMu.Lock()
+	p.healWrites.Lock()
+}
+
+// unlockWrites lets go of what lockWrites took.
+func (p *Persistent) unlockWrites() {
+	p.healWrites.Unlock()
+	p.writeMu.Unlock()
+}
 
 const defaultHealFlushPace = 200 * time.Millisecond
 
@@ -1735,8 +1760,8 @@ func (p *Persistent) Shutdown(ctx context.Context) error {
 	p.mu.RUnlock()
 	// What runs in the background ends first: it takes the locks below.
 	p.stopMaintenance()
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.teardown(ctx)
@@ -1748,8 +1773,8 @@ func (p *Persistent) Drop(ctx context.Context) error {
 	p.stopBrake()
 	p.mu.RUnlock()
 	p.stopMaintenance()
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.teardown(ctx); err != nil {

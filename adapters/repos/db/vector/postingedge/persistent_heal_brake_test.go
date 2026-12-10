@@ -331,8 +331,8 @@ func TestPersistentHealBrakeFailsWhileCallersWait(t *testing.T) {
 // and mu held, so that whoever reads the failure under either sees it
 // (Persistent.usable).
 func (f *persistentFixture) failIndex(err error) {
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	f.index.failed = err

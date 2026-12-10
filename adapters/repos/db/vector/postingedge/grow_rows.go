@@ -201,7 +201,7 @@ func (r growRows) settle() error {
 			}
 		}
 	}
-	if g.sharedWrite {
+	if g.sharedWrite() {
 		return nil
 	}
 	return g.capPending()

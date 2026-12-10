@@ -352,11 +352,11 @@ func TestPersistentHealBatchCompletionHoldsItsPostings(t *testing.T) {
 					t.Logf("the completion has one vector, badly covered: none leaves")
 				} else {
 					docID := waiting.docs[leaves]
-					f.index.writeMu.Lock()
+					f.index.lockWrites()
 					f.index.mu.Lock()
 					h.forgetCompleting(docID)
 					f.index.mu.Unlock()
-					f.index.writeMu.Unlock()
+					f.index.unlockWrites()
 					h.pickMu.Lock()
 					require.False(t, waiting.reserving, "found again, it holds nothing")
 					require.False(t, waiting.detected)

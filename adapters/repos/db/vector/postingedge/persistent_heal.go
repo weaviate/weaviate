@@ -58,10 +58,11 @@ var errHealStopped = errors.New("the index is not there to be healed")
 
 // healStep crosses one block, from its pick to its apply, and tells whether
 // there was one. It holds the index as a search does while the block reads
-// it, a piece at a time, and as the one writer while it is applied, next to
-// the searches: with writeMu, and mu for reading, the postings of the block
-// locked (grow_heal_locks.go). A write that fails halfway stops the index, as
-// that of an insert does. The caller holds none of the locks of the index.
+// it, a piece at a time, and as a writer while it is applied, next to the
+// searches and to the applies of the other workers: with healWrites and mu
+// for reading, the postings of the block locked (grow_heal_locks.go). A write
+// that fails halfway stops the index, as that of an insert does. The caller
+// holds none of the locks of the index.
 func (p *Persistent) healStep(ctx context.Context) (bool, error) {
 	return p.healStepClocked(ctx, nil)
 }
@@ -93,22 +94,22 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 		}
 		return do()
 	}
-	// write applies the block as the one writer, with writeMu, and with mu
-	// held for reading only: next to the searches, the arrivals that plan and
-	// the reads of the other workers (growIndex.sharedWrite). The block locks
-	// the postings it writes, and only whoever reads those waits for it.
+	// write applies the block next to the searches, the arrivals that plan,
+	// the reads of the other workers and their applies: with healWrites and
+	// mu held for reading only (growIndex.sharedWrite). The block locks the
+	// postings it writes, and only whoever reads those waits for it; another
+	// apply waits for it only for its step of the journal (growIndex.stepMu).
 	// What waits past its budget is written after it, in a hold of its own
-	// with mu held for writing (growIndex.capOwed): nobody else writes
-	// meanwhile, this is the one writer.
+	// with mu held for writing (growIndex.capOwed).
 	write := func(do func() error) error {
 		clock.lap(healComputeFree)
-		p.writeMu.Lock()
+		p.healWrites.RLock()
 		clock.lap(healWaitWriteMu)
 		defer func() {
-			p.writeMu.Unlock()
+			p.healWrites.RUnlock()
 			clock.lap(healWriteRest)
 		}()
-		stopped := false
+		stopped, owed := false, false
 		err := func() error {
 			p.mu.RLock()
 			clock.lap(healWaitWriteLock)
@@ -116,20 +117,31 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			if stopped = p.closed || p.failed != nil || p.g != g || g.brokenErr() != nil; stopped {
 				return errHealStopped
 			}
-			g.sharedWrite = true
-			defer func() { g.sharedWrite = false }()
-			return do()
+			g.sharedWrites.Add(1)
+			defer g.sharedWrites.Add(-1)
+			if err := do(); err != nil {
+				return err
+			}
+			// What only the writer keeps, read and written as the step does.
+			g.stepMu.Lock()
+			defer g.stepMu.Unlock()
+			owed = g.capOwed()
+			p.dirty = true
+			return nil
 		}()
 		if stopped {
 			return err
 		}
-		if err == nil && g.capOwed() {
+		if owed {
 			clock.lap(healWriteRest)
 			p.mu.Lock()
 			clock.lap(healWaitWriteLock)
-			if err = g.capHold(); err != nil {
-				// Before anybody reads what it left.
-				p.failed = err
+			// Another apply may have written it down since.
+			if g.capOwed() {
+				if err = g.capHold(); err != nil {
+					// Before anybody reads what it left.
+					p.failed = err
+				}
 			}
 			clock.lap(healWriteStore)
 			p.mu.Unlock()
@@ -146,7 +158,6 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			p.mu.Unlock()
 			return err
 		}
-		p.dirty = true
 		return nil
 	}
 	worked, err := g.heal.runClocked(ctx, read, write, clock)

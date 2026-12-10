@@ -44,8 +44,8 @@ func (f *persistentFixture) healCounts() healWorkerStats {
 // dirtyNow tells whether the index has written since its last flush, and how
 // many bytes its journal holds.
 func (f *persistentFixture) dirtyNow() (dirty bool, journal int64) {
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	if j := f.index.g.journal; j != nil {
 		journal = j.size
 	}
@@ -186,9 +186,9 @@ func TestPersistentHealWorkersPastThePaceTogetherSyncOnce(t *testing.T) {
 	f.index.lastFlush.Store(0)
 	before := f.healCounts()
 	for range workers {
-		f.index.writeMu.Lock()
+		f.index.lockWrites()
 		f.index.dirty = true
-		f.index.writeMu.Unlock()
+		f.index.unlockWrites()
 		require.NoError(t, f.index.flush(healFlushWorkers, nil))
 	}
 	w := f.healCounts()

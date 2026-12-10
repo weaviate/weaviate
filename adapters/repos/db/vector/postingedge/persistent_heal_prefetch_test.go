@@ -156,8 +156,8 @@ func prefetchRun(t *testing.T, f *persistentFixture, last **healBlock) bool {
 		return nil
 	}
 	write := func(do func() error) error {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.dirty = true
@@ -269,14 +269,14 @@ func writeWaitingRow(t *testing.T, f *persistentFixture, b *healBlock, kind int)
 	if !found {
 		return false
 	}
-	p.writeMu.Lock()
+	p.lockWrites()
 	p.mu.Lock()
 	err := g.step(func() error { return g.writeRow(q, &g.stats.RowWritesFull) })
 	p.dirty = true
 	now, getErr := g.getRow(q)
 	pend := g.pending[q]
 	p.mu.Unlock()
-	p.writeMu.Unlock()
+	p.unlockWrites()
 	require.NoError(t, err)
 	require.NoError(t, getErr)
 	require.NotEqual(t, read, now, "the row of posting %d is written again", q)

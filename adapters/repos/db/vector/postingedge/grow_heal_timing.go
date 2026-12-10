@@ -49,11 +49,12 @@ const (
 	// how much of it that was).
 	healIdleEmpty
 	// The waits for a lock, each named: p.mu for reading, by a hold that
-	// reads (read of healStep); p.writeMu and then p.mu, by a hold that
+	// reads (read of healStep); p.healWrites and then p.mu, by a hold that
 	// writes (write of healStep), for reading while the block is applied and
-	// for writing when what waits past its budget is written after it;
-	// p.writeMu by a Flush; and pickMu and statsMu of the healing. Those of
-	// the locks of the apply of a block are last (healWaitStripes).
+	// p.mu for writing when what waits past its budget is written after it;
+	// p.writeMu and p.healWrites by a Flush; and pickMu and statsMu of the
+	// healing. Those of the locks of the apply of a block are last
+	// (healWaitStripes).
 	healWaitRead
 	healWaitWriteMu
 	healWaitWriteLock
@@ -104,6 +105,10 @@ const (
 	// After the others, which keep their places.
 	healWaitStripes
 	healWaitHealMu
+	// healWaitStep is the wait of the apply of a block next to the searches
+	// for the step of another (growIndex.stepMu). After the others, which
+	// keep their places.
+	healWaitStep
 	healBuckets
 )
 
@@ -114,7 +119,7 @@ var healBucketNames = [healBuckets]string{
 	"storeRows", "storeVoteRows", "storeVectors", "storeDists",
 	"computeHeld", "computeFree", "writeStore", "writeRest", "flushSync",
 	"storeRowsFree", "storeVoteRowsFree",
-	"waitPostingLocks", "waitHealMu",
+	"waitPostingLocks", "waitHealMu", "waitStepMu",
 }
 
 // healTimes is the wall time of the workers, or of the callers, by bucket, in

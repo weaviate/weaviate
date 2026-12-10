@@ -41,8 +41,8 @@ const refreshPerInsert = 1
 
 // refreshStep refreshes the next vector of the pass that is on, starting one
 // if it is due, and ends the pass when no vector is left. It tells whether it
-// refreshed one. The caller holds writeMu: it is the one writer, from the
-// search of the vector to its writes.
+// refreshed one. The caller holds writeMu and healWrites (lockWrites): it is
+// the one writer, from the search of the vector to its writes.
 func (p *Persistent) refreshStep(ctx context.Context) (bool, error) {
 	g := p.g
 	if g == nil {
@@ -140,9 +140,9 @@ func (p *Persistent) refresh(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p.writeMu.Lock()
+		p.lockWrites()
 		found, err := p.refreshStep(ctx)
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		if err != nil {
 			return err
 		}
@@ -164,8 +164,8 @@ func (p *Persistent) refresh(ctx context.Context) error {
 
 // refreshOn tells whether a refresh of the edges is on or due.
 func (p *Persistent) refreshOn() bool {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return !p.closed && p.failed == nil && p.g != nil && (p.refreshing != nil || p.refreshDue())

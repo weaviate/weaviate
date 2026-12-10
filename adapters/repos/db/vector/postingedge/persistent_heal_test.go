@@ -52,8 +52,8 @@ func newHealFixture(t *testing.T, n int, heal healConfig, change func(cfg *Persi
 func (f *persistentFixture) healChecked(t *testing.T, at string) {
 	t.Helper()
 	check := func(wait bool) (inFlight bool) {
-		f.index.writeMu.Lock()
-		defer f.index.writeMu.Unlock()
+		f.index.lockWrites()
+		defer f.index.unlockWrites()
 		f.index.mu.Lock()
 		defer f.index.mu.Unlock()
 		g := f.index.g
@@ -90,8 +90,8 @@ type healView struct {
 // next to it.
 func (f *persistentFixture) healView(t *testing.T) healView {
 	t.Helper()
-	f.index.writeMu.Lock()
-	defer f.index.writeMu.Unlock()
+	f.index.lockWrites()
+	defer f.index.unlockWrites()
 	f.index.mu.Lock()
 	defer f.index.mu.Unlock()
 	g := f.index.g

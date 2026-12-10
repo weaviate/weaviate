@@ -672,8 +672,8 @@ func TestPersistentHealSplitEndsThePark(t *testing.T) {
 			var first uint32
 			func() {
 				p := f.index
-				p.writeMu.Lock()
-				defer p.writeMu.Unlock()
+				p.lockWrites()
+				defer p.unlockWrites()
 				p.mu.Lock()
 				defer p.mu.Unlock()
 				first = splitNow(t, f.persistentFixture, split)

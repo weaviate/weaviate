@@ -91,13 +91,13 @@ func TestPersistentHealCompletionFoundAgainAfterAVectorLeaves(t *testing.T) {
 					return
 				}
 				fired = true
-				f.index.writeMu.Lock()
+				f.index.lockWrites()
 				f.index.mu.Lock()
 				g.wrote()
 				g.removedSeq = g.seq
 				h.forgetCompleting(leaves)
 				f.index.mu.Unlock()
-				f.index.writeMu.Unlock()
+				f.index.unlockWrites()
 			}
 			// The holds of a worker, with the step of the writer right after
 			// the hold of the place the test is of.
@@ -148,8 +148,8 @@ func TestPersistentHealCompletionFoundAgainAfterAVectorLeaves(t *testing.T) {
 				return nil
 			}
 			write := func(do func() error) error {
-				f.index.writeMu.Lock()
-				defer f.index.writeMu.Unlock()
+				f.index.lockWrites()
+				defer f.index.unlockWrites()
 				f.index.mu.Lock()
 				defer f.index.mu.Unlock()
 				return do()

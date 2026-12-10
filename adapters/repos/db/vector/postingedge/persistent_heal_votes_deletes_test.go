@@ -202,8 +202,8 @@ func TestPersistentHealVotesNextToDeletesAndSplits(t *testing.T) {
 			var docID uint64
 			write := func(do func() error) error {
 				docID = test.between(t, f, seed)
-				p.writeMu.Lock()
-				defer p.writeMu.Unlock()
+				p.lockWrites()
+				defer p.unlockWrites()
 				p.mu.Lock()
 				defer p.mu.Unlock()
 				return do()

@@ -182,8 +182,8 @@ func TestPersistentHealsTheBadlyConnected(t *testing.T) {
 	// The cleanup of the deleted vectors leaves a hole where it takes an edge
 	// out and finds no substitute for it.
 	holed := func(n int) {
-		f.index.writeMu.Lock()
-		defer f.index.writeMu.Unlock()
+		f.index.lockWrites()
+		defer f.index.unlockWrites()
 		f.index.mu.Lock()
 		defer f.index.mu.Unlock()
 		require.NoError(t, g.step(func() error { return h.holed(uint32(victim), n) }))

@@ -72,8 +72,8 @@ func TestPersistentHealCompletionKeepsTheLineageOfWhatItCrossed(t *testing.T) {
 	require.GreaterOrEqual(t, len(others), 2, "postings near the vector besides its own")
 	crossedWith, other := others[0], others[1]
 	func() {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		h.settledForCompletion(settled, []uint32{crossedWith}, []uint32{docID}, [][]float32{nil}, []codeEstimator{nil})
@@ -86,8 +86,8 @@ func TestPersistentHealCompletionKeepsTheLineageOfWhatItCrossed(t *testing.T) {
 	// The first detection, its block, and the splits right before its apply.
 	var halvesOf, halvesOfOther uint32
 	write := func(do func() error) error {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		require.Empty(t, h.postings, "no posting is open")
