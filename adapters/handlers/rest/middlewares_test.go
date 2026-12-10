@@ -376,6 +376,7 @@ func TestRejectSimplePOST(t *testing.T) {
 
 	t.Run("OPTIONS for POST", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
 		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 		resp := httptest.NewRecorder()
 
@@ -412,6 +413,7 @@ func TestRejectSimplePOST(t *testing.T) {
 
 	t.Run("POST with JSON body", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		resp := httptest.NewRecorder()
 
@@ -422,6 +424,7 @@ func TestRejectSimplePOST(t *testing.T) {
 
 	t.Run("POST with YAML body", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
 		req.Header.Set("Content-Type", "application/yaml")
 		resp := httptest.NewRecorder()
 
@@ -432,6 +435,7 @@ func TestRejectSimplePOST(t *testing.T) {
 
 	t.Run("GET request", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
 		resp := httptest.NewRecorder()
 
 		h.ServeHTTP(resp, req)
