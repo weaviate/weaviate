@@ -2923,7 +2923,7 @@ func initRuntimeOverrides(appState *state.State, registerer prometheus.Registere
 		cm, err := configRuntime.NewConfigManager(
 			appState.ServerConfig.Config.RuntimeOverrides.Path,
 			config.NewRuntimeConfigParser(appState.Logger),
-			config.UpdateRuntimeConfig,
+			config.NewRuntimeConfigUpdater(&appState.ServerConfig.Config),
 			registered,
 			appState.ServerConfig.Config.RuntimeOverrides.LoadInterval,
 			appState.Logger,

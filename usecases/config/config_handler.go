@@ -13,6 +13,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -480,23 +481,24 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// validateOIDCNamespaceClaims requires the namespace + global-principal
-// claim env vars when NAMESPACES_ENABLED and AUTHENTICATION_OIDC_ENABLED
-// are both on, and forbids them when NAMESPACES_ENABLED is off. No-op
-// when OIDC is disabled.
+// validateOIDCNamespaceClaims forbids the namespace and global-principal claims
+// when namespaces are off. With them on it requires both and refuses unsafe
+// claim names.
 func (c *Config) validateOIDCNamespaceClaims() error {
 	if !c.Authentication.OIDC.Enabled {
 		return nil
 	}
 
-	nsClaim := dynamicString(c.Authentication.OIDC.NamespaceClaim)
-	globalClaim := dynamicString(c.Authentication.OIDC.GlobalPrincipalClaim)
+	oidc := &c.Authentication.OIDC
+	nsClaim := dynamicString(oidc.NamespaceClaim)
+	globalClaim := dynamicString(oidc.GlobalPrincipalClaim)
 
 	if c.Namespaces.Enabled {
 		if nsClaim == "" || globalClaim == "" {
 			return fmt.Errorf("AUTHENTICATION_OIDC_NAMESPACE_CLAIM and AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM are required when NAMESPACES_ENABLED=true and AUTHENTICATION_OIDC_ENABLED=true")
 		}
-		return nil
+		return validateNamespaceClaimNames(nsClaim, globalClaim,
+			dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim))
 	}
 
 	if nsClaim != "" || globalClaim != "" {
@@ -548,6 +550,135 @@ func dynamicString(v *runtime.DynamicValue[string]) string {
 		return ""
 	}
 	return v.Get()
+}
+
+// validateNamespaceClaimNames names each claim in its errors by the env var,
+// config-file field and runtime override that set it.
+const (
+	namespaceClaimSetting = "namespace claim (AUTHENTICATION_OIDC_NAMESPACE_CLAIM, config file authentication.oidc.namespace_claim)"
+	globalClaimSetting    = "global-principal claim (AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM, config file authentication.oidc.global_principal_claim)"
+	usernameClaimSetting  = "username claim (AUTHENTICATION_OIDC_USERNAME_CLAIM, config file authentication.oidc.username_claim, runtime override " + usernameClaimKey + ")"
+	groupsClaimSetting    = "groups claim (AUTHENTICATION_OIDC_GROUPS_CLAIM, config file authentication.oidc.groups_claim, runtime override " + groupsClaimKey + ")"
+)
+
+// usernameClaimKey and groupsClaimKey are the overrides file keys of
+// WeaviateRuntimeConfig.OIDCUsernameClaim and OIDCGroupsClaim.
+const (
+	usernameClaimKey = "authentication_oidc_username_claim"
+	groupsClaimKey   = "authentication_oidc_groups_claim"
+)
+
+var (
+	// oidcBooleanClaims are the boolean claims of OpenID Connect Core 1.0 § 5.1.
+	oidcBooleanClaims = []string{"email_verified", "phone_number_verified"}
+	// oidcUserEditableClaims are the string claims an end user sets. They edit
+	// those of OpenID Connect Core 1.0 § 5.1 at the identity provider, and their
+	// client sends nonce in the login request.
+	oidcUserEditableClaims = []string{
+		"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+		"profile", "picture", "website", "email", "gender", "birthdate", "zoneinfo", "locale", "phone_number",
+		"nonce",
+	}
+)
+
+// validateNamespaceClaimNames refuses two claims sharing a name, a boolean
+// global-principal claim or a user-editable namespace claim.
+// NewRuntimeConfigUpdater runs it on each overrides file.
+func validateNamespaceClaimNames(namespace, global, username, groups string) error {
+	claims := []struct{ setting, name string }{
+		{namespaceClaimSetting, namespace},
+		{globalClaimSetting, global},
+		{usernameClaimSetting, username},
+		{groupsClaimSetting, groups},
+	}
+	var errs []error
+	for i, a := range claims {
+		for _, b := range claims[i+1:] {
+			if a.name != "" && a.name == b.name {
+				errs = append(errs, fmt.Errorf("the %s and the %s are both %q", a.setting, b.setting, a.name))
+			}
+		}
+	}
+	if slices.Contains(oidcBooleanClaims, global) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC boolean claim", globalClaimSetting, global))
+	}
+	if slices.Contains(oidcUserEditableClaims, namespace) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC claim the end user can edit", namespaceClaimSetting, namespace))
+	}
+	return errors.Join(errs...)
+}
+
+// NewRuntimeConfigUpdater returns the Updater the overrides manager runs. With
+// namespaces and OIDC on, it applies a file's username and groups claims both or
+// neither. It judges them on the file and the boot values it reads now, so every
+// node decides alike.
+func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
+	oidc := c.Authentication.OIDC
+	if !c.Namespaces.Enabled || !oidc.Enabled {
+		return UpdateRuntimeConfig
+	}
+	namespace, global := dynamicString(oidc.NamespaceClaim), dynamicString(oidc.GlobalPrincipalClaim)
+	bootUsername, bootGroups := dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim)
+
+	return func(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig,
+		skipped map[string]struct{}, hooks map[string]func() error,
+	) error {
+		if source == nil || parsed == nil {
+			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+		}
+		if skipped == nil {
+			skipped = map[string]struct{}{}
+		}
+		// A key the file lacks is reset to its boot value.
+		username, groups := bootUsername, bootGroups
+		if parsed.OIDCUsernameClaim != nil {
+			username = parsed.OIDCUsernameClaim.Get()
+		}
+		if parsed.OIDCGroupsClaim != nil {
+			groups = parsed.OIDCGroupsClaim.Get()
+		}
+
+		if err := claimPairError(namespace, global, username, groups, skipped); err != nil {
+			skipped[usernameClaimKey] = struct{}{}
+			skipped[groupsClaimKey] = struct{}{}
+			log.WithField("action", "runtime_overrides_changed").
+				Errorf("runtime overrides: username and groups claims both left unchanged: %v", err)
+			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+		}
+		if err := applyGroupsClaimFirst(log, source, parsed, groups, hooks); err != nil {
+			return err
+		}
+		return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+	}
+}
+
+// claimPairError returns why the overrides manager must leave both claims
+// unchanged. A key that failed to decode keeps its current value, which a
+// running node and a restarted one do not share.
+func claimPairError(namespace, global, username, groups string, skipped map[string]struct{}) error {
+	for _, key := range []string{usernameClaimKey, groupsClaimKey} {
+		if _, ok := skipped[key]; ok {
+			return fmt.Errorf("%s failed to decode", key)
+		}
+	}
+	if err := validateNamespaceClaimNames(namespace, global, username, groups); err != nil {
+		return fmt.Errorf("username claim %q and groups claim %q: %w", username, groups, err)
+	}
+	return nil
+}
+
+// applyGroupsClaimFirst sets the groups claim before UpdateRuntimeConfig sets
+// the username claim, so no pair the two claims hold shares a name. It clears
+// the groups claim instead where the new one is the current username claim.
+func applyGroupsClaimFirst(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig,
+	groups string, hooks map[string]func() error,
+) error {
+	interim := parsed.OIDCGroupsClaim
+	if groups == source.OIDCUsernameClaim.Get() {
+		interim = runtime.NewDynamicValue("")
+	}
+	return UpdateRuntimeConfig(log, &WeaviateRuntimeConfig{OIDCGroupsClaim: source.OIDCGroupsClaim},
+		&WeaviateRuntimeConfig{OIDCGroupsClaim: interim}, nil, hooks)
 }
 
 // dynamicIntSet reports whether dv carries a configured (>=0) value. A nil
