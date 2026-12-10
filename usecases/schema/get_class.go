@@ -26,14 +26,14 @@ type ClassGetter struct {
 	schemaManager leader.ClassReader
 	logger        logrus.FieldLogger
 
-	collectionRetrievalStrategy *configRuntime.FeatureFlag[string]
+	collectionRetrievalStrategy configRuntime.CollectionRetrievalStrategy
 }
 
 func NewClassGetter(
 	schemaParser *Parser,
 	schemaManager leader.ClassReader,
 	schemaReader local.ClassReader,
-	collectionRetrievalStrategyFF *configRuntime.FeatureFlag[string],
+	collectionRetrievalStrategy configRuntime.CollectionRetrievalStrategy,
 	logger logrus.FieldLogger,
 ) *ClassGetter {
 	return &ClassGetter{
@@ -41,20 +41,18 @@ func NewClassGetter(
 		schemaReader:                schemaReader,
 		schemaManager:               schemaManager,
 		logger:                      logger,
-		collectionRetrievalStrategy: collectionRetrievalStrategyFF,
+		collectionRetrievalStrategy: collectionRetrievalStrategy,
 	}
 }
 
 func (cg *ClassGetter) getClasses(names []string) (map[string]versioned.Class, error) {
-	switch configRuntime.CollectionRetrievalStrategy(cg.collectionRetrievalStrategy.Get()) {
+	switch cg.collectionRetrievalStrategy {
 	case configRuntime.LeaderOnly:
 		return cg.getClassesLeaderOnly(names)
 	case configRuntime.LeaderOnMismatch:
 		return cg.getClassesLeaderOnMismatch(names)
 	case configRuntime.LocalOnly:
 		return cg.getClassesLocalOnly(names)
-
-		// This can happen if the feature flag gets configured with an invalid strategy
 	default:
 		return cg.getClassesLeaderOnly(names)
 	}
