@@ -41,11 +41,11 @@ const MaxPointsPerLeaf = 256
 //	  u64 leaf data length, including the padding
 //	nodes: node count × 32 bytes in preorder, so an inner node's left child
 //	  is the next node
-//	  f32 minLat, maxLat, minLon, maxLon
+//	  f32 minLat, maxLat, minLon, maxLon; an inner node's box contains its children's
 //	  u64 X      inner: index of the right child   leaf: offset of its block in the leaf data
 //	  u32 Count  inner: 0                           leaf: number of points
 //	  u32 Z      inner: 0                           leaf: length of its block
-//	leaf data: the leaf blocks back to back, then 8 zero bytes so a decoder
+//	leaf data: the leaf blocks back to back in node order, then 8 zero bytes so a decoder
 //	  can load 8 bytes at any offset
 //	deletions: serialized sroar bitmap
 //

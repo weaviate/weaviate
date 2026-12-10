@@ -37,12 +37,16 @@ func (s *segment) geoPointsReader() (*geopoints.SegmentReader, error) {
 }
 
 func (s *segment) openGeoPointsReader() (*geopoints.SegmentReader, error) {
+	var opts []geopoints.OpenOption
+	if s.allocChecker != nil {
+		opts = append(opts, geopoints.WithAllocCheck(s.allocChecker.CheckAlloc))
+	}
 	if s.readFromMemory {
-		return geopoints.NewSegmentReader(s.contents[s.dataStartPos:s.dataEndPos])
+		return geopoints.NewSegmentReader(s.contents[s.dataStartPos:s.dataEndPos], opts...)
 	}
 	if s.contentFile == nil {
 		return nil, fmt.Errorf("geopoints reader: nil contentFile for segment at %s", s.path)
 	}
 	return geopoints.NewSegmentReaderPread(s.contentFile, int64(s.dataStartPos),
-		int64(s.dataEndPos-s.dataStartPos))
+		int64(s.dataEndPos-s.dataStartPos), opts...)
 }

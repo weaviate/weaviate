@@ -472,6 +472,70 @@ func TestSegmentReaderRejectsCorruption(t *testing.T) {
 		return b
 	}
 
+	// 257 equal points split into two leaves of 9 byte blocks: nodes [inner, leaf, leaf]
+	constBody := func() []byte {
+		pts := make([]Point, MaxPointsPerLeaf+1)
+		for i := range pts {
+			pts[i] = Point{DocID: 1, Lat: 2, Lon: 3}
+		}
+		b := Build(pts, nil)
+		require.EqualValues(t, 3, le.Uint32(b[4:]))
+		require.EqualValues(t, 9, le.Uint32(b[bodyHeaderSize+nodeSize+28:]))
+		require.EqualValues(t, 9, le.Uint32(b[bodyHeaderSize+2*nodeSize+28:]))
+		return b
+	}
+	// constBody with one spare byte in front of the leaf data padding
+	slackBody := func() []byte {
+		b := constBody()
+		at := bodyHeaderSize + 3*nodeSize + 18
+		put64(b, 24, le.Uint64(b[24:])+1)
+		return slices.Concat(b[:at], []byte{0}, b[at:])
+	}
+	copyBox := func(b []byte, dst, src int) { copy(b[nodeAt(dst):nodeAt(dst)+16], b[nodeAt(src):nodeAt(src)+16]) }
+	rightOfRoot := int(d.nodes[0].x)
+
+	named := []struct {
+		name   string
+		mutate func(b []byte) []byte
+		want   string // part of the error, which names the node
+	}{
+		{"two leaves share one block", func([]byte) []byte {
+			b := constBody()
+			put64(b, nodeAt(1)+16, 9)
+			return b
+		}, "leaf 1 has its block at 9, want 0"},
+		{"leaf blocks swapped", func(b []byte) []byte {
+			put64(b, nodeAt(firstLeaf)+16, d.nodes[secondLeaf].x)
+			put64(b, nodeAt(secondLeaf)+16, d.nodes[firstLeaf].x)
+			return b
+		}, fmt.Sprintf("leaf %d has its block at %d, want 0", firstLeaf, d.nodes[secondLeaf].x)},
+		{"gap between two blocks", func([]byte) []byte {
+			b := slackBody()
+			put64(b, nodeAt(2)+16, 10)
+			return b
+		}, "leaf 2 has its block at 10, want 9"},
+		{"spare bytes after the last block", func([]byte) []byte {
+			return slackBody()
+		}, "leaf blocks end at 18, but the leaf data holds 19"},
+		{"parent box excludes its left child", func(b []byte) []byte {
+			copyBox(b, 0, rightOfRoot)
+			return b
+		}, "node 0 has a box that does not contain its left child 1"},
+		{"parent box excludes its right child", func(b []byte) []byte {
+			copyBox(b, 0, 1)
+			return b
+		}, fmt.Sprintf("node 0 has a box that does not contain its right child %d", rightOfRoot)},
+	}
+	for _, test := range named {
+		t.Run(test.name, func(t *testing.T) {
+			body := test.mutate(slices.Clone(good))
+			_, err := NewSegmentReader(body)
+			require.ErrorContains(t, err, test.want, "mapped")
+			_, err = NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)))
+			require.ErrorContains(t, err, test.want, "pread")
+		})
+	}
+
 	tests := []struct {
 		name   string
 		mutate func(b []byte) []byte
@@ -568,15 +632,12 @@ func TestSegmentReaderRejectsInconsistentBlocksOnRead(t *testing.T) {
 	for !d.nodes[leaf].isLeafNode {
 		leaf++
 	}
-	nodeOff := bodyHeaderSize + leaf*nodeSize
 	widthOff := bodyHeaderSize + int(d.nodeCount)*nodeSize + int(d.nodes[leaf].x) + 8
 
 	tests := []struct {
 		name   string
 		mutate func(b []byte)
 	}{
-		{"block length one longer", func(b []byte) { le.PutUint32(b[nodeOff+28:], d.nodes[leaf].z+1) }},
-		{"block length one shorter", func(b []byte) { le.PutUint32(b[nodeOff+28:], d.nodes[leaf].z-1) }},
 		{"width byte above 8", func(b []byte) { b[widthOff] = 9 }},
 		{"width byte one higher", func(b []byte) { b[widthOff]++ }},
 	}
@@ -915,7 +976,8 @@ func TestOpenNamesWhatIsWrongWithABlock(t *testing.T) {
 		wantMsg string
 	}{
 		{"block length zero", func(b []byte) { le.PutUint32(b[bodyHeaderSize+28:], 0) }, "want 9 to 17 bytes for 1 points"},
-		{"block past the leaf data", func(b []byte) { le.PutUint64(b[bodyHeaderSize+16:], 1<<20) }, "outside its 9 bytes of leaf data"},
+		{"block offset past the leaf data", func(b []byte) { le.PutUint64(b[bodyHeaderSize+16:], 1<<20) }, "leaf 0 has its block at 1048576, want 0"},
+		{"block longer than the leaf data", func(b []byte) { le.PutUint32(b[bodyHeaderSize+28:], 17) }, "outside its 9 bytes of leaf data"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

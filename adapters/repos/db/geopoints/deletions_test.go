@@ -275,9 +275,9 @@ func TestWithinRangeIsUnionOfAddsLessUnionOfRemovals(t *testing.T) {
 	}
 }
 
-// A query racing Add(new) and Remove(old) of an updated object must see one of
-// the two doc IDs, also when the two writes land in the flushing and the active
-// memtable.
+// A query reads the flushing and the active memtable as of one moment: with a
+// doc ID added before another is removed, it never misses both because the two
+// writes land in different memtables.
 func TestWithinRangeReadsMemtablesAtomically(t *testing.T) {
 	t.Run("a removal queued between the two memtable reads", func(t *testing.T) {
 		const wait = 100 * time.Millisecond

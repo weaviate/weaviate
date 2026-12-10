@@ -27,6 +27,8 @@ import (
 // copy with pread.
 type source interface {
 	read(off, n uint64) ([]byte, error)
+	// copies reports whether read returns a copy, not a slice of a mapping.
+	copies() bool
 	// readInto is read, except that pread fills scratch when it is large enough.
 	// The result is valid until the next call with the same scratch.
 	readInto(off, n uint64, scratch []byte) ([]byte, error)
@@ -45,6 +47,8 @@ func (s memSource) read(off, n uint64) ([]byte, error) {
 func (s memSource) readInto(off, n uint64, _ []byte) ([]byte, error) { return s.read(off, n) }
 
 func (s memSource) size() uint64 { return uint64(len(s)) }
+
+func (s memSource) copies() bool { return false }
 
 type preadSource struct {
 	ra   io.ReaderAt
@@ -73,6 +77,8 @@ func (s *preadSource) readInto(off, n uint64, scratch []byte) ([]byte, error) {
 
 func (s *preadSource) size() uint64 { return s.n }
 
+func (s *preadSource) copies() bool { return true }
+
 // SegmentReader serves one segment body. The header and the node table are
 // validated and held in memory when it is opened, so a query reads only the
 // leaves it needs. It is safe for concurrent use: it is immutable after open,
@@ -84,15 +90,43 @@ type SegmentReader struct {
 	deletions *sroar.Bitmap
 }
 
-func NewSegmentReader(body []byte) (*SegmentReader, error) {
-	return newSegmentReader(memSource(body))
+// OpenOption configures how a SegmentReader is opened.
+type OpenOption func(*openConfig)
+
+type openConfig struct {
+	allocCheck func(bytes int64) error
 }
 
-func NewSegmentReaderPread(ra io.ReaderAt, offset, size int64) (*SegmentReader, error) {
-	return newSegmentReader(&preadSource{ra: ra, base: offset, n: uint64(size)})
+// WithAllocCheck makes open ask check whether it may allocate the given number
+// of bytes, once the header is read and before anything is allocated. An error
+// fails the open and is wrapped in the one returned.
+func WithAllocCheck(check func(bytes int64) error) OpenOption {
+	return func(c *openConfig) { c.allocCheck = check }
 }
 
-func newSegmentReader(src source) (*SegmentReader, error) {
+func NewSegmentReader(body []byte, opts ...OpenOption) (*SegmentReader, error) {
+	return newSegmentReader(memSource(body), opts)
+}
+
+func NewSegmentReaderPread(ra io.ReaderAt, offset, size int64, opts ...OpenOption) (*SegmentReader, error) {
+	return newSegmentReader(&preadSource{ra: ra, base: offset, n: uint64(size)}, opts)
+}
+
+// openAllocation is what opening a body of this header allocates: the decoded
+// nodes, and for a source that copies also the raw node table and the deletions.
+func openAllocation(hdr bodyHeader, src source) int64 {
+	n := uint64(hdr.nodeCount) * nodeSize
+	if src.copies() {
+		n += uint64(hdr.nodeCount)*nodeSize + hdr.deletionsLen
+	}
+	return int64(n)
+}
+
+func newSegmentReader(src source, opts []OpenOption) (*SegmentReader, error) {
+	var cfg openConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	raw, err := src.read(0, bodyHeaderSize)
 	if err != nil {
 		return nil, err
@@ -111,6 +145,11 @@ func newSegmentReader(src source) (*SegmentReader, error) {
 	}
 	if hdr.leafDataLen < leafPadding {
 		return nil, fmt.Errorf("geopoints leaf data of %d bytes is shorter than its padding", hdr.leafDataLen)
+	}
+	if cfg.allocCheck != nil {
+		if err := cfg.allocCheck(openAllocation(hdr, src)); err != nil {
+			return nil, fmt.Errorf("geopoints: open %d nodes: %w", hdr.nodeCount, err)
+		}
 	}
 	tbl, err := src.read(bodyHeaderSize, uint64(hdr.nodeCount)*nodeSize)
 	if err != nil {
@@ -146,9 +185,10 @@ func openDeletions(src source, hdr bodyHeader) (*sroar.Bitmap, error) {
 	return sroar.FromBuffer(buf), nil
 }
 
-// validateNodes checks that the nodes form one preorder tree whose leaves lie
-// in the leaf data, count the header's points, and have blocks long enough for
-// their box; a leaf's exact length is checked when it is decoded.
+// validateNodes checks that the nodes form one preorder tree whose boxes nest,
+// and whose leaves count the header's points and have blocks long enough for
+// their box. The blocks must lie back to back in preorder and fill the leaf data
+// up to its padding; a leaf's exact length is checked when it is decoded.
 func validateNodes(nodes []node, hdr bodyHeader) error {
 	if len(nodes) == 0 {
 		if hdr.pointCount != 0 {
@@ -162,6 +202,7 @@ func validateNodes(nodes []node, hdr bodyHeader) error {
 	// follows the subtree being walked
 	var pending []uint64
 	next := uint64(0)
+	var blocksEnd uint64
 	for i := range nodes {
 		n := &nodes[i]
 		if uint64(i) != next {
@@ -176,6 +217,15 @@ func validateNodes(nodes []node, hdr bodyHeader) error {
 			if right <= uint64(i)+1 || right >= uint64(len(nodes)) {
 				return fmt.Errorf("geopoints node %d has right child %d of %d nodes", i, right, len(nodes))
 			}
+			for _, child := range [...]struct {
+				name string
+				idx  uint64
+			}{{"left", uint64(i) + 1}, {"right", right}} {
+				if !boxContains(b, nodes[child.idx].Box) {
+					return fmt.Errorf("geopoints node %d has a box that does not contain its %s child %d",
+						i, child.name, child.idx)
+				}
+			}
 			pending = append(pending, right)
 			next = uint64(i) + 1
 			continue
@@ -189,10 +239,15 @@ func validateNodes(nodes []node, hdr bodyHeader) error {
 			return fmt.Errorf("geopoints leaf %d has a %d byte block, want %d to %d bytes for %d points",
 				i, length, minLen, minLen+8*uint64(n.Count), n.Count)
 		}
-		if off > blocks || length > blocks-off {
+		if off != blocksEnd {
+			return fmt.Errorf("geopoints leaf %d has its block at %d, want %d where the previous block ends",
+				i, off, blocksEnd)
+		}
+		if length > blocks-off {
 			return fmt.Errorf("geopoints leaf %d has a %d byte block at %d outside its %d bytes of leaf data",
 				i, length, off, blocks)
 		}
+		blocksEnd = off + length
 		points += uint64(n.Count)
 		if len(pending) > 0 {
 			next = pending[len(pending)-1]
@@ -204,10 +259,20 @@ func validateNodes(nodes []node, hdr bodyHeader) error {
 	if next != uint64(len(nodes)) {
 		return fmt.Errorf("geopoints tree ends before node %d", next)
 	}
+	if blocksEnd != blocks {
+		return fmt.Errorf("geopoints leaf blocks end at %d, but the leaf data holds %d bytes before its padding",
+			blocksEnd, blocks)
+	}
 	if points != hdr.pointCount {
 		return fmt.Errorf("geopoints leaves hold %d points but the header declares %d", points, hdr.pointCount)
 	}
 	return nil
+}
+
+// boxContains reports whether inner lies within outer; -0 and +0 are equal.
+func boxContains(outer, inner Box) bool {
+	return outer.MinLat <= inner.MinLat && inner.MaxLat <= outer.MaxLat &&
+		outer.MinLon <= inner.MinLon && inner.MaxLon <= outer.MaxLon
 }
 
 func (r *SegmentReader) PointCount() uint64 {
@@ -289,6 +354,12 @@ func (r *SegmentReader) leafBlock(n *node, scratch []byte) (leafView, error) {
 	if err != nil {
 		return leafView{}, err
 	}
+	return newLeafView(n, buf)
+}
+
+// newLeafView decodes the header of leaf n's block, which starts buf and is
+// followed by at least the padding.
+func newLeafView(n *node, buf []byte) (leafView, error) {
 	v := leafView{buf: buf, count: uint64(n.Count), box: n.Box, frame: newCoordFrame(n.Box)}
 	v.base, v.k = binary.LittleEndian.Uint64(buf), uint64(buf[8])
 	if v.k > 8 || blockSize(v.count, v.k, v.frame) != uint64(n.blockLen()) {
@@ -388,8 +459,13 @@ func (c *collector) release() {
 	if cap(c.ids) > keep || cap(c.dense) > keep || cap(c.scratch) > keep {
 		return
 	}
-	c.ids, c.runEnds, c.scratch, c.dense = c.ids[:0], c.runEnds[:0], c.scratch[:0], c.dense[:0]
+	c.reset()
 	collectorPool.Put(c)
+}
+
+// reset empties the buffers, keeping their capacity.
+func (c *collector) reset() {
+	c.ids, c.runEnds, c.scratch, c.dense = c.ids[:0], c.runEnds[:0], c.scratch[:0], c.dense[:0]
 }
 
 func (c *collector) add(id uint64) {
@@ -570,34 +646,70 @@ func merge2(dst, a, b []uint64) {
 	copy(dst[k:], b[j:])
 }
 
+// scanWindow bounds the leaf data a full scan reads at once.
+const scanWindow = 256 << 10
+
 // appendPoints appends the segment's points to dst, leaving out those drop
-// reports; drop may be nil.
-func (r *SegmentReader) appendPoints(dst []Point, drop func(docID uint64) bool) ([]Point, error) {
+// reports; drop may be nil. It reads the leaf data in windows of consecutive
+// blocks and checks ctx before each.
+func (r *SegmentReader) appendPoints(ctx context.Context, dst []Point, drop func(docID uint64) bool) ([]Point, error) {
 	var scratch []byte
-	for i := range r.nodes {
-		n := &r.nodes[i]
-		if !n.isLeaf() {
-			continue
+	for i := 0; i < len(r.nodes); {
+		if err := ctx.Err(); err != nil {
+			return dst, err
 		}
-		v, err := r.leafBlock(n, scratch)
+		for i < len(r.nodes) && !r.nodes[i].isLeaf() {
+			i++
+		}
+		if i == len(r.nodes) {
+			break
+		}
+		// blocks are contiguous in node order, so the window ends where the last
+		// leaf's block does, and its padding is read from what follows
+		first, last := i, i
+		start := r.nodes[first].blockOffset()
+		end := start + uint64(r.nodes[first].blockLen())
+		for j := i + 1; j < len(r.nodes); j++ {
+			n := &r.nodes[j]
+			if !n.isLeaf() {
+				continue
+			}
+			if blockEnd := n.blockOffset() + uint64(n.blockLen()); blockEnd-start <= scanWindow {
+				end, last = blockEnd, j
+			} else {
+				break
+			}
+		}
+		win, err := r.src.readInto(r.hdr.leafOffset()+start, end-start+leafPadding, scratch)
 		if err != nil {
 			return dst, err
 		}
-		scratch = v.buf[:0]
-		idMask := v.idMask()
-		latMask, lonMask := uint64(1)<<v.frame.wLat-1, uint64(1)<<v.frame.wLon-1
-		for j := uint64(0); j < v.count; j++ {
-			id := v.docID(j, idMask)
-			if drop != nil && drop(id) {
+		scratch = win[:0]
+		for j := first; j <= last; j++ {
+			n := &r.nodes[j]
+			if !n.isLeaf() {
 				continue
 			}
-			lat, lon := v.coords(j, latMask, lonMask)
-			dst = append(dst, Point{DocID: id, Lat: lat, Lon: lon})
+			v, err := newLeafView(n, win[n.blockOffset()-start:])
+			if err != nil {
+				return dst, err
+			}
+			idMask := v.idMask()
+			latMask, lonMask := uint64(1)<<v.frame.wLat-1, uint64(1)<<v.frame.wLon-1
+			for k := uint64(0); k < v.count; k++ {
+				id := v.docID(k, idMask)
+				if drop != nil && drop(id) {
+					continue
+				}
+				lat, lon := v.coords(k, latMask, lonMask)
+				dst = append(dst, Point{DocID: id, Lat: lat, Lon: lon})
+			}
 		}
+		i = last + 1
 	}
 	return dst, nil
 }
 
 func (r *SegmentReader) Points() ([]Point, error) {
-	return r.appendPoints(make([]Point, 0, r.hdr.pointCount), nil)
+	return r.appendPoints(context.Background(), make([]Point, 0, r.hdr.pointCount), nil)
 }

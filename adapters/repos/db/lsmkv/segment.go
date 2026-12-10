@@ -136,8 +136,9 @@ type segment struct {
 	readFromMemory      bool
 	unMapContents       bool
 
-	geoReader   atomic.Pointer[geopoints.SegmentReader]
-	geoReaderMu sync.Mutex
+	geoReader    atomic.Pointer[geopoints.SegmentReader]
+	geoReaderMu  sync.Mutex
+	allocChecker memwatch.AllocChecker // nil: opening a geo reader is not checked
 
 	useBloomFilter        bool // see bucket for more datails
 	bloomFilter           *bloom.BloomFilter
@@ -436,6 +437,7 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 		index:                 primaryDiskIndex,
 		logger:                logger,
 		metrics:               metrics,
+		allocChecker:          cfg.allocChecker,
 		size:                  size,
 		readFromMemory:        readFromMemory,
 		useBloomFilter:        useBloomFilter,

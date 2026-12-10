@@ -26,12 +26,14 @@ import (
 
 const geoWorld = float32(4e7)
 
-func openGeoBucket(t *testing.T, dir string, pread bool) *Bucket {
+func openGeoBucket(t *testing.T, dir string, pread bool, opts ...BucketOption) *Bucket {
 	t.Helper()
-	b, err := NewBucketCreator().NewBucket(testCtx(), dir, "", nullLogger(), nil,
-		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+	opts = append([]BucketOption{
 		WithStrategy(StrategyGeoPoints), WithPread(pread), WithWriteSegmentInfoIntoFileName(true),
-		WithSegmentsChecksumValidationEnabled(false))
+		WithSegmentsChecksumValidationEnabled(false),
+	}, opts...)
+	b, err := NewBucketCreator().NewBucket(testCtx(), dir, "", nullLogger(), nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
 	require.NoError(t, err)
 	return b
 }

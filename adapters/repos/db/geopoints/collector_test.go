@@ -111,7 +111,7 @@ func TestCollectorFlushClosesTheOpenRun(t *testing.T) {
 			// a previous query leaves stale run ends behind in the pooled collector
 			fillCollector(c, [][]uint64{{1 << 36, 1 << 37}, {2 << 36}, {3 << 36}})
 			c.flush(sroar.NewBitmap())
-			c.release()
+			c.reset()
 
 			fillCollector(c, tc.closed)
 			for _, id := range tc.open {
@@ -132,7 +132,7 @@ func TestCollectorReusedAfterLargerQuery(t *testing.T) {
 	big := randomRuns(r, 100, 100, 1<<40, 0)
 	fillCollector(c, big)
 	c.flush(sroar.NewBitmap())
-	c.release()
+	c.reset()
 	require.Zero(t, len(c.ids)+len(c.runEnds)+len(c.scratch)+len(c.dense))
 
 	for _, runs := range [][][]uint64{
@@ -144,7 +144,7 @@ func TestCollectorReusedAfterLargerQuery(t *testing.T) {
 		out := sroar.NewBitmap()
 		c.flush(out)
 		require.Equal(t, referenceBitmap(runs).ToArray(), out.ToArray())
-		c.release()
+		c.reset()
 	}
 }
 
@@ -302,7 +302,7 @@ func TestCollectorFlushRadixPath(t *testing.T) {
 			out := sroar.NewBitmap()
 			c.flush(out)
 			require.Equal(t, referenceBitmap(tc.runs).ToArray(), out.ToArray())
-			c.release()
+			c.reset()
 		})
 	}
 
@@ -316,7 +316,7 @@ func TestCollectorFlushRadixPath(t *testing.T) {
 			out := sroar.NewBitmap()
 			c.flush(out)
 			require.Equal(t, referenceBitmap(runs).ToArray(), out.ToArray())
-			c.release()
+			c.reset()
 		}
 	})
 
@@ -324,12 +324,12 @@ func TestCollectorFlushRadixPath(t *testing.T) {
 		runs := spread(300, 100, true)
 		fillCollector(c, runs)
 		c.flush(sroar.NewBitmap())
-		c.release()
+		c.reset()
 		allocs := testing.AllocsPerRun(20, func() {
 			fillCollector(c, runs)
 			c.endRun()
 			c.sortSpread()
-			c.release()
+			c.reset()
 		})
 		require.Zero(t, allocs)
 	})

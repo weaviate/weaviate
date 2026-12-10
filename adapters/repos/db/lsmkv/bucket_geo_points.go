@@ -66,6 +66,9 @@ func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance fl
 
 	segments := make([]*geopoints.SegmentReader, len(view.Disk))
 	for i, seg := range view.Disk {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		reader, err := seg.geoPointsReader()
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)

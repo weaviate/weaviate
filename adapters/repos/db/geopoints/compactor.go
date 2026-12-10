@@ -129,14 +129,14 @@ func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions boo
 	}
 
 	points := make([]Point, 0, left.PointCount()+right.PointCount())
-	points, err = left.appendPoints(points, drop)
+	points, err = left.appendPoints(ctx, points, drop)
 	if err != nil {
 		return nil, fmt.Errorf("left points: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	points, err = right.appendPoints(points, drop)
+	points, err = right.appendPoints(ctx, points, drop)
 	if err != nil {
 		return nil, fmt.Errorf("right points: %w", err)
 	}
