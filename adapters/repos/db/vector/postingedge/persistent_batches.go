@@ -83,7 +83,7 @@ type batchEntry struct {
 	err  error
 	done bool
 	// inserted tells that its write put the vector in: one whose doc id was
-	// given since is left out (Persistent.write).
+	// given since is left out (Persistent.prepare).
 	inserted bool
 	// admitted tells, once applied, that the brake of the healing let the
 	// vector in and it did not arrive: its caller gives it back.
@@ -262,6 +262,16 @@ func (p *Persistent) releasePlans(batch []*batchEntry) {
 // held for writing once for all of them. The error of a plan is its own; the
 // index stops at one that leaves it halfway, as it does for a single insert.
 //
+// In an index that heals by blocks an insert that does not split its posting
+// does not hold the index for writing: it writes next to the searches, its
+// posting locked, as a step of its own, and what it leaves owed is written in
+// a hold of the index for writing right after it (writeShared,
+// grow_insert_shared.go). The holds below are those of the other inserts:
+// every insert of an index that does not heal by blocks, and the inserts of
+// one that does that split, or that may not write next to the searches
+// (growIndex.sharesInsert). A process that dies leaves every insert written
+// next to the searches before it, whole.
+//
 // The inserts of a batch are one step of the journal: one record with the
 // writes of all of them and the meta after them, so that a process that dies
 // leaves all of the batch or none of it. A write that fails halfway fails
@@ -296,7 +306,8 @@ func (p *Persistent) releasePlans(batch []*batchEntry) {
 //
 // The applier holds writeMu for the whole batch, and not healWrites: the
 // workers of the healing apply their blocks between two holds of the batch,
-// and while it reads ahead. Their applies write no vector and no member of a
+// next to its inserts that write next to the searches, and while it reads
+// ahead. Their applies write no vector and no member of a
 // posting, which is all the batch reads with the index let go; the holds of
 // the batch keep them out, and so does healWrites, taken around the passes in
 // line.
@@ -308,17 +319,76 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 	if hook := p.batches.onPrefetch; hook != nil {
 		hook(ahead)
 	}
-	p.mu.Lock()
+	p.mu.RLock()
 	g := p.g
+	// Nobody but whoever holds writeMu reads what the batch read ahead.
 	g.takePrefetched(ahead)
+	p.mu.RUnlock()
 	chunk := p.cfg.applyChunk
 	for at := 0; at < len(batch); {
+		e := batch[at]
+		p.mu.RLock()
+		goOn, err := p.prepare(applyCtx, g, e.plan)
+		if err != nil || !goOn {
+			p.mu.RUnlock()
+			e.inserted, e.err = false, err
+			at++
+			continue
+		}
+		if g.sharesInsert(e.plan) {
+			// It writes next to the searches, and what it left owed after
+			// it, in a hold of its own of the index for writing.
+			owed, err := p.writeShared(applyCtx, g, e.plan)
+			owes := err == nil && p.owesInLine()
+			p.mu.RUnlock()
+			if err == nil && owed {
+				p.mu.Lock()
+				err = g.payOwed()
+				p.mu.Unlock()
+			}
+			at++
+			if err != nil {
+				p.mu.Lock()
+				if p.failed == nil {
+					p.failed = err
+				}
+				p.mu.Unlock()
+				for _, e := range batch[at-1:] {
+					if e.err == nil {
+						e.err = err
+					}
+				}
+				break
+			}
+			e.inserted = true
+			if owes {
+				p.healWrites.Lock()
+				e.err = p.payInLine(applyCtx, e.id)
+				p.healWrites.Unlock()
+			}
+			continue
+		}
+		// It holds the index for writing, with those after it that do too
+		// (applyChunk), in one hold: it may split, or write what the
+		// searches read (sharesInsert).
+		p.mu.RUnlock()
+		p.mu.Lock()
 		from, owes := at, false
 		g.beginHold()
-		err := g.step(func() error {
+		err = g.step(func() error {
 			for ; at < len(batch) && !owes && (chunk <= 0 || at-from < chunk); at++ {
 				e := batch[at]
-				e.inserted, e.err = p.write(applyCtx, g, e.plan)
+				if at > from {
+					goOn, err := p.prepare(applyCtx, g, e.plan)
+					if err != nil || !goOn {
+						e.inserted, e.err = false, err
+						continue
+					}
+					if g.sharesInsert(e.plan) {
+						break
+					}
+				}
+				e.inserted, e.err = p.writePrepared(applyCtx, g, e.plan)
 				if p.failed != nil {
 					return p.failed
 				}
@@ -331,6 +401,7 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			if p.failed == nil {
 				p.failed = err
 			}
+			p.mu.Unlock()
 			for _, e := range batch[from:] {
 				if e.err == nil {
 					e.err = err
@@ -338,27 +409,69 @@ func (p *Persistent) applyBatch(ctx context.Context, batch []*batchEntry) {
 			}
 			break
 		}
-		switch {
-		case owes:
+		// Letting the index go wakes every search that was waiting for it.
+		p.mu.Unlock()
+		if owes {
 			// The passes in line write with the index let go, as the one
 			// writer: the workers of the healing do not apply meanwhile.
 			e := batch[at-1]
-			p.mu.Unlock()
 			p.healWrites.Lock()
 			e.err = p.payInLine(applyCtx, e.id)
 			p.healWrites.Unlock()
-			p.mu.Lock()
-		case at < len(batch):
-			// The hold had its inserts (applyChunk). Letting the index go
-			// wakes every search that was waiting for it, and taking it again
-			// waits for them.
-			p.mu.Unlock()
-			p.mu.Lock()
 		}
 	}
 	g.dropPrefetched()
-	p.mu.Unlock()
 	p.wakeIfDue()
+}
+
+// writeShared writes the insert of the given plan, prepared, next to the
+// searches (growIndex.sharesInsert, grow_insert_shared.go): with the index
+// held for reading, its posting locked for writing from before its step to
+// after the step has handed its writes to the store, and the step, with what
+// only the writer keeps, under stepMu, as the apply of a block of the healing
+// writes (growHeal.apply). Whoever reads its posting waits for it, an apply of
+// the healing waits for its step, and nobody else waits. It tells whether it
+// left owed what a hold of the index for writing does after it
+// (growIndex.owed). If it fails halfway it stops the index before it lets go
+// of its posting (breakOff), and the caller marks the index failed. The
+// caller holds writeMu, and mu for reading.
+func (p *Persistent) writeShared(ctx context.Context, g *growIndex, plan *growPlan) (owed bool, err error) {
+	h := g.heal
+	q := uint32(plan.entry[0])
+	g.sharedWrites.Add(1)
+	defer g.sharedWrites.Add(-1)
+	if plan.arrival != q {
+		// An insert of its batch split the posting its plan read: its
+		// provisional list is taken from the one it goes to, read locked for
+		// reading before it is locked for writing.
+		if err := h.provisional(plan); err != nil {
+			return false, err
+		}
+		h.statsMu.Lock()
+		h.stats.ArrivalsReplanned++
+		h.statsMu.Unlock()
+	}
+	h.stripes.lockPosting(q)
+	defer h.stripes.unlockPosting(q)
+	if hook := p.batches.onWrite; hook != nil {
+		hook(plan)
+	}
+	g.stepMu.Lock()
+	// Let go before the posting: the deferred calls run last first.
+	defer g.stepMu.Unlock()
+	g.beginHold()
+	err = g.step(func() error { return h.arrive(ctx, plan) })
+	g.endHold()
+	if err != nil {
+		// Before its posting is let go: whoever waits for it finds the index
+		// stopped, and reads nothing of what it left.
+		g.breakOff(err)
+		return false, err
+	}
+	g.stats.SharedInserts++
+	p.dirty = true
+	p.lastInsert.Store(p.cfg.now().UnixNano())
+	return g.owed(), nil
 }
 
 // prefetchSplits reads, for a batch that is about to be applied, the exact

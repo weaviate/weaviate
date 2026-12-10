@@ -22,9 +22,11 @@ import (
 // to the reads of the other workers and to their applies: it holds the lock
 // of the index for reading only, and the lock of the writers (healWrites)
 // for reading too, which keeps out every other writer but the applier of a
-// batch of inserts, whose writes hold the index for writing
-// (Persistent.healStepClocked, growIndex.sharedWrite). What it writes is
-// kept from the others by four locks of its own:
+// batch of inserts (Persistent.healStepClocked, growIndex.sharedWrite). An
+// insert of a batch that does not split its posting writes next to them in
+// the same way, its posting locked for writing (grow_insert_shared.go); the
+// others hold the index for writing. What such a write writes is kept from
+// the others by four locks of its own:
 //
 //   - the postings whose rows and lists it writes, locked for writing from
 //     before its step to after the step has handed its writes to the store
@@ -39,7 +41,8 @@ import (
 //     the counts the block plans with to the members it keeps
 //     (healBlock.planNext, healBlock.voteSome): no other block writes them,
 //     but an insert of a batch may, next to the searches.
-//     Such an apply writes no row of members, no exact vector and no code.
+//     Such an apply writes no row of members, no exact vector and no code;
+//     such an insert writes those of its posting and of its doc id.
 //   - what the healing keeps in memory (growHeal.mu), locked for writing
 //     while the apply changes it, and for reading by whoever reads it next to
 //     an apply: the picks, the votes, the completions, the searches that
@@ -58,12 +61,13 @@ import (
 // the order of the postings: postings 2 and 4097 take stripes 2 and 1.
 //
 // The order is always writeMu, healWrites, the lock of the index, the
-// stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, statsMu and the
-// brake: nobody waits for one while it holds one that comes after it. An
-// apply queues the completion of a seed that settled, under pickMu, once it
-// has let go of growHeal.mu. A worker takes no writeMu; the applier of a
-// batch takes no healWrites but around what it runs with the index let go
-// that writes (payInLine).
+// stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, keptMu, liveMu,
+// statsMu and the brake: nobody waits for one while it holds one that comes
+// after it. An apply queues the completion of a seed that settled, under
+// pickMu, once it has let go of growHeal.mu, and an insert puts its vector in
+// the line of the workers so (growHeal.came). A worker takes no writeMu; the
+// applier of a batch takes no healWrites but around what it runs with the
+// index let go that writes (payInLine).
 //
 // What else such an apply changes is the writers' and kept under stepMu (its
 // step of the journal, which nobody reads back, growJournal.readBack; the
@@ -127,6 +131,13 @@ func (s *healStripes) runlock(stripes []uint32) {
 		s[i].RUnlock()
 	}
 }
+
+// lockPosting locks the stripe of posting p for writing. The caller holds
+// no stripe.
+func (s *healStripes) lockPosting(p uint32) { s[p%healStripeCount].Lock() }
+
+// unlockPosting lets go of the stripe of posting p, locked for writing.
+func (s *healStripes) unlockPosting(p uint32) { s[p%healStripeCount].Unlock() }
 
 // rlockPosting locks the stripe of posting p for reading. The caller holds
 // no stripe.

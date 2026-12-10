@@ -730,6 +730,7 @@ func (g *growIndex) forget(p uint32, docID uint64, member []byte) error {
 		return err
 	}
 	g.live[docID], g.deleted[docID] = false, false
+	g.forgot(docID)
 	g.st.side.postingOf[docID] = unplaced
 	g.size[p]--
 	g.meta.Live--

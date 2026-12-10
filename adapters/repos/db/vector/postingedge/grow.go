@@ -350,6 +350,13 @@ type growStats struct {
 	PlansReassign int `json:"plansReassigned,omitempty"`
 	PlansStale    int `json:"plansWithStaleLists,omitempty"`
 	StaleLists    int `json:"staleLists,omitempty"`
+	// SharedInserts counts the inserts of batches that wrote next to the
+	// searches (Persistent.writeShared), and OwedRows and OwedFar the holds
+	// of the index for writing after them that wrote the rows past their
+	// budget and that published the list of far vectors (payOwed).
+	SharedInserts int `json:"sharedInserts,omitempty"`
+	OwedRows      int `json:"owedRows,omitempty"`
+	OwedFar       int `json:"owedFar,omitempty"`
 }
 
 // growPending is what waits in memory of a posting with consolidated edges:
@@ -481,6 +488,14 @@ type growIndex struct {
 	// Iterate). Whoever found the doc id read it after the insert published
 	// it, under the lock of its posting or of the healing.
 	liveMu sync.RWMutex
+	// forgotten marks the doc ids whose vectors left the index since it
+	// opened (forgot): an insert that gives one of them a vector again holds
+	// the index for writing (sharesInsert). Only the writer reads or marks it.
+	forgotten []uint64
+	// farOwed tells that the list of the far vectors changed in a write next
+	// to the searches, which read it, and waits to be published to them by a
+	// hold of the index for writing (payOwed). Kept under stepMu.
+	farOwed bool
 	// broken is the failure of such a write, set by it while it still holds
 	// locked the postings it wrote, and what the healing keeps (breakOff):
 	// whoever reads the index next to it checks it once it holds a posting,

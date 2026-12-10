@@ -927,12 +927,14 @@ func (p *Persistent) admit(ids []uint64, vectors [][]float32) (based bool, err e
 	return true, nil
 }
 
-// write applies the writes of an insert whose search is done, and tells
-// whether the vector went in: a doc id given since is left out. They are not
-// left halfway because whoever asked stopped waiting. The caller holds
-// writeMu, and mu for writing: the applier of a batch, once for all of it.
-func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
-	ctx = context.WithoutCancel(ctx)
+// prepare is what an insert whose search is done does before its writes:
+// it tells whether they go on, false for a doc id given since, which is left
+// out, and searches again where what it read changed. It writes nothing of
+// the index but a count only the inserts keep (growStats.PlansReassign), and
+// the same plan prepared again is left as it is. The caller holds writeMu,
+// and mu for reading at least: whatever writes next to it, the applies of the
+// healing, changes nothing it reads.
+func (p *Persistent) prepare(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
 	if err := p.usable(); err != nil {
 		return false, err
 	}
@@ -955,6 +957,14 @@ func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) (b
 		// The posting the search chose was split since.
 		return false, err
 	}
+	return true, nil
+}
+
+// writePrepared applies the writes of an insert whose plan is prepared
+// (prepare), and tells whether the vector went in. They are not left halfway
+// because whoever asked stopped waiting: the caller passes a context that
+// is not cancelled. The caller holds writeMu, and mu for writing.
+func (p *Persistent) writePrepared(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
 	if hook := p.batches.onWrite; hook != nil {
 		hook(plan)
 	}

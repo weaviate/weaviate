@@ -395,6 +395,7 @@ func (g *growIndex) judgeFar(docID uint64, p uint32, code []uint64, dist float32
 
 // publishFar makes the list a search reads from the vectors of the list.
 func (g *growIndex) publishFar() {
+	g.farOwed = false
 	entries := make([]farEntry, 0, len(g.far.members))
 	for docID, m := range g.far.members {
 		entries = append(entries, farEntry{key: uint32(docID), docID: docID, posting: m.posting, code: m.code})
@@ -418,7 +419,13 @@ func (g *growIndex) farArrived(docID uint64, p uint32, vector []float32, code []
 	if err != nil {
 		return err
 	}
+	shared := g.sharedWrite()
 	if r := g.far.rebuild; r != nil {
+		if shared {
+			// Never: an insert holds the index for writing while the list is
+			// made again (sharesInsert).
+			return errors.Errorf("doc %d arrived next to the searches while the list of far vectors is made again", docID)
+		}
 		// It counts in the histogram as it arrives, and the pass does not
 		// read it again.
 		r.gather.hist.add(dist)
@@ -426,12 +433,23 @@ func (g *growIndex) farArrived(docID uint64, p uint32, vector []float32, code []
 		return nil
 	}
 	before := g.far.hist.Total
+	if shared && before+1 == uint64(farMinCount) {
+		// Never: the insert that fills the histogram holds the index for
+		// writing (sharesInsert).
+		return errors.Errorf("doc %d arrived next to the searches and fills the histogram of the far vectors", docID)
+	}
 	changed := g.judgeFar(docID, p, code, dist, true)
 	if before < uint64(farMinCount) && g.far.hist.Total >= uint64(farMinCount) {
 		return g.farPass()
 	}
 	if changed {
-		g.publishFar()
+		if shared {
+			// The searches read the list: it is published by a hold of the
+			// index for writing, right after the write (payOwed).
+			g.farOwed = true
+		} else {
+			g.publishFar()
+		}
 	}
 	return nil
 }

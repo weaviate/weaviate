@@ -1061,7 +1061,11 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	words := st.side.codeWords
 	copy(st.side.codes[int(docID)*words:(int(docID)+1)*words], routingCode)
 	st.side.postingOf[docID] = p
+	// Whoever reads the bytes of doc ids it did not find in a posting may
+	// read next to the write (growIndex.liveMu).
+	g.liveMu.Lock()
 	g.live[docID] = true
+	g.liveMu.Unlock()
 	g.size[p]++
 	g.meta.Live++
 	// As an insert does (growIndex.applyWrites): its distance to the centroid
@@ -1092,6 +1096,11 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	h.statsMu.Unlock()
 
 	if int(g.size[p]) > g.meta.Threshold {
+		if g.sharedWrite() {
+			// Never: an insert that splits its posting holds the index for
+			// writing (growIndex.sharesInsert).
+			return errors.Errorf("doc %d arrived next to the searches and splits posting %d", docID, p)
+		}
 		clock = time.Now()
 		if err := g.split(ctx, p); err != nil {
 			return errors.Wrapf(err, "split posting %d", p)
@@ -1116,6 +1125,11 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 	g.stats.RowTime += time.Since(clock)
 
 	if g.sinceCycle++; g.sinceCycle >= growCycleEvery {
+		if g.sharedWrite() && !g.shared {
+			// Never: the insert that is due a cycle of the store of the index
+			// holds the index for writing (growIndex.sharesInsert).
+			return errors.Errorf("doc %d arrived next to the searches and is due a cycle of the store", docID)
+		}
 		clock = time.Now()
 		g.sinceCycle = 0
 		g.cycle()
@@ -1131,18 +1145,30 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 // before its plan, and counts it as arrived.
 func (h *growHeal) came(p, docID uint32, edges []uint32, admitted bool) error {
 	now := h.cfg.now().UnixNano()
-	// The byte of a doc id is cleared when its vector leaves (forget): the
-	// doc id comes with nothing kept of whoever had it before.
-	if err := h.set(docID, healRecentBit); err != nil {
+	// With the lock of the healing held for writing: the workers read what
+	// it keeps next to an insert that writes next to the searches
+	// (grow_insert_shared.go). Its line after, under pickMu, which comes
+	// before it in the order of the locks (grow_heal_locks.go).
+	recents, err := func() (int, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		// The byte of a doc id is cleared when its vector leaves (forget):
+		// the doc id comes with nothing kept of whoever had it before.
+		if err := h.set(docID, healRecentBit); err != nil {
+			return 0, err
+		}
+		h.cameIn(p, docID, now, edges)
+		h.notice(docID, edges)
+		return len(h.recents), nil
+	}()
+	if err != nil {
 		return err
 	}
-	h.cameIn(p, docID, now, edges)
-	h.notice(docID, edges)
 	h.pickMu.Lock()
 	h.line = append(h.line, docID)
 	h.pickMu.Unlock()
 	if h.brake != nil {
-		h.brake.arrived(admitted, len(h.recents))
+		h.brake.arrived(admitted, recents)
 	}
 	// One more recent vector: the pending gauge rises with it.
 	h.cfg.watch.poke()
