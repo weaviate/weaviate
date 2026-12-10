@@ -24,6 +24,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/usecases/byteops"
 )
 
 // The consolidated edges of v5.1 and v5.3 (bench-report.md, "v5.1: aristas
@@ -399,6 +400,13 @@ func growEdgesBlock(ids []uint64, lists [][]uint32) ([]byte, error) {
 	return block, nil
 }
 
+// decode reads a row of edges (growEdgesBlock) into the block, in the room it
+// has. The edges are copied whole (byteops.CopyBytesToSlice), as the row lays
+// them out: little-endian, one after the other. Read one at a time they were
+// 5.6 % of the CPU of the healing in an import at 300k (group 2 of the round
+// of 10 December; the user's order of that night), three quarters of the
+// time of decode; the doc ids and degrees, five bytes a member, are read one
+// at a time.
 func (b *growBlock) decode(block []byte) error {
 	if len(block) < 4 {
 		return errors.Errorf("a row of edges of %d bytes", len(block))
@@ -418,9 +426,7 @@ func (b *growBlock) decode(block []byte) error {
 		return errors.Errorf("a row of edges with %d bytes of edges, its degrees add up to %d edges", len(rest), b.start[n])
 	}
 	b.edges = resized(b.edges, int(b.start[n]))
-	for i := range b.edges {
-		b.edges[i] = binary.LittleEndian.Uint32(rest[4*i:])
-	}
+	byteops.CopyBytesToSlice(b.edges, rest)
 	return nil
 }
 

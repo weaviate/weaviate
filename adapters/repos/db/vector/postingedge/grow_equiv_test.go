@@ -1128,3 +1128,63 @@ func TestGrowWriteRefusesFormats(t *testing.T) {
 		})
 	}
 }
+
+// A row decoded into a block that held a larger row has the edges of its
+// members in their order, with every byte of each in its place, and nothing
+// of the row before (growBlock.decode copies the edges whole).
+func TestGrowEdgesBlockDecodesIntoAUsedBlock(t *testing.T) {
+	t.Parallel()
+	big := make([][]uint32, 300)
+	bigIDs := make([]uint64, len(big))
+	for i := range big {
+		bigIDs[i] = uint64(1000 + i)
+		big[i] = make([]uint32, i%40)
+		for e := range big[i] {
+			big[i][e] = uint32(0xA5A5_0000 + i*40 + e)
+		}
+	}
+	tests := []struct {
+		name  string
+		ids   []uint64
+		lists [][]uint32
+	}{
+		{name: "no member"},
+		{name: "members without edges", ids: []uint64{4, 5}, lists: [][]uint32{nil, {}}},
+		{
+			name: "every byte of an edge counts",
+			ids:  []uint64{1, 2, 3},
+			lists: [][]uint32{
+				{0x0102_0304, 0xFFFF_FFFE, 0},
+				{0x8000_0001},
+				{0x00FF_00FF, 0xFF00_FF00, 0x7FFF_FFFF, 1},
+			},
+		},
+		{name: "as many as before", ids: bigIDs, lists: big},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var row growBlock
+			first, err := growEdgesBlock(bigIDs, big)
+			require.NoError(t, err)
+			require.NoError(t, row.decode(first))
+			block, err := growEdgesBlock(tt.ids, tt.lists)
+			require.NoError(t, err)
+			require.NoError(t, row.decode(block))
+			require.Len(t, row.ids, len(tt.ids))
+			require.Len(t, row.start, len(tt.ids)+1)
+			total := 0
+			for i, id := range tt.ids {
+				require.Equal(t, uint32(id), row.ids[i])
+				got := row.edges[row.start[i]:row.start[i+1]]
+				if len(tt.lists[i]) == 0 {
+					require.Empty(t, got, "member %d", i)
+					continue
+				}
+				require.Equal(t, tt.lists[i], got, "member %d", i)
+				total += len(tt.lists[i])
+			}
+			require.Len(t, row.edges, total)
+		})
+	}
+}

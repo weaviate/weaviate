@@ -22,7 +22,7 @@ import (
 // using per-element decoding. This fallback is used on big-endian architectures
 // where the in-memory representation of the supported numeric types differs from
 // the little-endian byte layout on disk.
-func CopyBytesToSlice[T float32 | float64 | uint64 | int64](dst []T, src []byte) {
+func CopyBytesToSlice[T float32 | float64 | uint32 | uint64 | int64](dst []T, src []byte) {
 	switch any(dst).(type) {
 	case []float32:
 		for i := range dst {
@@ -33,6 +33,10 @@ func CopyBytesToSlice[T float32 | float64 | uint64 | int64](dst []T, src []byte)
 		for i := range dst {
 			bits := binary.LittleEndian.Uint64(src[i*Uint64Len : (i+1)*Uint64Len])
 			*(*float64)(any(&dst[i]).(*float64)) = math.Float64frombits(bits)
+		}
+	case []uint32:
+		for i := range dst {
+			*(*uint32)(any(&dst[i]).(*uint32)) = binary.LittleEndian.Uint32(src[i*Uint32Len : (i+1)*Uint32Len])
 		}
 	case []uint64:
 		for i := range dst {
@@ -48,7 +52,7 @@ func CopyBytesToSlice[T float32 | float64 | uint64 | int64](dst []T, src []byte)
 // CopySliceToBytes copies a typed slice into little-endian encoded bytes
 // using per-element encoding. This fallback is used on big-endian architectures
 // where the in-memory representation differs from the little-endian byte layout on disk.
-func CopySliceToBytes[T float32 | float64 | uint64 | int64](dst []byte, src []T) {
+func CopySliceToBytes[T float32 | float64 | uint32 | uint64 | int64](dst []byte, src []T) {
 	switch any(src).(type) {
 	case []float32:
 		for i := range src {
@@ -57,6 +61,10 @@ func CopySliceToBytes[T float32 | float64 | uint64 | int64](dst []byte, src []T)
 	case []float64:
 		for i := range src {
 			binary.LittleEndian.PutUint64(dst[i*Uint64Len:(i+1)*Uint64Len], math.Float64bits(*(*float64)(any(&src[i]).(*float64))))
+		}
+	case []uint32:
+		for i := range src {
+			binary.LittleEndian.PutUint32(dst[i*Uint32Len:(i+1)*Uint32Len], *(*uint32)(any(&src[i]).(*uint32)))
 		}
 	case []uint64:
 		for i := range src {

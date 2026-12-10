@@ -507,3 +507,32 @@ func BenchmarkCopyBytesToSlice(b *testing.B) {
 		})
 	}
 }
+
+func TestCopyBytesToSliceUint32(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		dst := make([]uint32, 0)
+		CopyBytesToSlice(dst, nil)
+		assert.Empty(t, dst)
+	})
+
+	t.Run("non-empty", func(t *testing.T) {
+		srcVals := []uint32{0, 1, 0x01020304, 0x80000001, ^uint32(0)}
+		data := make([]byte, len(srcVals)*4)
+		for i, v := range srcVals {
+			binary.LittleEndian.PutUint32(data[i*4:], v)
+		}
+		dst := make([]uint32, len(srcVals))
+		CopyBytesToSlice(dst, data)
+		assert.Equal(t, srcVals, dst)
+	})
+}
+
+func TestCopySliceToBytesUint32(t *testing.T) {
+	srcVals := []uint32{0, 1, 0x01020304, 0x80000001, ^uint32(0)}
+	data := make([]byte, len(srcVals)*4)
+	CopySliceToBytes(data, srcVals)
+
+	for i, v := range srcVals {
+		assert.Equal(t, v, binary.LittleEndian.Uint32(data[i*4:]))
+	}
+}
