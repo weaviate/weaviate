@@ -705,6 +705,30 @@ func TestCircleBoxesCoverBoundary(t *testing.T) {
 		require.True(t, c.Contains(lat, lon))
 		assert.True(t, c.IntersectsBox(Box{lat, lat, lon, lon}), "boxes %v", c.boxes)
 	})
+
+	t.Run("a band that stops a hair short of a pole", func(t *testing.T) {
+		// within about 1e-4 degrees of a pole the cosines' slack reaches 1 and the
+		// longitude extent has no solution: the band must span every longitude
+		short := 5e-5
+		dist := float32((1 - latPad - short) * math.Pi / 180 * earthRadiusMeters / (1 + relSlack))
+		c, err := NewCircle(89, 30, dist)
+		require.NoError(t, err)
+		require.Len(t, c.boxes, 1)
+		b := c.boxes[0]
+		require.Less(t, b.MaxLat, float32(90))
+		require.Equal(t, [2]float32{-180, 180}, [2]float32{b.MinLon, b.MaxLon})
+
+		contained := 0
+		for _, lon := range []float32{-55, -20, 30, 80, 115} {
+			lat := float32(89.995)
+			if !c.Contains(lat, lon) {
+				continue
+			}
+			contained++
+			assert.True(t, c.IntersectsBox(Box{lat, lat, lon, lon}), "longitude %v, boxes %v", lon, c.boxes)
+		}
+		require.GreaterOrEqual(t, contained, 3, "the circle must hold points far from its own longitude")
+	})
 }
 
 // cancelAtWriter cancels once at least cancelAt bytes went through it.
@@ -737,34 +761,35 @@ func TestBodyWriteToCancelledDuringSerialization(t *testing.T) {
 	}{
 		{
 			// more nodes than one chunk of the node table holds
-			name: "tree nodes", points: 270_000,
+			name: "tree nodes", points: 1024*MaxPointsPerLeaf + 1,
 			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + 1 },
 			stopBefore: func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes },
 		},
 		{
-			name: "leaf blocks", points: 70_000,
+			name: "leaf blocks", points: 30_000,
 			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes + 1 },
 			stopBefore: func(nodeBytes, size int) int { return size },
 		},
 		{
-			name: "last chunk", points: 70_000,
+			name: "last chunk", points: 30_000,
 			cancelAt:   func(nodeBytes, size int) int { return size },
 			stopBefore: func(nodeBytes, size int) int { return size + 1 },
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			probe := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
-			size := probe.Size()
-			nodeBytes := len(probe.nodes) * nodeSize
+			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
+			size := body.Size()
+			nodeBytes := len(body.nodes) * nodeSize
 			if test.name == "tree nodes" {
 				require.Greater(t, nodeBytes, scratchSize, "the node table must take more than one chunk")
+			} else {
+				require.Greater(t, size-bodyHeaderSize-nodeBytes, scratchSize, "the leaf data must take more than one chunk")
 			}
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			w := &cancelAtWriter{cancelAt: test.cancelAt(nodeBytes, size), cancel: cancel}
-			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
 			written, err := body.WriteTo(ctx, w)
 			require.ErrorIs(t, err, context.Canceled)
 			assert.Less(t, w.written, test.stopBefore(nodeBytes, size))

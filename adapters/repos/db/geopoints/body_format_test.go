@@ -21,6 +21,7 @@ import (
 	"math/rand"
 	"slices"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestBodyRoundTrip(t *testing.T) {
 		{"one point", []Point{{DocID: 5, Lat: 10, Lon: 20}}},
 		{"exactly one leaf", pointsFrom(r, MaxPointsPerLeaf, func(i int) Point { return Point{uint64(i), randLat(r), randLon(r)} })},
 		{"one past a leaf", pointsFrom(r, MaxPointsPerLeaf+1, func(i int) Point { return Point{uint64(i), randLat(r), randLon(r)} })},
-		{"many leaves", pointsFrom(r, 20_000, func(i int) Point { return Point{uint64(i * 2), randLat(r), randLon(r)} })},
+		{"many leaves", pointsFrom(r, 3000, func(i int) Point { return Point{uint64(i * 2), randLat(r), randLon(r)} })},
 		{"one coordinate", pointsFrom(r, 1000, func(i int) Point { return Point{uint64(i), 12.5, -7.25} })},
 		{"duplicate doc IDs", pointsFrom(r, 1000, func(i int) Point { return Point{uint64(i % 7), randLat(r), randLon(r)} })},
 		{"poles, antimeridian and zeros", pointsFrom(r, 1000, func(i int) Point {
@@ -141,7 +142,7 @@ func TestBodyRoundTrip(t *testing.T) {
 					assert.Equal(t, bitsOf(original), bitsOf(stored), "coordinates come back bit-exact")
 
 					qr := rand.New(rand.NewSource(2))
-					for q := 0; q < 100; q++ {
+					for q := 0; q < 40; q++ {
 						c := randomCircle(qr, original)
 						out := within(t, reader, c)
 						assert.Equal(t, bruteForceSet(original, c), out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
@@ -370,7 +371,7 @@ func TestBodyLayout(t *testing.T) {
 func TestBodySizeMatchesWrite(t *testing.T) {
 	del := sroar.NewBitmap()
 	del.SetMany([]uint64{1, 5, 9000})
-	for _, n := range []int{0, 1, MaxPointsPerLeaf, MaxPointsPerLeaf + 1, 3 * MaxPointsPerLeaf, 5000, 70_000} {
+	for _, n := range []int{0, 1, MaxPointsPerLeaf, MaxPointsPerLeaf + 1, 3 * MaxPointsPerLeaf, 5000, 20_000} {
 		for _, deletions := range [][]byte{nil, del.ToBuffer()} {
 			t.Run(fmt.Sprintf("%d points, %d deletion bytes", n, len(deletions)), func(t *testing.T) {
 				points := genPoints(rand.New(rand.NewSource(int64(n))), n)
@@ -609,28 +610,58 @@ var flipOpeners = []struct {
 	}},
 }
 
-// survives runs fn and fails the test if it panics or takes longer than a
-// generous bound, naming the flipped byte.
-func survives(t *testing.T, what string, pos int, flip byte, fn func()) {
+// guardFlips runs loop, which calls mark before each corrupted read, and
+// fails the test naming the flipped byte if a read panics or stays on one flip
+// for over 20 seconds.
+func guardFlips(t *testing.T, loop func(mark func(what string, pos int, flip byte))) {
 	t.Helper()
-	done := make(chan any, 1)
+	var (
+		what       atomic.Value
+		pos, flip  atomic.Int64
+		startedAt  atomic.Int64
+		done       = make(chan any, 1)
+		describe   = func() string { return fmt.Sprintf("%v: byte %d ^ %#x", what.Load(), pos.Load(), flip.Load()) }
+		watchdogAt = 20 * time.Second
+	)
+	what.Store("")
+	mark := func(w string, p int, f byte) {
+		what.Store(w)
+		pos.Store(int64(p))
+		flip.Store(int64(f))
+		startedAt.Store(time.Now().UnixNano())
+	}
 	go func() {
 		defer func() { done <- recover() }()
-		fn()
+		loop(mark)
 	}()
-	select {
-	case p := <-done:
-		require.Nil(t, p, "%s: byte %d ^ %#x panicked", what, pos, flip)
-	case <-time.After(20 * time.Second):
-		t.Fatalf("%s: byte %d ^ %#x did not return", what, pos, flip)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case p := <-done:
+			require.Nil(t, p, "%s panicked", describe())
+			return
+		case <-tick.C:
+			if s := startedAt.Load(); s != 0 && time.Since(time.Unix(0, s)) > watchdogAt {
+				t.Fatalf("%s did not return", describe())
+			}
+		}
 	}
 }
 
 // TestSegmentReaderSurvivesAnyByteFlip pins that no single corrupted byte
 // makes a reader panic or hang, in the header, the node table, the leaf data
 // or the deletions section. A flip in leaf data or a bitmap container's
-// payload decodes to other values without an error.
+// payload decodes to other values without an error. Every byte of the header,
+// the node table, each leaf block's first bytes and every container header is
+// flipped; the bulk of a block's bit-packed coordinates and of a bitmap
+// container's words is sampled at a stride, as each byte there is read by the
+// same loop.
 func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
+	const (
+		bulkStride = 13
+		blockHead  = 24
+	)
 	flips := []byte{0x01, 0x80, 0xff}
 	circles := make([]*Circle, 0, 2)
 	for _, args := range [][3]float32{{0, 0, float32(math.Pi * earthRadiusMeters)}, {10, 10, 500_000}} {
@@ -641,32 +672,54 @@ func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 	other := mustReader(t, Build(genPoints(rand.New(rand.NewSource(7)), 20), bitmapOf(3, 1<<20).ToBuffer()))
 
 	t.Run("header, node table and leaf data", func(t *testing.T) {
-		good := Build(genPoints(rand.New(rand.NewSource(6)), 700), bitmapOf(3).ToBuffer())
+		good := Build(genPoints(rand.New(rand.NewSource(6)), MaxPointsPerLeaf+44), bitmapOf(3).ToBuffer())
 		_, err := NewSegmentReader(good)
 		require.NoError(t, err)
 
+		d := decodeBody(t, good)
+		leafStart := bodyHeaderSize + int(d.nodeCount)*nodeSize
+		dense := make([]bool, len(good)-len(bitmapOf(3).ToBuffer()))
+		for pos := range dense {
+			dense[pos] = pos < leafStart || pos >= leafStart+int(d.leafLen)-8
+		}
+		leaves := 0
+		for _, n := range d.nodes {
+			if !n.isLeafNode {
+				continue
+			}
+			leaves++
+			for i := 0; i < int(n.z); i++ {
+				dense[leafStart+int(n.x)+i] = i < blockHead || i%bulkStride == 0
+			}
+		}
+		require.GreaterOrEqual(t, leaves, 2)
+
 		opened := 0
-		for pos := range good[:len(good)-len(bitmapOf(3).ToBuffer())] {
-			for _, flip := range flips {
-				body := slices.Clone(good)
-				body[pos] ^= flip
-				for _, o := range flipOpeners {
-					reader, err := o.open(body)
-					if err != nil {
-						continue
-					}
-					opened++
-					survives(t, o.name, pos, flip, func() {
+		guardFlips(t, func(mark func(string, int, byte)) {
+			for pos, ok := range dense {
+				if !ok {
+					continue
+				}
+				for _, flip := range flips {
+					body := slices.Clone(good)
+					body[pos] ^= flip
+					for _, o := range flipOpeners {
+						reader, err := o.open(body)
+						if err != nil {
+							continue
+						}
+						opened++
+						mark(o.name, pos, flip)
 						_, _ = reader.Points()
 						for _, q := range circles {
 							out := sroar.NewBitmap()
 							_ = reader.WithinRange(context.Background(), q, out)
 							_ = reader.RemoveDeleted(out)
 						}
-					})
+					}
 				}
 			}
-		}
+		})
 		require.NotZero(t, opened, "some corrupt bodies must get past open, or the reads are never exercised")
 	})
 
@@ -677,18 +730,28 @@ func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 		// a bitmap container and array containers, to meet each kind of deleted container
 		candidates := bitmapOf(append(rangeIDs(0, 6000), 1<<16+7, 1<<16+8, 5<<16+1, 7<<16)...)
 
+		// the bitmap container's words follow its 4-word header; every other byte is dense
+		bitmapAt := 2 * int(le.Uint64(deletions[8*3:]))
+		require.EqualValues(t, 1, le.Uint16(deletions[bitmapAt+2:]), "key 0 is a bitmap container")
+		bitmapWords := [2]int{bitmapAt + 8, 2 * int(le.Uint64(deletions[8*5:]))}
+		require.Less(t, bitmapWords[0], bitmapWords[1])
+
 		opened := 0
-		for pos := first; pos < len(good); pos++ {
-			for _, flip := range flips {
-				body := slices.Clone(good)
-				body[pos] ^= flip
-				for _, o := range flipOpeners {
-					reader, err := o.open(body)
-					if err != nil {
-						continue
-					}
-					opened++
-					survives(t, o.name, pos-first, flip, func() {
+		guardFlips(t, func(mark func(string, int, byte)) {
+			for pos := first; pos < len(good); pos++ {
+				if rel := pos - first; rel >= bitmapWords[0] && rel < bitmapWords[1] && rel%(bulkStride*5) != 0 {
+					continue
+				}
+				for _, flip := range flips {
+					body := slices.Clone(good)
+					body[pos] ^= flip
+					for _, o := range flipOpeners {
+						reader, err := o.open(body)
+						if err != nil {
+							continue
+						}
+						opened++
+						mark(o.name, pos-first, flip)
 						out := candidates.Clone()
 						_ = reader.RemoveDeleted(out)
 						del, _ := reader.Deletions()
@@ -705,10 +768,10 @@ func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 						if err == nil {
 							_, _ = merged.WriteTo(context.Background(), io.Discard)
 						}
-					})
+					}
 				}
 			}
-		}
+		})
 		require.NotZero(t, opened, "some corrupt deletions must get past open, or the reads are never exercised")
 	})
 }

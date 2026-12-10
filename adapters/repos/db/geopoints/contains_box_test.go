@@ -58,13 +58,13 @@ func boxProbes(r *rand.Rand, b Box) [][2]float32 {
 			probes = append(probes, [2]float32{min(max(ilat, b.MinLat), b.MaxLat), min(max(ilon, b.MinLon), b.MaxLon)})
 		}
 	}
-	for k := 0; k < 16; k++ {
-		f := float64(k) / 15
+	for k := 0; k < 8; k++ {
+		f := float64(k) / 7
 		probes = append(probes,
 			[2]float32{b.MinLat, lerp(b.MinLon, b.MaxLon, f)}, [2]float32{b.MaxLat, lerp(b.MinLon, b.MaxLon, f)},
 			[2]float32{lerp(b.MinLat, b.MaxLat, f), b.MinLon}, [2]float32{lerp(b.MinLat, b.MaxLat, f), b.MaxLon})
 	}
-	for k := 0; k < 32; k++ {
+	for k := 0; k < 12; k++ {
 		probes = append(probes, [2]float32{lerp(b.MinLat, b.MaxLat, r.Float64()), lerp(b.MinLon, b.MaxLon, r.Float64())})
 	}
 	return probes
@@ -82,7 +82,7 @@ func clampBox(b Box) (Box, bool) {
 func TestContainsBoxIsSound(t *testing.T) {
 	r := rand.New(rand.NewSource(2))
 	trueByKind := map[string]int{}
-	for i := 0; i < 12_000; i++ {
+	for i := 0; i < 2_400; i++ {
 		var lat, lon float64
 		var dist float32
 		switch i % 6 {

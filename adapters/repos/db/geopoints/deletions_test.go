@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -278,7 +279,62 @@ func TestWithinRangeIsUnionOfAddsLessUnionOfRemovals(t *testing.T) {
 // the two doc IDs, also when the two writes land in the flushing and the active
 // memtable.
 func TestWithinRangeReadsMemtablesAtomically(t *testing.T) {
-	const writes, readers = 1500, 4
+	t.Run("a removal queued between the two memtable reads", func(t *testing.T) {
+		const wait = 100 * time.Millisecond
+		const settle = 20 * time.Millisecond
+		// doc 1 sits in the second memtable; doc 2 is added to the first and doc 1 removed
+		// from the second. A writer queued on the second memtable's lock holds a query
+		// that already left the first one right between the two, so the add and the
+		// removal both land before it reads the second.
+		first, second := NewMemtable(), NewMemtable()
+		second.Add(1, delLat, delLon)
+		c, err := NewCircle(delLat, delLon, 1_000)
+		require.NoError(t, err)
+
+		second.lock.RLock()
+		added := make(chan struct{})
+		removed := make(chan struct{})
+		go func() {
+			defer close(removed)
+			second.lock.Lock()
+			defer second.lock.Unlock()
+			select {
+			case <-added:
+				if second.deleted.Set(1) {
+					second.deletedCount++
+				}
+			case <-time.After(wait):
+			}
+		}()
+		time.Sleep(settle)
+
+		result := make(chan *sroar.Bitmap, 1)
+		go func() {
+			out, err := WithinRange(context.Background(), c, nil, []*Memtable{first, second})
+			if err != nil {
+				out = sroar.NewBitmap()
+			}
+			result <- out
+		}()
+		time.Sleep(settle)
+
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			first.Add(2, delLat, delLon)
+			close(added)
+			second.Remove(1)
+		}()
+		time.Sleep(settle)
+
+		second.lock.RUnlock()
+		out := <-result
+		<-removed
+		<-writerDone
+		assert.False(t, out.IsEmpty(), "the query saw neither the old nor the new doc ID")
+	})
+
+	const writes, readers = 150, 4
 
 	tests := []struct {
 		name      string

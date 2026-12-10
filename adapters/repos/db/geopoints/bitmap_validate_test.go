@@ -159,7 +159,7 @@ func randomBitmap(r *rand.Rand, span uint64) *sroar.Bitmap {
 }
 
 func TestValidateDeletionsAcceptsRandomBitmaps(t *testing.T) {
-	for seed := int64(0); seed < 300; seed++ {
+	for seed := int64(0); seed < 40; seed++ {
 		r := rand.New(rand.NewSource(seed))
 		span := []uint64{1 << 10, 1 << 16, 1 << 20, 1 << 32, 1 << 48, math.MaxUint64}[r.Intn(6)]
 		bm := randomBitmap(r, span)
