@@ -240,20 +240,6 @@ func batchRequestSize(r *http.Request) (int64, bool) {
 	return monitoring.BytesRead(r)
 }
 
-func addPreflight(next http.Handler, cfg config.CORS) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", strings.Join(cfg.AllowOrigins, ","))
-		w.Header().Set("Access-Control-Allow-Methods", strings.Join(cfg.AllowMethods, ","))
-		w.Header().Set("Access-Control-Allow-Headers", strings.Join(cfg.AllowHeaders, ","))
-
-		if r.Method == "OPTIONS" {
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
 func addInjectHeadersIntoContext(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
