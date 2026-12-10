@@ -861,6 +861,7 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 		}
 		b.codes = append(b.codes, codes...)
 		fast := !h.cfg.noFastPath
+		first := b.addMembers(dp)
 		for i, docID := range dp.docIDs {
 			state := h.state[docID]
 			flag := uint8(0)
@@ -929,17 +930,12 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 					}
 				}
 			}
-			place := int32(len(b.doc))
+			place := first + int32(i)
 			b.setMemberAt(uint32(docID), place)
-			b.depOwn = append(b.depOwn, own)
-			b.doc, b.post = append(b.doc, uint32(docID)), append(b.post, uint16(j))
-			b.flag, b.state = append(b.flag, flag), append(b.state, state)
-			b.edges = append(b.edges, dp.edgesOfMember(i)...)
-			b.edgeStart = append(b.edgeStart, uint32(len(b.edges)))
-			b.cand, b.work = append(b.cand, cand), append(b.work, nil)
-			b.took, b.vecAt = append(b.took, 0), append(b.vecAt, -1)
-			b.dep, b.est, b.flushed = append(b.dep, dep), append(b.est, est), append(b.flushed, nil)
-			b.estVec = append(b.estVec, nil)
+			b.depOwn[place] = own
+			b.doc[place], b.post[place] = uint32(docID), uint16(j)
+			b.flag[place], b.state[place] = flag, state
+			b.cand[place], b.dep[place], b.est[place] = cand, dep, est
 			if kept != nil {
 				// The vector it keeps is not read again.
 				at := len(b.vectors)
@@ -952,6 +948,47 @@ func (b *healBlock) loadSome(postings int) (done bool, err error) {
 		b.loaded++
 	}
 	return b.loaded == len(b.posts), nil
+}
+
+// addMembers gives the members of a posting being loaded their places in
+// the block, after those it has, and returns the first: in every slice of
+// the members at once. The ones loadSome sets of each member hold anything
+// until it does; the others start empty (no work, nothing took, nothing
+// flushed, no estimate's vector, no vector read). Their edges are copied
+// with those of the whole posting, laid out as they are in dp. It used to
+// append to the fourteen slices member by member, and each member's edges
+// one list at a time: 12 % of the CPU of the healing in an import at 300k,
+// more than the merge of its rows (the user's order of the night of 10
+// December).
+func (b *healBlock) addMembers(dp *diskPosting) int32 {
+	n := len(dp.docIDs)
+	at := len(b.doc)
+	to := at + n
+	b.doc, b.post, b.flag, b.state = extend(b.doc, n), extend(b.post, n), extend(b.flag, n), extend(b.state, n)
+	b.cand, b.dep, b.est, b.depOwn = extend(b.cand, n), extend(b.dep, n), extend(b.est, n), extend(b.depOwn, n)
+	b.work, b.took, b.flushed, b.estVec = extend(b.work, n), extend(b.took, n), extend(b.flushed, n), extend(b.estVec, n)
+	clear(b.work[at:to])
+	clear(b.took[at:to])
+	clear(b.flushed[at:to])
+	clear(b.estVec[at:to])
+	b.vecAt = extend(b.vecAt, n)
+	for i := at; i < to; i++ {
+		b.vecAt[i] = -1
+	}
+	from, end := dp.edgeStart[0], dp.edgeStart[n]
+	shift := uint32(len(b.edges)) - from
+	b.edges = append(b.edges, dp.edges[from:end]...)
+	b.edgeStart = extend(b.edgeStart, n)
+	for i := range n {
+		b.edgeStart[at+1+i] = dp.edgeStart[i+1] + shift
+	}
+	return int32(at)
+}
+
+// extend returns s with n more elements after its own, which hold whatever
+// its array held there.
+func extend[T any](s []T, n int) []T {
+	return slices.Grow(s, n)[:len(s)+n]
 }
 
 // loadRows reads the rows of posting p of the block, its members and its
