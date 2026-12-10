@@ -185,6 +185,9 @@ type healPending struct {
 	// took from memory: logged when nothing is left, not pending.
 	keptPeak, distsPeak  int64
 	distsRead, distsKept int64
+	// letGoes counts the times the backlog emptied and what the healing
+	// kept for it was let go (growHeal.countLetGo).
+	letGoes int64
 }
 
 func (h healPending) total() int64 {
@@ -243,6 +246,7 @@ func (h *growHeal) pending(pend *healPending) {
 	h.statsMu.Lock()
 	pend.distsRead, pend.distsKept = h.stats.DistsRead.N, h.stats.DistsKept.N
 	h.statsMu.Unlock()
+	pend.letGoes = h.letGoes.Load()
 }
 
 // observeHeal looks at the healing once: it publishes what is left that can
@@ -332,6 +336,9 @@ func (w *healWatch) observe(at time.Time, pend healPending) {
 			// and those they took from memory, since the index opened.
 			"dists_read": pend.distsRead,
 			"dists_kept": pend.distsKept,
+			// The times the backlog emptied and what the healing kept for it
+			// was let go, since the index opened.
+			"let_goes": pend.letGoes,
 		}
 		if recentAt := w.recent.fellAt; w.recent.was == 0 && !recentAt.IsZero() && !fell.Before(recentAt) {
 			// How long after the recent vectors fell to 0.

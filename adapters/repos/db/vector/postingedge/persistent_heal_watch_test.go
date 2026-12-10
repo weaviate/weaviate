@@ -235,6 +235,22 @@ func healWatchArrivals(t *testing.T, class string) {
 	require.EqualValues(t, stats.DistsPeakBytes, done[0].Data["dists_peak_bytes"], "the most kept of the distances")
 	require.EqualValues(t, stats.DistsRead.N, done[0].Data["dists_read"], "the distances read from their bucket")
 	require.EqualValues(t, stats.DistsKept.N, done[0].Data["dists_kept"], "the distances taken from memory")
+	// And the times the backlog emptied and what was kept for it was let go,
+	// each with a line that says the reads up to then (countLetGo): once
+	// here, at the end.
+	require.EqualValues(t, 1, stats.LetGoes, "the backlog emptied once, at the end")
+	require.EqualValues(t, stats.LetGoes, done[0].Data["let_goes"])
+	letGo := healLines(hook, "postingedge_heal_let_go")
+	require.Len(t, letGo, 1, "a line when what was kept is let go")
+	require.EqualValues(t, 1, letGo[0].Data["let_goes"])
+	require.EqualValues(t, 1, letGo[0].Data["since_last_line"])
+	require.EqualValues(t, stats.Arrivals, letGo[0].Data["arrivals"])
+	require.Positive(t, letGo[0].Data["kept_bytes"])
+	require.Positive(t, letGo[0].Data["dists_bytes"])
+	require.EqualValues(t, stats.DistsRead.N, letGo[0].Data["dists_read"], "the reads up to the let-go: none after")
+	require.EqualValues(t, stats.DistsKept.N, letGo[0].Data["dists_kept"])
+	require.EqualValues(t, stats.KeptMisses, letGo[0].Data["kept_misses"])
+	require.EqualValues(t, stats.KeptHits, letGo[0].Data["kept_hits"])
 
 	healWatchAtRest(t, c, hook)
 }

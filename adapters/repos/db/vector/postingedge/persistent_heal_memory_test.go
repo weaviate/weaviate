@@ -142,6 +142,7 @@ func TestPersistentHealDistsLetGoWhenHealed(t *testing.T) {
 		stats = f.healed(t, at)
 		require.Zero(t, stats.DistsBytes, "%s: distances kept once healed", at)
 		require.Positive(t, stats.DistsPeakBytes, "%s: the most kept stays counted", at)
+		require.EqualValues(t, burst+1, stats.LetGoes, "%s: the backlog emptied once a burst", at)
 		if burst == 0 {
 			f.add(t, total, total+more)
 		}

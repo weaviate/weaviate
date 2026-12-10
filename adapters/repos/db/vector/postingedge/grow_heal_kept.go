@@ -14,8 +14,10 @@ package postingedge
 import (
 	"math/bits"
 	"slices"
+	"time"
 
 	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
 )
 
 // The CPU of the healing as one package (fix 3 of the diagnosis of 2
@@ -358,11 +360,63 @@ func (h *growHeal) letGoOfBlocks() {
 	// 200 bytes a member at 1536 dimensions, the doc id and the scan code,
 	// which at 1M were half the heap of an index healed (the user's order of
 	// 10 December). Nothing needs them: whoever finds none reads the row.
-	h.dists.Store(nil)
+	// The distances are taken under keptMu too, so that of two blocks that
+	// end together only one lets go of anything, and counts it.
 	h.keptMu.Lock()
+	distsBytes := int64(0)
+	if d := h.dists.Swap(nil); d != nil {
+		distsBytes = d.heap()
+	}
+	keptBytes, kept := h.keptBytes, h.kept != nil
 	clear(h.kept)
 	h.kept, h.keptBytes, h.keptPostings = nil, 0, 0
 	h.keptMu.Unlock()
+	// Counted when the distances or the members kept go: the blocks alone may
+	// be put back by a block that ends next to this one, for the same emptying.
+	if distsBytes > 0 || kept {
+		h.countLetGo(keptBytes, distsBytes)
+	}
+}
+
+// countLetGo counts a let-go of what the healing kept for a backlog that
+// emptied, and logs it, one line a second at most: a line says how many
+// let-goes there were since the index opened and since the last line, and
+// the reads of the distances and of the members of the postings since the
+// index opened, so that what each emptying cost in reads is the difference
+// to the next line (the user's question of the night of 10 December on the
+// emptyings in the middle of an import). The caller holds nothing of the
+// index.
+func (h *growHeal) countLetGo(keptBytes, distsBytes int64) {
+	n := h.letGoes.Add(1)
+	l := &h.letGoLog
+	l.Lock()
+	defer l.Unlock()
+	now := time.Now()
+	if !l.at.IsZero() && now.Sub(l.at) < healSettledLogEvery {
+		return
+	}
+	since := n - l.logged
+	l.at, l.logged = now, n
+	h.statsMu.Lock()
+	arrivals := h.stats.Arrivals
+	read, fromMemory := h.stats.DistsRead.N, h.stats.DistsKept.N
+	keptHits, keptMisses := h.stats.KeptHits, h.stats.KeptMisses
+	h.statsMu.Unlock()
+	if h.g.logger == nil {
+		return
+	}
+	h.g.logger.WithFields(logrus.Fields{
+		"action":          "postingedge_heal_let_go",
+		"let_goes":        n,
+		"since_last_line": since,
+		"arrivals":        arrivals,
+		"kept_bytes":      keptBytes,
+		"dists_bytes":     distsBytes,
+		"dists_read":      read,
+		"dists_kept":      fromMemory,
+		"kept_hits":       keptHits,
+		"kept_misses":     keptMisses,
+	}).Info("posting-edge healing: the backlog emptied, what it kept for it is let go")
 }
 
 // putBlock keeps a block, with its buffers, for the next one.

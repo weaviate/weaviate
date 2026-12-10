@@ -309,6 +309,9 @@ type growHealStats struct {
 	// (healConfig.verifyDists): of the lists with edges, as DistsRead.
 	DistsKept     growIO `json:"distsKept"`
 	DistsVerified int64  `json:"distsVerified"`
+	// The times the backlog emptied and what the healing kept for it was let
+	// go (growHeal.countLetGo).
+	LetGoes int64 `json:"letGoes"`
 
 	// The merges of the cleanup (growHeal.merged): those the healing was told
 	// of, and the members that came from the posting merged away old and held,
@@ -661,6 +664,16 @@ type growHeal struct {
 	distsFill     [healStripeCount]sync.Mutex
 	distsPeak     atomic.Int64
 	distsVerified atomic.Int64
+
+	// letGoes counts the times the backlog emptied and letGoOfBlocks let go
+	// of something it kept for it (countLetGo); letGoLog has when its last
+	// line was and the count it said, under its lock.
+	letGoes  atomic.Int64
+	letGoLog struct {
+		sync.Mutex
+		at     time.Time
+		logged int64
+	}
 
 	// estBytes is the heap of the estimators the recent vectors keep, with
 	// their vectors (healRecent.estBytes), and estPeak the most it was: under
@@ -1745,6 +1758,7 @@ func (h *growHeal) snapshot() growHealStats {
 	stats.KeptBytes, stats.KeptPeakBytes, stats.KeptPostings = h.keptHeap()
 	stats.DistsBytes, stats.DistsPeakBytes = h.distsHeap()
 	stats.DistsVerified = h.distsVerified.Load()
+	stats.LetGoes = h.letGoes.Load()
 	h.pickMu.Lock()
 	stats.CompletionsWaiting, stats.ReservedPostings = len(h.completions), len(h.reserved)
 	stats.CompletionsInFlight, stats.BusyPostings = len(h.completing), len(h.busy)
