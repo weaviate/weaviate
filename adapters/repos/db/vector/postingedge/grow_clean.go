@@ -103,6 +103,15 @@ func (g *growIndex) wrote() {
 	g.sinceMerge++
 }
 
+// cleanDueNow is cleanDue for whoever holds the index for reading only: an
+// insert of a batch moves the count of vectors next to it, under stepMu
+// (Persistent.writeShared).
+func (g *growIndex) cleanDueNow() bool {
+	g.stepMu.Lock()
+	defer g.stepMu.Unlock()
+	return g.cleanDue()
+}
+
 // cleanDue tells whether enough vectors are marked deleted for a pass.
 func (g *growIndex) cleanDue() bool {
 	return g.consolidated() && g.marks != nil && g.deletedCount > 0 &&

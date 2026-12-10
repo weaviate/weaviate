@@ -158,6 +158,22 @@ func (p *Persistent) layoutDue(atRest bool) bool {
 	return p.g.layoutDueBy(layoutIngestFactor)
 }
 
+// layoutDueNow tells whether a pass over the vectors is due now, by the rule
+// atRest picks (layoutDue), and not held back since one failed
+// (layoutNotBefore), with the count of the slots it tells it by. The counts
+// are read under stepMu: an insert of a batch moves them next to whoever
+// holds the index for reading (Persistent.writeShared). The caller holds mu
+// for reading.
+func (p *Persistent) layoutDueNow(atRest bool) (bool, int64) {
+	if p.closed || p.failed != nil || p.g == nil {
+		return false, 0
+	}
+	p.g.stepMu.Lock()
+	defer p.g.stepMu.Unlock()
+	slots := int64(p.g.nextSlot)
+	return p.layoutDue(atRest) && slots >= p.layoutNotBefore.Load(), slots
+}
+
 // ingesting tells whether an insert was applied in the last layoutQuiet.
 func (p *Persistent) ingesting() bool {
 	last := p.lastInsert.Load()
@@ -176,8 +192,7 @@ func (p *Persistent) ingesting() bool {
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
 		p.mu.RLock()
-		due := !p.closed && p.failed == nil && p.g != nil &&
-			p.layoutDue(true) && int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
+		due, _ := p.layoutDueNow(true)
 		p.mu.RUnlock()
 		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() && !p.farOn() {
 			return p.Flush()
@@ -235,12 +250,7 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 	}
 
 	p.mu.RLock()
-	due := !p.closed && p.failed == nil && p.g != nil && p.layoutDue(atRest) &&
-		int64(p.g.nextSlot) >= p.layoutNotBefore.Load()
-	slots := int64(0)
-	if due {
-		slots = int64(p.g.nextSlot)
-	}
+	due, slots := p.layoutDueNow(atRest)
 	p.mu.RUnlock()
 	if !due {
 		return nil

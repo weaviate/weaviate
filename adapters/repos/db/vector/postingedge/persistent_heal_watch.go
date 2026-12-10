@@ -207,7 +207,7 @@ func (p *Persistent) healPending() healPending {
 	if g.brokenErr() != nil {
 		return healPending{}
 	}
-	if p.cleanActive.Load() || g.cleanDue() {
+	if p.cleanActive.Load() || g.cleanDueNow() {
 		pend.cleanup = 1
 	}
 	if h := g.heal; h != nil {
@@ -218,10 +218,11 @@ func (p *Persistent) healPending() healPending {
 
 // pending reads what waits for the healing: the recent vectors, the
 // completions that wait and those in flight, the postings the blocks in
-// flight hold, and the records of queries in line. A recent vector comes only
-// with a write that holds the index for writing, so with what a search holds
-// none comes between the two reads, and nothing is in flight at the second
-// that was not counted. The caller holds what a search holds.
+// flight hold, and the records of queries in line. A vector that arrives
+// between the two reads, with an insert that writes next to the searches
+// (Persistent.writeShared), is not counted: it is read as if it came after
+// both. One that a block took in between is in flight at the second, and
+// counted there. The caller holds what a search holds.
 func (h *growHeal) pending(pend *healPending) {
 	h.mu.RLock()
 	pend.recent = len(h.recents)
