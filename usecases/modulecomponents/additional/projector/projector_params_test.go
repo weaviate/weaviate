@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParams_validate(t *testing.T) {
@@ -65,7 +66,7 @@ func TestParams_validate(t *testing.T) {
 			},
 			wantErr: true,
 			errContains: []string{
-				"dimensions must be at least 1, got: 0",
+				"dimensions must be between 1 and 3, got: 0",
 			},
 		},
 		{
@@ -79,23 +80,64 @@ func TestParams_validate(t *testing.T) {
 			errContains: []string{
 				"algorithm unknown is not supported: must be one of: tsne",
 				"perplexity must be smaller than amount of items: 5 >= 4",
-				"iterations must be at least 1, got: 0",
+				"iterations must be between 1 and 1000, got: 0",
 				"learningRate must be at least 1, got: 0",
 				"dimensions must be smaller than source dimensions: 5 >= 2",
 			},
+		},
+		{
+			name:    "Should validate - every capped value at its limit",
+			param:   generateParamWithValues(true, "tsne", 3, 5, 1000, 25, false),
+			args:    args{inputSize: 1000, dims: 768},
+			wantErr: false,
+		},
+		{
+			name:        "Should not validate - more results than allowed",
+			param:       generateParamWithValues(true, "tsne", 2, 5, 100, 25, false),
+			args:        args{inputSize: 1001, dims: 768},
+			wantErr:     true,
+			errContains: []string{"featureProjection supports at most 1000 results, got: 1001"},
+		},
+		{
+			name:        "Should not validate - too many iterations",
+			param:       generateParamWithValues(true, "tsne", 2, 5, 1001, 25, false),
+			args:        args{inputSize: 100, dims: 768},
+			wantErr:     true,
+			errContains: []string{"iterations must be between 1 and 1000, got: 1001"},
+		},
+		{
+			name:        "Should not validate - too many dimensions",
+			param:       generateParamWithValues(true, "tsne", 4, 5, 100, 25, false),
+			args:        args{inputSize: 100, dims: 768},
+			wantErr:     true,
+			errContains: []string{"dimensions must be between 1 and 3, got: 4"},
+		},
+		{
+			name:        "Should not validate - perplexity of 0 with several results",
+			param:       generateParamWithValues(true, "tsne", 2, 0, 100, 25, false),
+			args:        args{inputSize: 100, dims: 768},
+			wantErr:     true,
+			errContains: []string{"perplexity must be at least 1, got: 0"},
+		},
+		{
+			name:        "Should not validate - negative perplexity",
+			param:       generateParamWithValues(true, "tsne", 2, -1, 100, 25, false),
+			args:        args{inputSize: 100, dims: 768},
+			wantErr:     true,
+			errContains: []string{"perplexity must be at least 1, got: -1"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := tt.param
 			err := p.validate(tt.args.inputSize, tt.args.dims)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Params.validate() error = %v, wantErr %v", err, tt.wantErr)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
 			}
-			if tt.wantErr && len(tt.errContains) > 0 {
-				for _, containsString := range tt.errContains {
-					assert.Contains(t, err.Error(), containsString)
-				}
+			require.Error(t, err)
+			for _, containsString := range tt.errContains {
+				assert.Contains(t, err.Error(), containsString)
 			}
 		})
 	}

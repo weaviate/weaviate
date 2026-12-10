@@ -12,7 +12,11 @@
 package projector
 
 import (
+	"context"
+	"encoding/json"
+	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
@@ -51,7 +55,7 @@ func TestProjector(t *testing.T) {
 			},
 		}
 
-		res, err := p.Reduce(testData, &Params{})
+		res, err := p.Reduce(context.Background(), testData, &Params{})
 		require.Nil(t, err)
 		assert.Len(t, res, len(testData))
 		classification, classificationOK := res[2].AdditionalProperties["classification"]
@@ -68,4 +72,50 @@ func TestProjector(t *testing.T) {
 			assert.Len(t, fpElement.Vector, 2)
 		}
 	})
+
+	t.Run("with a single result", func(t *testing.T) {
+		testData := []search.Result{{Vector: []float32{1, 0, 0, 0, 0}}}
+
+		res, err := p.Reduce(context.Background(), testData, &Params{})
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+		fp, ok := res[0].AdditionalProperties["featureProjection"].(*FeatureProjection)
+		require.True(t, ok)
+		assert.Equal(t, []float32{0, 0}, fp.Vector)
+		_, err = json.Marshal(res[0].AdditionalProperties)
+		require.NoError(t, err)
+	})
+
+	t.Run("with a context already cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := p.Reduce(ctx, randomResults(10, 5), &Params{})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("stops iterating when the context expires", func(t *testing.T) {
+		// 1000 iterations over 500 results take tens of seconds without cancellation.
+		iterations := 1000
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		_, err := p.Reduce(ctx, randomResults(500, 64), &Params{Iterations: &iterations})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), 5*time.Second)
+	})
+}
+
+func randomResults(n, dims int) []search.Result {
+	r := rand.New(rand.NewSource(1))
+	out := make([]search.Result, n)
+	for i := range out {
+		vec := make([]float32, dims)
+		for j := range vec {
+			vec[j] = r.Float32()
+		}
+		out[i] = search.Result{Vector: vec}
+	}
+	return out
 }
