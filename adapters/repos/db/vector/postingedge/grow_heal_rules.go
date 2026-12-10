@@ -295,6 +295,11 @@ type healConfig struct {
 	// the tests, which look at what the pick holds there, and change the
 	// healing under it.
 	pickingSeed func(seed uint32)
+	// applyTaking, when set, is called by the apply of a block right before
+	// it takes the lock of the healing, and pickMu to queue the completion of
+	// a seed that settled, with the name of the lock: for the tests, which
+	// look at what the apply holds then.
+	applyTaking func(lock string)
 	// timing has the workers, and the callers that cross blocks themselves,
 	// split their wall time by what they wait for and do
 	// (grow_heal_timing.go), for a diagnosis: off by default, when nothing

@@ -1575,7 +1575,11 @@ func (b *healBlock) offer() error {
 // handed to the store: whoever reads one of them waits for that, and nobody
 // else does; and the step, with what only the writer keeps, runs under stepMu,
 // one apply at a time (grow_heal_locks.go). Otherwise the caller writes
-// alone, with the index held for writing.
+// alone, with the index held for writing. The completion of a seed that
+// settled is queued once the step is over, with the postings still held:
+// pickMu, which the workers take for every pick, is not waited for with the
+// step held, which every other write next to the searches waits for (the
+// user's order of 10 December).
 func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	g := h.g
 	clock := time.Now()
@@ -1584,6 +1588,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		b.aborted(true)
 		return false, nil
 	}
+	stepHeld := false
 	if g.sharedWrite() {
 		b.clock.lap(healWriteRest)
 		b.stripes = healStripesOf(append(b.stripes[:0], b.posts...))
@@ -1595,8 +1600,14 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		}
 		g.stepMu.Lock()
 		b.clock.lap(healWaitStep)
-		// Let go before the postings: the deferred calls run last first.
-		defer g.stepMu.Unlock()
+		stepHeld = true
+		// Let go before the postings, if a failure returns with it held: the
+		// deferred calls run last first.
+		defer func() {
+			if stepHeld {
+				g.stepMu.Unlock()
+			}
+		}()
 	}
 	pending, rows, rowDists := g.stats.PendingLog, g.stats.RowWrites, g.stats.RowDists
 	var records, journaled int64
@@ -1607,7 +1618,11 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	// because what waits is past its budget have the quota of one. Next to the
 	// searches it writes none, and the hold writes them after it (capOwed).
 	g.beginHold()
-	err = g.step(func() error { return h.write(b) })
+	var completion *healCompletion
+	err = g.step(func() (err error) {
+		completion, err = h.write(b)
+		return err
+	})
 	// From the rows written once due (write) to the end of the step: its
 	// record in the journal and its writes handed to the store.
 	b.clock.lap(healWriteStore)
@@ -1620,6 +1635,23 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		}
 		return false, err
 	}
+	// What the step wrote, from the counts of the index, which the writers
+	// keep under stepMu: read before it is let go.
+	b.stats.BlockPending.add(int(g.stats.PendingLog.N-pending.N), int(g.stats.PendingLog.Bytes-pending.Bytes))
+	b.stats.BlockRows.add(int(g.stats.RowWrites.N-rows.N),
+		int(g.stats.RowWrites.Bytes-rows.Bytes+g.stats.RowDists.Bytes-rowDists.Bytes))
+	if g.journal != nil {
+		b.stats.BlockJournal.add(int(g.journal.records-records), int(g.journal.bytes-journaled))
+	}
+	if stepHeld {
+		stepHeld = false
+		g.stepMu.Unlock()
+	}
+	if hook := h.cfg.applyTaking; hook != nil && completion != nil {
+		hook("pickMu")
+	}
+	h.queueCompletion(completion)
+	b.clock.lap(healWriteRest)
 	h.progress.Add(1)
 	b.stats.Blocks++
 	switch b.kind {
@@ -1633,22 +1665,19 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	case healByCompletion:
 		b.stats.Completions++
 	}
-	b.stats.BlockPending.add(int(g.stats.PendingLog.N-pending.N), int(g.stats.PendingLog.Bytes-pending.Bytes))
-	b.stats.BlockRows.add(int(g.stats.RowWrites.N-rows.N),
-		int(g.stats.RowWrites.Bytes-rows.Bytes+g.stats.RowDists.Bytes-rowDists.Bytes))
-	if g.journal != nil {
-		b.stats.BlockJournal.add(int(g.journal.records-records), int(g.journal.bytes-journaled))
-	}
 	return true, nil
 }
 
 // write is apply, inside its step: what writeHeld writes and changes, with
 // the lock of the healing held for writing, and then, with it let go, the
-// completion of a seed that settled, in line (pickMu comes before the lock
-// of the healing: grow_heal_locks.go), and the rows of edges that are due.
-func (h *growHeal) write(b *healBlock) error {
+// rows of edges that are due. It returns the completion of the seed that
+// settled, nil if none did, for apply to queue once the step is over.
+func (h *growHeal) write(b *healBlock) (*healCompletion, error) {
 	b.clock.lap(healWriteRest)
 	completion, err := func() (*healCompletion, error) {
+		if hook := h.cfg.applyTaking; hook != nil {
+			hook("growHeal.mu")
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		b.clock.lap(healWaitHealMu)
@@ -1660,11 +1689,10 @@ func (h *growHeal) write(b *healBlock) error {
 		return completion, err
 	}()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	h.queueCompletion(completion)
 	b.clock.lap(healWriteRest)
-	return h.g.edgeStore.settle()
+	return completion, h.g.edgeStore.settle()
 }
 
 // writeHeld is write, with the lock of the healing held: the lists that
