@@ -13,6 +13,7 @@ package postingedge
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -152,6 +153,39 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "several at once: all of them are told", input: object("ef", float64(0), "distance", "dot"),
 			wantErr: "ef is 0",
+		},
+
+		// Whole numbers, and nothing else: the shared parser took a value of
+		// another type as 0 and dropped the decimals of a number.
+		{
+			name: "a rescore limit as text", input: object("rq", object("rescoreLimit", "200")),
+			wantErr: `rq.rescoreLimit must be a whole number, got "200"`,
+		},
+		{
+			name: "a posting size as text", input: object("maxPostingSizeKB", "48"),
+			wantErr: `maxPostingSizeKB must be a whole number, got "48"`,
+		},
+		{name: "an ef as text", input: object("ef", "64"), wantErr: `ef must be a whole number, got "64"`},
+		{name: "an ef as a boolean", input: object("ef", true), wantErr: "ef must be a whole number, got true"},
+		{name: "an ef with decimals", input: object("ef", float64(20.5)), wantErr: "ef must be a whole number, got 20.5"},
+		{
+			name: "an efConstruction with decimals, from disk", input: object("efConstruction", json.Number("160.5")),
+			wantErr: "efConstruction must be a whole number, got 160.5",
+		},
+		{name: "an ef that is not a number", input: object("ef", math.NaN()), wantErr: "ef must be a whole number, got NaN"},
+		{name: "an infinite ef", input: object("ef", math.Inf(1)), wantErr: "ef is +Inf, out of the range of the config"},
+		{name: "an ef past the range", input: object("ef", float64(1e12)), wantErr: "ef is 1e+12, out of the range of the config"},
+		{
+			name: "an ef past the range, from disk", input: object("ef", json.Number("99999999999999999999")),
+			wantErr: "ef is 99999999999999999999, out of the range of the config",
+		},
+		{name: "bits as text", input: object("rq", object("bits", "1")), wantErr: `rq.bits must be a whole number, got "1"`},
+		{
+			name: "a whole number written with a decimal point", input: object("ef", float64(64.0)),
+			want: UserConfig{
+				Distance: "cosine", EF: 64, EFConstruction: 160, MaxPostingSizeKB: 0,
+				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
+			},
 		},
 
 		{name: "not an object", input: "ef=20", wantErr: "input must be a non-nil map"},
