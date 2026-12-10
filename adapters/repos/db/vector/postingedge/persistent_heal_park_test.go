@@ -525,6 +525,136 @@ func TestPersistentHealSeedCountsItsVotesAgainAfterItsVectorsCrossed(t *testing.
 	})
 }
 
+// The votes a seed counted are counted again when a vector was deleted since
+// the count started: one of its recent vectors, whose votes they hold, or an
+// old vector that a recent vector of it names, which a fresh count leaves out.
+func TestPersistentHealSeedCountsItsVotesAgainAfterADelete(t *testing.T) {
+	t.Parallel()
+	// recentOf and firstHopOf pick the vector to delete, with the seed's lock
+	// held as a pick holds it.
+	recentOf := func(h *growHeal, seed uint32) (docs []uint64) {
+		for docID := range h.recents {
+			if h.g.st.side.postingOf[docID] == seed {
+				docs = append(docs, uint64(docID))
+			}
+		}
+		slices.Sort(docs)
+		return docs
+	}
+	firstHopOf := func(h *growHeal, seed uint32) (docID uint64, ok bool) {
+		for _, v := range recentOf(h, seed) {
+			list, _ := h.voteList(uint32(v))
+			for _, u := range list {
+				if h.g.holds(uint64(u)) && h.state[u]&healRecentBit == 0 {
+					return uint64(u), true
+				}
+			}
+		}
+		return 0, false
+	}
+	tests := []struct {
+		name string
+		// pick returns the vectors to delete; midCount deletes them while the
+		// votes are counted, instead of after the block waited.
+		pick     func(t *testing.T, h *growHeal, seed uint32) []uint64
+		midCount bool
+	}{
+		{
+			name: "a recent vector of the seed",
+			pick: func(t *testing.T, h *growHeal, seed uint32) []uint64 {
+				docs := recentOf(h, seed)
+				require.GreaterOrEqual(t, len(docs), 2, "the seed keeps recent vectors after it")
+				return docs[:1]
+			},
+		},
+		{
+			name: "an old vector of the seed",
+			pick: func(t *testing.T, h *growHeal, seed uint32) []uint64 {
+				for docID := range h.g.st.side.postingOf {
+					if h.g.st.side.postingOf[docID] == seed && h.g.holds(uint64(docID)) && h.state[docID]&healRecentBit == 0 {
+						return []uint64{uint64(docID)}
+					}
+				}
+				require.Fail(t, "the seed has no old vector")
+				return nil
+			},
+		},
+		{
+			name: "an old vector of the first hop of its recent vectors",
+			pick: func(t *testing.T, h *growHeal, seed uint32) []uint64 {
+				docID, ok := firstHopOf(h, seed)
+				require.True(t, ok, "a recent vector of the seed names an old vector")
+				return []uint64{docID}
+			},
+		},
+		{
+			name:     "a recent vector of the seed while its votes are counted",
+			midCount: true,
+			pick: func(t *testing.T, h *growHeal, seed uint32) []uint64 {
+				docs := recentOf(h, seed)
+				require.GreaterOrEqual(t, len(docs), 2)
+				return docs[:1]
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newParkFixture(t, 8, nil)
+			deleteFrom := func(seed uint32) {
+				var docs []uint64
+				f.index.mu.RLock()
+				h := f.index.g.heal
+				h.mu.RLock()
+				docs = tt.pick(t, h, seed)
+				h.mu.RUnlock()
+				f.index.mu.RUnlock()
+				require.NoError(t, f.index.Delete(docs...))
+			}
+			if tt.midCount {
+				f.midCount = func(b *healBlock) { deleteFrom(b.posts[0]) }
+			}
+			seed, _ := f.parkSeed(t)
+			if !tt.midCount {
+				deleteFrom(seed)
+			}
+			f.releaseAll()
+			require.Equal(t, seed, f.best(t))
+			before := f.stats(t)
+			f.step(t)
+			after := f.stats(t)
+			require.Equal(t, before.VoteRecounts+1, after.VoteRecounts, "counted again")
+			require.Zero(t, after.VoteKept)
+		})
+	}
+}
+
+// With its last recent vector deleted a parked seed is not open: nothing of
+// its votes is picked, and the others go on.
+func TestPersistentHealParkedSeedWithEveryRecentVectorDeletedIsNotPicked(t *testing.T) {
+	t.Parallel()
+	f := newParkFixture(t, 8, nil)
+	seed, _ := f.parkSeed(t)
+	var docs []uint64
+	f.picking(func(h *growHeal) {
+		for docID := range h.recents {
+			if h.g.st.side.postingOf[docID] == seed {
+				docs = append(docs, uint64(docID))
+			}
+		}
+	})
+	require.NotEmpty(t, docs)
+	for _, docID := range docs {
+		require.NoError(t, f.index.Delete(docID))
+	}
+	f.releaseAll()
+	f.picking(func(h *growHeal) { require.Nil(t, h.postings[seed], "the seed is not open") })
+	b := f.pickVotes(t)
+	require.NotNil(t, b, "another seed is picked")
+	require.NotEqual(t, seed, b.posts[0])
+	f.index.g.heal.done(b)
+}
+
 // A seed picked to keep its votes that changed before its block is made
 // waits without being parked, and counts its votes again at its next pick.
 func TestPersistentHealKeptVotesCheckedAgainAtTheCompose(t *testing.T) {

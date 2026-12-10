@@ -779,6 +779,7 @@ type healPosting struct {
 	// with the lock of the healing for reading, or under that lock for
 	// writing (apply).
 	votedSeq      uint64
+	votedDeletes  uint64
 	votesReusable bool
 	// waits tells that its last block waited for posting waitsFor: it is not
 	// a seed while waitsFor is live and taken (bestSeed). Under pickMu.
