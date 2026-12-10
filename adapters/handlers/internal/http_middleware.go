@@ -26,14 +26,22 @@ import (
 // the server's host, or one of the allowed hosts. Requests with invalid
 // Host are rejected with HTTP 400 Bad Request.
 func VerifyHost(next http.Handler, appState *state.State) http.Handler {
-	allowAll := appState.ServerConfig.Config.AllowHosts == "*"
-
+	var allowAll bool
 	var allowHosts []string
-	if !allowAll {
-		for _, v := range strings.Split(appState.ServerConfig.Config.AllowHosts, ",") {
-			if h := strings.TrimSpace(v); h != "" {
-				allowHosts = append(allowHosts, h)
-			}
+	var allowWHosts []wildcard
+	for _, v := range strings.Split(appState.ServerConfig.Config.AllowHosts, ",") {
+		h := strings.ToLower(strings.TrimSpace(v))
+		if h == "*" {
+			allowAll = true
+			allowHosts = nil
+			allowWHosts = nil
+			break
+		} else if i := strings.IndexByte(h, '*'); i >= 0 {
+			// Split the host in two: start and end string without the *
+			w := wildcard{h[0:i], h[i+1:]}
+			allowWHosts = append(allowWHosts, w)
+		} else if h != "" {
+			allowHosts = append(allowHosts, h)
 		}
 	}
 
@@ -43,11 +51,19 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			reqHost = h
 		}
+		reqHost = strings.ToLower(reqHost)
 		if !allowAll {
 			var ok bool
 			for _, h := range allowHosts {
-				if strings.EqualFold(h, reqHost) {
+				if h == reqHost {
 					ok = true
+				}
+			}
+			if !ok {
+				for _, w := range allowWHosts {
+					if w.match(reqHost) {
+						ok = true
+					}
 				}
 			}
 			if !ok {
@@ -67,4 +83,11 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// wildcard matches patterns with 1 or less "*" glob.
+type wildcard struct{ prefix, suffix string }
+
+func (w wildcard) match(s string) bool {
+	return len(s) >= len(w.prefix+w.suffix) && strings.HasPrefix(s, w.prefix) && strings.HasSuffix(s, w.suffix)
 }

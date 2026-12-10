@@ -62,6 +62,12 @@ func TestVerifyHost(t *testing.T) {
 			wantCode:    http.StatusOK,
 		},
 		{
+			name:        "glob pattern",
+			requestHost: "example.com:80",
+			allowHosts:  "locahost,example.*",
+			wantCode:    http.StatusOK,
+		},
+		{
 			name:        "unknown host",
 			requestHost: "example.com",
 			allowHosts:  "foo.bar",
